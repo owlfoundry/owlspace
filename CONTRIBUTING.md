@@ -1,6 +1,6 @@
 # Contributing to OwlSpace
 
-The architecture specification and repository foundation are in place. Application code, build commands, and CI will arrive with implementation. Start with the [specification](spec/README.md) and the relevant [engineering standards](DEVELOPMENT.md).
+This checkout contains the architecture specification and repository tooling. Start with the [specification](spec/README.md) and the relevant [engineering standards](DEVELOPMENT.md).
 
 ## Contribution workflow
 
@@ -12,16 +12,17 @@ Report vulnerabilities privately using [SECURITY.md](SECURITY.md). Follow the [c
 
 ## Local validation
 
-Install [pre-commit](https://pre-commit.com/#install), then run from the repository root:
+Install [pre-commit](https://pre-commit.com/#install), Python 3, and Docker. Run `make install` once to install the Git hook and initialize its environments.
 
-```sh
-pre-commit install
-pre-commit run --all-files
-```
+| Command               | Purpose                                                                         |
+| --------------------- | ------------------------------------------------------------------------------- |
+| `make format`         | Apply fixes from the pre-commit hooks.                                          |
+| `make lint`           | Run pre-commit checks and validate relative Markdown links and heading anchors. |
+| `make lint-workflows` | Validate GitHub Actions workflows with actionlint in Docker.                    |
 
-Stage new files before running `--all-files` so the hooks see them. If a hook fixes a file, review and stage the result, then rerun the checks. Hooks check common file errors, format Markdown with `mdformat`, and run `cargo fmt --all` when a Rust file under `crates/` matches. The Rust hook is skipped while the workspace has no source code.
+Stage new files before running the hooks so they see them. If a hook changes a file, review and stage the changes, then rerun the checks. Hooks check common file errors, format Markdown with mdformat, lint and format Python with Ruff, and run `cargo fmt --all` when a Rust file under `crates/` matches.
 
-Check that changed relative Markdown links and fragments resolve, and that changed Mermaid diagrams parse. Follow `.editorconfig` and `.mdformat.toml`. Preserve the text of the license files verbatim.
+[Repository CI](.github/workflows/ci.yml) runs `make lint` and `make lint-workflows` for ready pull requests and pushes to `main`. Check that changed Mermaid diagrams parse. Follow `.editorconfig` and `.mdformat.toml`, and preserve the license files verbatim.
 
 ## Writing issues and pull requests
 

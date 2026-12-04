@@ -24,6 +24,13 @@ repos:
           - mdformat-front-matters==2.0.0
           - mdformat-gfm==1.0.0
 
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.16.3
+    hooks:
+      - id: ruff
+        args: [--exit-non-zero-on-fix]
+      - id: ruff-format
+
   - repo: local
     hooks:
       - id: rustfmt
