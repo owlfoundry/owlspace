@@ -23,7 +23,7 @@ OwlSpace coordinates humans and their existing agents across Machines. A Thin We
 
 - **Bring Your Own Agent:** OwlSpace owns coordination. External runtimes own execution, tools, runtime credentials, and local approvals.
 - **Gateway and Core:** The Gateway owns socket transport and local keepalives. It has no database connection or business policy. The Core handles authorization and durable operations, with no long-lived client sockets.
-- **Scheduling:** A stateless Core pool serves all Workspaces. Select `--scheduler internal|external` at startup. Both modes use the same due-job contract and business logic. Keep Cloudflare branches out of business logic and fixed polling out of hosted scheduling.
+- **Scheduling:** A stateless Core pool serves all Workspaces. Select `--scheduler internal|external` at startup. Both modes share the same `run_due_jobs()` and `run_maintenance()` (default 6h) contracts. Keep Cloudflare branches out of business logic and high-frequency polling out of hosted scheduling.
 
 ### Authority and storage
 

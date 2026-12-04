@@ -26,11 +26,11 @@ The Gateway terminates WebSockets, answers local keepalives, forwards HTTP, and 
 | Cloudflare | `WorkspaceHubDO`, one hibernating WS hub per Workspace | Small stateless pool of `CoreAppContainerDO` replicas shared across Workspaces; lightweight `CoreSchedulerDO` for demand-driven alarms; managed PostgreSQL and R2 |
 | Self-host  | `owlspace-server --mode gateway`                       | Same binary and image with `--mode core`; PostgreSQL and S3/MinIO or a persistent filesystem                                                                      |
 
-Core rollouts leave Gateway sockets attached. Because Core replicas carry no Workspace affinity, hosted capacity scales to zero when idle—with `CoreSchedulerDO` waking a replica for due work without fixed polling—and self-hosted deployments can replace Core instances independently or run `--mode all` in a single container. See [operations](10-pwa-ui-operations-and-tech-stack.md) for rollout and reconnect boundaries.
+Core rollouts leave Gateway sockets attached. Because Core replicas carry no Workspace affinity, hosted capacity scales to zero when idle—with `CoreSchedulerDO` waking a replica for due work without high-frequency polling and a low-frequency maintenance sweep (default every 6 hours) handling cleanup and recovery—and self-hosted deployments can replace Core instances independently or run `--mode all` in a single container. See [operations](10-pwa-ui-operations-and-tech-stack.md) for rollout and reconnect boundaries.
 
 ## Licensing and non-goals
 
-The server, its PWA, and the Cloudflare Worker adapter are offered under AGPLv3 with a separate commercial licensing path. Public contracts and client-side integration tools use BSD-3-Clause. Self-host needs no hosted entitlement, provider account, or member/agent quota.
+The server, its PWA, and the Cloudflare Worker adapter are offered under AGPLv3 with a separate commercial licensing path. Public contracts and client-side integration tools use BSD-3-Clause. Self-host runs without external entitlement services or commercial plan limits.
 
 Out of scope: chat rooms, prompt or transcript mirroring, browser agent runtimes, filesystem mounts, automatic memory extraction, hosted runtime management, native mobile apps, and built-in chat connectors (Lark/Feishu, Slack, Discord, Microsoft Teams). Notification forwarding uses user-selected Proxy Agents or standard HTTPS webhooks.
 

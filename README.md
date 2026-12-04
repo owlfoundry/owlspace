@@ -26,7 +26,7 @@ flowchart LR
     Core --> Files["Space Files payload store"]
 ```
 
-- **Cloudflare Hosted:** Hibernating Workspace socket hubs, a shared Core container pool, demand-driven alarms, Neon PostgreSQL, and R2.
+- **Cloudflare Hosted:** Hibernating Workspace socket hubs, a shared Core container pool, demand-driven alarms, low-frequency maintenance, Neon PostgreSQL, and R2.
 - **Self-host:** One Rust binary runs Gateway and Core separately or together, with PostgreSQL and S3/MinIO. A single Core can use a persistent local payload directory.
 
 ## Components and licenses

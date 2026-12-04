@@ -12,6 +12,12 @@ Bind a human account by `(owlauth_project_public_id, owlauth_sub)`. Pin the conf
 
 Machine, Agent, and PAT authorization uses OwlSpace's local database and credential versions, so OwlAuth outages leave established Machine work running. Because a quiet webhook stream cannot distinguish idle accounts from missed terminal projections, operators rely on dead-letter visibility and explicit reconciliation against OwlAuth.
 
+## Organization administration
+
+An Organization holds `owner`, `admin`, and `member` roles for human accounts (`personal` Organizations retain a single `owner` and accept no invites). Organization `owner` and `admin` roles govern Organization membership, Workspace lifecycle within the Organization (create, archive, delete), and Organization-wide usage rollups.
+
+Organization roles confer administrative authority only; they grant no automatic read or write access to Workspace Cards, Space Files, or Machines. Accessing Workspace data requires an active Member principal in that Workspace (creating a Workspace makes its creator an initial Workspace `admin`). Removing or disabling an account at the Organization level cascades to suspend or remove its memberships in that Organization's Workspaces, subject to the active human admin and explicit recovery rules.
+
 ## Two permission planes
 
 **Inbound dispatch.** Each Workspace has a built-in `default` Group. New Members, Agents, and Machines enter it. A scheduler principal can target a Machine only when it has dispatch authority and belongs to a Group with a scheduling grant to that Machine. Group membership is not itself a grant: in `open` the default Group receives the default scheduling grants; in `restricted` an administrator must configure them explicitly. Custom Groups isolate fleets by removing overlapping default grants or memberships. The grant applies to the entire Machine, including every registered runtime. Select a registered Agent explicitly or resolve the Machine's `default_agent_id`; confirm the target and source authority at dispatch and claim. Machine scheduling instructions are readable only within the caller's authorized fleet view.
@@ -29,7 +35,7 @@ Store high-entropy machine-side credentials as hashed verifiers with lookup iden
 
 ## Privacy invariants
 
-- Never enumerate a person's Personal Scope, fleet, files, or Agents through another Workspace. A credential or Group in one Workspace grants nothing in another.
+- Never enumerate a person's Personal Scope, fleet, files, or Agents through another Workspace. A credential or Group in one Workspace grants nothing in another, and an Organization role grants no Workspace data access without Workspace membership.
 - An artifact link, instruction, notification route, or wakeup grants no resource access. Filter HTTP responses, history, routing candidates, and event payloads under current authority; invalidation WS frames carry only scope and sequence hints.
 - Delegated alerts contain only fields that the configured destination may receive. Runtime tool secrets, chat credentials, transcripts, and local Working Memory stay outside OwlSpace.
 
