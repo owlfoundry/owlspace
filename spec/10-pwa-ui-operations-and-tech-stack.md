@@ -1,0 +1,56 @@
+# 10. PWA, operations, and tech stack
+
+## Embedded installable PWA
+
+`crates/owlspace-server/web` builds the PWA with React 19, strict TypeScript, Tailwind CSS 4, Vite 8, TanStack Query 5, and Browser API bindings from `openapi-typescript` and `openapi-fetch`. Serve a Web App Manifest, icons, and a same-origin Service Worker for installation as an app. The browser UI remains available without installation.
+
+| Surface       | Responsibility                                                                             |
+| ------------- | ------------------------------------------------------------------------------------------ |
+| Kanban        | Custom Columns, dependency visibility, assignment, structured handoffs, and Blocking Gates |
+| Fleet         | Groups, scheduling instructions, available runtimes, enrollment, and Machine presence      |
+| Space Files   | Browse, upload, and download authorized versions                                           |
+| Notifications | In-app inbox, unread board badges, and opt-in Web Push                                     |
+
+The Browser WS connects to the Thin WS Gateway and carries only invalidation ticks. Refetch authorized data after reconnect and on focus; notifications and changes are durable in the Core even when no Browser socket is open. Web Push augments the inbox when the browser supports it and the human opts in.
+
+Cache fingerprinted public assets and a public offline shell only; never cache authenticated routes, credentials, or file bytes in the Service Worker. Clear in-memory query state on account change and logout. The offline UI does not queue mutations or gates. Embed `web/dist` with `rust-embed` 8, validate an exact SHA-256 manifest in `build.rs` and at startup, and fail on mismatch. Fingerprinted assets are immutable; HTML, manifest, and worker entry revalidate or use `no-store`. Enforce same-origin script, style, worker, and connect CSP; deny inline script/style, framing, and object embeds. Bundle public assets locally.
+
+## Hosted and self-hosted operations
+
+- **Cloudflare Gateway:** `WorkspaceHubDO` is a pure TypeScript transport adapter under `deploy/cloudflare/worker/` (target roughly 150–200 lines of hub logic). Route with `idFromName(workspace_id)`. Use `ctx.acceptWebSocket(ws, tags)` with `machine:{machine_id}` and `browser:{member_id}` and `ws.serializeAttachment(metadata)` with a less-than-2-KiB per-socket budget. Re-serialize when admission changes from pending to open; after hibernation, recover routing state with `ctx.getWebSockets()` and `ws.deserializeAttachment()`. Install `ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"))`. The hub uses no Durable Object SQLite or KV and has no database connection. Idle eligible hubs hibernate after about 10 seconds; static ping/pong does not wake the hub or Core. Each hub has a 32,768-connection platform ceiling, which bounds socket count separately from throughput capacity.
+- **Cloudflare Core:** Route HTTP across a small stateless `CoreAppContainerDO` pool, for example by random or round-robin selection over `N` replica IDs. `idFromName(workspace_id)` is for the hub only; Core replicas are shared across Workspaces. Each replica runs `owlspace-server --mode core`, accepts no long-lived client sockets, and sets `container.setInactivityTimeout(...)`. Keep the hub binding stable through Core-only releases. Warm and verify replacement capacity, shift HTTP routing, and drain in-flight requests. Idle Core replicas can scale to zero independently of open Browser and Machine sockets. Use managed PostgreSQL and R2; the container disk is disposable.
+- **Self-host:** Run the same Rust binary and image in two containers with `--mode gateway` and `--mode core`, plus PostgreSQL and S3/MinIO. The Rust Gateway uses an in-memory socket map and local ping/pong. No Node.js or `workerd` runs in these images. `--mode all` combines adapters for development or simple installs. A production Core rollout keeps the Gateway online while replacement capacity becomes ready. Gateway releases or failures trigger client reconnect and replay, whereas Core-only rollouts keep client sockets attached.
+
+The production target is zero-downtime Core-only rollouts without dropping Gateway sockets, in both topologies. Use compatible database and internal contract changes across rolling deployments; apply expand/contract migrations before retiring the prior Core. Readiness covers schema and required serving dependencies. Validate Core replacement under live sockets, failed pushes, worker recovery after scale-to-zero, and the shared contract against both gateways. Track event lag, delivery age, dead letters, Guard trips, socket failures, and notification outcomes without logging secrets or payloads.
+
+## Demand-driven scheduling and hibernation
+
+Fixed high-frequency Cron polling keeps Core containers and serverless PostgreSQL such as Neon from scaling to zero. Wake the Core for requests and committed work deadlines.
+
+- **Hot path:** A mutating request wakes or uses a Core replica. After commit, signal the in-process `DrainWorker` to dispatch immediately: WS invalidations through the Gateway (`WorkspaceHubDO` on hosted), stateless VAPID Web Push POSTs, Proxy Agent wakeups, and webhooks. Durable intents and attempts stay in PostgreSQL so losing a process does not lose the work.
+- **Cold path:** `owlspace-server` wires the same PostgreSQL-backed [`run_due_jobs()`](08-storage-and-migrations.md#recovery-and-retention) at process startup. The scheduler mode selects timer ownership while keeping business logic identical and free of Cloudflare environment branches.
+
+| Scheduler mode                             | Timer owner                                                                                                                                                                                                                                                                                                                                                                                  |
+| ------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--scheduler internal` (self-host default) | A Tokio loop checks due work at startup, sleeps until `next_wake_at` (or waits for local `Notify` when none exists), and wakes early on `Notify` after commits that create or advance a deadline. Multi-replica deployments cap the wait to detect writes committed on another replica.                                                                                                      |
+| `--scheduler external` (Cloudflare hosted) | Disable the Core timer loop. `CoreSchedulerDO.alarm()` calls [`POST /internal/v1/jobs/tick`](09-http-ws-cli-and-mcp-contracts.md#shared-gatewaycore-contract) through the Core pool. It submits the returned deadline, or a bounded backoff deadline on failure, through the earlier-only arm operation. A successful tick with no deadline schedules nothing. The alarm holds no job state. |
+
+## Implementation selections
+
+| Concern                               | Selection                                                               |
+| ------------------------------------- | ----------------------------------------------------------------------- |
+| Core, Rust Gateway, HTTP, and tracing | Rust, Tokio, Axum, Tower, `tower-http`, `tracing`                       |
+| PostgreSQL and reviewed interfaces    | PostgreSQL 17, SQLx; Serde and `utoipa` in `owlspace-types`             |
+| Clients and delivery transport        | `reqwest` over TLS, typed Tokio WebSockets, checked outbound egress     |
+| Payloads                              | S3-compatible Rust adapter and persistent filesystem adapter            |
+| CLI and local MCP                     | `clap`, platform service and credential adapters, optional `rmcp` stdio |
+
+## Hosted and commercial seams
+
+`QuotaPolicy` admits member or Agent creation in the governing transaction. `BillingHook` consumes committed usage or entitlement events idempotently out of band. The AGPLv3 server uses no-op quota and billing implementations; hosted policy cannot change authority, privacy, or the Loop & Budget Guard.
+
+Hosted Free allows up to 3 admitted human Members and 10 registered, non-revoked Agents per shared Workspace. Growth past either limit requires Team. Team allows a larger roster and generous or unlimited Agents, independently of runtime safety budgets. Downgrades block further growth without deleting existing resources or reassigning work. An optional AI Plan can attach a coordinator as a normal `managed_service` Machine.
+
+The semantic router has an optional small-model backend: hosted uses a server-side small-model token seam; self-host configures an OpenAI-compatible small-model endpoint. The default without a model preserves all direct routing and safety behavior. Credentials and model egress stay in Core configuration. Model output is a proposal, never authority.
+
+Return to the [specification index](README.md).

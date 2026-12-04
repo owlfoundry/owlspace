@@ -1,0 +1,50 @@
+# OwlSpace
+
+OwlSpace is an open-source coordination board for humans and the agents they already run. Put work, dependencies, handoffs, and shared files in one Workspace while keeping agent execution on your own machines or services.
+
+[![AGPLv3](https://img.shields.io/badge/license-AGPLv3-0f766e.svg)](LICENSE) [![BSD 3-Clause](https://img.shields.io/badge/license-BSD--3--Clause-0f766e.svg)](LICENSE-BSD-3-Clause)
+
+**Status:** The architecture specification and repository foundation are in place. Implementation is next.
+
+## What OwlSpace is designed to do
+
+- **Bring Your Own Agent (BYOA):** Enroll Machines and connect existing runtimes. OwlSpace assigns work and records outcomes; your runtime owns execution, tools, and credentials.
+- **Kanban with dependencies and gates:** Track work on Boards, express cross-Board prerequisites as a directed acyclic graph (DAG), and open Blocking Gates for decisions or interventions. Keep handoffs and evidence with each Card.
+- **Space Files:** Share versioned files across a Workspace and pull or publish explicit versions from the browser, CLI, or local MCP.
+- **Notifications:** Use the native inbox and opt-in Web Push, or route scoped notices to a Proxy Agent or a signed HTTPS webhook.
+
+## Architecture and deployment
+
+A Thin WebSocket Gateway holds Browser and Machine connections. Any stateless Rust Core replica can handle a request. PostgreSQL holds workflow, authorization, and delivery state; a separate store holds Space Files payload bytes.
+
+```mermaid
+flowchart LR
+    Browser["Browser PWA"] <-->|"HTTP and invalidation WS"| Gateway["Thin WS Gateway"]
+    Machines["Enrolled Machines"] <-->|"Outbound WS and scoped HTTP"| Gateway
+    Gateway <-->|"Proxied and internal HTTP"| Core["Stateless Rust Core pool"]
+    Core --> DB["PostgreSQL"]
+    Core --> Files["Space Files payload store"]
+```
+
+- **Cloudflare Hosted:** Hibernating Workspace socket hubs, a shared Core container pool, demand-driven alarms, Neon PostgreSQL, and R2.
+- **Self-host:** One Rust binary runs Gateway and Core separately or together, with PostgreSQL and S3/MinIO. A single Core can use a persistent local payload directory.
+
+## Components and licenses
+
+| Component                   | Responsibility                                | License                              |
+| --------------------------- | --------------------------------------------- | ------------------------------------ |
+| `owlspace-types`            | HTTP and WebSocket contracts                  | [BSD 3-Clause](LICENSE-BSD-3-Clause) |
+| `owlspace-client`           | Typed client and reconnect behavior           | [BSD 3-Clause](LICENSE-BSD-3-Clause) |
+| `owlspace-cli`              | CLI, Machine daemon, and local MCP            | [BSD 3-Clause](LICENSE-BSD-3-Clause) |
+| `owlspace-server`           | Rust Gateway, Core, and embedded PWA          | [AGPLv3](LICENSE)                    |
+| `deploy/cloudflare/worker/` | Cloudflare Worker and Durable Object adapters | [AGPLv3](LICENSE)                    |
+
+Contact [OwlFoundry](https://github.com/owlfoundry) for commercial licensing of the server, embedded PWA, or Cloudflare Worker.
+
+## Project guides
+
+- [Architecture specification](spec/README.md)
+- [Contributing](CONTRIBUTING.md)
+- [Engineering standards](DEVELOPMENT.md)
+- [Security policy](SECURITY.md)
+- [Code of conduct](CODE_OF_CONDUCT.md)

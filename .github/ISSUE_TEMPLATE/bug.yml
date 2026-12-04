@@ -1,0 +1,47 @@
+name: Bug report
+description: Report reproducible behavior or a specification inconsistency
+title: "[Bug]: "
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Read [Writing issues and pull requests](https://github.com/owlfoundry/owlspace/blob/main/CONTRIBUTING.md#writing-issues-and-pull-requests). Report suspected vulnerabilities privately. Redact credentials and private Workspace data.
+
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      options:
+        - Server (Core or Rust Gateway)
+        - CLI or Machine daemon
+        - Types or client
+        - Embedded PWA
+        - Cloudflare Worker
+        - Specification or docs
+        - Repository tooling
+        - Other
+    validations:
+      required: true
+
+  - type: textarea
+    id: behavior
+    attributes:
+      label: Actual and expected behavior
+      description: Describe the scenario, what happened, its impact, and what you expected.
+    validations:
+      required: true
+
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Minimal reproduction
+      description: Provide the smallest steps that show the problem. For a specification bug, link the conflicting passages.
+    validations:
+      required: true
+
+  - type: textarea
+    id: environment
+    attributes:
+      label: Revision and environment
+      description: Include the commit or release and, if relevant, deployment mode, operating system, and sanitized diagnostics.

@@ -1,0 +1,34 @@
+name: Question
+description: Ask about OwlSpace design, use, or contributions
+title: "[Question]: "
+labels: [question]
+body:
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      options:
+        - Server (Core or Rust Gateway)
+        - CLI or Machine daemon
+        - Types or client
+        - Embedded PWA
+        - Cloudflare Worker
+        - Specification or docs
+        - Repository tooling
+        - Other
+    validations:
+      required: true
+
+  - type: textarea
+    id: question
+    attributes:
+      label: Question
+      description: Explain what you are trying to understand or accomplish and where you are blocked.
+    validations:
+      required: true
+
+  - type: textarea
+    id: context
+    attributes:
+      label: Context
+      description: Link relevant spec chapters or issues and share what you already tried. Redact secrets and private data.

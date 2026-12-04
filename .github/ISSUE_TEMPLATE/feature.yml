@@ -1,0 +1,47 @@
+name: Feature or design proposal
+description: Propose a capability or a change to an OwlSpace contract
+title: "[Proposal]: "
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Search for related issues first. See [Writing issues and pull requests](https://github.com/owlfoundry/owlspace/blob/main/CONTRIBUTING.md#writing-issues-and-pull-requests).
+
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      options:
+        - Server (Core or Rust Gateway)
+        - CLI or Machine daemon
+        - Types or client
+        - Embedded PWA
+        - Cloudflare Worker
+        - Specification or docs
+        - Repository tooling
+        - Cross-component architecture
+    validations:
+      required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or use case
+      description: Describe the scenario, who it affects, and what is difficult today.
+    validations:
+      required: true
+
+  - type: textarea
+    id: outcome
+    attributes:
+      label: Desired outcome
+      description: Describe what should work, with an example when it helps.
+    validations:
+      required: true
+
+  - type: textarea
+    id: constraints
+    attributes:
+      label: Constraints and alternatives
+      description: Note relevant authority, compatibility, deployment, or migration constraints. Link related issues and spec chapters.

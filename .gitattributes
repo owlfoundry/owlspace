@@ -1,0 +1,4 @@
+* text=auto eol=lf
+
+# Preserve the exact bytes of embedded PWA assets.
+crates/owlspace-server/web/dist/** -text

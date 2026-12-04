@@ -1,0 +1,47 @@
+# OwlSpace development standards
+
+This guide sets engineering standards for the architecture in the [specification](spec/README.md). For setup and checks available in this checkout, see [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## Code quality and design
+
+- Use domain terms consistently. Give each rule one owner and keep request handling, side effects, and resource lifetimes easy to trace.
+- Organize code by feature. Put authorization and transaction orchestration in the use case so HTTP, scheduled work, and other adapters share the same rules. Prefer narrow types and direct calls over generic layers.
+- Keep Axum handlers thin: extract typed input, call the owning use case, and map the outcome to the wire contract. Keep SQLx rows inside the persistence boundary.
+- Use Tokio for asynchronous I/O. Give external calls explicit deadlines, bound retries, and handle cancellation at the owning boundary. Log stable event names and identifiers through `tracing`, without credentials or private payloads.
+- Fix a faulty rule at its owner and check affected callers. Add abstractions, dependencies, and execution paths only to serve a concrete requirement.
+
+## Architecture and runtime boundaries
+
+- `owlspace-types` owns Serde DTOs, WebSocket envelopes, and generated OpenAPI contracts. The client and CLI depend strictly on those contracts and stay decoupled from server internals. Generate the PWA bindings only from the Browser API and the Worker bindings only from the internal contracts it uses.
+- `owlspace-server --mode gateway|core|all` selects adapters at startup. The Gateway handles socket admission handshakes, frame routing, and local keepalives. The Core owns policy and durable writes. `all` combines the adapters without changing their responsibilities. See [component boundaries](spec/02-domain-and-crate-boundaries.md) and the [shared transport contract](spec/09-http-ws-cli-and-mcp-contracts.md).
+- `--scheduler internal|external` selects the timer owner while sharing one PostgreSQL-backed due-job contract. Notify the hot dispatch path after commit, and keep Cloudflare-specific routing and alarms in deployment wiring.
+- Audit every new loop, heartbeat, and check that could wake the Core or database. For background work, name the trigger, persisted deadline or intent, bounded batch size, and recovery after an interrupted attempt. Hosted work wakes on a request or deadline; fixed high-frequency scans defeat that design. Keep the self-host cross-replica wait cap confined to internal scheduling. See [scheduling and hibernation](spec/10-pwa-ui-operations-and-tech-stack.md#demand-driven-scheduling-and-hibernation).
+
+## PostgreSQL, SQLx, and transactions
+
+- Install the clean `0001_initial.sql` baseline on empty PostgreSQL. Applied migrations are immutable; append ordered migrations. Test empty installation, upgrades from deployed histories, and compatibility during rolling Core replacement.
+- With managed PostgreSQL such as Neon, run Core over a transaction pooler and run SQLx migrations on a direct connection under a PostgreSQL advisory lock. Runtime correctness must not depend on session-level state, `LISTEN/NOTIFY`, or database business triggers.
+- Scope joins and mutations by Workspace. Preserve the [lock order and commit fences](spec/08-storage-and-migrations.md#transaction-fences). Commit state, event, and outbox rows together; confirm authority and attempt generation before applying external results.
+- Keep transactions short. Release connections and locks before awaiting external I/O, retry delays, or streams. For external work, claim and commit, perform the operation, then open a fresh fenced transaction to record the result. A WebSocket or streamed response must not retain an authentication connection.
+
+## Security, privacy, and transport boundaries
+
+- Treat human, Agent, and Machine credentials as separate authorities. Check Machine dispatch grants separately from principal data and action grants. Recheck current authority and scope at the owning operation; routing hints and artifact links grant no access.
+- Require the specified Origin and CSRF checks at the browser boundary. Keep provider tokens and machine credentials out of browser code, Gateway attachments, logs, and event payloads. Keep internal endpoints off public ingress and authenticate internal calls.
+- Bind delivery and revocation to the current connection epoch. Push only invalidation hints to browsers and reauthorize the subsequent HTTP fetch. Keep command execution and runtime tools on the enrolled Machine.
+- Apply checked egress and bounded I/O to notification endpoints. Use the [permission model](spec/03-identity-permissions-and-privacy.md) and [Gateway/Core contract](spec/09-http-ws-cli-and-mcp-contracts.md) for transport and data boundaries.
+
+## Embedded PWA and frontend standards
+
+- Build the same-origin PWA with strict TypeScript and generated Browser API types. Keep the Core authoritative for authorization and workflow; show pending, failure, and conflict states where they affect user decisions.
+- Use accessible controls, keyboard navigation, visible focus, and responsive layouts. Test the primary interactions in the UI and keep domain edge cases at their rule owners.
+- Treat WebSocket frames as invalidation hints. Refetch on reconnect and focus, and clear account-scoped query state on logout or account change.
+- Cache only fingerprinted public assets and the public offline shell. Keep authenticated responses, files, and credentials out of the service worker cache. Follow the [PWA asset and CSP contract](spec/10-pwa-ui-operations-and-tech-stack.md#embedded-installable-pwa).
+
+## Testing strategy
+
+Test at the cheapest layer that catches the regression. Use unit tests for pure rules and generated-contract checks for wire shapes. Use real PostgreSQL integration tests for migrations, isolation, lock ordering, concurrent claims and retries, and commit-time fences; mocks do not exercise these guarantees.
+
+Run the shared Gateway/Core contract suite against the Rust Gateway and `wrangler dev` with the same controllable Core fixture. Exercise Core with PostgreSQL as well. Cover reconnect, stale epochs, pending-open and kick races, targeted invalidations, and local keepalives that generate no Core traffic. For scheduling, cover deadline insertion, concurrent earlier alarms, bounded due batches, a failed mutation response after commit, and recovery after Core replacement.
+
+Wait for observable state or drive a controllable clock. Use fixed sleeps only when elapsed time is the behavior under test. Report missing infrastructure separately from passing tests.

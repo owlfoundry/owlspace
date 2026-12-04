@@ -1,0 +1,29 @@
+# Rust
+/target/
+*.rs.bk
+
+# Node.js, PWA, and Wrangler
+node_modules/
+dist/
+!/crates/owlspace-server/web/dist/
+!/crates/owlspace-server/web/dist/**
+.wrangler/
+*.tsbuildinfo
+test-results/
+playwright-report/
+
+# Editors and operating systems
+.idea/
+.vscode/
+*.swp
+.DS_Store
+
+# Environment secrets
+.env*
+!.env.example
+.dev.vars*
+
+# Local development state and reference material
+/.local/
+/local-reference/
+/.worktrees/
