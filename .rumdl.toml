@@ -1,0 +1,13 @@
+[global]
+cache = false
+disable = ["MD013"]
+
+[per-file-ignores]
+".github/pull_request_template.md" = ["MD041"]
+
+[MD029]
+style = "ordered"
+
+[MD060]
+enabled = true
+style = "aligned"

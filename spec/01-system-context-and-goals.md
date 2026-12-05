@@ -4,7 +4,7 @@ OwlSpace coordinates work across humans, agents, and machines. The board records
 
 ## Bring Your Own Agent
 
-Users enroll Machines and register the Agent runtimes they already use. OwlSpace assigns work, routes bounded wakeups, records results, and provides scoped data access. The user-supplied runtime owns execution, model credentials, tools, and local approvals. A wakeup is a request to pick up work, not proof that the runtime started or finished it.
+Users enroll Machines and register the Agent runtimes they already use. OwlSpace assigns work, routes bounded wakeups, records results, and provides scoped data access. The runtime owns execution, model credentials, tools, and local approvals. Deterministic dispatch, schedules, and event triggers wake authorized Agents; the Agent interprets prompts and decides how to act through scoped operations. The Core records delivery, claim, and completion separately.
 
 ## Two-layer topology
 
@@ -26,7 +26,7 @@ The Gateway terminates WebSockets, answers local keepalives, forwards HTTP, and 
 | Cloudflare | `WorkspaceHubDO`, one hibernating WS hub per Workspace | Small stateless pool of `CoreAppContainerDO` replicas shared across Workspaces; lightweight `CoreSchedulerDO` for demand-driven alarms; managed PostgreSQL and R2 |
 | Self-host  | `owlspace-server --mode gateway`                       | Same binary and image with `--mode core`; PostgreSQL and S3/MinIO or a persistent filesystem                                                                      |
 
-Core rollouts leave Gateway sockets attached. Because Core replicas carry no Workspace affinity, hosted capacity scales to zero when idle—with `CoreSchedulerDO` waking a replica for due work without high-frequency polling and a low-frequency maintenance sweep (default every 6 hours) handling cleanup and recovery—and self-hosted deployments can replace Core instances independently or run `--mode all` in a single container. See [operations](10-pwa-ui-operations-and-tech-stack.md) for rollout and reconnect boundaries.
+Core rollouts leave Gateway sockets attached. Core replicas carry no Workspace affinity. Hosted deployments can scale Core capacity to zero when idle: `CoreSchedulerDO` wakes a replica for due work, and low-frequency maintenance (default every 6 hours) handles cleanup and recovery. Self-hosted deployments can replace Core instances independently or run `--mode all` in a single container. See [operations](10-pwa-ui-operations-and-tech-stack.md) for rollout and reconnect boundaries.
 
 ## Licensing and non-goals
 

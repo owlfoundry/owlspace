@@ -8,12 +8,12 @@ An authorized human generates a one-time code in the PWA, valid for 10 minutes. 
 
 The CLI generates and persists an installation `machine_id` scoped to the deployment and Workspace before redemption. The Core atomically consumes the code and binds that ID to the issuing Member's Workspace, then reveals one high-entropy long-lived Machine Credential in a `no-store` response. Persist it in an OS credential store or explicit access-restricted credential store. If local storage fails after redemption, report the consumed enrollment and revoke or rotate explicitly. Enrollment and reconnect never replace an existing credential implicitly.
 
-| Machine kind      | Runtime boundary                                                                     |
-| ----------------- | ------------------------------------------------------------------------------------ |
-| `local_daemon`    | `owlspace daemon` on a user-controlled machine with local runtime adapters           |
-| `managed_service` | External adapter implementing the same registration, presence, and delivery contract |
+| Machine kind      | Runtime boundary                                                               |
+| ----------------- | ------------------------------------------------------------------------------ |
+| `local_daemon`    | `owlspace daemon` on a user-controlled machine with local runtime adapters     |
+| `managed_service` | Service runtime using the same registration, permission, and delivery contract |
 
-A `managed_service` can represent an external A13N service, Harness UI, or hosted AI Coordinator without adopting its internals or granting elevated authority. Each Machine declares its registered Agents and available runtimes, one preferred `default_agent_id`, and Markdown scheduling `instructions`. The default references a registered Agent on the same Machine. Operators choose a registered Agent explicitly or fall back to that default, since [dispatch grants](03-identity-permissions-and-privacy.md) authorize the Machine as a whole.
+A `managed_service` can connect externally over Gateway WS or be delivered to by a wrapper through [`ManagedAgentExecutor`](10-pwa-ui-operations-and-tech-stack.md#extension-seams). Every Agent remains a standard Workspace principal. Both Machine kinds can receive [scheduled and event wakeups](05-event-bus-wakeup-and-loop-guard.md#schedules-and-event-triggers) in addition to direct work and notifications. Each Machine declares its registered Agents and available runtimes, one preferred `default_agent_id`, and Markdown scheduling `instructions`. The default references a registered Agent on the same Machine. Operators choose a registered Agent explicitly or fall back to that default, since [dispatch grants](03-identity-permissions-and-privacy.md) authorize the Machine as a whole.
 
 Run at most one daemon per local profile, starting each process with a fresh `generation` and connecting outbound to the Thin WS Gateway with the Machine Credential and declared generation. Each admitted connection receives a server-issued `connection_epoch` that advances on reconnect while preserving the installation ID and daemon generation. Edge `ping`/`pong` checks carrier reachability without refreshing credentials or waking the Core, while initial presence and capability changes travel as forwarded WS events. Presence represents the last-known connection view reconciled by disconnect notices and delivery outcomes; server authority is fenced strictly by connection epoch and credential version.
 
@@ -27,7 +27,7 @@ Run under the enrolled user using `launchd` on macOS, `systemd --user` on Linux,
 | Loopback `http` | POST the typed envelope to a locally configured loopback endpoint with a timeout and delivery idempotency key. Deny redirects and non-loopback destinations.                                                       |
 | Atomic `inbox`  | Write the envelope to a temporary file, then publish it under the delivery ID with a same-volume atomic rename. The consumer deduplicates IDs and records disposition.                                             |
 
-The registered adapter selects the driver. The daemon persists a receipt as pending before acknowledging it, then records invocation in progress and its disposition. Restart resumes pending invocations; ambiguous in-progress invocations follow the delivery recovery rule. The Agent uses its own credential to claim and perform work through the public API; the daemon does not pass it the Machine Credential. Notification wakeups use a separate purpose and grant no Card claim.
+The registered adapter selects the driver. The daemon persists a receipt as pending before acknowledging it, then records invocation in progress and its disposition. Restart resumes pending invocations; ambiguous in-progress invocations follow the delivery recovery rule. The Agent uses its own credential to claim work or automation runs through the public API; the daemon keeps the Machine Credential. Automation claims yield a prompt or instructions and a scoped execution context. Automation and notification wakeups grant no Card work claim.
 
 ## Integration and Working Memory
 

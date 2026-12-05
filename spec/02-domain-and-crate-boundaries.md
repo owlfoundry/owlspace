@@ -1,6 +1,6 @@
 # 02. Domain and crate boundaries
 
-Every Workspace belongs to an immutable `Organization` (`organization_id NOT NULL`). Resolve the owning Workspace ID before authorizing any Workspace-scoped operation; resolve the Organization ID for administrative and usage-rollup operations. A Workspace owns membership, Machine and Agent registrations, boards, files, and events.
+Every Workspace belongs to an immutable `Organization` (`organization_id NOT NULL`). Resolve the owning Workspace ID before authorizing any Workspace-scoped operation; resolve the Organization ID for administrative and usage-rollup operations. A Workspace owns membership, Machine and Agent registrations, Boards, Cards, files, schedules, event triggers, and events.
 
 | Product scope   | Durable shape                                                                                                                        |
 | --------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
@@ -26,14 +26,14 @@ flowchart TD
     C --> D["Card"]
 ```
 
-| Domain             | Owns                                                                                                                         |
-| ------------------ | ---------------------------------------------------------------------------------------------------------------------------- |
-| Identity and fleet | Accounts, Organizations, org membership, both principal kinds, Groups, resource grants, Machine scheduling grants, and fleet |
-| Work               | Boards, Columns, instructions, Card revisions, dependencies, claims, gates, and history                                      |
-| Delivery           | Event replay, routing intents, wakeup reservation, Loop & Budget Guard, and notification channels                            |
-| Files              | Paths, versions, publication, storage accounting, and payload reclamation                                                    |
+| Domain             | Owns                                                                                                                           |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------------ |
+| Identity and fleet | Accounts, Organizations, org membership, both principal kinds, Groups, resource grants, Machine scheduling grants, and fleet   |
+| Work               | Boards, Columns, instructions, Card revisions and content versions, dependencies, claims, gates, and activity                  |
+| Delivery           | Event replay, schedules and event triggers with their runs, wakeup reservation, Loop & Budget Guard, and notification channels |
+| Files              | Paths, versions, publication, storage accounting, and payload reclamation                                                      |
 
-One permission evaluator governs both Member and Agent principals, while Group-to-Machine dispatch and outbound resource permissions remain separate checks. The Core enforces both planes; the Gateway transports envelopes only. Workspace, Board, Column, Machine, and Agent records can carry Markdown `instructions` that guide coordination without granting authority or altering workflow semantics.
+One permission evaluator governs both Member and Agent principals, while Group-to-Machine dispatch and outbound resource permissions remain separate checks. The Core enforces both planes; the Gateway transports envelopes only. Workspace, Board, Column, Machine, and Agent records can carry Markdown `instructions` that guide coordination without granting authority or altering workflow semantics. [Schedules and event triggers](05-event-bus-wakeup-and-loop-guard.md#schedules-and-event-triggers) hand prompts or instructions to explicitly selected Agents.
 
 ## Rust workspace and deployment adapter
 
@@ -45,6 +45,6 @@ One permission evaluator governs both Member and Agent principals, while Group-t
 | `owlspace-server`           | AGPLv3       | Rust Gateway and Core modes, repositories, workers, migrations, and embedded PWA                                                        |
 | `deploy/cloudflare/worker/` | AGPLv3       | Thin TypeScript Worker entry point, `WorkspaceHubDO` socket hub, `CoreAppContainerDO` pool adapter, and `CoreSchedulerDO` alarm adapter |
 
-Dependency direction flows toward `owlspace-types`: `owlspace-server` and `owlspace-client` depend on `owlspace-types`, and `owlspace-cli` depends on `owlspace-client` and `owlspace-types`, keeping client crates decoupled from server code. `owlspace-server` builds as a library with a thin binary entry point and exposes extension seams (`QuotaPolicy`, `UsageSink`, and optional extension routes) so commercial or hosted wrappers can depend on it without forking. The PWA imports generated Browser contracts only, and the Worker adapter uses generated internal contract types without duplicating Core policy.
+Dependency direction flows toward `owlspace-types`: `owlspace-server` and `owlspace-client` depend on `owlspace-types`, and `owlspace-cli` depends on `owlspace-client` and `owlspace-types`, keeping client crates decoupled from server code. `owlspace-server` builds as a library with a thin binary entry point and exposes extension seams (`QuotaPolicy`, `UsageSink`, `ExtensionRoutes`, and `ManagedAgentExecutor`) so commercial or hosted wrappers can depend on it without forking. The PWA imports generated Browser contracts only, and the Worker adapter uses generated internal contract types without duplicating Core policy.
 
 Next: [identity, permissions, and privacy](03-identity-permissions-and-privacy.md).

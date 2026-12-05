@@ -12,7 +12,7 @@ Report vulnerabilities privately using [SECURITY.md](SECURITY.md). Follow the [c
 
 ## Local validation
 
-Install [pre-commit](https://pre-commit.com/#install), Python 3, and Docker. Run `make install` once to install the Git hook and initialize its environments.
+Install [pre-commit](https://pre-commit.com/#install) and Docker. Run `make install` once to install the Git hook and initialize its environments.
 
 | Command               | Purpose                                                                         |
 | --------------------- | ------------------------------------------------------------------------------- |
@@ -20,9 +20,9 @@ Install [pre-commit](https://pre-commit.com/#install), Python 3, and Docker. Run
 | `make lint`           | Run pre-commit checks and validate relative Markdown links and heading anchors. |
 | `make lint-workflows` | Validate GitHub Actions workflows with actionlint in Docker.                    |
 
-Stage new files before running the hooks so they see them. If a hook changes a file, review and stage the changes, then rerun the checks. Hooks check common file errors, format Markdown with mdformat, lint and format Python with Ruff, and run `cargo fmt --all` when a Rust file under `crates/` matches.
+Stage new files before running the hooks so they see them. If a hook changes a file, review and stage the changes, then rerun the checks. Hooks check common file errors and run `cargo fmt --all` when a Rust file under `crates/` matches. `rumdl` formats Markdown and checks relative links and cross-file heading anchors across the repository.
 
-[Repository CI](.github/workflows/ci.yml) runs `make lint` and `make lint-workflows` for ready pull requests and pushes to `main`. Check that changed Mermaid diagrams parse. Follow `.editorconfig` and `.mdformat.toml`, and preserve the license files verbatim.
+[Repository CI](.github/workflows/ci.yml) runs `make lint` and `make lint-workflows` for ready pull requests and pushes to `main`. Check that changed Mermaid diagrams parse. Follow `.editorconfig` and `.rumdl.toml`, and preserve the license files verbatim.
 
 ## Writing issues and pull requests
 

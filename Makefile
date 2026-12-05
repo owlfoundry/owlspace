@@ -7,7 +7,7 @@ help:
 	@printf 'Usage: make <target> [PRE_COMMIT=command]\n\n'
 	@printf '  install         Install pre-commit and initialize its hook environments\n'
 	@printf '  format          Apply fixes using pre-commit hooks\n'
-	@printf '  lint            Run pre-commit checks and validate Markdown links\n'
+	@printf '  lint            Run repository checks, including Markdown links and anchors\n'
 	@printf '  lint-workflows  Validate GitHub Actions workflows with Docker\n'
 
 install:
@@ -19,7 +19,6 @@ format:
 
 lint:
 	$(PRE_COMMIT) run --all-files --show-diff-on-failure
-	python3 scripts/check_markdown_links.py
 
 lint-workflows:
 	docker run --rm -v "$$PWD:/repo" -w /repo rhysd/actionlint:1.7.12

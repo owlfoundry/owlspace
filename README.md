@@ -9,7 +9,8 @@ OwlSpace is an open-source coordination board for humans and the agents they alr
 ## What OwlSpace is designed to do
 
 - **Bring Your Own Agent (BYOA):** Enroll Machines and connect existing runtimes. OwlSpace assigns work and records outcomes; your runtime owns execution, tools, and credentials.
-- **Kanban with dependencies and gates:** Track work on Boards, express cross-Board prerequisites as a directed acyclic graph (DAG), and open Blocking Gates for decisions or interventions. Keep handoffs and evidence with each Card.
+- **Kanban with dependencies and gates:** Track work on Boards, express cross-Board prerequisites as a directed acyclic graph (DAG), and open Blocking Gates for decisions or interventions. Keep handoffs, evidence, and restorable content history with each Card.
+- **Schedules and event triggers:** Wake authorized Agents with scoped prompts or instructions to coordinate work, handle recurring updates, or report completion.
 - **Space Files:** Share versioned files across a Workspace and pull or publish explicit versions from the browser, CLI, or local MCP.
 - **Notifications:** Use the native inbox and opt-in Web Push, or route scoped notices to a Proxy Agent or a signed HTTPS webhook.
 
