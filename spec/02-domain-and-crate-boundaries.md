@@ -37,14 +37,14 @@ One permission evaluator governs both Member and Agent principals, while Group-t
 
 ## Rust workspace and deployment adapter
 
-| Component                   | License      | Responsibility                                                                                                                          |
-| --------------------------- | ------------ | --------------------------------------------------------------------------------------------------------------------------------------- |
-| `owlspace-types`            | BSD-3-Clause | Public and internal HTTP DTOs, WS envelopes, and OpenAPI exports                                                                        |
-| `owlspace-client`           | BSD-3-Clause | Typed HTTP and WS client, authentication transport, and reconnect behavior                                                              |
-| `owlspace-cli`              | BSD-3-Clause | `owlspace` binary, daemon, runtime adapters, local MCP, and platform integrations                                                       |
-| `owlspace-server`           | AGPLv3       | Rust Gateway and Core modes, repositories, workers, migrations, and embedded PWA                                                        |
-| `deploy/cloudflare/worker/` | AGPLv3       | Thin TypeScript Worker entry point, `WorkspaceHubDO` socket hub, `CoreAppContainerDO` pool adapter, and `CoreSchedulerDO` alarm adapter |
+| Component                   | License      | Responsibility                                                                                                                                    |
+| --------------------------- | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `owlspace-types`            | BSD-3-Clause | Public and internal HTTP DTOs, WS envelopes, and OpenAPI exports                                                                                  |
+| `owlspace-client`           | BSD-3-Clause | Typed HTTP and WS client, authentication transport, and reconnect behavior                                                                        |
+| `owlspace-cli`              | BSD-3-Clause | `owlspace` binary, daemon, runtime adapters, local MCP, and platform integrations                                                                 |
+| `owlspace-server`           | AGPLv3       | Rust Gateway and Core modes, repositories, workers, migrations, and embedded PWA                                                                  |
+| `deploy/cloudflare/worker/` | AGPLv3       | Composable TypeScript Worker handler factory, `WorkspaceHubDO` socket hub, `CoreAppContainerDO` pool adapter, and `CoreSchedulerDO` alarm adapter |
 
-Dependency direction flows toward `owlspace-types`: `owlspace-server` and `owlspace-client` depend on `owlspace-types`, and `owlspace-cli` depends on `owlspace-client` and `owlspace-types`, keeping client crates decoupled from server code. `owlspace-server` builds as a library with a thin binary entry point and exposes extension seams (`QuotaPolicy`, `UsageSink`, `ExtensionRoutes`, and `ManagedAgentExecutor`) so commercial or hosted wrappers can depend on it without forking. The PWA imports generated Browser contracts only, and the Worker adapter uses generated internal contract types without duplicating Core policy.
+Dependency direction flows toward `owlspace-types`: `owlspace-server` and `owlspace-client` depend on `owlspace-types`, and `owlspace-cli` depends on `owlspace-client` and `owlspace-types`, keeping client crates decoupled from server code. `owlspace-server` builds as a library with a thin binary entry point and exposes neutral extension seams (`QuotaPolicy`, `UsageSink`, `ExtensionRoutes`, `CapabilitiesProvider`, `ManagedAgentExecutor`, `MaintenanceHook`, and `ReadinessCheck`) plus exported database migrations and a prebuilt PWA asset override so downstream wrappers can assemble deployments without forking. The PWA imports generated Browser contracts only, and the Worker adapter exports composable factories using generated internal contract types without duplicating Core policy.
 
 Next: [identity, permissions, and privacy](03-identity-permissions-and-privacy.md).
