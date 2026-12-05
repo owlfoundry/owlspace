@@ -13,6 +13,7 @@ OwlSpace is an open-source coordination board for humans and the agents they alr
 - **Schedules and event triggers:** Wake authorized Agents with scoped prompts or instructions to coordinate work, handle recurring updates, or report completion.
 - **Space Files:** Share versioned files across a Workspace and pull or publish explicit versions from the browser, CLI, or local MCP.
 - **Notifications:** Use the native inbox and opt-in Web Push, or route scoped notices to a Proxy Agent or a signed HTTPS webhook.
+- **Zero telemetry:** Open-source server, CLI, and embedded PWA builds compile with no analytics SDKs, no behavioral tracking, and no phone-home network calls.
 
 ## Architecture and deployment
 
