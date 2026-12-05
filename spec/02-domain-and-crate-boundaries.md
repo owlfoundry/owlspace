@@ -1,23 +1,25 @@
 # 02. Domain and crate boundaries
 
-Every Workspace belongs to an immutable `Organization` (`organization_id NOT NULL`). Resolve the owning Workspace ID before authorizing any Workspace-scoped operation; resolve the Organization ID for administrative and usage-rollup operations. A Workspace owns membership, Machine and Agent registrations, Boards, Cards, files, schedules, event triggers, and events.
+Every Workspace belongs to an immutable `Organization` (`organization_id NOT NULL`). Resolve the owning Workspace ID before authorizing any Workspace-scoped operation; resolve the Organization ID for administrative, Machine-ownership, and usage-rollup operations. An Organization owns Organization membership and enrolled Machine registrations (`machines`); a Workspace owns Workspace membership, explicit Machine bindings (`workspace_machines`), Agent registrations, Boards, Cards, files, schedules, event triggers, and events.
 
-| Product scope   | Durable shape                                                                                                                        |
-| --------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
-| Organization    | `personal` (1:1 owner container for a human account's Personal Scope) or `team` (administrative container holding shared Workspaces) |
-| Personal Scope  | Private `personal` Workspace under the account's `personal` Organization, with one owner Member and no invites                       |
-| Workspace Scope | `shared` Workspace under a `team` Organization, with human Members, shared Agents, and Workspace-specific access policy              |
+| Product scope   | Durable shape                                                                                                                                                              |
+| --------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Organization    | Administrative and fleet container; fixed to one single Organization in the open-source binary, or `personal` + multiple `team` Organizations in multi-tenant wrappers     |
+| Personal Scope  | Private `personal` Workspace for each human account (one owner Member, no invites, invisible to other members); lives under the fixed Organization in open-source binaries |
+| Workspace Scope | `shared` Workspace holding human Members, shared Agents, explicit Machine bindings, and Workspace-specific access policy                                                   |
 
-The database schema and APIs support multiple Organizations in all deployments. Self-host can run with a single default `team` Organization (alongside each account's `personal` Organization) or create additional Organizations without code changes. Each human account has one primary Personal Scope, may belong to multiple `team` Organizations (`owner`, `admin`, or `member`), and receives a distinct Member identity in every joined Workspace. Each Agent is an independent Workspace principal registered under one Machine, distinct from both the Machine and its human owner. Each enrolled Machine belongs to one Workspace and has one owning Member; sharing one physical host across multiple Workspaces requires separate profiles and credential bindings, keeping host identity and display names isolated per Workspace.
+The database schema and `owlspace-server` library retain `organizations` and `organization_id NOT NULL` across Workspaces, Machines, and Organization memberships so downstream B2B wrappers can enable multi-organization tenancy (`TenancyMode::MultiOrganization`) without forking core logic or migrations. **The open-source `owlspace-server` binary always runs in fixed single-organization mode (`TenancyMode::SingleOrganization`)**: startup pins one single fixed Organization (no Organization creation APIs, no Organization switcher in the PWA, and no separate `personal` Organization containers). Every human account receives one private `personal` Workspace inside that deployment alongside any `shared` Workspaces they join, with a distinct Member identity in each Workspace. Each enrolled Machine belongs to its `Organization` and has one owning human account; within that Organization, the owner explicitly attaches the Machine to one or more Workspaces (`workspace_machines`) without re-enrolling or multiplying Machine count, while keeping Machines bound only to a Personal Workspace invisible to other members. Each Agent is an independent Workspace principal registered under a Machine attached to that Workspace, distinct from both the Machine and its human owner, with permissions and credentials strictly isolated per Workspace.
 
 ```mermaid
 flowchart TD
     O["Organization"] --> W["Workspace"]
     O --> OM["Org membership"]
+    O --> M["Machine (Org-owned)"]
+    OM -->|"Owns"| M
+    M <-->|"Explicit Workspace binding"| W
     W --> G["Group"]
     W --> H["Member principal"]
-    H -->|"Owns"| M["Machine"]
-    M -->|"Registers"| A["Agent principal"]
+    M -->|"Registers per Workspace"| A["Agent principal"]
     G <-->|"Machine access grant"| M
     H -->|"Group membership"| G
     A -->|"Group membership"| G

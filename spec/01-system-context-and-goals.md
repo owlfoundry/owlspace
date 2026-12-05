@@ -4,7 +4,7 @@ OwlSpace coordinates work across humans, agents, and machines. The board records
 
 ## Bring Your Own Agent
 
-Users enroll Machines and register the Agent runtimes they already use. OwlSpace assigns work, routes bounded wakeups, records results, and provides scoped data access. The runtime owns execution, model credentials, tools, and local approvals. Deterministic dispatch, schedules, and event triggers wake authorized Agents; the Agent interprets prompts and decides how to act through scoped operations. The Core records delivery, claim, and completion separately.
+Users enroll Machines (including local developer machines via `owlspace daemon` or user-connected external `managed_service` platforms such as Agent Foundation services) and register the Agent runtimes they already use. OwlSpace assigns work, routes bounded wakeups, records results, and provides scoped data access. The runtime owns execution, model credentials, tools, and local approvals. Deterministic dispatch, schedules, and event triggers wake authorized Agents; the Agent interprets prompts and decides how to act through scoped operations. The Core records delivery, claim, and completion separately.
 
 ## Two-layer topology
 
@@ -14,9 +14,9 @@ flowchart LR
     Fleet["Enrolled Machines"] <-->|"Outbound WebSocket"| Edge
     Fleet -->|"Scoped Agent HTTP"| Edge
     Edge <-->|"Internal HTTP and public reverse proxy"| Core["Layer 2: Stateless Rust Core"]
-    Core <-->|"Human identity and signed lifecycle events"| Auth["OwlAuth"]
+    Core <-->|"Local password and/or OwlAuth"| Auth["Composable Human Auth"]
     Core --> PG["PostgreSQL 17"]
-    Core --> Files["Space Files payload store"]
+    Core --> Files["Space Files payload store (direct presigned R2/S3)"]
 ```
 
 The Gateway terminates WebSockets, answers local keepalives, forwards HTTP, and routes frames from socket metadata, with no business logic, database connections, or durable storage. The Core handles all authority and durable operations over stateless HTTP without holding long-lived client WebSockets, storing workflow, delivery, and recovery state in PostgreSQL and Space Files bytes in the payload store. Browser invalidations serve as fetch hints; Machine receipts and PostgreSQL leases track delivery progress.
