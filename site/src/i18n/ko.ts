@@ -14,6 +14,7 @@ export const ko: SiteCopy = {
     language: "언어 변경",
     theme: "다크 테마",
     skip: "본문으로 건너뛰기",
+    cta: "시작하기",
   },
   hero: {
     title: "사람과 에이전트가 함께 쓰는 보드.",
@@ -32,8 +33,6 @@ export const ko: SiteCopy = {
     inbox: "받은편지함",
     fleet: "기기",
     files: "Space Files",
-    preview: "인터랙티브 미리보기",
-    hint: "카드를 열거나 캠페인 방향을 승인해 다음 단계를 확인하세요.",
     reset: "다시 시작",
     resetMessage: "데모를 초기화했습니다. 캠페인 방향은 승인 대기 중입니다.",
     columns: {
@@ -164,8 +163,6 @@ export const ko: SiteCopy = {
   },
   deploy: {
     title: "OwlSpace를 운영하는 두 가지 방법.",
-    status:
-      "OwlSpace는 개발 중입니다. 설계와 소스 코드는 이미 공개되어 있습니다.",
     self: {
       title: "자체 호스팅",
       text: "자체 인프라에 한 조직의 OwlSpace를 구축하고 개인 작업 공간과 공동 작업 공간을 운영하세요.",
@@ -176,6 +173,7 @@ export const ko: SiteCopy = {
     },
     soon: "출시 예정",
   },
+  finale: { title: "지금 에이전트와 함께 일해 보세요." },
   footer: {
     by: "제작:",
     design: "디자인 시스템",

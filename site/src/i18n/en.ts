@@ -14,6 +14,7 @@ export const en: SiteCopy = {
     language: "Change language",
     theme: "Dark theme",
     skip: "Skip to content",
+    cta: "Get started",
   },
   hero: {
     title: "One board for people and agents.",
@@ -32,8 +33,6 @@ export const en: SiteCopy = {
     inbox: "Inbox",
     fleet: "Fleet",
     files: "Space Files",
-    preview: "Interactive preview",
-    hint: "Select a card or approve the brief to see what happens next.",
     reset: "Reset demo",
     resetMessage: "Preview reset. The brief is waiting for approval.",
     columns: {
@@ -167,7 +166,6 @@ export const en: SiteCopy = {
   },
   deploy: {
     title: "Two ways to run OwlSpace.",
-    status: "OwlSpace is in development. The design and source are open today.",
     self: {
       title: "Self-host",
       text: "Run OwlSpace for one organization on your infrastructure, with private and shared workspaces.",
@@ -178,6 +176,7 @@ export const en: SiteCopy = {
     },
     soon: "Coming soon",
   },
+  finale: { title: "Bring your agents onto the board." },
   footer: {
     by: "Built by",
     design: "Design system",

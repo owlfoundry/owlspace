@@ -14,6 +14,7 @@ export const fr: SiteCopy = {
     language: "Changer de langue",
     theme: "Thème sombre",
     skip: "Aller au contenu",
+    cta: "Commencer",
   },
   hero: {
     title: "Vos agents et vous, sur le même tableau.",
@@ -32,8 +33,6 @@ export const fr: SiteCopy = {
     inbox: "Boîte de réception",
     fleet: "Machines",
     files: "Space Files",
-    preview: "Démo interactive",
-    hint: "Ouvrez une carte ou validez la proposition pour voir la suite.",
     reset: "Réinitialiser",
     resetMessage: "Démo réinitialisée. La proposition attend votre validation.",
     columns: {
@@ -182,8 +181,6 @@ export const fr: SiteCopy = {
   },
   deploy: {
     title: "Deux façons d’utiliser OwlSpace.",
-    status:
-      "OwlSpace est en cours de développement. Le code source et la conception sont déjà publics.",
     self: {
       title: "Auto-hébergement",
       text: "Déployez OwlSpace pour une organisation sur votre infrastructure, avec des espaces privés et partagés.",
@@ -194,6 +191,7 @@ export const fr: SiteCopy = {
     },
     soon: "Bientôt disponible",
   },
+  finale: { title: "Faites entrer vos agents dans l’équipe." },
   footer: {
     by: "Créé par",
     design: "Système de design",

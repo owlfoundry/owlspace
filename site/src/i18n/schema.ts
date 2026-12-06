@@ -137,6 +137,7 @@ export interface SiteCopy {
     language: string;
     theme: string;
     skip: string;
+    cta: string;
   };
   hero: {
     title: string;
@@ -155,8 +156,6 @@ export interface SiteCopy {
     inbox: string;
     fleet: string;
     files: string;
-    preview: string;
-    hint: string;
     reset: string;
     resetMessage: string;
     columns: Record<DemoColumn, string>;
@@ -209,10 +208,10 @@ export interface SiteCopy {
   };
   deploy: {
     title: string;
-    status: string;
     self: Titled;
     cloud: Titled;
     soon: string;
   };
+  finale: { title: string };
   footer: { by: string; design: string; languages: string; licenses: string };
 }

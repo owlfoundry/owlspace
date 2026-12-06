@@ -1,7 +1,8 @@
 ---
 import type { SiteCopy } from "../i18n";
 import { DemoIcon, DemoPerson } from "./DemoVisuals";
-import { AgentBadge, BlockingGate, Card, Pill } from "./ui/Primitives";
+import { GateExample, WaitingCard } from "./StoryParts";
+import { AgentBadge, Card, Pill } from "./ui/Primitives";
 import { StatusIcon } from "./ui/StatusIcon";
 
 interface Props {
@@ -9,158 +10,313 @@ interface Props {
 }
 const { copy } = Astro.props;
 const { demo, stories } = copy;
-const fleet = ["studio-laptop", "research-box", "spare-workstation"];
+const fleet = [
+  { id: "studio-laptop", agents: ["Scribe"], state: "running" },
+  { id: "research-box", agents: ["Scout"], state: "ready" },
+  { id: "spare-workstation", agents: [], state: "offline" },
+] as const;
 ---
 
-<div class="stories reading-shell" id="capabilities">
-  {Object.entries(stories).map(([key, story], index) => (
-    <section class="story editorial-row">
-      <div class="editorial-copy">
-        <p class="eyebrow">
-          <bdi dir="ltr">0{index + 1}</bdi>
-          <span aria-hidden="true"></span>
-          {story.label}
-        </p>
-        <h2>{story.title}</h2>
-        <p>{story.text}</p>
-        {key === "gate" && (
-          <a class="text-link" href="#workflow">
-            {stories.gate.demoLink}
-            <DemoIcon name="arrow" />
-          </a>
-        )}
+<div class="stories" id="capabilities">
+  {Object.entries(stories).map(([key, story]) => (
+    <section class:list={["story", `story--${key}`]} data-reveal>
+      <div class="wide-shell story-head">
+        <div>
+          <p class="eyebrow">{story.label}</p>
+          <h2>{story.title}</h2>
+        </div>
+        <div class="story-text">
+          <p>{story.text}</p>
+          {key === "gate" && (
+            <a class="text-link" href="#workflow">
+              {stories.gate.demoLink}
+              <DemoIcon name="arrow" />
+            </a>
+          )}
+        </div>
       </div>
-      <div class:list={["fragment", `fragment--${key}`]}>
-        {key === "assign" && (
-          <div class="fragment-window assignment-window">
-            <div class="fragment-title">
-              <DemoIcon name="board" />
-              {demo.board}
-            </div>
-            <div class="assignment-cards">
-              <Card identifier="PRD-08" title={demo.cards.release.title}>
-                <DemoPerson demo={demo} person="leo" />
-              </Card>
-              <Card identifier="RES-15" title={demo.cards.research.title}>
-                <AgentBadge
-                  mark="R"
-                  name="Scout"
-                  state="running"
-                  statusLabel={demo.agent.running}
-                />
-              </Card>
-            </div>
-            <div class="assignment-legend">
-              <span>{demo.kind.human}</span>
-              <span>{demo.kind.agent}</span>
-            </div>
-          </div>
-        )}
-        {key === "gate" && (
-          <div class="fragment-window gate-window">
-            <div class="fragment-title">
-              <DemoIcon name="inbox" />
-              {demo.inbox}
-              <Pill>1</Pill>
-            </div>
-            <div class="gate-example">
-              <bdi class="ui-id" dir="ltr">
-                MKT-21
-              </bdi>
-              <p class="fragment-card-heading">{demo.cards.campaign.title}</p>
-              <BlockingGate
-                label={demo.gate.label}
-                question={demo.gate.question}
-              >
-                <DemoPerson demo={demo} person="maya" />
-              </BlockingGate>
-            </div>
-          </div>
-        )}
-        {key === "dependencies" && (
-          <div class="fragment-window dependency-window">
-            <div class="dependency-item">
-              <StatusIcon kind="active" />
-              <div>
-                <bdi class="ui-id" dir="ltr">
-                  RES-15
-                </bdi>
-                <p>{demo.cards.research.title}</p>
+      <div class="wide-shell">
+        <div class:list={["stage", `stage--${key}`]}>
+          {key === "assign" && (
+            <div class="stage-board">
+              <div class="stage-lane">
+                <p class="stage-lane-title">
+                  <StatusIcon kind="ready" />
+                  {demo.columns.ready}
+                </p>
+                <Card identifier="MKT-19" title={demo.cards.outreach.title}>
+                  <DemoPerson demo={demo} person="maya" />
+                </Card>
+                <Card identifier="OPS-24" title={demo.cards.report.title}>
+                  <DemoPerson demo={demo} person="nora" />
+                </Card>
               </div>
-              <span class="dependency-board">{demo.otherBoard}</span>
-            </div>
-            <div class="dependency-line">
-              <DemoIcon name="link" />
-              {stories.dependencies.waitsFor}
-            </div>
-            <div class="dependency-item">
-              <StatusIcon kind="ready" />
-              <div>
-                <bdi class="ui-id" dir="ltr">
-                  OPS-24
-                </bdi>
-                <p>{demo.cards.report.title}</p>
+              <div class="stage-lane">
+                <p class="stage-lane-title">
+                  <StatusIcon kind="active" />
+                  {demo.columns.active}
+                </p>
+                <Card identifier="PRD-08" title={demo.cards.release.title}>
+                  <DemoPerson demo={demo} person="leo" />
+                </Card>
+                <Card
+                  identifier="RES-15"
+                  title={demo.cards.research.title}
+                  className="stage-live"
+                >
+                  <AgentBadge
+                    mark="R"
+                    name="Scout"
+                    state="running"
+                    statusLabel={demo.agent.running}
+                  />
+                </Card>
               </div>
-              <span class="dependency-board">{demo.board}</span>
+              <div class="stage-picker" aria-hidden="true">
+                <p class="stage-picker-title">{demo.owner}</p>
+                <ul>
+                  <li>
+                    <DemoPerson demo={demo} person="maya" />
+                    <span>{demo.kind.human}</span>
+                  </li>
+                  <li>
+                    <DemoPerson demo={demo} person="leo" />
+                    <span>{demo.kind.human}</span>
+                  </li>
+                  <li class="is-current">
+                    <AgentBadge
+                      mark="S"
+                      name="Scribe"
+                      state="ready"
+                      statusLabel={demo.agent.ready}
+                    />
+                    <span>{demo.kind.agent}</span>
+                  </li>
+                  <li>
+                    <AgentBadge
+                      mark="R"
+                      name="Scout"
+                      state="running"
+                      statusLabel={demo.agent.running}
+                    />
+                    <span>{demo.kind.agent}</span>
+                  </li>
+                </ul>
+              </div>
             </div>
-          </div>
-        )}
-        {key === "fleet" && (
-          <div class="fragment-window fleet-window">
-            <div class="fragment-title">
-              <DemoIcon name="fleet" />
-              {demo.fleet}
+          )}
+          {key === "gate" && (
+            <div class="stage-split">
+              <div class="stage-window">
+                <div class="fragment-title">
+                  <DemoIcon name="inbox" />
+                  {demo.inbox}
+                  <Pill>3</Pill>
+                </div>
+                <ul class="inbox-list">
+                  <li class="is-gate">
+                    <StatusIcon kind="blocked" />
+                    <div>
+                      <bdi class="ui-id" dir="ltr">
+                        MKT-21
+                      </bdi>
+                      <p>{demo.cards.campaign.title}</p>
+                    </div>
+                    <AgentBadge
+                      mark="S"
+                      name="Scribe"
+                      state="ready"
+                      statusLabel={demo.agent.ready}
+                    />
+                  </li>
+                  <li>
+                    <StatusIcon kind="done" />
+                    <div>
+                      <bdi class="ui-id" dir="ltr">
+                        RES-12
+                      </bdi>
+                      <p>{demo.cards.interviews.title}</p>
+                    </div>
+                    <DemoPerson demo={demo} person="nora" />
+                  </li>
+                  <li>
+                    <StatusIcon kind="done" />
+                    <div>
+                      <bdi class="ui-id" dir="ltr">
+                        OPS-16
+                      </bdi>
+                      <p>{demo.cards.metrics.title}</p>
+                    </div>
+                    <DemoPerson demo={demo} person="maya" />
+                  </li>
+                </ul>
+              </div>
+              <div class="stage-window stage-gate">
+                <bdi class="ui-id" dir="ltr">
+                  MKT-21
+                </bdi>
+                <p class="fragment-card-heading">{demo.cards.campaign.title}</p>
+                <p class="stage-note">{demo.cards.campaign.text}</p>
+                <GateExample demo={demo} />
+              </div>
             </div>
-            <ul>
+          )}
+          {key === "dependencies" && (
+            <div class="stage-deps">
+              <div class="stage-window">
+                <div class="fragment-title">
+                  <DemoIcon name="board" />
+                  {demo.otherBoard}
+                </div>
+                <div class="stage-pad">
+                  <Card
+                    identifier="RES-15"
+                    title={demo.cards.research.title}
+                    className="dep-source"
+                  >
+                    <AgentBadge
+                      mark="R"
+                      name="Scout"
+                      state="running"
+                      statusLabel={demo.agent.running}
+                    />
+                  </Card>
+                </div>
+              </div>
+              <div class="dep-link" aria-hidden="true">
+                <span class="dep-line" />
+                <span class="dep-label">
+                  <DemoIcon name="link" />
+                  {stories.dependencies.waitsFor}
+                </span>
+              </div>
+              <div class="stage-window">
+                <div class="fragment-title">
+                  <DemoIcon name="board" />
+                  {demo.board}
+                </div>
+                <div class="stage-pad">
+                  <WaitingCard demo={demo} />
+                </div>
+              </div>
+            </div>
+          )}
+          {key === "fleet" && (
+            <ul class="stage-fleet">
               {fleet.map((machine, idx) => (
-                <li>
-                  <DemoIcon name="fleet" />
-                  <div>
-                    <p>{stories.fleet.locations[idx]}</p>
-                    <bdi dir="ltr" class="ui-id">
-                      {machine}
-                    </bdi>
+                <li class:list={["machine", `machine--${machine.state}`]}>
+                  <div class="machine-head">
+                    <DemoIcon name="fleet" />
+                    <div>
+                      <p>{stories.fleet.locations[idx]}</p>
+                      <bdi dir="ltr" class="ui-id">
+                        {machine.id}
+                      </bdi>
+                    </div>
+                    <span class="machine-state">
+                      <span class="machine-dot" aria-hidden="true" />
+                      {machine.state === "offline"
+                        ? stories.fleet.offline
+                        : stories.fleet.online}
+                    </span>
                   </div>
-                  <Pill>
-                    {idx === 2 ? stories.fleet.offline : stories.fleet.online}
-                  </Pill>
+                  <div class="machine-agents">
+                    {machine.agents.map((name) => (
+                      <AgentBadge
+                        mark={name === "Scout" ? "R" : "S"}
+                        name={name}
+                        state={
+                          machine.state === "running" ? "running" : "ready"
+                        }
+                        statusLabel={
+                          machine.state === "running"
+                            ? demo.agent.running
+                            : demo.agent.ready
+                        }
+                      />
+                    ))}
+                    {machine.agents.length === 0 && (
+                      <AgentBadge
+                        mark="–"
+                        name={demo.agent.offline}
+                        state="offline"
+                        statusLabel={demo.agent.offline}
+                      />
+                    )}
+                  </div>
+                  <div class="machine-meter" aria-hidden="true">
+                    <span />
+                  </div>
                 </li>
               ))}
             </ul>
-          </div>
-        )}
-        {key === "files" && (
-          <div class="fragment-window files-window">
-            <div class="fragment-title">
-              <DemoIcon name="files" />
-              <bdi>{demo.files}</bdi>
-            </div>
-            <div class="file-path">
-              <bdi dir="ltr">space://fieldwork/campaign/</bdi>
-            </div>
-            <ul>
-              <li>
-                <DemoIcon name="file" />
-                <div>
+          )}
+          {key === "files" && (
+            <div class="stage-split">
+              <div class="stage-window files-window">
+                <div class="fragment-title">
+                  <DemoIcon name="files" />
+                  <bdi>{demo.files}</bdi>
+                </div>
+                <div class="file-path">
+                  <bdi dir="ltr">space://fieldwork/campaign/</bdi>
+                </div>
+                <ul>
+                  <li class="is-pinned">
+                    <DemoIcon name="file" />
+                    <div>
+                      <bdi dir="ltr">campaign-brief.md</bdi>
+                      <span>{stories.files.pinned}</span>
+                    </div>
+                    <Pill>
+                      {stories.files.version} <bdi dir="ltr">3</bdi>
+                    </Pill>
+                  </li>
+                  <li>
+                    <DemoIcon name="file" />
+                    <div>
+                      <bdi dir="ltr">interview-notes.md</bdi>
+                    </div>
+                    <Pill>
+                      {stories.files.version} <bdi dir="ltr">2</bdi>
+                    </Pill>
+                  </li>
+                </ul>
+              </div>
+              <div class="stage-window">
+                <div class="fragment-title">
                   <bdi dir="ltr">campaign-brief.md</bdi>
-                  <span>{stories.files.pinned}</span>
                 </div>
-                <Pill>
-                  {stories.files.version} <bdi dir="ltr">3</bdi>
-                </Pill>
-              </li>
-              <li>
-                <DemoIcon name="file" />
-                <div>
-                  <bdi dir="ltr">interview-notes.md</bdi>
-                </div>
-                <Pill>
-                  {stories.files.version} <bdi dir="ltr">2</bdi>
-                </Pill>
-              </li>
-            </ul>
-          </div>
-        )}
+                <ol class="version-list">
+                  {[3, 2, 1].map((version) => (
+                    <li class:list={[version === 3 && "is-pinned"]}>
+                      <span class="version-dot" aria-hidden="true" />
+                      <Pill>
+                        {stories.files.version} <bdi dir="ltr">{version}</bdi>
+                      </Pill>
+                      {version === 3 ? (
+                        <AgentBadge
+                          mark="S"
+                          name="Scribe"
+                          state="ready"
+                          statusLabel={demo.agent.ready}
+                        />
+                      ) : (
+                        <DemoPerson
+                          demo={demo}
+                          person={version === 2 ? "maya" : "nora"}
+                        />
+                      )}
+                      {version === 3 && (
+                        <span class="version-note">{stories.files.pinned}</span>
+                      )}
+                    </li>
+                  ))}
+                </ol>
+              </div>
+            </div>
+          )}
+        </div>
       </div>
     </section>
   ))}

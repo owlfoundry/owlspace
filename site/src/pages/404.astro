@@ -1,6 +1,5 @@
 ---
 import { getCopy } from "../i18n";
-import { buttonClass } from "../components/ui/Primitives";
 import BaseLayout from "../layouts/BaseLayout.astro";
 
 const copy = getCopy("en");
@@ -15,7 +14,7 @@ const copy = getCopy("en");
     <img src="/favicon.svg" width="32" height="32" alt="" />
     <p class="eyebrow">404</p>
     <h1>Page not found</h1>
-    <a href="/" class={buttonClass("primary")}>
+    <a href="/" class="pill-button pill-button--large">
       Back to OwlSpace
     </a>
   </main>

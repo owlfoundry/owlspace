@@ -14,6 +14,7 @@ export const ptBr: SiteCopy = {
     language: "Trocar idioma",
     theme: "Tema escuro",
     skip: "Pular para o conteúdo",
+    cta: "Começar",
   },
   hero: {
     title: "Pessoas e agentes no mesmo quadro.",
@@ -32,8 +33,6 @@ export const ptBr: SiteCopy = {
     inbox: "Caixa de entrada",
     fleet: "Máquinas",
     files: "Space Files",
-    preview: "Demonstração interativa",
-    hint: "Abra um cartão ou aprove a proposta e veja o que acontece a seguir.",
     reset: "Reiniciar demo",
     resetMessage: "Demo reiniciada. A proposta está aguardando aprovação.",
     columns: {
@@ -173,8 +172,6 @@ export const ptBr: SiteCopy = {
   },
   deploy: {
     title: "Duas formas de rodar o OwlSpace.",
-    status:
-      "O OwlSpace está em desenvolvimento. O projeto e o código já são públicos.",
     self: {
       title: "Hospedagem própria",
       text: "Rode o OwlSpace para uma organização na sua infraestrutura, com espaços privativos e compartilhados.",
@@ -185,6 +182,7 @@ export const ptBr: SiteCopy = {
     },
     soon: "Em breve",
   },
+  finale: { title: "Traga seus agentes para o quadro." },
   footer: {
     by: "Feito por",
     design: "Sistema de design",

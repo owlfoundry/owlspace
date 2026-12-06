@@ -71,6 +71,7 @@ export function Card({
   gated = false,
   onSelect,
   detailId,
+  className: extraClass,
 }: {
   identifier: string;
   title: string;
@@ -80,8 +81,11 @@ export function Card({
   gated?: boolean;
   onSelect?: () => void;
   detailId?: string;
+  className?: string;
 }) {
-  const className = `ui-card${gated ? " ui-card--gate" : ""}`;
+  const className = `ui-card${gated ? " ui-card--gate" : ""}${
+    extraClass ? ` ${extraClass}` : ""
+  }`;
   const content = (
     <>
       <bdi dir="ltr" className="ui-id">

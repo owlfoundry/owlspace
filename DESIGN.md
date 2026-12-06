@@ -36,7 +36,7 @@ Use semantic tokens rather than raw color values in components. This table is th
 | `--owl-info`           | `#365d93` | `#9cbbec` | Review icon                            |
 | `--owl-danger`         | `#a52530` | `#ff9ca5` | Error and destructive actions          |
 
-Keep headings, labels, checkmarks, navigation, and ordinary links neutral. Use one teal primary action per composition; use neutral filled or outlined controls for secondary actions. Encode status with shape and text as well as color. The site opens in light and remembers an explicit choice. The embedded app starts with the system theme and offers `System`, `Light`, and `Dark`.
+Keep headings, labels, checkmarks, navigation, and ordinary links neutral. In the app, use one teal primary action per view; on the public site, calls to action use an ink pill so teal stays reserved for brand, focus, and live state. Use neutral outlined or quiet controls for secondary actions. Encode status with shape and text as well as color. The site opens in light and remembers an explicit choice. The embedded app starts with the system theme and offers `System`, `Light`, and `Dark`.
 
 ### Type
 
@@ -44,8 +44,8 @@ Use locally served Geist Variable for interface and prose, and Geist Mono Variab
 
 | Role                | Size / line-height                   | Weight | Tracking  |
 | ------------------- | ------------------------------------ | ------ | --------- |
-| Landing display     | `clamp(38px, 5.25vw, 72px)` / `1.04` | `620`  | `-.042em` |
-| Section heading     | `clamp(29px, 4vw, 48px)` / `1.1`     | `620`  | `-.032em` |
+| Landing display     | `clamp(44px, 7.4vw, 116px)` / `.98`  | `640`  | `-.048em` |
+| Section heading     | `clamp(32px, 4.2vw, 64px)` / `1.04`  | `640`  | `-.04em`  |
 | View / drawer title | `18–20px` / `1.25`                   | `620`  | `-.025em` |
 | Public prose        | `16–18px` / `1.55`                   | `420`  | `0`       |
 | Card / UI text      | `13–14px` / `1.4`                    | `500`  | `0`       |
@@ -56,7 +56,7 @@ Use locally served Geist Variable for interface and prose, and Geist Mono Variab
 
 - Use a `4px` rhythm (`4, 8, 12, 16, 24, 32, 48, 64, 96`). Use `6px` radius for small controls and Agent marks, `8px` for Cards and menus, and `12–16px` for frames and dialogs. Only human avatars, dots, and true pills are circular.
 - Keep Cards flat with `1px` separation. Elevate the workspace preview in light with `0 12px 32px rgba(24,24,28,.07), 0 2px 6px rgba(24,24,28,.04)`; in dark use a hairline and `0 12px 32px rgba(0,0,0,.2)`. Reserve further shadows for floating UI, not every nested surface.
-- Hover/focus color changes take `120ms`; layout transitions, when useful, take up to `180ms` (`cubic-bezier(.2,0,0,1)`). A running Agent dot can pulse every `2s`; stop after three cycles and leave a solid dot. Remove motion under reduced-motion preferences.
+- Hover/focus color changes take `120ms`; layout transitions, when useful, take up to `180ms` (`cubic-bezier(.2,0,0,1)`). In the app, a running Agent dot pulses every `2s` for three cycles, then stays solid. Remove motion under reduced-motion preferences.
 - Draw icons on a `16px` or `20px` viewBox, generally at `14–16px` with `1.5px` strokes. Pair icons with a label, or supply an accessible name for icon-only controls.
 
 | Column category | Icon                                    |
@@ -108,7 +108,14 @@ An open **Blocking Gate** has a `2px` amber leading rule, warning surface, named
 
 ## Marketing composition and copy voice
 
-Use a centered canvas up to `1264px` wide with `16–32px` gutters. Give the demo the full shell width and the reading sections a smaller measure (about `1056px`). Leave `64–96px` before primary groups. Build the lead around the actual app shell, then pair one promise with one product fragment per section. Divide editorial rows with a hairline; give the visual a border only when it represents an app pane. On narrow screens, keep the text first, stack the nearest visual below, and scroll board tracks inside their own region.
+Use a centered canvas up to `1440px` wide with `16–32px` gutters; large screens get larger type and product, not wider text. The header is a sticky bar: brand at inline start, three anchors centered, quiet language/theme/GitHub icons and one ink pill CTA at inline end; it gains a blurred canvas and hairline only after scrolling. The hero is left-aligned: an availability chip, the display headline, then the subline and actions on one row, followed by the full-width interactive board. Each later section pairs a heading block (label and heading at inline start, short text at inline end) with one wide stage: a `20px`-radius inset panel holding enlarged app fragments (zoom `1.18` from `1280px`, `1.3` from `1680px`). End with a centered closing call to action. On narrow screens, stack text above the stage and scroll board tracks inside their own region.
+
+Marketing motion explains state change, and every animation is removed under reduced-motion preferences:
+
+- **Entrance:** hero chip, headline, and lede rise with a `10px` blur over `900ms`, staggered `80–220ms`; the board tilts in from `18deg` and flattens on scroll where scroll-driven animation is supported.
+- **Demo:** the board replays approval and pickup on an `8s` loop while visible and stops permanently on the first pointer or key interaction. Cards settle into their new Column over `420ms`.
+- **Reveal:** below-the-fold groups fade and rise `28px` once when they enter the viewport.
+- **Live state:** a running Agent card shows a moving teal scan line, a live Machine a beacon dot, and a dependency a flowing dashed link. Ambient tint is limited to one faint teal and amber wash behind the hero and closing call to action.
 
 Lead with the user's next action or what changes in their work. Write one idea per sentence, keep the hero subline below roughly 30 English words, and link to the spec for mechanics. Use operational language people outside engineering recognize: brief, report, decision, handoff. Label illustrative screens and planned capabilities honestly.
 

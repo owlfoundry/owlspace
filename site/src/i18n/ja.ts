@@ -14,6 +14,7 @@ export const ja: SiteCopy = {
     language: "言語を切り替える",
     theme: "ダークテーマ",
     skip: "本文へ移動",
+    cta: "はじめる",
   },
   hero: {
     title: "人とエージェントに、ひとつのボード。",
@@ -32,8 +33,6 @@ export const ja: SiteCopy = {
     inbox: "受信箱",
     fleet: "端末",
     files: "Space Files",
-    preview: "操作デモ",
-    hint: "カードを開くか、企画を承認して次の動きを見てみましょう。",
     reset: "デモをリセット",
     resetMessage: "デモをリセットしました。企画は承認待ちです。",
     columns: {
@@ -172,7 +171,6 @@ export const ja: SiteCopy = {
   },
   deploy: {
     title: "OwlSpaceの導入方法は2つ。",
-    status: "OwlSpaceは開発中です。設計とソースコードは公開しています。",
     self: {
       title: "セルフホスト",
       text: "1つの組織向けに、自社のインフラでOwlSpaceを運用できます。個人用とチーム用のワークスペースに対応。",
@@ -183,6 +181,7 @@ export const ja: SiteCopy = {
     },
     soon: "提供予定",
   },
+  finale: { title: "エージェントを、チームに迎えよう。" },
   footer: {
     by: "開発:",
     design: "デザインシステム",

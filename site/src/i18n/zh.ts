@@ -14,6 +14,7 @@ export const zh: SiteCopy = {
     language: "切换语言",
     theme: "深色主题",
     skip: "跳到正文",
+    cta: "开始使用",
   },
   hero: {
     title: "人和 Agent，共用一张看板。",
@@ -32,8 +33,6 @@ export const zh: SiteCopy = {
     inbox: "收件箱",
     fleet: "设备",
     files: "Space Files",
-    preview: "交互预览",
-    hint: "打开任意卡片，或批准活动方案，看看接下来会发生什么。",
     reset: "重置演示",
     resetMessage: "演示已重置，活动方案等待批准。",
     columns: {
@@ -158,7 +157,6 @@ export const zh: SiteCopy = {
   },
   deploy: {
     title: "两种部署方式。",
-    status: "OwlSpace 正在开发中，设计和源码已经公开。",
     self: {
       title: "自托管",
       text: "在自己的基础设施上为一个组织部署 OwlSpace，个人与团队都可以有自己的工作空间。",
@@ -169,6 +167,7 @@ export const zh: SiteCopy = {
     },
     soon: "即将推出",
   },
+  finale: { title: "现在就把 Agent 拉进团队。" },
   footer: {
     by: "来自",
     design: "设计系统",

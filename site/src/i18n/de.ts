@@ -14,6 +14,7 @@ export const de: SiteCopy = {
     language: "Sprache wechseln",
     theme: "Dunkles Design",
     skip: "Zum Inhalt springen",
+    cta: "Loslegen",
   },
   hero: {
     title: "Ein Board für Menschen und Agenten.",
@@ -32,8 +33,6 @@ export const de: SiteCopy = {
     inbox: "Posteingang",
     fleet: "Geräte",
     files: "Space Files",
-    preview: "Interaktive Vorschau",
-    hint: "Öffne eine Karte oder gib den Kampagnenentwurf frei, um den nächsten Schritt zu sehen.",
     reset: "Demo zurücksetzen",
     resetMessage: "Demo zurückgesetzt. Der Entwurf wartet auf Freigabe.",
     columns: {
@@ -173,8 +172,6 @@ export const de: SiteCopy = {
   },
   deploy: {
     title: "Zwei Wege zu deinem OwlSpace.",
-    status:
-      "OwlSpace ist in Entwicklung. Entwurf und Quellcode sind bereits öffentlich.",
     self: {
       title: "Selbst hosten",
       text: "Betreibe OwlSpace für eine Organisation auf eigener Infrastruktur, mit privaten und gemeinsamen Arbeitsbereichen.",
@@ -185,6 +182,7 @@ export const de: SiteCopy = {
     },
     soon: "Demnächst",
   },
+  finale: { title: "Hol deine Agenten aufs Board." },
   footer: {
     by: "Entwickelt von",
     design: "Designsystem",

@@ -47,6 +47,45 @@ export function InteractiveWorkspace({ demo }: { demo: SiteCopy["demo"] }) {
   const heading = useRef<HTMLHeadingElement>(null);
   const board = useRef<HTMLDivElement>(null);
   const pendingDetailFocus = useRef(false);
+  const root = useRef<HTMLElement>(null);
+  const [autoplay, setAutoplay] = useState(true);
+
+  // Play the decision loop once the board is on screen, until the visitor
+  // interacts. Reduced-motion users get the static board.
+  useEffect(() => {
+    const section = root.current;
+    if (!autoplay || !section) return;
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    let timers: number[] = [];
+    const clear = () => {
+      timers.forEach((timer) => window.clearTimeout(timer));
+      timers = [];
+    };
+    const run = () => {
+      clear();
+      timers.push(
+        window.setTimeout(() => setApproved(true), 2600),
+        window.setTimeout(() => {
+          setApproved(false);
+          run();
+        }, 8200),
+      );
+    };
+    const observer = new IntersectionObserver(
+      ([entry]) => (entry?.isIntersecting ? run() : clear()),
+      { threshold: 0.35 },
+    );
+    observer.observe(section);
+    const stop = () => setAutoplay(false);
+    section.addEventListener("pointerdown", stop);
+    section.addEventListener("keydown", stop);
+    return () => {
+      clear();
+      observer.disconnect();
+      section.removeEventListener("pointerdown", stop);
+      section.removeEventListener("keydown", stop);
+    };
+  }, [autoplay]);
 
   useEffect(() => {
     if (!pendingDetailFocus.current) return;
@@ -100,7 +139,12 @@ export function InteractiveWorkspace({ demo }: { demo: SiteCopy["demo"] }) {
   }
 
   return (
-    <section className="workspace-demo" id="workflow" aria-label={demo.name}>
+    <section
+      className="workspace-demo"
+      id="workflow"
+      aria-label={demo.name}
+      ref={root}
+    >
       <AppShell
         sidebar={
           <Sidebar>
@@ -169,7 +213,6 @@ export function InteractiveWorkspace({ demo }: { demo: SiteCopy["demo"] }) {
                   }}
                 >
                   <RotateIcon className="ui-icon" />
-                  <span>{demo.reset}</span>
                 </Button>
               </>
             }
@@ -325,10 +368,6 @@ export function InteractiveWorkspace({ demo }: { demo: SiteCopy["demo"] }) {
           </p>
         </div>
       </AppShell>
-      <div className="workspace-caption">
-        <span>{demo.preview}</span>
-        <span>{demo.hint}</span>
-      </div>
     </section>
   );
 }

@@ -14,6 +14,7 @@ export const es: SiteCopy = {
     language: "Cambiar idioma",
     theme: "Tema oscuro",
     skip: "Ir al contenido",
+    cta: "Empezar",
   },
   hero: {
     title: "Un tablero para personas y agentes.",
@@ -32,8 +33,6 @@ export const es: SiteCopy = {
     inbox: "Bandeja",
     fleet: "Máquinas",
     files: "Space Files",
-    preview: "Demo interactiva",
-    hint: "Abre una tarjeta o aprueba la propuesta para ver qué ocurre después.",
     reset: "Reiniciar demo",
     resetMessage:
       "Se reinició la demo. La propuesta está pendiente de aprobación.",
@@ -178,8 +177,6 @@ export const es: SiteCopy = {
   },
   deploy: {
     title: "Dos formas de usar OwlSpace.",
-    status:
-      "OwlSpace está en desarrollo. El diseño y el código ya son públicos.",
     self: {
       title: "Alojamiento propio",
       text: "Despliega OwlSpace para una organización en tu infraestructura, con espacios privados y compartidos.",
@@ -190,6 +187,7 @@ export const es: SiteCopy = {
     },
     soon: "Próximamente",
   },
+  finale: { title: "Suma tus agentes al tablero." },
   footer: {
     by: "Creado por",
     design: "Sistema de diseño",
