@@ -13,6 +13,7 @@ description: Build and refine frontend pages and interactions with strong visual
 - For multilingual `site/` changes, verify layout resilience across all 5 locales (`en`, `zh`, `ja`, `pt-br`, `es`)—watch for German/Spanish/Portuguese label wrapping and CJK line-height balance.
 - Consider the complete affected interaction, including entry points, keyboard focus, hover/active states, and error or empty states.
 - Open the rendered page in a real browser (both light and dark themes, desktop and mobile viewports where relevant) and fix obvious rough edges before handing off.
+- When opening or updating a PR with visible `site/` or `web/` changes, include crisp before/after or desktop/mobile screenshots (plus the live `preview.owlspace.app` URL for `site/` changes) in the PR description per [CONTRIBUTING.md](../../../CONTRIBUTING.md#visuals-diagrams-and-ui-screenshots); never commit temporary review screenshots into Git.
 - Keep validation proportional under [CONTRIBUTING.md](../../../CONTRIBUTING.md#local-validation) (`make site-check` and `make site-build` for `site/`). Reuse passing checks and avoid adding tests that merely mirror CSS classes.
 
 Work directly toward a polished result and a prompt handoff. State what changed and any material validation limitation briefly.
