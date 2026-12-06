@@ -1,0 +1,15 @@
+[package]
+name = "owlspace-types"
+version = "0.0.0-dev"
+edition.workspace = true
+license = "BSD-3-Clause"
+repository.workspace = true
+description = "Public and internal HTTP DTOs, WebSocket envelopes, and OpenAPI contracts for OwlSpace"
+
+[lints]
+workspace = true
+
+[dependencies]
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.151"
+utoipa = "5.5.0"

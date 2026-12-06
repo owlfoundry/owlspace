@@ -1,0 +1,38 @@
+{
+  "name": "@owlspace/web",
+  "version": "0.0.0-dev",
+  "private": true,
+  "description": "Embedded same-origin PWA for OwlSpace",
+  "license": "AGPL-3.0-only",
+  "type": "module",
+  "packageManager": "pnpm@11.20.0",
+  "scripts": {
+    "contracts:export": "mkdir -p ../../../target/openapi && cargo run --quiet --locked --manifest-path ../../../Cargo.toml --package owlspace-types --bin export-openapi -- browser ../../../target/openapi/browser.json",
+    "contracts:generate": "pnpm run contracts:export && node scripts/generate-contracts.mjs --write",
+    "contracts:check": "pnpm run contracts:export && node scripts/generate-contracts.mjs --check",
+    "dev": "vite",
+    "build": "vite build",
+    "lint": "eslint . --max-warnings 0",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "typecheck": "tsc --noEmit",
+    "check": "pnpm run lint && pnpm run format:check && pnpm run typecheck"
+  },
+  "dependencies": {
+    "openapi-fetch": "0.17.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@eslint/js": "10.0.1",
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.3.0",
+    "@typescript-eslint/parser": "8.74.0",
+    "@vitejs/plugin-react": "6.0.1",
+    "eslint": "10.16.0",
+    "openapi-typescript": "7.13.0",
+    "prettier": "3.9.6",
+    "typescript": "6.0.3",
+    "vite": "8.0.11"
+  }
+}

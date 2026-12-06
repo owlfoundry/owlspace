@@ -12,21 +12,31 @@ Report vulnerabilities privately using [SECURITY.md](SECURITY.md). Follow the [c
 
 ## Local validation
 
-Install [pre-commit](https://pre-commit.com/#install) and Docker. Run `make install` once to install the Git hook and initialize its environments.
+Install [Rust](https://rustup.rs/) (pinned by `rust-toolchain.toml`), Node.js 24 with `pnpm@11.20.0`, [pre-commit](https://pre-commit.com/#install), and Docker. Run `make install` once to install Git hooks and fetch locked Rust and Node dependencies.
 
-| Command               | Purpose                                                                         |
-| --------------------- | ------------------------------------------------------------------------------- |
-| `make format`         | Apply fixes from the pre-commit hooks.                                          |
-| `make lint`           | Run pre-commit checks and validate relative Markdown links and heading anchors. |
-| `make lint-workflows` | Validate GitHub Actions workflows with actionlint in Docker.                    |
-| `make test-scripts`   | Run repository tooling script tests.                                            |
-| `make site-check`     | Run Astro typecheck, ESLint, and Prettier checks for `site/`.                   |
-| `make site-build`     | Build `site/` and dry-run validate the Cloudflare Worker bundle.                |
-| `make check`          | Run all repository, workflow, script, and public site checks together.          |
+| Command                | Purpose                                                                                            |
+| ---------------------- | -------------------------------------------------------------------------------------------------- |
+| `make format`          | Apply `cargo fmt --all` and pre-commit formatters.                                                 |
+| `make lint`            | Run pre-commit checks, private-key detection, rustfmt, and Markdown link checks.                   |
+| `make lint-workflows`  | Validate GitHub Actions workflows with actionlint in Docker.                                       |
+| `make test-scripts`    | Run repository tooling script tests.                                                               |
+| `make rust-check`      | Run `cargo fmt --check` and `cargo clippy --all-targets --all-features -D warnings`.               |
+| `make rust-test`       | Run Rust workspace unit and integration tests (Docker PostgreSQL optional).                        |
+| `make test-pg`         | Run Rust workspace tests with Docker PostgreSQL 17 required.                                       |
+| `make contracts`       | Export OpenAPI 3.1 contracts and regenerate `web/` and `worker/` TypeScript types.                 |
+| `make contracts-check` | Export OpenAPI 3.1 contracts and fail on TypeScript contract drift.                                |
+| `make deny`            | Run `cargo-deny` advisory, license, ban, and source checks (requires `cargo-deny`).                |
+| `make web-check`       | Run ESLint, Prettier, and strict `tsc` checks for `crates/owlspace-server/web/`.                   |
+| `make web-build`       | Build the embedded PWA Vite bundle.                                                                |
+| `make worker-check`    | Run ESLint, Prettier, and strict `tsc` checks for `deploy/cloudflare/worker/`.                     |
+| `make site-check`      | Run Astro typecheck, ESLint, and Prettier checks for `site/`.                                      |
+| `make site-build`      | Build `site/` and dry-run validate the Cloudflare Worker bundle.                                   |
+| `make dev-up`          | Start local PostgreSQL 17 (`dev/compose.yml`; override `OWLSPACE_DEV_POSTGRES_PORT` per worktree). |
+| `make check`           | Run all local repository, workflow, script, Rust lint, contract, PWA, Worker, and site checks.     |
 
 Stage new files before running the hooks so they see them. If a hook changes a file, review and stage the changes, then rerun the checks. Hooks check common file errors (including private keys) and run `cargo fmt --all` when a Rust file under `crates/` matches. `rumdl` formats Markdown and checks relative links and cross-file heading anchors across the repository.
 
-[Repository CI](.github/workflows/ci.yml) runs `make lint`, `make test-scripts`, and `make lint-workflows` for ready pull requests and pushes to `main`. [PR Title](.github/workflows/pr-title.yml) validates pull request titles against the Conventional Commit convention below on every pull request update. Check that changed Mermaid diagrams parse. Follow `.editorconfig` and `.rumdl.toml`, and preserve the license files verbatim.
+[Repository CI](.github/workflows/ci.yml) runs `make lint`, `make test-scripts`, and `make lint-workflows` for ready pull requests and pushes to `main`. [Rust Workspace](.github/workflows/rust.yml), [Embedded PWA](.github/workflows/web.yml), [Cloudflare Worker Adapter](.github/workflows/worker.yml), and [Site](.github/workflows/site.yml) run path-scoped checks for their respective surfaces, and [PR Title](.github/workflows/pr-title.yml) validates pull request titles against the Conventional Commit convention below on every pull request update. Check that changed Mermaid diagrams parse. Follow `.editorconfig` and `.rumdl.toml`, and preserve the license files verbatim.
 
 ## Writing issues and pull requests
 

@@ -1,0 +1,30 @@
+[package]
+name = "owlspace-server"
+version = "0.0.0-dev"
+edition.workspace = true
+license = "AGPL-3.0-only"
+repository.workspace = true
+description = "OwlSpace Rust Gateway, Core, scheduler, and embedded PWA server"
+
+[[bin]]
+name = "owlspace-server"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+axum = "0.8.9"
+clap = { version = "4.5.54", features = ["derive", "env", "string"] }
+owlspace-types = { version = "=0.0.0-dev", path = "../owlspace-types" }
+sqlx = { version = "0.9.0", default-features = false, features = ["migrate", "postgres", "runtime-tokio", "tls-rustls"] }
+thiserror = "2.0.18"
+tokio = { version = "1.53.1", features = ["macros", "net", "rt-multi-thread", "signal"] }
+tower-http = { version = "0.7.0", features = ["trace"] }
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.22", features = ["env-filter", "fmt"] }
+
+[dev-dependencies]
+serde_json = "1.0.151"
+testcontainers = "0.28.0"
+tower = { version = "0.5.3", features = ["util"] }

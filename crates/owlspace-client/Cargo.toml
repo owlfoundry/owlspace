@@ -1,0 +1,16 @@
+[package]
+name = "owlspace-client"
+version = "0.0.0-dev"
+edition.workspace = true
+license = "BSD-3-Clause"
+repository.workspace = true
+description = "Typed HTTP and WebSocket client for OwlSpace"
+
+[lints]
+workspace = true
+
+[dependencies]
+owlspace-types = { version = "=0.0.0-dev", path = "../owlspace-types" }
+reqwest = { version = "0.13.4", default-features = false, features = ["json", "rustls"] }
+thiserror = "2.0.18"
+url = "2.5.8"

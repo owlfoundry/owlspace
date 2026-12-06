@@ -1,0 +1,21 @@
+[package]
+name = "owlspace-cli"
+version = "0.0.0-dev"
+edition.workspace = true
+license = "BSD-3-Clause"
+repository.workspace = true
+description = "CLI, Machine daemon, and local MCP entrypoint for OwlSpace"
+
+[[bin]]
+name = "owlspace"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+clap = { version = "4.5.54", features = ["derive", "string"] }
+owlspace-client = { version = "=0.0.0-dev", path = "../owlspace-client" }
+owlspace-types = { version = "=0.0.0-dev", path = "../owlspace-types" }
+serde_json = "1.0.151"
+tokio = { version = "1.53.1", features = ["macros", "rt-multi-thread"] }
