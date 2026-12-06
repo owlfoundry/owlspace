@@ -22,6 +22,9 @@ on:
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+  WORKER_NAME: owlspace-site
+  PREVIEW_WARN_COUNT: "15"
+  PREVIEW_MAX_COUNT: "20"
 
 permissions:
   contents: read
@@ -90,6 +93,89 @@ jobs:
       contents: read
       pull-requests: write
     steps:
+      - name: Check preview quota
+        id: quota
+        working-directory: .
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          GH_TOKEN: ${{ github.token }}
+          BRANCH_NAME: ${{ github.ref_name }}
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          SHORT_SHA="${HEAD_SHA:0:7}"
+          RAW_ALIAS=$(printf '%s' "$BRANCH_NAME" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9]+/-/g; s/^-+//; s/-+$//')
+          if [ "${#RAW_ALIAS}" -gt 38 ]; then
+            HASH=$(printf '%s' "$BRANCH_NAME" | sha256sum | cut -c1-6)
+            ALIAS="${RAW_ALIAS:0:31}-${HASH}"
+          else
+            ALIAS="${RAW_ALIAS}"
+          fi
+
+          LIST_RESP=$(curl -sSf \
+            "https://api.cloudflare.com/client/v4/accounts/${CLOUDFLARE_ACCOUNT_ID}/workers/workers/${WORKER_NAME}/previews?per_page=1" \
+            -H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}")
+          ACTIVE_COUNT=$(printf '%s' "$LIST_RESP" | jq -r '.result_info.total_count // (.result | length)')
+
+          EXIST_CODE=$(curl -sS -o /dev/null -w "%{http_code}" \
+            "https://api.cloudflare.com/client/v4/accounts/${CLOUDFLARE_ACCOUNT_ID}/workers/workers/${WORKER_NAME}/previews/${ALIAS}" \
+            -H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}")
+
+          if [ "$EXIST_CODE" = "200" ]; then
+            ALREADY_EXISTS="true"
+            PROJECTED_COUNT="$ACTIVE_COUNT"
+          elif [ "$EXIST_CODE" = "404" ]; then
+            ALREADY_EXISTS="false"
+            PROJECTED_COUNT=$((ACTIVE_COUNT + 1))
+          else
+            echo "Failed to inspect preview '${ALIAS}' (HTTP ${EXIST_CODE})" >&2
+            exit 1
+          fi
+
+          echo "Preview quota check: active=${ACTIVE_COUNT}, already_exists=${ALREADY_EXISTS}, limit=${PREVIEW_MAX_COUNT}, warn=${PREVIEW_WARN_COUNT}"
+
+          if [ "$ALREADY_EXISTS" = "false" ] && [ "$ACTIVE_COUNT" -ge "$PREVIEW_MAX_COUNT" ]; then
+            MARKER="<!-- owlspace-site-preview -->"
+            BODY=$(cat <<EOF
+          ${MARKER}
+          ### Cloudflare Workers Branch Preview Blocked (Quota Reached)
+
+          - **Branch:** \`${BRANCH_NAME}\` (\`${SHORT_SHA}\`)
+          - **Active Previews:** \`${ACTIVE_COUNT} / ${PREVIEW_MAX_COUNT}\` (guardrail cap before Cloudflare's 100-preview limit)
+
+          > [!CAUTION]
+          > Creating a new preview was blocked because the active preview guardrail cap (\`${PREVIEW_MAX_COUNT}\`) has been reached. Delete stale branches or run the **Site Preview Cleanup** workflow manually via \`workflow_dispatch\`, then re-run this job. Existing branch previews can still update normally.
+          EOF
+            )
+
+            printf '%s\n' "$BODY" >> "$GITHUB_STEP_SUMMARY"
+
+            PR_NUMBER=$(gh api -X GET "repos/${GITHUB_REPOSITORY}/pulls" \
+              -f state=open \
+              -f head="${GITHUB_REPOSITORY_OWNER}:${BRANCH_NAME}" \
+              --jq '.[0].number // empty' || true)
+
+            if [ -n "$PR_NUMBER" ]; then
+              EXISTING_ID=$(gh api "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" \
+                --jq ".[] | select(.body | contains(\"${MARKER}\")) | .id" | head -n 1 || true)
+              if [ -n "$EXISTING_ID" ]; then
+                gh api -X PATCH "repos/${GITHUB_REPOSITORY}/issues/comments/${EXISTING_ID}" -f body="$BODY" >/dev/null
+              else
+                gh api -X POST "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" -f body="$BODY" >/dev/null
+              fi
+            fi
+
+            echo "::error::Active Cloudflare Worker Previews (${ACTIVE_COUNT}) reached the cap (${PREVIEW_MAX_COUNT}). Clean up stale previews before creating a new one."
+            exit 1
+          fi
+
+          {
+            echo "alias=${ALIAS}"
+            echo "short_sha=${SHORT_SHA}"
+            echo "projected_count=${PROJECTED_COUNT}"
+          } >> "$GITHUB_OUTPUT"
+
       - name: Checkout
         uses: actions/checkout@v6
         with:
@@ -122,18 +208,10 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           BRANCH_NAME: ${{ github.ref_name }}
-          HEAD_SHA: ${{ github.sha }}
+          ALIAS: ${{ steps.quota.outputs.alias }}
+          SHORT_SHA: ${{ steps.quota.outputs.short_sha }}
         run: |
           set -euo pipefail
-          SHORT_SHA="${HEAD_SHA:0:7}"
-          RAW_ALIAS=$(printf '%s' "$BRANCH_NAME" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9]+/-/g; s/^-+//; s/-+$//')
-          if [ "${#RAW_ALIAS}" -gt 38 ]; then
-            HASH=$(printf '%s' "$BRANCH_NAME" | sha256sum | cut -c1-6)
-            ALIAS="${RAW_ALIAS:0:31}-${HASH}"
-          else
-            ALIAS="${RAW_ALIAS}"
-          fi
-
           RAW_OUTPUT=$(pnpm exec wrangler preview \
             --config wrangler.jsonc \
             --name "${ALIAS}" \
@@ -157,10 +235,8 @@ jobs:
           fi
 
           {
-            echo "alias=${ALIAS}"
             echo "preview_url=${PREVIEW_URL}"
             echo "deployment_url=${DEPLOYMENT_URL}"
-            echo "short_sha=${SHORT_SHA}"
           } >> "$GITHUB_OUTPUT"
 
       - name: Publish preview summary and update open PR comment
@@ -169,10 +245,22 @@ jobs:
           BRANCH_NAME: ${{ github.ref_name }}
           PREVIEW_URL: ${{ steps.upload.outputs.preview_url }}
           DEPLOYMENT_URL: ${{ steps.upload.outputs.deployment_url }}
-          SHORT_SHA: ${{ steps.upload.outputs.short_sha }}
+          SHORT_SHA: ${{ steps.quota.outputs.short_sha }}
+          ACTIVE_COUNT: ${{ steps.quota.outputs.projected_count }}
         run: |
           set -euo pipefail
           MARKER="<!-- owlspace-site-preview -->"
+          WARNING_BLOCK=""
+          if [ "$ACTIVE_COUNT" -ge "$PREVIEW_WARN_COUNT" ]; then
+            WARNING_BLOCK=$(cat <<EOF
+
+          > [!WARNING]
+          > Active previews reached \`${ACTIVE_COUNT} / ${PREVIEW_MAX_COUNT}\`. Delete stale branches or run **Site Preview Cleanup** (\`workflow_dispatch\`) before hitting the cap.
+          EOF
+            )
+            echo "::warning::Active Cloudflare Worker Previews reached ${ACTIVE_COUNT}/${PREVIEW_MAX_COUNT}."
+          fi
+
           BODY=$(cat <<EOF
           ${MARKER}
           ### Cloudflare Workers Branch Preview Ready
@@ -180,7 +268,8 @@ jobs:
           - **Branch:** \`${BRANCH_NAME}\` (\`${SHORT_SHA}\`)
           - **Preview URL:** ${PREVIEW_URL}
           - **Immutable Deployment URL:** ${DEPLOYMENT_URL}
-          - **Locales:** [EN](${PREVIEW_URL}/) · [中文](${PREVIEW_URL}/zh/) · [日本語](${PREVIEW_URL}/ja/) · [PT-BR](${PREVIEW_URL}/pt-br/) · [ES](${PREVIEW_URL}/es/)
+          - **Active Previews:** \`${ACTIVE_COUNT} / ${PREVIEW_MAX_COUNT}\`
+          - **Locales:** [EN](${PREVIEW_URL}/) · [中文](${PREVIEW_URL}/zh/) · [日本語](${PREVIEW_URL}/ja/) · [PT-BR](${PREVIEW_URL}/pt-br/) · [ES](${PREVIEW_URL}/es/)${WARNING_BLOCK}
 
           Production (\`owlspace.app\`) is unaffected until this branch is squash-merged to \`main\`. This preview is removed automatically when the branch is deleted or after 7 days of inactivity; push a new \`site/\` commit or trigger \`Site\` via \`workflow_dispatch\` on this branch to recreate it anytime.
           EOF
