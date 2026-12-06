@@ -43,9 +43,39 @@ Stage new files before running the hooks so they see them. If a hook changes a f
 
 ## Writing issues and pull requests
 
-Lead with the scenario, observed problem, and impact. For a bug, include the smallest reproduction, expected behavior, and affected revision or release. For a proposal, describe the desired outcome, constraints, and relevant alternatives. Keep credentials and private data out of logs, examples, and attachments.
+Agents must follow the writing guidance in this section when drafting or updating Issue and PR titles and bodies. Human contributors may adapt it at their discretion; existing contribution and validation gates still apply.
 
-In a pull request, explain the resulting behavior, link the issue when applicable, and report the checks run and any meaningful gaps. Call out changes to compatibility, security, and operations. Add a small Mermaid diagram when it explains the change more clearly than prose.
+Before creating an Issue through browser, CLI (`gh issue create`), or API, read the applicable template under [`.github/ISSUE_TEMPLATE/`](.github/ISSUE_TEMPLATE/) and follow its structure explicitly rather than substituting commit or PR title conventions.
+
+Start the opening description (the Issue problem field or PR `## Summary`) with a concise explanation that a reader unfamiliar with prior discussion can understand immediately: the triggering scenario, the problem and its impact, and the desired or resulting before/after behavior.
+
+- In Issues, distinguish observed behavior, desired outcomes, and proposed solutions or open decisions. Label uncertain causes and proposed flows explicitly.
+- In PRs, explain final before/after behavior and material authority, wire compatibility, storage, security, or deployment effects. Keep the description and visuals aligned with the final diff as scope changes. Avoid work logs or file inventories as substitutes for explaining the change.
+- For PR validation, briefly explain how changed behavior was verified (focused regression tests, real PostgreSQL 17 or browser checks, and material gaps or known limitations). Use GitHub Checks as the source of routine CI, formatting, and hook status instead of pasting routine CI logs into the body; include exact commands only when helpful for reproduction or review.
+- Keep credentials and private data out of logs, screenshots, examples, and attachments.
+
+### Visuals, diagrams, and UI screenshots
+
+Choose the smallest view that makes the change immediately scannable; simple fixes need only a short paragraph:
+
+- **Architecture, protocol, and state flows:** Add a focused GitHub-native `mermaid` diagram showing only the participants, steps, or states needed to understand the change. Keep facts separate from proposals.
+- **Visible UI changes (`crates/owlspace-server/web/` or `site/`):** Attach before/after screenshots (or desktop and mobile screenshots, plus light/dark theme views when visual styling changes) directly in the PR description using a compact Markdown table, and include the live `https://<branch-alias>.preview.owlspace.app` preview URL when `site/` changes. Attach review screenshots through GitHub PR uploads or links rather than committing temporary image files to Git.
+- **Local contract or matrix comparisons:** Use a short `diff` snippet, table, or shallow tree when comparing defaults, endpoints, or options.
+
+Place each visual next to the brief prose it supports, and scale detail to the change rather than filling every format.
+
+### PR labels
+
+[PR Labels](.github/workflows/pr-labels.yml) automatically adds changelog labels when a PR is opened or marked ready for review (metadata-only, without checking out PR code):
+
+| Title type                                          | Label           |
+| --------------------------------------------------- | --------------- |
+| `feat`, `perf`                                      | `enhancement`   |
+| `fix`, `revert`                                     | `bug`           |
+| `docs`                                              | `documentation` |
+| `chore`, `refactor`, `test`, `ci`, `build`, `style` | `chore`         |
+
+A `!` in the title or a `BREAKING CHANGE:` / `BREAKING-CHANGE:` footer adds `breaking-change`. Existing category labels are preserved on later edits; if a PR's scope changes, adjust labels directly with `gh pr edit` so generated release notes classify it accurately. Use `skip-changelog` only for non-breaking PRs that should be omitted from release notes; breaking changes are always retained.
 
 ### Commit and squash titles
 
@@ -55,12 +85,22 @@ Use Conventional Commit syntax for commit subjects and the pull request title us
 <type>(<scope>[+<scope>...])[!]: <summary>
 ```
 
-Scopes: `server`, `cli`, `types`, `client`, `web`, `site`, `worker`, `spec`, `docs`, `repo`, and `all`. Use `+` for a change spanning specific scopes, `all` for a genuinely repository-wide change, and `!` for a breaking change. Start the summary with a lowercase verb and omit the final period.
+Scopes: `server`, `cli`, `types`, `client`, `web`, `site`, `worker`, `spec`, `docs`, `repo`, and `all`. Use `+` for a change spanning specific scopes, `all` for a genuinely repository-wide change, and `!` for a breaking change. Start the summary with a lowercase verb and omit the final period. Write outcome-led summaries that read cleanly as standalone changelog bullets rather than editing activity or vague verbs (`refine`, `align`, `simplify`).
 
 ```text
 fix(server+worker): preserve earlier scheduler alarms
 chore(repo): add repository contribution checks
 ```
+
+### Agent attribution
+
+Do not add an agent as a Git `Co-authored-by:` commit trailer. If an agent materially wrote or modified changes in a PR, begin the PR body with a visible Markdown blockquote before `## Summary` naming the agent tool, exact model ID, and responsible human GitHub username:
+
+```markdown
+> This pull request includes changes prepared by <agent tool> using `<model ID>` on behalf of @<human GitHub username>.
+```
+
+Confirm unknown tool or model details instead of guessing. The PR checklist records whether the human author has reviewed and understood the changes.
 
 ## Specification and documentation
 

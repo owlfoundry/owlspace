@@ -40,7 +40,7 @@ OwlSpace coordinates humans and their existing agents across Machines. A Thin We
 
 ### Changes
 
-Read the owning specification and relevant engineering guidance before changing a contract. Update affected documentation and validation together. Keep proposals and unresolved design questions separate from accepted specifications.
+Read the owning specification and relevant engineering guidance before changing a contract. Update affected documentation and validation together. Keep proposals and unresolved design questions separate from accepted specifications. When drafting or updating Issue and PR titles and bodies, follow [Writing issues and pull requests](CONTRIBUTING.md#writing-issues-and-pull-requests).
 
 ### Checks
 
