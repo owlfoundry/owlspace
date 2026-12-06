@@ -2,6 +2,8 @@ name: Site Preview Cleanup
 
 on:
   delete:
+  pull_request_target:
+    types: [closed, converted_to_draft]
   schedule:
     - cron: "17 4 * * *"
   workflow_dispatch:
@@ -23,18 +25,31 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  cleanup-deleted-branch:
-    name: Delete preview for removed branch
+  cleanup-preview:
+    name: Delete preview on branch removal, PR close, or draft
     if: >-
-      github.event_name == 'delete' &&
-      github.event.ref_type == 'branch' &&
       (
-        startsWith(github.event.ref, 'preview/') ||
-        startsWith(github.event.ref, 'feat/') ||
-        startsWith(github.event.ref, 'fix/') ||
-        startsWith(github.event.ref, 'docs/') ||
-        startsWith(github.event.ref, 'ci/') ||
-        startsWith(github.event.ref, 'chore/')
+        github.event_name == 'delete' &&
+        github.event.ref_type == 'branch' &&
+        (
+          startsWith(github.event.ref, 'preview/') ||
+          startsWith(github.event.ref, 'feat/') ||
+          startsWith(github.event.ref, 'fix/') ||
+          startsWith(github.event.ref, 'docs/') ||
+          startsWith(github.event.ref, 'ci/') ||
+          startsWith(github.event.ref, 'chore/')
+        )
+      ) || (
+        github.event_name == 'pull_request_target' &&
+        github.event.pull_request.head.repo.full_name == github.repository &&
+        (
+          startsWith(github.event.pull_request.head.ref, 'preview/') ||
+          startsWith(github.event.pull_request.head.ref, 'feat/') ||
+          startsWith(github.event.pull_request.head.ref, 'fix/') ||
+          startsWith(github.event.pull_request.head.ref, 'docs/') ||
+          startsWith(github.event.pull_request.head.ref, 'ci/') ||
+          startsWith(github.event.pull_request.head.ref, 'chore/')
+        )
       )
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -42,19 +57,31 @@ jobs:
     permissions:
       contents: read
       deployments: write
+      pull-requests: write
     steps:
-      - name: Delete Cloudflare Worker preview for deleted branch
+      - name: Delete Cloudflare Worker preview
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           GH_TOKEN: ${{ github.token }}
-          DELETED_BRANCH: ${{ github.event.ref }}
+          EVENT_NAME: ${{ github.event_name }}
+          PR_ACTION: ${{ github.event.action }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          TARGET_BRANCH: ${{ github.event_name == 'delete' && github.event.ref || github.event.pull_request.head.ref }}
         run: |
           set -euo pipefail
 
-          RAW_ALIAS=$(printf '%s' "$DELETED_BRANCH" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9]+/-/g; s/^-+//; s/-+$//')
+          if [ "$EVENT_NAME" = "delete" ]; then
+            REASON="branch deleted"
+          elif [ "$PR_ACTION" = "converted_to_draft" ]; then
+            REASON="PR #${PR_NUMBER} converted to draft"
+          else
+            REASON="PR #${PR_NUMBER} closed"
+          fi
+
+          RAW_ALIAS=$(printf '%s' "$TARGET_BRANCH" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9]+/-/g; s/^-+//; s/-+$//')
           if [ "${#RAW_ALIAS}" -gt 38 ]; then
-            HASH=$(printf '%s' "$DELETED_BRANCH" | sha256sum | cut -c1-6)
+            HASH=$(printf '%s' "$TARGET_BRANCH" | sha256sum | cut -c1-6)
             ALIAS="${RAW_ALIAS:0:31}-${HASH}"
           else
             ALIAS="${RAW_ALIAS}"
@@ -65,23 +92,27 @@ jobs:
             "https://api.cloudflare.com/client/v4/accounts/${CLOUDFLARE_ACCOUNT_ID}/workers/workers/${WORKER_NAME}/previews/${ALIAS}" \
             -H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}")
 
+          DELETED="false"
           case "$HTTP_CODE" in
             200|204)
-              echo "Deleted Cloudflare Worker preview '${ALIAS}' for branch '${DELETED_BRANCH}'."
+              DELETED="true"
+              echo "Deleted Cloudflare Worker preview '${ALIAS}' for branch '${TARGET_BRANCH}' (${REASON})."
               cat <<EOF >> "$GITHUB_STEP_SUMMARY"
           ### Preview Deleted
 
-          - **Branch:** \`${DELETED_BRANCH}\`
+          - **Branch:** \`${TARGET_BRANCH}\`
           - **Preview slug:** \`${ALIAS}\`
+          - **Reason:** ${REASON}
           EOF
               ;;
             404)
-              echo "No Cloudflare Worker preview '${ALIAS}' existed for branch '${DELETED_BRANCH}' (skipped)."
+              echo "No Cloudflare Worker preview '${ALIAS}' existed for branch '${TARGET_BRANCH}' (${REASON}; skipped)."
               cat <<EOF >> "$GITHUB_STEP_SUMMARY"
           ### Preview Cleanup Skipped
 
-          - **Branch:** \`${DELETED_BRANCH}\`
-          - **Preview slug:** \`${ALIAS}\` (not found — likely no \`site/\` preview existed)
+          - **Branch:** \`${TARGET_BRANCH}\`
+          - **Preview slug:** \`${ALIAS}\` (not found — likely already removed or no \`site/\` preview existed)
+          - **Reason:** ${REASON}
           EOF
               ;;
             *)
@@ -94,14 +125,34 @@ jobs:
           # Deactivate matching GitHub site-preview deployments for this branch
           DEPLOYMENT_IDS=$(gh api -X GET "repos/${GITHUB_REPOSITORY}/deployments" \
             -f environment="site-preview" \
-            -f ref="$DELETED_BRANCH" \
+            -f ref="$TARGET_BRANCH" \
             --jq '.[].id' || true)
 
           for DEPLOY_ID in $DEPLOYMENT_IDS; do
             gh api -X POST "repos/${GITHUB_REPOSITORY}/deployments/${DEPLOY_ID}/statuses" \
               -f state="inactive" \
-              -f description="Branch deleted; Cloudflare preview removed." >/dev/null || true
+              -f description="Cloudflare preview removed (${REASON})." >/dev/null || true
           done
+
+          # If triggered by PR close/draft and a sticky preview comment exists, update it so no stale link remains
+          if [ "$EVENT_NAME" = "pull_request_target" ] && [ -n "$PR_NUMBER" ]; then
+            MARKER="<!-- owlspace-site-preview -->"
+            EXISTING_ID=$(gh api "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" \
+              --jq ".[] | select(.body | contains(\"${MARKER}\")) | .id" | head -n 1 || true)
+            if [ -n "$EXISTING_ID" ] && [ "$DELETED" = "true" ]; then
+              COMMENT_BODY=$(cat <<EOF
+          ${MARKER}
+          ### Cloudflare Workers Branch Preview Removed
+
+          - **Branch:** \`${TARGET_BRANCH}\`
+          - **Reason:** ${REASON}
+
+          Push a new \`site/\` commit after marking this PR ready for review (or trigger \`Site\` via \`workflow_dispatch\` on this branch) to recreate the preview anytime.
+          EOF
+              )
+              gh api -X PATCH "repos/${GITHUB_REPOSITORY}/issues/comments/${EXISTING_ID}" -f body="$COMMENT_BODY" >/dev/null || true
+            fi
+          fi
 
   gc-stale-previews:
     name: Sweep orphaned and expired previews
