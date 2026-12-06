@@ -92,7 +92,7 @@ When triggered:
 
 2. **Native Binaries & Cache Reuse:** Compiles `owlspace` and `owlspace-server` natively on `ubuntu-24.04` (`x86_64`), `ubuntu-24.04-arm` (`aarch64`), `macos-15` (`aarch64`), and `windows-2025` (`x86_64`), reusing warmed `main` Cargo release caches (`Swatinem/rust-cache`). Linux `amd64` also exports exact-version Browser and Internal OpenAPI 3.1 JSON files.
 
-3. **crates.io Publication:** Publishes in dependency order (`owlspace-types` -> `owlspace-client` -> `owlspace-cli` -> `owlspace-server`) through the protected `release` GitHub Environment (`CARGO_REGISTRY_TOKEN`, restricted to `release/v*` branches and `v*` tags). Publication is checksum-idempotent on reruns. After initial crate creation, crates.io Trusted Publishing (OIDC) can be enabled per crate on crates.io to replace the static token.
+3. **crates.io Publication:** Publishes in dependency order (`owlspace-types` -> `owlspace-client` -> `owlspace-cli` -> `owlspace-server`) using crates.io Trusted Publishing (OIDC via `rust-lang/crates-io-auth-action@v1`) inside the protected `release` GitHub Environment (restricted to `release/v*` branches and `v*` tags), with zero long-lived registry secrets. Publication is checksum-idempotent on reruns.
 
 4. **Container Images (`ghcr.io/owlfoundry/owlspace`):** Packages the already-compiled native Linux `amd64` and `arm64` binaries into a non-root `debian:bookworm-slim` image with `tini` (zero Rust compilation under QEMU), smoke-tests against PostgreSQL 17, and pushes `<version>` (plus `latest` for stable releases; release candidates never advance `latest`). Pushes to `main` touching Rust or Docker inputs publish `ghcr.io/owlfoundry/owlspace:dev` via [Development Images](.github/workflows/images.yml).
 
