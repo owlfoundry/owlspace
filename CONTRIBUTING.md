@@ -19,10 +19,14 @@ Install [pre-commit](https://pre-commit.com/#install) and Docker. Run `make inst
 | `make format`         | Apply fixes from the pre-commit hooks.                                          |
 | `make lint`           | Run pre-commit checks and validate relative Markdown links and heading anchors. |
 | `make lint-workflows` | Validate GitHub Actions workflows with actionlint in Docker.                    |
+| `make test-scripts`   | Run repository tooling script tests.                                            |
+| `make site-check`     | Run Astro typecheck, ESLint, and Prettier checks for `site/`.                   |
+| `make site-build`     | Build `site/` and dry-run validate the Cloudflare Worker bundle.                |
+| `make check`          | Run all repository, workflow, script, and public site checks together.          |
 
-Stage new files before running the hooks so they see them. If a hook changes a file, review and stage the changes, then rerun the checks. Hooks check common file errors and run `cargo fmt --all` when a Rust file under `crates/` matches. `rumdl` formats Markdown and checks relative links and cross-file heading anchors across the repository.
+Stage new files before running the hooks so they see them. If a hook changes a file, review and stage the changes, then rerun the checks. Hooks check common file errors (including private keys) and run `cargo fmt --all` when a Rust file under `crates/` matches. `rumdl` formats Markdown and checks relative links and cross-file heading anchors across the repository.
 
-[Repository CI](.github/workflows/ci.yml) runs `make lint` and `make lint-workflows` for ready pull requests and pushes to `main`. Check that changed Mermaid diagrams parse. Follow `.editorconfig` and `.rumdl.toml`, and preserve the license files verbatim.
+[Repository CI](.github/workflows/ci.yml) runs `make lint`, `make test-scripts`, and `make lint-workflows` for ready pull requests and pushes to `main`. [PR Title](.github/workflows/pr-title.yml) validates pull request titles against the Conventional Commit convention below on every pull request update. Check that changed Mermaid diagrams parse. Follow `.editorconfig` and `.rumdl.toml`, and preserve the license files verbatim.
 
 ## Writing issues and pull requests
 

@@ -55,6 +55,9 @@ jobs:
       - name: Run repository lint checks
         run: make lint
 
+      - name: Run repository script tests
+        run: make test-scripts
+
   workflows:
     name: GitHub Actions
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false

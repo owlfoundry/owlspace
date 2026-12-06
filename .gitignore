@@ -2,6 +2,11 @@
 /target/
 *.rs.bk
 
+# Python
+__pycache__/
+*.py[cod]
+.ruff_cache/
+
 # Node.js, PWA, Astro, and Wrangler
 node_modules/
 .astro/
