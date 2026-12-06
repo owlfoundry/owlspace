@@ -100,11 +100,35 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
           BRANCH_NAME: ${{ github.ref_name }}
           HEAD_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
           SHORT_SHA="${HEAD_SHA:0:7}"
+
+          # Skip automatic preview creation on push while the branch's PR is marked Draft
+          # (explicit workflow_dispatch still deploys on demand)
+          if [ "$EVENT_NAME" = "push" ]; then
+            DRAFT_PR=$(gh api -X GET "repos/${GITHUB_REPOSITORY}/pulls" \
+              -f state=open \
+              -f head="${GITHUB_REPOSITORY_OWNER}:${BRANCH_NAME}" \
+              --jq '.[] | select(.draft == true) | .number' | head -n 1 || true)
+            if [ -n "$DRAFT_PR" ]; then
+              echo "Skipping preview deployment because PR #${DRAFT_PR} is marked as Draft."
+              cat <<EOF >> "$GITHUB_STEP_SUMMARY"
+          ### Preview Skipped (Draft PR)
+
+          - **Branch:** \`${BRANCH_NAME}\` (\`${SHORT_SHA}\`)
+          - **Pull Request:** #${DRAFT_PR} (Draft)
+
+          Mark the PR ready for review and push a commit (or trigger \`Site\` via \`workflow_dispatch\`) to create a preview.
+          EOF
+              echo "skip=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
+
           RAW_ALIAS=$(printf '%s' "$BRANCH_NAME" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9]+/-/g; s/^-+//; s/-+$//')
           if [ "${#RAW_ALIAS}" -gt 38 ]; then
             HASH=$(printf '%s' "$BRANCH_NAME" | sha256sum | cut -c1-6)
@@ -171,39 +195,47 @@ jobs:
           fi
 
           {
+            echo "skip=false"
             echo "alias=${ALIAS}"
             echo "short_sha=${SHORT_SHA}"
             echo "projected_count=${PROJECTED_COUNT}"
           } >> "$GITHUB_OUTPUT"
 
       - name: Checkout
+        if: steps.quota.outputs.skip != 'true'
         uses: actions/checkout@v6
         with:
           persist-credentials: false
 
       - name: Set up Node.js
+        if: steps.quota.outputs.skip != 'true'
         uses: actions/setup-node@v6
         with:
           node-version: "24"
 
       - name: Install pnpm
+        if: steps.quota.outputs.skip != 'true'
         run: npm install --global pnpm@11.20.0
 
       - name: Install locked dependencies
+        if: steps.quota.outputs.skip != 'true'
         run: pnpm install --frozen-lockfile
 
       - name: Download site artifact
+        if: steps.quota.outputs.skip != 'true'
         uses: actions/download-artifact@v8
         with:
           name: owlspace-site
           path: site/dist
 
       - name: Disallow crawlers in preview robots.txt
+        if: steps.quota.outputs.skip != 'true'
         run: |
           printf 'User-agent: *\nDisallow: /\n' > dist/robots.txt
 
       - name: Deploy Cloudflare Worker branch preview
         id: upload
+        if: steps.quota.outputs.skip != 'true'
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
@@ -240,6 +272,7 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
       - name: Publish preview summary and update open PR comment
+        if: steps.quota.outputs.skip != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           BRANCH_NAME: ${{ github.ref_name }}
@@ -271,7 +304,7 @@ jobs:
           - **Active Previews:** \`${ACTIVE_COUNT} / ${PREVIEW_MAX_COUNT}\`
           - **Locales:** [EN](${PREVIEW_URL}/) · [中文](${PREVIEW_URL}/zh/) · [日本語](${PREVIEW_URL}/ja/) · [PT-BR](${PREVIEW_URL}/pt-br/) · [ES](${PREVIEW_URL}/es/)${WARNING_BLOCK}
 
-          Production (\`owlspace.app\`) is unaffected until this branch is squash-merged to \`main\`. This preview is removed automatically when the branch is deleted or after 7 days of inactivity; push a new \`site/\` commit or trigger \`Site\` via \`workflow_dispatch\` on this branch to recreate it anytime.
+          Production (\`owlspace.app\`) is unaffected until this branch is squash-merged to \`main\`. This preview is removed automatically when the PR is closed/converted to draft, the branch is deleted, or after 7 days of inactivity; push a new \`site/\` commit or trigger \`Site\` via \`workflow_dispatch\` on this branch to recreate it anytime.
           EOF
           )
 
