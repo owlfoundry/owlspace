@@ -1,0 +1,167 @@
+---
+import type { SiteCopy } from "../i18n";
+import { DemoIcon, DemoPerson } from "./DemoVisuals";
+import { AgentBadge, BlockingGate, Card, Pill } from "./ui/Primitives";
+import { StatusIcon } from "./ui/StatusIcon";
+
+interface Props {
+  copy: SiteCopy;
+}
+const { copy } = Astro.props;
+const { demo, stories } = copy;
+const fleet = ["studio-laptop", "research-box", "spare-workstation"];
+---
+
+<div class="stories reading-shell" id="capabilities">
+  {Object.entries(stories).map(([key, story], index) => (
+    <section class="story editorial-row">
+      <div class="editorial-copy">
+        <p class="eyebrow">
+          <bdi dir="ltr">0{index + 1}</bdi>
+          <span aria-hidden="true"></span>
+          {story.label}
+        </p>
+        <h2>{story.title}</h2>
+        <p>{story.text}</p>
+        {key === "gate" && (
+          <a class="text-link" href="#workflow">
+            {stories.gate.demoLink}
+            <DemoIcon name="arrow" />
+          </a>
+        )}
+      </div>
+      <div class:list={["fragment", `fragment--${key}`]}>
+        {key === "assign" && (
+          <div class="fragment-window assignment-window">
+            <div class="fragment-title">
+              <DemoIcon name="board" />
+              {demo.board}
+            </div>
+            <div class="assignment-cards">
+              <Card identifier="PRD-08" title={demo.cards.release.title}>
+                <DemoPerson demo={demo} person="leo" />
+              </Card>
+              <Card identifier="RES-15" title={demo.cards.research.title}>
+                <AgentBadge
+                  mark="R"
+                  name="Scout"
+                  state="running"
+                  statusLabel={demo.agent.running}
+                />
+              </Card>
+            </div>
+            <div class="assignment-legend">
+              <span>{demo.kind.human}</span>
+              <span>{demo.kind.agent}</span>
+            </div>
+          </div>
+        )}
+        {key === "gate" && (
+          <div class="fragment-window gate-window">
+            <div class="fragment-title">
+              <DemoIcon name="inbox" />
+              {demo.inbox}
+              <Pill>1</Pill>
+            </div>
+            <div class="gate-example">
+              <bdi class="ui-id" dir="ltr">
+                MKT-21
+              </bdi>
+              <p class="fragment-card-heading">{demo.cards.campaign.title}</p>
+              <BlockingGate
+                label={demo.gate.label}
+                question={demo.gate.question}
+              >
+                <DemoPerson demo={demo} person="maya" />
+              </BlockingGate>
+            </div>
+          </div>
+        )}
+        {key === "dependencies" && (
+          <div class="fragment-window dependency-window">
+            <div class="dependency-item">
+              <StatusIcon kind="active" />
+              <div>
+                <bdi class="ui-id" dir="ltr">
+                  RES-15
+                </bdi>
+                <p>{demo.cards.research.title}</p>
+              </div>
+              <span class="dependency-board">{demo.otherBoard}</span>
+            </div>
+            <div class="dependency-line">
+              <DemoIcon name="link" />
+              {stories.dependencies.waitsFor}
+            </div>
+            <div class="dependency-item">
+              <StatusIcon kind="ready" />
+              <div>
+                <bdi class="ui-id" dir="ltr">
+                  OPS-24
+                </bdi>
+                <p>{demo.cards.report.title}</p>
+              </div>
+              <span class="dependency-board">{demo.board}</span>
+            </div>
+          </div>
+        )}
+        {key === "fleet" && (
+          <div class="fragment-window fleet-window">
+            <div class="fragment-title">
+              <DemoIcon name="fleet" />
+              {demo.fleet}
+            </div>
+            <ul>
+              {fleet.map((machine, idx) => (
+                <li>
+                  <DemoIcon name="fleet" />
+                  <div>
+                    <p>{stories.fleet.locations[idx]}</p>
+                    <bdi dir="ltr" class="ui-id">
+                      {machine}
+                    </bdi>
+                  </div>
+                  <Pill>
+                    {idx === 2 ? stories.fleet.offline : stories.fleet.online}
+                  </Pill>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+        {key === "files" && (
+          <div class="fragment-window files-window">
+            <div class="fragment-title">
+              <DemoIcon name="files" />
+              <bdi>{demo.files}</bdi>
+            </div>
+            <div class="file-path">
+              <bdi dir="ltr">space://fieldwork/campaign/</bdi>
+            </div>
+            <ul>
+              <li>
+                <DemoIcon name="file" />
+                <div>
+                  <bdi dir="ltr">campaign-brief.md</bdi>
+                  <span>{stories.files.pinned}</span>
+                </div>
+                <Pill>
+                  {stories.files.version} <bdi dir="ltr">3</bdi>
+                </Pill>
+              </li>
+              <li>
+                <DemoIcon name="file" />
+                <div>
+                  <bdi dir="ltr">interview-notes.md</bdi>
+                </div>
+                <Pill>
+                  {stories.files.version} <bdi dir="ltr">2</bdi>
+                </Pill>
+              </li>
+            </ul>
+          </div>
+        )}
+      </div>
+    </section>
+  ))}
+</div>

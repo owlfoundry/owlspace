@@ -302,7 +302,7 @@ jobs:
           - **Preview URL:** ${PREVIEW_URL}
           - **Immutable Deployment URL:** ${DEPLOYMENT_URL}
           - **Active Previews:** \`${ACTIVE_COUNT} / ${PREVIEW_MAX_COUNT}\`
-          - **Locales:** [EN](${PREVIEW_URL}/) · [中文](${PREVIEW_URL}/zh/) · [日本語](${PREVIEW_URL}/ja/) · [PT-BR](${PREVIEW_URL}/pt-br/) · [ES](${PREVIEW_URL}/es/)${WARNING_BLOCK}
+          - **Locales:** [EN](${PREVIEW_URL}/) · [简中](${PREVIEW_URL}/zh/) · [繁中](${PREVIEW_URL}/zh-tw/) · [日本語](${PREVIEW_URL}/ja/) · [한국어](${PREVIEW_URL}/ko/) · [ES](${PREVIEW_URL}/es/) · [PT-BR](${PREVIEW_URL}/pt-br/) · [FR](${PREVIEW_URL}/fr/) · [DE](${PREVIEW_URL}/de/) · [العربية](${PREVIEW_URL}/ar/)${WARNING_BLOCK}
 
           Production (\`owlspace.app\`) is unaffected until this branch is squash-merged to \`main\`. This preview is removed automatically when the PR is closed/converted to draft, the branch is deleted, or after 7 days of inactivity; push a new \`site/\` commit or trigger \`Site\` via \`workflow_dispatch\` on this branch to recreate it anytime.
           EOF

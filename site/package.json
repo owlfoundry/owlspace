@@ -8,7 +8,7 @@
   "packageManager": "pnpm@11.20.0",
   "scripts": {
     "dev": "astro dev",
-    "build": "astro build",
+    "build": "astro build && node scripts/check-output.mjs",
     "preview": "astro preview",
     "check": "pnpm check:types && pnpm lint && pnpm format:check",
     "check:types": "astro check",
@@ -33,6 +33,7 @@
     "@eslint/js": "^10.0.1",
     "@fontsource-variable/geist": "^5.3.0",
     "@fontsource-variable/geist-mono": "^5.3.0",
+    "@fontsource-variable/noto-sans-arabic": "^5.3.0",
     "@tailwindcss/vite": "^4.3.5",
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",

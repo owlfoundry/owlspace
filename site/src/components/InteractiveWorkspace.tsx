@@ -1,471 +1,334 @@
-import { useState } from "react";
-import type { DemoCardCopy, SiteCopy } from "../i18n/schema";
-import { RotateIcon, StatusIcon, type StatusKind } from "./Icons";
+import { useEffect, useRef, useState } from "react";
+import type { DemoCardKey, DemoColumn, SiteCopy } from "../i18n/schema";
+import { DemoIcon, DemoPerson } from "./DemoVisuals";
+import { RotateIcon } from "./Icons";
+import {
+  AgentBadge,
+  AppShell,
+  BlockingGate,
+  Button,
+  Card,
+  Column,
+  Pill,
+  Sidebar,
+  TopBar,
+} from "./ui/Primitives";
+import { StatusIcon } from "./ui/StatusIcon";
 
-type CardKey = "donePrereq" | "activeBuild" | "blockedGate" | "readyNext";
-type DemoTab = "board" | "fleet" | "fallback";
+const items = {
+  report: { id: "OPS-24", owner: "nora" },
+  outreach: { id: "MKT-19", owner: "maya" },
+  research: { id: "RES-15", owner: "scout", machine: "research-box" },
+  release: { id: "PRD-08", owner: "leo" },
+  campaign: {
+    id: "MKT-21",
+    owner: "scribe",
+    machine: "studio-laptop",
+    file: "campaign-brief.md",
+  },
+  interviews: { id: "RES-12", owner: "nora", file: "interview-notes.md" },
+  planning: { id: "OPS-18", owner: "scribe", machine: "studio-laptop" },
+  metrics: { id: "OPS-16", owner: "maya" },
+} as const;
 
-interface InteractiveWorkspaceProps {
-  demo: SiteCopy["demo"];
-}
+const initialColumns: Record<DemoColumn, readonly DemoCardKey[]> = {
+  ready: ["report", "outreach"],
+  active: ["research", "release"],
+  blocked: ["campaign"],
+  done: ["interviews", "planning", "metrics"],
+};
 
-function PrincipalBadge({
-  owner,
-  kind,
-  running = false,
-}: {
-  owner: string;
-  kind: "human" | "agent";
-  running?: boolean;
-}) {
-  if (kind === "human") {
-    return (
-      <span className="inline-flex items-center gap-1.5 text-[11px] text-owl-muted">
-        <span className="inline-flex h-4 w-4 items-center justify-center rounded-full border border-owl-border-strong bg-owl-surface-raised font-mono text-[9px] font-semibold text-owl-ink">
-          {owner.slice(0, 1).toUpperCase()}
-        </span>
-        <span className="truncate">{owner}</span>
-      </span>
-    );
+const detailId = "demo-card-detail";
+
+export function InteractiveWorkspace({ demo }: { demo: SiteCopy["demo"] }) {
+  const [selected, setSelected] = useState<DemoCardKey>("campaign");
+  const [approved, setApproved] = useState(false);
+  const [announcement, setAnnouncement] = useState("");
+  const heading = useRef<HTMLHeadingElement>(null);
+  const board = useRef<HTMLDivElement>(null);
+  const pendingDetailFocus = useRef(false);
+
+  useEffect(() => {
+    if (!pendingDetailFocus.current) return;
+    pendingDetailFocus.current = false;
+    focusDetail();
+  }, [selected, approved]);
+
+  function focusDetail() {
+    heading.current?.focus({ preventScroll: true });
+    heading.current?.scrollIntoView({ block: "nearest" });
+  }
+  const columns = approved
+    ? {
+        ...initialColumns,
+        active: [...initialColumns.active, "campaign"] as const,
+        blocked: [],
+      }
+    : initialColumns;
+  const activeColumn =
+    (Object.keys(columns) as DemoColumn[]).find((column) =>
+      columns[column].includes(selected),
+    ) ?? "ready";
+  const item = items[selected];
+  const card = demo.cards[selected];
+
+  function identity(key: DemoCardKey, column: DemoColumn) {
+    const { owner } = items[key];
+    if (owner === "scribe" || owner === "scout") {
+      const state = column === "active" ? "running" : "ready";
+      return (
+        <AgentBadge
+          mark={owner === "scribe" ? "S" : "R"}
+          name={owner === "scribe" ? "Scribe" : "Scout"}
+          state={state}
+          statusLabel={demo.agent[state]}
+        />
+      );
+    }
+    return <DemoPerson demo={demo} person={owner} />;
+  }
+
+  function selectCard(key: DemoCardKey) {
+    const stacked =
+      board.current &&
+      heading.current &&
+      heading.current.getBoundingClientRect().top >
+        board.current.getBoundingClientRect().bottom;
+    if (stacked && key === selected) focusDetail();
+    else if (stacked) pendingDetailFocus.current = true;
+    setSelected(key);
   }
 
   return (
-    <span className="inline-flex items-center gap-1.5 rounded-md border border-owl-border bg-owl-sidebar px-1.5 py-0.5 text-[11px] text-owl-muted">
-      <span
-        className={`h-1.5 w-1.5 rounded-full ${
-          running ? "owl-agent-pulse bg-owl-accent" : "bg-owl-success"
-        }`}
-      />
-      <span className="truncate font-medium text-owl-ink">{owner}</span>
-    </span>
-  );
-}
-
-export function InteractiveWorkspace({ demo }: InteractiveWorkspaceProps) {
-  const [activeTab, setActiveTab] = useState<DemoTab>("board");
-  const [gateResolved, setGateResolved] = useState(false);
-  const [selectedKey, setSelectedKey] = useState<CardKey>("blockedGate");
-
-  const cardStatus = (key: CardKey): StatusKind => {
-    if (key === "donePrereq") return "done";
-    if (key === "activeBuild") return "active";
-    if (key === "blockedGate") return gateResolved ? "active" : "blocked";
-    return "ready";
-  };
-
-  const columns: { kind: StatusKind; title: string; keys: CardKey[] }[] = [
-    {
-      kind: "ready",
-      title: demo.columns.ready,
-      keys: ["readyNext"],
-    },
-    {
-      kind: "active",
-      title: demo.columns.active,
-      keys: gateResolved ? ["activeBuild", "blockedGate"] : ["activeBuild"],
-    },
-    {
-      kind: "blocked",
-      title: demo.columns.blocked,
-      keys: gateResolved ? [] : ["blockedGate"],
-    },
-    {
-      kind: "done",
-      title: demo.columns.done,
-      keys: ["donePrereq"],
-    },
-  ];
-
-  const selectedCard: DemoCardCopy = demo.cards[selectedKey];
-  const selectedStatus = cardStatus(selectedKey);
-
-  const handleApproveGate = () => {
-    setGateResolved(true);
-    setSelectedKey("blockedGate");
-  };
-
-  const handleReset = () => {
-    setGateResolved(false);
-    setSelectedKey("blockedGate");
-    setActiveTab("board");
-  };
-
-  return (
-    <div className="owl-panel overflow-hidden rounded-[14px]">
-      {/* Window / App Top Command Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-owl-border bg-owl-sidebar px-4 py-2.5">
-        <div className="flex items-center gap-3">
-          <div className="flex items-center gap-1.5" aria-hidden="true">
-            <span className="h-2.5 w-2.5 rounded-full bg-owl-border-strong" />
-            <span className="h-2.5 w-2.5 rounded-full bg-owl-border-strong" />
-            <span className="h-2.5 w-2.5 rounded-full bg-owl-border-strong" />
-          </div>
-          <span className="font-mono text-xs text-owl-muted">
-            {demo.workspacePath}
-          </span>
-          <span className="hidden items-center gap-1.5 rounded-full border border-owl-accent-border bg-owl-accent-soft px-2 py-0.5 font-mono text-[10px] font-medium text-owl-accent sm:inline-flex">
-            <span className="owl-agent-pulse h-1.5 w-1.5 rounded-full bg-owl-accent" />
-            {gateResolved ? "macbook-pro · 2 active" : "macbook-pro · 1 active"}
-          </span>
-        </div>
-
-        <div className="flex items-center gap-1.5">
-          <div
-            role="tablist"
-            className="inline-flex rounded-md border border-owl-border bg-owl-canvas p-0.5"
-          >
-            {(
-              [
-                ["board", demo.tabBoard],
-                ["fleet", demo.tabFleet],
-                ["fallback", demo.tabFallback],
-              ] as const
-            ).map(([tabId, label]) => (
-              <button
-                key={tabId}
-                type="button"
-                role="tab"
-                aria-selected={activeTab === tabId}
-                onClick={() => setActiveTab(tabId)}
-                className={`rounded px-2.5 py-1 text-xs font-medium transition-colors duration-150 ${
-                  activeTab === tabId
-                    ? "bg-owl-surface-raised text-owl-ink"
-                    : "text-owl-muted hover:text-owl-ink"
-                }`}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-
-          {gateResolved && (
-            <button
-              type="button"
-              onClick={handleReset}
-              className="inline-flex items-center gap-1 rounded-md border border-owl-border bg-owl-surface px-2 py-1 text-xs text-owl-muted transition-colors duration-150 hover:border-owl-border-strong hover:text-owl-ink"
-            >
-              <RotateIcon className="h-3 w-3" />
-              <span>{demo.resetButton}</span>
-            </button>
-          )}
-        </div>
-      </div>
-
-      {/* Subtle Interactive Hint Strip */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-owl-border bg-owl-canvas/60 px-4 py-1.5 text-[11px] text-owl-subtle">
-        <span>{demo.hintText}</span>
-        <span className="font-mono text-[10px] text-owl-subtle">
-          Cmd+K · C · S · A
-        </span>
-      </div>
-
-      {/* Tab 1: Interactive Board + Card Inspector */}
-      {activeTab === "board" && (
-        <div className="grid grid-cols-1 lg:grid-cols-12">
-          <div className="grid grid-cols-1 gap-3 p-4 sm:grid-cols-2 lg:col-span-8 lg:border-r lg:border-owl-border">
-            {columns.map((col) => (
-              <div
-                key={col.kind}
-                className="flex flex-col rounded-lg border border-owl-border bg-owl-sidebar/60 p-2.5"
-              >
-                <div className="mb-2.5 flex items-center justify-between px-1">
-                  <div className="flex items-center gap-1.5 text-xs font-medium text-owl-ink">
-                    <StatusIcon kind={col.kind} />
-                    <span>{col.title}</span>
-                  </div>
-                  <span className="owl-tabular font-mono text-[11px] text-owl-subtle">
-                    {col.keys.length}
-                  </span>
-                </div>
-
-                <div className="flex flex-1 flex-col gap-2">
-                  {col.keys.length === 0 ? (
-                    <div className="flex flex-1 items-center justify-center rounded-md border border-dashed border-owl-border px-3 py-6 text-center font-mono text-[11px] text-owl-subtle">
-                      0
-                    </div>
-                  ) : (
-                    col.keys.map((cardKey) => {
-                      const card = demo.cards[cardKey];
-                      const status = cardStatus(cardKey);
-                      const isSelected = selectedKey === cardKey;
-                      const isGated = status === "blocked";
-                      const isRunning =
-                        status === "active" && card.ownerKind === "agent";
-
-                      return (
-                        <div
-                          key={card.id}
-                          className={`rounded-lg border text-left transition-colors duration-150 ${
-                            isGated
-                              ? "border-owl-warning-border border-l-2 border-l-owl-warning bg-owl-warning-soft"
-                              : isSelected
-                                ? "border-owl-accent-border bg-owl-surface-raised"
-                                : "border-owl-border bg-owl-surface hover:border-owl-border-strong hover:bg-owl-surface-hover"
-                          }`}
-                        >
-                          <button
-                            type="button"
-                            onClick={() => setSelectedKey(cardKey)}
-                            className="block w-full p-3 text-left"
-                          >
-                            <div className="mb-1.5 flex items-center justify-between gap-2">
-                              <span className="font-mono text-[11px] font-medium text-owl-subtle">
-                                {card.id}
-                              </span>
-                              <StatusIcon kind={status} />
-                            </div>
-                            <p className="text-[13px] leading-snug font-medium text-owl-ink">
-                              {card.title}
-                            </p>
-                            <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2">
-                              <PrincipalBadge
-                                owner={card.owner}
-                                kind={card.ownerKind}
-                                running={isRunning}
-                              />
-                              {card.dependencyLabel && (
-                                <span className="rounded border border-owl-border bg-owl-canvas px-1.5 py-0.5 font-mono text-[10px] text-owl-subtle">
-                                  {card.dependencyLabel}
-                                </span>
-                              )}
-                            </div>
-                          </button>
-
-                          {isGated && (
-                            <div className="flex items-center justify-between gap-2 border-t border-owl-warning-border px-3 py-2">
-                              <span className="text-[11px] font-medium text-owl-warning">
-                                {demo.gateBannerTitle}
-                              </span>
-                              <button
-                                type="button"
-                                onClick={handleApproveGate}
-                                className="shrink-0 rounded-md bg-owl-accent px-2.5 py-1 text-[11px] font-semibold text-owl-accent-ink transition-colors duration-150 hover:bg-owl-accent-hover"
-                              >
-                                {demo.gateApproveAction}
-                              </button>
-                            </div>
-                          )}
-                        </div>
-                      );
-                    })
-                  )}
-                </div>
-              </div>
-            ))}
-          </div>
-
-          {/* Right Card Inspector */}
-          <div className="flex flex-col justify-between bg-owl-sidebar/40 p-4 lg:col-span-4">
-            <div className="space-y-4">
-              <div className="flex items-center justify-between border-b border-owl-border pb-3">
-                <div className="flex items-center gap-2">
-                  <StatusIcon kind={selectedStatus} />
-                  <span className="font-mono text-xs font-medium text-owl-ink">
-                    {selectedCard.id}
-                  </span>
-                </div>
-                <span className="text-[11px] font-medium text-owl-subtle">
-                  {demo.inspectorTitle}
-                </span>
-              </div>
-
-              <h3 className="text-sm leading-snug font-semibold text-owl-ink">
-                {selectedCard.title}
-              </h3>
-
-              {selectedStatus === "blocked" && selectedCard.gatePrompt && (
-                <div className="rounded-lg border border-owl-warning-border bg-owl-warning-soft p-3">
-                  <p className="text-xs font-medium text-owl-warning">
-                    {demo.gateBannerTitle}
-                  </p>
-                  <p className="mt-1 font-mono text-[11px] leading-relaxed text-owl-ink">
-                    {selectedCard.gatePrompt}
-                  </p>
-                  <button
-                    type="button"
-                    onClick={handleApproveGate}
-                    className="mt-2.5 inline-flex items-center rounded-md bg-owl-accent px-3 py-1.5 text-xs font-semibold text-owl-accent-ink transition-colors duration-150 hover:bg-owl-accent-hover"
+    <section className="workspace-demo" id="workflow" aria-label={demo.name}>
+      <AppShell
+        sidebar={
+          <Sidebar>
+            <div className="workspace-name">
+              <span className="workspace-mark" aria-hidden="true">
+                {demo.workspace.slice(0, 1)}
+              </span>
+              <strong>{demo.workspace}</strong>
+            </div>
+            <div className="workspace-shortcuts">
+              <span>
+                <DemoIcon name="inbox" />
+                {demo.inbox}
+              </span>
+              <span>
+                <DemoIcon name="fleet" />
+                {demo.fleet}
+              </span>
+              <span>
+                <DemoIcon name="files" />
+                {demo.files}
+              </span>
+            </div>
+            <p className="sidebar-label">{demo.boards}</p>
+            <div className="workspace-shortcuts">
+              <span className="workspace-current">
+                <DemoIcon name="board" />
+                {demo.board}
+              </span>
+              <span>
+                <DemoIcon name="board" />
+                {demo.otherBoard}
+              </span>
+            </div>
+          </Sidebar>
+        }
+        topBar={
+          <TopBar
+            context={
+              <>
+                <DemoIcon name="board" />
+                <h2>{demo.board}</h2>
+              </>
+            }
+            actions={
+              <>
+                {!approved && (
+                  <Button
+                    className="demo-attention"
+                    variant="quiet"
+                    onClick={() => selectCard("campaign")}
                   >
-                    {demo.gateApproveAction}
-                  </button>
-                </div>
-              )}
-
-              <dl className="space-y-2.5 text-xs">
-                <div className="flex items-center justify-between gap-2">
-                  <dt className="text-owl-subtle">{demo.ownerLabel}</dt>
-                  <dd>
-                    <PrincipalBadge
-                      owner={selectedCard.owner}
-                      kind={selectedCard.ownerKind}
-                      running={
-                        selectedStatus === "active" &&
-                        selectedCard.ownerKind === "agent"
+                    <StatusIcon kind="blocked" />
+                    {demo.gate.cue}
+                  </Button>
+                )}
+                <Button
+                  className="demo-reset"
+                  variant="quiet"
+                  aria-label={demo.reset}
+                  onClick={() => {
+                    setApproved(false);
+                    setSelected("campaign");
+                    setAnnouncement(demo.resetMessage);
+                    if (board.current) board.current.scrollLeft = 0;
+                  }}
+                >
+                  <RotateIcon className="ui-icon" />
+                  <span>{demo.reset}</span>
+                </Button>
+              </>
+            }
+          />
+        }
+      >
+        <div className="workspace-content">
+          <div
+            className="workspace-scroll"
+            role="region"
+            aria-label={demo.board}
+            tabIndex={0}
+            ref={board}
+          >
+            <div className="workspace-columns">
+              {(Object.keys(columns) as DemoColumn[]).map((column) => (
+                <Column
+                  key={column}
+                  kind={column}
+                  title={demo.columns[column]}
+                  count={columns[column].length}
+                >
+                  {columns[column].map((key) => (
+                    <Card
+                      key={key}
+                      identifier={items[key].id}
+                      title={demo.cards[key].title}
+                      selected={key === selected}
+                      gated={column === "blocked"}
+                      context={
+                        column === "blocked" ? (
+                          <>
+                            <StatusIcon kind="blocked" />
+                            {demo.gate.cue}
+                          </>
+                        ) : key === "report" ? (
+                          <>
+                            <DemoIcon name="link" />
+                            {demo.dependency}{" "}
+                            <bdi className="ui-id" dir="ltr">
+                              {items.research.id}
+                            </bdi>
+                          </>
+                        ) : undefined
                       }
-                    />
+                      onSelect={() => selectCard(key)}
+                      detailId={detailId}
+                    >
+                      {identity(key, column)}
+                    </Card>
+                  ))}
+                  {columns[column].length === 0 && (
+                    <p className="column-empty">{demo.gate.empty}</p>
+                  )}
+                </Column>
+              ))}
+            </div>
+          </div>
+          <aside
+            className="workspace-detail"
+            id={detailId}
+            aria-label={demo.details}
+          >
+            <div className="detail-meta">
+              <bdi dir="ltr" className="ui-id">
+                {item.id}
+              </bdi>
+              <span>
+                <StatusIcon kind={activeColumn} />
+                {demo.columns[activeColumn]}
+              </span>
+            </div>
+            <h3 ref={heading} tabIndex={-1}>
+              {card.title}
+            </h3>
+            {activeColumn === "blocked" ? (
+              <BlockingGate
+                label={demo.gate.label}
+                question={demo.gate.question}
+                action={
+                  <Button
+                    variant="decision"
+                    onClick={() => {
+                      pendingDetailFocus.current = true;
+                      setApproved(true);
+                      setAnnouncement(
+                        `${demo.gate.approved} ${demo.gate.pickedUp}`,
+                      );
+                    }}
+                  >
+                    {demo.gate.approve}
+                  </Button>
+                }
+              >
+                <DemoPerson demo={demo} person="maya" />
+              </BlockingGate>
+            ) : (
+              <p className="detail-body">{card.text}</p>
+            )}
+            <dl className="detail-fields">
+              <div>
+                <dt>{demo.owner}</dt>
+                <dd>{identity(selected, activeColumn)}</dd>
+              </div>
+              {selected === "report" && (
+                <div>
+                  <dt>{demo.dependency}</dt>
+                  <dd>
+                    <Pill>
+                      <bdi dir="ltr" className="ui-id">
+                        {items.research.id}
+                      </bdi>
+                    </Pill>
                   </dd>
                 </div>
-                {selectedCard.machine && (
-                  <div className="flex items-center justify-between gap-2">
-                    <dt className="text-owl-subtle">{demo.machineLabel}</dt>
-                    <dd className="font-mono text-[11px] text-owl-muted">
-                      {selectedCard.machine}
-                    </dd>
-                  </div>
-                )}
-                {selectedCard.artifact && (
-                  <div className="space-y-1">
-                    <dt className="text-owl-subtle">{demo.artifactLabel}</dt>
-                    <dd className="truncate rounded border border-owl-border bg-owl-canvas px-2 py-1 font-mono text-[11px] text-owl-accent">
-                      {selectedCard.artifact}
-                    </dd>
-                  </div>
-                )}
-              </dl>
-
-              <div className="space-y-1.5 border-t border-owl-border pt-3">
-                <p className="text-[11px] font-medium text-owl-subtle">
-                  {demo.handoffLabel}
-                </p>
-                <p className="text-xs leading-relaxed text-owl-muted">
-                  {selectedCard.handoff}
-                </p>
-              </div>
-            </div>
-
-            {/* Compact Append-Only Activity Stream */}
-            <div
-              className="mt-4 border-t border-owl-border pt-3"
-              aria-live="polite"
-            >
-              <p className="mb-2 text-[11px] font-medium text-owl-subtle">
-                {demo.activityLabel}
-              </p>
-              <ul className="space-y-1.5 font-mono text-[11px] text-owl-muted">
-                <li className="flex items-start gap-2">
-                  <span className="mt-1 h-1.5 w-1.5 shrink-0 rounded-full bg-owl-success" />
-                  <span>OPS-138 -&gt; done · rev 4</span>
+              )}
+              {"machine" in item && (
+                <div>
+                  <dt>{demo.machine}</dt>
+                  <dd>
+                    <bdi dir="ltr" className="ui-id">
+                      {item.machine}
+                    </bdi>
+                  </dd>
+                </div>
+              )}
+              {"file" in item && (
+                <div>
+                  <dt>{demo.file}</dt>
+                  <dd>
+                    <bdi dir="ltr" className="ui-id">
+                      {item.file}
+                    </bdi>
+                  </dd>
+                </div>
+              )}
+            </dl>
+            {selected === "campaign" && approved && (
+              <ol className="detail-activity">
+                <li>
+                  <StatusIcon kind="ready" />
+                  {demo.gate.approved}
                 </li>
-                {gateResolved && (
-                  <>
-                    <li className="flex items-start gap-2 text-owl-ink">
-                      <span className="mt-1 h-1.5 w-1.5 shrink-0 rounded-full bg-owl-warning" />
-                      <span>{demo.gateResolvedLog}</span>
-                    </li>
-                    <li className="flex items-start gap-2 text-owl-accent">
-                      <span className="mt-1 h-1.5 w-1.5 shrink-0 rounded-full bg-owl-accent" />
-                      <span>{demo.agentWokeLog}</span>
-                    </li>
-                  </>
-                )}
-              </ul>
-            </div>
-          </div>
+                <li>
+                  <StatusIcon kind="active" />
+                  {demo.gate.pickedUp}
+                </li>
+              </ol>
+            )}
+          </aside>
+          <p className="sr-only" role="status">
+            {announcement}
+          </p>
         </div>
-      )}
-
-      {/* Tab 2: Fleet View */}
-      {activeTab === "fleet" && (
-        <div className="p-4 sm:p-5">
-          <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
-            {demo.fleetMachines.map((machine) => (
-              <div
-                key={machine.name}
-                className="rounded-lg border border-owl-border bg-owl-sidebar/70 p-4"
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <span
-                      className={`h-2 w-2 rounded-full ${
-                        machine.name === "macbook-pro"
-                          ? "owl-agent-pulse bg-owl-accent"
-                          : "bg-owl-success"
-                      }`}
-                    />
-                    <span className="font-mono text-xs font-semibold text-owl-ink">
-                      {machine.name}
-                    </span>
-                  </div>
-                  <span className="owl-tabular font-mono text-[11px] text-owl-subtle">
-                    {machine.latency}
-                  </span>
-                </div>
-                <p className="mt-2 font-mono text-[11px] text-owl-accent">
-                  {machine.status}
-                </p>
-                <dl className="mt-3 space-y-1.5 border-t border-owl-border pt-3 text-xs">
-                  <div className="flex justify-between gap-2">
-                    <dt className="text-owl-subtle">kind</dt>
-                    <dd className="font-mono text-[11px] text-owl-muted">
-                      {machine.kind}
-                    </dd>
-                  </div>
-                  <div className="flex justify-between gap-2">
-                    <dt className="text-owl-subtle">agents</dt>
-                    <dd className="text-right text-[11px] text-owl-ink">
-                      {machine.agents}
-                    </dd>
-                  </div>
-                  <div className="flex justify-between gap-2">
-                    <dt className="text-owl-subtle">workspaces</dt>
-                    <dd className="font-mono text-[11px] text-owl-muted">
-                      {machine.workspaces}
-                    </dd>
-                  </div>
-                </dl>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
-
-      {/* Tab 3: Ordered Candidate Fallback */}
-      {activeTab === "fallback" && (
-        <div className="p-4 sm:p-5">
-          <div className="mb-4 max-w-2xl">
-            <h3 className="text-sm font-semibold text-owl-ink">
-              {demo.fallbackTitle}
-            </h3>
-            <p className="mt-1 text-xs leading-relaxed text-owl-muted">
-              {demo.fallbackSubtitle}
-            </p>
-          </div>
-          <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
-            {demo.fallbackSteps.map((step, idx) => (
-              <div
-                key={step.rank}
-                className={`rounded-lg border p-4 ${
-                  idx === 1
-                    ? "border-owl-accent-border bg-owl-accent-soft"
-                    : "border-owl-border bg-owl-sidebar/70"
-                }`}
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="font-mono text-xs font-semibold text-owl-subtle">
-                    {step.rank}
-                  </span>
-                  <span
-                    className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-medium ${
-                      idx === 1
-                        ? "bg-owl-accent text-owl-accent-ink"
-                        : "border border-owl-border bg-owl-canvas text-owl-muted"
-                    }`}
-                  >
-                    {step.status}
-                  </span>
-                </div>
-                <p className="mt-2.5 text-sm font-semibold text-owl-ink">
-                  {step.name}
-                </p>
-                <p className="text-xs text-owl-subtle">{step.role}</p>
-                <p className="mt-2.5 border-t border-owl-border pt-2.5 text-xs leading-relaxed text-owl-muted">
-                  {step.note}
-                </p>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
-    </div>
+      </AppShell>
+      <div className="workspace-caption">
+        <span>{demo.preview}</span>
+        <span>{demo.hint}</span>
+      </div>
+    </section>
   );
 }
