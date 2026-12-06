@@ -2,8 +2,9 @@
 /target/
 *.rs.bk
 
-# Node.js, PWA, and Wrangler
+# Node.js, PWA, Astro, and Wrangler
 node_modules/
+.astro/
 dist/
 !/crates/owlspace-server/web/dist/
 !/crates/owlspace-server/web/dist/**

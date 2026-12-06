@@ -40,12 +40,14 @@ flowchart LR
 | `owlspace-cli`              | CLI, Machine daemon, and local MCP            | [BSD 3-Clause](LICENSE-BSD-3-Clause) |
 | `owlspace-server`           | Rust Gateway, Core, and embedded PWA          | [AGPLv3](LICENSE)                    |
 | `deploy/cloudflare/worker/` | Cloudflare Worker and Durable Object adapters | [AGPLv3](LICENSE)                    |
+| `site/`                     | Multilingual public website and landing page  | [BSD 3-Clause](LICENSE-BSD-3-Clause) |
 
 Contact [OwlFoundry](https://github.com/owlfoundry) for commercial licensing of the server, embedded PWA, or Cloudflare Worker.
 
 ## Project guides
 
 - [Architecture specification](spec/README.md)
+- [Design system](DESIGN.md)
 - [Contributing](CONTRIBUTING.md)
 - [Engineering standards](DEVELOPMENT.md)
 - [Security policy](SECURITY.md)

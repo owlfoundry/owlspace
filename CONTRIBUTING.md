@@ -38,7 +38,7 @@ Use Conventional Commit syntax for commit subjects and the pull request title us
 <type>(<scope>[+<scope>...])[!]: <summary>
 ```
 
-Scopes: `server`, `cli`, `types`, `client`, `web`, `worker`, `spec`, `docs`, `repo`, and `all`. Use `+` for a change spanning specific scopes, `all` for a genuinely repository-wide change, and `!` for a breaking change. Start the summary with a lowercase verb and omit the final period.
+Scopes: `server`, `cli`, `types`, `client`, `web`, `site`, `worker`, `spec`, `docs`, `repo`, and `all`. Use `+` for a change spanning specific scopes, `all` for a genuinely repository-wide change, and `!` for a breaking change. Start the summary with a lowercase verb and omit the final period.
 
 ```text
 fix(server+worker): preserve earlier scheduler alarms
@@ -53,4 +53,4 @@ Root guides describe the repository as it exists today. Mark planned capabilitie
 
 ## Licensing
 
-Contributions follow the component's license: [BSD 3-Clause](LICENSE-BSD-3-Clause) for the types, client, and CLI; [AGPLv3](LICENSE) for the server, embedded PWA, and Cloudflare Worker. See the [component matrix](README.md#components-and-licenses) for the split and the separate commercial licensing path.
+Contributions follow the component's license: [BSD 3-Clause](LICENSE-BSD-3-Clause) for the types, client, CLI, and public site; [AGPLv3](LICENSE) for the server, embedded PWA, and Cloudflare Worker. See the [component matrix](README.md#components-and-licenses) for the split and the separate commercial licensing path.
