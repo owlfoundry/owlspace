@@ -16,7 +16,8 @@
     "lint": "eslint .",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
-    "deploy": "wrangler deploy --config wrangler.jsonc"
+    "deploy": "wrangler deploy --config wrangler.jsonc",
+    "deploy:preview": "wrangler versions upload --config wrangler.jsonc"
   },
   "engines": {
     "node": "^22.23.4 || ^24.9.0 || >=26.0.0"
