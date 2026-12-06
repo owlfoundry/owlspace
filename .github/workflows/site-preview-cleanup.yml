@@ -2,7 +2,7 @@ name: Site Preview Cleanup
 
 on:
   delete:
-  pull_request_target:
+  pull_request:
     types: [closed, converted_to_draft]
   schedule:
     - cron: "17 4 * * *"
@@ -40,7 +40,7 @@ jobs:
           startsWith(github.event.ref, 'chore/')
         )
       ) || (
-        github.event_name == 'pull_request_target' &&
+        github.event_name == 'pull_request' &&
         github.event.pull_request.head.repo.full_name == github.repository &&
         (
           startsWith(github.event.pull_request.head.ref, 'preview/') ||
@@ -135,7 +135,7 @@ jobs:
           done
 
           # If triggered by PR close/draft and a sticky preview comment exists, update it so no stale link remains
-          if [ "$EVENT_NAME" = "pull_request_target" ] && [ -n "$PR_NUMBER" ]; then
+          if [ "$EVENT_NAME" = "pull_request" ] && [ -n "$PR_NUMBER" ]; then
             MARKER="<!-- owlspace-site-preview -->"
             EXISTING_ID=$(gh api "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" \
               --jq ".[] | select(.body | contains(\"${MARKER}\")) | .id" | head -n 1 || true)
