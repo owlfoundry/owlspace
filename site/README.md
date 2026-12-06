@@ -19,13 +19,14 @@ pnpm build
 pnpm check:worker
 ```
 
-## Locales
+## Locales and SEO
 
 - `/` — English (`en`, canonical `x-default`)
 - `/zh/` — Simplified Chinese (`zh-CN`)
 - `/ja/` — Japanese (`ja`)
 - `/pt-br/` — Brazilian Portuguese (`pt-BR`)
 - `/es/` — Spanish (`es`)
+- Sitemap: hosted directly on the same origin at `/sitemap-index.xml` (referenced by `/robots.txt`, with `/sitemap.xml` returning `301` to `/sitemap-index.xml`), including full `hreflang` + `x-default` alternates and deterministic `lastmod` timestamps derived from `site/src` Git history.
 
 ## Preview and deployment
 
