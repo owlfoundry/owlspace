@@ -1,222 +1,217 @@
-export const LOCALES = ["en", "zh", "ja", "pt-br", "es"] as const;
+export const LOCALES = [
+  "en",
+  "zh",
+  "zh-tw",
+  "ja",
+  "ko",
+  "es",
+  "pt-br",
+  "fr",
+  "de",
+  "ar",
+] as const;
 export type Locale = (typeof LOCALES)[number];
 
-export interface LocaleMeta {
-  code: Locale;
+interface LocaleDetails {
   htmlLang: string;
   hreflang: string;
   ogLocale: string;
   nativeLabel: string;
   shortLabel: string;
-  prefix: string;
+  dir?: "ltr" | "rtl";
 }
 
-export const LOCALE_META: Record<Locale, LocaleMeta> = {
+export type LocaleMeta = Required<LocaleDetails> & { prefix: string };
+
+const details: Record<Locale, LocaleDetails> = {
   en: {
-    code: "en",
     htmlLang: "en",
     hreflang: "en",
     ogLocale: "en_US",
     nativeLabel: "English",
     shortLabel: "EN",
-    prefix: "/",
   },
   zh: {
-    code: "zh",
     htmlLang: "zh-CN",
     hreflang: "zh-Hans",
     ogLocale: "zh_CN",
     nativeLabel: "简体中文",
-    shortLabel: "中文",
-    prefix: "/zh/",
+    shortLabel: "简体",
+  },
+  "zh-tw": {
+    htmlLang: "zh-TW",
+    hreflang: "zh-Hant",
+    ogLocale: "zh_TW",
+    nativeLabel: "繁體中文",
+    shortLabel: "繁體",
   },
   ja: {
-    code: "ja",
     htmlLang: "ja",
     hreflang: "ja",
     ogLocale: "ja_JP",
     nativeLabel: "日本語",
-    shortLabel: "日本語",
-    prefix: "/ja/",
+    shortLabel: "JA",
   },
-  "pt-br": {
-    code: "pt-br",
-    htmlLang: "pt-BR",
-    hreflang: "pt-BR",
-    ogLocale: "pt_BR",
-    nativeLabel: "Português (BR)",
-    shortLabel: "PT-BR",
-    prefix: "/pt-br/",
+  ko: {
+    htmlLang: "ko",
+    hreflang: "ko",
+    ogLocale: "ko_KR",
+    nativeLabel: "한국어",
+    shortLabel: "KO",
   },
   es: {
-    code: "es",
     htmlLang: "es",
     hreflang: "es",
     ogLocale: "es_ES",
     nativeLabel: "Español",
     shortLabel: "ES",
-    prefix: "/es/",
+  },
+  "pt-br": {
+    htmlLang: "pt-BR",
+    hreflang: "pt-BR",
+    ogLocale: "pt_BR",
+    nativeLabel: "Português (Brasil)",
+    shortLabel: "PT-BR",
+  },
+  fr: {
+    htmlLang: "fr",
+    hreflang: "fr",
+    ogLocale: "fr_FR",
+    nativeLabel: "Français",
+    shortLabel: "FR",
+  },
+  de: {
+    htmlLang: "de",
+    hreflang: "de",
+    ogLocale: "de_DE",
+    nativeLabel: "Deutsch",
+    shortLabel: "DE",
+  },
+  ar: {
+    htmlLang: "ar",
+    hreflang: "ar",
+    ogLocale: "ar_AR",
+    nativeLabel: "العربية",
+    shortLabel: "العربية",
+    dir: "rtl",
   },
 };
+
+export function localeMeta(locale: Locale): LocaleMeta {
+  const entry = details[locale];
+  return {
+    ...entry,
+    dir: entry.dir ?? "ltr",
+    prefix: locale === "en" ? "/" : `/${locale}/`,
+  };
+}
 
 export function localeUrl(
   locale: Locale,
   origin = "https://owlspace.app",
 ): string {
-  const prefix = LOCALE_META[locale].prefix;
+  const prefix = localeMeta(locale).prefix;
   return new URL(prefix, origin).toString();
 }
 
-export interface DemoCardCopy {
-  id: string;
-  title: string;
-  owner: string;
-  ownerKind: "human" | "agent";
-  runtime?: string;
-  machine?: string;
-  dependencyLabel?: string;
-  artifact?: string;
-  handoff: string;
-  gatePrompt?: string;
-}
+export type DemoCardKey =
+  | "report"
+  | "outreach"
+  | "research"
+  | "release"
+  | "campaign"
+  | "interviews"
+  | "planning"
+  | "metrics";
+export type DemoColumn = "ready" | "active" | "blocked" | "done";
+
+type Story = { label: string; title: string; text: string };
+type Titled = { title: string; text: string };
 
 export interface SiteCopy {
-  meta: {
-    title: string;
-    description: string;
-    ogAlt: string;
-  };
+  meta: { title: string; description: string; ogAlt: string };
   nav: {
-    features: string;
     workflow: string;
-    cli: string;
     architecture: string;
     deploy: string;
-    github: string;
-    spec: string;
-    themeToggle: string;
-    languageLabel: string;
+    language: string;
+    theme: string;
+    skip: string;
+    cta: string;
   };
   hero: {
-    badge: string;
-    headlineLine1: string;
-    headlineLine2: string;
-    subheadline: string;
-    ctaPrimary: string;
-    ctaSecondary: string;
-    metaStrip: string[];
+    title: string;
+    text: string;
+    github: string;
+    spec: string;
+    availability: string;
   };
   demo: {
-    workspacePath: string;
-    tabBoard: string;
-    tabFleet: string;
-    tabFallback: string;
-    hintText: string;
-    resetButton: string;
-    columns: {
-      ready: string;
-      active: string;
-      blocked: string;
-      done: string;
-    };
-    gateBannerTitle: string;
-    gateApproveAction: string;
-    gateResolvedLog: string;
-    agentWokeLog: string;
-    inspectorTitle: string;
-    ownerLabel: string;
-    machineLabel: string;
-    artifactLabel: string;
-    handoffLabel: string;
-    activityLabel: string;
-    cards: {
-      donePrereq: DemoCardCopy;
-      activeBuild: DemoCardCopy;
-      blockedGate: DemoCardCopy;
-      readyNext: DemoCardCopy;
-    };
-    fleetMachines: {
-      name: string;
-      kind: string;
-      status: string;
-      latency: string;
-      agents: string;
-      workspaces: string;
-    }[];
-    fallbackTitle: string;
-    fallbackSubtitle: string;
-    fallbackSteps: {
-      rank: string;
-      name: string;
-      role: string;
-      status: string;
-      note: string;
-    }[];
-  };
-  pillars: {
-    eyebrow: string;
-    heading: string;
-    subheading: string;
-    items: {
-      tag: string;
-      title: string;
-      description: string;
-      highlights: string[];
-    }[];
-  };
-  cli: {
-    eyebrow: string;
-    heading: string;
-    subheading: string;
-    copyLabel: string;
-    copiedLabel: string;
-    tabs: {
-      id: string;
+    people: { maya: string; nora: string; leo: string };
+    name: string;
+    workspace: string;
+    boards: string;
+    board: string;
+    otherBoard: string;
+    inbox: string;
+    fleet: string;
+    files: string;
+    reset: string;
+    resetMessage: string;
+    columns: Record<DemoColumn, string>;
+    cards: Record<DemoCardKey, Titled>;
+    kind: { human: string; agent: string };
+    agent: { ready: string; running: string; offline: string };
+    details: string;
+    owner: string;
+    dependency: string;
+    machine: string;
+    file: string;
+    gate: {
       label: string;
-      caption: string;
-      commands: string[];
-    }[];
+      cue: string;
+      question: string;
+      approve: string;
+      approved: string;
+      pickedUp: string;
+      empty: string;
+    };
   };
+  runtimes: string;
+  stories: {
+    assign: Story;
+    gate: Story & { demoLink: string };
+    dependencies: Story & { waitsFor: string };
+    fleet: Story & {
+      online: string;
+      offline: string;
+      locations: [string, string, string];
+    };
+    files: Story & { version: string; pinned: string };
+  };
+  extras: {
+    title: string;
+    privacy: Titled;
+    pwa: Titled;
+    mcp: Titled;
+    keyboard: Titled;
+  };
+  cli: Story & { sample: string; copy: string; copied: string; failed: string };
   architecture: {
-    eyebrow: string;
-    heading: string;
-    subheading: string;
-    layers: {
-      label: string;
-      title: string;
-      detail: string;
-    }[];
-    invariants: {
-      title: string;
-      description: string;
-    }[];
+    title: string;
+    text: string;
+    endpoints: [string, string];
+    gateway: Titled;
+    core: Titled;
+    data: [string, string];
+    storage: string;
   };
   deploy: {
-    eyebrow: string;
-    heading: string;
-    subheading: string;
-    selfHost: {
-      badge: string;
-      title: string;
-      description: string;
-      points: string[];
-      ctaPrimary: string;
-      ctaSecondary: string;
-    };
-    cloud: {
-      badge: string;
-      title: string;
-      description: string;
-      points: string[];
-      statusNote: string;
-      ctaPrimary: string;
-    };
+    title: string;
+    self: Titled;
+    cloud: Titled;
+    soon: string;
   };
-  footer: {
-    tagline: string;
-    productTitle: string;
-    ecosystemTitle: string;
-    languagesTitle: string;
-    licenseNote: string;
-  };
+  finale: { title: string };
+  footer: { by: string; design: string; languages: string; licenses: string };
 }

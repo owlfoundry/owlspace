@@ -1,120 +1,110 @@
 import { useEffect, useRef, useState } from "react";
-import { LOCALE_META, LOCALES, type Locale } from "../i18n/schema";
+import { LOCALES, localeMeta, type Locale } from "../i18n/schema";
 import { GlobeIcon, MoonIcon, SunIcon } from "./Icons";
-
-interface HeaderControlsProps {
-  locale: Locale;
-  themeToggleLabel: string;
-  languageLabel: string;
-}
+import { Button } from "./ui/Primitives";
 
 export function HeaderControls({
   locale,
-  themeToggleLabel,
-  languageLabel,
-}: HeaderControlsProps) {
-  const [theme, setTheme] = useState<"dark" | "light">("dark");
+  theme,
+  language,
+}: {
+  locale: Locale;
+  theme: string;
+  language: string;
+}) {
+  const [dark, setDark] = useState(false);
   const [open, setOpen] = useState(false);
-  const menuRef = useRef<HTMLDivElement>(null);
+  const root = useRef<HTMLDivElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const listId = "header-languages";
+  const meta = localeMeta(locale);
 
-  useEffect(() => {
-    const current = document.documentElement.dataset.theme;
-    if (current === "light" || current === "dark") {
-      setTheme(current);
-    }
-  }, []);
-
+  useEffect(
+    () => setDark(document.documentElement.dataset.theme === "dark"),
+    [],
+  );
   useEffect(() => {
     if (!open) return;
-    const onPointerDown = (event: MouseEvent) => {
-      if (menuRef.current && !menuRef.current.contains(event.target as Node)) {
+    const closeOutside = (event: PointerEvent) => {
+      if (!root.current?.contains(event.target as Node)) setOpen(false);
+    };
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
         setOpen(false);
+        trigger.current?.focus();
       }
     };
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setOpen(false);
-    };
-    document.addEventListener("mousedown", onPointerDown);
-    document.addEventListener("keydown", onKeyDown);
+    document.addEventListener("pointerdown", closeOutside);
+    document.addEventListener("keydown", closeOnEscape);
     return () => {
-      document.removeEventListener("mousedown", onPointerDown);
-      document.removeEventListener("keydown", onKeyDown);
+      document.removeEventListener("pointerdown", closeOutside);
+      document.removeEventListener("keydown", closeOnEscape);
     };
   }, [open]);
 
-  const toggleTheme = () => {
-    setTheme((prev) => {
-      const next = prev === "dark" ? "light" : "dark";
-      document.documentElement.dataset.theme = next;
-      try {
-        localStorage.setItem("owlspace-theme", next);
-      } catch {
-        // Ignore storage errors in restricted browsing modes.
-      }
-      return next;
-    });
-  };
+  function toggleTheme() {
+    const next = document.documentElement.dataset.theme !== "dark";
+    const value = next ? "dark" : "light";
+    document.documentElement.dataset.theme = value;
+    setDark(next);
+    try {
+      localStorage.setItem("owlspace-theme", value);
+    } catch {
+      // The theme still applies when storage is unavailable.
+    }
+  }
 
   return (
-    <div className="flex items-center gap-2">
-      <div className="relative" ref={menuRef}>
+    <div className="header-controls">
+      <div
+        className="language-control"
+        ref={root}
+        onBlur={(event) => {
+          if (!event.currentTarget.contains(event.relatedTarget))
+            setOpen(false);
+        }}
+      >
         <button
           type="button"
-          onClick={() => setOpen((prev) => !prev)}
-          aria-label={languageLabel}
+          ref={trigger}
+          className="ui-button ui-button--quiet language-trigger"
+          aria-label={language}
           aria-expanded={open}
-          aria-haspopup="menu"
-          className="inline-flex h-8 items-center gap-1.5 rounded-md border border-owl-border bg-owl-surface px-2.5 text-xs font-medium text-owl-muted transition-colors duration-150 hover:border-owl-border-strong hover:bg-owl-surface-hover hover:text-owl-ink"
+          aria-controls={listId}
+          onClick={() => setOpen(!open)}
         >
-          <GlobeIcon className="h-3.5 w-3.5 text-owl-subtle" />
-          <span className="font-mono text-[11px]">
-            {LOCALE_META[locale].shortLabel}
-          </span>
+          <GlobeIcon className="ui-icon" />
+          <span>{meta.shortLabel}</span>
         </button>
-        {open && (
-          <div
-            role="menu"
-            className="owl-panel absolute right-0 z-50 mt-1.5 w-40 rounded-lg p-1"
-          >
-            {LOCALES.map((code) => {
-              const meta = LOCALE_META[code];
-              const isActive = code === locale;
-              return (
+        <ul id={listId} className="language-list" hidden={!open}>
+          {LOCALES.map((code) => {
+            const item = localeMeta(code);
+            return (
+              <li key={code}>
                 <a
-                  key={code}
-                  href={meta.prefix}
-                  role="menuitem"
-                  hrefLang={meta.hreflang}
-                  onClick={() => setOpen(false)}
-                  className={`flex items-center justify-between rounded-md px-2.5 py-1.5 text-xs transition-colors duration-150 ${
-                    isActive
-                      ? "bg-owl-accent-soft font-medium text-owl-accent"
-                      : "text-owl-muted hover:bg-owl-surface-hover hover:text-owl-ink"
-                  }`}
+                  href={item.prefix}
+                  hrefLang={item.hreflang}
+                  lang={item.htmlLang}
+                  dir={item.dir}
+                  aria-current={code === locale ? "page" : undefined}
                 >
-                  <span>{meta.nativeLabel}</span>
-                  <span className="font-mono text-[10px] opacity-75">
-                    {meta.shortLabel}
-                  </span>
+                  {item.nativeLabel}
                 </a>
-              );
-            })}
-          </div>
-        )}
+              </li>
+            );
+          })}
+        </ul>
       </div>
-
-      <button
-        type="button"
+      <Button
+        variant="quiet"
+        className="theme-toggle"
+        aria-label={theme}
+        aria-pressed={dark}
         onClick={toggleTheme}
-        aria-label={themeToggleLabel}
-        className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-owl-border bg-owl-surface text-owl-muted transition-colors duration-150 hover:border-owl-border-strong hover:bg-owl-surface-hover hover:text-owl-ink"
       >
-        {theme === "dark" ? (
-          <SunIcon className="h-4 w-4" />
-        ) : (
-          <MoonIcon className="h-4 w-4" />
-        )}
-      </button>
+        <MoonIcon className="ui-icon theme-moon" />
+        <SunIcon className="ui-icon theme-sun" />
+      </Button>
     </div>
   );
 }

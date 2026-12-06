@@ -1,0 +1,106 @@
+@font-face {
+  font-family: "Geist Variable";
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url("@fontsource-variable/geist/files/geist-latin-wght-normal.woff2")
+    format("woff2");
+}
+
+@font-face {
+  font-family: "Geist Mono Variable";
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url("@fontsource-variable/geist-mono/files/geist-mono-latin-wght-normal.woff2")
+    format("woff2");
+}
+
+@font-face {
+  font-family: "Noto Sans Arabic Variable";
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url("@fontsource-variable/noto-sans-arabic/files/noto-sans-arabic-arabic-wght-normal.woff2")
+    format("woff2");
+  unicode-range:
+    U+0600-06FF, U+0750-077F, U+0870-089F, U+08A0-08FF, U+200C-200F,
+    U+FB50-FDFF, U+FE70-FEFF;
+}
+
+:root {
+  color-scheme: light;
+  --owl-canvas: #fbfbfc;
+  --owl-surface: #ffffff;
+  --owl-sidebar: #f5f5f7;
+  --owl-surface-hover: #eeeef1;
+  --owl-border: #e1e1e6;
+  --owl-border-strong: #85858e;
+  --owl-ink: #18181c;
+  --owl-muted: #50505b;
+  --owl-subtle: #646470;
+  --owl-accent: #0f766e;
+  --owl-accent-hover: #0b625b;
+  --owl-accent-ink: #ffffff;
+  --owl-warning: #86500d;
+  --owl-warning-soft: #fff5e4;
+  --owl-warning-border: #e2c38d;
+  --owl-info: #365d93;
+  --owl-danger: #a52530;
+  --owl-elevation:
+    0 12px 32px rgb(24 24 28 / 0.07), 0 2px 6px rgb(24 24 28 / 0.04);
+  --owl-easing: cubic-bezier(0.2, 0, 0, 1);
+  --font-sans: "Geist Variable", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "Geist Mono Variable", ui-monospace, monospace;
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 14px;
+  --site-gutter: clamp(16px, 3vw, 32px);
+}
+
+[data-theme="dark"] {
+  color-scheme: dark;
+  --owl-canvas: #101012;
+  --owl-surface: #19191c;
+  --owl-sidebar: #151517;
+  --owl-surface-hover: #252529;
+  --owl-border: #303036;
+  --owl-border-strong: #767680;
+  --owl-ink: #f1f1f3;
+  --owl-muted: #b3b3bd;
+  --owl-subtle: #9a9aa6;
+  --owl-accent: #5bc9b9;
+  --owl-accent-hover: #7bdbcd;
+  --owl-accent-ink: #121414;
+  --owl-warning: #f0be74;
+  --owl-warning-soft: #302416;
+  --owl-warning-border: #6b5031;
+  --owl-info: #9cbbec;
+  --owl-danger: #ff9ca5;
+  --owl-elevation: 0 12px 32px rgb(0 0 0 / 0.2);
+}
+
+:root:lang(zh) {
+  --font-sans:
+    "Geist Variable", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC",
+    system-ui, sans-serif;
+}
+:root:lang(zh-TW) {
+  --font-sans:
+    "Geist Variable", "PingFang TC", "Microsoft JhengHei", "Noto Sans CJK TC",
+    system-ui, sans-serif;
+}
+:root:lang(ja) {
+  --font-sans:
+    "Geist Variable", "Hiragino Sans", "Yu Gothic", "Noto Sans CJK JP",
+    system-ui, sans-serif;
+}
+:root:lang(ko) {
+  --font-sans:
+    "Geist Variable", "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans KR",
+    "Noto Sans CJK KR", system-ui, sans-serif;
+}
+:root:lang(ar) {
+  --font-sans:
+    "Noto Sans Arabic Variable", "Geist Variable", system-ui, sans-serif;
+}

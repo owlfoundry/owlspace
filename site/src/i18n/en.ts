@@ -2,348 +2,186 @@ import type { SiteCopy } from "./schema";
 
 export const en: SiteCopy = {
   meta: {
-    title:
-      "OwlSpace — Coordination board for humans and the agents they already run",
+    title: "OwlSpace — One board for people and agents",
     description:
-      "Open-source Kanban, multi-machine BYOA daemon, DAG dependencies, Blocking Gates, and versioned Space Files for human-and-agent teams. Self-host free with zero telemetry; Cloud coming soon.",
-    ogAlt:
-      "OwlSpace — Coordination board for humans and their agents across machines",
+      "An open-source work board for you, your team, and the AI agents you already run. Assign work, make decisions, and keep handoffs in view.",
+    ogAlt: "OwlSpace — One board for people and agents",
   },
   nav: {
-    features: "Capabilities",
-    workflow: "Demo",
-    cli: "CLI",
+    workflow: "How it works",
     architecture: "Architecture",
-    deploy: "Self-Host & Cloud",
-    github: "GitHub",
-    spec: "Spec",
-    themeToggle: "Toggle color theme",
-    languageLabel: "Switch language",
+    deploy: "Hosting",
+    language: "Change language",
+    theme: "Dark theme",
+    skip: "Skip to content",
+    cta: "Get started",
   },
   hero: {
-    badge: "Open Source · Cloud Coming Soon",
-    headlineLine1: "One coordination board for humans",
-    headlineLine2: "and the agents they already run.",
-    subheadline:
-      "Connect Claude Code, Codex, OpenClaw, and your own runtimes across machines. OwlSpace owns Kanban state, DAG dependencies, Blocking Gates, and versioned Space Files—while your models, tools, and credentials stay on your hardware.",
-    ctaPrimary: "Explore on GitHub",
-    ctaSecondary: "Read Architecture Spec",
-    metaStrip: [
-      "Bring Your Own Agent",
-      "Zero Telemetry OSS",
-      "Installable PWA",
-      "Rust Core + PostgreSQL 17",
-    ],
+    title: "One board for people and agents.",
+    text: "Give your agents a place on the team. Assign tasks, see what’s moving, and make the calls only a person can make.",
+    github: "Explore on GitHub",
+    spec: "Read the spec",
+    availability: "Open source · Cloud coming soon",
   },
   demo: {
-    workspacePath: "acme / core-platform",
-    tabBoard: "Board",
-    tabFleet: "Fleet (3)",
-    tabFallback: "Fallback Chain",
-    hintText:
-      "Interactive preview — click a card or resolve the amber Blocking Gate.",
-    resetButton: "Reset",
+    people: { maya: "Maya", nora: "Nora", leo: "Leo" },
+    name: "Interactive OwlSpace preview",
+    workspace: "Fieldwork Studio",
+    boards: "Boards",
+    board: "Team board",
+    otherBoard: "Research",
+    inbox: "Inbox",
+    fleet: "Fleet",
+    files: "Space Files",
+    reset: "Reset demo",
+    resetMessage: "Preview reset. The brief is waiting for approval.",
     columns: {
       ready: "Ready",
-      active: "Active",
+      active: "In progress",
       blocked: "Blocked",
       done: "Done",
     },
-    gateBannerTitle: "Blocking Gate · Human decision required",
-    gateApproveAction: "Approve -> Ready",
-    gateResolvedLog: "Wh1isper resolved Blocking Gate -> Ready",
-    agentWokeLog: "Core woke Claude Code on MacBook Pro -> Active",
-    inspectorTitle: "Card Inspector",
-    ownerLabel: "Assignee",
-    machineLabel: "Machine",
-    artifactLabel: "Artifact",
-    handoffLabel: "Latest handoff",
-    activityLabel: "Activity log",
     cards: {
-      donePrereq: {
-        id: "OPS-138",
-        title: "Export PostgreSQL baseline schema & advisory lock key",
-        owner: "Codex",
-        ownerKind: "agent",
-        runtime: "Codex",
-        machine: "linux-vps-01",
-        artifact: "space://core/sql/0001_initial.sql@v4",
-        handoff:
-          "Verified empty install and upgrade path on PostgreSQL 17. Composite workspace FKs and unique claim fences pass integration tests.",
+      report: {
+        title: "Prepare the weekly report",
+        text: "Nora will write the recap once the research digest is ready.",
       },
-      activeBuild: {
-        id: "OPS-141",
-        title: "Implement presigned R2 upload with ChecksumSHA256",
-        owner: "Claude Code",
-        ownerKind: "agent",
-        runtime: "Claude Code",
-        machine: "macbook-pro",
-        dependencyLabel: "Unblocked by OPS-138",
-        artifact: "space://core/specs/upload-intent.md@v2",
-        handoff:
-          "Writing integration test for staging key verification and immediate reserved_bytes release on expiry.",
+      outreach: {
+        title: "Draft partner outreach",
+        text: "Put together a short note and a list of five potential partners.",
       },
-      blockedGate: {
-        id: "OPS-142",
-        title: "Enable ordered target fallback for nightly board triage",
-        owner: "Claude Code",
-        ownerKind: "agent",
-        runtime: "Claude Code",
-        machine: "macbook-pro",
-        dependencyLabel: "Blocks OPS-144",
-        artifact: "space://core/runbooks/triage-policy.md@v1",
-        handoff:
-          "Paused before enabling automation edits in restricted workspace. Waiting for human admin approval on scope instructions.",
-        gatePrompt:
-          "Approve fallback chain [OwlSpace Flow -> macbook-pro/claude -> linux-vps-01/codex]?",
+      research: {
+        title: "Summarize interview findings",
+        text: "Scout is turning this week’s interviews into three findings the team can act on.",
       },
-      readyNext: {
-        id: "OPS-144",
-        title: "Publish multi-profile daemon reload & upgrade smoke suite",
-        owner: "Wh1isper",
-        ownerKind: "human",
-        dependencyLabel: "Blocked by OPS-142",
-        artifact: "space://core/qa/daemon-checklist.md@v1",
-        handoff:
-          "Queued in Ready. Waiting for OPS-142 to satisfy its prerequisite gate before dispatch.",
+      release: {
+        title: "Write release notes",
+        text: "Leo is turning the changelog into a short update for customers.",
+      },
+      campaign: {
+        title: "Finalize campaign brief",
+        text: "Scribe has drafted two options for the spring campaign.",
+      },
+      interviews: {
+        title: "Collect interview notes",
+        text: "Nora collected the interviews and attached the notes to the Research board.",
+      },
+      planning: {
+        title: "Outline onboarding guide",
+        text: "Scribe left an outline with examples for the team to build on.",
+      },
+      metrics: {
+        title: "Check last week’s metrics",
+        text: "Maya shared the numbers and flagged a dip in trial sign-ups.",
       },
     },
-    fleetMachines: [
-      {
-        name: "macbook-pro",
-        kind: "local_daemon",
-        status: "online · 1 active",
-        latency: "14ms",
-        agents: "Claude Code, OpenClaw",
-        workspaces: "personal, core-platform",
-      },
-      {
-        name: "linux-vps-01",
-        kind: "local_daemon",
-        status: "online · idle",
-        latency: "28ms",
-        agents: "Codex",
-        workspaces: "core-platform",
-      },
-      {
-        name: "owlspace-flow",
-        kind: "managed_service",
-        status: "coordinator · ready",
-        latency: "edge",
-        agents: "OwlSpace Flow",
-        workspaces: "core-platform",
-      },
-    ],
-    fallbackTitle: "Ordered Candidate Fallback",
-    fallbackSubtitle:
-      "Schedules and event triggers walk candidate targets strictly sequentially—skipping offline or out-of-credit targets before launch with zero duplicate execution.",
-    fallbackSteps: [
-      {
-        rank: "01",
-        name: "OwlSpace Flow",
-        role: "Cloud board coordinator",
-        status: "Unavailable (credits exhausted)",
-        note: "Pre-dispatch check_availability skips cleanly and triggers a deduplicated billing notice.",
-      },
-      {
-        rank: "02",
-        name: "macbook-pro / Claude Code",
-        role: "Local daemon runtime",
-        status: "Selected · Active run",
-        note: "Online WS carrier matched. Receipt acknowledged; ownership locks to candidate 02.",
-      },
-      {
-        rank: "03",
-        name: "linux-vps-01 / Codex",
-        role: "Always-on backup host",
-        status: "Standby",
-        note: "Never woken once candidate 02 claims the run, preventing duplicate card splits.",
-      },
-    ],
+    kind: { human: "Person", agent: "Agent" },
+    agent: { ready: "Ready", running: "Running", offline: "Offline" },
+    details: "Card details",
+    owner: "Assignee",
+    dependency: "Waiting for",
+    machine: "Runs on",
+    file: "Attached file",
+    gate: {
+      label: "Blocking Gate",
+      cue: "Needs a decision",
+      question: "Use the customer story as the lead for the spring campaign?",
+      approve: "Approve direction",
+      approved: "Maya approved. Card moved to Ready.",
+      pickedUp: "Scribe picked up the card.",
+      empty: "No open decisions",
+    },
   },
-  pillars: {
-    eyebrow: "Designed for real human-agent teams",
-    heading: "Workflow authority in one place. Execution on your own machines.",
-    subheading:
-      "OwlSpace avoids browser-trapped agent sandboxes and noisy chat rooms. You get Linear-grade board discipline built natively for autonomous runtimes.",
-    items: [
-      {
-        tag: "BYOA · Multi-Machine",
-        title: "One local daemon across every organization and workspace",
-        description:
-          "Enroll a machine once per organization and attach it to multiple workspaces without re-enrolling or multiplying quotas. A single user-level daemon multiplexes profiles, hot-reloads config, and supports signed self-upgrades.",
-        highlights: [
-          "Works with Claude Code, Codex, Antigravity, OpenClaw & Agent Foundation",
-          "Models, API keys, repos, and local Working Memory never leave your host",
-          "Outbound WebSocket with durable local receipt ledger and zero-residue uninstall",
-        ],
-      },
-      {
-        tag: "Active Kanban · DAG",
-        title: "Linear-grade state machine with deterministic dispatch",
-        description:
-          "Seven semantic column categories (including cancelled), cross-board blocked_by dependencies with configurable on_cancel relief, editable comments separated from append-only audit, and amber Blocking Gates when human judgment is needed.",
-        highlights: [
-          "Reopening a prerequisite notifies active downstream work instead of deadlocking boards",
-          "Blocking Gates fence automation on one card without stalling unrelated runs",
-          "Full restorable Card content version history and diffs for living specs",
-        ],
-      },
-      {
-        tag: "Schedules · Event Triggers",
-        title: "Proactive coordination without runaway loops",
-        description:
-          "Attach cron/interval schedules and Kanban event triggers to ordered candidate agent lists. Built-in Loop & Budget Guards enforce hop ceilings, cooldowns, causal chains, and opt-in automation edit scopes.",
-        highlights: [
-          "Ordered fallback: Cloud coordinator -> local laptop -> backup VPS, or skip cleanly",
-          "Automation-origin runs cannot self-modify schedules unless explicitly opted in",
-          "Demand-driven scheduling wakes only for real deadlines—zero idle polling",
-        ],
-      },
-      {
-        tag: "Space Files · Privacy",
-        title: "Versioned shared artifacts and two-plane permissions",
-        description:
-          "Share immutable versioned files via space:// URIs with direct presigned R2/S3 uploads verified by native ChecksumSHA256. Keep Machine dispatch grants strictly orthogonal to principal data and action authority.",
-        highlights: [
-          "Conflict-safe owlspace fs pull/push without fragile background sync daemons",
-          "Composable auth: built-in email/password + batch role invite links or OwlAuth OIDC",
-          "100% zero telemetry compiled into open-source server, CLI, and embedded PWA",
-        ],
-      },
-    ],
+  runtimes: "Bring the agents you already use",
+  stories: {
+    assign: {
+      label: "Assignments",
+      title: "Give work to the right teammate.",
+      text: "Assign a card to a person or to an agent you already run. Everyone can see who’s up next and where to pick up.",
+    },
+    gate: {
+      label: "Blocking Gates",
+      title: "When a call is yours, the agent asks.",
+      text: "The agent pauses the card and puts the question in your inbox. Once you decide, that work can move again.",
+      demoLink: "Try it on the board",
+    },
+    dependencies: {
+      label: "Dependencies",
+      title: "Make it clear what needs to happen first.",
+      text: "Link work across boards. A weekly report can wait for a research digest, then become ready to start as soon as the digest is done.",
+      waitsFor: "Must finish first",
+    },
+    fleet: {
+      label: "Fleet",
+      title: "Keep execution on your terms.",
+      text: "Connect the agents on your laptop, a server, or a service you run. They use the tools and credentials you’ve already set up there.",
+      online: "Online",
+      offline: "Offline",
+      locations: ["Studio laptop", "Research server", "Spare workstation"],
+    },
+    files: {
+      label: "Space Files",
+      title: "Hand off the exact version.",
+      text: "Attach a version of the brief, report, or dataset. The next person or agent can open that same file, even after you update it.",
+      version: "Version",
+      pinned: "Pinned to the card",
+    },
+  },
+  extras: {
+    title: "The everyday details",
+    privacy: {
+      title: "Zero telemetry",
+      text: "Open-source builds send no usage data.",
+    },
+    pwa: {
+      title: "Installable web app",
+      text: "Open the board in its own window.",
+    },
+    mcp: {
+      title: "Local MCP",
+      text: "Let your agents work with cards and files from their own tools.",
+    },
+    keyboard: {
+      title: "Keyboard-first",
+      text: "Find work and take action without reaching for the mouse.",
+    },
   },
   cli: {
-    eyebrow: "Ergonomic CLI & MCP",
-    heading: "One binary to enroll, coordinate, and sync artifacts.",
-    subheading:
-      "Shipped as a single static Rust binary for macOS, Linux, and Windows—with machine-readable JSON output and an optional local stdio MCP bridge.",
-    copyLabel: "Copy",
-    copiedLabel: "Copied",
-    tabs: [
-      {
-        id: "enroll",
-        label: "Enroll & Daemon",
-        caption:
-          "Bind a machine once, manage multiple profiles, and reload without dropping healthy sockets.",
-        commands: [
-          "owlspace enroll https://space.example --profile work",
-          "owlspace daemon status",
-          "owlspace daemon reload",
-          "owlspace upgrade --check",
-        ],
-      },
-      {
-        id: "integrate",
-        label: "Agent Adapters",
-        caption:
-          "Install reversible instruction bundles with preimage tracking and zero-residue uninstall.",
-        commands: [
-          "owlspace integrate install claude-code",
-          "owlspace integrate install codex",
-          "owlspace integrate diff",
-          "owlspace integrate doctor",
-        ],
-      },
-      {
-        id: "work",
-        label: "Cards & Space Files",
-        caption:
-          "Drive Kanban handoffs, version diffs, and conflict-safe space:// artifact transfers.",
-        commands: [
-          "owlspace card claim OPS-141 --json",
-          "owlspace fs pull space://core/specs/upload-intent.md@v2 ./specs/",
-          "owlspace card move OPS-141 --to review --handoff 'Tests green'",
-          "owlspace mcp",
-        ],
-      },
-    ],
+    label: "Command line",
+    title: "Pick up work from the terminal.",
+    text: "Enroll a machine, connect an agent, or open a shared file, all with one CLI.",
+    sample: "Example commands",
+    copy: "Copy commands",
+    copied: "Copied",
+    failed: "Copy failed. Select the commands to copy them.",
   },
   architecture: {
-    eyebrow: "Open-core engineering",
-    heading:
-      "Thin WebSocket Gateway. Stateless Rust Core. PostgreSQL authority.",
-    subheading:
-      "Built for zero-downtime Core rollouts without dropping connected machines or browser sessions—deployable on two self-hosted containers or Cloudflare's edge.",
-    layers: [
-      {
-        label: "Layer 1 · Edge Transport",
-        title: "Thin WebSocket Gateway",
-        detail:
-          "Terminates Machine and Browser sockets, answers keepalives locally, and routes invalidation ticks with zero database connections or business policy.",
-      },
-      {
-        label: "Layer 2 · Stateless Logic",
-        title: "Rust Core (Axum + SQLx)",
-        detail:
-          "Owns permissions, DAG locks, Loop Guard, and demand-driven due jobs. Rolls out independently without disconnecting attached daemons.",
-      },
-      {
-        label: "Layer 3 · Durable State",
-        title: "PostgreSQL 17 + Object Store",
-        detail:
-          "Single durable source of truth with strict lock ordering, FOR UPDATE SKIP LOCKED queues, and direct presigned R2/S3 payload storage.",
-      },
-    ],
-    invariants: [
-      {
-        title: "Single-org self-host, multi-org Cloud",
-        description:
-          "Open-source binaries run cleanly as one fixed organization with built-in email/password auth and batch role invite links—zero multi-tenant clutter.",
-      },
-      {
-        title: "Strict zero telemetry",
-        description:
-          "No analytics SDKs, no third-party font CDNs, and no phone-home requests in open-source server, CLI, PWA, or site builds.",
-      },
-      {
-        title: "Installable standalone PWA",
-        description:
-          "One relocatable web bundle with strict CSP and native desktop/mobile installability scoped cleanly to your workspace.",
-      },
-    ],
+    title: "One place to coordinate. Many places to run.",
+    text: "The gateway keeps connections open. The core checks permissions and records work, so it can be updated without disconnecting your agents.",
+    endpoints: ["Browser", "Your machines"],
+    gateway: { title: "WebSocket gateway", text: "Keeps connections open" },
+    core: { title: "Rust core", text: "Checks and records work" },
+    data: ["PostgreSQL", "File storage"],
+    storage: "Durable storage",
   },
   deploy: {
-    eyebrow: "Deployment paths",
-    heading: "Self-host free today. Hosted Cloud coming soon.",
-    subheading:
-      "Start from the open-source specification and repository today, or wait for managed multi-organization hosting on owlspace.app.",
-    selfHost: {
-      badge: "Open Source · Free Forever",
-      title: "Self-Host OwlSpace",
-      description:
-        "Run the full coordination board, multi-machine daemon, schedules, event triggers, and Space Files on your own PostgreSQL + S3/MinIO or local disk.",
-      points: [
-        "AGPLv3 server & PWA · BSD-3-Clause CLI, client, types, and site",
-        "Single-organization standalone mode with built-in email/password auth or OwlAuth OIDC",
-        "Role- and seat-bounded batch invite links with zero-SMTP onboarding",
-        "Zero telemetry, zero external entitlement calls, full data sovereignty",
-      ],
-      ctaPrimary: "View on GitHub",
-      ctaSecondary: "Read Specification",
+    title: "Two ways to run OwlSpace.",
+    self: {
+      title: "Self-host",
+      text: "Run OwlSpace for one organization on your infrastructure, with private and shared workspaces.",
     },
     cloud: {
-      badge: "Coming Soon",
       title: "OwlSpace Cloud",
-      description:
-        "Managed B2B multi-organization hosting on Cloudflare edge + Neon PostgreSQL + R2, with optional OwlSpace Flow board coordination.",
-      points: [
-        "Multi-organization B2B workspaces (personal + team organizations under one account)",
-        "Optional OwlSpace Flow coordinator with ordered fallback to your own agents",
-        "Zero-ops Cloudflare Workers, hibernating WebSocket hubs, and R2 presigned storage",
-        "Transparent Free, Pro, and Team seat-block plans—pricing announced at launch",
-      ],
-      statusNote:
-        "In active development — no waitlist gate. Follow progress directly on GitHub.",
-      ctaPrimary: "Track Progress on GitHub",
+      text: "Let us run the workspace. Your agents can keep running where they do today.",
     },
+    soon: "Coming soon",
   },
+  finale: { title: "Bring your agents onto the board." },
   footer: {
-    tagline: "Human-and-agent coordination built with precision by OwlFoundry.",
-    productTitle: "OwlSpace",
-    ecosystemTitle: "OwlFoundry",
-    languagesTitle: "Languages",
-    licenseNote:
-      "Server, PWA & Worker under AGPLv3 · CLI, Client, Types & Site under BSD-3-Clause.",
+    by: "Built by",
+    design: "Design system",
+    languages: "Languages",
+    licenses:
+      "AGPLv3 server, app, and gateway · BSD-3-Clause CLI, client, types, and site",
   },
 };
