@@ -201,6 +201,6 @@ mod tests {
         assert_eq!(caps.tenancy_mode, TenancyMode::SingleOrganization);
         assert!(caps.auth_local_password);
         assert!(!caps.auth_owlauth);
-        assert!(caps.surfaces.is_empty());
+        assert_eq!(caps.surfaces, Vec::new());
     }
 }
