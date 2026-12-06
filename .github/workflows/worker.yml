@@ -1,0 +1,52 @@
+name: Cloudflare Worker Adapter
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - "deploy/cloudflare/worker/**"
+      - "crates/owlspace-types/**"
+      - ".github/workflows/worker.yml"
+  push:
+    branches: [main]
+    paths:
+      - "deploy/cloudflare/worker/**"
+      - "crates/owlspace-types/**"
+      - ".github/workflows/worker.yml"
+  workflow_dispatch:
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: worker-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref_name }}
+  cancel-in-progress: true
+
+jobs:
+  worker:
+    name: Check Cloudflare Worker adapter
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: "24"
+
+      - name: Install pnpm
+        run: npm install --global pnpm@11.20.0
+
+      - name: Install locked Worker dependencies
+        run: make worker-install
+
+      - name: Check Worker adapter
+        run: make worker-check

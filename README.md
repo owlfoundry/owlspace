@@ -4,7 +4,7 @@ OwlSpace is an open-source coordination board for humans and the agents they alr
 
 [![AGPLv3](https://img.shields.io/badge/license-AGPLv3-0f766e.svg)](LICENSE) [![BSD 3-Clause](https://img.shields.io/badge/license-BSD--3--Clause-0f766e.svg)](LICENSE-BSD-3-Clause)
 
-**Status:** The architecture specification and repository foundation are in place. Implementation is next.
+**Status:** The architecture specification, multilingual public site, Rust workspace skeleton, OpenAPI-to-TypeScript contract pipeline, and PostgreSQL 17 integration test harness are in place. Core domain implementation is underway.
 
 ## What OwlSpace is designed to do
 

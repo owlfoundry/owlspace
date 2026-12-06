@@ -11,8 +11,6 @@ __pycache__/
 node_modules/
 .astro/
 dist/
-!/crates/owlspace-server/web/dist/
-!/crates/owlspace-server/web/dist/**
 .wrangler/
 *.tsbuildinfo
 test-results/
