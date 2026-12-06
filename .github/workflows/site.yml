@@ -112,6 +112,10 @@ jobs:
           name: owlspace-site
           path: site/dist
 
+      - name: Disallow crawlers in preview robots.txt
+        run: |
+          printf 'User-agent: *\nDisallow: /\n' > dist/robots.txt
+
       - name: Deploy Cloudflare Worker branch preview
         id: upload
         env:
