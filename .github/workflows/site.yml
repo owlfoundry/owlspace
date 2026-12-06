@@ -66,6 +66,109 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  preview:
+    name: Deploy PR preview
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.draft == false &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: site
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: "24"
+
+      - name: Install pnpm
+        run: npm install --global pnpm@11.20.0
+
+      - name: Install locked dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Download site artifact
+        uses: actions/download-artifact@v8
+        with:
+          name: owlspace-site
+          path: site/dist
+
+      - name: Upload Cloudflare Worker preview version
+        id: upload
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          SHORT_SHA="${HEAD_SHA:0:7}"
+          ALIAS="pr-${PR_NUMBER}"
+          OUTPUT=$(pnpm exec wrangler versions upload \
+            --config wrangler.jsonc \
+            --preview-alias "${ALIAS}" \
+            --tag "${ALIAS}" \
+            --message "PR #${PR_NUMBER} (${SHORT_SHA})" 2>&1)
+          printf '%s\n' "$OUTPUT"
+
+          ALIAS_URL=$(printf '%s\n' "$OUTPUT" | grep -Eo 'https://[^[:space:]]+\.workers\.dev' | grep "${ALIAS}-" | head -n 1 || true)
+          VERSION_URL=$(printf '%s\n' "$OUTPUT" | grep -Eo 'https://[^[:space:]]+\.workers\.dev' | grep -v "${ALIAS}-" | head -n 1 || true)
+          PREVIEW_URL="${ALIAS_URL:-$VERSION_URL}"
+
+          if [ -z "$PREVIEW_URL" ]; then
+            echo "Failed to parse preview URL from wrangler output" >&2
+            exit 1
+          fi
+
+          {
+            echo "preview_url=${PREVIEW_URL}"
+            echo "version_url=${VERSION_URL}"
+            echo "short_sha=${SHORT_SHA}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Comment PR preview URL
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PREVIEW_URL: ${{ steps.upload.outputs.preview_url }}
+          VERSION_URL: ${{ steps.upload.outputs.version_url }}
+          SHORT_SHA: ${{ steps.upload.outputs.short_sha }}
+        run: |
+          set -euo pipefail
+          MARKER="<!-- owlspace-site-preview -->"
+          BODY=$(cat <<EOF
+          ${MARKER}
+          ### Cloudflare Workers Preview Ready
+
+          - **Preview URL:** ${PREVIEW_URL}
+          - **Commit:** \`${SHORT_SHA}\`
+          - **Immutable Version URL:** ${VERSION_URL}
+          - **Locales:** [EN](${PREVIEW_URL}/) · [中文](${PREVIEW_URL}/zh/) · [日本語](${PREVIEW_URL}/ja/) · [PT-BR](${PREVIEW_URL}/pt-br/) · [ES](${PREVIEW_URL}/es/)
+
+          Production (\`owlspace.app\`) is unaffected until this PR is squash-merged to \`main\`.
+          EOF
+          )
+
+          EXISTING_ID=$(gh api "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" \
+            --jq ".[] | select(.body | contains(\"${MARKER}\")) | .id" | head -n 1 || true)
+
+          if [ -n "$EXISTING_ID" ]; then
+            gh api -X PATCH "repos/${GITHUB_REPOSITORY}/issues/comments/${EXISTING_ID}" -f body="$BODY" >/dev/null
+          else
+            gh api -X POST "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" -f body="$BODY" >/dev/null
+          fi
+
   deploy:
     name: Deploy site
     if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
@@ -95,7 +198,7 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: Download site artifact
-        uses: actions/download-artifact@v6
+        uses: actions/download-artifact@v8
         with:
           name: owlspace-site
           path: site/dist

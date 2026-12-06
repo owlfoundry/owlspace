@@ -27,6 +27,9 @@ pnpm check:worker
 - `/pt-br/` — Brazilian Portuguese (`pt-BR`)
 - `/es/` — Spanish (`es`)
 
-## Deployment
+## Preview and deployment
 
-Merges to `main` touching `site/` trigger [`.github/workflows/site.yml`](../.github/workflows/site.yml), which validates types, linting, formatting, Astro static build, and Wrangler dry-run before deploying `site/dist` to Cloudflare Workers Static Assets (`CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` repository secrets).
+[`.github/workflows/site.yml`](../.github/workflows/site.yml) implements a standard Cloudflare Workers preview-to-production flow:
+
+- **PR previews (same-repository branches):** Non-draft pull requests from branches in `owlfoundry/owlspace` upload an isolated Cloudflare Worker version via `wrangler versions upload --preview-alias pr-<number>` (zero impact on production traffic, never exposing secrets to external forks) and post/update a sticky PR comment with direct links to all 5 locales.
+- **Production deployment:** Squash-merging to `main` deploys `site/dist` to the `owlspace-site` Worker (`owlspace.app`) using least-privilege `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` repository secrets.
