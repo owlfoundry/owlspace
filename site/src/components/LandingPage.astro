@@ -1,0 +1,502 @@
+---
+import { LOCALE_META, LOCALES, type Locale, type SiteCopy } from "../i18n";
+import BaseLayout from "../layouts/BaseLayout.astro";
+import { CliShowcase } from "./CliShowcase";
+import { HeaderControls } from "./HeaderControls";
+import { CheckIcon, GitHubIcon } from "./Icons";
+import { InteractiveWorkspace } from "./InteractiveWorkspace";
+
+interface Props {
+  locale: Locale;
+  copy: SiteCopy;
+}
+
+const { locale, copy } = Astro.props;
+const repoUrl = "https://github.com/owlfoundry/owlspace";
+const specUrl = "https://github.com/owlfoundry/owlspace/tree/main/spec";
+const homeHref = LOCALE_META[locale].prefix;
+---
+
+<BaseLayout locale={locale} copy={copy}>
+  <!-- Sticky Top Navigation -->
+  <header class="owl-header-glass sticky top-0 z-40 border-b border-owl-border">
+    <div class="mx-auto flex h-14 max-w-[1180px] items-center justify-between gap-4 px-5 sm:px-6">
+      <a
+        href={homeHref}
+        class="inline-flex items-center gap-2.5 text-sm font-semibold tracking-tight text-owl-ink"
+      >
+        <img
+          src="/favicon.svg"
+          alt=""
+          width="24"
+          height="24"
+          class="h-6 w-6 rounded-md"
+        />
+        <span>OwlSpace</span>
+      </a>
+
+      <nav class="hidden items-center gap-6 text-xs font-medium text-owl-muted md:flex">
+        <a
+          href="#workflow"
+          class="transition-colors duration-150 hover:text-owl-ink"
+        >
+          {copy.nav.workflow}
+        </a>
+        <a
+          href="#capabilities"
+          class="transition-colors duration-150 hover:text-owl-ink"
+        >
+          {copy.nav.features}
+        </a>
+        <a
+          href="#cli"
+          class="transition-colors duration-150 hover:text-owl-ink"
+        >
+          {copy.nav.cli}
+        </a>
+        <a
+          href="#architecture"
+          class="transition-colors duration-150 hover:text-owl-ink"
+        >
+          {copy.nav.architecture}
+        </a>
+        <a
+          href="#deploy"
+          class="transition-colors duration-150 hover:text-owl-ink"
+        >
+          {copy.nav.deploy}
+        </a>
+      </nav>
+
+      <div class="flex items-center gap-2">
+        <HeaderControls
+          client:load
+          locale={locale}
+          themeToggleLabel={copy.nav.themeToggle}
+          languageLabel={copy.nav.languageLabel}
+        />
+        <a
+          href={repoUrl}
+          target="_blank"
+          rel="noopener noreferrer"
+          class="inline-flex h-8 items-center gap-1.5 rounded-md bg-owl-accent px-3 text-xs font-semibold text-owl-accent-ink transition-colors duration-150 hover:bg-owl-accent-hover"
+        >
+          <GitHubIcon className="h-3.5 w-3.5" />
+          <span class="hidden sm:inline">{copy.nav.github}</span>
+        </a>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <!-- Hero + Interactive Product Showcase -->
+    <section class="owl-hero-grid border-b border-owl-border">
+      <div class="mx-auto max-w-[1180px] px-5 pt-16 pb-20 sm:px-6 sm:pt-24 sm:pb-24">
+        <div class="mx-auto max-w-3xl text-center">
+          <div class="mb-6 inline-flex items-center gap-2 rounded-full border border-owl-accent-border bg-owl-accent-soft px-3 py-1 font-mono text-[11px] font-medium text-owl-accent">
+            <span class="owl-agent-pulse h-1.5 w-1.5 rounded-full bg-owl-accent"></span>
+            <span>{copy.hero.badge}</span>
+          </div>
+
+          <h1 class="text-balance text-[clamp(2.15rem,5vw,3.65rem)] leading-[1.08] font-semibold tracking-[-0.03em] text-owl-ink">
+            <span class="block">{copy.hero.headlineLine1}</span>
+            <span class="block text-owl-accent">{copy.hero.headlineLine2}</span>
+          </h1>
+
+          <p class="mx-auto mt-6 max-w-2xl text-pretty text-base leading-relaxed text-owl-muted sm:text-[17px]">
+            {copy.hero.subheadline}
+          </p>
+
+          <div class="mt-8 flex flex-wrap items-center justify-center gap-3">
+            <a
+              href={repoUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              class="inline-flex h-10 items-center gap-2 rounded-md bg-owl-accent px-5 text-sm font-semibold text-owl-accent-ink transition-colors duration-150 hover:bg-owl-accent-hover"
+            >
+              <GitHubIcon className="h-4 w-4" />
+              <span>{copy.hero.ctaPrimary}</span>
+            </a>
+            <a
+              href={specUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              class="inline-flex h-10 items-center gap-2 rounded-md border border-owl-border-strong bg-owl-surface px-5 text-sm font-medium text-owl-ink transition-colors duration-150 hover:bg-owl-surface-hover"
+            >
+              <span>{copy.hero.ctaSecondary}</span>
+              <span aria-hidden="true">-&gt;</span>
+            </a>
+          </div>
+
+          <ul class="mt-8 flex flex-wrap items-center justify-center gap-x-6 gap-y-2 font-mono text-[11px] text-owl-subtle">
+            {copy.hero.metaStrip.map((item) => (
+              <li class="inline-flex items-center gap-1.5">
+                <span
+                  class="h-1 w-1 rounded-full bg-owl-accent"
+                  aria-hidden="true"
+                />
+                <span>{item}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+
+        <!-- Live Interactive Workspace Centerpiece -->
+        <div id="workflow" class="mt-12 scroll-mt-20 sm:mt-16">
+          <InteractiveWorkspace client:visible demo={copy.demo} />
+        </div>
+      </div>
+    </section>
+
+    <!-- Core Capabilities Bento Grid -->
+    <section
+      id="capabilities"
+      class="scroll-mt-16 border-b border-owl-border py-20 sm:py-24"
+    >
+      <div class="mx-auto max-w-[1180px] px-5 sm:px-6">
+        <div class="max-w-2xl">
+          <p class="font-mono text-xs font-medium text-owl-accent">
+            {copy.pillars.eyebrow}
+          </p>
+          <h2 class="mt-3 text-balance text-[clamp(1.55rem,3vw,2.25rem)] leading-[1.15] font-semibold tracking-[-0.025em] text-owl-ink">
+            {copy.pillars.heading}
+          </h2>
+          <p class="mt-4 text-[15px] leading-relaxed text-owl-muted">
+            {copy.pillars.subheading}
+          </p>
+        </div>
+
+        <div class="mt-12 grid grid-cols-1 gap-4 md:grid-cols-2">
+          {copy.pillars.items.map((pillar) => (
+            <article class="owl-panel flex flex-col justify-between rounded-[12px] p-6 transition-colors duration-150 hover:border-owl-border-strong">
+              <div>
+                <span class="inline-block rounded border border-owl-border bg-owl-sidebar px-2 py-0.5 font-mono text-[11px] font-medium text-owl-accent">
+                  {pillar.tag}
+                </span>
+                <h3 class="mt-4 text-lg leading-snug font-semibold tracking-[-0.015em] text-owl-ink">
+                  {pillar.title}
+                </h3>
+                <p class="mt-2.5 text-sm leading-relaxed text-owl-muted">
+                  {pillar.description}
+                </p>
+              </div>
+
+              <ul class="mt-6 space-y-2 border-t border-owl-border pt-4 text-xs leading-relaxed text-owl-muted">
+                {pillar.highlights.map((bullet) => (
+                  <li class="flex items-start gap-2">
+                    <CheckIcon className="mt-0.5 h-3.5 w-3.5 shrink-0 text-owl-accent" />
+                    <span>{bullet}</span>
+                  </li>
+                ))}
+              </ul>
+            </article>
+          ))}
+        </div>
+      </div>
+    </section>
+
+    <!-- CLI & Local MCP Section -->
+    <section
+      id="cli"
+      class="scroll-mt-16 border-b border-owl-border bg-owl-sidebar/35 py-20 sm:py-24"
+    >
+      <div class="mx-auto max-w-[1180px] px-5 sm:px-6">
+        <div class="grid grid-cols-1 items-start gap-10 lg:grid-cols-12">
+          <div class="lg:col-span-5">
+            <p class="font-mono text-xs font-medium text-owl-accent">
+              {copy.cli.eyebrow}
+            </p>
+            <h2 class="mt-3 text-balance text-[clamp(1.55rem,3vw,2.15rem)] leading-[1.15] font-semibold tracking-[-0.025em] text-owl-ink">
+              {copy.cli.heading}
+            </h2>
+            <p class="mt-4 text-[15px] leading-relaxed text-owl-muted">
+              {copy.cli.subheading}
+            </p>
+          </div>
+          <div class="lg:col-span-7">
+            <CliShowcase client:visible cli={copy.cli} />
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Architecture & Engineering Trust Strip -->
+    <section
+      id="architecture"
+      class="scroll-mt-16 border-b border-owl-border py-20 sm:py-24"
+    >
+      <div class="mx-auto max-w-[1180px] px-5 sm:px-6">
+        <div class="max-w-2xl">
+          <p class="font-mono text-xs font-medium text-owl-accent">
+            {copy.architecture.eyebrow}
+          </p>
+          <h2 class="mt-3 text-balance text-[clamp(1.55rem,3vw,2.25rem)] leading-[1.15] font-semibold tracking-[-0.025em] text-owl-ink">
+            {copy.architecture.heading}
+          </h2>
+          <p class="mt-4 text-[15px] leading-relaxed text-owl-muted">
+            {copy.architecture.subheading}
+          </p>
+        </div>
+
+        <div class="mt-10 grid grid-cols-1 gap-4 md:grid-cols-3">
+          {copy.architecture.layers.map((layer) => (
+            <div class="owl-panel rounded-[12px] p-5">
+              <p class="font-mono text-[11px] font-medium text-owl-accent">
+                {layer.label}
+              </p>
+              <h3 class="mt-2.5 text-base font-semibold text-owl-ink">
+                {layer.title}
+              </h3>
+              <p class="mt-2 text-sm leading-relaxed text-owl-muted">
+                {layer.detail}
+              </p>
+            </div>
+          ))}
+        </div>
+
+        <div class="mt-6 grid grid-cols-1 gap-4 border-t border-owl-border pt-6 md:grid-cols-3">
+          {copy.architecture.invariants.map((inv) => (
+            <div class="rounded-lg border border-owl-border bg-owl-sidebar/50 p-4">
+              <h3 class="text-sm font-semibold text-owl-ink">{inv.title}</h3>
+              <p class="mt-1.5 text-xs leading-relaxed text-owl-muted">
+                {inv.description}
+              </p>
+            </div>
+          ))}
+        </div>
+      </div>
+    </section>
+
+    <!-- Self-Host vs Cloud Coming Soon -->
+    <section id="deploy" class="scroll-mt-16 py-20 sm:py-24">
+      <div class="mx-auto max-w-[1180px] px-5 sm:px-6">
+        <div class="mx-auto max-w-2xl text-center">
+          <p class="font-mono text-xs font-medium text-owl-accent">
+            {copy.deploy.eyebrow}
+          </p>
+          <h2 class="mt-3 text-balance text-[clamp(1.55rem,3vw,2.25rem)] leading-[1.15] font-semibold tracking-[-0.025em] text-owl-ink">
+            {copy.deploy.heading}
+          </h2>
+          <p class="mt-4 text-[15px] leading-relaxed text-owl-muted">
+            {copy.deploy.subheading}
+          </p>
+        </div>
+
+        <div class="mt-12 grid grid-cols-1 gap-5 lg:grid-cols-2">
+          <!-- Self-Host Card -->
+          <div class="owl-panel flex flex-col justify-between rounded-[14px] p-7">
+            <div>
+              <span class="inline-flex items-center rounded-full border border-owl-accent-border bg-owl-accent-soft px-2.5 py-0.5 font-mono text-[11px] font-medium text-owl-accent">
+                {copy.deploy.selfHost.badge}
+              </span>
+              <h3 class="mt-4 text-xl font-semibold text-owl-ink">
+                {copy.deploy.selfHost.title}
+              </h3>
+              <p class="mt-2.5 text-sm leading-relaxed text-owl-muted">
+                {copy.deploy.selfHost.description}
+              </p>
+              <ul class="mt-6 space-y-2.5 border-t border-owl-border pt-5 text-sm text-owl-muted">
+                {copy.deploy.selfHost.points.map((point) => (
+                  <li class="flex items-start gap-2.5">
+                    <CheckIcon className="mt-0.5 h-4 w-4 shrink-0 text-owl-accent" />
+                    <span>{point}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+
+            <div class="mt-8 flex flex-wrap gap-3">
+              <a
+                href={repoUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                class="inline-flex h-10 items-center gap-2 rounded-md bg-owl-accent px-4 text-sm font-semibold text-owl-accent-ink transition-colors duration-150 hover:bg-owl-accent-hover"
+              >
+                <GitHubIcon className="h-4 w-4" />
+                <span>{copy.deploy.selfHost.ctaPrimary}</span>
+              </a>
+              <a
+                href={specUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                class="inline-flex h-10 items-center rounded-md border border-owl-border-strong bg-owl-sidebar px-4 text-sm font-medium text-owl-ink transition-colors duration-150 hover:bg-owl-surface-hover"
+              >
+                {copy.deploy.selfHost.ctaSecondary}
+              </a>
+            </div>
+          </div>
+
+          <!-- OwlSpace Cloud Coming Soon Card -->
+          <div class="flex flex-col justify-between rounded-[14px] border border-owl-border-strong bg-owl-sidebar/70 p-7">
+            <div>
+              <span class="inline-flex items-center rounded-full border border-owl-warning-border bg-owl-warning-soft px-2.5 py-0.5 font-mono text-[11px] font-medium text-owl-warning">
+                {copy.deploy.cloud.badge}
+              </span>
+              <h3 class="mt-4 text-xl font-semibold text-owl-ink">
+                {copy.deploy.cloud.title}
+              </h3>
+              <p class="mt-2.5 text-sm leading-relaxed text-owl-muted">
+                {copy.deploy.cloud.description}
+              </p>
+              <ul class="mt-6 space-y-2.5 border-t border-owl-border pt-5 text-sm text-owl-muted">
+                {copy.deploy.cloud.points.map((point) => (
+                  <li class="flex items-start gap-2.5">
+                    <CheckIcon className="mt-0.5 h-4 w-4 shrink-0 text-owl-subtle" />
+                    <span>{point}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+
+            <div class="mt-8 space-y-3">
+              <p class="font-mono text-xs text-owl-subtle">
+                {copy.deploy.cloud.statusNote}
+              </p>
+              <a
+                href={repoUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                class="inline-flex h-10 items-center gap-2 rounded-md border border-owl-border-strong bg-owl-surface px-4 text-sm font-medium text-owl-ink transition-colors duration-150 hover:bg-owl-surface-hover"
+              >
+                <GitHubIcon className="h-4 w-4" />
+                <span>{copy.deploy.cloud.ctaPrimary}</span>
+              </a>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Footer -->
+  <footer class="border-t border-owl-border bg-owl-sidebar/50">
+    <div class="mx-auto max-w-[1180px] px-5 py-12 sm:px-6">
+      <div class="grid grid-cols-1 gap-8 md:grid-cols-12">
+        <div class="md:col-span-5">
+          <a
+            href={homeHref}
+            class="inline-flex items-center gap-2.5 text-sm font-semibold text-owl-ink"
+          >
+            <img
+              src="/favicon.svg"
+              alt=""
+              width="22"
+              height="22"
+              class="h-5.5 w-5.5 rounded"
+            />
+            <span>OwlSpace</span>
+          </a>
+          <p class="mt-3 max-w-sm text-xs leading-relaxed text-owl-muted">
+            {copy.footer.tagline}
+          </p>
+          <p class="mt-3 font-mono text-[11px] text-owl-subtle">
+            {copy.footer.licenseNote}
+          </p>
+        </div>
+
+        <div class="md:col-span-2">
+          <h3 class="text-xs font-semibold text-owl-ink">
+            {copy.footer.productTitle}
+          </h3>
+          <ul class="mt-3 space-y-2 text-xs text-owl-muted">
+            <li>
+              <a
+                href={repoUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                class="hover:text-owl-ink"
+              >
+                GitHub
+              </a>
+            </li>
+            <li>
+              <a
+                href={specUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                class="hover:text-owl-ink"
+              >
+                {copy.nav.spec}
+              </a>
+            </li>
+            <li>
+              <a
+                href="https://github.com/owlfoundry/owlspace/blob/main/DESIGN.md"
+                target="_blank"
+                rel="noopener noreferrer"
+                class="hover:text-owl-ink"
+              >
+                DESIGN.md
+              </a>
+            </li>
+          </ul>
+        </div>
+
+        <div class="md:col-span-2">
+          <h3 class="text-xs font-semibold text-owl-ink">
+            {copy.footer.ecosystemTitle}
+          </h3>
+          <ul class="mt-3 space-y-2 text-xs text-owl-muted">
+            <li>
+              <a
+                href="https://owlfoundry.org"
+                target="_blank"
+                rel="noopener noreferrer"
+                class="hover:text-owl-ink"
+              >
+                owlfoundry.org
+              </a>
+            </li>
+            <li>
+              <a
+                href="https://github.com/owlfoundry/owlauth"
+                target="_blank"
+                rel="noopener noreferrer"
+                class="hover:text-owl-ink"
+              >
+                OwlAuth
+              </a>
+            </li>
+            <li>
+              <a
+                href="https://github.com/owlfoundry"
+                target="_blank"
+                rel="noopener noreferrer"
+                class="hover:text-owl-ink"
+              >
+                GitHub Org
+              </a>
+            </li>
+          </ul>
+        </div>
+
+        <div class="md:col-span-3">
+          <h3 class="text-xs font-semibold text-owl-ink">
+            {copy.footer.languagesTitle}
+          </h3>
+          <ul class="mt-3 flex flex-wrap gap-2 text-xs">
+            {LOCALES.map((code) => {
+              const item = LOCALE_META[code];
+              const isActive = code === locale;
+              return (
+                <li>
+                  <a
+                    href={item.prefix}
+                    hreflang={item.hreflang}
+                    class={`inline-flex rounded border px-2 py-1 transition-colors duration-150 ${
+                      isActive
+                        ? "border-owl-accent-border bg-owl-accent-soft font-medium text-owl-accent"
+                        : "border-owl-border bg-owl-surface text-owl-muted hover:border-owl-border-strong hover:text-owl-ink"
+                    }`}
+                  >
+                    {item.nativeLabel}
+                  </a>
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      </div>
+    </div>
+  </footer>
+</BaseLayout>

@@ -1,0 +1,91 @@
+---
+import "../styles/global.css";
+import {
+  LOCALE_META,
+  LOCALES,
+  localeUrl,
+  type Locale,
+  type SiteCopy,
+} from "../i18n";
+
+interface Props {
+  locale: Locale;
+  copy: SiteCopy;
+  noindex?: boolean;
+}
+
+const { locale, copy, noindex = false } = Astro.props;
+const meta = LOCALE_META[locale];
+const canonical = localeUrl(locale);
+const ogImage = "https://owlspace.app/og-image.png";
+
+const jsonLd = {
+  "@context": "https://schema.org",
+  "@type": "SoftwareApplication",
+  name: "OwlSpace",
+  applicationCategory: "DeveloperApplication",
+  operatingSystem: "macOS, Linux, Windows, Web",
+  url: canonical,
+  inLanguage: meta.htmlLang,
+  description: copy.meta.description,
+  license: "https://github.com/owlfoundry/owlspace/blob/main/LICENSE",
+  publisher: {
+    "@type": "Organization",
+    name: "OwlFoundry",
+    url: "https://owlfoundry.org",
+  },
+};
+---
+
+<!doctype html>
+<html lang={meta.htmlLang} data-theme="dark">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <script is:inline src="/theme-init.js"></script>
+    <title>{copy.meta.title}</title>
+    <meta name="description" content={copy.meta.description} />
+    {noindex && <meta name="robots" content="noindex, nofollow" />}
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="canonical" href={canonical} />
+    {!noindex &&
+      LOCALES.map((code) => (
+        <link
+          rel="alternate"
+          hreflang={LOCALE_META[code].hreflang}
+          href={localeUrl(code)}
+        />
+      ))}
+    {!noindex && (
+      <link rel="alternate" hreflang="x-default" href={localeUrl("en")} />
+    )}
+
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="OwlSpace" />
+    <meta property="og:locale" content={meta.ogLocale} />
+    <meta property="og:title" content={copy.meta.title} />
+    <meta property="og:description" content={copy.meta.description} />
+    <meta property="og:url" content={canonical} />
+    <meta property="og:image" content={ogImage} />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content={copy.meta.ogAlt} />
+
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content={copy.meta.title} />
+    <meta name="twitter:description" content={copy.meta.description} />
+    <meta name="twitter:image" content={ogImage} />
+    <meta name="twitter:image:alt" content={copy.meta.ogAlt} />
+
+    {!noindex && (
+      <script
+        is:inline
+        type="application/ld+json"
+        set:html={JSON.stringify(jsonLd)}
+      />
+    )}
+  </head>
+  <body class="bg-owl-canvas text-owl-ink antialiased">
+    <slot />
+  </body>
+</html>

@@ -1,0 +1,48 @@
+{
+  "name": "@owlfoundry/owlspace-site",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Multilingual public website for OwlSpace",
+  "license": "BSD-3-Clause",
+  "type": "module",
+  "packageManager": "pnpm@11.20.0",
+  "scripts": {
+    "dev": "astro dev",
+    "build": "astro build",
+    "preview": "astro preview",
+    "check": "pnpm check:types && pnpm lint && pnpm format:check",
+    "check:types": "astro check",
+    "check:worker": "wrangler deploy --dry-run --config wrangler.jsonc",
+    "lint": "eslint .",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "deploy": "wrangler deploy --config wrangler.jsonc"
+  },
+  "engines": {
+    "node": "^22.23.4 || ^24.9.0 || >=26.0.0"
+  },
+  "dependencies": {
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@astrojs/check": "^0.9.12",
+    "@astrojs/react": "^7.1.9",
+    "@astrojs/sitemap": "^3.7.7",
+    "@eslint/js": "^10.0.1",
+    "@fontsource-variable/geist": "^5.3.0",
+    "@fontsource-variable/geist-mono": "^5.3.0",
+    "@tailwindcss/vite": "^4.3.5",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@typescript-eslint/parser": "^8.74.0",
+    "astro": "^7.4.14",
+    "eslint": "^10.16.0",
+    "eslint-plugin-astro": "^3.2.3",
+    "prettier": "^3.9.6",
+    "prettier-plugin-astro": "^1.1.2",
+    "tailwindcss": "^4.3.5",
+    "typescript": "^6.0.3",
+    "wrangler": "^4.171.0"
+  }
+}
