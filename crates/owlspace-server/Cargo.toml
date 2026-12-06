@@ -3,8 +3,13 @@ name = "owlspace-server"
 version = "0.0.0-dev"
 edition.workspace = true
 license = "AGPL-3.0-only"
+homepage.workspace = true
 repository.workspace = true
+readme = "../../README.md"
 description = "OwlSpace Rust Gateway, Core, scheduler, and embedded PWA server"
+keywords = ["owlspace", "agents", "server", "coordination"]
+categories = ["web-programming::http-server"]
+exclude = ["web/"]
 
 [[bin]]
 name = "owlspace-server"

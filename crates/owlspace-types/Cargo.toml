@@ -3,8 +3,12 @@ name = "owlspace-types"
 version = "0.0.0-dev"
 edition.workspace = true
 license = "BSD-3-Clause"
+homepage.workspace = true
 repository.workspace = true
+readme = "../../README.md"
 description = "Public and internal HTTP DTOs, WebSocket envelopes, and OpenAPI contracts for OwlSpace"
+keywords = ["owlspace", "agents", "openapi", "types"]
+categories = ["api-bindings", "web-programming"]
 
 [lints]
 workspace = true

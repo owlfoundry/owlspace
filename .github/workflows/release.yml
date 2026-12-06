@@ -1,0 +1,410 @@
+name: Release
+
+on:
+  push:
+    branches:
+      - "release/v*"
+    tags:
+      - "v*"
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+  OWLSPACE_IMAGE: ghcr.io/owlfoundry/owlspace
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    name: Validate release and generate changelog
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      tag: ${{ steps.meta.outputs.tag }}
+      is_prerelease: ${{ steps.meta.outputs.is_prerelease }}
+      ref_type: ${{ steps.meta.outputs.ref_type }}
+      release_branch: ${{ steps.meta.outputs.release_branch }}
+    steps:
+      - name: Checkout full history
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Parse and validate release ref
+        id: meta
+        run: |
+          parsed="$(python3 scripts/release/prepare_release.py --parse-ref "$GITHUB_REF_TYPE" "$GITHUB_REF_NAME")"
+          python3 - "$parsed" <<'PY' >> "$GITHUB_OUTPUT"
+          import json, sys
+          data = json.loads(sys.argv[1])
+          print(f"version={data['version']}")
+          print(f"tag={data['tag']}")
+          print(f"is_prerelease={'true' if data['is_prerelease'] else 'false'}")
+          print(f"ref_type={data['ref_type']}")
+          print(f"release_branch={data['release_branch']}")
+          PY
+
+      - name: Verify commit ancestry and tag immutability
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
+          REF_TYPE: ${{ steps.meta.outputs.ref_type }}
+        run: |
+          if [[ "$REF_TYPE" == "branch" ]]; then
+            git fetch origin main --depth=0 >/dev/null 2>&1 || true
+            if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+              echo "error: release branch commit $GITHUB_SHA is not an ancestor of origin/main" >&2
+              exit 1
+            fi
+          fi
+          if existing_sha="$(git rev-parse -q --verify "refs/tags/${TAG}^{commit}" 2>/dev/null)"; then
+            if [[ "$existing_sha" != "$GITHUB_SHA" ]]; then
+              echo "error: tag ${TAG} already exists at ${existing_sha}, refusing to retarget to ${GITHUB_SHA}" >&2
+              exit 1
+            fi
+          fi
+
+      - name: Verify development version sentinels
+        run: python3 scripts/release/prepare_release.py --check-dev
+
+      - name: Generate release notes from Git history and PR labels
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          python3 scripts/release/generate_changelog.py \
+            --version "$VERSION" \
+            --ref "$GITHUB_SHA" \
+            --github-repo "$GITHUB_REPOSITORY" \
+            --actor "$GITHUB_ACTOR" \
+            --output release-notes.md
+
+      - name: Upload release notes
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-notes
+          path: release-notes.md
+          if-no-files-found: error
+          retention-days: 7
+
+  build-binaries:
+    name: Build binaries (${{ matrix.target }})
+    needs: prepare
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+            cache_key: linux-amd64
+            linux_arch: amd64
+            archive_ext: tar.gz
+            export_openapi: "true"
+          - runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            cache_key: linux-arm64
+            linux_arch: arm64
+            archive_ext: tar.gz
+            export_openapi: "false"
+          - runner: macos-15
+            target: aarch64-apple-darwin
+            cache_key: macos-arm64
+            linux_arch: ""
+            archive_ext: tar.gz
+            export_openapi: "false"
+          - runner: windows-2025
+            target: x86_64-pc-windows-msvc
+            cache_key: windows-x64
+            linux_arch: ""
+            archive_ext: zip
+            export_openapi: "false"
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install Rust toolchain
+        run: rustup show active-toolchain
+
+      - name: Cache Cargo release artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: owlspace-release-${{ matrix.cache_key }}
+          cache-on-failure: true
+          save-if: "true"
+
+      - name: Apply release version to manifests and Cargo.lock
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: python3 scripts/release/prepare_release.py --apply "$VERSION"
+
+      - name: Build release CLI and server binaries
+        run: cargo build --release --locked --package owlspace-cli --package owlspace-server
+
+      - name: Smoke-test binary --version outputs
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          ext=""
+          if [[ "$RUNNER_OS" == "Windows" ]]; then ext=".exe"; fi
+          test "$("target/release/owlspace${ext}" --version)" = "owlspace ${VERSION}"
+          test "$("target/release/owlspace-server${ext}" --version)" = "owlspace-server ${VERSION}"
+
+      - name: Package release archives
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          TARGET: ${{ matrix.target }}
+          ARCHIVE_EXT: ${{ matrix.archive_ext }}
+        run: |
+          mkdir -p release-archives
+          ext=""
+          if [[ "$RUNNER_OS" == "Windows" ]]; then ext=".exe"; fi
+
+          cli_dir="owlspace-${VERSION}-${TARGET}"
+          mkdir -p "$cli_dir"
+          cp "target/release/owlspace${ext}" "$cli_dir/"
+          cp LICENSE-BSD-3-Clause "$cli_dir/LICENSE"
+
+          srv_dir="owlspace-server-${VERSION}-${TARGET}"
+          mkdir -p "$srv_dir"
+          cp "target/release/owlspace-server${ext}" "$srv_dir/"
+          cp LICENSE "$srv_dir/LICENSE"
+
+          if [[ "$ARCHIVE_EXT" == "tar.gz" ]]; then
+            tar -czf "release-archives/${cli_dir}.tar.gz" "$cli_dir"
+            tar -czf "release-archives/${srv_dir}.tar.gz" "$srv_dir"
+          else
+            powershell -NoProfile -Command "Compress-Archive -Path '${cli_dir}' -DestinationPath 'release-archives/${cli_dir}.zip'"
+            powershell -NoProfile -Command "Compress-Archive -Path '${srv_dir}' -DestinationPath 'release-archives/${srv_dir}.zip'"
+          fi
+
+      - name: Export exact-version OpenAPI contracts
+        if: matrix.export_openapi == 'true'
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          cargo run --release --locked --package owlspace-types --bin export-openapi -- browser "release-archives/owlspace-openapi-browser-${VERSION}.json"
+          cargo run --release --locked --package owlspace-types --bin export-openapi -- internal "release-archives/owlspace-openapi-internal-${VERSION}.json"
+
+      - name: Upload release archives
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-archives-${{ matrix.target }}
+          path: release-archives/*
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload prebuilt Linux server binary for multi-arch Docker image
+        if: matrix.linux_arch != ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: owlspace-server-linux-${{ matrix.linux_arch }}
+          path: target/release/owlspace-server
+          if-no-files-found: error
+          retention-days: 1
+
+  publish-crates:
+    name: Publish crates to crates.io
+    needs: [prepare, build-binaries]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    environment: release
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install Rust toolchain
+        run: rustup show active-toolchain
+
+      - name: Restore Cargo release cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: owlspace-release-linux-amd64
+          save-if: "false"
+
+      - name: Apply release version to manifests and Cargo.lock
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: python3 scripts/release/prepare_release.py --apply "$VERSION"
+
+      - name: Publish workspace crates in dependency order
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          scripts/release/publish-crate.sh crates/owlspace-types/Cargo.toml "$VERSION"
+          scripts/release/publish-crate.sh crates/owlspace-client/Cargo.toml "$VERSION"
+          scripts/release/publish-crate.sh crates/owlspace-cli/Cargo.toml "$VERSION"
+          scripts/release/publish-crate.sh crates/owlspace-server/Cargo.toml "$VERSION"
+
+  publish-image:
+    name: Publish multi-arch server image
+    needs: [prepare, build-binaries]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Download prebuilt linux/amd64 binary
+        uses: actions/download-artifact@v8
+        with:
+          name: owlspace-server-linux-amd64
+          path: dist/docker-binaries/amd64
+
+      - name: Download prebuilt linux/arm64 binary
+        uses: actions/download-artifact@v8
+        with:
+          name: owlspace-server-linux-arm64
+          path: dist/docker-binaries/arm64
+
+      - name: Set executable permissions on staged binaries
+        run: chmod +x dist/docker-binaries/amd64/owlspace-server dist/docker-binaries/arm64/owlspace-server
+
+      - name: Set up QEMU for multi-arch image packaging
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build local amd64 release image for smoke test
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64
+          load: true
+          tags: ${{ env.OWLSPACE_IMAGE }}:${{ needs.prepare.outputs.version }}
+          build-args: |
+            OWLSPACE_BINARY_SOURCE=prebuilt
+            OWLSPACE_VERSION=${{ needs.prepare.outputs.version }}
+            VCS_REF=${{ github.sha }}
+            SOURCE_URL=${{ github.server_url }}/${{ github.repository }}
+          cache-from: type=gha,scope=owlspace-server-image
+
+      - name: Smoke-test release image against PostgreSQL 17
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: scripts/docker/smoke-server-image.sh "${OWLSPACE_IMAGE}:${VERSION}" "$VERSION"
+
+      - name: Resolve OCI image tags
+        id: tags
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          IS_PRERELEASE: ${{ needs.prepare.outputs.is_prerelease }}
+        run: |
+          {
+            echo "tags<<EOF"
+            echo "${OWLSPACE_IMAGE}:${VERSION}"
+            if [[ "$IS_PRERELEASE" == "false" ]]; then
+              echo "${OWLSPACE_IMAGE}:latest"
+            fi
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push multi-arch release image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.tags.outputs.tags }}
+          build-args: |
+            OWLSPACE_BINARY_SOURCE=prebuilt
+            OWLSPACE_VERSION=${{ needs.prepare.outputs.version }}
+            VCS_REF=${{ github.sha }}
+            SOURCE_URL=${{ github.server_url }}/${{ github.repository }}
+          cache-from: type=gha,scope=owlspace-server-image
+          cache-to: type=gha,mode=max,scope=owlspace-server-image
+
+  create-release:
+    name: Create GitHub Release
+    needs: [prepare, build-binaries, publish-crates, publish-image]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Download release notes
+        uses: actions/download-artifact@v8
+        with:
+          name: release-notes
+          path: .
+
+      - name: Download all release archives
+        uses: actions/download-artifact@v8
+        with:
+          pattern: release-archives-*
+          merge-multiple: true
+          path: release-assets
+
+      - name: Render release-pinned self-host Compose files
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: python3 scripts/release/prepare_release.py --render-compose "$VERSION" release-assets
+
+      - name: Compute SHA256SUMS
+        run: |
+          (
+            cd release-assets
+            LC_ALL=C sha256sum ./* | sed 's| \./| |' > SHA256SUMS
+          )
+
+      - name: Create or verify GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          IS_PRERELEASE: ${{ needs.prepare.outputs.is_prerelease }}
+        run: |
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "GitHub Release ${TAG} already exists; keeping existing release unchanged."
+            exit 0
+          fi
+          args=(
+            release create "$TAG"
+            --repo "$GITHUB_REPOSITORY"
+            --target "$GITHUB_SHA"
+            --title "OwlSpace ${TAG}"
+            --notes-file release-notes.md
+          )
+          if [[ "$IS_PRERELEASE" == "true" ]]; then
+            args+=(--prerelease)
+          fi
+          gh "${args[@]}" release-assets/*
+
+      - name: Clean up ephemeral release trigger branch
+        if: needs.prepare.outputs.ref_type == 'branch' && needs.prepare.outputs.release_branch != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_BRANCH: ${{ needs.prepare.outputs.release_branch }}
+        run: |
+          gh api --method DELETE "repos/${GITHUB_REPOSITORY}/git/refs/heads/${RELEASE_BRANCH}" || true

@@ -56,7 +56,12 @@ jobs:
         run: make lint
 
       - name: Run repository script tests
-        run: make test-scripts
+        run: |
+          make test-scripts
+          python3 scripts/release/prepare_release.py --check-dev
+
+      - name: Validate self-host Docker Compose manifests
+        run: make compose-check
 
   workflows:
     name: GitHub Actions
