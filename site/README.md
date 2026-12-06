@@ -19,18 +19,20 @@ pnpm build
 pnpm check:worker
 ```
 
-## Locales
+## Locales and SEO
 
 - `/` — English (`en`, canonical `x-default`)
 - `/zh/` — Simplified Chinese (`zh-CN`)
 - `/ja/` — Japanese (`ja`)
 - `/pt-br/` — Brazilian Portuguese (`pt-BR`)
 - `/es/` — Spanish (`es`)
+- Sitemap: hosted directly on the same origin at `/sitemap-index.xml` (referenced by `/robots.txt`, with `/sitemap.xml` returning `301` to `/sitemap-index.xml`), including full `hreflang` + `x-default` alternates and deterministic `lastmod` timestamps derived from `site/src` Git history.
 
 ## Preview and deployment
 
-[`.github/workflows/site.yml`](../.github/workflows/site.yml) implements an organization-branch Cloudflare Workers preview-to-production flow backed by GitHub Environments:
+[`.github/workflows/site.yml`](../.github/workflows/site.yml) and [`.github/workflows/site-preview-cleanup.yml`](../.github/workflows/site-preview-cleanup.yml) implement an organization-branch Cloudflare Worker Previews lifecycle backed by two GitHub Environments (`site-preview` and `site-production`):
 
-- **PR checks (no secrets):** Pull requests (including from external forks) run only the `build` job (`pnpm check`, `pnpm build`, `pnpm check:worker`) with zero Cloudflare credentials.
-- **Branch previews (`site-preview` environment):** Pushing to an organization branch (`preview/*`, `feat/*`, `fix/*`, `docs/*`, `ci/*`, `chore/*`) touching `site/` uploads an isolated Cloudflare Worker version via `wrangler versions upload --preview-alias <branch-alias>` (zero impact on production `owlspace.app`). CI publishes the preview URL and all 5 locale links to the GitHub Actions Step Summary, the native GitHub Environment Deployment link, and (if a PR is open for the branch) a sticky PR comment.
-- **Production deployment (`site-production` environment):** Squash-merging to `main` deploys `site/dist` to the `owlspace-site` Worker (`https://owlspace.app`) using environment-scoped least-privilege `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` secrets restricted exclusively to `main`.
+- **PR checks (no secrets):** Pull requests touching `site/**` (including from external forks) run only the `build` job (`pnpm check`, `pnpm build`, `pnpm check:worker`) with zero Cloudflare credentials. Backend-only changes do not trigger `site.yml`.
+- **Branch previews (`site-preview` environment):** Pushing `site/**` changes to an organization branch (`preview/*`, `feat/*`, `fix/*`, `docs/*`, `ci/*`, `chore/*`) or running `workflow_dispatch` on that branch deploys an isolated Cloudflare Worker Preview (`wrangler preview --name <branch-alias>`) served on `https://<branch-alias>.preview.owlspace.app` (`workers.dev` disabled; edge `X-Robots-Tag: noindex, nofollow` enforced on `*.preview.owlspace.app`). CI posts the preview URL and all 5 locale links to the GitHub Actions Step Summary, the native GitHub Environment Deployment link, and (if a PR is open) a sticky PR comment.
+- **Automatic cleanup & 7-day TTL (`site-preview` environment):** Merging a PR deletes the source branch automatically, which triggers `site-preview-cleanup.yml` (`delete` event) to remove the branch's Worker Preview immediately. A daily scheduled sweep (and `workflow_dispatch`) also removes orphaned previews and previews inactive for more than 7 days. Pushing a new `site/**` commit or triggering `Site` via `workflow_dispatch` on a still-open branch recreates its preview under the same URL.
+- **Production deployment (`site-production` environment):** Squash-merging to `main` deploys `site/dist` to the `owlspace-site` Worker (`https://owlspace.app`) using environment-scoped least-privilege credentials restricted exclusively to `main`.

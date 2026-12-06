@@ -1,7 +1,26 @@
+import { execFileSync } from "node:child_process";
 import react from "@astrojs/react";
 import sitemap from "@astrojs/sitemap";
 import tailwindcss from "@tailwindcss/vite";
 import { defineConfig } from "astro/config";
+
+function resolveContentLastMod() {
+  try {
+    const iso = execFileSync(
+      "git",
+      ["log", "-1", "--format=%cI", "--", "src"],
+      {
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "ignore"],
+      },
+    ).trim();
+    return iso ? new Date(iso).toISOString() : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+const contentLastMod = resolveContentLastMod();
 
 export default defineConfig({
   site: "https://owlspace.app",
@@ -35,7 +54,31 @@ export default defineConfig({
           es: "es",
         },
       },
+      namespaces: {
+        news: false,
+        image: false,
+        video: false,
+        xhtml: true,
+      },
       filter: (page) => !page.endsWith("/404/"),
+      serialize(item) {
+        if (item.links && item.links.length > 0) {
+          const defaultLink = item.links.find((link) => link.lang === "en");
+          if (
+            defaultLink &&
+            !item.links.some((link) => link.lang === "x-default")
+          ) {
+            item.links.push({
+              lang: "x-default",
+              url: defaultLink.url,
+            });
+          }
+        }
+        if (contentLastMod && !item.lastmod) {
+          item.lastmod = contentLastMod;
+        }
+        return item;
+      },
     }),
   ],
 });

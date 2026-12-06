@@ -1,4 +1,6 @@
 User-agent: *
 Allow: /
+Disallow: /api/
+Disallow: /ingest/
 
 Sitemap: https://owlspace.app/sitemap-index.xml

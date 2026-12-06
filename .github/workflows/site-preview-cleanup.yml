@@ -1,0 +1,227 @@
+name: Site Preview Cleanup
+
+on:
+  delete:
+  schedule:
+    - cron: "17 4 * * *"
+  workflow_dispatch:
+    inputs:
+      ttl_days:
+        description: "Delete previews inactive for more than N days"
+        required: false
+        default: "7"
+        type: string
+
+env:
+  WORKER_NAME: owlspace-site
+
+permissions:
+  contents: read
+
+concurrency:
+  group: site-preview-cleanup
+  cancel-in-progress: false
+
+jobs:
+  cleanup-deleted-branch:
+    name: Delete preview for removed branch
+    if: >-
+      github.event_name == 'delete' &&
+      github.event.ref_type == 'branch' &&
+      (
+        startsWith(github.event.ref, 'preview/') ||
+        startsWith(github.event.ref, 'feat/') ||
+        startsWith(github.event.ref, 'fix/') ||
+        startsWith(github.event.ref, 'docs/') ||
+        startsWith(github.event.ref, 'ci/') ||
+        startsWith(github.event.ref, 'chore/')
+      )
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: site-preview
+    permissions:
+      contents: read
+      deployments: write
+    steps:
+      - name: Delete Cloudflare Worker preview for deleted branch
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          GH_TOKEN: ${{ github.token }}
+          DELETED_BRANCH: ${{ github.event.ref }}
+        run: |
+          set -euo pipefail
+
+          RAW_ALIAS=$(printf '%s' "$DELETED_BRANCH" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9]+/-/g; s/^-+//; s/-+$//')
+          if [ "${#RAW_ALIAS}" -gt 38 ]; then
+            HASH=$(printf '%s' "$DELETED_BRANCH" | sha256sum | cut -c1-6)
+            ALIAS="${RAW_ALIAS:0:31}-${HASH}"
+          else
+            ALIAS="${RAW_ALIAS}"
+          fi
+
+          BODY_FILE=$(mktemp)
+          HTTP_CODE=$(curl -sS -o "$BODY_FILE" -w "%{http_code}" -X DELETE \
+            "https://api.cloudflare.com/client/v4/accounts/${CLOUDFLARE_ACCOUNT_ID}/workers/workers/${WORKER_NAME}/previews/${ALIAS}" \
+            -H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}")
+
+          case "$HTTP_CODE" in
+            200|204)
+              echo "Deleted Cloudflare Worker preview '${ALIAS}' for branch '${DELETED_BRANCH}'."
+              cat <<EOF >> "$GITHUB_STEP_SUMMARY"
+          ### Preview Deleted
+
+          - **Branch:** \`${DELETED_BRANCH}\`
+          - **Preview slug:** \`${ALIAS}\`
+          EOF
+              ;;
+            404)
+              echo "No Cloudflare Worker preview '${ALIAS}' existed for branch '${DELETED_BRANCH}' (skipped)."
+              cat <<EOF >> "$GITHUB_STEP_SUMMARY"
+          ### Preview Cleanup Skipped
+
+          - **Branch:** \`${DELETED_BRANCH}\`
+          - **Preview slug:** \`${ALIAS}\` (not found — likely no \`site/\` preview existed)
+          EOF
+              ;;
+            *)
+              echo "Failed to delete preview '${ALIAS}' (HTTP ${HTTP_CODE}):" >&2
+              cat "$BODY_FILE" >&2
+              exit 1
+              ;;
+          esac
+
+          # Deactivate matching GitHub site-preview deployments for this branch
+          DEPLOYMENT_IDS=$(gh api -X GET "repos/${GITHUB_REPOSITORY}/deployments" \
+            -f environment="site-preview" \
+            -f ref="$DELETED_BRANCH" \
+            --jq '.[].id' || true)
+
+          for DEPLOY_ID in $DEPLOYMENT_IDS; do
+            gh api -X POST "repos/${GITHUB_REPOSITORY}/deployments/${DEPLOY_ID}/statuses" \
+              -f state="inactive" \
+              -f description="Branch deleted; Cloudflare preview removed." >/dev/null || true
+          done
+
+  gc-stale-previews:
+    name: Sweep orphaned and expired previews
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: site-preview
+    permissions:
+      contents: read
+      deployments: write
+    steps:
+      - name: Delete orphaned and expired Cloudflare Worker previews
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          GH_TOKEN: ${{ github.token }}
+          TTL_DAYS: ${{ github.event.inputs.ttl_days || '7' }}
+        run: |
+          set -euo pipefail
+
+          if ! [[ "$TTL_DAYS" =~ ^[1-9][0-9]*$ ]]; then
+            echo "Invalid ttl_days: ${TTL_DAYS}" >&2
+            exit 1
+          fi
+
+          NOW_EPOCH=$(date -u +%s)
+          CUTOFF_EPOCH=$((NOW_EPOCH - TTL_DAYS * 86400))
+
+          branch_to_alias() {
+            local branch="$1"
+            local raw
+            raw=$(printf '%s' "$branch" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9]+/-/g; s/^-+//; s/-+$//')
+            if [ "${#raw}" -gt 38 ]; then
+              local hash
+              hash=$(printf '%s' "$branch" | sha256sum | cut -c1-6)
+              printf '%s-%s\n' "${raw:0:31}" "$hash"
+            else
+              printf '%s\n' "$raw"
+            fi
+          }
+
+          declare -A ACTIVE_ALIAS_TO_BRANCH=()
+          while IFS= read -r branch; do
+            [ -z "$branch" ] && continue
+            alias_name=$(branch_to_alias "$branch")
+            ACTIVE_ALIAS_TO_BRANCH["$alias_name"]="$branch"
+          done < <(gh api --paginate "repos/${GITHUB_REPOSITORY}/branches" --jq '.[].name')
+
+          PAGE=1
+          TOTAL_CHECKED=0
+          TOTAL_DELETED=0
+          TOTAL_KEPT=0
+          SUMMARY_ROWS=""
+
+          while true; do
+            RESP=$(curl -sSf \
+              "https://api.cloudflare.com/client/v4/accounts/${CLOUDFLARE_ACCOUNT_ID}/workers/workers/${WORKER_NAME}/previews?per_page=100&page=${PAGE}" \
+              -H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}")
+
+            COUNT=$(printf '%s' "$RESP" | jq '.result | length')
+            [ "$COUNT" -eq 0 ] && break
+
+            while IFS=$'\t' read -r slug last_ts; do
+              [ -z "$slug" ] && continue
+              TOTAL_CHECKED=$((TOTAL_CHECKED + 1))
+              ACTIVITY_EPOCH=$(date -u -d "$last_ts" +%s)
+              REASON=""
+
+              if [ -z "${ACTIVE_ALIAS_TO_BRANCH[$slug]+x}" ]; then
+                REASON="orphaned (branch deleted)"
+              elif [ "$ACTIVITY_EPOCH" -lt "$CUTOFF_EPOCH" ]; then
+                REASON="expired (>${TTL_DAYS}d inactive)"
+              fi
+
+              if [ -n "$REASON" ]; then
+                DEL_CODE=$(curl -sS -o /dev/null -w "%{http_code}" -X DELETE \
+                  "https://api.cloudflare.com/client/v4/accounts/${CLOUDFLARE_ACCOUNT_ID}/workers/workers/${WORKER_NAME}/previews/${slug}" \
+                  -H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}")
+                if [ "$DEL_CODE" = "200" ] || [ "$DEL_CODE" = "204" ] || [ "$DEL_CODE" = "404" ]; then
+                  TOTAL_DELETED=$((TOTAL_DELETED + 1))
+                  SUMMARY_ROWS="${SUMMARY_ROWS}| \`${slug}\` | deleted | ${REASON} | \`${last_ts}\` |\n"
+                  if [ -n "${ACTIVE_ALIAS_TO_BRANCH[$slug]+x}" ]; then
+                    BRANCH_REF="${ACTIVE_ALIAS_TO_BRANCH[$slug]}"
+                    DEPLOYMENT_IDS=$(gh api -X GET "repos/${GITHUB_REPOSITORY}/deployments" \
+                      -f environment="site-preview" \
+                      -f ref="$BRANCH_REF" \
+                      --jq '.[].id' || true)
+                    for DEPLOY_ID in $DEPLOYMENT_IDS; do
+                      gh api -X POST "repos/${GITHUB_REPOSITORY}/deployments/${DEPLOY_ID}/statuses" \
+                        -f state="inactive" \
+                        -f description="Preview expired after ${TTL_DAYS} days of inactivity." >/dev/null || true
+                    done
+                  fi
+                else
+                  echo "Failed to delete preview '${slug}' (HTTP ${DEL_CODE})" >&2
+                  exit 1
+                fi
+              else
+                TOTAL_KEPT=$((TOTAL_KEPT + 1))
+                SUMMARY_ROWS="${SUMMARY_ROWS}| \`${slug}\` | kept | active | \`${last_ts}\` |\n"
+              fi
+            done < <(printf '%s' "$RESP" | jq -r '.result[] | [.slug, (.deployed_on // .updated_on // .created_on)] | @tsv')
+
+            TOTAL_PAGES=$(printf '%s' "$RESP" | jq '((.result_info.total_count // 0) + (.result_info.per_page // 100) - 1) / (.result_info.per_page // 100) | floor')
+            if [ "$PAGE" -ge "$TOTAL_PAGES" ]; then
+              break
+            fi
+            PAGE=$((PAGE + 1))
+          done
+
+          {
+            echo "### Site Preview Garbage Collection (TTL: ${TTL_DAYS}d)"
+            echo ""
+            echo "- **Checked:** ${TOTAL_CHECKED}"
+            echo "- **Deleted:** ${TOTAL_DELETED}"
+            echo "- **Kept:** ${TOTAL_KEPT}"
+            if [ -n "$SUMMARY_ROWS" ]; then
+              echo ""
+              echo "| Preview Slug | Action | Reason | Last Deployed |"
+              echo "| --- | --- | --- | --- |"
+              printf '%b' "$SUMMARY_ROWS"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"

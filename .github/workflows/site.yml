@@ -43,6 +43,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v6
         with:
+          fetch-depth: 0
           persist-credentials: false
 
       - name: Set up Node.js
@@ -111,7 +112,7 @@ jobs:
           name: owlspace-site
           path: site/dist
 
-      - name: Upload Cloudflare Worker branch preview
+      - name: Deploy Cloudflare Worker branch preview
         id: upload
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -129,26 +130,32 @@ jobs:
             ALIAS="${RAW_ALIAS}"
           fi
 
-          OUTPUT=$(pnpm exec wrangler versions upload \
+          RAW_OUTPUT=$(pnpm exec wrangler preview \
             --config wrangler.jsonc \
-            --preview-alias "${ALIAS}" \
+            --name "${ALIAS}" \
             --tag "${ALIAS}" \
-            --message "${BRANCH_NAME} (${SHORT_SHA})" 2>&1)
-          printf '%s\n' "$OUTPUT"
+            --message "${BRANCH_NAME} (${SHORT_SHA})" \
+            --json)
 
-          ALIAS_URL=$(printf '%s\n' "$OUTPUT" | grep -Eo 'https://[^[:space:]]+\.workers\.dev' | grep "${ALIAS}-" | head -n 1 || true)
-          VERSION_URL=$(printf '%s\n' "$OUTPUT" | grep -Eo 'https://[^[:space:]]+\.workers\.dev' | grep -v "${ALIAS}-" | head -n 1 || true)
-          PREVIEW_URL="${ALIAS_URL:-$VERSION_URL}"
+          JSON_PAYLOAD=$(printf '%s\n' "$RAW_OUTPUT" | sed -n '/^{/,$p')
+          PREVIEW_URL=$(printf '%s\n' "$JSON_PAYLOAD" | jq -r '([.preview.urls[]? | select(endswith(".workers.dev") | not)][0]) // .preview.urls[0] // .deployment.urls[0] // empty')
+          DEPLOYMENT_URL=$(printf '%s\n' "$JSON_PAYLOAD" | jq -r '([.deployment.urls[]? | select(endswith(".workers.dev") | not)][0]) // .deployment.urls[0] // empty')
 
           if [ -z "$PREVIEW_URL" ]; then
-            echo "Failed to parse preview URL from wrangler output" >&2
+            echo "Failed to parse preview URL from wrangler preview output" >&2
+            printf '%s\n' "$RAW_OUTPUT" >&2
             exit 1
+          fi
+
+          echo "Preview URL: ${PREVIEW_URL}"
+          if [ -n "$DEPLOYMENT_URL" ]; then
+            echo "Deployment URL: ${DEPLOYMENT_URL}"
           fi
 
           {
             echo "alias=${ALIAS}"
             echo "preview_url=${PREVIEW_URL}"
-            echo "version_url=${VERSION_URL}"
+            echo "deployment_url=${DEPLOYMENT_URL}"
             echo "short_sha=${SHORT_SHA}"
           } >> "$GITHUB_OUTPUT"
 
@@ -157,7 +164,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           BRANCH_NAME: ${{ github.ref_name }}
           PREVIEW_URL: ${{ steps.upload.outputs.preview_url }}
-          VERSION_URL: ${{ steps.upload.outputs.version_url }}
+          DEPLOYMENT_URL: ${{ steps.upload.outputs.deployment_url }}
           SHORT_SHA: ${{ steps.upload.outputs.short_sha }}
         run: |
           set -euo pipefail
@@ -168,10 +175,10 @@ jobs:
 
           - **Branch:** \`${BRANCH_NAME}\` (\`${SHORT_SHA}\`)
           - **Preview URL:** ${PREVIEW_URL}
-          - **Immutable Version URL:** ${VERSION_URL}
+          - **Immutable Deployment URL:** ${DEPLOYMENT_URL}
           - **Locales:** [EN](${PREVIEW_URL}/) · [中文](${PREVIEW_URL}/zh/) · [日本語](${PREVIEW_URL}/ja/) · [PT-BR](${PREVIEW_URL}/pt-br/) · [ES](${PREVIEW_URL}/es/)
 
-          Production (\`owlspace.app\`) is unaffected until this branch is squash-merged to \`main\`.
+          Production (\`owlspace.app\`) is unaffected until this branch is squash-merged to \`main\`. This preview is removed automatically when the branch is deleted or after 7 days of inactivity; push a new \`site/\` commit or trigger \`Site\` via \`workflow_dispatch\` on this branch to recreate it anytime.
           EOF
           )
 
