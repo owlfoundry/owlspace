@@ -19,7 +19,10 @@ Install [Rust](https://rustup.rs/) (pinned by `rust-toolchain.toml`), Node.js 24
 | `make format`          | Apply `cargo fmt --all` and pre-commit formatters.                                                 |
 | `make lint`            | Run pre-commit checks, private-key detection, rustfmt, and Markdown link checks.                   |
 | `make lint-workflows`  | Validate GitHub Actions workflows with actionlint in Docker.                                       |
-| `make test-scripts`    | Run repository tooling script tests.                                                               |
+| `make test-scripts`    | Run repository tooling and release script tests.                                                   |
+| `make compose-check`   | Validate self-host Docker Compose manifests.                                                       |
+| `make release-check`   | Verify `0.0.0-dev` version sentinels and `cargo package` tarballs for all workspace crates.        |
+| `make docker-build`    | Build the local `owlspace-server` Docker image and run the PostgreSQL 17 smoke test.               |
 | `make rust-check`      | Run `cargo fmt --check` and `cargo clippy --all-targets --all-features -D warnings`.               |
 | `make rust-test`       | Run Rust workspace unit and integration tests (Docker PostgreSQL optional).                        |
 | `make test-pg`         | Run Rust workspace tests with Docker PostgreSQL 17 required.                                       |
@@ -64,6 +67,36 @@ chore(repo): add repository contribution checks
 Write canonical content in English. Keep accepted contracts under `spec/`; keep proposals, alternatives under discussion, and progress in issues and pull requests. Put each invariant in its owning chapter and link to it from affected summaries. Use Mermaid to show topology, message sequences, or state transitions.
 
 Root guides describe the repository as it exists today. Mark planned capabilities as design, and add commands and user procedures when contributors can run them. Validate links and diagrams before review.
+
+## Releases
+
+Keep source crate versions and internal exact dependencies at the `0.0.0-dev` sentinel on `main`. Do not commit release version bumps; the [Release workflow](.github/workflows/release.yml) injects the canonical version into `Cargo.toml` and `Cargo.lock` inside an ephemeral checkout.
+
+Use canonical SemVer `X.Y.Z` for stable releases or `X.Y.Z-rc.N` (`N >= 1`, no leading zeros) for release candidates. Trigger a release from a verified `main` commit by pushing a release branch (or tag):
+
+```bash
+# Preferred branch-push trigger (ephemeral branch is removed automatically after release succeeds):
+git push origin main:refs/heads/release/v0.1.0
+
+# Equivalent direct tag trigger:
+git tag v0.1.0 && git push origin v0.1.0
+```
+
+When triggered:
+
+1. **Validation & Changelog:** Verifies `origin/main` ancestry (for branch triggers), tag immutability, and `0.0.0-dev` sentinels, then renders structured release notes from Git first-parent history and PR labels (`breaking-change`, `enhancement`, `bug`, `documentation`, `chore`, `skip-changelog`, automatically applied by [PR Labels](.github/workflows/pr-labels.yml)). Optional curated highlights can be placed at `.github/release-notes/v<version>.md`. Preview notes locally with:
+
+   ```bash
+   python3 scripts/release/generate_changelog.py --version 0.1.0 --offline
+   ```
+
+2. **Native Binaries & Cache Reuse:** Compiles `owlspace` and `owlspace-server` natively on `ubuntu-24.04` (`x86_64`), `ubuntu-24.04-arm` (`aarch64`), `macos-15` (`aarch64`), and `windows-2025` (`x86_64`), reusing warmed `main` Cargo release caches (`Swatinem/rust-cache`). Linux `amd64` also exports exact-version Browser and Internal OpenAPI 3.1 JSON files.
+
+3. **crates.io Publication:** Publishes in dependency order (`owlspace-types` -> `owlspace-client` -> `owlspace-cli` -> `owlspace-server`) through the protected `release` GitHub Environment (`CARGO_REGISTRY_TOKEN`, restricted to `release/v*` branches and `v*` tags). Publication is checksum-idempotent on reruns. After initial crate creation, crates.io Trusted Publishing (OIDC) can be enabled per crate on crates.io to replace the static token.
+
+4. **Container Images (`ghcr.io/owlfoundry/owlspace`):** Packages the already-compiled native Linux `amd64` and `arm64` binaries into a non-root `debian:bookworm-slim` image with `tini` (zero Rust compilation under QEMU), smoke-tests against PostgreSQL 17, and pushes `<version>` (plus `latest` for stable releases; release candidates never advance `latest`). Pushes to `main` touching Rust or Docker inputs publish `ghcr.io/owlfoundry/owlspace:dev` via [Development Images](.github/workflows/images.yml).
+
+5. **GitHub Release:** Publishes the immutable `v<version>` GitHub Release with release notes, cross-platform archives, OpenAPI JSON contracts, release-pinned self-host Compose manifests, and `SHA256SUMS`.
 
 ## Licensing
 

@@ -3,8 +3,12 @@ name = "owlspace-cli"
 version = "0.0.0-dev"
 edition.workspace = true
 license = "BSD-3-Clause"
+homepage.workspace = true
 repository.workspace = true
+readme = "../../README.md"
 description = "CLI, Machine daemon, and local MCP entrypoint for OwlSpace"
+keywords = ["owlspace", "agents", "cli", "mcp"]
+categories = ["command-line-utilities", "development-tools"]
 
 [[bin]]
 name = "owlspace"

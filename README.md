@@ -29,7 +29,7 @@ flowchart LR
 ```
 
 - **Cloudflare Hosted:** Hibernating Workspace socket hubs, a shared Core container pool, demand-driven alarms, low-frequency maintenance, Neon PostgreSQL, and R2.
-- **Self-host:** One Rust binary runs Gateway and Core separately or together, with PostgreSQL and S3/MinIO. A single Core can use a persistent local payload directory.
+- **Self-host:** One Rust binary runs Gateway and Core separately or together, with PostgreSQL and S3/MinIO. A single Core can use a persistent local payload directory. See the [self-host Docker Compose guide](deploy/self-host/README.md) for turnkey deployment with `ghcr.io/owlfoundry/owlspace` (`latest`, `<version>`, and `dev`).
 
 ## Components and licenses
 

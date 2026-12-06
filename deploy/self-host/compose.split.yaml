@@ -1,0 +1,69 @@
+name: owlspace-split
+
+services:
+  postgres:
+    image: postgres:17-bookworm
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-owlspace}
+      POSTGRES_USER: ${POSTGRES_USER:-owlspace}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    volumes:
+      - owlspace_postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  core:
+    image: ghcr.io/owlfoundry/owlspace:${OWLSPACE_IMAGE_TAG:-latest}
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      OWLSPACE_MODE: core
+      OWLSPACE_SCHEDULER: internal
+      OWLSPACE_BIND: 0.0.0.0:8081
+      DATABASE_URL: postgresql://${POSTGRES_USER:-owlspace}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@postgres:5432/${POSTGRES_DB:-owlspace}
+      RUST_LOG: ${RUST_LOG:-info}
+    volumes:
+      - owlspace_data:/var/lib/owlspace
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "--show-error", "http://127.0.0.1:8081/readyz"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  gateway:
+    image: ghcr.io/owlfoundry/owlspace:${OWLSPACE_IMAGE_TAG:-latest}
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp
+    depends_on:
+      core:
+        condition: service_healthy
+    environment:
+      # Gateway has zero database connection by contract (spec/10).
+      OWLSPACE_MODE: gateway
+      OWLSPACE_BIND: 0.0.0.0:8080
+      RUST_LOG: ${RUST_LOG:-info}
+    ports:
+      - "${OWLSPACE_BIND_HOST:-127.0.0.1}:${OWLSPACE_PORT:-8080}:8080"
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "--show-error", "http://127.0.0.1:8080/healthz"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 5s
+
+volumes:
+  owlspace_postgres_data:
+  owlspace_data:

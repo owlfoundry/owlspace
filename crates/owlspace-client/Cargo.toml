@@ -3,8 +3,12 @@ name = "owlspace-client"
 version = "0.0.0-dev"
 edition.workspace = true
 license = "BSD-3-Clause"
+homepage.workspace = true
 repository.workspace = true
+readme = "../../README.md"
 description = "Typed HTTP and WebSocket client for OwlSpace"
+keywords = ["owlspace", "agents", "client", "sdk"]
+categories = ["api-bindings", "web-programming::http-client"]
 
 [lints]
 workspace = true

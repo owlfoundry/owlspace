@@ -5,9 +5,9 @@ PNPM ?= pnpm
 PYTHON ?= python3
 DEV_COMPOSE := docker compose --file dev/compose.yml
 
-.PHONY: help install format lint lint-workflows test-scripts \
+.PHONY: help install format lint lint-workflows test-scripts compose-check release-check \
 	openapi contracts contracts-check \
-	rust-check rust-test test-pg deny \
+	rust-check rust-test test-pg deny docker-build \
 	web-install web-check web-build \
 	worker-install worker-check \
 	site-install site-dev site-check site-build \
@@ -35,8 +35,21 @@ lint: ## Run repository checks, including Markdown links, anchors, and rustfmt
 lint-workflows: ## Validate GitHub Actions workflows with actionlint in Docker
 	docker run --rm -v "$$PWD:/repo" -w /repo rhysd/actionlint:1.7.12
 
-test-scripts: ## Run repository tooling script tests
+test-scripts: ## Run repository tooling and release script tests
 	$(PYTHON) scripts/test_validate_pr_title.py
+	$(PYTHON) scripts/release/test_release_tooling.py
+
+compose-check: ## Validate self-host Docker Compose manifests
+	POSTGRES_PASSWORD=check-only docker compose --file deploy/self-host/compose.yaml config --quiet
+	POSTGRES_PASSWORD=check-only docker compose --file deploy/self-host/compose.split.yaml config --quiet
+
+release-check: ## Verify development version sentinels and crate packaging
+	$(PYTHON) scripts/release/prepare_release.py --check-dev
+	cargo package --workspace --locked --allow-dirty --no-verify
+
+docker-build: ## Build and smoke-test the local owlspace-server container image
+	docker build --tag owlspace-server:local .
+	scripts/docker/smoke-server-image.sh owlspace-server:local 0.0.0-dev
 
 openapi: ## Export deterministic Browser and Internal OpenAPI 3.1 documents
 	@mkdir -p target/openapi
@@ -108,4 +121,4 @@ dev-status: ## Show local PostgreSQL 17 status
 dev-psql: ## Open psql in local PostgreSQL 17
 	$(DEV_COMPOSE) exec postgres psql --username "$${OWLSPACE_DEV_POSTGRES_USER:-owlspace}" --dbname "$${OWLSPACE_DEV_POSTGRES_DB:-owlspace}"
 
-check: lint lint-workflows test-scripts rust-check contracts-check web-check web-build worker-check site-check site-build ## Run all local checks (run make test-pg for Docker PG tests)
+check: lint lint-workflows test-scripts compose-check rust-check contracts-check web-check web-build worker-check site-check site-build ## Run all local checks (run make test-pg for Docker PG tests)
