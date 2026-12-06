@@ -33,6 +33,11 @@ updates:
       site-dependencies:
         patterns:
           - "*"
+    # astro check does not support TypeScript 7.0 yet; stay on 6.x until supported.
+    ignore:
+      - dependency-name: typescript
+        update-types:
+          - version-update:semver-major
     commit-message:
       prefix: "chore(site)"
 
@@ -45,6 +50,11 @@ updates:
       web-dependencies:
         patterns:
           - "*"
+    # @typescript-eslint/parser does not support TypeScript 7.0 yet; stay on 6.x until supported.
+    ignore:
+      - dependency-name: typescript
+        update-types:
+          - version-update:semver-major
     commit-message:
       prefix: "chore(web)"
 
@@ -57,5 +67,10 @@ updates:
       worker-dependencies:
         patterns:
           - "*"
+    # @typescript-eslint/parser does not support TypeScript 7.0 yet; stay on 6.x until supported.
+    ignore:
+      - dependency-name: typescript
+        update-types:
+          - version-update:semver-major
     commit-message:
       prefix: "chore(worker)"
