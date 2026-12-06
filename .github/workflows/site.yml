@@ -7,7 +7,14 @@ on:
       - "site/**"
       - ".github/workflows/site.yml"
   push:
-    branches: [main]
+    branches:
+      - main
+      - "preview/**"
+      - "feat/**"
+      - "fix/**"
+      - "docs/**"
+      - "ci/**"
+      - "chore/**"
     paths:
       - "site/**"
       - ".github/workflows/site.yml"
@@ -20,7 +27,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: site-${{ github.event.pull_request.number || github.ref }}
+  group: site-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref_name }}
   cancel-in-progress: true
 
 jobs:
@@ -67,14 +74,14 @@ jobs:
           retention-days: 7
 
   preview:
-    name: Deploy PR preview
-    if: >-
-      github.event_name == 'pull_request' &&
-      github.event.pull_request.draft == false &&
-      github.event.pull_request.head.repo.full_name == github.repository
+    name: Deploy branch preview
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref != 'refs/heads/main'
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    environment:
+      name: site-preview
+      url: ${{ steps.upload.outputs.preview_url }}
     defaults:
       run:
         working-directory: site
@@ -104,22 +111,29 @@ jobs:
           name: owlspace-site
           path: site/dist
 
-      - name: Upload Cloudflare Worker preview version
+      - name: Upload Cloudflare Worker branch preview
         id: upload
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BRANCH_NAME: ${{ github.ref_name }}
+          HEAD_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
           SHORT_SHA="${HEAD_SHA:0:7}"
-          ALIAS="pr-${PR_NUMBER}"
+          RAW_ALIAS=$(printf '%s' "$BRANCH_NAME" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9]+/-/g; s/^-+//; s/-+$//')
+          if [ "${#RAW_ALIAS}" -gt 38 ]; then
+            HASH=$(printf '%s' "$BRANCH_NAME" | sha256sum | cut -c1-6)
+            ALIAS="${RAW_ALIAS:0:31}-${HASH}"
+          else
+            ALIAS="${RAW_ALIAS}"
+          fi
+
           OUTPUT=$(pnpm exec wrangler versions upload \
             --config wrangler.jsonc \
             --preview-alias "${ALIAS}" \
             --tag "${ALIAS}" \
-            --message "PR #${PR_NUMBER} (${SHORT_SHA})" 2>&1)
+            --message "${BRANCH_NAME} (${SHORT_SHA})" 2>&1)
           printf '%s\n' "$OUTPUT"
 
           ALIAS_URL=$(printf '%s\n' "$OUTPUT" | grep -Eo 'https://[^[:space:]]+\.workers\.dev' | grep "${ALIAS}-" | head -n 1 || true)
@@ -132,15 +146,16 @@ jobs:
           fi
 
           {
+            echo "alias=${ALIAS}"
             echo "preview_url=${PREVIEW_URL}"
             echo "version_url=${VERSION_URL}"
             echo "short_sha=${SHORT_SHA}"
           } >> "$GITHUB_OUTPUT"
 
-      - name: Comment PR preview URL
+      - name: Publish preview summary and update open PR comment
         env:
           GH_TOKEN: ${{ github.token }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
+          BRANCH_NAME: ${{ github.ref_name }}
           PREVIEW_URL: ${{ steps.upload.outputs.preview_url }}
           VERSION_URL: ${{ steps.upload.outputs.version_url }}
           SHORT_SHA: ${{ steps.upload.outputs.short_sha }}
@@ -149,24 +164,32 @@ jobs:
           MARKER="<!-- owlspace-site-preview -->"
           BODY=$(cat <<EOF
           ${MARKER}
-          ### Cloudflare Workers Preview Ready
+          ### Cloudflare Workers Branch Preview Ready
 
+          - **Branch:** \`${BRANCH_NAME}\` (\`${SHORT_SHA}\`)
           - **Preview URL:** ${PREVIEW_URL}
-          - **Commit:** \`${SHORT_SHA}\`
           - **Immutable Version URL:** ${VERSION_URL}
           - **Locales:** [EN](${PREVIEW_URL}/) · [中文](${PREVIEW_URL}/zh/) · [日本語](${PREVIEW_URL}/ja/) · [PT-BR](${PREVIEW_URL}/pt-br/) · [ES](${PREVIEW_URL}/es/)
 
-          Production (\`owlspace.app\`) is unaffected until this PR is squash-merged to \`main\`.
+          Production (\`owlspace.app\`) is unaffected until this branch is squash-merged to \`main\`.
           EOF
           )
 
-          EXISTING_ID=$(gh api "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" \
-            --jq ".[] | select(.body | contains(\"${MARKER}\")) | .id" | head -n 1 || true)
+          printf '%s\n' "$BODY" >> "$GITHUB_STEP_SUMMARY"
 
-          if [ -n "$EXISTING_ID" ]; then
-            gh api -X PATCH "repos/${GITHUB_REPOSITORY}/issues/comments/${EXISTING_ID}" -f body="$BODY" >/dev/null
-          else
-            gh api -X POST "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" -f body="$BODY" >/dev/null
+          PR_NUMBER=$(gh api -X GET "repos/${GITHUB_REPOSITORY}/pulls" \
+            -f state=open \
+            -f head="${GITHUB_REPOSITORY_OWNER}:${BRANCH_NAME}" \
+            --jq '.[0].number // empty' || true)
+
+          if [ -n "$PR_NUMBER" ]; then
+            EXISTING_ID=$(gh api "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" \
+              --jq ".[] | select(.body | contains(\"${MARKER}\")) | .id" | head -n 1 || true)
+            if [ -n "$EXISTING_ID" ]; then
+              gh api -X PATCH "repos/${GITHUB_REPOSITORY}/issues/comments/${EXISTING_ID}" -f body="$BODY" >/dev/null
+            else
+              gh api -X POST "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" -f body="$BODY" >/dev/null
+            fi
           fi
 
   deploy:
@@ -175,6 +198,9 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    environment:
+      name: site-production
+      url: https://owlspace.app
     defaults:
       run:
         working-directory: site

@@ -29,7 +29,8 @@ pnpm check:worker
 
 ## Preview and deployment
 
-[`.github/workflows/site.yml`](../.github/workflows/site.yml) implements a standard Cloudflare Workers preview-to-production flow:
+[`.github/workflows/site.yml`](../.github/workflows/site.yml) implements an organization-branch Cloudflare Workers preview-to-production flow backed by GitHub Environments:
 
-- **PR previews (same-repository branches):** Non-draft pull requests from branches in `owlfoundry/owlspace` upload an isolated Cloudflare Worker version via `wrangler versions upload --preview-alias pr-<number>` (zero impact on production traffic, never exposing secrets to external forks) and post/update a sticky PR comment with direct links to all 5 locales.
-- **Production deployment:** Squash-merging to `main` deploys `site/dist` to the `owlspace-site` Worker (`owlspace.app`) using least-privilege `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` repository secrets.
+- **PR checks (no secrets):** Pull requests (including from external forks) run only the `build` job (`pnpm check`, `pnpm build`, `pnpm check:worker`) with zero Cloudflare credentials.
+- **Branch previews (`site-preview` environment):** Pushing to an organization branch (`preview/*`, `feat/*`, `fix/*`, `docs/*`, `ci/*`, `chore/*`) touching `site/` uploads an isolated Cloudflare Worker version via `wrangler versions upload --preview-alias <branch-alias>` (zero impact on production `owlspace.app`). CI publishes the preview URL and all 5 locale links to the GitHub Actions Step Summary, the native GitHub Environment Deployment link, and (if a PR is open for the branch) a sticky PR comment.
+- **Production deployment (`site-production` environment):** Squash-merging to `main` deploys `site/dist` to the `owlspace-site` Worker (`https://owlspace.app`) using environment-scoped least-privilege `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` secrets restricted exclusively to `main`.
