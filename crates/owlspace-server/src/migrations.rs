@@ -209,7 +209,7 @@ mod tests {
             .iter()
             .map(|migration| migration.version)
             .collect();
-        assert!(!versions.is_empty());
+        versions.first().expect("Core must include its baseline");
         assert!(versions.windows(2).all(|pair| pair[0] < pair[1]));
     }
 }
