@@ -28,12 +28,12 @@ flowchart TD
     C --> D["Card"]
 ```
 
-| Domain             | Owns                                                                                                                           |
-| ------------------ | ------------------------------------------------------------------------------------------------------------------------------ |
-| Identity and fleet | Accounts, Organizations, org membership, both principal kinds, Groups, resource grants, Machine scheduling grants, and fleet   |
-| Work               | Boards, Columns, instructions, Card revisions and content versions, dependencies, claims, gates, and activity                  |
-| Delivery           | Event replay, schedules and event triggers with their runs, wakeup reservation, Loop & Budget Guard, and notification channels |
-| Files              | Paths, versions, publication, storage accounting, and payload reclamation                                                      |
+| Domain             | Owns                                                                                                                         |
+| ------------------ | ---------------------------------------------------------------------------------------------------------------------------- |
+| Identity and fleet | Accounts, Organizations, org membership, both principal kinds, Groups, resource grants, Machine scheduling grants, and fleet |
+| Work               | Boards, Columns, instructions, Card revisions and content versions, dependencies, claims, gates, and activity                |
+| Delivery           | Event replay, schedules and event triggers with their runs, wakeup reservation, Loop Guard, and notification channels        |
+| Files              | Paths, versions, publication, storage accounting, and payload reclamation                                                    |
 
 One permission evaluator governs both Member and Agent principals, while Group-to-Machine dispatch and outbound resource permissions remain separate checks. The Core enforces both planes; the Gateway transports envelopes only. Workspace, Board, Column, Machine, and Agent records can carry Markdown `instructions` that guide coordination without granting authority or altering workflow semantics. [Schedules and event triggers](05-event-bus-wakeup-and-loop-guard.md#schedules-and-event-triggers) hand prompts or instructions to explicitly selected Agents.
 

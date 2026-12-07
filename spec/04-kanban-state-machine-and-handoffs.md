@@ -46,7 +46,7 @@ Follow-up work after `done` normally uses a new linked Card. Reopening `done` or
 
 A Card can have multiple human and Agent assignees. A Card may designate one Agent assignee as its execution Agent (`execution_agent_id`), with a recorded `execution_authorizer_id`. Assignment alone creates no claim. When an explicit add introduces the sole Agent assignee and no execution Agent is set, the add selects that Agent. Otherwise, select or clear the execution Agent explicitly; removing the selected Agent clears the selection unless the same operation selects a replacement.
 
-An authorized Agent self-claim from `ready` or `review` adds the Agent to the assignees without removing others, selects it as execution Agent with the claim's authorizer, and creates its fresh `work_claim` and `run_fence` in one transaction. A self-claim cannot take over an active claim or another Agent's live work reservation. Reclaim after review follows the same checks as an initial claim.
+An authorized Agent with registered `work` support can self-claim from `ready` or `review`. This adds the Agent to the assignees without removing others, selects it as execution Agent with the claim's authorizer, and creates its fresh `work_claim` and `run_fence` in one transaction. A self-claim cannot take over an active claim or another Agent's live work reservation. Reclaim after review follows the same checks as an initial claim.
 
 Changing or removing the execution Agent while `active` returns the Card to `ready` and fences the old claim in the same transaction. Adding or removing non-executing collaborators advances `revision` without changing the work fence or eligibility generation. [Direct dispatch](05-event-bus-wakeup-and-loop-guard.md#direct-deterministic-dispatch) targets the selected execution Agent.
 
@@ -65,16 +65,16 @@ Changing or removing the execution Agent while `active` returns the Card to `rea
 
 ## Human notifications and gates
 
-| Mode           | Effect                                                                                                                                                                           |
-| -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `non_blocking` | Completion, review, or FYI signal; creates an inbox item without pausing automation. Dependencies still follow the Card category.                                                |
-| `blocking`     | Request a decision, approval, or intervention. Move eligible work to the Board's `blocked` Column, open one Blocking Gate, and fence current automation in the same transaction. |
+| Mode           | Effect                                                                                                                                                                            |
+| -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `non_blocking` | Completion, review, or FYI signal; creates an inbox item without pausing automation. Dependencies still follow the Card category.                                                 |
+| `blocking`     | Request a decision, approval, or intervention. Move eligible work to the Board's `blocked` Column, open one Blocking Gate, and supersede Card-bound runs in the same transaction. |
 
-An open Blocking Gate fences existing runs bound to the Card and permits a new Agent run bound to it only for [explicit human-requested clarification](05-event-bus-wakeup-and-loop-guard.md#card-attention-and-steering-wakeups). Agents may read and comment under current grants; Card content, artifact, assignment, workflow, and gate mutations remain fenced. Unrelated Board and Workspace runs continue under their own authority.
+Opening a Blocking Gate supersedes the existing runs bound to the Card and invalidates their leases and any work fence. While the gate is open, only [explicit human-requested clarification](05-event-bus-wakeup-and-loop-guard.md#card-attention-and-steering-wakeups) can start a Card-bound Agent run. Agents may read and comment on the gated Card under current grants; all other Agent mutations on that Card are barred. Other resources remain governed by their own grants and operation fences.
 
 Send one inbox item per visible human assignee. If none can see the Card, use visible human Board or Workspace admins who can resolve the gate. An Agent cannot substitute for a human recipient, and routing grants no Card visibility.
 
-An authorized human resolves a Blocking Gate through the BFF against its ID and current Card revision, records the decision, and returns the Card to `ready`, `backlog`, or `cancelled` in the same transaction. Choosing `ready` still requires current dependencies and Guard admission. A `non_blocking` notification can accompany `done` so downstream work runs while a human reads the handoff.
+An authorized human resolves a Blocking Gate through the BFF against its ID and current Card revision, records the decision, and returns the Card to `ready`, `backlog`, or `cancelled` in the same transaction. A return to `ready` requires satisfied dependencies; the [Loop Guard](05-event-bus-wakeup-and-loop-guard.md#loop-guard) governs any resulting automatic dispatch. A `non_blocking` notification can accompany `done` so downstream work runs while a human reads the handoff.
 
 ## Handoffs, comments, and artifacts
 
@@ -89,7 +89,7 @@ Attach versioned `space://` artifacts or display-only HTTPS links. The Core does
 
 Every Card starts with `content_version = 1` and an immutable snapshot in `card_versions`. The content boundary is title, body (the Card description), and attached artifact references. A mutation that changes any of these increments `content_version` once and commits the new snapshot with the Card revision. Workflow-only mutations can advance `revision` without changing `content_version`. Humans and Agents use this same history for ordinary edits and recurring updates to a living Card.
 
-A snapshot stores the complete Card content, its content version and Card revision, the actor ID and principal kind, and the timestamp. It can also carry a change summary and the originating `schedule_run_id` from the server-issued execution context. Artifact references do not embed file bytes or confer file access.
+A snapshot stores the complete Card content, its content version and Card revision, the actor ID and principal kind, and the timestamp. It can also carry a change summary and an optional `schedule_run_id` for audit. Core [validates a supplied ID](08-storage-and-migrations.md#card-content-snapshots) against an active run owned by the calling Agent in the same Workspace, or records it for an in-process managed run. Artifact references do not embed file bytes or confer file access.
 
 Authorized readers can list retained versions, read a snapshot, and diff two retained versions. Restoring a retained version requires current content-edit authority and the expected current Card `revision`. A content-changing restore appends a new latest snapshot; an already identical restore is a no-op. A restore preserves current workflow state and never rewrites history. Active work remains subject to its claim and run fences.
 

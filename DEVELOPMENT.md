@@ -46,6 +46,6 @@ Test at the cheapest layer that catches the regression. Use unit tests for pure 
 
 Run the shared Gateway/Core contract suite against the Rust Gateway and `wrangler dev` with the same controllable Core fixture. Exercise Core with PostgreSQL as well. Cover reconnect, stale epochs, pending-open and kick races, targeted invalidations, and local keepalives that generate no Core traffic. For scheduling, cover deadline insertion, concurrent earlier alarms, bounded due batches, a failed mutation response after commit, and recovery after Core replacement.
 
-Exercise Remote MCP through both proxies with current and compatibility protocol revisions. Check OAuth discovery and audience binding, live-scope revocation, refresh reuse, `ExecutionContext` propagation, and static Skill manifests. For the CLI, follow the [cross-platform test matrix](spec/10-pwa-ui-operations-and-tech-stack.md#cli-release-and-cross-platform-ci).
+Exercise Remote MCP through both proxies with current and compatibility protocol revisions. Check OAuth discovery and audience binding, live-scope revocation, refresh reuse, current Agent authorization, `allow_automation_edits`, server-side Loop Guard checks, and static Skill manifests. For the CLI, follow the [cross-platform test matrix](spec/10-pwa-ui-operations-and-tech-stack.md#cli-release-and-cross-platform-ci).
 
 Wait for observable state or drive a controllable clock. Use fixed sleeps only when elapsed time is the behavior under test. Report missing infrastructure separately from passing tests.
