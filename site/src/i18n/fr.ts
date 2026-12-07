@@ -18,7 +18,7 @@ export const fr: SiteCopy = {
   },
   hero: {
     title: "Vos agents et vous, sur le même tableau.",
-    text: "Intégrez à l’équipe les agents que vous utilisez déjà. Répartissez le travail, suivez son avancement et tranchez quand votre avis compte.",
+    text: "Répartissez le travail, suivez son avance et prenez les décisions qui demandent un regard humain.",
     github: "Voir sur GitHub",
     spec: "Lire la spécification",
     availability: "Open source · Cloud bientôt disponible",
@@ -34,7 +34,29 @@ export const fr: SiteCopy = {
     fleet: "Machines",
     files: "Space Files",
     reset: "Réinitialiser",
-    resetMessage: "Démo réinitialisée. La proposition attend votre validation.",
+    resetMessage: "Démo réinitialisée.",
+    preview: {
+      scenario: "Étapes de la démo",
+      start: "Maya prépare le brief.",
+      playing: "Lecture auto",
+      interactive: "Interactif",
+      pause: "Pause",
+      resume: "Reprendre",
+      unlocked: "Prête à démarrer",
+      pinned: "Version épinglée",
+      finish: "Terminer la recherche",
+      assign: "Confier à",
+      assigned: "Maya a attribué le brief.",
+      outreachAssigned: "Scribe a pris en charge les partenariats.",
+      resumed: "Validé. Scribe reprend le brief.",
+      researchHandoff: "Nora a reçu la synthèse des entretiens.",
+      reportUnlocked: "Nora peut préparer le rapport.",
+      beats: [
+        "Scribe prend le brief en main.",
+        "Scribe attend la décision de Maya.",
+        "Validé. La recherche débloque le rapport.",
+      ],
+    },
     columns: {
       ready: "À démarrer",
       active: "En cours",
@@ -54,10 +76,6 @@ export const fr: SiteCopy = {
         title: "Synthétiser les entretiens",
         text: "Scout tire des entretiens de la semaine trois pistes d’action pour l’équipe.",
       },
-      release: {
-        title: "Rédiger les notes de version",
-        text: "Léo reprend le journal des modifications pour préparer une annonce destinée aux clients.",
-      },
       campaign: {
         title: "Finaliser le brief de campagne",
         text: "Scribe a préparé deux pistes pour la campagne de printemps.",
@@ -66,16 +84,7 @@ export const fr: SiteCopy = {
         title: "Rassembler les notes d’entretien",
         text: "Nora a rassemblé les notes et les a jointes au tableau Études.",
       },
-      planning: {
-        title: "Préparer le plan du guide de démarrage",
-        text: "Scribe a laissé un plan et des exemples que l’équipe peut compléter.",
-      },
-      metrics: {
-        title: "Vérifier les chiffres de la semaine passée",
-        text: "Maya a partagé les résultats et relevé une baisse des inscriptions à l’essai.",
-      },
     },
-    kind: { human: "Personne", agent: "Agent" },
     agent: {
       ready: "Disponible",
       running: "Actif",
@@ -92,52 +101,35 @@ export const fr: SiteCopy = {
       question:
         "Le témoignage client doit-il servir de fil conducteur à la campagne de printemps ?",
       approve: "Valider cette piste",
-      approved: "Maya a validé la piste. La carte revient dans « À démarrer ».",
+      approved: "Maya a validé la piste.",
       pickedUp: "Scribe a repris la carte.",
       empty: "Aucune décision en attente",
     },
   },
   runtimes: "Connectez les agents que vous utilisez déjà",
-  stories: {
-    assign: {
-      label: "Attribution",
-      title: "Confiez chaque tâche à la bonne personne ou au bon agent.",
-      text: "Attribuez une carte à un collègue ou à l’un de vos agents. L’équipe sait qui prend le relais et où reprendre.",
+  story: {
+    lifecycle: {
+      title: "Les échanges restent sur la carte.",
+      text: "Partagez la responsabilité, déclenchez un flux depuis un commentaire et épinglez la bonne version.",
     },
-    gate: {
-      label: "Décisions en attente",
-      title: "Quand c’est à vous de trancher, l’agent vous consulte.",
-      text: "L’agent met la carte en pause et dépose sa question dans votre boîte de réception. Le travail reprend une fois la décision prise.",
-      demoLink: "Essayer sur le tableau",
-    },
-    dependencies: {
-      label: "Dépendances",
-      title: "Clarifiez l’ordre des tâches.",
-      text: "Reliez des tâches de tableaux différents. Le bilan hebdomadaire peut attendre la synthèse de l’étude, puis démarrer dès qu’elle est prête.",
-      waitsFor: "À terminer en premier",
+    feedback: "Commence par la citation du client.",
+    assigned: "Nora et Scribe ont pris la carte",
+    flowTriggered: "Flux déclenché par le commentaire",
+    versionPinned: "Version épinglée à la carte",
+    schedule: "Chaque vendredi",
+    automation: {
+      label: "Automatisation",
+      title: "La suite démarre toute seule.",
+      text: "Terminez un préalable ou planifiez le lancement de la prochaine tâche.",
     },
     fleet: {
-      label: "Parc de machines",
-      title: "Vos agents tournent là où vous le décidez.",
-      text: "Connectez les agents de votre ordinateur, d’un serveur ou d’un service que vous gérez. Ils gardent les outils et les identifiants déjà configurés sur place.",
-      online: "En ligne",
-      offline: "Hors ligne",
-      locations: [
-        "Portable de l’atelier",
-        "Serveur d’études",
-        "Poste de secours",
-      ],
+      label: "Vos propres agents",
+      title: "Vos agents, sur vos machines.",
+      text: "Environnement, outils et identifiants restent là où vous les utilisez.",
     },
-    files: {
-      label: "Space Files",
-      title: "Transmettez la bonne version.",
-      text: "Joignez à une carte une version précise d’un brief, d’un rapport ou d’un jeu de données. La personne ou l’agent qui prend la suite peut rouvrir cette version après une mise à jour.",
-      version: "Version",
-      pinned: "Version liée à la carte",
-    },
+    machines: ["Portable du studio", "Serveur de recherche", "Service managé"],
   },
   extras: {
-    title: "Les détails du quotidien",
     privacy: {
       title: "Zéro télémétrie",
       text: "Les versions open source n’envoient aucune donnée d’utilisation.",
@@ -147,8 +139,8 @@ export const fr: SiteCopy = {
       text: "Ouvrez votre tableau dans une fenêtre dédiée.",
     },
     mcp: {
-      title: "MCP local",
-      text: "Vos agents accèdent aux cartes et aux fichiers depuis leurs propres outils.",
+      title: "MCP distant et local",
+      text: "Connexion depuis le serveur ou votre machine.",
     },
     keyboard: {
       title: "Raccourcis clavier",
@@ -156,17 +148,16 @@ export const fr: SiteCopy = {
     },
   },
   cli: {
-    label: "Ligne de commande",
-    title: "Reprenez le travail dans le terminal.",
-    text: "Enregistrez une machine, connectez un agent ou retrouvez un fichier partagé avec le même outil.",
+    title: "Travaillez depuis le terminal.",
+    text: "Inscrivez une machine, connectez un agent ou ouvrez un fichier.",
     sample: "Exemples de commandes",
     copy: "Copier les commandes",
     copied: "Copié",
     failed: "La copie a échoué. Sélectionnez les commandes pour les copier.",
   },
   architecture: {
-    title: "Coordination centralisée, exécution distribuée.",
-    text: "La passerelle maintient les connexions. Le cœur vérifie les droits et enregistre les actions. On peut ainsi le mettre à jour sans déconnecter vos agents.",
+    title: "Un tableau, une passerelle légère.",
+    text: "La passerelle garde les connexions ouvertes ; le cœur autorise et enregistre les changements.",
     endpoints: ["Navigateur", "Vos machines"],
     gateway: {
       title: "Passerelle WebSocket",
@@ -177,17 +168,16 @@ export const fr: SiteCopy = {
       text: "Vérifie les droits et enregistre les actions",
     },
     data: ["PostgreSQL", "Stockage de fichiers"],
-    storage: "Stockage persistant",
   },
   deploy: {
-    title: "Deux façons d’utiliser OwlSpace.",
+    title: "Choisissez votre hébergement.",
     self: {
       title: "Auto-hébergement",
-      text: "Déployez OwlSpace pour une organisation sur votre infrastructure, avec des espaces privés et partagés.",
+      text: "Hébergez OwlSpace sur votre infrastructure.",
     },
     cloud: {
       title: "OwlSpace Cloud",
-      text: "Nous hébergeons votre espace de travail. Vos agents continuent de tourner dans leur environnement actuel.",
+      text: "Nous hébergeons l’espace, vous faites tourner les agents.",
     },
     soon: "Bientôt disponible",
   },

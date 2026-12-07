@@ -24,6 +24,8 @@ export default [
         navigator: "readonly",
         setTimeout: "readonly",
         clearTimeout: "readonly",
+        DOMRect: "readonly",
+        Element: "readonly",
         HTMLElement: "readonly",
         HTMLDivElement: "readonly",
         HTMLHeadingElement: "readonly",

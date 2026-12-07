@@ -2,8 +2,10 @@
 import { LOCALES, localeMeta, type Locale, type SiteCopy } from "../i18n";
 import BaseLayout from "../layouts/BaseLayout.astro";
 import { CliShowcase } from "./CliShowcase";
+import CommunityLinks from "./CommunityLinks.astro";
 import { DemoIcon } from "./DemoVisuals";
-import FeatureStories from "./FeatureStories.astro";
+import WorkflowStory from "./WorkflowStory.astro";
+import TeammateMark from "./TeammateMark.astro";
 import { HeaderControls } from "./HeaderControls";
 import { GitHubIcon } from "./Icons";
 import { InteractiveWorkspace } from "./InteractiveWorkspace";
@@ -23,11 +25,11 @@ const headerProps = {
   language: copy.nav.language,
 };
 const runtimes = [
-  "Claude Code",
-  "Codex",
-  "OpenClaw",
-  "Antigravity",
-  "Agent Foundation",
+  ["Claude Code", "claude-color"],
+  ["Codex", "codex-color"],
+  ["OpenClaw", "openclaw-color"],
+  ["Antigravity", "antigravity-color"],
+  ["Agent Foundation", "agent-foundation"],
 ];
 ---
 
@@ -66,95 +68,70 @@ const runtimes = [
   <main id="main">
     <section class="hero" aria-labelledby="hero-title">
       <div class="wide-shell hero-intro">
-        <a class="hero-chip" href={repo} data-rise="0">
-          <span class="hero-chip-dot" aria-hidden="true"></span>
-          {copy.hero.availability}
-          <DemoIcon name="arrow" />
-        </a>
-        <h1 id="hero-title" data-rise="1">
+        <div class="hero-emblem">
+          <TeammateMark shape="sun" />
+          <a class="hero-chip" href={repo}>
+            {copy.hero.availability}
+            <DemoIcon name="arrow" />
+          </a>
+          <TeammateMark shape="arch" />
+        </div>
+        <h1 id="hero-title" class="display-title">
           {copy.hero.title}
+          {copy.hero.titleContinuation && (
+            <span class="hero-title-continuation">
+              {copy.hero.titleContinuation}
+            </span>
+          )}
         </h1>
-        <div class="hero-lede" data-rise="2">
-          <p>{copy.hero.text}</p>
-          <div class="hero-actions">
-            <a class="pill-button pill-button--large" href={repo}>
-              <GitHubIcon className="ui-icon" />
-              {copy.hero.github}
-            </a>
-            <a class="text-link hero-spec" href={spec}>
-              {copy.hero.spec}
-              <DemoIcon name="arrow" />
-            </a>
-          </div>
-        </div>
-      </div>
-      <div class="hero-stage" data-rise="3">
-        <div class="wide-shell hero-stage-inner">
-          <div
-            class="hero-board"
-            data-owl-workspace
-            data-props={JSON.stringify(copy.demo)}
+        <p class="hero-lede">{copy.hero.text}</p>
+        <div class="hero-actions">
+          <a class="pill-button pill-button--large" href={repo}>
+            <GitHubIcon className="ui-icon" />
+            {copy.hero.github}
+          </a>
+          <a
+            class="pill-button pill-button--large pill-button--soft"
+            href={spec}
           >
-            <InteractiveWorkspace demo={copy.demo} />
-          </div>
+            {copy.hero.spec}
+            <DemoIcon name="arrow" />
+          </a>
         </div>
-      </div>
-    </section>
-    <div class="wide-shell runtime-row" data-reveal>
-      <p>{copy.runtimes}</p>
-      <ul>
-        {runtimes.map((name) => (
-          <li>
-            <bdi dir="ltr">{name}</bdi>
-          </li>
-        ))}
-      </ul>
-    </div>
-    <FeatureStories copy={copy} />
-    <section class="wide-shell extras" data-reveal>
-      <h2>{copy.extras.title}</h2>
-      <div class="extras-grid">
-        <div>
-          <DemoIcon name="shield" />
-          <h3>{copy.extras.privacy.title}</h3>
-          <p>{copy.extras.privacy.text}</p>
-        </div>
-        <div>
-          <DemoIcon name="fleet" />
-          <h3>{copy.extras.pwa.title}</h3>
-          <p>{copy.extras.pwa.text}</p>
-        </div>
-        <div>
-          <DemoIcon name="terminal" />
-          <h3>{copy.extras.mcp.title}</h3>
-          <p>{copy.extras.mcp.text}</p>
-        </div>
-        <div>
-          <Kbd>⌘ K</Kbd>
-          <h3>{copy.extras.keyboard.title}</h3>
-          <p>{copy.extras.keyboard.text}</p>
-        </div>
-      </div>
-    </section>
-    <section class="wide-shell editorial-row cli-section" id="cli" data-reveal>
-      <div class="editorial-copy">
-        <p class="eyebrow">{copy.cli.label}</p>
-        <h2>{copy.cli.title}</h2>
-        <p>{copy.cli.text}</p>
       </div>
       <div
-        class="cli-preview"
-        data-owl-cli
-        data-props={JSON.stringify(copy.cli)}
+        class="wide-shell hero-board"
+        data-owl-workspace
+        data-props={JSON.stringify(copy.demo)}
       >
-        <CliShowcase cli={copy.cli} />
+        <InteractiveWorkspace demo={copy.demo} />
+      </div>
+      <div class="wide-shell runtime-row">
+        <p>{copy.runtimes}</p>
+        <ul>
+          {runtimes.map(([name, icon]) => (
+            <li>
+              <img
+                src={`/runtimes/${icon}.svg`}
+                alt=""
+                width="20"
+                height="20"
+              />
+              <bdi dir="ltr">{name}</bdi>
+            </li>
+          ))}
+        </ul>
       </div>
     </section>
-    <section class="architecture" id="architecture" data-reveal>
-      <div class="wide-shell story-head">
+    <WorkflowStory copy={copy} />
+    <section class="wide-shell architecture" id="architecture" data-reveal>
+      <div class="story-head">
         <div>
-          <p class="eyebrow">{copy.nav.architecture}</p>
-          <h2>{copy.architecture.title}</h2>
+          <p class="eyebrow">
+            <span aria-hidden="true">02</span>
+            {copy.nav.architecture}
+          </p>
+          <h2 class="display-title">{copy.architecture.title}</h2>
         </div>
         <div class="story-text">
           <p>{copy.architecture.text}</p>
@@ -164,56 +141,88 @@ const runtimes = [
           </a>
         </div>
       </div>
-      <div class="wide-shell">
-        <div class="architecture-map">
-          <div class="map-pair">
-            <span>
-              <DemoIcon name="board" />
-              {copy.architecture.endpoints[0]}
-            </span>
-            <span>
-              <DemoIcon name="fleet" />
-              {copy.architecture.endpoints[1]}
-            </span>
-          </div>
-          <span class="map-arrow">
-            <DemoIcon name="arrow" />
+      <div class="architecture-map">
+        <div class="map-pair">
+          <span>
+            <DemoIcon name="board" />
+            {copy.architecture.endpoints[0]}
           </span>
-          <div class="map-node">
-            <p>{copy.architecture.gateway.title}</p>
-            <span>{copy.architecture.gateway.text}</span>
-          </div>
-          <span class="map-arrow">
-            <DemoIcon name="arrow" />
+          <span>
+            <DemoIcon name="fleet" />
+            {copy.architecture.endpoints[1]}
           </span>
-          <div class="map-node">
-            <p>{copy.architecture.core.title}</p>
-            <span>{copy.architecture.core.text}</span>
-          </div>
-          <span class="map-arrow">
-            <DemoIcon name="arrow" />
+        </div>
+        <span class="map-arrow">
+          <DemoIcon name="arrow" />
+        </span>
+        <div class="map-node">
+          <p>{copy.architecture.gateway.title}</p>
+          <span>{copy.architecture.gateway.text}</span>
+        </div>
+        <span class="map-arrow">
+          <DemoIcon name="arrow" />
+        </span>
+        <div class="map-node">
+          <p>{copy.architecture.core.title}</p>
+          <span>{copy.architecture.core.text}</span>
+        </div>
+        <span class="map-arrow">
+          <DemoIcon name="arrow" />
+        </span>
+        <div class="map-pair">
+          <span>
+            <bdi>PostgreSQL</bdi>
           </span>
-          <div class="map-pair">
-            <span>
-              <bdi>PostgreSQL</bdi>
-            </span>
-            <span>
-              <DemoIcon name="files" />
-              {copy.architecture.data[1]}
-            </span>
+          <span>
+            <DemoIcon name="files" />
+            {copy.architecture.data[1]}
+          </span>
+        </div>
+      </div>
+      <div class="engineering-split">
+        <div class="extras-grid">
+          <div>
+            <DemoIcon name="shield" />
+            <h3>{copy.extras.privacy.title}</h3>
+            <p>{copy.extras.privacy.text}</p>
+          </div>
+          <div>
+            <DemoIcon name="fleet" />
+            <h3>{copy.extras.pwa.title}</h3>
+            <p>{copy.extras.pwa.text}</p>
+          </div>
+          <div>
+            <DemoIcon name="terminal" />
+            <h3>{copy.extras.mcp.title}</h3>
+            <p>{copy.extras.mcp.text}</p>
+          </div>
+          <div>
+            <Kbd>⌘ K</Kbd>
+            <h3>{copy.extras.keyboard.title}</h3>
+            <p>{copy.extras.keyboard.text}</p>
+          </div>
+        </div>
+        <div class="cli-preview">
+          <h3>{copy.cli.title}</h3>
+          <p>{copy.cli.text}</p>
+          <div data-owl-cli data-props={JSON.stringify(copy.cli)}>
+            <CliShowcase cli={copy.cli} />
           </div>
         </div>
       </div>
     </section>
-    <section class="deployment" id="deploy">
+    <section class="wide-shell deployment" id="deploy">
       <div data-reveal>
-        <div class="wide-shell story-head">
+        <div class="story-head">
           <div>
-            <p class="eyebrow">{copy.nav.deploy}</p>
-            <h2>{copy.deploy.title}</h2>
+            <p class="eyebrow">
+              <span aria-hidden="true">03</span>
+              {copy.nav.deploy}
+            </p>
+            <h2 class="display-title">{copy.deploy.title}</h2>
           </div>
         </div>
-        <div class="wide-shell">
+        <div>
           <div class="deploy-options">
             <div>
               <h3>{copy.deploy.self.title}</h3>
@@ -234,9 +243,14 @@ const runtimes = [
         </div>
       </div>
     </section>
-    <section class="finale" data-reveal>
-      <div class="wide-shell finale-inner">
-        <h2>{copy.finale.title}</h2>
+    <section class="wide-shell finale" data-reveal>
+      <div class="finale-inner">
+        <div class="finale-marks">
+          <TeammateMark shape="wave" />
+          <TeammateMark shape="spark" />
+          <TeammateMark shape="bud" />
+        </div>
+        <h2 class="display-title">{copy.finale.title}</h2>
         <div class="hero-actions">
           <a class="pill-button pill-button--large" href={repo}>
             <GitHubIcon className="ui-icon" />
@@ -266,7 +280,7 @@ const runtimes = [
           </p>
         </div>
         <nav>
-          <a href={repo}>GitHub</a>
+          <CommunityLinks repo={repo} />
           <a href={spec}>{copy.hero.spec}</a>
           <a href={`${repo}/blob/main/DESIGN.md`}>{copy.footer.design}</a>
           <a href="https://github.com/owlfoundry/owlauth">

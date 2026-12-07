@@ -39,6 +39,13 @@ for (const code of LOCALES) {
       `${code}: ${tag} violates the site CSP`,
     );
   }
+  for (const link of [
+    "https://discord.gg/b2B6SgHyxb",
+    "https://x.com/owlspace_app",
+  ])
+    assert.ok(html.includes(`href="${link}"`), `${code}: ${link}`);
+  assert.match(html, /<bdi[^>]*dir="ltr"[^>]*>\s*@OwlSpace\s*<\/bdi>/, code);
+  assert.doesNotMatch(html, /@Scribe/, `${code}: unexpected mention handle`);
   const sitemapEntry = urls.find((url) =>
     url.includes(`<loc>${localeUrl(code)}</loc>`),
   );

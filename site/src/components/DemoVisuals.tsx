@@ -13,6 +13,7 @@ export function DemoPerson({
 }
 
 const iconPaths = {
+  clock: "M10 3a7 7 0 1 1 0 14 7 7 0 0 1 0-14Zm0 3v4l2.5 1.5",
   board: "M3 5h14v10H3zM7.7 5v10m4.6-10v10",
   inbox: "M3 11l2.6-6h8.8l2.6 6v4H3zM3 11h4l1 2h4l1-2h4",
   fleet: "M3 4.5h14v9H3zM7 16h6m-3-2.5V16",

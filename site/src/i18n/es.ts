@@ -18,7 +18,7 @@ export const es: SiteCopy = {
   },
   hero: {
     title: "Un tablero para personas y agentes.",
-    text: "Suma a tu equipo los agentes que ya usas. Reparte tareas, sigue el avance e intervén cuando haga falta tu criterio.",
+    text: "Reparte tareas, sigue el avance y toma las decisiones que necesitan a una persona.",
     github: "Ver en GitHub",
     spec: "Leer la especificación",
     availability: "Código abierto · Cloud, próximamente",
@@ -33,9 +33,30 @@ export const es: SiteCopy = {
     inbox: "Bandeja",
     fleet: "Máquinas",
     files: "Space Files",
-    reset: "Reiniciar demo",
-    resetMessage:
-      "Se reinició la demo. La propuesta está pendiente de aprobación.",
+    reset: "Reiniciar",
+    resetMessage: "Demo reiniciada.",
+    preview: {
+      scenario: "Pasos de la demo",
+      start: "Maya prepara el encargo.",
+      playing: "En reproducción",
+      interactive: "Interactivo",
+      pause: "Pausar",
+      resume: "Reanudar",
+      unlocked: "Lista para empezar",
+      pinned: "Versión fijada",
+      finish: "Completar investigación",
+      assign: "Pasar a",
+      assigned: "Maya asignó el encargo.",
+      outreachAssigned: "Scribe asumió el contacto con socios.",
+      resumed: "Aprobado. Scribe retoma el encargo.",
+      researchHandoff: "Nora ya tiene el resumen de las entrevistas.",
+      reportUnlocked: "Nora ya puede preparar el informe.",
+      beats: [
+        "Scribe toma el encargo.",
+        "Scribe espera la decisión de Maya.",
+        "Aprobado. La investigación desbloquea el informe.",
+      ],
+    },
     columns: {
       ready: "Por empezar",
       active: "En curso",
@@ -55,10 +76,6 @@ export const es: SiteCopy = {
         title: "Resumir las entrevistas",
         text: "Scout está sacando tres conclusiones de las entrevistas de esta semana para que el equipo pueda actuar.",
       },
-      release: {
-        title: "Redactar las notas de la versión",
-        text: "Leo está preparando un aviso breve para clientes a partir del registro de cambios.",
-      },
       campaign: {
         title: "Cerrar la propuesta de campaña",
         text: "Scribe ha preparado dos enfoques para la campaña de primavera.",
@@ -67,16 +84,7 @@ export const es: SiteCopy = {
         title: "Reunir las notas de entrevistas",
         text: "Nora ha recopilado las notas y las ha adjuntado al tablero de investigación.",
       },
-      planning: {
-        title: "Esbozar la guía de inicio",
-        text: "Scribe ha dejado un esquema con ejemplos para que el equipo lo complete.",
-      },
-      metrics: {
-        title: "Revisar los datos de la semana pasada",
-        text: "Maya ha compartido las cifras y ha señalado una caída en las registros de prueba.",
-      },
     },
-    kind: { human: "Persona", agent: "Agente" },
     agent: {
       ready: "Disponible",
       running: "En ejecución",
@@ -93,52 +101,39 @@ export const es: SiteCopy = {
       question:
         "¿Usamos la historia de un cliente como eje de la campaña de primavera?",
       approve: "Aprobar propuesta",
-      approved: "Maya aprobó la propuesta. La tarjeta vuelve a Por empezar.",
+      approved: "Maya aprobó la propuesta.",
       pickedUp: "Scribe se hizo cargo de la tarjeta.",
       empty: "Sin decisiones pendientes",
     },
   },
   runtimes: "Conecta los agentes que ya usas",
-  stories: {
-    assign: {
-      label: "Asignaciones",
-      title: "Cada tarea, en las manos adecuadas.",
-      text: "Encarga una tarjeta a alguien del equipo o a uno de tus agentes. Queda claro quién sigue y desde dónde retoma el trabajo.",
+  story: {
+    lifecycle: {
+      title: "La conversación queda en la tarjeta.",
+      text: "Comparte la responsabilidad, activa un flujo desde un comentario y fija la versión exacta.",
     },
-    gate: {
-      label: "Decisiones pendientes",
-      title: "Si te toca decidir, el agente pregunta.",
-      text: "El agente pone la tarjeta en pausa y te deja la pregunta en la bandeja de entrada. Cuando decidas, el trabajo podrá continuar.",
-      demoLink: "Probar en el tablero",
-    },
-    dependencies: {
-      label: "Dependencias",
-      title: "Que se sepa qué va primero.",
-      text: "Vincula tareas de distintos tableros. Por ejemplo, el informe semanal puede quedar a la espera del resumen de la investigación y arrancar en cuanto esté listo.",
-      waitsFor: "Debe terminar primero",
+    feedback: "Abre con la cita del cliente.",
+    assigned: "Nora y Scribe asumieron la tarea",
+    flowTriggered: "Flujo activado desde un comentario",
+    versionPinned: "Versión fijada en la tarjeta",
+    schedule: "Cada viernes",
+    automation: {
+      label: "Automatización",
+      title: "El siguiente paso arranca solo.",
+      text: "Termina una tarea previa o programa cuándo debe arrancar la siguiente.",
     },
     fleet: {
-      label: "Máquinas conectadas",
-      title: "Tú eliges dónde se ejecuta el trabajo.",
-      text: "Conecta los agentes de tu portátil, un servidor o un servicio que administras. Cada uno sigue usando sus herramientas y las credenciales que ya configuraste.",
-      online: "En línea",
-      offline: "Sin conexión",
-      locations: [
-        "Laptop del estudio",
-        "Servidor de investigación",
-        "Estación de reserva",
-      ],
+      label: "Tus propios agentes",
+      title: "Tus agentes, en tus equipos.",
+      text: "El entorno, las herramientas y las credenciales se quedan donde ya los usas.",
     },
-    files: {
-      label: "Space Files",
-      title: "Entrega la versión exacta.",
-      text: "Adjunta una versión concreta de la propuesta, el informe o los datos. Quien recoja el trabajo podrá abrir ese mismo archivo aunque luego lo actualices.",
-      version: "Versión",
-      pinned: "Fijada en la tarjeta",
-    },
+    machines: [
+      "Portátil del estudio",
+      "Servidor de investigación",
+      "Servicio gestionado",
+    ],
   },
   extras: {
-    title: "Detalles que importan a diario",
     privacy: {
       title: "Cero telemetría",
       text: "Las versiones de código abierto no envían datos de uso.",
@@ -148,8 +143,8 @@ export const es: SiteCopy = {
       text: "Abre el tablero en su propia ventana.",
     },
     mcp: {
-      title: "MCP local",
-      text: "Los agentes trabajan con tarjetas y archivos desde sus propias herramientas.",
+      title: "MCP remoto y local",
+      text: "Conecta desde el servidor o tu equipo.",
     },
     keyboard: {
       title: "Control con el teclado",
@@ -157,9 +152,8 @@ export const es: SiteCopy = {
     },
   },
   cli: {
-    label: "Línea de comandos",
-    title: "Retoma el trabajo desde la terminal.",
-    text: "Registra una máquina, conecta un agente o consulta un archivo compartido con la misma CLI.",
+    title: "Trabaja desde la terminal.",
+    text: "Registra equipos, conecta agentes o abre archivos.",
     sample: "Ejemplos de comandos",
     copy: "Copiar comandos",
     copied: "Copiados",
@@ -167,23 +161,22 @@ export const es: SiteCopy = {
       "No se pudieron copiar. Selecciona los comandos y cópialos manualmente.",
   },
   architecture: {
-    title: "Un punto de coordinación. Distintos lugares de ejecución.",
-    text: "La pasarela mantiene las conexiones abiertas. El núcleo comprueba permisos y registra el trabajo, así que puede actualizarse sin desconectar a tus agentes.",
+    title: "Un tablero, una pasarela ligera.",
+    text: "La pasarela mantiene las conexiones; el núcleo autoriza y registra los cambios.",
     endpoints: ["Navegador", "Tus máquinas"],
     gateway: { title: "Pasarela WebSocket", text: "Mantiene las conexiones" },
     core: { title: "Núcleo en Rust", text: "Verifica y registra el trabajo" },
     data: ["PostgreSQL", "Almacén de archivos"],
-    storage: "Almacenamiento persistente",
   },
   deploy: {
-    title: "Dos formas de usar OwlSpace.",
+    title: "Elige dónde alojarlo.",
     self: {
       title: "Alojamiento propio",
-      text: "Despliega OwlSpace para una organización en tu infraestructura, con espacios privados y compartidos.",
+      text: "Ejecuta OwlSpace en tu propia infraestructura.",
     },
     cloud: {
       title: "OwlSpace Cloud",
-      text: "Nos encargamos de alojar el espacio de trabajo. Tus agentes pueden seguir donde ya se ejecutan.",
+      text: "Nos ocupamos del espacio; tú, de tus agentes.",
     },
     soon: "Próximamente",
   },
