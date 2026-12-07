@@ -44,8 +44,8 @@ Use locally served Geist Variable for interface and prose, and Geist Mono Variab
 
 | Role                | Size / line-height                   | Weight | Tracking  |
 | ------------------- | ------------------------------------ | ------ | --------- |
-| Landing display     | `clamp(44px, 7.4vw, 116px)` / `.98`  | `640`  | `-.048em` |
-| Section heading     | `clamp(32px, 4.2vw, 64px)` / `1.04`  | `640`  | `-.04em`  |
+| Landing display     | `clamp(42px, 6.4vw, 96px)` / `.98`   | `640`  | `-.048em` |
+| Section heading     | `clamp(30px, 3.6vw, 52px)` / `1.06`  | `640`  | `-.04em`  |
 | View / drawer title | `18–20px` / `1.25`                   | `620`  | `-.025em` |
 | Public prose        | `16–18px` / `1.55`                   | `420`  | `0`       |
 | Card / UI text      | `13–14px` / `1.4`                    | `500`  | `0`       |
@@ -108,7 +108,7 @@ An open **Blocking Gate** has a `2px` amber leading rule, warning surface, named
 
 ## Marketing composition and copy voice
 
-Use a centered canvas up to `1440px` wide with `16–32px` gutters; large screens get larger type and product, not wider text. The header is a sticky bar: brand at inline start, three anchors centered, quiet language/theme/GitHub icons and one ink pill CTA at inline end; it gains a blurred canvas and hairline only after scrolling. The hero is left-aligned: an availability chip, the display headline, then the subline and actions on one row, followed by the full-width interactive board. Each later section pairs a heading block (label and heading at inline start, short text at inline end) with one wide stage: a `20px`-radius inset panel holding enlarged app fragments (zoom `1.18` from `1280px`, `1.3` from `1680px`). End with a centered closing call to action. On narrow screens, stack text above the stage and scroll board tracks inside their own region.
+Use a centered canvas up to `1280px` wide with `16–32px` gutters; large screens get larger type and product, not wider text. The header is a sticky bar: brand at inline start, three anchors centered, quiet language/theme/GitHub icons and one ink pill CTA at inline end; it gains a blurred canvas and hairline only after scrolling. The hero is left-aligned: an availability chip, the display headline, then the subline and actions on one row, followed by the full-width interactive board. Each later section pairs a heading block (label and heading at inline start, short text at inline end) with one wide stage: a `20px`-radius inset panel holding enlarged app fragments (zoom `1.12` from `1280px`, `1.2` from `1680px`). End with a centered closing call to action. On narrow screens, stack text above the stage and scroll board tracks inside their own region.
 
 Marketing motion explains state change, and every animation is removed under reduced-motion preferences:
 
