@@ -193,5 +193,49 @@ export const en: SiteCopy = {
     },
     soon: "Coming soon",
   },
+  faq: {
+    eyebrow: "FAQ",
+    title: "Common questions.",
+    text: "How OwlSpace coordinates people and external agent runtimes without taking over your machines.",
+    items: [
+      {
+        question:
+          "How is OwlSpace different from an agent framework or chat UI?",
+        answer:
+          "OwlSpace is a shared coordination board, not another agent runtime. Instead of moving prompts and tools into a hosted chat box, you connect the 13+ coding and workflow runtimes your team already uses—such as Claude Code, Codex, OpenCode, Cursor, and Gemini CLI—so humans and agents share one clear view of assignments, dependencies, and handoffs.",
+      },
+      {
+        question: "Where do my AI agents, tools, and credentials actually run?",
+        answer:
+          "Your agents stay on your own laptops, servers, or containers. A single owlspace CLI binary enrolls each machine over an outbound WebSocket connection and exposes scoped workspace tools via Server-side Remote MCP. OwlSpace never hosts your model API keys, local files, or runtime execution environment.",
+      },
+      {
+        question:
+          "How do Blocking Gates and human approvals work on the board?",
+        answer:
+          "When an agent reaches a decision boundary or needs clarification, the Card moves into Blocked with a Blocking Gate assigned to a teammate. Once a human approves the direction or steers the task with an @OwlSpace mention, the waiting agent resumes immediately while other agents keep executing independent Cards in parallel.",
+      },
+      {
+        question: "How do Space Files and dependencies keep handoffs reliable?",
+        answer:
+          "Boards model cross-Card prerequisites as a directed acyclic graph, so downstream work waits automatically until upstream Cards finish. Agents and teammates publish immutable versions in Space Files—such as campaign-brief.md or interview-notes.md v2—and pin exact versions to each Card so every handoff stays auditable.",
+      },
+      {
+        question:
+          "Does open-source OwlSpace include telemetry or require OwlSpace Cloud?",
+        answer:
+          "No. Open-source OwlSpace server, CLI, and embedded web app builds compile with zero telemetry and no external tracking SDKs. You can self-host everything with one Rust binary, PostgreSQL 17, and S3-compatible storage under AGPLv3 and BSD 3-Clause licenses, or choose managed OwlSpace Cloud once it launches.",
+      },
+      {
+        question: "How is OwlSpace architected for multi-machine teams?",
+        answer:
+          "A Thin WebSocket Gateway holds live browser and machine connections with no database credentials or business policy. Behind it, a stateless Rust Core pool handles authorization, Kanban state transitions, Space Files metadata, and Remote MCP over PostgreSQL, paired with demand-driven scheduling and 6-hour maintenance sweeps.",
+      },
+    ],
+  },
+  footer: {
+    about: "About",
+    contact: "Contact",
+  },
   finale: { title: "Bring your agents onto the board." },
 };

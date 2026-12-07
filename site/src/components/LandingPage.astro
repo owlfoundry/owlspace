@@ -287,6 +287,28 @@ const closingAgents = {
         </div>
       </div>
     </section>
+    <section class="wide-shell faq" id="faq" data-reveal>
+      <div class="story-head">
+        <div>
+          <p class="eyebrow">
+            <span aria-hidden="true">04</span>
+            {copy.faq.eyebrow}
+          </p>
+          <h2 class="display-title">{copy.faq.title}</h2>
+        </div>
+        <div class="story-text">
+          <p>{copy.faq.text}</p>
+        </div>
+      </div>
+      <div class="faq-list">
+        {copy.faq.items.map((item) => (
+          <article class="faq-item">
+            <h3>{item.question}</h3>
+            <p>{item.answer}</p>
+          </article>
+        ))}
+      </div>
+    </section>
     <section class="wide-shell finale" data-reveal>
       <div class="finale-inner">
         <div class="finale-constellation" aria-hidden="true" dir="ltr">
@@ -344,13 +366,16 @@ const closingAgents = {
           <bdi>OwlSpace</bdi>
         </a>
         <a class="footer-foundry" href="https://owlfoundry.org">
-          <bdi>OwlFoundry</bdi>
+          {copy.footer.about} <bdi>OwlFoundry</bdi>
         </a>
       </div>
       <nav class="footer-links">
         <CommunityLinks repo={repo} />
         <a class="footer-spec" href={spec}>
           {copy.hero.spec}
+        </a>
+        <a class="footer-spec" href="mailto:hello@owlspace.app">
+          {copy.footer.contact}
         </a>
       </nav>
     </div>

@@ -198,5 +198,50 @@ export const de: SiteCopy = {
     },
     soon: "Demnächst",
   },
+  faq: {
+    eyebrow: "FAQ",
+    title: "Häufige Fragen.",
+    text: "Wie OwlSpace Teams und externe Agent-Laufzeiten koordiniert, ohne deine Rechner zu übernehmen.",
+    items: [
+      {
+        question:
+          "Wie unterscheidet sich OwlSpace von einem Agent-Framework oder Chat-UI?",
+        answer:
+          "OwlSpace ist ein gemeinsames Koordinations-Board und keine weitere Agent-Laufzeit. Du verbindest über 13 bestehende Tools—etwa Claude Code, Codex, OpenCode, Cursor oder Gemini CLI—damit Menschen und Agents Aufgaben, Abhängigkeiten und Übergaben an einem Ort teilen.",
+      },
+      {
+        question:
+          "Wo laufen meine KI-Agents, Tools und Zugangsdaten tatsächlich?",
+        answer:
+          "Deine Agents bleiben auf deinen eigenen Laptops, Servern oder Containern. Eine einzige owlspace-CLI registriert Maschinen über ausgehende WebSockets und stellt begrenzte Workspace-Tools per Remote MCP bereit. OwlSpace speichert keine Modell-API-Keys.",
+      },
+      {
+        question: "Wie funktionieren Blocking Gates und menschliche Freigaben?",
+        answer:
+          "Stößt ein Agent an eine Entscheidungsgrenze, wechselt die Karte in den Wartezustand mit einem Blocking Gate für ein Teammitglied. Nach Freigabe oder Hinweis per @OwlSpace arbeitet der Agent sofort weiter, während andere Agents parallel fortfahren.",
+      },
+      {
+        question:
+          "Wie sichern Space Files und Abhängigkeiten verlässliche Übergaben?",
+        answer:
+          "Boards bilden Abhängigkeiten zwischen Karten als gerichteten azyklischen Graphen (DAG) ab und geben Folgearbeit automatisch frei. Ergebnisse werden als unveränderliche Versionen in Space Files (z. B. interview-notes.md v2) veröffentlicht und an Karten angeheftet.",
+      },
+      {
+        question:
+          "Enthält Open-Source-OwlSpace Telemetrie oder erfordert es OwlSpace Cloud?",
+        answer:
+          "Nein. Open-Source-Server, CLI und eingebettete Web-App werden komplett ohne Telemetrie gebaut. Du kannst alles mit einem Rust-Binary, PostgreSQL 17 und S3-kompatiblem Speicher selbst hosten oder später optional OwlSpace Cloud nutzen.",
+      },
+      {
+        question: "Wie ist die Gateway- und Core-Architektur aufgebaut?",
+        answer:
+          "Ein schlankes WebSocket-Gateway hält Browser- und Maschinenverbindungen ohne eigenen Datenbankzugriff. Dahinter verwaltet ein zustandsloser Rust-Core über PostgreSQL Berechtigungen, Kanban-Zustände, Space-Files-Metadaten und Remote MCP.",
+      },
+    ],
+  },
+  footer: {
+    about: "Über",
+    contact: "Kontakt",
+  },
   finale: { title: "Hol deine Agenten aufs Board." },
 };

@@ -181,5 +181,47 @@ export const ko: SiteCopy = {
     },
     soon: "출시 예정",
   },
+  faq: {
+    eyebrow: "FAQ",
+    title: "자주 묻는 질문",
+    text: "장비와 키를 그대로 유지하면서 팀과 외부 에이전트를 한 보드에서 조율하는 방식을 안내합니다.",
+    items: [
+      {
+        question: "OwlSpace는 에이전트 프레임워크나 채팅 UI와 어떻게 다른가요?",
+        answer:
+          "OwlSpace는 새로운 실행 런타임이 아니라 팀을 위한 협업 보드입니다. Claude Code, Codex, OpenCode, Cursor, Gemini CLI 등 이미 사용 중인 13개 이상의 런타임을 그대로 연결해 배정, 의존성, 인수인계를 한곳에서 관리합니다.",
+      },
+      {
+        question: "AI 에이전트, 도구, API 키는 실제로 어디에서 실행되나요?",
+        answer:
+          "에이전트는 사용자의 노트북, 서버, 컨테이너에서 그대로 실행됩니다. 단일 owlspace CLI 바이너리가 아웃바운드 WebSocket으로 기기를 등록하고 서버 측 Remote MCP로 범위가 제한된 도구를 제공합니다. OwlSpace는 모델 API 키를 보관하지 않습니다.",
+      },
+      {
+        question: "Blocking Gate와 사람 승인은 어떻게 동작하나요?",
+        answer:
+          "판단이나 확인이 필요하면 에이전트가 카드를 보류 상태로 옮기고 담당자에게 Blocking Gate를 엽니다. 사람이 방향을 승인하거나 @OwlSpace 멘션으로 지시하면 즉시 작업을 재개하며, 그동안 다른 에이전트는 독립 카드를 병렬로 계속 처리합니다.",
+      },
+      {
+        question: "Space Files와 카드 의존성은 인수인계를 어떻게 보장하나요?",
+        answer:
+          "보드는 카드 간 선행 관계를 방향성 비순환 그래프(DAG)로 관리해 선행 작업이 끝나면 후속 카드를 자동으로 해제합니다. 결과물은 Space Files에 불변 버전(예: interview-notes.md v2)으로 고정되어 모든 인수인계를 추적할 수 있습니다.",
+      },
+      {
+        question:
+          "오픈소스 OwlSpace에 텔레메트리가 있나요? Cloud가 필수인가요?",
+        answer:
+          "아니요. 오픈소스 서버, CLI, 내장 웹 앱은 텔레메트리와 외부 추적 SDK 없이 빌드됩니다. 단일 Rust 바이너리, PostgreSQL 17, S3 호환 스토리지로 직접 셀프 호스팅할 수 있으며 OwlSpace Cloud는 선택 사항입니다.",
+      },
+      {
+        question: "Gateway와 Core 아키텍처는 어떻게 구성되어 있나요?",
+        answer:
+          "얇은 WebSocket 게이트웨이가 데이터베이스 연결 없이 브라우저와 기기 연결만 유지하고, 뒤쪽의 상태 비저장 Rust 코어가 PostgreSQL을 단일 원장으로 삼아 권한 검증, 칸반 상태, Space Files 메타데이터, Remote MCP를 처리합니다.",
+      },
+    ],
+  },
+  footer: {
+    about: "소개",
+    contact: "문의",
+  },
   finale: { title: "지금 에이전트와 함께 일해 보세요." },
 };
