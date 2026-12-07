@@ -4,10 +4,10 @@ use common::postgres;
 use owlspace_server::{
     CORE_MIGRATOR,
     authority::{
-        Authority, AuthorityError, AuthorityFuture, AuthorityLimits, GroupChange, GroupRole,
+        Authority, AuthorityError, AuthorityFuture, AuthorityLimits, DefaultAccess, GroupChange,
         HumanCaller, InviteBounds, InviteMint, InviteRedemption, InviteScope, MintedInvite,
-        OrgRole, Organization, OrganizationCreated, OrganizationKind, QuotaPolicy, ResourceAccess,
-        StepUp, Visibility, WorkspaceAction, WorkspaceLifecycle, WorkspaceRole, WorkspaceScope,
+        OrgRole, Organization, OrganizationCreated, OrganizationKind, QuotaPolicy, StepUp,
+        WorkspaceAction, WorkspaceLifecycle, WorkspaceRole, WorkspaceScope,
     },
     config::{SecretSource, SecretValue},
     migrations::{self, MigrationError},
@@ -18,18 +18,31 @@ use sqlx::{PgConnection, PgPool, Postgres, Transaction, migrate::Migrator};
 use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
-fn caller(id: Uuid) -> HumanCaller {
+fn caller(account_id: Uuid) -> HumanCaller {
     HumanCaller {
-        account_id: id,
+        account_id,
+        step_up: StepUp::Absent,
+    }
+}
+
+fn stepped_up(account_id: Uuid) -> HumanCaller {
+    HumanCaller {
+        account_id,
         step_up: StepUp::Fresh,
     }
 }
 
+async fn authority_transaction(pool: &PgPool) -> Transaction<'static, Postgres> {
+    pool.begin_with("BEGIN ISOLATION LEVEL READ COMMITTED")
+        .await
+        .unwrap()
+}
+
 async fn account(pool: &PgPool) -> Uuid {
-    let mut tx = pool.begin().await.unwrap();
+    let mut tx = authority_transaction(pool).await;
     let id = Authority::register_account(
         &mut tx,
-        &format!("{}@example.test", Uuid::new_v4()),
+        Some(&format!("{}@example.test", Uuid::new_v4())),
         "Human",
     )
     .await
@@ -39,7 +52,7 @@ async fn account(pool: &PgPool) -> Uuid {
 }
 
 async fn team(authority: &Authority, pool: &PgPool, owner: Uuid) -> WorkspaceScope {
-    let mut tx = pool.begin().await.unwrap();
+    let mut tx = authority_transaction(pool).await;
     let result = authority
         .create_organization(&mut tx, caller(owner), "Team", OrganizationKind::Team)
         .await
@@ -93,7 +106,7 @@ async fn bootstrap(
     authority: &Authority,
     owner: Uuid,
 ) -> Result<Organization, AuthorityError> {
-    let mut tx = pool.begin().await.unwrap();
+    let mut tx = authority_transaction(pool).await;
     let result = authority
         .bootstrap_single(&mut tx, owner, "Self-host")
         .await;
@@ -119,7 +132,7 @@ async fn fixed_bootstrap_is_atomic_and_concurrent_replicas_share_the_pin() {
         (Err(AuthorityError::AlreadyBootstrapped), Ok(org)) => (org, b),
         _ => panic!("exactly one single-Organization bootstrap must commit"),
     };
-    let mut tx = pool.begin().await.unwrap();
+    let mut tx = authority_transaction(&pool).await;
     assert_eq!(
         authority.fixed_organization(&mut tx).await.unwrap(),
         Some(organization)
@@ -169,19 +182,12 @@ async fn scoped_foreign_keys_reject_cross_workspace_members_and_cross_organizati
     let owner = account(&pool).await;
     let a = team(&svc, &pool, owner).await;
     let b = team(&svc, &pool, owner).await;
-    let restricted = workspace(
-        &svc,
-        &pool,
-        owner,
-        a.organization_id,
-        Visibility::Restricted,
-    )
-    .await;
+    let private = workspace(&svc, &pool, owner, a.organization_id, DefaultAccess::None).await;
     let principal: Uuid = sqlx::query_scalar(
         "SELECT id FROM principals WHERE organization_id = $1 AND workspace_id = $2",
     )
     .bind(a.organization_id)
-    .bind(restricted.workspace_id)
+    .bind(private.workspace_id)
     .fetch_one(&pool)
     .await
     .unwrap();
@@ -209,7 +215,7 @@ async fn scoped_foreign_keys_reject_cross_workspace_members_and_cross_organizati
             .unwrap()
             .is_foreign_key_violation()
     );
-    let mut tx = pool.begin().await.unwrap();
+    let mut tx = authority_transaction(&pool).await;
     sqlx::query("UPDATE organizations SET default_workspace_id = $2 WHERE id = $1")
         .bind(a.organization_id)
         .bind(b.workspace_id)
@@ -221,176 +227,6 @@ async fn scoped_foreign_keys_reject_cross_workspace_members_and_cross_organizati
         error.as_database_error().unwrap().constraint(),
         Some("organizations_default_workspace_fk")
     );
-}
-
-#[tokio::test]
-async fn workspace_policy_and_zero_seat_ceilings_apply_to_live_human_principals() {
-    let Some((_container, _, pool)) = postgres().await else {
-        return;
-    };
-    migrated(&pool).await;
-    let svc = Authority::new(TenancyMode::MultiOrganization);
-    let owner = account(&pool).await;
-    let guest = account(&pool).await;
-    let outsider = account(&pool).await;
-    let open = team(&svc, &pool, owner).await;
-    let overseas = team(&svc, &pool, outsider).await;
-    let restricted = workspace(
-        &svc,
-        &pool,
-        owner,
-        open.organization_id,
-        Visibility::Restricted,
-    )
-    .await;
-    let org = open.organization_id;
-    set_org(&svc, &pool, owner, org, guest, OrgRole::Admin)
-        .await
-        .unwrap();
-    assert!(matches!(
-        allow(&svc, &pool, guest, open, WorkspaceAction::Read).await,
-        Err(AuthorityError::Denied)
-    ));
-    assert!(matches!(
-        allow(
-            &svc,
-            &pool,
-            owner,
-            WorkspaceScope {
-                organization_id: overseas.organization_id,
-                workspace_id: open.workspace_id
-            },
-            WorkspaceAction::Discover
-        )
-        .await,
-        Err(AuthorityError::Denied)
-    ));
-    set_member(&svc, &pool, owner, open, guest, Some(WorkspaceRole::Member))
-        .await
-        .unwrap();
-    set_member(
-        &svc,
-        &pool,
-        owner,
-        restricted,
-        guest,
-        Some(WorkspaceRole::Member),
-    )
-    .await
-    .unwrap();
-    allow(&svc, &pool, guest, open, WorkspaceAction::Write)
-        .await
-        .unwrap();
-    allow(&svc, &pool, guest, restricted, WorkspaceAction::Discover)
-        .await
-        .unwrap();
-    assert!(matches!(
-        allow(&svc, &pool, guest, restricted, WorkspaceAction::Read).await,
-        Err(AuthorityError::Denied)
-    ));
-    let group = default_group(&pool, restricted).await;
-    grant(
-        &svc,
-        &pool,
-        owner,
-        restricted,
-        GroupChange::Role {
-            group,
-            role: Some(GroupRole::Viewer),
-        },
-    )
-    .await;
-    allow(&svc, &pool, guest, restricted, WorkspaceAction::Read)
-        .await
-        .unwrap();
-    assert!(matches!(
-        allow(&svc, &pool, guest, restricted, WorkspaceAction::Write).await,
-        Err(AuthorityError::Denied)
-    ));
-    grant(
-        &svc,
-        &pool,
-        owner,
-        restricted,
-        GroupChange::Resource {
-            group,
-            access: Some(ResourceAccess::Write),
-        },
-    )
-    .await;
-    allow(&svc, &pool, guest, restricted, WorkspaceAction::Write)
-        .await
-        .unwrap();
-    assert_viewer_cascade(&svc, &pool, owner, guest, open, restricted).await;
-}
-
-async fn assert_viewer_cascade(
-    svc: &Authority,
-    pool: &PgPool,
-    owner: Uuid,
-    guest: Uuid,
-    open: WorkspaceScope,
-    restricted: WorkspaceScope,
-) {
-    let org = open.organization_id;
-    let created = workspace(svc, pool, guest, org, Visibility::Open).await;
-    assert!(matches!(
-        set_org(svc, pool, owner, org, guest, OrgRole::Viewer).await,
-        Err(AuthorityError::LastWorkspaceAdmin)
-    ));
-    assert!(matches!(
-        set_member(svc, pool, guest, created, guest, None).await,
-        Err(AuthorityError::LastWorkspaceAdmin)
-    ));
-    set_member(svc, pool, guest, created, owner, Some(WorkspaceRole::Admin))
-        .await
-        .unwrap();
-    set_org(svc, pool, owner, org, guest, OrgRole::Viewer)
-        .await
-        .unwrap();
-    for scope in [open, restricted, created] {
-        let role: WorkspaceRole = sqlx::query_scalar("SELECT role FROM members WHERE organization_id = $1 AND workspace_id = $2 AND account_id = $3")
-            .bind(org).bind(scope.workspace_id).bind(guest).fetch_one(pool).await.unwrap();
-        assert_eq!(role, WorkspaceRole::Viewer);
-    }
-    allow(svc, pool, guest, restricted, WorkspaceAction::Read)
-        .await
-        .unwrap();
-    assert!(matches!(
-        allow(svc, pool, guest, restricted, WorkspaceAction::Write).await,
-        Err(AuthorityError::Denied)
-    ));
-    assert!(matches!(
-        set_member(
-            svc,
-            pool,
-            owner,
-            restricted,
-            guest,
-            Some(WorkspaceRole::Member)
-        )
-        .await,
-        Err(AuthorityError::ViewerUpgradeRequired)
-    ));
-    allow(svc, pool, owner, created, WorkspaceAction::ManagePolicy)
-        .await
-        .unwrap();
-    let mut tx = pool.begin().await.unwrap();
-    assert!(matches!(
-        svc.authorizer()
-            .workspace(
-                &mut tx,
-                HumanCaller {
-                    account_id: owner,
-                    step_up: StepUp::Absent
-                },
-                created,
-                WorkspaceAction::ManagePolicy
-            )
-            .await,
-        Err(AuthorityError::StepUpRequired)
-    ));
-    tx.rollback().await.unwrap();
 }
 
 async fn finish<T>(
@@ -410,11 +246,11 @@ async fn workspace(
     pool: &PgPool,
     owner: Uuid,
     org: Uuid,
-    visibility: Visibility,
+    default_access: DefaultAccess,
 ) -> WorkspaceScope {
-    let mut tx = pool.begin().await.unwrap();
+    let mut tx = authority_transaction(pool).await;
     let result = svc
-        .create_workspace(&mut tx, caller(owner), org, "Additional", visibility)
+        .create_workspace(&mut tx, caller(owner), org, "Additional", default_access)
         .await;
     finish(tx, result).await.unwrap()
 }
@@ -427,7 +263,7 @@ async fn assert_suspension(svc: &Authority, pool: &PgPool, owner: Uuid, scope: W
         0,
     );
     let original = mint(svc, pool, owner, input).await.unwrap();
-    let mut policy = pool.begin().await.unwrap();
+    let mut policy = authority_transaction(pool).await;
     suspend(&mut policy, scope.organization_id).await;
     policy.commit().await.unwrap();
     let outsider = account(pool).await;
@@ -435,9 +271,9 @@ async fn assert_suspension(svc: &Authority, pool: &PgPool, owner: Uuid, scope: W
         (owner, AuthorityError::OrganizationSuspended),
         (outsider, AuthorityError::Denied),
     ] {
-        let mut tx = pool.begin().await.unwrap();
+        let mut tx = authority_transaction(pool).await;
         let result = svc
-            .set_visibility(&mut tx, caller(who), scope, Visibility::Restricted)
+            .set_default_access(&mut tx, caller(who), scope, DefaultAccess::None)
             .await;
         assert_eq!(
             finish(tx, result).await.unwrap_err().to_string(),
@@ -461,7 +297,7 @@ async fn allow(
     scope: WorkspaceScope,
     action: WorkspaceAction,
 ) -> Result<(), AuthorityError> {
-    let mut tx = pool.begin().await.unwrap();
+    let mut tx = authority_transaction(pool).await;
     svc.authorizer()
         .workspace(&mut tx, caller(person), scope, action)
         .await
@@ -487,9 +323,20 @@ async fn change_org_member(
     person: Uuid,
     role: Option<OrgRole>,
 ) -> Result<(), AuthorityError> {
-    let mut tx = pool.begin().await.unwrap();
+    change_org_with_caller(svc, pool, caller(owner), org, person, role).await
+}
+
+async fn change_org_with_caller(
+    svc: &Authority,
+    pool: &PgPool,
+    actor: HumanCaller,
+    org: Uuid,
+    person: Uuid,
+    role: Option<OrgRole>,
+) -> Result<(), AuthorityError> {
+    let mut tx = authority_transaction(pool).await;
     let result = svc
-        .set_organization_member(&mut tx, caller(owner), org, person, role)
+        .set_organization_member(&mut tx, actor, org, person, role)
         .await;
     finish(tx, result).await
 }
@@ -502,7 +349,7 @@ async fn set_member(
     person: Uuid,
     role: Option<WorkspaceRole>,
 ) -> Result<(), AuthorityError> {
-    let mut tx = pool.begin().await.unwrap();
+    let mut tx = authority_transaction(pool).await;
     let result = svc
         .set_workspace_member(&mut tx, caller(owner), scope, person, role)
         .await;
@@ -526,7 +373,7 @@ async fn change_group(
     scope: WorkspaceScope,
     change: GroupChange<'_>,
 ) -> Result<Uuid, AuthorityError> {
-    let mut tx = pool.begin().await.unwrap();
+    let mut tx = authority_transaction(pool).await;
     let result = svc
         .change_group(&mut tx, caller(owner), scope, change)
         .await;
@@ -534,7 +381,7 @@ async fn change_group(
 }
 
 async fn revoke(svc: &Authority, pool: &PgPool, actor: Uuid, scope: InviteScope, id: Uuid) {
-    let mut tx = pool.begin().await.unwrap();
+    let mut tx = authority_transaction(pool).await;
     svc.revoke_invite(&mut tx, caller(actor), scope, id)
         .await
         .unwrap();
@@ -554,7 +401,7 @@ async fn assert_invite_revoked(pool: &PgPool, org: Uuid, invite_id: Uuid) {
 }
 
 async fn archive(svc: &Authority, pool: &PgPool, owner: Uuid, scope: WorkspaceScope) {
-    let mut tx = pool.begin().await.unwrap();
+    let mut tx = authority_transaction(pool).await;
     svc.set_workspace_lifecycle(&mut tx, caller(owner), scope, WorkspaceLifecycle::Archive)
         .await
         .unwrap();
@@ -586,7 +433,7 @@ async fn mint(
     owner: Uuid,
     input: InviteMint<'_>,
 ) -> Result<MintedInvite, AuthorityError> {
-    let mut tx = pool.begin().await.unwrap();
+    let mut tx = authority_transaction(pool).await;
     let result = svc.mint_invite(&mut tx, caller(owner), input).await;
     finish(tx, result).await
 }
@@ -619,7 +466,7 @@ async fn redeem(
     person: Uuid,
     token: &str,
 ) -> Result<InviteRedemption, AuthorityError> {
-    let mut tx = pool.begin().await.unwrap();
+    let mut tx = authority_transaction(pool).await;
     let result = svc.redeem_invite(&mut tx, caller(person), token).await;
     finish(tx, result).await
 }
@@ -691,18 +538,6 @@ async fn invites_are_one_time_secrets_and_only_authority_changes_consume_uses() 
     let viewer_state: (Option<i32>, Option<OffsetDateTime>, i32) = sqlx::query_as("SELECT max_uses, expires_at, uses_count FROM invites WHERE organization_id = $1 AND id = $2")
         .bind(ws.organization_id).bind(viewer.id).fetch_one(&pool).await.unwrap();
     assert_eq!(viewer_state, (None, None, 1));
-    let second = mint(
-        &svc,
-        &pool,
-        owner,
-        invite(scope, WorkspaceRole::Admin, "admin", 1),
-    )
-    .await
-    .unwrap();
-    assert!(matches!(
-        redeem(&svc, &pool, loser, &second.token.unwrap()).await,
-        Err(AuthorityError::ViewerUpgradeRequired)
-    ));
     revoke(&svc, &pool, owner, scope, viewer.id).await;
     revoke(&svc, &pool, owner, scope, viewer.id).await;
     assert!(matches!(
@@ -789,10 +624,9 @@ async fn billable_role_upgrades_and_invite_redemption_share_the_organization_sea
             .unwrap()
             .applied
     );
-    assert!(matches!(
-        allow(&svc, &pool, another_reader, ws, WorkspaceAction::Read).await,
-        Err(AuthorityError::Denied)
-    ));
+    allow(&svc, &pool, another_reader, ws, WorkspaceAction::Read)
+        .await
+        .unwrap();
     let seats: i64 = sqlx::query_scalar("SELECT count(*) FROM organization_members WHERE organization_id = $1 AND active AND role <> 'viewer'")
         .bind(org).fetch_one(&pool).await.unwrap();
     assert_eq!(seats, 2);
@@ -890,7 +724,7 @@ async fn authority_hooks_and_quota_share_uncommitted_state_and_delete_remains_av
     let failing = svc
         .clone()
         .with_organization_created(Extension { fail: true });
-    let mut tx = pool.begin().await.unwrap();
+    let mut tx = authority_transaction(&pool).await;
     let result = failing
         .create_organization(
             &mut tx,
@@ -909,15 +743,15 @@ async fn authority_hooks_and_quota_share_uncommitted_state_and_delete_remains_av
     let svc = svc.with_organization_created(Extension { fail: false });
     let default = team(&svc, &pool, owner).await;
     let organization = default.organization_id;
-    let additional = workspace(&svc, &pool, owner, organization, Visibility::Open).await;
-    let mut tx = pool.begin().await.unwrap();
+    let additional = workspace(&svc, &pool, owner, organization, DefaultAccess::Write).await;
+    let mut tx = authority_transaction(&pool).await;
     let result = svc
         .create_workspace(
             &mut tx,
             caller(owner),
             organization,
             "Over cap",
-            Visibility::Open,
+            DefaultAccess::Write,
         )
         .await;
     assert!(matches!(
@@ -933,18 +767,23 @@ async fn authority_hooks_and_quota_share_uncommitted_state_and_delete_remains_av
     allow(&svc, &pool, owner, default, WorkspaceAction::Read)
         .await
         .unwrap();
-    let mut tx = pool.begin().await.unwrap();
+    let mut tx = authority_transaction(&pool).await;
     let result = svc
-        .set_workspace_lifecycle(&mut tx, caller(owner), default, WorkspaceLifecycle::Delete)
+        .set_workspace_lifecycle(
+            &mut tx,
+            stepped_up(owner),
+            default,
+            WorkspaceLifecycle::Delete,
+        )
         .await;
     assert!(matches!(
         finish(tx, result).await,
         Err(AuthorityError::Invalid(_))
     ));
-    let mut tx = pool.begin().await.unwrap();
+    let mut tx = authority_transaction(&pool).await;
     svc.set_workspace_lifecycle(
         &mut tx,
-        caller(owner),
+        stepped_up(owner),
         additional,
         WorkspaceLifecycle::Delete,
     )
@@ -966,7 +805,7 @@ async fn personal_organization_is_unique_per_account_and_has_no_invites() {
     let svc = Authority::new(TenancyMode::MultiOrganization);
     let owner = account(&pool).await;
     let create = || async {
-        let mut tx = pool.begin().await.unwrap();
+        let mut tx = authority_transaction(&pool).await;
         let result = svc
             .create_organization(
                 &mut tx,
@@ -999,66 +838,6 @@ async fn personal_organization_is_unique_per_account_and_has_no_invites() {
 }
 
 #[tokio::test]
-async fn repeatable_read_cannot_admit_a_demoted_admin_from_a_stale_snapshot() {
-    let Some((_container, _, pool)) = postgres().await else {
-        return;
-    };
-    migrated(&pool).await;
-    let svc = Authority::new(TenancyMode::MultiOrganization);
-    let owner = account(&pool).await;
-    let other = account(&pool).await;
-    let scope = team(&svc, &pool, owner).await;
-    set_org(
-        &svc,
-        &pool,
-        owner,
-        scope.organization_id,
-        other,
-        OrgRole::Member,
-    )
-    .await
-    .unwrap();
-    set_member(&svc, &pool, owner, scope, other, Some(WorkspaceRole::Admin))
-        .await
-        .unwrap();
-    let mut stale = pool.begin().await.unwrap();
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
-        .execute(&mut *stale)
-        .await
-        .unwrap();
-    let seen: WorkspaceRole = sqlx::query_scalar("SELECT role FROM members WHERE organization_id = $1 AND workspace_id = $2 AND account_id = $3")
-        .bind(scope.organization_id).bind(scope.workspace_id).bind(other).fetch_one(&mut *stale).await.unwrap();
-    assert_eq!(seen, WorkspaceRole::Admin);
-    set_member(
-        &svc,
-        &pool,
-        owner,
-        scope,
-        other,
-        Some(WorkspaceRole::Member),
-    )
-    .await
-    .unwrap();
-    assert!(matches!(
-        svc.set_visibility(&mut stale, caller(other), scope, Visibility::Restricted)
-            .await,
-        Err(AuthorityError::TransactionIsolation)
-    ));
-    assert!(matches!(
-        svc.authorizer()
-            .workspace(
-                &mut stale,
-                caller(other),
-                scope,
-                WorkspaceAction::ManagePolicy
-            )
-            .await,
-        Err(AuthorityError::Denied)
-    ));
-    stale.rollback().await.unwrap();
-}
-
-#[tokio::test]
 async fn inactive_principal_cannot_receive_group_membership_and_can_rejoin() {
     let Some((_container, _, pool)) = postgres().await else {
         return;
@@ -1088,7 +867,7 @@ async fn inactive_principal_cannot_receive_group_membership_and_can_rejoin() {
     )
     .await
     .unwrap();
-    let mut tx = pool.begin().await.unwrap();
+    let mut tx = authority_transaction(&pool).await;
     let principal = svc
         .authorizer()
         .workspace(&mut tx, caller(other), scope, WorkspaceAction::Discover)
@@ -1101,7 +880,7 @@ async fn inactive_principal_cannot_receive_group_membership_and_can_rejoin() {
         .await
         .unwrap();
     let group = default_group(&pool, scope).await;
-    let mut tx = pool.begin().await.unwrap();
+    let mut tx = authority_transaction(&pool).await;
     let result = svc
         .change_group(
             &mut tx,
@@ -1156,22 +935,10 @@ async fn archived_workspace_blocks_work_and_invites_but_retains_governance() {
     set_org(&svc, &pool, owner, org, reader, OrgRole::Viewer)
         .await
         .unwrap();
-    let ws = workspace(&svc, &pool, admin, org, Visibility::Restricted).await;
+    let ws = workspace(&svc, &pool, admin, org, DefaultAccess::None).await;
     let scope = InviteScope::Workspace(ws);
     let request = invite(scope, WorkspaceRole::Viewer, "archive", 0);
     let invitation = mint(&svc, &pool, admin, request).await.unwrap();
-    let group = default_group(&pool, ws).await;
-    grant(
-        &svc,
-        &pool,
-        admin,
-        ws,
-        GroupChange::Resource {
-            group,
-            access: Some(ResourceAccess::Write),
-        },
-    )
-    .await;
     set_member(&svc, &pool, admin, ws, reader, Some(WorkspaceRole::Viewer))
         .await
         .unwrap();
@@ -1197,25 +964,6 @@ async fn archived_workspace_blocks_work_and_invites_but_retains_governance() {
         .await,
         Err(AuthorityError::Denied)
     ));
-    assert!(matches!(
-        change_org_member(&svc, &pool, owner, org, admin, None).await,
-        Err(AuthorityError::LastWorkspaceAdmin)
-    ));
-    grant(
-        &svc,
-        &pool,
-        admin,
-        ws,
-        GroupChange::Resource {
-            group,
-            access: None,
-        },
-    )
-    .await;
-    assert!(matches!(
-        allow(&svc, &pool, reader, ws, WorkspaceAction::Read).await,
-        Err(AuthorityError::Denied)
-    ));
     set_member(&svc, &pool, admin, ws, reader, None)
         .await
         .unwrap();
@@ -1225,10 +973,7 @@ async fn archived_workspace_blocks_work_and_invites_but_retains_governance() {
     ));
     revoke(&svc, &pool, admin, scope, invitation.id).await;
     assert_invite_revoked(&pool, org, invitation.id).await;
-    set_member(&svc, &pool, admin, ws, owner, Some(WorkspaceRole::Admin))
-        .await
-        .unwrap();
-    set_org(&svc, &pool, owner, org, admin, OrgRole::Viewer)
+    set_member(&svc, &pool, admin, ws, admin, None)
         .await
         .unwrap();
     change_org_member(&svc, &pool, owner, org, admin, None)
@@ -1240,55 +985,41 @@ async fn archived_workspace_blocks_work_and_invites_but_retains_governance() {
 }
 
 #[tokio::test]
-async fn concurrent_organization_removals_keep_a_workspace_admin() {
+async fn concurrent_owner_removals_keep_an_active_organization_owner() {
     let Some((_container, _, pool)) = postgres().await else {
         return;
     };
     migrated(&pool).await;
     let svc = Authority::new(TenancyMode::MultiOrganization);
-    let owner = account(&pool).await;
-    let other_admin = account(&pool).await;
     let first = account(&pool).await;
     let second = account(&pool).await;
-    let org = team(&svc, &pool, owner).await.organization_id;
-    set_org(&svc, &pool, owner, org, other_admin, OrgRole::Admin)
+    let org = team(&svc, &pool, first).await.organization_id;
+    set_org(&svc, &pool, first, org, second, OrgRole::Member)
         .await
         .unwrap();
-    for member in [first, second] {
-        set_org(&svc, &pool, owner, org, member, OrgRole::Member)
-            .await
-            .unwrap();
-    }
-    let ws = workspace(&svc, &pool, owner, org, Visibility::Open).await;
-    for workspace_admin in [first, second] {
-        set_member(
-            &svc,
-            &pool,
-            owner,
-            ws,
-            workspace_admin,
-            Some(WorkspaceRole::Admin),
-        )
-        .await
-        .unwrap();
-    }
-    set_member(&svc, &pool, owner, ws, owner, None)
-        .await
-        .unwrap();
+    change_org_with_caller(
+        &svc,
+        &pool,
+        stepped_up(first),
+        org,
+        second,
+        Some(OrgRole::Owner),
+    )
+    .await
+    .unwrap();
 
-    // Separate callers and targets ensure neither operation waits on a shared account.
-    let mut first_removal = pool.begin().await.unwrap();
-    svc.set_organization_member(&mut first_removal, caller(owner), org, first, None)
+    // Distinct accounts: the second transaction waits for the first transaction's Org lock.
+    let mut first_removal = authority_transaction(&pool).await;
+    svc.set_organization_member(&mut first_removal, stepped_up(first), org, first, None)
         .await
         .unwrap();
     let (sender, receiver) = tokio::sync::oneshot::channel();
-    let second_svc = svc.clone();
     let second_pool = pool.clone();
     let second_removal = tokio::spawn(async move {
-        let mut tx = second_pool.begin().await.unwrap();
+        let mut tx = authority_transaction(&second_pool).await;
         sender.send(backend_pid(&mut tx).await).unwrap();
-        let result = second_svc
-            .set_organization_member(&mut tx, caller(other_admin), org, second, None)
+        let result = svc
+            .set_organization_member(&mut tx, stepped_up(second), org, second, None)
             .await;
         finish(tx, result).await
     });
@@ -1296,15 +1027,9 @@ async fn concurrent_organization_removals_keep_a_workspace_admin() {
     first_removal.commit().await.unwrap();
     assert!(matches!(
         second_removal.await.unwrap(),
-        Err(AuthorityError::LastWorkspaceAdmin)
+        Err(AuthorityError::LastOrgOwner)
     ));
-    allow(&svc, &pool, second, ws, WorkspaceAction::ManageMembers)
-        .await
-        .unwrap();
-    assert!(matches!(
-        allow(&svc, &pool, first, ws, WorkspaceAction::Discover).await,
-        Err(AuthorityError::Denied)
-    ));
+    assert_eq!(organization_role(&pool, org, second).await, OrgRole::Owner);
 }
 
 async fn backend_pid(tx: &mut Transaction<'_, Postgres>) -> i32 {
@@ -1345,15 +1070,15 @@ async fn extension_suspension_serializes_with_core_admission() {
         .with_organization_created(Extension { fail: false });
     let owner = account(&pool).await;
     let scope = team(&svc, &pool, owner).await;
-    let mut policy = pool.begin().await.unwrap();
+    let mut policy = authority_transaction(&pool).await;
     suspend(&mut policy, scope.organization_id).await;
     let (sender, receiver) = tokio::sync::oneshot::channel();
     let admission_pool = pool.clone();
     let admission = tokio::spawn(async move {
-        let mut tx = admission_pool.begin().await.unwrap();
+        let mut tx = authority_transaction(&admission_pool).await;
         sender.send(backend_pid(&mut tx).await).unwrap();
         let result = svc
-            .set_visibility(&mut tx, caller(owner), scope, Visibility::Restricted)
+            .set_default_access(&mut tx, caller(owner), scope, DefaultAccess::None)
             .await;
         finish(tx, result).await
     });
@@ -1363,19 +1088,19 @@ async fn extension_suspension_serializes_with_core_admission() {
         admission.await.unwrap(),
         Err(AuthorityError::OrganizationSuspended)
     ));
-    let visibility: Visibility = sqlx::query_scalar(
-        "SELECT visibility FROM workspaces WHERE organization_id = $1 AND id = $2",
+    let default_access: DefaultAccess = sqlx::query_scalar(
+        "SELECT default_access FROM workspaces WHERE organization_id = $1 AND id = $2",
     )
     .bind(scope.organization_id)
     .bind(scope.workspace_id)
     .fetch_one(&pool)
     .await
     .unwrap();
-    assert_eq!(visibility, Visibility::Open);
+    assert_eq!(default_access, DefaultAccess::Write);
 }
 
 #[tokio::test]
-async fn suspended_organization_can_narrow_existing_roles_and_grants() {
+async fn suspended_organization_can_narrow_existing_roles_and_remove_group_members() {
     let Some((_container, _, pool)) = postgres().await else {
         return;
     };
@@ -1396,17 +1121,13 @@ async fn suspended_organization_can_narrow_existing_roles_and_grants() {
         .await
         .unwrap();
     let group = default_group(&pool, ws).await;
-    let role = |role| GroupChange::Role {
+    let principal = principal_id(&pool, ws, member).await;
+    let membership = |present| GroupChange::Membership {
         group,
-        role: Some(role),
+        principal,
+        present,
     };
-    let access = |access| GroupChange::Resource {
-        group,
-        access: Some(access),
-    };
-    grant(&svc, &pool, owner, ws, role(GroupRole::Member)).await;
-    grant(&svc, &pool, owner, ws, access(ResourceAccess::Write)).await;
-    let mut policy = pool.begin().await.unwrap();
+    let mut policy = authority_transaction(&pool).await;
     suspend(&mut policy, org).await;
     policy.commit().await.unwrap();
 
@@ -1428,14 +1149,11 @@ async fn suspended_organization_can_narrow_existing_roles_and_grants() {
         set_org(&svc, &pool, owner, org, outsider, OrgRole::Viewer).await,
         Err(AuthorityError::OrganizationSuspended)
     ));
-    grant(&svc, &pool, owner, ws, role(GroupRole::Viewer)).await;
-    grant(&svc, &pool, owner, ws, access(ResourceAccess::Read)).await;
-    for change in [role(GroupRole::Member), access(ResourceAccess::Write)] {
-        assert!(matches!(
-            change_group(&svc, &pool, owner, ws, change).await,
-            Err(AuthorityError::OrganizationSuspended)
-        ));
-    }
+    grant(&svc, &pool, owner, ws, membership(false)).await;
+    assert!(matches!(
+        change_group(&svc, &pool, owner, ws, membership(true)).await,
+        Err(AuthorityError::OrganizationSuspended)
+    ));
 }
 
 async fn principal_id(pool: &PgPool, scope: WorkspaceScope, account: Uuid) -> Uuid {
@@ -1455,7 +1173,7 @@ async fn audit_outcomes(
 }
 
 #[tokio::test]
-async fn group_audit_records_only_changed_grants_with_exact_outcomes() {
+async fn group_audit_records_only_changed_memberships_with_exact_outcomes() {
     let Some((_container, _, pool)) = postgres().await else {
         return;
     };
@@ -1464,11 +1182,9 @@ async fn group_audit_records_only_changed_grants_with_exact_outcomes() {
     let owner = account(&pool).await;
     let ws = team(&svc, &pool, owner).await;
     let org = ws.organization_id;
-    let other = workspace(&svc, &pool, owner, org, Visibility::Open).await;
+    let other = workspace(&svc, &pool, owner, org, DefaultAccess::Write).await;
     let group = default_group(&pool, ws).await;
     let principal = principal_id(&pool, ws, owner).await;
-    let role = |role| GroupChange::Role { group, role };
-    let access = |access| GroupChange::Resource { group, access };
     let membership = |present| GroupChange::Membership {
         group,
         principal,
@@ -1484,16 +1200,6 @@ async fn group_audit_records_only_changed_grants_with_exact_outcomes() {
     ] {
         grant(&svc, &pool, owner, ws, change).await;
     }
-    for (set, clear) in [
-        (role(Some(GroupRole::Member)), role(None)),
-        (access(Some(ResourceAccess::Read)), access(None)),
-    ] {
-        grant(&svc, &pool, owner, ws, set).await;
-        grant(&svc, &pool, owner, other, clear).await;
-        grant(&svc, &pool, owner, ws, set).await;
-        grant(&svc, &pool, owner, ws, clear).await;
-        grant(&svc, &pool, owner, ws, clear).await;
-    }
     grant(&svc, &pool, owner, other, membership(false)).await;
     let ghost = Uuid::new_v4();
     grant(
@@ -1501,9 +1207,10 @@ async fn group_audit_records_only_changed_grants_with_exact_outcomes() {
         &pool,
         owner,
         ws,
-        GroupChange::Role {
+        GroupChange::Membership {
             group: ghost,
-            role: None,
+            principal,
+            present: false,
         },
     )
     .await;
@@ -1515,16 +1222,12 @@ async fn group_audit_records_only_changed_grants_with_exact_outcomes() {
         vec![
             on_ws("group.member.add", Some(principal_detail.clone())),
             on_ws("group.member.remove", Some(principal_detail)),
-            on_ws("group.resource_grant.clear", None),
-            on_ws("group.resource_grant.set", Some(json!({"access": "read"}))),
-            on_ws("group.role_grant.clear", None),
-            on_ws("group.role_grant.set", Some(json!({"role": "member"}))),
         ]
     );
 }
 
 #[tokio::test]
-async fn member_and_visibility_audit_records_only_state_transitions() {
+async fn member_and_default_access_audit_records_only_state_transitions() {
     let Some((_container, _, pool)) = postgres().await else {
         return;
     };
@@ -1544,8 +1247,8 @@ async fn member_and_visibility_audit_records_only_state_transitions() {
         set_member(&svc, &pool, owner, ws, member, Some(WorkspaceRole::Member))
             .await
             .unwrap();
-        let mut tx = pool.begin().await.unwrap();
-        svc.set_visibility(&mut tx, caller(owner), ws, Visibility::Restricted)
+        let mut tx = authority_transaction(&pool).await;
+        svc.set_default_access(&mut tx, caller(owner), ws, DefaultAccess::None)
             .await
             .unwrap();
         tx.commit().await.unwrap();
@@ -1588,9 +1291,421 @@ async fn member_and_visibility_audit_records_only_state_transitions() {
     assert_eq!(
         audit_outcomes(&pool, org, ws.workspace_id).await,
         vec![(
-            "workspace.visibility.set".into(),
+            "workspace.default_access.set".into(),
             Some(ws.workspace_id),
-            Some(json!({"visibility": "restricted"}))
+            Some(json!({"default_access": "none"}))
         ),]
     );
+}
+
+async fn organization_role(pool: &PgPool, org: Uuid, account: Uuid) -> OrgRole {
+    sqlx::query_scalar("SELECT role FROM organization_members WHERE organization_id = $1 AND account_id = $2 AND active")
+        .bind(org).bind(account).fetch_one(pool).await.unwrap()
+}
+
+#[tokio::test]
+async fn owner_handoff_and_workspace_delete_require_step_up() {
+    let Some((_container, _, pool)) = postgres().await else {
+        return;
+    };
+    migrated(&pool).await;
+    let svc = Authority::new(TenancyMode::MultiOrganization);
+    let owner = account(&pool).await;
+    let next = account(&pool).await;
+    let scope = team(&svc, &pool, owner).await;
+    let org = scope.organization_id;
+    set_org(&svc, &pool, owner, org, next, OrgRole::Admin)
+        .await
+        .unwrap();
+    assert!(matches!(
+        set_org(&svc, &pool, owner, org, next, OrgRole::Owner).await,
+        Err(AuthorityError::StepUpRequired)
+    ));
+    assert!(matches!(
+        change_org_with_caller(
+            &svc,
+            &pool,
+            stepped_up(owner),
+            org,
+            owner,
+            Some(OrgRole::Member)
+        )
+        .await,
+        Err(AuthorityError::LastOrgOwner)
+    ));
+    change_org_with_caller(
+        &svc,
+        &pool,
+        stepped_up(owner),
+        org,
+        next,
+        Some(OrgRole::Owner),
+    )
+    .await
+    .unwrap();
+    assert_eq!(organization_role(&pool, org, owner).await, OrgRole::Owner);
+    assert_eq!(organization_role(&pool, org, next).await, OrgRole::Owner);
+    assert!(matches!(
+        set_org(&svc, &pool, next, org, owner, OrgRole::Viewer).await,
+        Err(AuthorityError::StepUpRequired)
+    ));
+    assert!(matches!(
+        change_org_member(&svc, &pool, next, org, owner, None).await,
+        Err(AuthorityError::StepUpRequired)
+    ));
+    change_org_with_caller(
+        &svc,
+        &pool,
+        stepped_up(next),
+        org,
+        owner,
+        Some(OrgRole::Viewer),
+    )
+    .await
+    .unwrap();
+    assert_eq!(organization_role(&pool, org, owner).await, OrgRole::Viewer);
+    let ws = workspace(&svc, &pool, next, org, DefaultAccess::None).await;
+    let mut tx = authority_transaction(&pool).await;
+    assert!(matches!(
+        svc.set_workspace_lifecycle(&mut tx, caller(next), ws, WorkspaceLifecycle::Delete)
+            .await,
+        Err(AuthorityError::StepUpRequired)
+    ));
+    svc.set_workspace_lifecycle(&mut tx, stepped_up(next), ws, WorkspaceLifecycle::Delete)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+}
+
+#[tokio::test]
+async fn implicit_organization_authority_has_scoped_audit_and_invite_replay() {
+    let Some((_container, _, pool)) = postgres().await else {
+        return;
+    };
+    migrated(&pool).await;
+    let svc = Authority::new(TenancyMode::MultiOrganization);
+    let owner = account(&pool).await;
+    let admin = account(&pool).await;
+    let local_admin = account(&pool).await;
+    let open = team(&svc, &pool, owner).await;
+    let org = open.organization_id;
+    set_org(&svc, &pool, owner, org, admin, OrgRole::Admin)
+        .await
+        .unwrap();
+    set_org(&svc, &pool, owner, org, local_admin, OrgRole::Member)
+        .await
+        .unwrap();
+    let private = workspace(&svc, &pool, owner, org, DefaultAccess::None).await;
+    // Remove the creator's local membership to exercise the account fallback for both admins.
+    set_member(&svc, &pool, owner, private, owner, None)
+        .await
+        .unwrap();
+    set_member(
+        &svc,
+        &pool,
+        admin,
+        private,
+        local_admin,
+        Some(WorkspaceRole::Admin),
+    )
+    .await
+    .unwrap();
+    for actor in [owner, admin, local_admin] {
+        for action in [
+            WorkspaceAction::Read,
+            WorkspaceAction::Write,
+            WorkspaceAction::ManagePolicy,
+        ] {
+            allow(&svc, &pool, actor, private, action).await.unwrap();
+        }
+        assert_workspace_invite_actor(&svc, &pool, actor, private, actor != local_admin).await;
+    }
+}
+
+async fn assert_workspace_invite_actor(
+    svc: &Authority,
+    pool: &PgPool,
+    actor: Uuid,
+    scope: WorkspaceScope,
+    account_attribution: bool,
+) {
+    let request = invite(
+        InviteScope::Workspace(scope),
+        WorkspaceRole::Admin,
+        "shared-key",
+        1,
+    );
+    let original = mint(svc, pool, actor, request).await.unwrap();
+    let replay = mint(svc, pool, actor, request).await.unwrap();
+    assert_eq!(replay.id, original.id);
+    assert!(replay.token.is_none());
+    revoke(svc, pool, actor, request.scope, original.id).await;
+    let expected = if account_attribution {
+        (Some(actor), None)
+    } else {
+        (None, Some(principal_id(pool, scope, actor).await))
+    };
+    let audit: Vec<(Option<Uuid>, Option<Uuid>)> = sqlx::query_as(
+        "SELECT actor_account_id, actor_principal_id FROM audit_events WHERE organization_id = $1 AND workspace_id = $2 AND target_id = $3",
+    ).bind(scope.organization_id).bind(scope.workspace_id).bind(original.id).fetch_all(pool).await.unwrap();
+    assert_eq!(audit, vec![expected, expected]);
+    let record: (Option<Uuid>, Option<Uuid>) = sqlx::query_as(
+        "SELECT actor_account_id, actor_principal_id FROM idempotency_records WHERE organization_id = $1 AND workspace_id = $2 AND result_id = $3",
+    ).bind(scope.organization_id).bind(scope.workspace_id).bind(original.id).fetch_one(pool).await.unwrap();
+    assert_eq!(record, expected);
+}
+
+#[tokio::test]
+async fn workspace_default_access_applies_to_members_without_local_roles() {
+    let Some((_container, _, pool)) = postgres().await else {
+        return;
+    };
+    migrated(&pool).await;
+    let svc = Authority::new(TenancyMode::MultiOrganization);
+    let owner = account(&pool).await;
+    let member = account(&pool).await;
+    let viewer = account(&pool).await;
+    let writable = team(&svc, &pool, owner).await;
+    let org = writable.organization_id;
+    set_org(&svc, &pool, owner, org, member, OrgRole::Member)
+        .await
+        .unwrap();
+    set_org(&svc, &pool, owner, org, viewer, OrgRole::Viewer)
+        .await
+        .unwrap();
+    allow(&svc, &pool, member, writable, WorkspaceAction::Write)
+        .await
+        .unwrap();
+    allow(&svc, &pool, viewer, writable, WorkspaceAction::Read)
+        .await
+        .unwrap();
+    assert!(matches!(
+        allow(&svc, &pool, viewer, writable, WorkspaceAction::Write).await,
+        Err(AuthorityError::Denied)
+    ));
+    let readable = workspace(&svc, &pool, owner, org, DefaultAccess::Read).await;
+    let private = workspace(&svc, &pool, owner, org, DefaultAccess::None).await;
+    for account in [member, viewer] {
+        allow(&svc, &pool, account, readable, WorkspaceAction::Read)
+            .await
+            .unwrap();
+        assert!(matches!(
+            allow(&svc, &pool, account, readable, WorkspaceAction::Write).await,
+            Err(AuthorityError::Denied)
+        ));
+        assert!(matches!(
+            allow(&svc, &pool, account, private, WorkspaceAction::Discover).await,
+            Err(AuthorityError::Denied)
+        ));
+    }
+    set_member(
+        &svc,
+        &pool,
+        owner,
+        private,
+        viewer,
+        Some(WorkspaceRole::Viewer),
+    )
+    .await
+    .unwrap();
+    allow(&svc, &pool, viewer, private, WorkspaceAction::Read)
+        .await
+        .unwrap();
+    assert!(matches!(
+        allow(&svc, &pool, viewer, private, WorkspaceAction::Write).await,
+        Err(AuthorityError::Denied)
+    ));
+    set_member(
+        &svc,
+        &pool,
+        owner,
+        readable,
+        member,
+        Some(WorkspaceRole::Admin),
+    )
+    .await
+    .unwrap();
+    allow(&svc, &pool, member, readable, WorkspaceAction::Write)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn normalized_account_email_may_be_duplicate_or_missing() {
+    let Some((_container, _, pool)) = postgres().await else {
+        return;
+    };
+    migrated(&pool).await;
+    let mut tx = authority_transaction(&pool).await;
+    let a = Authority::register_account(&mut tx, Some(" Same@Example.Test "), "A")
+        .await
+        .unwrap();
+    let b = Authority::register_account(&mut tx, Some("same@example.test"), "B")
+        .await
+        .unwrap();
+    let c = Authority::register_account(&mut tx, None, "C")
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    assert_ne!(a, b);
+    let actual: Vec<Option<String>> =
+        sqlx::query_scalar("SELECT email FROM accounts WHERE id = ANY($1) ORDER BY display_name")
+            .bind([a, b, c].as_slice())
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        actual,
+        vec![
+            Some("same@example.test".into()),
+            Some("same@example.test".into()),
+            None
+        ]
+    );
+}
+
+#[tokio::test]
+async fn billable_workspace_assignments_and_invites_upgrade_viewers_under_seat_limit() {
+    let Some((_container, _, pool)) = postgres().await else {
+        return;
+    };
+    migrated(&pool).await;
+    let svc = Authority::new(TenancyMode::MultiOrganization).with_quota_policy(AuthorityLimits {
+        billable_seats: Some(2),
+        workspaces: None,
+    });
+    let owner = account(&pool).await;
+    let target = account(&pool).await;
+    let full = account(&pool).await;
+    for role in [WorkspaceRole::Member, WorkspaceRole::Admin] {
+        for invite_path in [false, true] {
+            let ws = team(&svc, &pool, owner).await;
+            let org = ws.organization_id;
+            for account in [target, full] {
+                set_org(&svc, &pool, owner, org, account, OrgRole::Viewer)
+                    .await
+                    .unwrap();
+            }
+            if invite_path {
+                let token = mint(
+                    &svc,
+                    &pool,
+                    owner,
+                    invite(InviteScope::Workspace(ws), role, "upgrade", 2),
+                )
+                .await
+                .unwrap()
+                .token
+                .unwrap();
+                assert!(redeem(&svc, &pool, target, &token).await.unwrap().applied);
+                assert!(matches!(
+                    redeem(&svc, &pool, full, &token).await,
+                    Err(AuthorityError::SeatLimit)
+                ));
+            } else {
+                set_member(&svc, &pool, owner, ws, target, Some(role))
+                    .await
+                    .unwrap();
+                assert!(matches!(
+                    set_member(&svc, &pool, owner, ws, full, Some(role)).await,
+                    Err(AuthorityError::SeatLimit)
+                ));
+            }
+            assert_eq!(organization_role(&pool, org, target).await, OrgRole::Member);
+            assert_eq!(organization_role(&pool, org, full).await, OrgRole::Viewer);
+            let members: Vec<(Uuid, WorkspaceRole)> = sqlx::query_as("SELECT account_id, role FROM members WHERE organization_id = $1 AND workspace_id = $2 AND account_id = ANY($3) AND active")
+                .bind(org).bind(ws.workspace_id).bind([target, full].as_slice()).fetch_all(&pool).await.unwrap();
+            assert_eq!(members, vec![(target, role)]);
+        }
+    }
+}
+
+#[tokio::test]
+async fn existing_members_can_redeem_admin_invites_in_either_scope() {
+    let Some((_container, _, pool)) = postgres().await else {
+        return;
+    };
+    migrated(&pool).await;
+    let svc = Authority::new(TenancyMode::MultiOrganization).with_quota_policy(AuthorityLimits {
+        billable_seats: Some(2),
+        workspaces: None,
+    });
+    let owner = account(&pool).await;
+    let member = account(&pool).await;
+    let ws = team(&svc, &pool, owner).await;
+    let org = ws.organization_id;
+    set_org(&svc, &pool, owner, org, member, OrgRole::Member)
+        .await
+        .unwrap();
+    set_member(&svc, &pool, owner, ws, member, Some(WorkspaceRole::Member))
+        .await
+        .unwrap();
+    for scope in [InviteScope::Workspace(ws), InviteScope::Organization(org)] {
+        let token = mint(
+            &svc,
+            &pool,
+            owner,
+            invite(scope, WorkspaceRole::Admin, "upgrade", 1),
+        )
+        .await
+        .unwrap()
+        .token
+        .unwrap();
+        assert!(redeem(&svc, &pool, member, &token).await.unwrap().applied);
+        if scope == InviteScope::Workspace(ws) {
+            assert_eq!(organization_role(&pool, org, member).await, OrgRole::Member);
+            allow(&svc, &pool, member, ws, WorkspaceAction::ManageMembers)
+                .await
+                .unwrap();
+        } else {
+            assert_eq!(organization_role(&pool, org, member).await, OrgRole::Admin);
+        }
+    }
+}
+
+#[tokio::test]
+async fn invite_retry_namespace_survives_changes_in_local_admin_membership() {
+    let Some((_container, _, pool)) = postgres().await else {
+        return;
+    };
+    migrated(&pool).await;
+    let svc = Authority::new(TenancyMode::MultiOrganization);
+    let owner = account(&pool).await;
+    let ws = team(&svc, &pool, owner).await;
+    let scope = InviteScope::Workspace(ws);
+    let with_principal = invite(scope, WorkspaceRole::Viewer, "principal", 0);
+    let principal_invite = mint(&svc, &pool, owner, with_principal).await.unwrap();
+    set_member(&svc, &pool, owner, ws, owner, None)
+        .await
+        .unwrap();
+    let with_account = invite(scope, WorkspaceRole::Viewer, "account", 0);
+    let account_invite = mint(&svc, &pool, owner, with_account).await.unwrap();
+    assert_mint_retry(&svc, &pool, owner, with_principal, principal_invite.id).await;
+    set_member(&svc, &pool, owner, ws, owner, Some(WorkspaceRole::Admin))
+        .await
+        .unwrap();
+    assert_mint_retry(&svc, &pool, owner, with_account, account_invite.id).await;
+}
+
+async fn assert_mint_retry(
+    svc: &Authority,
+    pool: &PgPool,
+    owner: Uuid,
+    request: InviteMint<'_>,
+    expected_id: Uuid,
+) {
+    let retry = mint(svc, pool, owner, request).await.unwrap();
+    assert_eq!(retry.id, expected_id);
+    assert!(retry.token.is_none());
+    let changed = InviteMint {
+        bounds: InviteBounds {
+            max_uses: Some(1),
+            ..request.bounds
+        },
+        ..request
+    };
+    assert!(matches!(
+        mint(svc, pool, owner, changed).await,
+        Err(AuthorityError::IdempotencyConflict)
+    ));
 }

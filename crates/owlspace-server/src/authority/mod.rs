@@ -7,7 +7,7 @@ use std::{future::Future, pin::Pin, sync::Arc};
 
 pub use authorize::{AuthorizedHuman, Authorizer, OrgAction, WorkspaceAction};
 pub use invites::{InviteBounds, InviteMint, InviteRedemption, MintedInvite};
-pub use membership::{GroupChange, GroupRole, ResourceAccess, WorkspaceLifecycle};
+pub use membership::{GroupChange, WorkspaceLifecycle};
 use owlspace_types::TenancyMode;
 use sqlx::{PgConnection, Postgres, Transaction};
 use thiserror::Error;
@@ -30,16 +30,12 @@ pub enum AuthorityError {
     WorkspaceLimit,
     #[error("operation is not allowed in this tenancy mode")]
     Tenancy,
-    #[error("authority mutations require a read committed transaction")]
-    TransactionIsolation,
     #[error("fixed organization is already initialized")]
     AlreadyBootstrapped,
     #[error("account already has a personal organization")]
     PersonalOrganizationExists,
-    #[error("workspace must retain an active human administrator")]
-    LastWorkspaceAdmin,
-    #[error("organization viewer requires an explicit organization role upgrade")]
-    ViewerUpgradeRequired,
+    #[error("organization must retain an active owner")]
+    LastOrgOwner,
     #[error("invalid, expired, revoked or exhausted invite")]
     InvalidInvite,
     #[error("idempotency key was already used for another request")]
@@ -124,8 +120,8 @@ text_enum! {
     pub enum WorkspaceRole { Viewer, Member, Admin }
 }
 text_enum! {
-    /// Default visibility for Workspace data.
-    pub enum Visibility { Open, Restricted }
+    /// Baseline data access for Organization members.
+    pub enum DefaultAccess { None, Read, Write }
 }
 
 mod authorize;
@@ -189,7 +185,9 @@ pub trait OrganizationCreated: Send + Sync + 'static {
 }
 
 /// The in-process Core service. Begin a READ COMMITTED transaction, call the service,
-/// and commit only on success.
+/// and commit only on success. Adapters must select this isolation explicitly, for example
+/// with `pool.begin_with("BEGIN ISOLATION LEVEL READ COMMITTED")`. After waiting for a
+/// lock, the next statement must observe the previous writer's committed state.
 #[derive(Clone)]
 pub struct Authority {
     tenancy: TenancyMode,
@@ -225,16 +223,16 @@ impl Authority {
     /// Create an account after the identity adapter has verified ownership of its identity.
     ///
     /// # Errors
-    /// Rejects invalid names, duplicate email, or database failure.
+    /// Rejects invalid names, or database failure.
     pub async fn register_account(
         tx: &mut Transaction<'_, Postgres>,
-        email: &str,
+        email: Option<&str>,
         display_name: &str,
     ) -> Result<Uuid> {
         let id = Uuid::new_v4();
         sqlx::query("INSERT INTO accounts (id, email, display_name) VALUES ($1, lower($2), $3)")
             .bind(id)
-            .bind(name(email)?)
+            .bind(email.map(name).transpose()?)
             .bind(name(display_name)?)
             .execute(&mut **tx)
             .await?;
@@ -340,7 +338,7 @@ impl Authority {
         check_seat(db, scope.organization_id, limits).await?;
         check_workspace_limit(db, scope.organization_id, limits).await?;
         membership::put_org_member(db, scope.organization_id, account, OrgRole::Owner).await?;
-        create_workspace_rows(db, scope, "default", Visibility::Open, account).await?;
+        create_workspace_rows(db, scope, "default", DefaultAccess::Write, account).await?;
         audit(
             db,
             InviteScope::Organization(scope.organization_id),
@@ -362,7 +360,7 @@ impl Authority {
         caller: HumanCaller,
         org: Uuid,
         workspace_name: &str,
-        visibility: Visibility,
+        default_access: DefaultAccess,
     ) -> Result<WorkspaceScope> {
         let workspace_name = name(workspace_name)?;
         lock_accounts(tx, &[caller.account_id]).await?;
@@ -377,7 +375,7 @@ impl Authority {
             organization_id: org,
             workspace_id: Uuid::new_v4(),
         };
-        create_workspace_rows(tx, scope, workspace_name, visibility, caller.account_id).await?;
+        create_workspace_rows(tx, scope, workspace_name, default_access, caller.account_id).await?;
         audit(
             tx,
             InviteScope::Organization(org),
@@ -435,14 +433,6 @@ async fn active_account(db: &mut PgConnection, account: Uuid) -> Result<()> {
 }
 
 async fn lock_accounts(db: &mut PgConnection, accounts: &[Uuid]) -> Result<()> {
-    // A waiter must observe commits that preceded the governing row lock. Merely
-    // locking a row does not refresh a repeatable-read transaction's snapshot.
-    let mode: String = sqlx::query_scalar("SHOW transaction_isolation")
-        .fetch_one(&mut *db)
-        .await?;
-    if mode != "read committed" {
-        return Err(AuthorityError::TransactionIsolation);
-    }
     sqlx::query("SELECT id FROM accounts WHERE id = ANY($1) ORDER BY id FOR UPDATE")
         .bind(accounts)
         .fetch_all(db)
@@ -496,16 +486,16 @@ async fn create_workspace_rows(
     db: &mut PgConnection,
     scope: WorkspaceScope,
     workspace_name: &str,
-    visibility: Visibility,
+    default_access: DefaultAccess,
     account: Uuid,
 ) -> Result<()> {
     sqlx::query(
-        "INSERT INTO workspaces (organization_id, id, name, visibility) VALUES ($1, $2, $3, $4)",
+        "INSERT INTO workspaces (organization_id, id, name, default_access) VALUES ($1, $2, $3, $4)",
     )
     .bind(scope.organization_id)
     .bind(scope.workspace_id)
     .bind(workspace_name)
-    .bind(visibility)
+    .bind(default_access)
     .execute(&mut *db)
     .await?;
     sqlx::query("INSERT INTO groups (organization_id, workspace_id, id, name) VALUES ($1, $2, $3, 'default')")

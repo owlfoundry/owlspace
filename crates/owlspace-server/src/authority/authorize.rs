@@ -2,9 +2,12 @@ use owlspace_types::TenancyMode;
 use sqlx::{PgConnection, Postgres, Transaction};
 use uuid::Uuid;
 
-use super::{AuthorityError, HumanCaller, OrgRole, Result, StepUp, WorkspaceRole, WorkspaceScope};
+use super::{
+    AuthorityError, DefaultAccess, HumanCaller, OrgRole, Result, StepUp, WorkspaceRole,
+    WorkspaceScope,
+};
 
-/// Organization authority checked independently of Workspace data authority.
+/// Actions in the Organization permission plane.
 #[derive(Clone, Copy, Debug)]
 pub enum OrgAction {
     Discover,
@@ -12,6 +15,7 @@ pub enum OrgAction {
     ManageWorkspaces,
     DeleteWorkspace,
     ChangeMembership,
+    ChangeOwner,
     MintInvite(WorkspaceRole),
     RevokeInvite,
 }
@@ -73,11 +77,13 @@ impl Authorizer {
         let role = self.org_role(tx, caller.account_id, org).await?;
         let (minimum, step_up) = match action {
             OrgAction::Discover => (OrgRole::Viewer, false),
-            OrgAction::DeleteWorkspace | OrgAction::ChangeMembership => (OrgRole::Admin, true),
-            OrgAction::MintInvite(WorkspaceRole::Admin) => (OrgRole::Owner, true),
+            OrgAction::DeleteWorkspace => (OrgRole::Admin, true),
+            OrgAction::ChangeOwner => (OrgRole::Owner, true),
+            OrgAction::MintInvite(WorkspaceRole::Admin) => (OrgRole::Owner, false),
             OrgAction::ReadUsage
             | OrgAction::ManageWorkspaces
             | OrgAction::MintInvite(_)
+            | OrgAction::ChangeMembership
             | OrgAction::RevokeInvite => (OrgRole::Admin, false),
         };
         if role < minimum {
@@ -100,71 +106,56 @@ impl Authorizer {
         scope: WorkspaceScope,
         action: WorkspaceAction,
     ) -> Result<AuthorizedHuman> {
-        // One snapshot for admission, ceilings, visibility and grants, including unlocked reads.
-        let (principal, role, org_role, active, data_allowed): (Uuid, WorkspaceRole, OrgRole, bool, bool) = sqlx::query_as(
-            "SELECT p.id, m.role, om.role, w.status = 'active',
-                    CASE WHEN $5 AND w.visibility = 'restricted' THEN EXISTS (
-                        SELECT 1 FROM group_principals gp
-                        LEFT JOIN role_grants rg USING (organization_id, workspace_id, group_id)
-                        LEFT JOIN resource_grants res USING (organization_id, workspace_id, group_id)
-                        WHERE (gp.organization_id, gp.workspace_id, gp.principal_id) = (p.organization_id, p.workspace_id, p.id)
-                          AND ((rg.role IS NOT NULL AND (NOT $6 OR rg.role = 'member'))
-                            OR (res.access IS NOT NULL AND (NOT $6 OR res.access = 'write')))
-                    ) ELSE true END
+        // Resolve the active human, optional local principal, and explicit membership in one snapshot.
+        let (principal_id, role, org_role, active, baseline): (
+            Option<Uuid>, Option<WorkspaceRole>, OrgRole, bool, DefaultAccess,
+        ) = sqlx::query_as(
+            "SELECT p.id, CASE WHEN p.id IS NOT NULL THEN m.role END, om.role, w.status = 'active', w.default_access
              FROM workspaces w
              JOIN organizations o ON o.id = w.organization_id
-             JOIN members m ON (m.organization_id, m.workspace_id) = (w.organization_id, w.id)
-             JOIN organization_members om ON (om.organization_id, om.account_id) = (m.organization_id, m.account_id)
+             JOIN organization_members om ON om.organization_id = o.id AND om.account_id = $3
              JOIN accounts a ON a.id = om.account_id
-             JOIN principals p ON (p.organization_id, p.workspace_id, p.member_id) = (m.organization_id, m.workspace_id, m.id)
-             WHERE w.organization_id = $1 AND w.id = $2 AND m.account_id = $3 AND m.active
-               AND (o.kind = 'fixed') = $4 AND om.active AND a.status = 'active'
-               AND p.kind = 'member' AND w.status <> 'deleted'
-               AND current_setting('transaction_isolation') = 'read committed'",
+             LEFT JOIN members m ON (m.organization_id, m.workspace_id, m.account_id) = (w.organization_id, w.id, a.id) AND m.active
+             LEFT JOIN principals p ON (p.organization_id, p.workspace_id, p.member_id) = (m.organization_id, m.workspace_id, m.id) AND p.kind = 'member'
+             WHERE w.organization_id = $1 AND w.id = $2 AND w.status <> 'deleted'
+               AND (o.kind = 'fixed') = $4 AND om.active AND a.status = 'active'",
         ).bind(scope.organization_id).bind(scope.workspace_id).bind(caller.account_id)
             .bind(self.tenancy == TenancyMode::SingleOrganization)
-            .bind(matches!(action, WorkspaceAction::Read | WorkspaceAction::Write))
-            .bind(action == WorkspaceAction::Write)
             .fetch_optional(&mut **tx).await?.ok_or(AuthorityError::Denied)?;
 
-        let read_only = role == WorkspaceRole::Viewer || org_role == OrgRole::Viewer;
-        let reading = matches!(action, WorkspaceAction::Discover | WorkspaceAction::Read);
-        if (!reading && read_only)
-            || (!active
-                && matches!(
-                    action,
-                    WorkspaceAction::Write | WorkspaceAction::MintInvite(_)
-                ))
+        if !active
+            && matches!(
+                action,
+                WorkspaceAction::Write | WorkspaceAction::MintInvite(_)
+            )
         {
             return Err(AuthorityError::Denied);
         }
-
-        match action {
-            WorkspaceAction::Discover => {}
-            WorkspaceAction::Read | WorkspaceAction::Write => {
-                if !data_allowed {
-                    return Err(AuthorityError::Denied);
-                }
-            }
-            WorkspaceAction::ManageMembers
-            | WorkspaceAction::ManagePolicy
-            | WorkspaceAction::MintInvite(_)
-            | WorkspaceAction::RevokeInvite => {
-                if role != WorkspaceRole::Admin {
-                    return Err(AuthorityError::Denied);
-                }
-                if !matches!(
-                    action,
-                    WorkspaceAction::MintInvite(WorkspaceRole::Viewer | WorkspaceRole::Member)
-                        | WorkspaceAction::RevokeInvite
-                ) {
-                    require_step_up(caller)?;
-                }
+        let read_only = org_role == OrgRole::Viewer || role == Some(WorkspaceRole::Viewer);
+        let administrator =
+            org_role >= OrgRole::Admin || (!read_only && role == Some(WorkspaceRole::Admin));
+        if !administrator {
+            let local = match role {
+                None => DefaultAccess::None,
+                Some(WorkspaceRole::Viewer) => DefaultAccess::Read,
+                Some(WorkspaceRole::Member | WorkspaceRole::Admin) => DefaultAccess::Write,
+            };
+            let effective = baseline.max(local);
+            let effective = if read_only {
+                effective.min(DefaultAccess::Read)
+            } else {
+                effective
+            };
+            match action {
+                WorkspaceAction::Discover | WorkspaceAction::Read
+                    if effective >= DefaultAccess::Read => {}
+                WorkspaceAction::Write if effective == DefaultAccess::Write => {}
+                _ => return Err(AuthorityError::Denied),
             }
         }
         Ok(AuthorizedHuman {
             account_id: caller.account_id,
-            principal_id: Some(principal),
+            principal_id,
             organization_role: org_role,
         })
     }
@@ -175,7 +166,7 @@ impl Authorizer {
              JOIN accounts a ON a.id = om.account_id
              JOIN organizations o ON o.id = om.organization_id
              WHERE om.organization_id = $1 AND om.account_id = $2 AND om.active AND a.status = 'active'
-               AND (o.kind = 'fixed') = $3 AND current_setting('transaction_isolation') = 'read committed'",
+               AND (o.kind = 'fixed') = $3",
         ).bind(org).bind(account).bind(self.tenancy == TenancyMode::SingleOrganization)
             .fetch_optional(db).await?.ok_or(AuthorityError::Denied)
     }

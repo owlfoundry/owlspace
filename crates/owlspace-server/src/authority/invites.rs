@@ -157,10 +157,11 @@ impl Authority {
         Ok(())
     }
 
-    /// Redeem an invite for an authenticated account. A new account can be provisioned on this same transaction.
+    /// Redeem an invite for an authenticated account. A new account can be provisioned on the same transaction.
+    /// A billable Workspace invite upgrades an Organization viewer to member under the seat limit.
     ///
     /// # Errors
-    /// Rejects inactive accounts, invalid invites, quota, or a billable Workspace invitation to an existing Organization viewer.
+    /// Rejects inactive accounts, invalid invites, suspension, or lack of a billable seat.
     pub async fn redeem_invite(
         &self,
         tx: &mut Transaction<'_, Postgres>,
@@ -211,16 +212,13 @@ impl Authority {
         };
         let already_granted = match scope {
             InviteScope::Organization(_) => planned.is_some_and(|current| current >= org_grant),
-            InviteScope::Workspace(scope) => workspace_member(tx, scope, account)
-                .await?
-                .is_some_and(|(current, _)| current >= invite.role),
+            InviteScope::Workspace(scope) => {
+                planned.is_some_and(|current| current >= org_grant)
+                    && workspace_member(tx, scope, account)
+                        .await?
+                        .is_some_and(|(current, _)| current >= invite.role)
+            }
         };
-        if let InviteScope::Workspace(_) = scope
-            && planned == Some(OrgRole::Viewer)
-            && invite.role != WorkspaceRole::Viewer
-        {
-            return Err(AuthorityError::ViewerUpgradeRequired);
-        }
         if already_granted {
             return Ok(InviteRedemption {
                 applied: false,

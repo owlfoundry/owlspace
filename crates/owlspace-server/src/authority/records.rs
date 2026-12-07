@@ -3,8 +3,7 @@ use sqlx::PgConnection;
 use uuid::Uuid;
 
 use super::{
-    AuthorityError, AuthorizedHuman, GroupRole, InviteScope, OrgRole, ResourceAccess, Result,
-    Visibility, WorkspaceRole,
+    AuthorityError, AuthorizedHuman, DefaultAccess, InviteScope, OrgRole, Result, WorkspaceRole,
 };
 
 /// Only report committed, non-secret outcomes. No raw input or invite verifier reaches this type.
@@ -18,14 +17,10 @@ pub(super) enum AuditOutcome {
     WorkspaceDeleted,
     WorkspaceMemberSet(WorkspaceRole),
     WorkspaceMemberRemoved,
-    WorkspaceVisibilitySet(Visibility),
+    WorkspaceDefaultAccessSet(DefaultAccess),
     GroupCreated,
     GroupMemberAdded(Uuid),
     GroupMemberRemoved(Uuid),
-    GroupRoleGrantSet(GroupRole),
-    GroupRoleGrantCleared,
-    GroupResourceGrantSet(ResourceAccess),
-    GroupResourceGrantCleared,
     InviteMinted(WorkspaceRole),
     InviteRevoked,
     InviteRedeemed(WorkspaceRole),
@@ -44,9 +39,9 @@ impl AuditOutcome {
             Self::WorkspaceDeleted => ("workspace.delete", None),
             Self::WorkspaceMemberSet(role) => ("workspace.member.set", Some(json!({"role": role}))),
             Self::WorkspaceMemberRemoved => ("workspace.member.remove", None),
-            Self::WorkspaceVisibilitySet(visibility) => (
-                "workspace.visibility.set",
-                Some(json!({"visibility": visibility})),
+            Self::WorkspaceDefaultAccessSet(default_access) => (
+                "workspace.default_access.set",
+                Some(json!({"default_access": default_access})),
             ),
             Self::GroupCreated => ("group.create", None),
             Self::GroupMemberAdded(principal) => (
@@ -57,12 +52,6 @@ impl AuditOutcome {
                 "group.member.remove",
                 Some(json!({"principal_id": principal.to_string()})),
             ),
-            Self::GroupRoleGrantSet(role) => ("group.role_grant.set", Some(json!({"role": role}))),
-            Self::GroupRoleGrantCleared => ("group.role_grant.clear", None),
-            Self::GroupResourceGrantSet(access) => {
-                ("group.resource_grant.set", Some(json!({"access": access})))
-            }
-            Self::GroupResourceGrantCleared => ("group.resource_grant.clear", None),
             Self::InviteMinted(role) => ("invite.mint", Some(json!({"role": role}))),
             Self::InviteRevoked => ("invite.revoke", None),
             Self::InviteRedeemed(role) => ("invite.redeem", Some(json!({"role": role}))),
@@ -82,7 +71,7 @@ pub(super) async fn audit(
     sqlx::query(
         "INSERT INTO audit_events (id, organization_id, workspace_id, actor_account_id, actor_principal_id, operation, target_id, details)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
-    ).bind(Uuid::new_v4()).bind(org).bind(workspace).bind(workspace.is_none().then_some(actor.account_id)).bind(actor.principal_id).bind(operation).bind(target).bind(details)
+    ).bind(Uuid::new_v4()).bind(org).bind(workspace).bind(actor.principal_id.is_none().then_some(actor.account_id)).bind(actor.principal_id).bind(operation).bind(target).bind(details)
         .execute(db).await?;
     Ok(())
 }
@@ -117,14 +106,25 @@ impl Idempotency<'_> {
                 .await?
             }
             InviteScope::Workspace(scope) => {
+                // A human keeps the same retry namespace when acquiring or losing a local
+                // membership. Check the account and its durable principal as separate index probes.
                 sqlx::query_as(
                     "SELECT result_id, request_hash FROM idempotency_records
-                 WHERE organization_id = $1 AND workspace_id = $2 AND actor_account_id IS NULL
-                   AND actor_principal_id = $3 AND operation = $4 AND key = $5
-                   AND expires_at > clock_timestamp()",
+                     WHERE organization_id = $1 AND workspace_id = $2 AND actor_account_id = $3
+                       AND actor_principal_id IS NULL AND operation = $5 AND key = $6
+                       AND expires_at > clock_timestamp()
+                     UNION ALL
+                     SELECT result_id, request_hash FROM idempotency_records
+                     WHERE organization_id = $1 AND workspace_id = $2 AND actor_account_id IS NULL
+                       AND actor_principal_id = COALESCE($4, (
+                           SELECT p.id FROM members m
+                           JOIN principals p ON (p.organization_id, p.workspace_id, p.member_id) = (m.organization_id, m.workspace_id, m.id)
+                           WHERE m.organization_id = $1 AND m.workspace_id = $2 AND m.account_id = $3 AND p.kind = 'member'
+                       )) AND operation = $5 AND key = $6 AND expires_at > clock_timestamp()",
                 )
                 .bind(scope.organization_id)
                 .bind(scope.workspace_id)
+                .bind(self.actor.account_id)
                 .bind(self.actor.principal_id)
                 .bind(self.operation)
                 .bind(self.key)
@@ -147,7 +147,7 @@ impl Idempotency<'_> {
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, clock_timestamp() + interval '24 hours')
              ON CONFLICT (organization_id, workspace_id, actor_account_id, actor_principal_id, operation, key)
              DO UPDATE SET request_hash = EXCLUDED.request_hash, result_id = EXCLUDED.result_id, expires_at = EXCLUDED.expires_at",
-        ).bind(org).bind(workspace).bind(workspace.is_none().then_some(self.actor.account_id)).bind(self.actor.principal_id).bind(self.operation).bind(self.key)
+        ).bind(org).bind(workspace).bind(self.actor.principal_id.is_none().then_some(self.actor.account_id)).bind(self.actor.principal_id).bind(self.operation).bind(self.key)
             .bind(self.hash.as_slice()).bind(result).execute(db).await?;
         Ok(())
     }

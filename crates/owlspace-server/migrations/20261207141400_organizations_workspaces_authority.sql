@@ -1,9 +1,11 @@
 CREATE TABLE accounts (
     id uuid PRIMARY KEY,
-    email text NOT NULL UNIQUE CHECK (email <> '' AND email = lower(btrim(email))),
+    email text CHECK (email IS NULL OR (email <> '' AND email = lower(btrim(email)))),
     display_name text NOT NULL CHECK (display_name <> ''),
     status text NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'disabled'))
 );
+
+CREATE INDEX accounts_email_idx ON accounts (email) WHERE email IS NOT NULL;
 
 CREATE TABLE organizations (
     id uuid PRIMARY KEY,
@@ -30,7 +32,7 @@ CREATE TABLE workspaces (
     organization_id uuid NOT NULL REFERENCES organizations (id),
     id uuid NOT NULL,
     name text NOT NULL CHECK (name <> ''),
-    visibility text NOT NULL CHECK (visibility IN ('open', 'restricted')),
+    default_access text NOT NULL DEFAULT 'write' CHECK (default_access IN ('write', 'read', 'none')),
     status text NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'archived', 'deleted')),
     PRIMARY KEY (organization_id, id),
     UNIQUE (id)
@@ -103,27 +105,6 @@ CREATE TABLE group_principals (
 );
 CREATE INDEX group_principals_principal_idx ON group_principals (organization_id, workspace_id, principal_id);
 
--- Group role bundles grant Workspace data access only. Human administration uses the Member role.
-CREATE TABLE role_grants (
-    organization_id uuid NOT NULL,
-    workspace_id uuid NOT NULL,
-    group_id uuid NOT NULL,
-    role text NOT NULL CHECK (role IN ('viewer', 'member')),
-    PRIMARY KEY (organization_id, workspace_id, group_id),
-    FOREIGN KEY (organization_id, workspace_id, group_id) REFERENCES groups (organization_id, workspace_id, id)
-);
-
--- The only available resource target is the Workspace itself. Add scoped references
--- for narrower targets when those resource tables exist.
-CREATE TABLE resource_grants (
-    organization_id uuid NOT NULL,
-    workspace_id uuid NOT NULL,
-    group_id uuid NOT NULL,
-    access text NOT NULL CHECK (access IN ('read', 'write')),
-    PRIMARY KEY (organization_id, workspace_id, group_id),
-    FOREIGN KEY (organization_id, workspace_id, group_id) REFERENCES groups (organization_id, workspace_id, id)
-);
-
 CREATE TABLE idempotency_records (
     organization_id uuid NOT NULL,
     workspace_id uuid,
@@ -135,10 +116,11 @@ CREATE TABLE idempotency_records (
     result_id uuid NOT NULL,
     expires_at timestamptz NOT NULL,
     UNIQUE NULLS NOT DISTINCT (organization_id, workspace_id, actor_account_id, actor_principal_id, operation, key),
+    FOREIGN KEY (organization_id, workspace_id) REFERENCES workspaces (organization_id, id),
     FOREIGN KEY (organization_id, actor_account_id) REFERENCES organization_members (organization_id, account_id),
     FOREIGN KEY (organization_id, workspace_id, actor_principal_id) REFERENCES principals (organization_id, workspace_id, id),
     CHECK ((workspace_id IS NULL AND actor_account_id IS NOT NULL AND actor_principal_id IS NULL)
-        OR (workspace_id IS NOT NULL AND actor_account_id IS NULL AND actor_principal_id IS NOT NULL))
+        OR (workspace_id IS NOT NULL AND ((actor_account_id IS NOT NULL) <> (actor_principal_id IS NOT NULL))))
 );
 
 -- Core only appends events. Targets are historical identifiers, not live grants.
@@ -152,9 +134,10 @@ CREATE TABLE audit_events (
     target_id uuid NOT NULL,
     details jsonb,
     occurred_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    FOREIGN KEY (organization_id, workspace_id) REFERENCES workspaces (organization_id, id),
     FOREIGN KEY (organization_id, actor_account_id) REFERENCES organization_members (organization_id, account_id),
     FOREIGN KEY (organization_id, workspace_id, actor_principal_id) REFERENCES principals (organization_id, workspace_id, id),
     CHECK ((workspace_id IS NULL AND actor_account_id IS NOT NULL AND actor_principal_id IS NULL)
-        OR (workspace_id IS NOT NULL AND actor_account_id IS NULL AND actor_principal_id IS NOT NULL))
+        OR (workspace_id IS NOT NULL AND ((actor_account_id IS NOT NULL) <> (actor_principal_id IS NOT NULL))))
 );
 CREATE INDEX audit_events_scope_idx ON audit_events (organization_id, workspace_id, occurred_at, id);
