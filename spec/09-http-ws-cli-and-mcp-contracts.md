@@ -10,7 +10,19 @@
 
 Read-only usage endpoints at Workspace and Organization scope return factual usage and effective limits from `QuotaPolicy` (including `used`, `reserved`, `limit`, `max_file_size_bytes`, effective content, replay, run, and audit retention limits, schedule limits, event-trigger limits, and optional `manage_url`). Operations rejected by `QuotaPolicy` return a structured `quota_exceeded` error (`scope`, `metric`, `current`, `limit`, and optional `manage_url`), and Organization write suspensions return a structured `403 organization_suspended` error (while keeping reads, downloads, and deletions available) so the PWA and CLI present limits without hardcoded deployment-specific plan logic.
 
-The Browser and Machine APIs expose authorized Card version history, diffs, revision-fenced restore, and schedule and event-trigger management. The Machine API also exposes automation run claim, lease renewal, and completion to the target Agent. An automation claim returns the server-issued execution context and authorized prompt or event input, separate from a Card work claim. Browser capability discovery returns the deployment's neutral `tenancy_mode` (`single_organization` in the open-source binary; `multi_organization` in multi-tenant wrappers) alongside caller-scoped extension descriptors from [`CapabilitiesProvider`](10-pwa-ui-operations-and-tech-stack.md#extension-seams) (`surface_id`, `scope` in `account | organization | workspace`, `slot`, `label`, `href`) and optional active deployment `notices` (`notice_id`, `severity`, `message`, optional `href`, `dismissible`) so the PWA hides Organization creation/switching in single-organization deployments and renders only surfaces and notices the deployment advertises and the caller is permitted to view.
+The Browser and Machine APIs expose authorized Card version history, diffs, revision-fenced restore, and schedule and event-trigger management. The Machine API also exposes automation run claim, lease renewal, and completion to the target Agent. An automation claim returns the server-issued execution context and authorized prompt or event input, separate from a Card work claim.
+
+## Deployment and API capability discovery
+
+Both `GET /api/browser/v1/capabilities` (for the embedded PWA) and `GET /api/machine/v1/capabilities` (for `owlspace-client`, `owlspace-cli`, and local MCP) return a shared neutral deployment capability document populated by [`CapabilitiesProvider`](10-pwa-ui-operations-and-tech-stack.md#extension-seams):
+
+- `tenancy_mode`: `single_organization` in the open-source binary; `multi_organization` in multi-tenant wrappers.
+- `auth_local_password` and `auth_owlauth`: enabled human authentication providers.
+- `api_capabilities`: list of neutral API extension descriptors `{ id, api_version, base_path }` advertised by the deployment (empty in the open-source binary; wrappers register extension APIs mounted through `ExtensionRoutes`).
+- `surfaces` (Browser API): caller-scoped UI navigation descriptors (`surface_id`, `scope` in `account | organization | workspace`, `slot`, `label`, `href`).
+- `notices` (Browser API): optional active deployment banners (`notice_id`, `severity`, `message`, optional `href`, `dismissible`).
+
+The PWA hides Organization creation/switching in `single_organization` deployments and renders only surfaces, notices, and extension controls advertised for the current caller. Likewise, `owlspace-cli` and local MCP discover optional extension commands against `GET /api/machine/v1/capabilities` (routing to the advertised `base_path` when present and returning a structured `capability_unavailable` error when the target deployment does not advertise that capability) without forking open-source client crates.
 
 ## Shared Gateway/Core contract
 
