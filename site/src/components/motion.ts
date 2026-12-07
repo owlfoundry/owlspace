@@ -1,20 +1,6 @@
 // Page-level motion for the static landing page. Loaded from the external
 // entry so the strict same-origin CSP stays free of inline script.
 export function startMotion() {
-  document
-    .querySelectorAll<HTMLElement>("[data-locale-choice]")
-    .forEach((link) => {
-      link.addEventListener("click", () => {
-        const code = link.dataset.localeChoice;
-        if (!code) return;
-        try {
-          localStorage.setItem("owlspace-locale", code);
-        } catch {
-          // Ignore storage errors in restricted browsing modes.
-        }
-      });
-    });
-
   const header = document.querySelector<HTMLElement>("[data-owl-site-header]");
   if (header) {
     const update = () =>

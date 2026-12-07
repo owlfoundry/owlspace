@@ -1,4 +1,29 @@
 @font-face {
+  font-family: "Newsreader Variable";
+  font-style: normal;
+  font-weight: 400 500;
+  font-display: swap;
+  src: url("@fontsource-variable/newsreader/files/newsreader-latin-ext-wght-normal.woff2")
+    format("woff2");
+  unicode-range:
+    U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF,
+    U+1D00-1DBF, U+1E00-1EFF, U+2020, U+20A0-20C0, U+2113, U+2C60-2C7F,
+    U+A720-A7FF;
+}
+@font-face {
+  font-family: "Newsreader Variable";
+  font-style: normal;
+  font-weight: 400 500;
+  font-display: swap;
+  src: url("@fontsource-variable/newsreader/files/newsreader-latin-wght-normal.woff2")
+    format("woff2");
+  unicode-range:
+    U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC,
+    U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212,
+    U+2215, U+FEFF, U+FFFD;
+}
+
+@font-face {
   font-family: "Geist Variable";
   font-style: normal;
   font-weight: 100 900;
@@ -30,6 +55,13 @@
 
 :root {
   color-scheme: light;
+  --site-canvas: #fff;
+  --site-surface-soft: #f5f5f7;
+  --site-secondary: #f2f2f5;
+  --site-closing: #141418;
+  --site-shadow:
+    0 20px 50px rgb(24 24 28 / 0.09), 0 2px 8px rgb(24 24 28 / 0.04);
+  --font-display: "Newsreader Variable", Georgia, serif;
   --owl-canvas: #fbfbfc;
   --owl-surface: #ffffff;
   --owl-sidebar: #f5f5f7;
@@ -60,6 +92,11 @@
 
 [data-theme="dark"] {
   color-scheme: dark;
+  --site-canvas: #101012;
+  --site-surface-soft: #18181c;
+  --site-secondary: #222227;
+  --site-closing: #1c1c22;
+  --site-shadow: 0 20px 50px rgb(0 0 0 / 0.3);
   --owl-canvas: #101012;
   --owl-surface: #19191c;
   --owl-sidebar: #151517;
@@ -81,26 +118,43 @@
 }
 
 :root:lang(zh) {
+  --font-display:
+    "Newsreader Variable", "Songti SC", "Noto Serif CJK SC",
+    "Source Han Serif SC", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC",
+    sans-serif;
   --font-sans:
     "Geist Variable", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC",
     system-ui, sans-serif;
 }
 :root:lang(zh-TW) {
+  --font-display:
+    "Newsreader Variable", "Songti TC", "Noto Serif CJK TC",
+    "Source Han Serif TC", "PingFang TC", "Microsoft JhengHei",
+    "Noto Sans CJK TC", sans-serif;
   --font-sans:
     "Geist Variable", "PingFang TC", "Microsoft JhengHei", "Noto Sans CJK TC",
     system-ui, sans-serif;
 }
 :root:lang(ja) {
+  --font-display:
+    "Newsreader Variable", "Hiragino Mincho ProN", "Noto Serif CJK JP",
+    "Source Han Serif JP", "Hiragino Sans", "Yu Gothic", "Noto Sans CJK JP",
+    sans-serif;
   --font-sans:
     "Geist Variable", "Hiragino Sans", "Yu Gothic", "Noto Sans CJK JP",
     system-ui, sans-serif;
 }
 :root:lang(ko) {
+  --font-display:
+    "Newsreader Variable", "AppleMyungjo", "Noto Serif KR", "Noto Serif CJK KR",
+    "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans CJK KR", sans-serif;
   --font-sans:
     "Geist Variable", "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans KR",
     "Noto Sans CJK KR", system-ui, sans-serif;
 }
 :root:lang(ar) {
+  --font-display:
+    "Noto Sans Arabic Variable", "Geist Variable", system-ui, sans-serif;
   --font-sans:
     "Noto Sans Arabic Variable", "Geist Variable", system-ui, sans-serif;
 }

@@ -115,14 +115,7 @@ export function localeUrl(
 }
 
 export type DemoCardKey =
-  | "report"
-  | "outreach"
-  | "research"
-  | "release"
-  | "campaign"
-  | "interviews"
-  | "planning"
-  | "metrics";
+  "report" | "outreach" | "research" | "campaign" | "interviews";
 export type DemoColumn = "ready" | "active" | "blocked" | "done";
 
 type Story = { label: string; title: string; text: string };
@@ -141,6 +134,7 @@ export interface SiteCopy {
   };
   hero: {
     title: string;
+    titleContinuation?: string;
     text: string;
     github: string;
     spec: string;
@@ -158,9 +152,40 @@ export interface SiteCopy {
     files: string;
     reset: string;
     resetMessage: string;
+    preview: {
+      scenario: string;
+      start: string;
+      beats: [string, string, string];
+      playing: string;
+      interactive: string;
+      pause: string;
+      resume: string;
+      unlocked: string;
+      pinned: string;
+      finish: string;
+      assign: string;
+      assigned: string;
+      outreachAssigned: string;
+      resumed: string;
+      researchHandoff: string;
+      reportUnlocked: string;
+    };
+    runtimeDock: {
+      label: string;
+      logs: Record<
+        | "ready"
+        | "drafting"
+        | "waiting"
+        | "revising"
+        | "outreach"
+        | "reviewing"
+        | "writing"
+        | "handoff",
+        [string, string]
+      >;
+    };
     columns: Record<DemoColumn, string>;
     cards: Record<DemoCardKey, Titled>;
-    kind: { human: string; agent: string };
     agent: { ready: string; running: string; offline: string };
     details: string;
     owner: string;
@@ -178,25 +203,30 @@ export interface SiteCopy {
     };
   };
   runtimes: string;
-  stories: {
-    assign: Story;
-    gate: Story & { demoLink: string };
-    dependencies: Story & { waitsFor: string };
-    fleet: Story & {
-      online: string;
-      offline: string;
-      locations: [string, string, string];
-    };
-    files: Story & { version: string; pinned: string };
+  runtimePause: string;
+  story: {
+    lifecycle: Titled;
+    feedback: string;
+    assigned: string;
+    flowTriggered: string;
+    versionPinned: string;
+    automation: Story;
+    schedule: string;
+    fleet: Story;
+    machines: [string, string, string];
   };
   extras: {
-    title: string;
     privacy: Titled;
     pwa: Titled;
     mcp: Titled;
     keyboard: Titled;
   };
-  cli: Story & { sample: string; copy: string; copied: string; failed: string };
+  cli: Titled & {
+    sample: string;
+    copy: string;
+    copied: string;
+    failed: string;
+  };
   architecture: {
     title: string;
     text: string;
@@ -204,7 +234,6 @@ export interface SiteCopy {
     gateway: Titled;
     core: Titled;
     data: [string, string];
-    storage: string;
   };
   deploy: {
     title: string;
@@ -213,5 +242,4 @@ export interface SiteCopy {
     soon: string;
   };
   finale: { title: string };
-  footer: { by: string; design: string; languages: string; licenses: string };
 }

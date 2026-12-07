@@ -1,9 +1,10 @@
 ---
-import { LOCALES, localeMeta, type Locale, type SiteCopy } from "../i18n";
+import { localeMeta, type Locale, type SiteCopy } from "../i18n";
 import BaseLayout from "../layouts/BaseLayout.astro";
 import { CliShowcase } from "./CliShowcase";
+import CommunityLinks from "./CommunityLinks.astro";
 import { DemoIcon } from "./DemoVisuals";
-import FeatureStories from "./FeatureStories.astro";
+import WorkflowStory from "./WorkflowStory.astro";
 import { HeaderControls } from "./HeaderControls";
 import { GitHubIcon } from "./Icons";
 import { InteractiveWorkspace } from "./InteractiveWorkspace";
@@ -23,12 +24,32 @@ const headerProps = {
   language: copy.nav.language,
 };
 const runtimes = [
-  "Claude Code",
-  "Codex",
-  "OpenClaw",
-  "Antigravity",
-  "Agent Foundation",
-];
+  ["Claude Code", "claude-color"],
+  ["Codex", "codex-color"],
+  ["OpenCode", "opencode", true],
+  ["Kimi Code", "kimi-color", true],
+  ["Qwen Code", "qwen-color"],
+  ["OpenClaw", "openclaw-color"],
+  ["Antigravity", "antigravity-color"],
+  ["Agent Foundation", "agent-foundation"],
+  ["Gemini CLI", "gemini-color"],
+  ["Cursor", "cursor", true],
+  ["Windsurf", "windsurf", true],
+  ["Cline", "cline", true],
+  ["GitHub Copilot", "githubcopilot", true],
+] as const;
+const closingAgents = {
+  left: [
+    ["Gemini CLI", "gemini-color", 3],
+    ["OpenClaw", "openclaw-color", 2],
+    ["Claude Code", "claude-color", 1],
+  ],
+  right: [
+    ["Codex", "codex-color", 1],
+    ["Antigravity", "antigravity-color", 2],
+    ["Qwen Code", "qwen-color", 3],
+  ],
+} as const;
 ---
 
 <BaseLayout locale={locale} copy={copy}>
@@ -66,95 +87,95 @@ const runtimes = [
   <main id="main">
     <section class="hero" aria-labelledby="hero-title">
       <div class="wide-shell hero-intro">
-        <a class="hero-chip" href={repo} data-rise="0">
-          <span class="hero-chip-dot" aria-hidden="true"></span>
-          {copy.hero.availability}
-          <DemoIcon name="arrow" />
-        </a>
-        <h1 id="hero-title" data-rise="1">
+        <div class="hero-emblem">
+          <a class="hero-chip" href={repo}>
+            <span class="hero-status" aria-hidden="true"></span>
+            {copy.hero.availability}
+            <DemoIcon name="arrow" />
+          </a>
+        </div>
+        <h1 id="hero-title" class="display-title">
           {copy.hero.title}
+          {copy.hero.titleContinuation && (
+            <span class="hero-title-continuation">
+              {copy.hero.titleContinuation}
+            </span>
+          )}
         </h1>
-        <div class="hero-lede" data-rise="2">
-          <p>{copy.hero.text}</p>
-          <div class="hero-actions">
-            <a class="pill-button pill-button--large" href={repo}>
-              <GitHubIcon className="ui-icon" />
-              {copy.hero.github}
-            </a>
-            <a class="text-link hero-spec" href={spec}>
-              {copy.hero.spec}
-              <DemoIcon name="arrow" />
-            </a>
-          </div>
-        </div>
-      </div>
-      <div class="hero-stage" data-rise="3">
-        <div class="wide-shell hero-stage-inner">
-          <div
-            class="hero-board"
-            data-owl-workspace
-            data-props={JSON.stringify(copy.demo)}
+        <p class="hero-lede">{copy.hero.text}</p>
+        <div class="hero-actions">
+          <a class="pill-button pill-button--large" href={repo}>
+            <GitHubIcon className="ui-icon" />
+            {copy.hero.github}
+          </a>
+          <a
+            class="pill-button pill-button--large pill-button--soft"
+            href={spec}
           >
-            <InteractiveWorkspace demo={copy.demo} />
-          </div>
+            {copy.hero.spec}
+            <DemoIcon name="arrow" />
+          </a>
         </div>
-      </div>
-    </section>
-    <div class="wide-shell runtime-row" data-reveal>
-      <p>{copy.runtimes}</p>
-      <ul>
-        {runtimes.map((name) => (
-          <li>
-            <bdi dir="ltr">{name}</bdi>
-          </li>
-        ))}
-      </ul>
-    </div>
-    <FeatureStories copy={copy} />
-    <section class="wide-shell extras" data-reveal>
-      <h2>{copy.extras.title}</h2>
-      <div class="extras-grid">
-        <div>
-          <DemoIcon name="shield" />
-          <h3>{copy.extras.privacy.title}</h3>
-          <p>{copy.extras.privacy.text}</p>
-        </div>
-        <div>
-          <DemoIcon name="fleet" />
-          <h3>{copy.extras.pwa.title}</h3>
-          <p>{copy.extras.pwa.text}</p>
-        </div>
-        <div>
-          <DemoIcon name="terminal" />
-          <h3>{copy.extras.mcp.title}</h3>
-          <p>{copy.extras.mcp.text}</p>
-        </div>
-        <div>
-          <Kbd>⌘ K</Kbd>
-          <h3>{copy.extras.keyboard.title}</h3>
-          <p>{copy.extras.keyboard.text}</p>
-        </div>
-      </div>
-    </section>
-    <section class="wide-shell editorial-row cli-section" id="cli" data-reveal>
-      <div class="editorial-copy">
-        <p class="eyebrow">{copy.cli.label}</p>
-        <h2>{copy.cli.title}</h2>
-        <p>{copy.cli.text}</p>
       </div>
       <div
-        class="cli-preview"
-        data-owl-cli
-        data-props={JSON.stringify(copy.cli)}
+        class="wide-shell hero-board"
+        data-owl-workspace
+        data-props={JSON.stringify(copy.demo)}
       >
-        <CliShowcase cli={copy.cli} />
+        <InteractiveWorkspace demo={copy.demo} />
+      </div>
+      <div class="wide-shell runtime-row">
+        <p>{copy.runtimes}</p>
+        <label class="runtime-pause">
+          <input type="checkbox" aria-label={copy.runtimePause} />
+          <svg
+            aria-hidden="true"
+            viewBox="0 0 16 16"
+            class="ui-icon"
+            fill="none"
+            stroke="currentColor"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            stroke-width="1.5"
+          >
+            <path class="runtime-pause-icon" d="M6 4v8m4-8v8" />
+            <path class="runtime-play-icon" d="m6 4 6 4-6 4z" />
+          </svg>
+        </label>
+        <div class="runtime-window">
+          <div class="runtime-track">
+            {[false, true].map((duplicate) => (
+              <ul
+                class="runtime-list"
+                aria-hidden={duplicate ? "true" : undefined}
+              >
+                {runtimes.map(([name, icon, adaptive]) => (
+                  <li>
+                    <img
+                      class:list={[adaptive && "runtime-icon--adaptive"]}
+                      src={`/runtimes/${icon}.svg`}
+                      alt=""
+                      width="20"
+                      height="20"
+                    />
+                    <bdi dir="ltr">{name}</bdi>
+                  </li>
+                ))}
+              </ul>
+            ))}
+          </div>
+        </div>
       </div>
     </section>
-    <section class="architecture" id="architecture" data-reveal>
-      <div class="wide-shell story-head">
+    <WorkflowStory copy={copy} />
+    <section class="wide-shell architecture" id="architecture" data-reveal>
+      <div class="story-head">
         <div>
-          <p class="eyebrow">{copy.nav.architecture}</p>
-          <h2>{copy.architecture.title}</h2>
+          <p class="eyebrow">
+            <span aria-hidden="true">02</span>
+            {copy.nav.architecture}
+          </p>
+          <h2 class="display-title">{copy.architecture.title}</h2>
         </div>
         <div class="story-text">
           <p>{copy.architecture.text}</p>
@@ -164,56 +185,88 @@ const runtimes = [
           </a>
         </div>
       </div>
-      <div class="wide-shell">
-        <div class="architecture-map">
-          <div class="map-pair">
-            <span>
-              <DemoIcon name="board" />
-              {copy.architecture.endpoints[0]}
-            </span>
-            <span>
-              <DemoIcon name="fleet" />
-              {copy.architecture.endpoints[1]}
-            </span>
-          </div>
-          <span class="map-arrow">
-            <DemoIcon name="arrow" />
+      <div class="architecture-map">
+        <div class="map-pair">
+          <span>
+            <DemoIcon name="board" />
+            {copy.architecture.endpoints[0]}
           </span>
-          <div class="map-node">
-            <p>{copy.architecture.gateway.title}</p>
-            <span>{copy.architecture.gateway.text}</span>
-          </div>
-          <span class="map-arrow">
-            <DemoIcon name="arrow" />
+          <span>
+            <DemoIcon name="fleet" />
+            {copy.architecture.endpoints[1]}
           </span>
-          <div class="map-node">
-            <p>{copy.architecture.core.title}</p>
-            <span>{copy.architecture.core.text}</span>
-          </div>
-          <span class="map-arrow">
-            <DemoIcon name="arrow" />
+        </div>
+        <span class="map-arrow">
+          <DemoIcon name="arrow" />
+        </span>
+        <div class="map-node">
+          <p>{copy.architecture.gateway.title}</p>
+          <span>{copy.architecture.gateway.text}</span>
+        </div>
+        <span class="map-arrow">
+          <DemoIcon name="arrow" />
+        </span>
+        <div class="map-node">
+          <p>{copy.architecture.core.title}</p>
+          <span>{copy.architecture.core.text}</span>
+        </div>
+        <span class="map-arrow">
+          <DemoIcon name="arrow" />
+        </span>
+        <div class="map-pair">
+          <span>
+            <bdi>PostgreSQL</bdi>
           </span>
-          <div class="map-pair">
-            <span>
-              <bdi>PostgreSQL</bdi>
-            </span>
-            <span>
-              <DemoIcon name="files" />
-              {copy.architecture.data[1]}
-            </span>
+          <span>
+            <DemoIcon name="files" />
+            {copy.architecture.data[1]}
+          </span>
+        </div>
+      </div>
+      <div class="engineering-split">
+        <div class="extras-grid">
+          <div>
+            <DemoIcon name="shield" />
+            <h3>{copy.extras.privacy.title}</h3>
+            <p>{copy.extras.privacy.text}</p>
+          </div>
+          <div>
+            <DemoIcon name="fleet" />
+            <h3>{copy.extras.pwa.title}</h3>
+            <p>{copy.extras.pwa.text}</p>
+          </div>
+          <div>
+            <DemoIcon name="terminal" />
+            <h3>{copy.extras.mcp.title}</h3>
+            <p>{copy.extras.mcp.text}</p>
+          </div>
+          <div>
+            <Kbd>⌘ K</Kbd>
+            <h3>{copy.extras.keyboard.title}</h3>
+            <p>{copy.extras.keyboard.text}</p>
+          </div>
+        </div>
+        <div class="cli-preview">
+          <h3>{copy.cli.title}</h3>
+          <p>{copy.cli.text}</p>
+          <div data-owl-cli data-props={JSON.stringify(copy.cli)}>
+            <CliShowcase cli={copy.cli} />
           </div>
         </div>
       </div>
     </section>
-    <section class="deployment" id="deploy">
+    <section class="wide-shell deployment" id="deploy">
       <div data-reveal>
-        <div class="wide-shell story-head">
+        <div class="story-head">
           <div>
-            <p class="eyebrow">{copy.nav.deploy}</p>
-            <h2>{copy.deploy.title}</h2>
+            <p class="eyebrow">
+              <span aria-hidden="true">03</span>
+              {copy.nav.deploy}
+            </p>
+            <h2 class="display-title">{copy.deploy.title}</h2>
           </div>
         </div>
-        <div class="wide-shell">
+        <div>
           <div class="deploy-options">
             <div>
               <h3>{copy.deploy.self.title}</h3>
@@ -234,9 +287,42 @@ const runtimes = [
         </div>
       </div>
     </section>
-    <section class="finale" data-reveal>
-      <div class="wide-shell finale-inner">
-        <h2>{copy.finale.title}</h2>
+    <section class="wide-shell finale" data-reveal>
+      <div class="finale-inner">
+        <div class="finale-constellation" aria-hidden="true" dir="ltr">
+          <div class="finale-rail">
+            <span class="finale-pulse finale-pulse--left"></span>
+            <span class="finale-pulse finale-pulse--right"></span>
+          </div>
+          <div class="finale-wing finale-wing--left">
+            {closingAgents.left.map(([name, icon, tier]) => (
+              <span class="finale-agent" data-tier={tier} title={name}>
+                <img
+                  src={`/runtimes/${icon}.svg`}
+                  width="22"
+                  height="22"
+                  alt=""
+                />
+              </span>
+            ))}
+          </div>
+          <div class="finale-emblem">
+            <img src="/favicon.svg" width="48" height="48" alt="" />
+          </div>
+          <div class="finale-wing finale-wing--right">
+            {closingAgents.right.map(([name, icon, tier]) => (
+              <span class="finale-agent" data-tier={tier} title={name}>
+                <img
+                  src={`/runtimes/${icon}.svg`}
+                  width="22"
+                  height="22"
+                  alt=""
+                />
+              </span>
+            ))}
+          </div>
+        </div>
+        <h2 class="display-title">{copy.finale.title}</h2>
         <div class="hero-actions">
           <a class="pill-button pill-button--large" href={repo}>
             <GitHubIcon className="ui-icon" />
@@ -252,46 +338,21 @@ const runtimes = [
   </main>
   <footer class="site-footer">
     <div class="wide-shell footer-content">
-      <div class="footer-top">
-        <div>
-          <a class="site-brand" href={home}>
-            <img src="/favicon.svg" width="23" height="23" alt="" />
-            <bdi>OwlSpace</bdi>
-          </a>
-          <p>
-            {copy.footer.by}{" "}
-            <a href="https://owlfoundry.org">
-              <bdi>OwlFoundry</bdi>
-            </a>
-          </p>
-        </div>
-        <nav>
-          <a href={repo}>GitHub</a>
-          <a href={spec}>{copy.hero.spec}</a>
-          <a href={`${repo}/blob/main/DESIGN.md`}>{copy.footer.design}</a>
-          <a href="https://github.com/owlfoundry/owlauth">
-            <bdi>OwlAuth</bdi>
-          </a>
-        </nav>
+      <div class="footer-brand">
+        <a class="site-brand" href={home}>
+          <img src="/favicon.svg" width="23" height="23" alt="" />
+          <bdi>OwlSpace</bdi>
+        </a>
+        <a class="footer-foundry" href="https://owlfoundry.org">
+          <bdi>OwlFoundry</bdi>
+        </a>
       </div>
-      <nav aria-label={copy.footer.languages} class="footer-languages">
-        {LOCALES.map((code) => {
-          const lang = localeMeta(code);
-          return (
-            <a
-              href={lang.prefix}
-              lang={lang.htmlLang}
-              dir={lang.dir}
-              hreflang={lang.hreflang}
-              data-locale-choice={code}
-              aria-current={code === locale ? "page" : undefined}
-            >
-              {lang.nativeLabel}
-            </a>
-          );
-        })}
+      <nav class="footer-links">
+        <CommunityLinks repo={repo} />
+        <a class="footer-spec" href={spec}>
+          {copy.hero.spec}
+        </a>
       </nav>
-      <p class="footer-license">{copy.footer.licenses}</p>
     </div>
   </footer>
 </BaseLayout>

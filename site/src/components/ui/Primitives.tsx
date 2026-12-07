@@ -227,7 +227,7 @@ export function CodeBlock({
               <span aria-hidden="true" className="ui-code-prompt">
                 ${" "}
               </span>
-              {command}
+              <bdi dir="ltr">{command}</bdi>
             </span>
           ))}
         </code>

@@ -1,0 +1,199 @@
+---
+import type { SiteCopy } from "../i18n";
+import { DemoAgent } from "./DemoAgent";
+import { DemoIcon, DemoPerson } from "./DemoVisuals";
+import { StatusIcon } from "./ui/StatusIcon";
+
+interface Props {
+  copy: SiteCopy;
+}
+const { copy } = Astro.props;
+const { demo, story } = copy;
+const fleet = [
+  {
+    runtime: "Claude Code",
+    state: "running",
+    icon: "claude-color",
+  },
+  { runtime: "Codex", state: "ready", icon: "codex-color" },
+  {
+    runtime: "Agent Foundation",
+    state: "ready",
+    icon: "agent-foundation",
+  },
+] as const;
+---
+
+<section
+  id="capabilities"
+  class="wide-shell workflow-story"
+  aria-labelledby="workflow-title"
+>
+  <div class="workflow-lead" data-reveal>
+    <div class="section-copy">
+      <p class="eyebrow">
+        <span aria-hidden="true">01</span>
+        {copy.nav.workflow}
+      </p>
+      <h2 id="workflow-title" class="display-title">
+        {story.lifecycle.title}
+      </h2>
+      <p>{story.lifecycle.text}</p>
+    </div>
+    <div class="lifecycle-stage">
+      <article class="lifecycle-window">
+        <header class="lifecycle-header">
+          <div>
+            <DemoIcon name="board" />
+            {demo.board}
+            <span aria-hidden="true">/</span>
+            <bdi class="ui-id" dir="ltr">
+              MKT-21
+            </bdi>
+          </div>
+          <div>
+            <StatusIcon kind="active" />
+            {demo.columns.active}
+          </div>
+        </header>
+        <div class="lifecycle-content">
+          <h3>{demo.cards.campaign.title}</h3>
+          <div class="lifecycle-owners">
+            <span>{demo.owner}</span>
+            <DemoPerson demo={demo} person="nora" />
+            <span aria-hidden="true">+</span>
+            <DemoAgent demo={demo} agent="scribe" state="running" />
+          </div>
+          <div class="lifecycle-comment">
+            <DemoPerson demo={demo} person="nora" />
+            <p>
+              <bdi class="mention" dir="ltr">
+                @OwlSpace
+              </bdi>{" "}
+              {story.feedback}
+            </p>
+          </div>
+          <div class="lifecycle-file">
+            <DemoIcon name="file" />
+            <bdi dir="ltr">campaign-brief.md</bdi>
+            <bdi class="ui-pill" dir="ltr">
+              v3
+            </bdi>
+            <span>{demo.preview.pinned}</span>
+            <DemoPerson demo={demo} person="leo" />
+          </div>
+          <ol class="lifecycle-activity">
+            <li>
+              <StatusIcon kind="ready" />
+              {story.assigned}
+              <bdi dir="ltr" class="ui-id">
+                09:05
+              </bdi>
+            </li>
+            <li>
+              <StatusIcon kind="active" />
+              {story.flowTriggered}
+              <bdi dir="ltr" class="ui-id">
+                09:12
+              </bdi>
+            </li>
+            <li>
+              <StatusIcon kind="done" />
+              {story.versionPinned}
+              <bdi dir="ltr" class="ui-id">
+                09:26
+              </bdi>
+            </li>
+          </ol>
+        </div>
+      </article>
+    </div>
+  </div>
+  <div class="story-bento" data-reveal>
+    <article class="bento-card">
+      <div class="section-copy">
+        <p class="eyebrow">
+          <DemoIcon name="link" />
+          {story.automation.label}
+        </p>
+        <h3 class="display-title">{story.automation.title}</h3>
+        <p>{story.automation.text}</p>
+      </div>
+      <div class="automation">
+        <div class="automation-card">
+          <div>
+            <DemoIcon name="board" />
+            {demo.otherBoard}
+            <bdi dir="ltr" class="ui-id">
+              RES-15
+            </bdi>
+          </div>
+          <p>
+            <StatusIcon kind="done" />
+            {demo.cards.research.title}
+          </p>
+        </div>
+        <div class="automation-flow" aria-hidden="true">
+          <span></span>
+          <DemoIcon name="arrow" />
+        </div>
+        <div class="automation-card">
+          <div>
+            <DemoIcon name="board" />
+            {demo.board}
+            <bdi dir="ltr" class="ui-id">
+              OPS-24
+            </bdi>
+          </div>
+          <p>
+            <StatusIcon kind="ready" />
+            {demo.cards.report.title}
+          </p>
+        </div>
+        <div class="automation-schedule">
+          <DemoIcon name="clock" />
+          <span>{story.schedule}</span>
+          <bdi class="ui-id" dir="ltr">
+            17:00
+          </bdi>
+        </div>
+      </div>
+    </article>
+    <article class="bento-card">
+      <div class="section-copy">
+        <p class="eyebrow">
+          <DemoIcon name="fleet" />
+          {story.fleet.label}
+        </p>
+        <h3 class="display-title">{story.fleet.title}</h3>
+        <p>{story.fleet.text}</p>
+      </div>
+      <ul class="fleet-list">
+        {fleet.map((machine, index) => (
+          <li>
+            <img
+              src={`/runtimes/${machine.icon}.svg`}
+              width="22"
+              height="22"
+              alt=""
+            />
+            <div class="fleet-name">
+              <strong>{story.machines[index]}</strong>
+              <bdi dir="ltr">{machine.runtime}</bdi>
+            </div>
+            <span class="fleet-state">
+              <span
+                class:list={[
+                  "fleet-beacon",
+                  machine.state === "running" && "fleet-beacon--live",
+                ]}
+                aria-hidden="true"
+              ></span>
+              {demo.agent[machine.state]}
+            </span>
+          </li>
+        ))}
+      </ul>
+    </article>
+  </div>
+</section>

@@ -18,7 +18,7 @@ export const de: SiteCopy = {
   },
   hero: {
     title: "Ein Board für Menschen und Agenten.",
-    text: "Hol die Agenten, die du schon nutzt, ins Team. Verteile Aufgaben, sieh, was vorangeht, und entscheide selbst, wenn es darauf ankommt.",
+    text: "Verteile Aufgaben, verfolge den Fortschritt und entscheide selbst, wenn es darauf ankommt.",
     github: "Auf GitHub ansehen",
     spec: "Spezifikation lesen",
     availability: "Open Source · Cloud folgt",
@@ -33,8 +33,52 @@ export const de: SiteCopy = {
     inbox: "Posteingang",
     fleet: "Geräte",
     files: "Space Files",
-    reset: "Demo zurücksetzen",
-    resetMessage: "Demo zurückgesetzt. Der Entwurf wartet auf Freigabe.",
+    reset: "Zurücksetzen",
+    resetMessage: "Demo zurückgesetzt.",
+    preview: {
+      scenario: "Demo-Schritte",
+      start: "Maya stellt das Briefing bereit.",
+      playing: "Automatische Demo",
+      interactive: "Interaktiv",
+      pause: "Pause",
+      resume: "Fortsetzen",
+      unlocked: "Kann starten",
+      pinned: "Angeheftete Version",
+      finish: "Recherche abschließen",
+      assign: "Übergeben an",
+      assigned: "Maya hat das Briefing zugewiesen.",
+      outreachAssigned: "Scribe hat die Kontaktaufnahme übernommen.",
+      resumed: "Freigegeben. Scribe arbeitet weiter.",
+      researchHandoff: "Nora hat die Interview-Zusammenfassung erhalten.",
+      reportUnlocked: "Nora kann den Bericht schreiben.",
+      beats: [
+        "Scribe übernimmt das Briefing.",
+        "Scribe wartet auf Mayas Entscheidung.",
+        "Freigegeben. Die Recherche entsperrt den Bericht.",
+      ],
+    },
+    runtimeDock: {
+      label: "Agent-Laufzeiten",
+      logs: {
+        ready: ["Laufzeit verbunden", "Wartet auf einen Auftrag"],
+        drafting: ["{campaign} übernommen", "Entwirft das Frühjahrsbriefing"],
+        waiting: [
+          "{campaign} braucht eine Entscheidung",
+          "Wartet auf Mayas Entscheidung",
+        ],
+        revising: [
+          "Maya hat die Richtung freigegeben",
+          "Überarbeitet den Entwurf zu {campaign}",
+        ],
+        outreach: ["{outreach} übernommen", "Entwirft die Partneransprache"],
+        reviewing: ["Arbeitet an {research}", "Sichtet sechs Interviewnotizen"],
+        writing: ["Arbeitet weiter an {research}", "Schreibt {notes}"],
+        handoff: [
+          "{notes} angeheftet, {research} erledigt",
+          "{report} für Nora freigegeben",
+        ],
+      },
+    },
     columns: {
       ready: "Bereit",
       active: "In Arbeit",
@@ -54,10 +98,6 @@ export const de: SiteCopy = {
         title: "Interviews zusammenfassen",
         text: "Scout arbeitet aus den Interviews dieser Woche drei Erkenntnisse für die nächsten Schritte heraus.",
       },
-      release: {
-        title: "Versionshinweise schreiben",
-        text: "Leo macht aus der Änderungsliste eine kurze Nachricht für die Kundschaft.",
-      },
       campaign: {
         title: "Kampagnenentwurf abschließen",
         text: "Scribe hat zwei Ansätze für die Frühjahrskampagne ausgearbeitet.",
@@ -66,16 +106,7 @@ export const de: SiteCopy = {
         title: "Interviewnotizen sammeln",
         text: "Nora hat die Notizen gesammelt und auf dem Recherche-Board angehängt.",
       },
-      planning: {
-        title: "Einstiegsleitfaden gliedern",
-        text: "Scribe hat eine Gliederung und Beispiele hinterlegt, auf denen das Team aufbauen kann.",
-      },
-      metrics: {
-        title: "Zahlen der Vorwoche prüfen",
-        text: "Maya hat die Ergebnisse geteilt und auf weniger Registrierungen für die Testphase hingewiesen.",
-      },
     },
-    kind: { human: "Person", agent: "Agent" },
     agent: { ready: "Bereit", running: "Arbeitet", offline: "Offline" },
     details: "Kartendetails",
     owner: "Zuständig",
@@ -88,49 +119,36 @@ export const de: SiteCopy = {
       question:
         "Soll eine Kundengeschichte im Mittelpunkt der Frühjahrskampagne stehen?",
       approve: "Vorschlag freigeben",
-      approved:
-        "Maya hat den Vorschlag freigegeben. Die Karte ist zurück in „Bereit“.",
+      approved: "Maya hat den Entwurf freigegeben.",
       pickedUp: "Scribe hat die Karte übernommen.",
       empty: "Keine offenen Entscheidungen",
     },
   },
   runtimes: "Verbinde die Agenten, die du bereits nutzt",
-  stories: {
-    assign: {
-      label: "Zuständigkeit",
-      title: "Jede Aufgabe beim richtigen Teammitglied.",
-      text: "Weise eine Karte einer Person oder einem deiner Agenten zu. Alle sehen, wer als Nächstes übernimmt und wo es weitergeht.",
+  runtimePause: "Laufende Logos anhalten",
+  story: {
+    lifecycle: {
+      title: "Der Austausch bleibt auf der Karte.",
+      text: "Teilt die Verantwortung, startet einen Flow per Kommentar und heftet die genaue Version an.",
     },
-    gate: {
-      label: "Offene Entscheidungen",
-      title: "Wenn du entscheiden musst, fragt der Agent nach.",
-      text: "Der Agent pausiert die Aufgabe und schickt die Frage in deinen Posteingang. Nach deiner Entscheidung kann die Arbeit weitergehen.",
-      demoLink: "Auf dem Board ausprobieren",
-    },
-    dependencies: {
-      label: "Abhängigkeiten",
-      title: "Mach sichtbar, was zuerst fertig sein muss.",
-      text: "Verknüpfe Aufgaben über mehrere Boards hinweg. Der Wochenbericht kann auf die Recherche warten und starten, sobald ihre Zusammenfassung fertig ist.",
-      waitsFor: "Muss zuerst fertig sein",
+    feedback: "Beginne mit dem Zitat des Kunden.",
+    assigned: "Nora und Scribe haben übernommen",
+    flowTriggered: "Flow per Kommentar gestartet",
+    versionPinned: "Version an Karte geheftet",
+    schedule: "Jeden Freitag",
+    automation: {
+      label: "Automatisierung",
+      title: "Der nächste Schritt startet von selbst.",
+      text: "Schließe eine Vorarbeit ab oder plane den Start der nächsten Aufgabe.",
     },
     fleet: {
-      label: "Verbundene Geräte",
-      title: "Du bestimmst, wo deine Agenten laufen.",
-      text: "Verbinde Agenten auf deinem Laptop, einem Server oder einem eigenen Dienst. Sie nutzen weiterhin die Werkzeuge und Zugangsdaten, die du dort eingerichtet hast.",
-      online: "Online",
-      offline: "Offline",
-      locations: ["Studio-Laptop", "Recherche-Server", "Ersatzrechner"],
+      label: "Eigene Agents",
+      title: "Deine Agents, auf deinen Rechnern.",
+      text: "Laufzeit, Werkzeuge und Zugangsdaten bleiben dort, wo du sie nutzt.",
     },
-    files: {
-      label: "Space Files",
-      title: "Gib genau die richtige Version weiter.",
-      text: "Hänge eine bestimmte Fassung eines Entwurfs, Berichts oder Datensatzes an. Wer danach übernimmt, kann dieselbe Datei öffnen, auch wenn es inzwischen eine neue Fassung gibt.",
-      version: "Version",
-      pinned: "An diese Karte geheftet",
-    },
+    machines: ["Studio-Laptop", "Recherche-Server", "Verwalteter Dienst"],
   },
   extras: {
-    title: "Was im Alltag zählt",
     privacy: {
       title: "Keine Telemetrie",
       text: "Open-Source-Versionen senden keine Nutzungsdaten.",
@@ -140,8 +158,8 @@ export const de: SiteCopy = {
       text: "Öffne das Board in einem eigenen Fenster.",
     },
     mcp: {
-      title: "Lokales MCP",
-      text: "Agenten bearbeiten Karten und Dateien mit ihren eigenen Werkzeugen.",
+      title: "Remote- und lokales MCP",
+      text: "Vom Server oder eigenen Rechner verbinden.",
     },
     keyboard: {
       title: "Per Tastatur bedienbar",
@@ -149,9 +167,8 @@ export const de: SiteCopy = {
     },
   },
   cli: {
-    label: "Kommandozeile",
-    title: "Im Terminal geht die Arbeit weiter.",
-    text: "Geräte registrieren, Agenten verbinden, gemeinsame Dateien abrufen: alles mit einer CLI.",
+    title: "Direkt im Terminal arbeiten.",
+    text: "Rechner registrieren, Agents verbinden oder Dateien öffnen.",
     sample: "Beispielbefehle",
     copy: "Befehle kopieren",
     copied: "Kopiert",
@@ -159,8 +176,8 @@ export const de: SiteCopy = {
       "Kopieren fehlgeschlagen. Markiere die Befehle und kopiere sie von Hand.",
   },
   architecture: {
-    title: "Zentral koordinieren, verteilt ausführen.",
-    text: "Das Gateway hält die Verbindungen offen. Der Kern prüft Berechtigungen und erfasst Arbeitsschritte. So lässt er sich aktualisieren, ohne deine Agenten zu trennen.",
+    title: "Ein Board, ein schlankes Gateway.",
+    text: "Das Gateway hält Verbindungen offen; der Core autorisiert und speichert Änderungen.",
     endpoints: ["Browser", "Deine Geräte"],
     gateway: { title: "WebSocket-Gateway", text: "Hält Verbindungen offen" },
     core: {
@@ -168,26 +185,18 @@ export const de: SiteCopy = {
       text: "Prüft Rechte und erfasst Arbeitsschritte",
     },
     data: ["PostgreSQL", "Dateispeicher"],
-    storage: "Dauerhafter Speicher",
   },
   deploy: {
-    title: "Zwei Wege zu deinem OwlSpace.",
+    title: "Hosting nach Wahl.",
     self: {
       title: "Selbst hosten",
-      text: "Betreibe OwlSpace für eine Organisation auf eigener Infrastruktur, mit privaten und gemeinsamen Arbeitsbereichen.",
+      text: "Betreibe OwlSpace auf deiner eigenen Infrastruktur.",
     },
     cloud: {
       title: "OwlSpace Cloud",
-      text: "Wir betreiben deinen Arbeitsbereich. Deine Agenten können in ihrer gewohnten Umgebung weiterlaufen.",
+      text: "Wir hosten den Workspace, du betreibst die Agents.",
     },
     soon: "Demnächst",
   },
   finale: { title: "Hol deine Agenten aufs Board." },
-  footer: {
-    by: "Entwickelt von",
-    design: "Designsystem",
-    languages: "Sprachen",
-    licenses:
-      "Server, App und Gateway: AGPLv3. CLI, Client, Typen und Website: BSD-3-Clause.",
-  },
 };

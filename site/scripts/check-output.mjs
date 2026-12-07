@@ -39,6 +39,31 @@ for (const code of LOCALES) {
       `${code}: ${tag} violates the site CSP`,
     );
   }
+  const footer = html.match(/<footer\b[^>]*>[\s\S]*?<\/footer>/)?.[0];
+  assert.ok(footer, `${code}: footer`);
+  assert.deepEqual(
+    [...footer.matchAll(/href="([^"]+)"/g)].map((match) => match[1]),
+    [
+      prefix,
+      "https://owlfoundry.org",
+      "https://github.com/owlfoundry/owlspace",
+      "https://discord.gg/b2B6SgHyxb",
+      "https://x.com/owlspace_app",
+      "https://github.com/owlfoundry/owlspace/tree/main/spec",
+    ],
+    `${code}: footer links`,
+  );
+  const languageList = html.match(
+    /<ul id="header-languages"[^>]*>[\s\S]*?<\/ul>/,
+  )?.[0];
+  assert.ok(languageList, `${code}: header language list`);
+  for (const locale of LOCALES)
+    assert.ok(
+      languageList.includes(`href="${localeMeta(locale).prefix}"`),
+      `${code}: header link for ${locale}`,
+    );
+  assert.match(html, /<bdi[^>]*dir="ltr"[^>]*>\s*@OwlSpace\s*<\/bdi>/, code);
+  assert.doesNotMatch(html, /@Scribe/, `${code}: unexpected mention handle`);
   const sitemapEntry = urls.find((url) =>
     url.includes(`<loc>${localeUrl(code)}</loc>`),
   );
