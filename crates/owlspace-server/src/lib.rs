@@ -1,12 +1,13 @@
 //! OwlSpace server library exposing Gateway, Core, and combined runtime modes.
 
+pub mod authority;
 pub mod config;
 pub mod migrations;
 
 use std::{future::Future, pin::Pin, sync::Arc};
 
 use axum::{
-    Json, Router,
+    Extension, Json, Router,
     extract::{Request, State},
     http::{StatusCode, header, request::Parts},
     routing::{get, post},
@@ -24,6 +25,7 @@ use tower_http::trace::TraceLayer;
 pub use config::ServerConfig;
 pub use migrations::{CORE_MIGRATION_LOCK_KEY, CORE_MIGRATOR, MigrationMode};
 
+use authority::{Authority, OrganizationCreated, QuotaPolicy};
 use config::ConfigError;
 use migrations::{DATABASE_TIMEOUT, MigrationError};
 
@@ -102,6 +104,7 @@ pub trait ReadinessCheck: Send + Sync + 'static {
 pub struct ServerBuilder {
     config: ServerConfig,
     tenancy_mode: TenancyMode,
+    authority: Authority,
     capabilities: Arc<dyn CapabilitiesProvider>,
     readiness_checks: Vec<Arc<dyn ReadinessCheck>>,
 }
@@ -123,9 +126,24 @@ impl ServerBuilder {
         Self {
             config,
             tenancy_mode,
+            authority: Authority::new(tenancy_mode),
             capabilities: Arc::new(OssCapabilities),
             readiness_checks: Vec::new(),
         }
+    }
+
+    /// Supply transaction-local Organization admission policy to Core application services.
+    #[must_use]
+    pub fn with_quota_policy(mut self, quota: impl QuotaPolicy) -> Self {
+        self.authority = self.authority.with_quota_policy(quota);
+        self
+    }
+
+    /// Supply a transactional Organization initialization hook to Core application services.
+    #[must_use]
+    pub fn with_organization_created(mut self, hook: impl OrganizationCreated) -> Self {
+        self.authority = self.authority.with_organization_created(hook);
+        self
     }
 
     /// Supply deployment-specific descriptors for Browser and Machine discovery.
@@ -164,18 +182,21 @@ impl ServerBuilder {
             migrations::verify(&pool).await?;
             Some(pool)
         };
-        Ok(build_router(AppState {
-            mode: config.mode,
-            deployment: DeploymentCapabilities {
-                tenancy_mode: self.tenancy_mode,
-                auth_local_password: config.auth_local_password_enabled,
-                auth_owlauth: config.auth_owlauth_enabled,
-                api_capabilities: self.capabilities.api_capabilities(),
+        Ok(build_router(
+            AppState {
+                mode: config.mode,
+                deployment: DeploymentCapabilities {
+                    tenancy_mode: self.tenancy_mode,
+                    auth_local_password: config.auth_local_password_enabled,
+                    auth_owlauth: config.auth_owlauth_enabled,
+                    api_capabilities: self.capabilities.api_capabilities(),
+                },
+                db,
+                capabilities: self.capabilities,
+                readiness_checks: self.readiness_checks,
             },
-            db,
-            capabilities: self.capabilities,
-            readiness_checks: self.readiness_checks,
-        }))
+            self.authority,
+        ))
     }
 }
 
@@ -202,7 +223,7 @@ impl AppState {
     }
 }
 
-fn build_router(state: AppState) -> Router {
+fn build_router(state: AppState, authority: Authority) -> Router {
     let mut router = Router::new()
         .route("/healthz", get(healthz))
         .route("/readyz", get(readyz));
@@ -214,7 +235,8 @@ fn build_router(state: AppState) -> Router {
             .route(
                 "/internal/v1/jobs/maintenance",
                 post(internal_jobs_maintenance),
-            );
+            )
+            .layer(Extension(authority));
     }
     router.layer(TraceLayer::new_for_http()).with_state(state)
 }

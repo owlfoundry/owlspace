@@ -1,0 +1,510 @@
+//! Core application services for Organization and Workspace authority.
+//!
+//! Authentication adapters supply verified callers and own transaction commit or rollback.
+//! These services perform no network I/O or HTTP admission.
+
+use std::{future::Future, pin::Pin, sync::Arc};
+
+pub use authorize::{AuthorizedHuman, Authorizer, OrgAction, WorkspaceAction};
+pub use invites::{InviteBounds, InviteMint, InviteRedemption, MintedInvite};
+pub use membership::{GroupChange, ResourceAccess, WorkspaceLifecycle};
+use owlspace_types::TenancyMode;
+use sqlx::{PgConnection, Postgres, Transaction};
+use thiserror::Error;
+use uuid::Uuid;
+
+use records::audit;
+
+/// Error from an authority use case. Roll back the transaction on error.
+#[derive(Debug, Error)]
+pub enum AuthorityError {
+    #[error("access denied")]
+    Denied,
+    #[error("fresh human step-up is required")]
+    StepUpRequired,
+    #[error("organization_suspended")]
+    OrganizationSuspended,
+    #[error("billable seat limit reached")]
+    SeatLimit,
+    #[error("workspace limit reached")]
+    WorkspaceLimit,
+    #[error("operation is not allowed in this tenancy mode")]
+    Tenancy,
+    #[error("authority mutations require a read committed transaction")]
+    TransactionIsolation,
+    #[error("fixed organization is already initialized")]
+    AlreadyBootstrapped,
+    #[error("account already has a personal organization")]
+    PersonalOrganizationExists,
+    #[error("workspace must retain an active human administrator")]
+    LastWorkspaceAdmin,
+    #[error("organization viewer requires an explicit organization role upgrade")]
+    ViewerUpgradeRequired,
+    #[error("invalid, expired, revoked or exhausted invite")]
+    InvalidInvite,
+    #[error("idempotency key was already used for another request")]
+    IdempotencyConflict,
+    #[error("invalid authority request: {0}")]
+    Invalid(&'static str),
+    #[error("invite entropy unavailable")]
+    Entropy,
+    #[error("authority database operation failed")]
+    Database(#[from] sqlx::Error),
+}
+
+type Result<T> = std::result::Result<T, AuthorityError>;
+
+/// Authenticated human identity asserted by a trusted in-process adapter.
+#[derive(Clone, Copy, Debug)]
+pub struct HumanCaller {
+    pub account_id: Uuid,
+    pub step_up: StepUp,
+}
+
+/// Fresh step-up status verified by the authentication adapter, never parsed from user input.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StepUp {
+    Absent,
+    Fresh,
+}
+
+/// Scope supplied to Core; the authorizer validates the complete scope in PostgreSQL.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WorkspaceScope {
+    pub organization_id: Uuid,
+    pub workspace_id: Uuid,
+}
+
+/// Target of an invitation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InviteScope {
+    Organization(Uuid),
+    Workspace(WorkspaceScope),
+}
+
+impl InviteScope {
+    const fn ids(self) -> (Uuid, Option<Uuid>) {
+        match self {
+            Self::Organization(org) => (org, None),
+            Self::Workspace(scope) => (scope.organization_id, Some(scope.workspace_id)),
+        }
+    }
+}
+
+/// Organization kind selectable by a multi-Organization deployment.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OrganizationKind {
+    Personal,
+    Team,
+}
+
+/// A persisted Organization and its built-in default Workspace.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, sqlx::FromRow)]
+pub struct Organization {
+    pub organization_id: Uuid,
+    pub default_workspace_id: Uuid,
+}
+
+macro_rules! text_enum {
+    ($(#[$doc:meta])* pub enum $name:ident { $($variant:ident),+ $(,)? }) => {
+        $(#[$doc])*
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, sqlx::Type)]
+        #[sqlx(type_name = "text", rename_all = "snake_case")]
+        pub enum $name { $($variant),+ }
+    };
+}
+
+text_enum! {
+    /// Organization role in ascending authority order.
+    pub enum OrgRole { Viewer, Member, Admin, Owner }
+}
+text_enum! {
+    /// Workspace role in ascending authority order; `owner` is Organization-only.
+    pub enum WorkspaceRole { Viewer, Member, Admin }
+}
+text_enum! {
+    /// Default visibility for Workspace data.
+    pub enum Visibility { Open, Restricted }
+}
+
+mod authorize;
+mod invites;
+mod membership;
+mod records;
+
+/// Future returned by a transaction-local policy or lifecycle hook.
+pub type AuthorityFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T>> + Send + 'a>>;
+
+/// Effective Organization limits. `None` means unlimited.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct AuthorityLimits {
+    pub billable_seats: Option<i64>,
+    pub workspaces: Option<i64>,
+}
+
+/// Deployment policy evaluated on Core's active transaction connection.
+/// Implementations only read state with this connection and perform no external I/O.
+pub trait QuotaPolicy: Send + Sync + 'static {
+    /// Check write admission before any Workspace authority lock is taken.
+    fn check_write_access<'a>(
+        &'a self,
+        _db: &'a mut PgConnection,
+        _org: Uuid,
+    ) -> AuthorityFuture<'a, ()> {
+        Box::pin(std::future::ready(Ok(())))
+    }
+
+    /// Resolve limits before any Workspace authority lock is taken.
+    fn limits<'a>(
+        &'a self,
+        db: &'a mut PgConnection,
+        org: Uuid,
+    ) -> AuthorityFuture<'a, AuthorityLimits>;
+}
+
+impl QuotaPolicy for AuthorityLimits {
+    fn limits<'a>(
+        &'a self,
+        _db: &'a mut PgConnection,
+        _org: Uuid,
+    ) -> AuthorityFuture<'a, AuthorityLimits> {
+        Box::pin(std::future::ready(Ok(*self)))
+    }
+}
+
+/// In-transaction handoff for a downstream Organization extension.
+pub trait OrganizationCreated: Send + Sync + 'static {
+    /// Initialize extension-owned state through `db`. Failure aborts Organization creation.
+    fn created<'a>(
+        &'a self,
+        db: &'a mut PgConnection,
+        organization: Organization,
+    ) -> AuthorityFuture<'a, ()>;
+}
+
+/// The in-process Core service. Begin a READ COMMITTED transaction, call the service,
+/// and commit only on success.
+#[derive(Clone)]
+pub struct Authority {
+    tenancy: TenancyMode,
+    quota: Arc<dyn QuotaPolicy>,
+    created: Option<Arc<dyn OrganizationCreated>>,
+}
+
+impl Authority {
+    /// Build the Core authority with permissive OSS limits.
+    #[must_use]
+    pub fn new(tenancy: TenancyMode) -> Self {
+        Self {
+            tenancy,
+            quota: Arc::new(AuthorityLimits::default()),
+            created: None,
+        }
+    }
+
+    /// Select an Organization quota policy.
+    #[must_use]
+    pub fn with_quota_policy(mut self, quota: impl QuotaPolicy) -> Self {
+        self.quota = Arc::new(quota);
+        self
+    }
+
+    /// Register the transactional lifecycle handoff.
+    #[must_use]
+    pub fn with_organization_created(mut self, hook: impl OrganizationCreated) -> Self {
+        self.created = Some(Arc::new(hook));
+        self
+    }
+
+    /// Create an account after the identity adapter has verified ownership of its identity.
+    ///
+    /// # Errors
+    /// Rejects invalid names, duplicate email, or database failure.
+    pub async fn register_account(
+        tx: &mut Transaction<'_, Postgres>,
+        email: &str,
+        display_name: &str,
+    ) -> Result<Uuid> {
+        let id = Uuid::new_v4();
+        sqlx::query("INSERT INTO accounts (id, email, display_name) VALUES ($1, lower($2), $3)")
+            .bind(id)
+            .bind(name(email)?)
+            .bind(name(display_name)?)
+            .execute(&mut **tx)
+            .await?;
+        Ok(id)
+    }
+
+    /// Resolve the immutable single-Organization pin. `None` means first boot is pending.
+    ///
+    /// # Errors
+    /// Fails in multi-Organization mode or on database error.
+    pub async fn fixed_organization(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+    ) -> Result<Option<Organization>> {
+        if self.tenancy != TenancyMode::SingleOrganization {
+            return Err(AuthorityError::Tenancy);
+        }
+        Ok(sqlx::query_as("SELECT id AS organization_id, default_workspace_id FROM organizations WHERE kind = 'fixed'")
+            .fetch_optional(&mut **tx).await?)
+    }
+
+    /// Initialize the deployment's one fixed Organization. Called only after first-boot admission.
+    ///
+    /// # Errors
+    /// Rejects the wrong tenancy mode, a disabled creator, or a second initialization.
+    pub async fn bootstrap_single(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        account: Uuid,
+        organization_name: &str,
+    ) -> Result<Organization> {
+        if self.tenancy != TenancyMode::SingleOrganization {
+            return Err(AuthorityError::Tenancy);
+        }
+        lock_accounts(tx, &[account]).await?;
+        active_account(tx, account).await?;
+        // There is no Organization row to lock on first boot.
+        sqlx::query("SELECT pg_advisory_xact_lock($1)")
+            .bind(0x4f57_4c53_4f52_4731_i64)
+            .execute(&mut **tx)
+            .await?;
+        if self.fixed_organization(tx).await?.is_some() {
+            return Err(AuthorityError::AlreadyBootstrapped);
+        }
+        self.create(tx, account, organization_name, "fixed").await
+    }
+
+    /// Create a team Organization or the human's one personal Organization.
+    ///
+    /// # Errors
+    /// Rejects the wrong tenancy mode, duplicate personal scope, or inactive account.
+    pub async fn create_organization(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        caller: HumanCaller,
+        organization_name: &str,
+        kind: OrganizationKind,
+    ) -> Result<Organization> {
+        if self.tenancy != TenancyMode::MultiOrganization {
+            return Err(AuthorityError::Tenancy);
+        }
+        lock_accounts(tx, &[caller.account_id]).await?;
+        active_account(tx, caller.account_id).await?;
+        let kind = match kind {
+            OrganizationKind::Personal => {
+                let exists: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM organizations WHERE kind = 'personal' AND personal_owner_account_id = $1)")
+                    .bind(caller.account_id).fetch_one(&mut **tx).await?;
+                if exists {
+                    return Err(AuthorityError::PersonalOrganizationExists);
+                }
+                "personal"
+            }
+            OrganizationKind::Team => "team",
+        };
+        self.create(tx, caller.account_id, organization_name, kind)
+            .await
+    }
+
+    async fn create(
+        &self,
+        db: &mut PgConnection,
+        account: Uuid,
+        organization_name: &str,
+        kind: &str,
+    ) -> Result<Organization> {
+        let scope = WorkspaceScope {
+            organization_id: Uuid::new_v4(),
+            workspace_id: Uuid::new_v4(),
+        };
+        sqlx::query("INSERT INTO organizations (id, kind, name, personal_owner_account_id, default_workspace_id) VALUES ($1, $2, $3, $4, $5)")
+            .bind(scope.organization_id).bind(kind).bind(name(organization_name)?)
+            .bind((kind == "personal").then_some(account)).bind(scope.workspace_id)
+            .execute(&mut *db).await?;
+        let organization = Organization {
+            organization_id: scope.organization_id,
+            default_workspace_id: scope.workspace_id,
+        };
+        // Wrappers can install their policy state before the first seat and Workspace are admitted.
+        if let Some(hook) = &self.created {
+            hook.created(db, organization).await?;
+        }
+        let limits = self.write_limits(db, scope.organization_id).await?;
+        check_seat(db, scope.organization_id, limits).await?;
+        check_workspace_limit(db, scope.organization_id, limits).await?;
+        membership::put_org_member(db, scope.organization_id, account, OrgRole::Owner).await?;
+        create_workspace_rows(db, scope, "default", Visibility::Open, account).await?;
+        audit(
+            db,
+            InviteScope::Organization(scope.organization_id),
+            AuthorizedHuman::organization(account, OrgRole::Owner),
+            "organization.create",
+            scope.organization_id,
+        )
+        .await?;
+        Ok(organization)
+    }
+
+    /// Add a Workspace with a built-in default Group and an initial human administrator.
+    ///
+    /// # Errors
+    /// Rejects insufficient authority, suspension, invalid input, or a Workspace limit.
+    pub async fn create_workspace(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        caller: HumanCaller,
+        org: Uuid,
+        workspace_name: &str,
+        visibility: Visibility,
+    ) -> Result<WorkspaceScope> {
+        let workspace_name = name(workspace_name)?;
+        lock_accounts(tx, &[caller.account_id]).await?;
+        self.lock_org(tx, org).await?;
+        let actor = self
+            .authorizer()
+            .organization(tx, caller, org, OrgAction::ManageWorkspaces)
+            .await?;
+        let limits = self.write_limits(tx, org).await?;
+        check_workspace_limit(tx, org, limits).await?;
+        let scope = WorkspaceScope {
+            organization_id: org,
+            workspace_id: Uuid::new_v4(),
+        };
+        create_workspace_rows(tx, scope, workspace_name, visibility, caller.account_id).await?;
+        audit(
+            tx,
+            InviteScope::Organization(org),
+            actor,
+            "workspace.create",
+            scope.workspace_id,
+        )
+        .await?;
+        Ok(scope)
+    }
+
+    /// The central evaluator, bound to this deployment's tenancy.
+    #[must_use]
+    pub const fn authorizer(&self) -> Authorizer {
+        Authorizer::new(self.tenancy)
+    }
+
+    async fn lock_org(&self, db: &mut PgConnection, org: Uuid) -> Result<()> {
+        sqlx::query_scalar::<_, Uuid>(
+            "SELECT id FROM organizations WHERE id = $1 AND (kind = 'fixed') = $2 FOR UPDATE",
+        )
+        .bind(org)
+        .bind(self.tenancy == TenancyMode::SingleOrganization)
+        .fetch_optional(db)
+        .await?
+        .ok_or(AuthorityError::Denied)?;
+        Ok(())
+    }
+
+    async fn write_limits(&self, db: &mut PgConnection, org: Uuid) -> Result<AuthorityLimits> {
+        self.quota.check_write_access(db, org).await?;
+        self.quota.limits(db, org).await
+    }
+}
+
+fn name(input: &str) -> Result<&str> {
+    let input = input.trim();
+    if input.is_empty() {
+        return Err(AuthorityError::Invalid("empty name"));
+    }
+    Ok(input)
+}
+
+async fn active_account(db: &mut PgConnection, account: Uuid) -> Result<()> {
+    let active: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM accounts WHERE id = $1 AND status = 'active')",
+    )
+    .bind(account)
+    .fetch_one(db)
+    .await?;
+    if !active {
+        return Err(AuthorityError::Denied);
+    }
+    Ok(())
+}
+
+async fn lock_accounts(db: &mut PgConnection, accounts: &[Uuid]) -> Result<()> {
+    // A waiter must observe commits that preceded the governing row lock. Merely
+    // locking a row does not refresh a repeatable-read transaction's snapshot.
+    let mode: String = sqlx::query_scalar("SHOW transaction_isolation")
+        .fetch_one(&mut *db)
+        .await?;
+    if mode != "read committed" {
+        return Err(AuthorityError::TransactionIsolation);
+    }
+    sqlx::query("SELECT id FROM accounts WHERE id = ANY($1) ORDER BY id FOR UPDATE")
+        .bind(accounts)
+        .fetch_all(db)
+        .await?;
+    Ok(())
+}
+
+async fn lock_workspace(db: &mut PgConnection, scope: WorkspaceScope) -> Result<()> {
+    sqlx::query_scalar::<_, Uuid>(
+        "SELECT id FROM workspaces WHERE organization_id = $1 AND id = $2 FOR UPDATE",
+    )
+    .bind(scope.organization_id)
+    .bind(scope.workspace_id)
+    .fetch_optional(db)
+    .await?
+    .ok_or(AuthorityError::Denied)?;
+    Ok(())
+}
+
+async fn check_seat(db: &mut PgConnection, org: Uuid, limits: AuthorityLimits) -> Result<()> {
+    if let Some(limit) = limits.billable_seats {
+        let count: i64 = sqlx::query_scalar("SELECT count(*) FROM organization_members WHERE organization_id = $1 AND active AND role <> 'viewer'")
+            .bind(org).fetch_one(db).await?;
+        if count >= limit {
+            return Err(AuthorityError::SeatLimit);
+        }
+    }
+    Ok(())
+}
+
+async fn check_workspace_limit(
+    db: &mut PgConnection,
+    org: Uuid,
+    limits: AuthorityLimits,
+) -> Result<()> {
+    if let Some(limit) = limits.workspaces {
+        let count: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM workspaces WHERE organization_id = $1 AND status <> 'deleted'",
+        )
+        .bind(org)
+        .fetch_one(db)
+        .await?;
+        if count >= limit {
+            return Err(AuthorityError::WorkspaceLimit);
+        }
+    }
+    Ok(())
+}
+
+async fn create_workspace_rows(
+    db: &mut PgConnection,
+    scope: WorkspaceScope,
+    workspace_name: &str,
+    visibility: Visibility,
+    account: Uuid,
+) -> Result<()> {
+    sqlx::query(
+        "INSERT INTO workspaces (organization_id, id, name, visibility) VALUES ($1, $2, $3, $4)",
+    )
+    .bind(scope.organization_id)
+    .bind(scope.workspace_id)
+    .bind(workspace_name)
+    .bind(visibility)
+    .execute(&mut *db)
+    .await?;
+    sqlx::query("INSERT INTO groups (organization_id, workspace_id, id, name) VALUES ($1, $2, $3, 'default')")
+        .bind(scope.organization_id).bind(scope.workspace_id).bind(Uuid::new_v4())
+        .execute(&mut *db).await?;
+    membership::put_workspace_member(db, scope, account, WorkspaceRole::Admin).await?;
+    Ok(())
+}
