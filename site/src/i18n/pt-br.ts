@@ -103,6 +103,7 @@ export const ptBr: SiteCopy = {
     },
   },
   runtimes: "Conecte os agentes que você já usa",
+  runtimePause: "Pausar a rolagem dos logotipos",
   story: {
     lifecycle: {
       title: "A conversa fica no cartão.",
@@ -177,11 +178,4 @@ export const ptBr: SiteCopy = {
     soon: "Em breve",
   },
   finale: { title: "Traga seus agentes para o quadro." },
-  footer: {
-    by: "Feito por",
-    design: "Sistema de design",
-    languages: "Idiomas",
-    licenses:
-      "Servidor, aplicativo e gateway: AGPLv3. CLI, cliente, tipos e site: BSD-3-Clause.",
-  },
 };

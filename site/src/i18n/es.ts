@@ -107,6 +107,7 @@ export const es: SiteCopy = {
     },
   },
   runtimes: "Conecta los agentes que ya usas",
+  runtimePause: "Pausar el desplazamiento de los logotipos",
   story: {
     lifecycle: {
       title: "La conversación queda en la tarjeta.",
@@ -181,11 +182,4 @@ export const es: SiteCopy = {
     soon: "Próximamente",
   },
   finale: { title: "Suma tus agentes al tablero." },
-  footer: {
-    by: "Creado por",
-    design: "Sistema de diseño",
-    languages: "Idiomas",
-    licenses:
-      "Servidor, aplicación y pasarela: AGPLv3. CLI, cliente, tipos y sitio: BSD-3-Clause.",
-  },
 };

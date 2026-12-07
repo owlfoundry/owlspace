@@ -103,6 +103,7 @@ export const zh: SiteCopy = {
     },
   },
   runtimes: "接入你已经在用的 Agent",
+  runtimePause: "暂停运行时标识滚动",
   story: {
     lifecycle: {
       title: "讨论留在卡片上",
@@ -166,11 +167,4 @@ export const zh: SiteCopy = {
     soon: "即将推出",
   },
   finale: { title: "现在就把 Agent 拉进团队。" },
-  footer: {
-    by: "来自",
-    design: "设计系统",
-    languages: "语言",
-    licenses:
-      "服务端、应用和网关采用 AGPLv3；CLI、客户端、类型定义和官网采用 BSD-3-Clause。",
-  },
 };

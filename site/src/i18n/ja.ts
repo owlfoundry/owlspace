@@ -102,6 +102,7 @@ export const ja: SiteCopy = {
     },
   },
   runtimes: "使い慣れたエージェントをつなぐ",
+  runtimePause: "ランタイムロゴのスクロールを停止",
   story: {
     lifecycle: {
       title: "やり取りはカードの中で",
@@ -172,11 +173,4 @@ export const ja: SiteCopy = {
     soon: "提供予定",
   },
   finale: { title: "エージェントを、チームに迎えよう。" },
-  footer: {
-    by: "開発:",
-    design: "デザインシステム",
-    languages: "言語",
-    licenses:
-      "サーバー・アプリ・ゲートウェイはAGPLv3、CLI・クライアント・型定義・公式サイトはBSD-3-Clause。",
-  },
 };

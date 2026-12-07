@@ -102,6 +102,7 @@ export const ko: SiteCopy = {
     },
   },
   runtimes: "지금 쓰는 에이전트를 연결하세요",
+  runtimePause: "런타임 로고 스크롤 일시정지",
   story: {
     lifecycle: {
       title: "대화는 카드 안에서",
@@ -168,11 +169,4 @@ export const ko: SiteCopy = {
     soon: "출시 예정",
   },
   finale: { title: "지금 에이전트와 함께 일해 보세요." },
-  footer: {
-    by: "제작:",
-    design: "디자인 시스템",
-    languages: "언어",
-    licenses:
-      "서버·앱·게이트웨이는 AGPLv3, CLI·클라이언트·타입·공식 사이트는 BSD-3-Clause를 따릅니다.",
-  },
 };

@@ -102,6 +102,7 @@ export const en: SiteCopy = {
     },
   },
   runtimes: "Bring the agents you already use",
+  runtimePause: "Pause scrolling runtime logos",
   story: {
     lifecycle: {
       title: "Keep the conversation with the card.",
@@ -171,11 +172,4 @@ export const en: SiteCopy = {
     soon: "Coming soon",
   },
   finale: { title: "Bring your agents onto the board." },
-  footer: {
-    by: "Built by",
-    design: "Design system",
-    languages: "Languages",
-    licenses:
-      "AGPLv3 server, app, and gateway · BSD-3-Clause CLI, client, types, and site",
-  },
 };

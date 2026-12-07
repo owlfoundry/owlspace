@@ -48,7 +48,7 @@ const items = {
 
 const detailId = "demo-card-detail";
 const motionQuery = "(prefers-reduced-motion: reduce)";
-const delay = [650, 2850, 2700, 3150];
+const delay = [800, 2850, 2700, 3150];
 const flightId = "owl-card-flight";
 
 export function InteractiveWorkspace({ demo }: { demo: SiteCopy["demo"] }) {
@@ -60,6 +60,8 @@ export function InteractiveWorkspace({ demo }: { demo: SiteCopy["demo"] }) {
   const root = useRef<HTMLElement>(null);
   const board = useRef<HTMLDivElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
+  const cursor = useRef<HTMLSpanElement>(null);
+  const cursorPoint = useRef<{ x: number; y: number } | null>(null);
   const pendingFocus = useRef(false);
   const revealCard = useRef(false);
   const rects = useRef(new Map<string, DOMRect>());
@@ -77,6 +79,14 @@ export function InteractiveWorkspace({ demo }: { demo: SiteCopy["demo"] }) {
         ? copy.beats[step - 1]
         : copy.start;
   const playingMotion = playing && !reduced;
+  const cursorTarget =
+    visible && playingMotion
+      ? step === 0
+        ? "pickup"
+        : step === 2 && selected === "campaign"
+          ? "approve"
+          : null
+      : null;
 
   function apply(action: ScenarioAction) {
     if (action.type === "pause") {
@@ -181,7 +191,7 @@ export function InteractiveWorkspace({ demo }: { demo: SiteCopy["demo"] }) {
         if (left)
           scroll.scrollBy({
             left,
-            behavior: previous.size ? "smooth" : "instant",
+            behavior: previous.size && step !== 0 ? "smooth" : "instant",
           });
       }
     }
@@ -189,7 +199,62 @@ export function InteractiveWorkspace({ demo }: { demo: SiteCopy["demo"] }) {
       pendingFocus.current = false;
       focusDetail();
     }
-  }, [state, selected]);
+  }, [state, selected, step]);
+
+  useLayoutEffect(() => {
+    const pointer = cursor.current;
+    const surface = root.current;
+    if (
+      !pointer ||
+      !surface ||
+      !cursorTarget ||
+      window.matchMedia(motionQuery).matches
+    )
+      return;
+    const target = surface.querySelector<HTMLElement>(
+      cursorTarget === "pickup"
+        ? '[data-demo-card="campaign"] button'
+        : ".demo-approve",
+    );
+    if (!target) return;
+
+    let motion: Animation | undefined;
+    function move(animate: boolean) {
+      if (!pointer || !surface || !target) return;
+      const frame = surface.getBoundingClientRect();
+      const rect = target.getBoundingClientRect();
+      const x =
+        rect.left -
+        frame.left +
+        rect.width * (surface.matches(":dir(rtl)") ? 0.36 : 0.64);
+      const y = rect.top - frame.top + rect.height * 0.56;
+      const from = cursorPoint.current ?? { x: x + 32, y: y + 26 };
+      const to = `translate3d(${x}px, ${y}px, 0)`;
+      motion?.cancel();
+      motion = pointer.animate(
+        animate
+          ? [
+              { transform: `translate3d(${from.x}px, ${from.y}px, 0)` },
+              { transform: to },
+            ]
+          : [{ transform: to }],
+        {
+          id: "owl-demo-pointer",
+          duration: animate ? 420 : 0,
+          easing: "cubic-bezier(0.2, 0, 0, 1)",
+          fill: "forwards",
+        },
+      );
+      cursorPoint.current = { x, y };
+    }
+    const resize = () => move(false);
+    move(true);
+    window.addEventListener("resize", resize);
+    return () => {
+      motion?.cancel();
+      window.removeEventListener("resize", resize);
+    };
+  }, [cursorTarget]);
 
   useEffect(() => {
     if (!reduced) return;
@@ -586,6 +651,21 @@ export function InteractiveWorkspace({ demo }: { demo: SiteCopy["demo"] }) {
           </p>
         </div>
       </AppShell>
+      <div
+        className="demo-pointer-overlay"
+        aria-hidden="true"
+        data-target={cursorTarget ?? undefined}
+        data-click={
+          cursorTarget === "pickup" || (cursorTarget === "approve" && pressing)
+        }
+      >
+        <span className="demo-pointer" ref={cursor}>
+          <span className="demo-pointer-ring" />
+          <svg width="22" height="24" viewBox="0 0 22 24" focusable="false">
+            <path d="M2 2v17l4.4-4.1 3.3 6.7 2.8-1.5-3.2-6.3h6.5z" />
+          </svg>
+        </span>
+      </div>
     </section>
   );
 }

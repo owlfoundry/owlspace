@@ -1,11 +1,10 @@
 ---
-import { LOCALES, localeMeta, type Locale, type SiteCopy } from "../i18n";
+import { localeMeta, type Locale, type SiteCopy } from "../i18n";
 import BaseLayout from "../layouts/BaseLayout.astro";
 import { CliShowcase } from "./CliShowcase";
 import CommunityLinks from "./CommunityLinks.astro";
 import { DemoIcon } from "./DemoVisuals";
 import WorkflowStory from "./WorkflowStory.astro";
-import TeammateMark from "./TeammateMark.astro";
 import { HeaderControls } from "./HeaderControls";
 import { GitHubIcon } from "./Icons";
 import { InteractiveWorkspace } from "./InteractiveWorkspace";
@@ -27,10 +26,18 @@ const headerProps = {
 const runtimes = [
   ["Claude Code", "claude-color"],
   ["Codex", "codex-color"],
+  ["OpenCode", "opencode", true],
+  ["Kimi Code", "kimi-color", true],
+  ["Qwen Code", "qwen-color"],
   ["OpenClaw", "openclaw-color"],
   ["Antigravity", "antigravity-color"],
   ["Agent Foundation", "agent-foundation"],
-];
+  ["Gemini CLI", "gemini-color"],
+  ["Cursor", "cursor", true],
+  ["Windsurf", "windsurf", true],
+  ["Cline", "cline", true],
+  ["GitHub Copilot", "githubcopilot", true],
+] as const;
 ---
 
 <BaseLayout locale={locale} copy={copy}>
@@ -69,12 +76,11 @@ const runtimes = [
     <section class="hero" aria-labelledby="hero-title">
       <div class="wide-shell hero-intro">
         <div class="hero-emblem">
-          <TeammateMark shape="sun" />
           <a class="hero-chip" href={repo}>
+            <span class="hero-status" aria-hidden="true"></span>
             {copy.hero.availability}
             <DemoIcon name="arrow" />
           </a>
-          <TeammateMark shape="arch" />
         </div>
         <h1 id="hero-title" class="display-title">
           {copy.hero.title}
@@ -108,19 +114,45 @@ const runtimes = [
       </div>
       <div class="wide-shell runtime-row">
         <p>{copy.runtimes}</p>
-        <ul>
-          {runtimes.map(([name, icon]) => (
-            <li>
-              <img
-                src={`/runtimes/${icon}.svg`}
-                alt=""
-                width="20"
-                height="20"
-              />
-              <bdi dir="ltr">{name}</bdi>
-            </li>
-          ))}
-        </ul>
+        <label class="runtime-pause">
+          <input type="checkbox" aria-label={copy.runtimePause} />
+          <svg
+            aria-hidden="true"
+            viewBox="0 0 16 16"
+            class="ui-icon"
+            fill="none"
+            stroke="currentColor"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            stroke-width="1.5"
+          >
+            <path class="runtime-pause-icon" d="M6 4v8m4-8v8" />
+            <path class="runtime-play-icon" d="m6 4 6 4-6 4z" />
+          </svg>
+        </label>
+        <div class="runtime-window">
+          <div class="runtime-track">
+            {[false, true].map((duplicate) => (
+              <ul
+                class="runtime-list"
+                aria-hidden={duplicate ? "true" : undefined}
+              >
+                {runtimes.map(([name, icon, adaptive]) => (
+                  <li>
+                    <img
+                      class:list={[adaptive && "runtime-icon--adaptive"]}
+                      src={`/runtimes/${icon}.svg`}
+                      alt=""
+                      width="20"
+                      height="20"
+                    />
+                    <bdi dir="ltr">{name}</bdi>
+                  </li>
+                ))}
+              </ul>
+            ))}
+          </div>
+        </div>
       </div>
     </section>
     <WorkflowStory copy={copy} />
@@ -245,10 +277,8 @@ const runtimes = [
     </section>
     <section class="wide-shell finale" data-reveal>
       <div class="finale-inner">
-        <div class="finale-marks">
-          <TeammateMark shape="wave" />
-          <TeammateMark shape="spark" />
-          <TeammateMark shape="bud" />
+        <div class="finale-emblem">
+          <img src="/favicon.svg" width="48" height="48" alt="" />
         </div>
         <h2 class="display-title">{copy.finale.title}</h2>
         <div class="hero-actions">
@@ -266,46 +296,21 @@ const runtimes = [
   </main>
   <footer class="site-footer">
     <div class="wide-shell footer-content">
-      <div class="footer-top">
-        <div>
-          <a class="site-brand" href={home}>
-            <img src="/favicon.svg" width="23" height="23" alt="" />
-            <bdi>OwlSpace</bdi>
-          </a>
-          <p>
-            {copy.footer.by}{" "}
-            <a href="https://owlfoundry.org">
-              <bdi>OwlFoundry</bdi>
-            </a>
-          </p>
-        </div>
-        <nav>
-          <CommunityLinks repo={repo} />
-          <a href={spec}>{copy.hero.spec}</a>
-          <a href={`${repo}/blob/main/DESIGN.md`}>{copy.footer.design}</a>
-          <a href="https://github.com/owlfoundry/owlauth">
-            <bdi>OwlAuth</bdi>
-          </a>
-        </nav>
+      <div class="footer-brand">
+        <a class="site-brand" href={home}>
+          <img src="/favicon.svg" width="23" height="23" alt="" />
+          <bdi>OwlSpace</bdi>
+        </a>
+        <a class="footer-foundry" href="https://owlfoundry.org">
+          <bdi>OwlFoundry</bdi>
+        </a>
       </div>
-      <nav aria-label={copy.footer.languages} class="footer-languages">
-        {LOCALES.map((code) => {
-          const lang = localeMeta(code);
-          return (
-            <a
-              href={lang.prefix}
-              lang={lang.htmlLang}
-              dir={lang.dir}
-              hreflang={lang.hreflang}
-              data-locale-choice={code}
-              aria-current={code === locale ? "page" : undefined}
-            >
-              {lang.nativeLabel}
-            </a>
-          );
-        })}
+      <nav class="footer-links">
+        <CommunityLinks repo={repo} />
+        <a class="footer-spec" href={spec}>
+          {copy.hero.spec}
+        </a>
       </nav>
-      <p class="footer-license">{copy.footer.licenses}</p>
     </div>
   </footer>
 </BaseLayout>

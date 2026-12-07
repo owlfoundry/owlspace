@@ -59,11 +59,6 @@
   --site-surface-soft: #f5f5f7;
   --site-secondary: #f2f2f5;
   --site-closing: #141418;
-  --site-accent-amber: #f5b82e;
-  --site-accent-coral: #f06a5c;
-  --site-accent-sky: #4ea3f1;
-  --site-accent-mint: #34b888;
-  --site-accent-lavender: #9b7ef2;
   --site-shadow:
     0 20px 50px rgb(24 24 28 / 0.09), 0 2px 8px rgb(24 24 28 / 0.04);
   --font-display: "Newsreader Variable", Georgia, serif;
@@ -101,11 +96,6 @@
   --site-surface-soft: #18181c;
   --site-secondary: #222227;
   --site-closing: #1c1c22;
-  --site-accent-amber: #f2c45a;
-  --site-accent-coral: #f4867a;
-  --site-accent-sky: #74b8f5;
-  --site-accent-mint: #57cca0;
-  --site-accent-lavender: #b39cf6;
   --site-shadow: 0 20px 50px rgb(0 0 0 / 0.3);
   --owl-canvas: #101012;
   --owl-surface: #19191c;

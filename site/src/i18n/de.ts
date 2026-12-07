@@ -103,6 +103,7 @@ export const de: SiteCopy = {
     },
   },
   runtimes: "Verbinde die Agenten, die du bereits nutzt",
+  runtimePause: "Laufende Logos anhalten",
   story: {
     lifecycle: {
       title: "Der Austausch bleibt auf der Karte.",
@@ -176,11 +177,4 @@ export const de: SiteCopy = {
     soon: "Demnächst",
   },
   finale: { title: "Hol deine Agenten aufs Board." },
-  footer: {
-    by: "Entwickelt von",
-    design: "Designsystem",
-    languages: "Sprachen",
-    licenses:
-      "Server, App und Gateway: AGPLv3. CLI, Client, Typen und Website: BSD-3-Clause.",
-  },
 };

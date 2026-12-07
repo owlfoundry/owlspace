@@ -2,7 +2,6 @@
 import type { SiteCopy } from "../i18n";
 import { DemoAgent } from "./DemoAgent";
 import { DemoIcon, DemoPerson } from "./DemoVisuals";
-import TeammateMark from "./TeammateMark.astro";
 import { StatusIcon } from "./ui/StatusIcon";
 
 interface Props {
@@ -12,17 +11,15 @@ const { copy } = Astro.props;
 const { demo, story } = copy;
 const fleet = [
   {
-    id: "studio-laptop",
     runtime: "Claude Code",
     state: "running",
-    mark: "arch",
+    icon: "claude-color",
   },
-  { id: "research-box", runtime: "Codex", state: "ready", mark: "spark" },
+  { runtime: "Codex", state: "ready", icon: "codex-color" },
   {
-    id: "managed-service",
     runtime: "Agent Foundation",
     state: "ready",
-    mark: "bud",
+    icon: "agent-foundation",
   },
 ] as const;
 ---
@@ -174,7 +171,12 @@ const fleet = [
       <ul class="fleet-list">
         {fleet.map((machine, index) => (
           <li>
-            <TeammateMark shape={machine.mark} />
+            <img
+              src={`/runtimes/${machine.icon}.svg`}
+              width="22"
+              height="22"
+              alt=""
+            />
             <div class="fleet-name">
               <strong>{story.machines[index]}</strong>
               <bdi dir="ltr">{machine.runtime}</bdi>

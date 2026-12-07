@@ -29,6 +29,8 @@ export default [
         HTMLElement: "readonly",
         HTMLDivElement: "readonly",
         HTMLHeadingElement: "readonly",
+        HTMLSpanElement: "readonly",
+        Animation: "readonly",
         HTMLButtonElement: "readonly",
         MouseEvent: "readonly",
         PointerEvent: "readonly",

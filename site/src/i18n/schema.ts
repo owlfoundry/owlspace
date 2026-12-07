@@ -189,6 +189,7 @@ export interface SiteCopy {
     };
   };
   runtimes: string;
+  runtimePause: string;
   story: {
     lifecycle: Titled;
     feedback: string;
@@ -227,5 +228,4 @@ export interface SiteCopy {
     soon: string;
   };
   finale: { title: string };
-  footer: { by: string; design: string; languages: string; licenses: string };
 }

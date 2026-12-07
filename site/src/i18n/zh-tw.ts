@@ -102,6 +102,7 @@ export const zhTw: SiteCopy = {
     },
   },
   runtimes: "接上你平常在用的 Agent",
+  runtimePause: "暫停執行環境標誌捲動",
   story: {
     lifecycle: {
       title: "在任務卡上討論",
@@ -162,11 +163,4 @@ export const zhTw: SiteCopy = {
     soon: "即將推出",
   },
   finale: { title: "現在就把 Agent 拉進團隊。" },
-  footer: {
-    by: "開發團隊",
-    design: "設計系統",
-    languages: "語言",
-    licenses:
-      "伺服器、應用程式與閘道採 AGPLv3；CLI、用戶端、型別定義與官網採 BSD-3-Clause。",
-  },
 };

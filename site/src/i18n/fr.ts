@@ -107,6 +107,7 @@ export const fr: SiteCopy = {
     },
   },
   runtimes: "Connectez les agents que vous utilisez déjà",
+  runtimePause: "Mettre en pause le défilement des logos",
   story: {
     lifecycle: {
       title: "Les échanges restent sur la carte.",
@@ -182,11 +183,4 @@ export const fr: SiteCopy = {
     soon: "Bientôt disponible",
   },
   finale: { title: "Faites entrer vos agents dans l’équipe." },
-  footer: {
-    by: "Créé par",
-    design: "Système de design",
-    languages: "Langues",
-    licenses:
-      "Serveur, application et passerelle : AGPLv3. CLI, client, types et site : BSD-3-Clause.",
-  },
 };
