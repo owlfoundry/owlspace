@@ -1,0 +1,64 @@
+import assert from "node:assert/strict";
+import console from "node:console";
+import { readFileSync } from "node:fs";
+import { URL } from "node:url";
+import { LOCALES, localeMeta, localeUrl } from "../src/i18n/schema.ts";
+
+const read = (path) =>
+  readFileSync(new URL(`../dist/${path}`, import.meta.url), "utf8");
+const sitemap = read("sitemap-0.xml");
+const urls = sitemap.match(/<url>.*?<\/url>/gs) ?? [];
+assert.equal(urls.length, LOCALES.length, "one sitemap entry per locale");
+
+for (const code of LOCALES) {
+  const { htmlLang, dir, ogLocale, prefix } = localeMeta(code);
+  const html = read(`${prefix.slice(1)}index.html`);
+  assert.ok(
+    html.includes(`<html lang="${htmlLang}" dir="${dir}" data-theme="light">`),
+    code,
+  );
+  assert.ok(html.includes(`rel="canonical" href="${localeUrl(code)}"`), code);
+  assert.ok(html.includes(`property="og:locale" content="${ogLocale}"`), code);
+  assert.ok(html.includes(`"inLanguage":"${htmlLang}"`), code);
+  assert.ok(html.includes('src="/theme-init.js"'), code);
+  assert.equal(
+    html.includes('src="/locale-init.js"'),
+    code === "en",
+    `${code}: locale-init.js`,
+  );
+  assert.match(
+    html,
+    /<script type="module" src="\/_astro\/.+?\.js"><\/script>/,
+    code,
+  );
+  assert.doesNotMatch(html, /<style[\s>]|\sstyle="/i, `${code}: inline style`);
+  for (const [, tag, attrs] of html.matchAll(/(<script([^>]*)>)/gi)) {
+    assert.match(
+      attrs,
+      /\bsrc="\/(?!\/)|^\s*type="application\/ld\+json"$/,
+      `${code}: ${tag} violates the site CSP`,
+    );
+  }
+  const sitemapEntry = urls.find((url) =>
+    url.includes(`<loc>${localeUrl(code)}</loc>`),
+  );
+  assert.ok(sitemapEntry, code);
+  const alternates = [
+    ...LOCALES.map((locale) => [
+      localeMeta(locale).hreflang,
+      localeUrl(locale),
+    ]),
+    ["x-default", localeUrl("en")],
+  ];
+  for (const [lang, href] of alternates) {
+    for (const content of [html, sitemapEntry])
+      assert.ok(
+        content.includes(`hreflang="${lang}" href="${href}"`),
+        `${code}: ${lang}`,
+      );
+  }
+}
+
+console.log(
+  `Verified ${LOCALES.length} locale pages, sitemap, and CSP-compatible assets.`,
+);

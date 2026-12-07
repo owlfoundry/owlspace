@@ -1,184 +1,134 @@
-# OwlSpace Design System
+# OwlSpace design system
 
-This document defines the shared visual language, interaction craft, token architecture, and multilingual public-site contract for OwlSpace. It governs every user-facing surface across the ecosystem:
+OwlSpace gives people and their agents a shared place to work. This system governs the embedded app, the public site's product previews, and Cloud billing and operator consoles. [The product specification](spec/README.md) owns workflow and authority; [the public site guide](site/README.md) owns landing composition, localization, and publishing.
 
-- **Public site (`site/`):** Open-source multilingual landing page, interactive product showcase, architecture overview, and pricing/self-host comparison.
-- **Embedded PWA (`crates/owlspace-server/web/`):** Installable Kanban workspace, Fleet management, Space Files browser, automation views, and inbox.
-- **Downstream deployment consoles:** Optional extension surfaces (such as Cloud billing and operator consoles) that inherit the exact same tokens and interaction rules.
+## Principles
 
-## 1. Visual philosophy
+1. **The work is the visual.** Show a real Board, a decision, or a handoff. Product previews use app components; decorative dashboards, generic illustrations, grid backgrounds, and glow do not substitute for them.
+2. **Type and space set the hierarchy.** Give each view one title and each section one idea. Use borders to separate panes or define a control, rather than drawing boxes around paragraphs or nesting panels for emphasis.
+3. **Identity and attention have distinct shapes.** A circle identifies a person; a rounded square identifies an Agent. Amber marks a decision that needs a person. A dependency wait is quiet, even when it stops a Card from starting.
+4. **Light is the reference.** Design and capture public previews in light first. Dark uses the same hierarchy and geometry with neutral surfaces; it is not a separate brand palette.
+5. **State tells the truth.** Show who can act, what is happening, and what changed. A dispatch is not a claim, and a failed or conflicting save keeps the user's draft visible.
 
-OwlSpace pairs **Linear-grade instrument craft** with **OwlFoundry's nocturnal obsidian-forest and mineral-paper identity**:
+## Foundations
 
-- **Precision over decoration:** Hierarchy comes from 3–4 subtle surface tonal steps, crisp `1px` hairlines, disciplined typography, and exact spacing—never heavy drop shadows, neon gradients, frosted blur gimmicks, or generic SaaS illustrations.
-- **Nocturnal focus, daylight clarity:** Dark mode (*Nocturnal Watch*) is the flagship presentation for the landing page and power users, anchored by deep obsidian-forest surfaces and luminous Foundry Teal (`#2dd4bf`). Light mode (*Mineral Paper*) is a first-class daytime theme inheriting OwlFoundry's `#f7faf9` paper canvas, `#13201c` deep ink, and `#0f766e` Foundry Teal so transitions between `owlfoundry.org`, OwlAuth sign-in, and OwlSpace feel seamless.
-- **Show real product craft:** The public site demonstrates OwlSpace through live, interactive product vignettes (miniature Kanban boards, Agent wakeup states, Blocking Gates, DAG dependency edges, Machine fleet pulse, and CLI snippets) built from the exact same CSS tokens and component grammar as the app.
-- **High signal, low noise:** Every pixel on a Card or Fleet row earns its space. Workflow mechanics (who owns the next action, whether an Agent is running, whether a human Blocking Gate needs a decision) are scannable in under half a second.
-- **Keyboard-first, instantaneous feedback:** Every frequent workflow action is reachable from the keyboard (`Cmd/Ctrl+K`, single-key shortcuts, roving focus) with snappy `120ms–180ms` transitions and optimistic UI updates.
+### Color
 
-## 2. Color tokens and dual-theme system
+Use semantic tokens rather than raw color values in components. This table is the reference for `site/src/styles/global.css` and future app implementations.
 
-All surfaces define semantic CSS custom properties on `:root` (`data-theme="dark"` and `data-theme="light"`). Components never reference raw hex codes directly.
+| Token                  | Light     | Dark      | Role                                   |
+| ---------------------- | --------- | --------- | -------------------------------------- |
+| `--owl-canvas`         | `#fbfbfc` | `#101012` | Page background                        |
+| `--owl-surface`        | `#ffffff` | `#19191c` | Cards, drawers, menus                  |
+| `--owl-sidebar`        | `#f5f5f7` | `#151517` | Navigation and inset work surfaces     |
+| `--owl-surface-hover`  | `#eeeef1` | `#252529` | Hover and selected navigation          |
+| `--owl-border`         | `#e1e1e6` | `#303036` | Decorative hairlines                   |
+| `--owl-border-strong`  | `#85858e` | `#767680` | Input outlines and selected Cards      |
+| `--owl-ink`            | `#18181c` | `#f1f1f3` | Titles and main text                   |
+| `--owl-muted`          | `#50505b` | `#b3b3bd` | Secondary text                         |
+| `--owl-subtle`         | `#646470` | `#9a9aa6` | Labels, counts, timestamps             |
+| `--owl-accent`         | `#0f766e` | `#5bc9b9` | Brand, primary CTA, focus, running dot |
+| `--owl-accent-hover`   | `#0b625b` | `#7bdbcd` | Primary CTA hover                      |
+| `--owl-accent-ink`     | `#ffffff` | `#121414` | Text on primary CTA                    |
+| `--owl-warning`        | `#86500d` | `#f0be74` | Blocking Gate ink and glyph            |
+| `--owl-warning-soft`   | `#fff5e4` | `#302416` | Blocking Gate wash                     |
+| `--owl-warning-border` | `#e2c38d` | `#6b5031` | Decorative Gate separation             |
+| `--owl-info`           | `#365d93` | `#9cbbec` | Review icon                            |
+| `--owl-danger`         | `#a52530` | `#ff9ca5` | Error and destructive actions          |
 
-### Core surface and ink tokens
+Keep headings, labels, checkmarks, navigation, and ordinary links neutral. In the app, use one teal primary action per view; on the public site, calls to action use an ink pill so teal stays reserved for brand, focus, and live state. Use neutral outlined or quiet controls for secondary actions. Encode status with shape and text as well as color. The site opens in light and remembers an explicit choice. The embedded app starts with the system theme and offers `System`, `Light`, and `Dark`.
 
-| Token                  | Dark (*Nocturnal Watch*)      | Light (*Mineral Paper*) | Usage                                             |
-| ---------------------- | ----------------------------- | ----------------------- | ------------------------------------------------- |
-| `--owl-canvas`         | `#0b1110`                     | `#f7faf9`               | Page and app shell background                     |
-| `--owl-sidebar`        | `#0f1715`                     | `#f1f5f3`               | Navigation rail, secondary panels, code chrome    |
-| `--owl-surface`        | `#131d1a`                     | `#ffffff`               | Cards, modals, elevated sheets, interactive demos |
-| `--owl-surface-raised` | `#182522`                     | `#f9fbfa`               | Hover cards, popovers, command palette            |
-| `--owl-surface-hover`  | `#1d2c28`                     | `#edf4f1`               | Interactive row and button hover state            |
-| `--owl-border`         | `rgba(214, 225, 221, 0.10)`   | `#d6e1dd`               | Default `1px` structural hairline                 |
-| `--owl-border-strong`  | `rgba(214, 225, 221, 0.22)`   | `#83978f`               | Active inputs, focused cards, strong dividers     |
-| `--owl-ink`            | `#eef5f2`                     | `#13201c`               | Primary headings and body text                    |
-| `--owl-muted`          | `#9ab0a8`                     | `#3a4b45`               | Secondary descriptions and metadata               |
-| `--owl-subtle`         | `#6e857d`                     | `#586a63`               | Captions, timestamps, placeholders, muted icons   |
-| `--owl-accent`         | `#2dd4bf`                     | `#0f766e`               | Primary CTA, focus rings, active Agent pulse      |
-| `--owl-accent-hover`   | `#5eead4`                     | `#0b5f59`               | Primary CTA hover                                 |
-| `--owl-accent-ink`     | `#071714`                     | `#ffffff`               | Text/icon placed directly on `--owl-accent`       |
-| `--owl-accent-soft`    | `rgba(45, 212, 191, 0.12)`    | `#dff4ef`               | Selected states, soft highlight pills             |
-| `--owl-accent-border`  | `rgba(45, 212, 191, 0.34)`    | `#99d5cc`               | Accent pills, active focus borders                |
+### Type
 
-### Semantic status tokens
+Use locally served Geist Variable for interface and prose, and Geist Mono Variable for identifiers, paths, shell input, counters, and timestamps. Use tabular figures on changing counts. Prefer locale-native system fallback (PingFang SC / Microsoft YaHei / Noto Sans CJK SC for Simplified Chinese, Hiragino Sans / Yu Gothic / Noto Sans CJK JP for Japanese). In CJK, set heading tracking to `0` and line-height to `1.18` or `1.2`; let prose and labels wrap naturally.
 
-| Token                  | Dark (*Nocturnal Watch*)      | Light (*Mineral Paper*) | Domain meaning                                   |
-| ---------------------- | ----------------------------- | ----------------------- | ------------------------------------------------ |
-| `--owl-success`        | `#34d399`                     | `#067647`               | `done`, online Machine/Agent, passed checks      |
-| `--owl-success-soft`   | `rgba(52, 211, 153, 0.12)`    | `#ecfdf3`               | Success badge fill                               |
-| `--owl-warning`        | `#fbbf24`                     | `#b45309`               | `blocked` Blocking Gate attention beacon         |
-| `--owl-warning-soft`   | `rgba(251, 191, 36, 0.12)`    | `#fff8e1`               | Blocking Gate card tint and decision bar         |
-| `--owl-warning-border` | `rgba(251, 191, 36, 0.34)`    | `#dfc477`               | Blocking Gate left accent hairline               |
-| `--owl-info`           | `#60a5fa`                     | `#175cd3`               | `review`, informational handoff notices          |
-| `--owl-info-soft`      | `rgba(96, 165, 250, 0.12)`    | `#eff6ff`               | Review pill fill                                 |
-| `--owl-danger`         | `#f87171`                     | `#b42318`               | Irrecoverable failure, revocation, destructive   |
-| `--owl-danger-soft`    | `rgba(248, 113, 113, 0.12)`   | `#fff1f0`               | Error banner fill                                |
+| Role                | Size / line-height                   | Weight | Tracking  |
+| ------------------- | ------------------------------------ | ------ | --------- |
+| Landing display     | `clamp(42px, 6.4vw, 96px)` / `.98`   | `640`  | `-.048em` |
+| Section heading     | `clamp(30px, 3.6vw, 52px)` / `1.06`  | `640`  | `-.04em`  |
+| View / drawer title | `18–20px` / `1.25`                   | `620`  | `-.025em` |
+| Public prose        | `16–18px` / `1.55`                   | `420`  | `0`       |
+| Card / UI text      | `13–14px` / `1.4`                    | `500`  | `0`       |
+| Label / metadata    | `12px` / `1.4`                       | `520`  | `0`       |
+| Compact identifier  | `11px` / `1.35`                      | `500`  | `0`       |
 
-### Theme resolution contract
+### Geometry and motion
 
-- **Public site (`site/`):** Defaults to `dark` unless the user has explicitly persisted a choice in `localStorage` (`owlspace-theme`). Provides a one-click header toggle with zero flash of wrong theme (using a small CSP-compliant external init script or deterministic CSS fallback without inline `'unsafe-inline'`).
-- **Embedded PWA:** Supports `system`, `dark`, and `light`, defaulting to `system` (`prefers-color-scheme`) with instant switching and persisted user preference.
-- **Contrast floor:** Primary text maintains at least `7:1` contrast (WCAG AAA target); secondary metadata, labels, and interactive borders maintain at least `4.5:1` / `3:1` (WCAG AA).
+- Use a `4px` rhythm (`4, 8, 12, 16, 24, 32, 48, 64, 96`). Use `6px` radius for small controls and Agent marks, `8px` for Cards and menus, and `12–16px` for frames and dialogs. Only human avatars, dots, and true pills are circular.
+- Keep Cards flat with `1px` separation. Elevate the workspace preview in light with `0 12px 32px rgba(24,24,28,.07), 0 2px 6px rgba(24,24,28,.04)`; in dark use a hairline and `0 12px 32px rgba(0,0,0,.2)`. Reserve further shadows for floating UI, not every nested surface.
+- Hover/focus color changes take `120ms`; layout transitions, when useful, take up to `180ms` (`cubic-bezier(.2,0,0,1)`). In the app, a running Agent dot pulses every `2s` for three cycles, then stays solid. Remove motion under reduced-motion preferences.
+- Draw icons on a `16px` or `20px` viewBox, generally at `14–16px` with `1.5px` strokes. Pair icons with a label, or supply an accessible name for icon-only controls.
 
-## 3. Typography and multi-script legibility
+| Column category | Icon                                    |
+| --------------- | --------------------------------------- |
+| Backlog         | Dashed circle                           |
+| Ready           | Open circle                             |
+| Active          | Part-filled circle in neutral ink       |
+| Blocked         | Amber hexagon with pause bars           |
+| Review          | Ring with inner disk in semantic blue   |
+| Done            | Neutral filled circle with check cutout |
+| Cancelled       | Ring with an X in muted ink             |
 
-Bundle variable fonts locally (never load fonts from third-party CDNs) to preserve strict CSP and zero-telemetry guarantees:
+## Components
 
-- **Primary UI & display sans (`--font-sans`):** `"Geist Variable", "PingFang SC", "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Yu Gothic", "Noto Sans CJK SC", "Noto Sans CJK JP", "Microsoft YaHei", ui-sans-serif, system-ui, sans-serif`.
-- **Technical monospace (`--font-mono`):** `"Geist Mono Variable", "SFMono-Regular", Consolas, ui-monospace, monospace` — used exclusively for Card IDs (`OPS-142`), `space://` paths, CLI commands, `cron` expressions, Machine IDs, versions (`v4`), and latency/counters.
-- **Numeric discipline:** Apply `font-variant-numeric: tabular-nums` to column counts, timestamps, quota meters, pricing figures, and activity revisions so live updates never jitter layout.
+The React primitives in [`site/src/components/ui/`](site/src/components/ui/) take labels, state, content slots, and callbacks as props. The tokens and component CSS travel with them; page composition, fixture data, and copy stay outside the library. Site previews use the same `Card`, `Column`, `AppShell`, `Sidebar`, `TopBar`, `Avatar`, `AgentBadge`, `Pill`, `StatusIcon`, `BlockingGate`, `Kbd`, `Button`, and `CodeBlock` primitives as the app patterns below.
 
-### Type scale
+| Component       | Sizing and treatment                                                                                                                                                                                                                                                                                                                  |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Button          | `36px` app / `44px` marketing minimum height, `12–16px` inline padding, and `6–8px` radius. Primary is teal, secondary outlined, quiet borderless, and decision outlined in amber inside a Gate. Use a verb and an optional icon. Disabled controls remain readable; pending controls preserve their width and label what is pending. |
+| Input           | `36px` minimum height, `8px` inline padding, `6px` radius, strong outline and visible label. Associate inline help and errors with the field; keep the entered value.                                                                                                                                                                 |
+| Badge / pill    | `20–24px` minimum height, `6px` inline padding, neutral fill by default. Use text for meaning. Identifiers normally need no container.                                                                                                                                                                                                |
+| Person / Agent  | `20px` identity mark in compact rows; `28–32px` in pickers. Circle with initials or photo for a person; `6px` square with initials or a runtime glyph for an Agent. Place its `6px` state dot on the lower-right corner; ready is a quiet solid dot, offline is hollow, running is teal. Put the name beside the shape.               |
+| Card            | Surface, `1px` hairline, `8px` radius, `10–12px` padding. Order: identifier, title, optional decision or dependency, then assignee. Let titles wrap; preserve full names in detail. Selected Cards use a strong neutral border.                                                                                                       |
+| Column          | `256–304px` app track, `12px` gap; public previews can compress to `160–200px`. A `32px` header holds status, name, and count. Use a vertically stacked list on the common Board surface; do not frame every Column.                                                                                                                  |
+| App shell       | Sidebar slot plus a flexible content pane. `TopBar` takes breadcrumb/context and optional actions; `Sidebar` owns the inline-end divider. Preview may compress its rail to `168px`.                                                                                                                                                   |
+| Code block      | Toolbar with label and optional action over a same-origin mono code surface. Command lines stay LTR, include an unselectable prompt, and can scroll independently.                                                                                                                                                                    |
+| Key hint        | `20px` height, mono text and `4px` radius. Use one capsule per shortcut and preserve key order in RTL.                                                                                                                                                                                                                                |
+| Menu            | `8px` outer radius, `4px` inset, rows at least `32px` high. Use arrow and Escape handling for action menus; disclosure lists of links follow normal Tab order. Restore trigger focus on dismissal.                                                                                                                                    |
+| Command palette | `min(560px, viewport minus 32px)` dialog. Place search above results, group actions by scope, show shortcuts beside labels. `Cmd/Ctrl+K` opens it; arrows select, Enter activates, Escape restores focus.                                                                                                                             |
+| Toast           | `320px` target width, `12px` padding, one sentence and optional recovery action. Announce routine confirmation politely; keep actionable failures available inline after the toast disappears.                                                                                                                                        |
 
-| Role              | Size / Line-height                      | Weight | Tracking   | Usage                                                   |
-| ----------------- | --------------------------------------- | ------ | ---------- | ------------------------------------------------------- |
-| Display Hero      | `clamp(2.25rem, 5vw, 3.75rem)` / `1.06` | `600`  | `-0.035em` | Landing page H1 (`max-width: 18ch` Latin, balanced CJK) |
-| Section Heading   | `clamp(1.5rem, 3vw, 2.25rem)` / `1.15`  | `580`  | `-0.025em` | Landing section titles                                  |
-| App View Title    | `1.125rem` (`18px`) / `1.3`             | `580`  | `-0.015em` | Board title, Fleet title, Settings header               |
-| Card Title        | `0.875rem` (`14px`) / `1.4`             | `520`  | `-0.005em` | Kanban card title and list row title                    |
-| Body Copy         | `0.9375rem` (`15px`) / `1.6`            | `420`  | `0`        | Landing prose, Card descriptions, Markdown comments     |
-| Compact UI / Meta | `0.75rem` (`12px`) / `1.35`             | `480`  | `0.01em`   | Column headers, badges, dependency chips, timestamps    |
-| Micro Mono / ID   | `0.6875rem` (`11px`) / `1.2`            | `500`  | `0.02em`   | Card IDs, `space://` badges, keyboard hint caps         |
+An open **Blocking Gate** has a `2px` amber leading rule, warning surface, named decision owner, a question, and explicit resolution. Put the question and action in Card detail and the inbox; show a short amber cue on the Board. Keep a waiting dependency neutral and name the prerequisite. The [handoff contract](spec/04-kanban-state-machine-and-handoffs.md#human-notifications-and-gates) owns legal destinations and the authority to resolve.
 
-### Multi-script adjustments (`zh`, `ja`, `pt-br`, `es`)
+### Empty, loading, and error states
 
-- Relax negative letter-spacing (`letter-spacing: -0.01em` or `0`) and slightly increase line-height (`+0.08`) under `:lang(zh)` and `:lang(ja)` so dense CJK glyphs stay crisp and never crowd.
-- Avoid fixed-width buttons or clipped single-line tabs that overflow under longer Spanish (`es`) and Brazilian Portuguese (`pt-br`) labels (typically 20–35% longer than English). Allow graceful wrapping or responsive grid tracks.
+- **Empty:** Name what is empty and why. Offer one relevant action when available; an empty Column needs only a quiet message. Keep filtered-out results distinct from a new Board.
+- **Loading:** Preserve pane geometry with static neutral placeholders. Mark the loading region busy and keep stale results readable while refreshing; do not flash an empty state.
+- **Error / conflict:** Show the affected item, what was saved if known, and the next safe action. Keep drafts, provide retry or compare where applicable, and avoid rolling back unrelated UI. Announce a meaningful status change once.
 
-## 4. Layout, spacing, and elevation
+## App patterns
 
-- **Base grid:** `4px` spatial rhythm (`4, 8, 12, 16, 24, 32, 48, 64, 96`).
-- **Corner radii:** Sharp-modern geometry—`6px` (`--radius-sm`) for buttons, badges, and inputs; `10px` (`--radius-md`) for Kanban cards and bento tiles; `14px` (`--radius-lg`) for modal sheets, command palette, and hero showcase frames.
-- **Elevation model:** Never rely on muddy black drop shadows in dark mode. Differentiate layers via `--owl-canvas -> --owl-sidebar -> --owl-surface -> --owl-surface-raised`, crisp `1px solid var(--owl-border)`, and an optional subtle `1px` top inner highlight (`inset 0 1px 0 rgba(255, 255, 255, 0.04)`) on dark elevated panels.
-- **App shell proportions:** Collapsible `232px` left navigation rail (Workspace switcher, Boards, Schedules & Triggers, Fleet, Space Files, Inbox with unread count), `48px` top command bar (breadcrumbs, quick filter pills, `Cmd+K` trigger, compact Fleet pulse indicator), and horizontally scrolling Kanban columns (`304px–320px` fixed column width on desktop; single-column swipeable view on mobile).
-- **Landing page proportions:** Centered `max-width: 1180px` container with generous vertical rhythm (`96px–128px` between major sections) and clean `1px` hairline section grids.
+- **Shell:** `224px` navigation rail and `48px` top bar. Group Boards separately from Inbox, Fleet, Schedules & Triggers, and Space Files. Use breadcrumbs and local action groups in the top bar. Collapse the sidebar below `960px` to a menu or rail; never compress labels into unreadable columns.
+- **Board and Card detail:** Scroll Columns horizontally with fixed tracks; keep headings aligned. Offer keyboard actions for moves, assignment, and selection. Use a `320–360px` inspector when the Board has room, otherwise a drawer or separate detail view. Lead with status and title; a Gate precedes properties, dependencies, artifacts, then discussion and chronological activity. Keep mutable comments distinguishable from activity.
+- **Inbox:** Show sender identity, subject, scope, and time in rows. An unread dot is neutral; reserve amber for an open Gate. Link to its Card and place the decision where it can be read in context.
+- **Fleet:** List Machines with presence, runtime names, and attached Workspaces. Group by Machine, keep Agent and Machine identity distinct, and show last-seen time when presence is uncertain.
+- **Schedules & Triggers:** Put timing or event predicate, target, and next or last run in separate fields. Show ordered targets in the configuration and the actual selected target in run history. Human approval gets a decision treatment only when required.
+- **Space Files:** Show file name, explicit version, author, and date in rows. Use mono for paths and version references and show conflict recovery inline.
+- **Cloud consoles:** Billing and admin inherit the same tokens and form, table, notice, and empty-state rules. Display numerical comparisons with tabular figures; reserve warning and danger for actual operational states. Render only the actions available to the current caller.
 
-## 5. OwlSpace signature domain grammar
+## Marketing composition and copy voice
 
-These visual patterns make OwlSpace immediately recognizable as a human-and-agent coordination instrument rather than a generic issue tracker:
+Use a centered canvas up to `1280px` wide with `16–32px` gutters; large screens get larger type and product, not wider text. The header is a sticky bar: brand at inline start, three anchors centered, quiet language/theme/GitHub icons and one ink pill CTA at inline end; it gains a blurred canvas and hairline only after scrolling. The hero is left-aligned: an availability chip, the display headline, then the subline and actions on one row, followed by the full-width interactive board. Each later section pairs a heading block (label and heading at inline start, short text at inline end) with one wide stage: a `20px`-radius inset panel holding enlarged app fragments (zoom `1.12` from `1280px`, `1.2` from `1680px`). End with a centered closing call to action. On narrow screens, stack text above the stage and scroll board tracks inside their own region.
 
-### 5.1 Human vs Agent identity grammar
+Marketing motion explains state change, and every animation is removed under reduced-motion preferences:
 
-- **Human principals:** Circular avatar (`border-radius: 9999px`) with initials or photo.
-- **Agent principals:** Squircle badge (`border-radius: 6px`) carrying a compact runtime mark (Claude Code, Codex, OpenClaw, Antigravity, Agent Foundation, or OwlSpace Flow) and a status dot:
-  - **Active / executing run:** `--owl-accent` (`#2dd4bf` / `#0f766e`) with a subtle `2s` breathing ring (disabled under `prefers-reduced-motion`).
-  - **Online / ready:** Solid `--owl-success`.
-  - **Offline / paused:** Muted `--owl-subtle` hollow ring.
+- **Entrance:** hero chip, headline, and lede rise with a `10px` blur over `900ms`, staggered `80–220ms`; the board tilts in from `18deg` and flattens on scroll where scroll-driven animation is supported.
+- **Demo:** the board replays approval and pickup on an `8s` loop while visible and stops permanently on the first pointer or key interaction. Cards settle into their new Column over `420ms`.
+- **Reveal:** below-the-fold groups fade and rise `28px` once when they enter the viewport.
+- **Live state:** a running Agent card shows a moving teal scan line, a live Machine a beacon dot, and a dependency a flowing dashed link. Ambient tint is limited to one faint teal and amber wash behind the hero and closing call to action.
 
-### 5.2 Seven-category Kanban status icons
+Lead with the user's next action or what changes in their work. Write one idea per sentence, keep the hero subline below roughly 30 English words, and link to the spec for mechanics. Use operational language people outside engineering recognize: brief, report, decision, handoff. Label illustrative screens and planned capabilities honestly.
 
-Every Column maps to one of the seven semantic categories from [spec/04](spec/04-kanban-state-machine-and-handoffs.md), represented by crisp `14×14` geometric vector icons (stroke `1.5px`):
+| Do                                                    | Avoid                                                        |
+| ----------------------------------------------------- | ------------------------------------------------------------ |
+| “When an agent needs a decision, it pauses and asks.” | “Deterministic dispatch with revision-fenced orchestration.” |
+| “Attach the exact draft someone should review.”       | “Share ChecksumSHA256-verified artifact payloads.”           |
+| Show a person and an agent on the same Board.         | Use teal headings or decorate every word with a badge.       |
 
-| Category    | Icon geometry                        | Color token      |
-| ----------- | ------------------------------------ | ---------------- |
-| `backlog`   | Dashed circle                        | `--owl-subtle`   |
-| `ready`     | Open circle                          | `--owl-muted`    |
-| `active`    | Half-filled / arc-progress circle    | `--owl-accent`   |
-| `blocked`   | Amber hexagon / pause gate glyph     | `--owl-warning`  |
-| `review`    | Three-quarter circle / eye-ring      | `--owl-info`     |
-| `done`      | Filled check circle                  | `--owl-success`  |
-| `cancelled` | Slashed / X muted circle             | `--owl-subtle`   |
+## Accessibility and internationalization
 
-### 5.3 Blocking Gate attention beacon
-
-- Dependency waiting (`ready` card waiting on unfinished `blocked_by` prerequisites) uses a quiet monochrome chip (`Blocked by 2`)—no alarm color.
-- An open **Blocking Gate** (`blocked`) receives a `2px` left hairline in `--owl-warning`, a subtle `--owl-warning-soft` header wash, and an inline human decision strip (`Resolve -> Ready`, `Backlog`, `Cancel`) directly inside the Card header and Inbox item so decisions take one click.
-
-### 5.4 Dependencies, comments, activity, and Space Files
-
-- **Dependencies:** Compact chips showing prerequisite IDs and status glyphs; hovering or opening a Card reveals its immediate upstream/downstream DAG mini-map and `on_cancel` mode (`resolved` vs `done_only`).
-- **Activity vs Comments:** Immutable `card_activity` workflow ticks render as compact single-line `12px` timeline rows; editable `card_comments` and handoffs render as full bordered Markdown cards with `edited` indicator, `space://` artifact pills (showing immutable version tag `v3`), and author human/Agent badge.
-- **Fleet pulse strip:** Quiet monospace summary (`MacBook Pro · 2 agents · 14ms`, `Linux VPS · 1 agent`) showing online presence and attached Workspace pills at a glance.
-
-## 6. Interaction, motion, and accessibility
-
-- **Command palette & shortcuts:** `Cmd/Ctrl+K` opens global search and actions; single-key shortcuts (`C` new card, `J`/`K` move selection, `S` change status, `A` assign human or Agent, `G` then `B`/`F`/`I` jump to Board/Fleet/Inbox) are active whenever focus is outside text inputs, with a `?` shortcut sheet.
-- **Motion discipline:** `120ms cubic-bezier(0.2, 0, 0, 1)` for hover/press/popover open; `180ms` for drawers and column transitions. Zero spring bounce, zero decorative page-load curtains. Respect `@media (prefers-reduced-motion: reduce)` everywhere by disabling pulses and collapsing transitions to instant state changes.
-- **Keyboard & screen-reader accessibility:** Every interactive control uses native semantic HTML (`button`, `a`, `dialog`, `tablist`), visible `2px` `--owl-accent` focus rings (`:focus-visible`), full keyboard navigation for Kanban card moves (never drag-only), and proper `aria-live="polite"` regions for live invalidation and gate alerts.
-
-## 7. Multilingual public site (`site/`) architecture and SEO
-
-The public website lives open-source under `site/` in `owlfoundry/owlspace` (BSD-3-Clause, decoupled from `owlspace-server` and never embedded in self-hosted binaries):
-
-- **Stack:** Astro static output (`output: "static"`, `inlineStylesheets: "never"`, `assetsInlineLimit: 0`) with **React 19 islands** (`@astrojs/react`) strictly for interactive product demos, **Tailwind CSS 4**, strict TypeScript, strict `Content-Security-Policy` without `'unsafe-inline'`, and **zero telemetry in open-source builds**. Using Astro + React 19 + Tailwind CSS 4 delivers zero-JS static HTML for multilingual SEO while sharing exact CSS tokens and UI component primitives with the React 19 + Tailwind CSS 4 embedded PWA.
-- **Cloud assembly:** `owlspace-cloud` deploys the pinned `site/dist` output to `owlspace.app` via Cloudflare Workers Static Assets alongside `/app/*`, `/billing/*`, and `/admin/*`, keeping private analytics (`/ingest/*`) strictly inside `owlspace-cloud`'s deployment layer.
-
-### Launch locales and URL structure
-
-| Locale  | Language           | URL prefix | `<html lang>` | Notes                                        |
-| ------- | ------------------ | ---------- | ------------- | -------------------------------------------- |
-| `en`    | English (default)  | `/`        | `en`          | Canonical default (`hreflang="x-default"`)   |
-| `zh`    | 简体中文           | `/zh/`     | `zh-CN`       | Idiomatic Simplified Chinese developer copy  |
-| `ja`    | 日本語             | `/ja/`     | `ja`          | Natural Japanese engineering terminology     |
-| `pt-br` | Português (Brasil) | `/pt-br/`  | `pt-BR`       | Natural Brazilian Portuguese developer copy  |
-| `es`    | Español            | `/es/`     | `es`          | Neutral international Spanish developer copy |
-
-- **Type-safe i18n dictionary:** Keep one strictly typed TypeScript translation schema (`site/src/i18n/schema.ts` + per-locale modules) so TypeScript fails the build if any locale misses a key. Never use machine-literal word-for-word translation; keep technical product nouns (`OwlSpace`, `OwlSpace Flow`, `BYOA`, `Kanban`, `Blocking Gate`, `Space Files`, `MCP`, `CLI`, `DAG`) consistent across locales.
-- **Technical SEO & social sharing (X/Twitter ready):**
-  - Emit complete `<link rel="canonical">`, full bidirectional `<link rel="alternate" hreflang="...">` cluster + `x-default`, localized `<title>` and `<meta name="description">`, Open Graph (`og:title`, `og:description`, `og:image`, `og:locale`), Twitter summary large image (`twitter:card="summary_large_image"`), localized `sitemap-index.xml`, `robots.txt`, and `SoftwareApplication` JSON-LD structured data.
-  - Keep a crisp language switcher in the header and footer that navigates to the exact equivalent route in the chosen locale.
-
-### Canonical URL path architecture (Cloud vs Self-Host)
-
-| Surface                  | Cloud (`owlspace.app`)                                                | Self-Host (`space.example.com`)                        |
-| ------------------------ | --------------------------------------------------------------------- | ------------------------------------------------------ |
-| Default landing (`en`)   | `/`                                                                   | *(not served)*                                         |
-| Localized landing        | `/zh/`, `/ja/`, `/pt-br/`, `/es/`                                     | *(not served)*                                         |
-| App entry & PWA scope    | `/app/` (`id`/`start_url`/`scope`)                                    | `/` (`id`/`start_url`/`scope`)                         |
-| Workspace / Board route  | `/app/{org}/{ws}/boards/{board}`                                      | `/{ws}/boards/{board}` (single fixed Organization)     |
-| Auth & onboarding pages  | `/app/invite/{token}`                                                 | `/setup`, `/invite/{token}`, `/reset-password/{token}` |
-| Cloud consoles (private) | `/billing/orgs/{id}`, `/admin/*`                                      | *(not present)*                                        |
-| APIs & webhooks          | `/api/browser/v1/*`, `/api/machine/v1/*`, `/api/cloud/*`, `/ingest/*` | `/api/browser/v1/*`, `/api/machine/v1/*`               |
-
-### Landing page information architecture (Cloud Coming Soon, no waitlist)
-
-1. **Top navigation:** OwlFoundry/OwlSpace mark + wordmark, concise anchors (`How it works`, `Architecture`, `Self-Host & Cloud`, `Spec`), language switcher (`EN / 中文 / 日本語 / PT-BR / ES`), dark/light toggle, and `GitHub` CTA (once Cloud launches, signed-in visitors see a Linear/Vercel-style `Open App ->` `/app/` button driven by a non-secret boolean UI hint cookie rather than force-redirecting `/` away from public pages).
-2. **Hero + interactive live board preview:** Clear positioning headline + honest status pill (`Open Source · Cloud Coming Soon`) + primary CTAs (`Explore on GitHub`, `Read Architecture Spec`) directly above an **interactive miniature OwlSpace workspace** where visitors can click cards, watch an Agent transition a task, resolve an amber Blocking Gate, inspect a `blocked_by` dependency, and view the live Machine Fleet bar.
-3. **Core value Bento grid (interactive UI slices):**
-   - Bring Your Own Agent across machines (unified multi-profile `owlspace daemon`, Claude Code / Codex / OpenClaw / Agent Foundation).
-   - Active Kanban coordination (7 Linear-aligned categories, `blocked_by` DAG, Blocking Gates, ordered fallback chains like `[OwlSpace Flow, Local Agent]`).
-   - Space Files (`space://` versioned artifacts with direct presigned transfer) & Card content version diffs.
-   - Composable auth & Zero-telemetry self-host (single-org standalone with built-in email/password + batch role invite links, or OwlAuth OAuth/OIDC).
-4. **CLI & developer ergonomics strip:** Copyable real commands (`owlspace enroll`, `owlspace daemon reload`, `owlspace integrate install`, `owlspace card`, `owlspace fs pull`) rendered in crisp dark terminal chrome.
-5. **Self-Host vs OwlSpace Cloud (`Coming Soon`):** Clean side-by-side comparison—**Self-Host** (open source, single-organization standalone, zero telemetry, direct CTAs to GitHub and the Architecture Spec) alongside **OwlSpace Cloud** (managed B2B multi-organization hosting, OwlSpace Flow, Cloudflare edge + R2, clearly badged **Coming Soon** without premature dollar prices or fake waitlist forms).
-6. **Footer:** Links to GitHub, Architecture Spec, OwlFoundry (`owlfoundry.org`), OwlAuth, license clarity (AGPLv3 server / BSD-3-Clause CLI, client, types, site), and locale links.
+- Target WCAG AA: text at least `4.5:1`, essential graphical controls and focus at least `3:1` against adjacent colors. Decorative separators may be quieter. Do not rely on color to communicate status or selection.
+- Use a `2px` focus outline with a `2px` offset, native controls, a logical heading order, and `44px` public navigation/control targets where practical. Keep horizontal board scrolling keyboard reachable and focus visible. Dragging has a keyboard alternative. Global single-key shortcuts are optional and inactive inside inputs.
+- Keep headings and button labels flexible. Preserve reading order at `375px` and under zoom; never force document-wide horizontal scroll for a Board or command. Give localized strings their own types and reserve names, code, and identifiers for shared data. Treat CJK wrapping and Portuguese/Spanish label expansion as layout inputs.
+- For `zh-CN`, `zh-TW`, `ja`, and `ko`, use `0` heading tracking and `1.2` line-height; choose a regional CJK sans fallback as defined in `tokens.css`. Taiwan uses PingFang TC / Microsoft JhengHei / Noto Sans CJK TC. Korean uses Apple SD Gothic Neo / Malgun Gothic / Noto Sans KR (or Noto Sans CJK KR), with `word-break: keep-all` and balanced display wrapping. Let French and German running text hyphenate using the document `lang`; keep headings, the hero, and controls unhyphenated, and test long labels at mobile widths.
+- Arabic sets `dir="rtl"` on the page and uses a local Noto Sans Arabic variable font. Use `1.7` body line-height, `1.33` for display and `1.35` for section headings; disable negative tracking. Use `start`/`end` alignment and logical margins, padding, borders, radii, and insets. The rail and first Board Column move to inline start. Mirror direction-of-travel arrows only; logos, checkmarks, status shapes, and code are unchanged. Use isolated LTR spans for Card IDs, filenames, `space://` paths, and version tokens, and direction-isolated Latin names in mixed copy. Shell commands have an explicit LTR block; western digits are acceptable.

@@ -48,6 +48,7 @@ Contact [OwlFoundry](https://github.com/owlfoundry) for commercial licensing of 
 
 - [Architecture specification](spec/README.md)
 - [Design system](DESIGN.md)
+- [Public site: development, locales, and deployment](site/README.md)
 - [Contributing](CONTRIBUTING.md)
 - [Engineering standards](DEVELOPMENT.md)
 - [Security policy](SECURITY.md)

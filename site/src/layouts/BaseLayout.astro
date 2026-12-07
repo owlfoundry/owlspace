@@ -1,7 +1,7 @@
 ---
 import "../styles/global.css";
 import {
-  LOCALE_META,
+  localeMeta,
   LOCALES,
   localeUrl,
   type Locale,
@@ -15,7 +15,7 @@ interface Props {
 }
 
 const { locale, copy, noindex = false } = Astro.props;
-const meta = LOCALE_META[locale];
+const meta = localeMeta(locale);
 const canonical = localeUrl(locale);
 const ogImage = "https://owlspace.app/og-image.png";
 
@@ -23,7 +23,7 @@ const jsonLd = {
   "@context": "https://schema.org",
   "@type": "SoftwareApplication",
   name: "OwlSpace",
-  applicationCategory: "DeveloperApplication",
+  applicationCategory: "BusinessApplication",
   operatingSystem: "macOS, Linux, Windows, Web",
   url: canonical,
   inLanguage: meta.htmlLang,
@@ -38,11 +38,14 @@ const jsonLd = {
 ---
 
 <!doctype html>
-<html lang={meta.htmlLang} data-theme="dark">
+<html lang={meta.htmlLang} dir={meta.dir} data-theme="light">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <script is:inline src="/theme-init.js"></script>
+    {locale === "en" && !noindex && (
+      <script is:inline src="/locale-init.js"></script>
+    )}
     <title>{copy.meta.title}</title>
     <meta name="description" content={copy.meta.description} />
     {noindex && <meta name="robots" content="noindex, nofollow" />}
@@ -52,7 +55,7 @@ const jsonLd = {
       LOCALES.map((code) => (
         <link
           rel="alternate"
-          hreflang={LOCALE_META[code].hreflang}
+          hreflang={localeMeta(code).hreflang}
           href={localeUrl(code)}
         />
       ))}
@@ -85,7 +88,7 @@ const jsonLd = {
       />
     )}
   </head>
-  <body class="bg-owl-canvas text-owl-ink antialiased">
+  <body>
     <slot />
   </body>
 </html>

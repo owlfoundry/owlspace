@@ -3,6 +3,7 @@ import react from "@astrojs/react";
 import sitemap from "@astrojs/sitemap";
 import tailwindcss from "@tailwindcss/vite";
 import { defineConfig } from "astro/config";
+import { LOCALES, localeMeta } from "./src/i18n/schema.ts";
 
 function resolveContentLastMod() {
   try {
@@ -30,7 +31,7 @@ export default defineConfig({
   },
   i18n: {
     defaultLocale: "en",
-    locales: ["en", "zh", "ja", "pt-br", "es"],
+    locales: [...LOCALES],
     routing: {
       prefixDefaultLocale: false,
     },
@@ -46,13 +47,9 @@ export default defineConfig({
     sitemap({
       i18n: {
         defaultLocale: "en",
-        locales: {
-          en: "en",
-          zh: "zh-CN",
-          ja: "ja",
-          "pt-br": "pt-BR",
-          es: "es",
-        },
+        locales: Object.fromEntries(
+          LOCALES.map((code) => [code, localeMeta(code).hreflang]),
+        ),
       },
       namespaces: {
         news: false,
