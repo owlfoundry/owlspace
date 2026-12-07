@@ -9,6 +9,7 @@ import type { DemoCardKey, DemoColumn, SiteCopy } from "../i18n/schema";
 import { DemoAgent } from "./DemoAgent";
 import { DemoIcon, DemoPerson } from "./DemoVisuals";
 import { RotateIcon } from "./Icons";
+import { RuntimeDock } from "./RuntimeDock";
 import {
   AppShell,
   BlockingGate,
@@ -22,6 +23,7 @@ import {
 import { StatusIcon } from "./ui/StatusIcon";
 import {
   initialScenario,
+  scenarioAgent,
   scenarioColumns,
   scenarioReducer,
   steps,
@@ -49,6 +51,7 @@ const items = {
 const detailId = "demo-card-detail";
 const motionQuery = "(prefers-reduced-motion: reduce)";
 const delay = [800, 2850, 2700, 3150];
+const researchHandoffDelay = 700;
 const flightId = "owl-card-flight";
 
 export function InteractiveWorkspace({ demo }: { demo: SiteCopy["demo"] }) {
@@ -140,10 +143,14 @@ export function InteractiveWorkspace({ demo }: { demo: SiteCopy["demo"] }) {
       return;
     const timer = window.setTimeout(
       () => apply({ type: "tick" }),
-      pressing ? 320 : delay[step],
+      pressing
+        ? 320
+        : step === 3 && !researchDone
+          ? researchHandoffDelay
+          : delay[step],
     );
     return () => window.clearTimeout(timer);
-  }, [visible, playingMotion, pressing, step]);
+  }, [visible, playingMotion, pressing, step, researchDone]);
 
   useLayoutEffect(() => {
     const scroll = board.current;
@@ -281,20 +288,19 @@ export function InteractiveWorkspace({ demo }: { demo: SiteCopy["demo"] }) {
   }
 
   function identity(key: DemoCardKey, column: DemoColumn) {
-    const owner =
-      key === "campaign" && step === 0
-        ? "maya"
-        : key === "outreach" && outreachAssigned
-          ? "scribe"
-          : items[key].owner;
-    return owner === "scribe" || owner === "scout" ? (
+    const agent = scenarioAgent(state, key);
+    const { owner } = items[key];
+    return agent ? (
       <DemoAgent
         demo={demo}
-        agent={owner}
+        agent={agent}
         state={column === "active" ? "running" : "ready"}
       />
     ) : (
-      <DemoPerson demo={demo} person={owner} />
+      <DemoPerson
+        demo={demo}
+        person={owner === "scout" || owner === "scribe" ? "maya" : owner}
+      />
     );
   }
 
@@ -464,6 +470,10 @@ export function InteractiveWorkspace({ demo }: { demo: SiteCopy["demo"] }) {
                       key={key}
                       data-demo-card={key}
                       data-unlocked={key === "report" && researchDone}
+                      data-running-agent={
+                        column === "active" &&
+                        Boolean(scenarioAgent(state, key))
+                      }
                     >
                       <Card
                         identifier={items[key].id}
@@ -651,6 +661,12 @@ export function InteractiveWorkspace({ demo }: { demo: SiteCopy["demo"] }) {
           </p>
         </div>
       </AppShell>
+      <RuntimeDock
+        demo={demo}
+        state={state}
+        onSelect={selectCard}
+        detailId={detailId}
+      />
       <div
         className="demo-pointer-overlay"
         aria-hidden="true"

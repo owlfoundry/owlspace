@@ -170,6 +170,20 @@ export interface SiteCopy {
       researchHandoff: string;
       reportUnlocked: string;
     };
+    runtimeDock: {
+      label: string;
+      logs: Record<
+        | "ready"
+        | "drafting"
+        | "waiting"
+        | "revising"
+        | "outreach"
+        | "reviewing"
+        | "writing"
+        | "handoff",
+        [string, string]
+      >;
+    };
     columns: Record<DemoColumn, string>;
     cards: Record<DemoCardKey, Titled>;
     agent: { ready: string; running: string; offline: string };

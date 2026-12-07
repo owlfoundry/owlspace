@@ -57,6 +57,34 @@ export const fr: SiteCopy = {
         "Validé. La recherche débloque le rapport.",
       ],
     },
+    runtimeDock: {
+      label: "Exécution des agents",
+      logs: {
+        ready: ["Environnement connecté", "En attente d’une tâche"],
+        drafting: [
+          "A pris {campaign} en charge",
+          "Rédige le brief de printemps",
+        ],
+        waiting: [
+          "{campaign} requiert une décision",
+          "Attend la décision de Maya",
+        ],
+        revising: [
+          "Maya a validé la piste",
+          "Révise le brouillon de {campaign}",
+        ],
+        outreach: [
+          "A pris {outreach} en charge",
+          "Prépare le message aux partenaires",
+        ],
+        reviewing: ["Travaille sur {research}", "Relit six notes d’entretien"],
+        writing: ["Poursuit {research}", "Rédige {notes}"],
+        handoff: [
+          "A épinglé {notes} et terminé {research}",
+          "A débloqué {report} pour Nora",
+        ],
+      },
+    },
     columns: {
       ready: "À démarrer",
       active: "En cours",

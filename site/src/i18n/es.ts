@@ -57,6 +57,28 @@ export const es: SiteCopy = {
         "Aprobado. La investigación desbloquea el informe.",
       ],
     },
+    runtimeDock: {
+      label: "Entornos de agentes",
+      logs: {
+        ready: ["Entorno conectado", "A la espera de una tarea"],
+        drafting: ["Tomó {campaign}", "Redacta el plan de primavera"],
+        waiting: [
+          "{campaign} requiere una decisión",
+          "Espera la decisión de Maya",
+        ],
+        revising: [
+          "Maya aprobó el enfoque",
+          "Ajusta el borrador de {campaign}",
+        ],
+        outreach: ["Tomó {outreach}", "Redacta el contacto con socios"],
+        reviewing: ["Trabaja en {research}", "Revisa seis notas de entrevista"],
+        writing: ["Sigue con {research}", "Redacta {notes}"],
+        handoff: [
+          "Fijó {notes}; {research} terminado",
+          "Desbloqueó {report} para Nora",
+        ],
+      },
+    },
     columns: {
       ready: "Por empezar",
       active: "En curso",

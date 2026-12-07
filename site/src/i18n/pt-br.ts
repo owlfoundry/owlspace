@@ -57,6 +57,22 @@ export const ptBr: SiteCopy = {
         "Aprovado. A pesquisa libera o relatório.",
       ],
     },
+    runtimeDock: {
+      label: "Execução dos agentes",
+      logs: {
+        ready: ["Ambiente conectado", "Aguardando uma tarefa"],
+        drafting: ["Assumiu {campaign}", "Redige o plano da primavera"],
+        waiting: ["{campaign} precisa de decisão", "Aguarda a decisão da Maia"],
+        revising: ["Maia aprovou a direção", "Revisa o rascunho de {campaign}"],
+        outreach: ["Assumiu {outreach}", "Redige a abordagem aos parceiros"],
+        reviewing: ["Trabalha em {research}", "Revê seis notas de entrevistas"],
+        writing: ["Segue em {research}", "Redige {notes}"],
+        handoff: [
+          "Fixou {notes}; {research} concluído",
+          "Liberou {report} para Nora",
+        ],
+      },
+    },
     columns: {
       ready: "A fazer",
       active: "Em andamento",

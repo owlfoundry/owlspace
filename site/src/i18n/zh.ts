@@ -58,6 +58,19 @@ export const zh: SiteCopy = {
         "方案已获批，调研完成，周报解锁。",
       ],
     },
+    runtimeDock: {
+      label: "Agent 运行状态",
+      logs: {
+        ready: ["运行环境已连接", "等待任务"],
+        drafting: ["已接手 {campaign}", "起草春季活动方案"],
+        waiting: ["{campaign} 需要人工决策", "等待小满拍板"],
+        revising: ["小满已批准方向", "正在修改 {campaign} 草案"],
+        outreach: ["已接手 {outreach}", "正在起草合作邀约"],
+        reviewing: ["正在处理 {research}", "查阅六份访谈笔记"],
+        writing: ["仍在处理 {research}", "正在撰写 {notes}"],
+        handoff: ["已固定 {notes}，完成 {research}", "已为诺拉解锁 {report}"],
+      },
+    },
     columns: {
       ready: "待开始",
       active: "进行中",

@@ -57,6 +57,28 @@ export const en: SiteCopy = {
         "Approved. Research unlocks the report.",
       ],
     },
+    runtimeDock: {
+      label: "Agent runtimes",
+      logs: {
+        ready: ["Runtime connected", "Waiting for an assignment"],
+        drafting: ["Claimed {campaign}", "Drafting the spring brief"],
+        waiting: [
+          "Opened a Blocking Gate on {campaign}",
+          "Waiting for Maya’s decision",
+        ],
+        revising: [
+          "Maya approved the direction",
+          "Revising the {campaign} draft",
+        ],
+        outreach: ["Claimed {outreach}", "Drafting partner outreach"],
+        reviewing: ["Working on {research}", "Reviewing six interview notes"],
+        writing: ["Still working on {research}", "Writing {notes}"],
+        handoff: [
+          "Pinned {notes}; {research} done",
+          "Unlocked {report} for Nora",
+        ],
+      },
+    },
     columns: {
       ready: "Ready",
       active: "In progress",

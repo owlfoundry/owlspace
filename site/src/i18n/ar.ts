@@ -57,6 +57,22 @@ export const ar: SiteCopy = {
         "تمت الموافقة، والبحث يتيح بدء التقرير.",
       ],
     },
+    runtimeDock: {
+      label: "حالة تشغيل الوكلاء",
+      logs: {
+        ready: ["بيئة التشغيل متصلة", "في انتظار مهمة"],
+        drafting: ["تسلّم {campaign}", "يعدّ موجز حملة الربيع"],
+        waiting: ["تحتاج {campaign} إلى قرار بشري", "ينتظر قرار مايا"],
+        revising: ["وافقت مايا على التوجّه", "يراجع مسودة {campaign}"],
+        outreach: ["تسلّم {outreach}", "يعدّ رسالة إلى الشركاء"],
+        reviewing: ["يعمل على {research}", "يراجع ملاحظات ست مقابلات"],
+        writing: ["يواصل العمل على {research}", "يكتب {notes}"],
+        handoff: [
+          "ثبّت {notes} وأنهى {research}",
+          "أصبح بإمكان نورا بدء {report}",
+        ],
+      },
+    },
     columns: {
       ready: "جاهزة للبدء",
       active: "قيد العمل",

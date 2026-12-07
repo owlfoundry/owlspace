@@ -57,6 +57,22 @@ export const ja: SiteCopy = {
         "承認。調査が終わり、週報に着手可能。",
       ],
     },
+    runtimeDock: {
+      label: "エージェントの稼働状況",
+      logs: {
+        ready: ["実行環境に接続済み", "割り当て待ち"],
+        drafting: ["{campaign}を引き受け", "春のキャンペーン案を作成中"],
+        waiting: ["{campaign}は判断待ち", "真矢の判断を待機中"],
+        revising: ["真矢が方針を承認", "{campaign}の下書きを修正中"],
+        outreach: ["{outreach}を引き受け", "協業の打診文を作成中"],
+        reviewing: ["{research}を進行中", "6件の聞き取りメモを確認中"],
+        writing: ["{research}は引き続き進行中", "{notes}を作成中"],
+        handoff: [
+          "{notes}を固定、{research}を完了",
+          "ノラが{report}に着手できます",
+        ],
+      },
+    },
     columns: {
       ready: "着手待ち",
       active: "進行中",

@@ -57,6 +57,19 @@ export const ko: SiteCopy = {
         "승인 완료. 조사 결과로 주간 보고를 시작합니다.",
       ],
     },
+    runtimeDock: {
+      label: "에이전트 실행 상태",
+      logs: {
+        ready: ["실행 환경 연결됨", "배정 대기 중"],
+        drafting: ["{campaign} 맡음", "봄 캠페인 초안 작성 중"],
+        waiting: ["{campaign}에 사람의 결정 필요", "마야의 결정 대기 중"],
+        revising: ["마야가 방향을 승인함", "{campaign} 초안 수정 중"],
+        outreach: ["{outreach} 맡음", "제휴 제안 초안 작성 중"],
+        reviewing: ["{research} 작업 중", "인터뷰 기록 여섯 건 검토 중"],
+        writing: ["{research} 작업 계속 진행 중", "{notes} 작성 중"],
+        handoff: ["{notes} 고정, {research} 완료", "노라의 {report} 시작 가능"],
+      },
+    },
     columns: {
       ready: "시작 대기",
       active: "진행 중",

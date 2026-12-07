@@ -57,6 +57,28 @@ export const de: SiteCopy = {
         "Freigegeben. Die Recherche entsperrt den Bericht.",
       ],
     },
+    runtimeDock: {
+      label: "Agent-Laufzeiten",
+      logs: {
+        ready: ["Laufzeit verbunden", "Wartet auf einen Auftrag"],
+        drafting: ["{campaign} übernommen", "Entwirft das Frühjahrsbriefing"],
+        waiting: [
+          "{campaign} braucht eine Entscheidung",
+          "Wartet auf Mayas Entscheidung",
+        ],
+        revising: [
+          "Maya hat die Richtung freigegeben",
+          "Überarbeitet den Entwurf zu {campaign}",
+        ],
+        outreach: ["{outreach} übernommen", "Entwirft die Partneransprache"],
+        reviewing: ["Arbeitet an {research}", "Sichtet sechs Interviewnotizen"],
+        writing: ["Arbeitet weiter an {research}", "Schreibt {notes}"],
+        handoff: [
+          "{notes} angeheftet, {research} erledigt",
+          "{report} für Nora freigegeben",
+        ],
+      },
+    },
     columns: {
       ready: "Bereit",
       active: "In Arbeit",

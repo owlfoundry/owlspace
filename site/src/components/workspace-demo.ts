@@ -78,13 +78,17 @@ export function scenarioReducer(
       if (!state.playing) return state;
       if (state.step === 2 && !state.pressing)
         return { ...state, pressing: true };
-      const step = ([1, 2, 3, 0] as const)[state.step];
+      if (state.step === 2)
+        return { ...state, step: 3, pressing: false, selected: "campaign" };
+      if (state.step === 3 && !state.researchDone)
+        return { ...state, researchDone: true, selected: "research" };
+      const step = state.step === 3 ? 0 : state.step === 0 ? 1 : 2;
       return {
         ...state,
         step,
         pressing: false,
-        selected: step === 3 ? "research" : "campaign",
-        researchDone: step === 0 ? false : step === 3 || state.researchDone,
+        selected: "campaign",
+        researchDone: step !== 0 && state.researchDone,
       };
     }
   }
@@ -110,4 +114,47 @@ export function scenarioColumns(
       "interviews",
     ],
   };
+}
+
+export function scenarioAgent(state: Scenario, card: DemoCardKey) {
+  if (card === "research") return "scout";
+  if (
+    (card === "campaign" && state.step !== 0) ||
+    (card === "outreach" && state.outreachAssigned)
+  )
+    return "scribe";
+}
+
+export function scenarioRuntime(state: Scenario) {
+  const scribe = state.outreachAssigned
+    ? "outreach"
+    : state.step === 0
+      ? "ready"
+      : state.step === 1
+        ? "drafting"
+        : state.step === 2
+          ? "waiting"
+          : "revising";
+  const scout = state.researchDone
+    ? "handoff"
+    : state.step >= 2
+      ? "writing"
+      : "reviewing";
+  return {
+    scribe: {
+      activity: scribe,
+      status:
+        scribe === "ready"
+          ? "ready"
+          : scribe === "waiting"
+            ? "waiting"
+            : "running",
+      card: state.outreachAssigned ? "outreach" : "campaign",
+    },
+    scout: {
+      activity: scout,
+      status: scout === "handoff" ? "ready" : "running",
+      card: "research",
+    },
+  } as const;
 }
