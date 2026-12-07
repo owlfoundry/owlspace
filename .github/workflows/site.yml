@@ -337,23 +337,21 @@ jobs:
     permissions:
       contents: read
     steps:
+      - name: Mint short-lived owlspace-cloud token
+        id: app-token
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ secrets.OWLSPACE_CLOUD_APP_ID }}
+          private-key: ${{ secrets.OWLSPACE_CLOUD_APP_PRIVATE_KEY }}
+          owner: owlfoundry
+          repositories: owlspace-cloud
+
       - name: Trigger owlspace-cloud site deployment
         env:
-          DISPATCH_TOKEN: ${{ secrets.OWLSPACE_CLOUD_DISPATCH_TOKEN }}
+          DISPATCH_TOKEN: ${{ steps.app-token.outputs.token }}
           HEAD_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
-          if [ -z "$DISPATCH_TOKEN" ]; then
-            echo "::warning::OWLSPACE_CLOUD_DISPATCH_TOKEN is not configured in site-production; skipping automatic owlspace-cloud dispatch."
-            cat <<EOF >> "$GITHUB_STEP_SUMMARY"
-          ### OwlSpace Cloud Dispatch Skipped
-
-          \`OWLSPACE_CLOUD_DISPATCH_TOKEN\` is not set in the \`site-production\` environment.
-          Trigger \`Deploy Site\` manually in \`owlfoundry/owlspace-cloud\` with \`owlspace_ref=${HEAD_SHA}\`.
-          EOF
-            exit 0
-          fi
-
           curl -fsS -X POST \
             -H "Accept: application/vnd.github+json" \
             -H "Authorization: Bearer ${DISPATCH_TOKEN}" \
