@@ -4,7 +4,8 @@ use uuid::Uuid;
 use super::{
     Authority, AuthorityError, HumanCaller, InviteScope, OrgAction, OrgRole, Result, Visibility,
     WorkspaceAction, WorkspaceRole, WorkspaceScope, active_account, check_seat, lock_accounts,
-    lock_workspace, name, records::audit,
+    lock_workspace, name,
+    records::{AuditOutcome, audit},
 };
 
 /// Lifecycle operations on additional Workspaces. The built-in default remains active.
@@ -19,6 +20,11 @@ text_enum! {
     pub enum ResourceAccess { Read, Write }
 }
 
+text_enum! {
+    /// Workspace data role granted through a Group.
+    pub enum GroupRole { Viewer, Member }
+}
+
 /// Mutations governed by Workspace administration and step-up.
 #[derive(Clone, Copy, Debug)]
 pub enum GroupChange<'a> {
@@ -30,12 +36,58 @@ pub enum GroupChange<'a> {
     },
     Role {
         group: Uuid,
-        role: Option<WorkspaceRole>,
+        role: Option<GroupRole>,
     },
     Resource {
         group: Uuid,
         access: Option<ResourceAccess>,
     },
+}
+
+impl GroupChange<'_> {
+    /// Compare grant changes while holding the owning Organization lock.
+    async fn broadens(self, db: &mut PgConnection, scope: WorkspaceScope) -> Result<bool> {
+        let org = scope.organization_id;
+        let ws = scope.workspace_id;
+        match self {
+            Self::Create(_) => Ok(true),
+            Self::Membership {
+                group,
+                principal,
+                present: true,
+            } => Ok(sqlx::query_scalar(
+                "SELECT NOT EXISTS (SELECT 1 FROM group_principals WHERE organization_id = $1
+                    AND workspace_id = $2 AND group_id = $3 AND principal_id = $4)",
+            )
+            .bind(org)
+            .bind(ws)
+            .bind(group)
+            .bind(principal)
+            .fetch_one(db)
+            .await?),
+            Self::Role {
+                group,
+                role: Some(role),
+            } => {
+                let current: Option<GroupRole> = sqlx::query_scalar(
+                    "SELECT role FROM role_grants WHERE organization_id = $1 AND workspace_id = $2 AND group_id = $3",
+                ).bind(org).bind(ws).bind(group).fetch_optional(db).await?;
+                Ok(Some(role) > current)
+            }
+            Self::Resource {
+                group,
+                access: Some(access),
+            } => {
+                let current: Option<ResourceAccess> = sqlx::query_scalar(
+                    "SELECT access FROM resource_grants WHERE organization_id = $1 AND workspace_id = $2 AND group_id = $3",
+                ).bind(org).bind(ws).bind(group).fetch_optional(db).await?;
+                Ok(Some(access) > current)
+            }
+            Self::Membership { present: false, .. }
+            | Self::Role { role: None, .. }
+            | Self::Resource { access: None, .. } => Ok(false),
+        }
+    }
 }
 
 impl Authority {
@@ -60,33 +112,32 @@ impl Authority {
         let current = org_role(tx, org, account).await?;
         validate_org_role_change(actor.organization_role, current, role)?;
         ensure_team_membership(tx, org).await?;
-        let limits = if role.is_some() {
-            active_account(tx, account).await?;
-            self.write_limits(tx, org).await?
-        } else {
-            super::AuthorityLimits::default()
-        };
-        if role.is_some_and(|r| r > OrgRole::Viewer) && current.is_none_or(|r| r == OrgRole::Viewer)
-        {
-            check_seat(tx, org, limits).await?;
-        }
-        if role.is_none() || role == Some(OrgRole::Viewer) {
-            fence_workspace_memberships(tx, org, account, role.is_none()).await?;
+        if role == current {
+            return Ok(());
         }
         if let Some(role) = role {
+            active_account(tx, account).await?;
+            if Some(role) > current {
+                self.quota.check_write_access(tx, org).await?;
+            }
+            let needs_billable_seat = role > OrgRole::Viewer && current <= Some(OrgRole::Viewer);
+            if needs_billable_seat {
+                let limits = self.quota.limits(tx, org).await?;
+                check_seat(tx, org, limits).await?;
+            }
+        }
+        if role <= Some(OrgRole::Viewer) {
+            fence_workspace_memberships(tx, org, account, role.is_none()).await?;
+        }
+        let outcome = if let Some(role) = role {
             put_org_member(tx, org, account, role).await?;
+            AuditOutcome::OrganizationMemberSet(role)
         } else {
             sqlx::query("UPDATE organization_members SET active = false WHERE organization_id = $1 AND account_id = $2")
                 .bind(org).bind(account).execute(&mut **tx).await?;
-        }
-        audit(
-            tx,
-            InviteScope::Organization(org),
-            actor,
-            "organization.membership",
-            account,
-        )
-        .await
+            AuditOutcome::OrganizationMemberRemoved
+        };
+        audit(tx, InviteScope::Organization(org), actor, account, outcome).await
     }
 
     /// Add, change, or remove a human Workspace membership.
@@ -103,19 +154,25 @@ impl Authority {
     ) -> Result<()> {
         lock_accounts(tx, &[caller.account_id, account]).await?;
         self.lock_org(tx, scope.organization_id).await?;
+        // The Organization lock fences membership changes while comparing roles.
+        let current = workspace_member(tx, scope, account).await?;
+        let current_role = current.map(|(role, _)| role);
         let actor = self
             .lock_workspace_actor(
                 tx,
                 caller,
                 scope,
                 WorkspaceAction::ManageMembers,
-                role.is_some(),
+                role > current_role,
             )
             .await?;
+        if role == current_role {
+            return Ok(());
+        }
         if role != Some(WorkspaceRole::Admin) {
             ensure_other_admin(tx, scope, account).await?;
         }
-        let target = if let Some(role) = role {
+        let (target, outcome) = if let Some(role) = role {
             active_account(tx, account).await?;
             let org_role = org_role(tx, scope.organization_id, account)
                 .await?
@@ -123,21 +180,15 @@ impl Authority {
             if role > WorkspaceRole::Viewer && org_role == OrgRole::Viewer {
                 return Err(AuthorityError::ViewerUpgradeRequired);
             }
-            put_workspace_member(tx, scope, account, role).await?
+            let principal = put_workspace_member(tx, scope, account, role).await?;
+            (principal, AuditOutcome::WorkspaceMemberSet(role))
         } else {
             let Some(principal) = remove_workspace_member(tx, scope, account).await? else {
                 return Ok(());
             };
-            principal
+            (principal, AuditOutcome::WorkspaceMemberRemoved)
         };
-        audit(
-            tx,
-            InviteScope::Workspace(scope),
-            actor,
-            "workspace.membership",
-            target,
-        )
-        .await
+        audit(tx, InviteScope::Workspace(scope), actor, target, outcome).await
     }
 
     /// Archive or delete an additional Workspace. Deletion preserves its scoped audit history.
@@ -153,13 +204,17 @@ impl Authority {
     ) -> Result<()> {
         lock_accounts(tx, &[caller.account_id]).await?;
         self.lock_org(tx, scope.organization_id).await?;
-        let (action, state, event) = match change {
-            WorkspaceLifecycle::Archive => {
-                (OrgAction::ManageWorkspaces, "archived", "workspace.archive")
-            }
-            WorkspaceLifecycle::Delete => {
-                (OrgAction::DeleteWorkspace, "deleted", "workspace.delete")
-            }
+        let (action, state, outcome) = match change {
+            WorkspaceLifecycle::Archive => (
+                OrgAction::ManageWorkspaces,
+                "archived",
+                AuditOutcome::WorkspaceArchived,
+            ),
+            WorkspaceLifecycle::Delete => (
+                OrgAction::DeleteWorkspace,
+                "deleted",
+                AuditOutcome::WorkspaceDeleted,
+            ),
         };
         let actor = self
             .authorizer()
@@ -189,8 +244,8 @@ impl Authority {
                 tx,
                 InviteScope::Organization(scope.organization_id),
                 actor,
-                event,
                 scope.workspace_id,
+                outcome,
             )
             .await?;
         }
@@ -208,21 +263,28 @@ impl Authority {
         scope: WorkspaceScope,
         visibility: Visibility,
     ) -> Result<()> {
-        let actor = self.policy_actor(tx, caller, scope, false).await?;
-        sqlx::query("UPDATE workspaces SET visibility = $3 WHERE organization_id = $1 AND id = $2")
+        lock_accounts(tx, &[caller.account_id]).await?;
+        self.lock_org(tx, scope.organization_id).await?;
+        let actor = self
+            .lock_workspace_actor(tx, caller, scope, WorkspaceAction::ManagePolicy, true)
+            .await?;
+        let changed = sqlx::query("UPDATE workspaces SET visibility = $3 WHERE organization_id = $1 AND id = $2 AND visibility <> $3")
             .bind(scope.organization_id)
             .bind(scope.workspace_id)
             .bind(visibility)
             .execute(&mut **tx)
             .await?;
-        audit(
-            tx,
-            InviteScope::Workspace(scope),
-            actor,
-            "workspace.visibility",
-            scope.workspace_id,
-        )
-        .await
+        if changed.rows_affected() != 0 {
+            audit(
+                tx,
+                InviteScope::Workspace(scope),
+                actor,
+                scope.workspace_id,
+                AuditOutcome::WorkspaceVisibilitySet(visibility),
+            )
+            .await?;
+        }
+        Ok(())
     }
 
     /// Create a Group, manage its members, or change its explicit grants.
@@ -236,29 +298,17 @@ impl Authority {
         scope: WorkspaceScope,
         change: GroupChange<'_>,
     ) -> Result<Uuid> {
-        let removing = matches!(
-            change,
-            GroupChange::Membership { present: false, .. }
-                | GroupChange::Role { role: None, .. }
-                | GroupChange::Resource { access: None, .. }
-        );
-        let actor = self.policy_actor(tx, caller, scope, removing).await?;
-        let (group, event) = apply_group_change(tx, scope, change).await?;
-        audit(tx, InviteScope::Workspace(scope), actor, event, group).await?;
-        Ok(group)
-    }
-
-    async fn policy_actor(
-        &self,
-        tx: &mut Transaction<'_, Postgres>,
-        caller: HumanCaller,
-        scope: WorkspaceScope,
-        removing: bool,
-    ) -> Result<super::AuthorizedHuman> {
         lock_accounts(tx, &[caller.account_id]).await?;
         self.lock_org(tx, scope.organization_id).await?;
-        self.lock_workspace_actor(tx, caller, scope, WorkspaceAction::ManagePolicy, !removing)
-            .await
+        let broadens = change.broadens(tx, scope).await?;
+        let actor = self
+            .lock_workspace_actor(tx, caller, scope, WorkspaceAction::ManagePolicy, broadens)
+            .await?;
+        let (group, outcome) = apply_group_change(tx, scope, change).await?;
+        if let Some(outcome) = outcome {
+            audit(tx, InviteScope::Workspace(scope), actor, group, outcome).await?;
+        }
+        Ok(group)
     }
 
     async fn lock_workspace_actor(
@@ -461,60 +511,77 @@ async fn apply_group_change(
     db: &mut PgConnection,
     scope: WorkspaceScope,
     change: GroupChange<'_>,
-) -> Result<(Uuid, &'static str)> {
+) -> Result<(Uuid, Option<AuditOutcome>)> {
     let org = scope.organization_id;
     let ws = scope.workspace_id;
-    match change {
+    let (group, changed, outcome) = match change {
         GroupChange::Create(group_name) => {
             let group = Uuid::new_v4();
-            sqlx::query("INSERT INTO groups (organization_id, workspace_id, id, name) VALUES ($1, $2, $3, $4)")
+            let changed = sqlx::query("INSERT INTO groups (organization_id, workspace_id, id, name) VALUES ($1, $2, $3, $4)")
                 .bind(org).bind(ws).bind(group).bind(name(group_name)?).execute(db).await?;
-            Ok((group, "group.create"))
+            (group, changed, AuditOutcome::GroupCreated)
         }
         GroupChange::Membership {
             group,
             principal,
             present,
         } => {
-            let query = if present {
+            let (query, outcome) = if present {
                 require_active_group_principal(db, scope, principal).await?;
-                "INSERT INTO group_principals (organization_id, workspace_id, group_id, principal_id) VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING"
+                (
+                    "INSERT INTO group_principals (organization_id, workspace_id, group_id, principal_id) VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING",
+                    AuditOutcome::GroupMemberAdded(principal),
+                )
             } else {
-                "DELETE FROM group_principals WHERE organization_id = $1 AND workspace_id = $2 AND group_id = $3 AND principal_id = $4"
+                (
+                    "DELETE FROM group_principals WHERE organization_id = $1 AND workspace_id = $2 AND group_id = $3 AND principal_id = $4",
+                    AuditOutcome::GroupMemberRemoved(principal),
+                )
             };
-            sqlx::query(query)
+            let changed = sqlx::query(query)
                 .bind(org)
                 .bind(ws)
                 .bind(group)
                 .bind(principal)
                 .execute(db)
                 .await?;
-            Ok((group, "group.membership"))
+            (group, changed, outcome)
         }
-        GroupChange::Role { group, role } => {
-            if role == Some(WorkspaceRole::Admin) {
-                return Err(AuthorityError::Invalid(
-                    "Group roles do not confer human administration",
-                ));
-            }
-            if let Some(role) = role {
-                sqlx::query("INSERT INTO role_grants (organization_id, workspace_id, group_id, role) VALUES ($1, $2, $3, $4) ON CONFLICT (organization_id, workspace_id, group_id) DO UPDATE SET role = EXCLUDED.role")
-                    .bind(org).bind(ws).bind(group).bind(role).execute(db).await?;
-            } else {
-                sqlx::query("DELETE FROM role_grants WHERE organization_id = $1 AND workspace_id = $2 AND group_id = $3")
-                    .bind(org).bind(ws).bind(group).execute(db).await?;
-            }
-            Ok((group, "group.role_grant"))
+        GroupChange::Role {
+            group,
+            role: Some(role),
+        } => {
+            let changed = sqlx::query(
+                "INSERT INTO role_grants (organization_id, workspace_id, group_id, role) VALUES ($1, $2, $3, $4)
+                 ON CONFLICT (organization_id, workspace_id, group_id) DO UPDATE SET role = EXCLUDED.role
+                 WHERE role_grants.role <> EXCLUDED.role",
+            ).bind(org).bind(ws).bind(group).bind(role).execute(db).await?;
+            (group, changed, AuditOutcome::GroupRoleGrantSet(role))
         }
-        GroupChange::Resource { group, access } => {
-            if let Some(access) = access {
-                sqlx::query("INSERT INTO resource_grants (organization_id, workspace_id, group_id, access) VALUES ($1, $2, $3, $4) ON CONFLICT (organization_id, workspace_id, group_id) DO UPDATE SET access = EXCLUDED.access")
-                    .bind(org).bind(ws).bind(group).bind(access).execute(db).await?;
-            } else {
-                sqlx::query("DELETE FROM resource_grants WHERE organization_id = $1 AND workspace_id = $2 AND group_id = $3")
-                    .bind(org).bind(ws).bind(group).execute(db).await?;
-            }
-            Ok((group, "group.resource_grant"))
+        GroupChange::Role { group, role: None } => {
+            let changed = sqlx::query("DELETE FROM role_grants WHERE organization_id = $1 AND workspace_id = $2 AND group_id = $3")
+                .bind(org).bind(ws).bind(group).execute(db).await?;
+            (group, changed, AuditOutcome::GroupRoleGrantCleared)
         }
-    }
+        GroupChange::Resource {
+            group,
+            access: Some(access),
+        } => {
+            let changed = sqlx::query(
+                "INSERT INTO resource_grants (organization_id, workspace_id, group_id, access) VALUES ($1, $2, $3, $4)
+                 ON CONFLICT (organization_id, workspace_id, group_id) DO UPDATE SET access = EXCLUDED.access
+                 WHERE resource_grants.access <> EXCLUDED.access",
+            ).bind(org).bind(ws).bind(group).bind(access).execute(db).await?;
+            (group, changed, AuditOutcome::GroupResourceGrantSet(access))
+        }
+        GroupChange::Resource {
+            group,
+            access: None,
+        } => {
+            let changed = sqlx::query("DELETE FROM resource_grants WHERE organization_id = $1 AND workspace_id = $2 AND group_id = $3")
+                .bind(org).bind(ws).bind(group).execute(db).await?;
+            (group, changed, AuditOutcome::GroupResourceGrantCleared)
+        }
+    };
+    Ok((group, (changed.rows_affected() != 0).then_some(outcome)))
 }

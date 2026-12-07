@@ -7,13 +7,13 @@ use std::{future::Future, pin::Pin, sync::Arc};
 
 pub use authorize::{AuthorizedHuman, Authorizer, OrgAction, WorkspaceAction};
 pub use invites::{InviteBounds, InviteMint, InviteRedemption, MintedInvite};
-pub use membership::{GroupChange, ResourceAccess, WorkspaceLifecycle};
+pub use membership::{GroupChange, GroupRole, ResourceAccess, WorkspaceLifecycle};
 use owlspace_types::TenancyMode;
 use sqlx::{PgConnection, Postgres, Transaction};
 use thiserror::Error;
 use uuid::Uuid;
 
-use records::audit;
+use records::{AuditOutcome, audit};
 
 /// Error from an authority use case. Roll back the transaction on error.
 #[derive(Debug, Error)]
@@ -108,7 +108,8 @@ pub struct Organization {
 macro_rules! text_enum {
     ($(#[$doc:meta])* pub enum $name:ident { $($variant:ident),+ $(,)? }) => {
         $(#[$doc])*
-        #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, sqlx::Type)]
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, sqlx::Type)]
+        #[serde(rename_all = "snake_case")]
         #[sqlx(type_name = "text", rename_all = "snake_case")]
         pub enum $name { $($variant),+ }
     };
@@ -144,6 +145,11 @@ pub struct AuthorityLimits {
 
 /// Deployment policy evaluated on Core's active transaction connection.
 /// Implementations only read state with this connection and perform no external I/O.
+///
+/// Writers of effective quota or suspension state must lock the owning Organization
+/// with `SELECT id FROM organizations WHERE id = $1 FOR UPDATE` in the same transaction,
+/// before changing that state. Preserve the account → Organization → Workspace lock
+/// order so policy updates serialize with Core admission under READ COMMITTED.
 pub trait QuotaPolicy: Send + Sync + 'static {
     /// Check write admission before any Workspace authority lock is taken.
     fn check_write_access<'a>(
@@ -339,8 +345,8 @@ impl Authority {
             db,
             InviteScope::Organization(scope.organization_id),
             AuthorizedHuman::organization(account, OrgRole::Owner),
-            "organization.create",
             scope.organization_id,
+            AuditOutcome::OrganizationCreated,
         )
         .await?;
         Ok(organization)
@@ -376,8 +382,8 @@ impl Authority {
             tx,
             InviteScope::Organization(org),
             actor,
-            "workspace.create",
             scope.workspace_id,
+            AuditOutcome::WorkspaceCreated,
         )
         .await?;
         Ok(scope)

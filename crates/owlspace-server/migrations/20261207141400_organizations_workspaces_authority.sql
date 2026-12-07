@@ -150,6 +150,7 @@ CREATE TABLE audit_events (
     actor_principal_id uuid,
     operation text NOT NULL,
     target_id uuid NOT NULL,
+    details jsonb,
     occurred_at timestamptz NOT NULL DEFAULT clock_timestamp(),
     FOREIGN KEY (organization_id, actor_account_id) REFERENCES organization_members (organization_id, account_id),
     FOREIGN KEY (organization_id, workspace_id, actor_principal_id) REFERENCES principals (organization_id, workspace_id, id),

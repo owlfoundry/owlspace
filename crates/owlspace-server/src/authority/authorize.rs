@@ -129,7 +129,13 @@ impl Authorizer {
 
         let read_only = role == WorkspaceRole::Viewer || org_role == OrgRole::Viewer;
         let reading = matches!(action, WorkspaceAction::Discover | WorkspaceAction::Read);
-        if !reading && (read_only || !active) {
+        if (!reading && read_only)
+            || (!active
+                && matches!(
+                    action,
+                    WorkspaceAction::Write | WorkspaceAction::MintInvite(_)
+                ))
+        {
             return Err(AuthorityError::Denied);
         }
 

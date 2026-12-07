@@ -10,7 +10,7 @@ use super::{
     membership::{
         ensure_team_membership, org_role, put_org_member, put_workspace_member, workspace_member,
     },
-    records::{Idempotency, audit},
+    records::{AuditOutcome, Idempotency, audit},
 };
 
 /// Viewer invites may omit either bound; billable role invites require both.
@@ -108,7 +108,14 @@ impl Authority {
             .bind(org).bind(workspace).bind(id).bind(verifier.as_slice()).bind(input.role)
             .bind(input.bounds.max_uses).bind(input.bounds.expires_at).execute(&mut **tx).await?;
         record.record(tx, id).await?;
-        audit(tx, input.scope, actor, "invite.mint", id).await?;
+        audit(
+            tx,
+            input.scope,
+            actor,
+            id,
+            AuditOutcome::InviteMinted(input.role),
+        )
+        .await?;
         Ok(MintedInvite {
             id,
             token: Some(token),
@@ -145,7 +152,7 @@ impl Authority {
         let changed = sqlx::query("UPDATE invites SET revoked_at = clock_timestamp() WHERE organization_id = $1 AND workspace_id IS NOT DISTINCT FROM $2 AND id = $3 AND revoked_at IS NULL")
             .bind(org).bind(workspace).bind(invite).execute(&mut **tx).await?;
         if changed.rows_affected() != 0 {
-            audit(tx, scope, actor, "invite.revoke", invite).await?;
+            audit(tx, scope, actor, invite, AuditOutcome::InviteRevoked).await?;
         }
         Ok(())
     }
@@ -237,7 +244,14 @@ impl Authority {
         if let InviteScope::Workspace(scope) = scope {
             actor.principal_id = Some(put_workspace_member(tx, scope, account, invite.role).await?);
         }
-        audit(tx, scope, actor, "invite.redeem", id).await?;
+        audit(
+            tx,
+            scope,
+            actor,
+            id,
+            AuditOutcome::InviteRedeemed(invite.role),
+        )
+        .await?;
         Ok(redemption)
     }
 
