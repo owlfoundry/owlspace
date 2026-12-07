@@ -241,5 +241,15 @@ export interface SiteCopy {
     cloud: Titled;
     soon: string;
   };
+  faq: {
+    eyebrow: string;
+    title: string;
+    text: string;
+    items: ReadonlyArray<{ question: string; answer: string }>;
+  };
+  footer: {
+    about: string;
+    contact: string;
+  };
   finale: { title: string };
 }

@@ -33,10 +33,22 @@ const jsonLd = {
   "@graph": [
     {
       "@type": "Organization",
-      "@id": "https://owlfoundry.org/#organization",
-      name: "OwlFoundry",
-      url: "https://owlfoundry.org",
+      "@id": "https://owlspace.app/#organization",
+      name: "OwlSpace",
+      url: "https://owlspace.app/",
       logo: "https://owlspace.app/favicon-192.png",
+      email: "mailto:hello@owlspace.app",
+      contactPoint: {
+        "@type": "ContactPoint",
+        contactType: "customer support",
+        email: "hello@owlspace.app",
+        url: "https://github.com/owlfoundry/owlspace",
+      },
+      parentOrganization: {
+        "@type": "Organization",
+        name: "OwlFoundry",
+        url: "https://owlfoundry.org",
+      },
       sameAs: ["https://github.com/owlfoundry", ...socialLinks],
     },
     {
@@ -45,7 +57,7 @@ const jsonLd = {
       name: "OwlSpace",
       url: "https://owlspace.app/",
       inLanguage: meta.htmlLang,
-      publisher: { "@id": "https://owlfoundry.org/#organization" },
+      publisher: { "@id": "https://owlspace.app/#organization" },
     },
     {
       "@type": "SoftwareApplication",
@@ -66,7 +78,20 @@ const jsonLd = {
       codeRepository: "https://github.com/owlfoundry/owlspace",
       license: "https://github.com/owlfoundry/owlspace/blob/main/LICENSE",
       sameAs: socialLinks,
-      publisher: { "@id": "https://owlfoundry.org/#organization" },
+      publisher: { "@id": "https://owlspace.app/#organization" },
+    },
+    {
+      "@type": "FAQPage",
+      "@id": `${canonical}#faq`,
+      inLanguage: meta.htmlLang,
+      mainEntity: copy.faq.items.map((item) => ({
+        "@type": "Question",
+        name: item.question,
+        acceptedAnswer: {
+          "@type": "Answer",
+          text: item.answer,
+        },
+      })),
     },
   ],
 };

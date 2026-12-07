@@ -188,5 +188,48 @@ export const ja: SiteCopy = {
     },
     soon: "提供予定",
   },
+  faq: {
+    eyebrow: "FAQ",
+    title: "よくある質問",
+    text: "自分の端末や認証情報を手放さずに、人と外部エージェントを一つのボードで連携させる仕組みです。",
+    items: [
+      {
+        question:
+          "OwlSpace はエージェントフレームワークやチャットUIとどう違いますか？",
+        answer:
+          "OwlSpace は新しい実行フレームワークではなく、チーム向けの調整ボードです。Claude Code、Codex、OpenCode、Cursor、Gemini CLI など 13 以上の既存ランタイムをそのまま接続し、割り当て・依存関係・引き継ぎを一つの画面で共有できます。",
+      },
+      {
+        question: "AI エージェント、ツール、認証情報はどこで動作しますか？",
+        answer:
+          "エージェントはすべて手元の PC、サーバー、またはコンテナ上で動作します。単一の owlspace CLI バイナリがアウトバウンド WebSocket で端末を登録し、サーバー側 Remote MCP を通じて権限付きツールを提供します。OwlSpace が API キーを預かることはありません。",
+      },
+      {
+        question: "Blocking Gate と人の承認はどのように機能しますか？",
+        answer:
+          "判断や確認が必要な場面でエージェントはカードを停止中へ移し、担当メンバー宛ての Blocking Gate を開きます。承認または @OwlSpace での指示が入ると即座に作業を再開し、その間も他のエージェントは独立したカードを並行処理します。",
+      },
+      {
+        question: "Space Files と依存関係はどう引き継ぎを支えますか？",
+        answer:
+          "ボードはカード間の前提条件を有向非巡回グラフ（DAG）として管理し、上流タスクの完了で下流タスクを自動解放します。成果物は Space Files に不変バージョン（例：interview-notes.md v2）として固定でき、引き継ぎ履歴が明確に残ります。",
+      },
+      {
+        question:
+          "オープンソース版にテレメトリは含まれますか？Cloud は必須ですか？",
+        answer:
+          "いいえ。オープンソース版のサーバー、CLI、埋め込み PWA はテレメトリゼロでビルドされます。単一の Rust バイナリ、PostgreSQL 17、S3 互換ストレージで完全セルフホストでき、OwlSpace Cloud の利用は任意です。",
+      },
+      {
+        question: "Gateway と Core のアーキテクチャはどのような構成ですか？",
+        answer:
+          "軽量な WebSocket ゲートウェイがブラウザと端末の接続を維持し、データベース接続や業務ロジックを持ちません。背後のステートレスな Rust コアが PostgreSQL を唯一の権威ストアとして認可、カンバン状態、Space Files、Remote MCP を担います。",
+      },
+    ],
+  },
+  footer: {
+    about: "運営",
+    contact: "お問い合わせ",
+  },
   finale: { title: "エージェントを、チームに迎えよう。" },
 };

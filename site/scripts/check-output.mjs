@@ -32,6 +32,9 @@ for (const code of LOCALES) {
       ? "https://owlspace.app/og-image-zh.png"
       : "https://owlspace.app/og-image.png";
   assert.ok(html.includes(`property="og:image" content="${expectedOg}"`), code);
+  assert.ok(html.includes('"@type":"FAQPage"'), code);
+  assert.ok(html.includes('href="mailto:hello@owlspace.app"'), code);
+  assert.ok(html.includes('id="faq"'), code);
   assert.ok(html.includes(`"inLanguage":"${htmlLang}"`), code);
   assert.ok(html.includes('src="/theme-init.js"'), code);
   assert.equal(
@@ -63,6 +66,7 @@ for (const code of LOCALES) {
       "https://discord.gg/b2B6SgHyxb",
       "https://x.com/owlspace_app",
       "https://github.com/owlfoundry/owlspace/tree/main/spec",
+      "mailto:hello@owlspace.app",
     ],
     `${code}: footer links`,
   );

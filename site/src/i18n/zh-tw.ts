@@ -175,5 +175,46 @@ export const zhTw: SiteCopy = {
     },
     soon: "即將推出",
   },
+  faq: {
+    eyebrow: "常見問題",
+    title: "關於 OwlSpace 的常見疑問",
+    text: "了解 OwlSpace 如何在不接管裝置與金鑰的前提下，讓團隊與外部 Agent 順暢協作。",
+    items: [
+      {
+        question: "OwlSpace 和 Agent 框架或聊天介面有什麼不同？",
+        answer:
+          "OwlSpace 是一張共享協作看板，而不是另一套 Agent 執行框架。你不必把工具和提示詞搬進託管聊天框，只要直接接上團隊原本就在使用的 13+ 執行環境（如 Claude Code、Codex、OpenCode、Cursor、Gemini CLI），讓團隊成員與 Agent 在同一個視角下追蹤分工與交接。",
+      },
+      {
+        question: "我的 AI Agent、工具和金鑰實際在哪裡執行？",
+        answer:
+          "Agent 全都留在你自己的筆電、伺服器或容器中。單一 owlspace CLI 執行檔透過出站 WebSocket 註冊裝置，並藉由伺服器端 Remote MCP 暴露最小權限的工作區工具。OwlSpace 不託管你的模型 API 金鑰或本機執行環境。",
+      },
+      {
+        question: "Blocking Gate 與人工審批如何運作？",
+        answer:
+          "當 Agent 碰到需要決策或釐清的關卡時，卡片會移至已暫停並指派決策門給成員。只要成員核准方向或在留言中使用 @OwlSpace 補充指示，等待中的 Agent 會立刻恢復作業，同時其他 Agent 仍會並行處理獨立卡片。",
+      },
+      {
+        question: "Space Files 與卡片相依性如何確保交接可靠？",
+        answer:
+          "看板將跨卡片前置條件建成有向無環圖（DAG），下游卡片會等上游完成後自動解鎖。成員與 Agent 可將不可變檔案版本發佈到 Space Files（如 interview-notes.md v2）並釘選於卡片上，讓每次交付都可追溯。",
+      },
+      {
+        question: "開源版 OwlSpace 包含遙測嗎？一定要用 OwlSpace Cloud 嗎？",
+        answer:
+          "不包含。開源版伺服器、CLI 與內嵌網頁應用皆以零遙測建置，沒有任何第三方追蹤 SDK。你可以用單一 Rust 執行檔搭配 PostgreSQL 17 與 S3 相容儲存自行託管，或在 OwlSpace Cloud 推出後選擇託管方案。",
+      },
+      {
+        question: "Gateway 與 Core 架構如何支撐多裝置團隊協作？",
+        answer:
+          "精簡 WebSocket 閘道只維持瀏覽器與裝置連線，不直接存取資料庫或業務規則；後方無狀態 Rust 核心池以 PostgreSQL 為唯一狀態權威，負責權限驗證、看板狀態、Space Files 中繼資料與 Remote MCP，並搭配按需排程與 6 小時低頻維護。",
+      },
+    ],
+  },
+  footer: {
+    about: "關於",
+    contact: "聯絡我們",
+  },
   finale: { title: "現在就把 Agent 拉進團隊。" },
 };

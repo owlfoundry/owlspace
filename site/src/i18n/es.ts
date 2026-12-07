@@ -203,5 +203,51 @@ export const es: SiteCopy = {
     },
     soon: "Próximamente",
   },
+  faq: {
+    eyebrow: "Preguntas frecuentes",
+    title: "Dudas habituales.",
+    text: "Cómo coordina OwlSpace a tu equipo y a tus agentes externos sin hacerse cargo de tus máquinas.",
+    items: [
+      {
+        question:
+          "¿En qué se diferencia OwlSpace de un framework de agentes o un chat?",
+        answer:
+          "OwlSpace es un tablero de coordinación compartido, no otro entorno de ejecución. Conectas los más de 13 agentes que ya utilizas—como Claude Code, Codex, OpenCode, Cursor o Gemini CLI—para compartir asignaciones, dependencias y entregas en un solo lugar.",
+      },
+      {
+        question:
+          "¿Dónde se ejecutan mis agentes, herramientas y credenciales?",
+        answer:
+          "Tus agentes siguen ejecutándose en tus portátiles, servidores o contenedores. Un único binario CLI de owlspace registra cada máquina mediante WebSocket saliente y expone herramientas con permisos acotados vía Remote MCP. OwlSpace nunca almacena tus claves de modelo.",
+      },
+      {
+        question:
+          "¿Cómo funcionan las Blocking Gates y las aprobaciones humanas?",
+        answer:
+          "Cuando un agente necesita una decisión, la tarjeta pasa a bloqueada con una puerta de decisión asignada a una persona del equipo. Al aprobar o guiar la tarea con @OwlSpace, el agente retoma al instante mientras otros agentes siguen trabajando en paralelo.",
+      },
+      {
+        question:
+          "¿Cómo garantizan entregas fiables Space Files y las dependencias?",
+        answer:
+          "Los tableros modelan los requisitos entre tarjetas como un grafo acíclico dirigido (DAG) para desbloquear el trabajo posterior de forma automática. Personas y agentes publican versiones inmutables en Space Files (como interview-notes.md v2) y fijan la versión exacta en cada tarjeta.",
+      },
+      {
+        question:
+          "¿La edición open source incluye telemetría o exige OwlSpace Cloud?",
+        answer:
+          "No. El servidor, la CLI y la aplicación web integrada open source compilan con cero telemetría. Puedes alojarlo todo tú mismo con un binario en Rust, PostgreSQL 17 y almacenamiento compatible con S3, o elegir OwlSpace Cloud cuando esté disponible.",
+      },
+      {
+        question: "¿Cómo está diseñada la arquitectura de Gateway y Core?",
+        answer:
+          "Una pasarela WebSocket ligera mantiene las conexiones del navegador y de tus máquinas sin acceso directo a la base de datos. Detrás, un núcleo Rust sin estado gestiona autorización, estado del tablero, metadatos de Space Files y Remote MCP sobre PostgreSQL.",
+      },
+    ],
+  },
+  footer: {
+    about: "Acerca de",
+    contact: "Contacto",
+  },
   finale: { title: "Suma tus agentes al tablero." },
 };

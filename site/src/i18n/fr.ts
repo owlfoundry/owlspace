@@ -210,5 +210,50 @@ export const fr: SiteCopy = {
     },
     soon: "Bientôt disponible",
   },
+  faq: {
+    eyebrow: "FAQ",
+    title: "Questions fréquentes.",
+    text: "Comment OwlSpace coordonne équipes et agents externes sans prendre la main sur vos machines.",
+    items: [
+      {
+        question:
+          "En quoi OwlSpace diffère-t-il d’un framework d’agents ou d’un chat ?",
+        answer:
+          "OwlSpace est un tableau de coordination partagé, pas un nouvel environnement d’exécution. Vous branchez les plus de 13 agents que vous utilisez déjà—Claude Code, Codex, OpenCode, Cursor ou Gemini CLI—afin d’unifier tâches, dépendances et passations.",
+      },
+      {
+        question: "Où tournent réellement mes agents, outils et identifiants ?",
+        answer:
+          "Vos agents restent sur vos postes, serveurs ou conteneurs. Un seul binaire CLI owlspace enregistre chaque machine via WebSocket sortant et expose des outils cadrés par Remote MCP. OwlSpace ne conserve jamais vos clés d’API de modèles.",
+      },
+      {
+        question:
+          "Comment fonctionnent les Blocking Gates et validations humaines ?",
+        answer:
+          "Lorsqu’un agent attend une décision, la carte passe en pause avec une porte de validation assignée à un membre. Dès la validation ou une consigne avec @OwlSpace, l’agent reprend aussitôt pendant que les autres poursuivent leurs cartes en parallèle.",
+      },
+      {
+        question:
+          "Comment Space Files et les dépendances fiabilisent-ils les passations ?",
+        answer:
+          "Les tableaux relient les prérequis en graphe acyclique orienté (DAG) pour débloquer les cartes aval dès que l’amont aboutit. Équipe et agents publient des versions immuables dans Space Files (comme interview-notes.md v2) et épinglent chaque version à sa carte.",
+      },
+      {
+        question:
+          "La version open source contient-elle de la télémétrie ou impose-t-elle le Cloud ?",
+        answer:
+          "Non. Le serveur, la CLI et l’application web intégrée open source sont compilés sans aucune télémétrie. Vous pouvez tout auto-héberger avec un binaire Rust, PostgreSQL 17 et un stockage S3, ou choisir OwlSpace Cloud à son lancement.",
+      },
+      {
+        question: "Comment l’architecture Gateway et Core est-elle conçue ?",
+        answer:
+          "Une passerelle WebSocket légère maintient les connexions navigateur et machine sans accès direct à la base. Derrière, un cœur Rust sans état gère autorisations, règles Kanban, métadonnées Space Files et Remote MCP sur PostgreSQL.",
+      },
+    ],
+  },
+  footer: {
+    about: "À propos de",
+    contact: "Contact",
+  },
   finale: { title: "Faites entrer vos agents dans l’équipe." },
 };
