@@ -1,6 +1,6 @@
 # OwlSpace Public Site
 
-Open-source multilingual public website for OwlSpace, built with Astro, React 19 islands, Tailwind CSS 4, and strict TypeScript, following [DESIGN.md](../DESIGN.md). Licensed under [BSD 3-Clause](../LICENSE-BSD-3-Clause) and decoupled from `owlspace-server` (zero telemetry in open-source builds).
+Open-source multilingual public website for OwlSpace, built with Astro, React 19 islands, Tailwind CSS 4, and strict TypeScript, following [site/DESIGN.md](DESIGN.md) and the shared product primitives in [../DESIGN.md](../DESIGN.md). Licensed under [BSD 3-Clause](../LICENSE-BSD-3-Clause) and decoupled from `owlspace-server` (zero telemetry in open-source builds).
 
 ## Local development
 
@@ -25,7 +25,7 @@ pnpm check:worker
 
 The public site introduces a coordination board for individuals and small teams using their own agents. The hero pairs one positioning line with a working Board preview: select a Card, approve a Blocking Gate, and see the Agent take the next step. The preview is illustrative and has no backend. After the runtime examples, five sections each pair a short benefit with a UI fragment: assignment, Gates, dependencies, Fleet, and Space Files. Supporting capabilities, the CLI, the architecture overview, hosting options, and the footer follow in that order. Cloud appears as coming soon; GitHub and the specification are the next steps.
 
-The [design system](../DESIGN.md) owns visual and interaction decisions. `src/components/ui/` contains copy-free React primitives, with tokens and component styles in `src/styles/tokens.css` and `src/styles/ui.css`. Astro renders the pages and examples as static HTML. An external entry hydrates the header and demo, and the CLI copy control hydrates near the viewport. The same-origin CSP in `public/_headers` blocks inline executable script and style; `theme-init.js` applies a saved theme before paint. JSON-LD is inert data. Open-source `site/dist` includes no tracking or third-party assets. Cloud builds may add deployment-owned analytics when assembling the pinned static output. See [canonical paths](../spec/10-pwa-ui-operations-and-tech-stack.md#canonical-paths) for the Cloud and self-host boundary.
+The [public site design system](DESIGN.md) owns marketing visual direction, editorial typography, layout rhythm, and showcase motion, while the [shared product design system](../DESIGN.md) owns the embedded product preview primitives (`src/components/ui/`), tokens, and status semantics in `src/styles/tokens.css` and `src/styles/ui.css`. Astro renders the pages and examples as static HTML. An external entry hydrates the header and demo, and the CLI copy control hydrates near the viewport. The same-origin CSP in `public/_headers` blocks inline executable script and style; `theme-init.js` applies a saved theme before paint. JSON-LD is inert data. Open-source `site/dist` includes no tracking or third-party assets. Cloud builds may add deployment-owned analytics when assembling the pinned static output. See [canonical paths](../spec/10-pwa-ui-operations-and-tech-stack.md#canonical-paths) for the Cloud and self-host boundary.
 
 ## Locales and SEO
 
