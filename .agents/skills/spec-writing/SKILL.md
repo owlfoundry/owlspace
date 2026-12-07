@@ -22,7 +22,8 @@ Read [structure-and-template.md](references/structure-and-template.md) when reor
 - Keep top-level component boundaries and crate dependency direction in `spec/02-domain-and-crate-boundaries.md`.
 - Keep identity, permissions, tenancy modes, and privacy boundaries in `spec/03-identity-permissions-and-privacy.md`.
 - Keep PostgreSQL tables, lock ordering, and commit fences in `spec/08-storage-and-migrations.md`.
-- Keep HTTP, WebSocket, CLI, and MCP contracts in `spec/09-http-ws-cli-and-mcp-contracts.md`.
+- Keep HTTP, WebSocket, and MCP contracts and the CLI surface map in `spec/09-http-ws-cli-and-mcp-contracts.md`.
+- Keep local CLI and daemon contracts under `spec/cli/`; keep shared executor and thread isolation rules in `spec/07-daemon-and-agent-integrations.md` and preserve its existing anchors.
 - Keep PWA, site, scheduling/hibernation, and tech-stack contracts in `spec/10-pwa-ui-operations-and-tech-stack.md`.
 
 Do not renumber stable `spec/01..10` chapters casually or create placeholder stubs.

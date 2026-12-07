@@ -53,7 +53,7 @@ Authorized administrators mint revocable invite links (`invites`, stored as hash
 
 ## Two permission planes and RBAC evaluator
 
-All authorization checks run through one central `Authorizer` inside the active PostgreSQL transaction handle across three explicit action families—`OrgAction` (Organization administration, invites, Workspace lifecycle, Machine enrollment, billing), `WorkspaceAction` (`*Read`, `BoardWrite`, `CardWrite`, `CardComment`, `CardClaim`, `GateOpen`, human-only `GateResolve`, `FileWrite`, `AutomationWrite`, `WorkspaceManage*`), and `DispatchAction(machine_id, agent_id)`—in fixed precedence order:
+All authorization checks run through one central `Authorizer` inside the active PostgreSQL transaction handle across three explicit action families—`OrgAction` (Organization administration, invites, Workspace lifecycle, Machine enrollment, billing), `WorkspaceAction` (`*Read`, `BoardWrite`, `CardWrite`, `CardComment`, `CardClaim`, `GateOpen`, human-only `GateResolve` and `CardAbandonWork`, `FileWrite`, `AutomationWrite`, `WorkspaceManage*`), and `DispatchAction(machine_id, agent_id)`—in fixed precedence order:
 
 1. **Admission:** Verify active account, active membership/principal, and current `credential_version` / `password_version` / session revocation state.
 2. **Non-overridable ceilings:** Enforce `viewer` read-only ceiling, `agent` prohibition on human-only and BFF actions, Scoped PAT and MCP OAuth scope intersection and prohibition on BFF/step-up actions, Agent opt-in for `AutomationWrite` (`allow_automation_edits`), and fresh step-up verification on high-risk human actions.
@@ -71,8 +71,13 @@ All authorization checks run through one central `Authorizer` inside the active 
 | PAT exchange code                    | Single redemption within 10 minutes for a [pre-authorized Scoped PAT](#scoped-pats-and-exchange-codes)                               |
 | MCP OAuth access token               | [Delegated human authority](#mcp-oauth-delegation) for the Remote MCP resource only                                                  |
 | Enrollment token                     | Single redemption within 10 minutes for the issuing human's Organization (plus optional initial Workspace bindings) and Machine kind |
+| Agent pairing code                   | Single redemption for one approved Workspace Agent on an attached Machine; no Machine or human data authority                        |
 
-Store high-entropy machine-side credentials as hashed verifiers with lookup identifiers. Local account and membership status, scope, revocation, and `credential_version` govern admission. Rate-limit enrollment; atomically consume the temporary token, bind the installation ID, and reveal the long-lived Machine Credential once in a `no-store` response. Explicit rotate or revoke advances `credential_version`, fences old operations, and enqueues kicks for all affected WS carriers across bound Workspaces; detaching a Workspace (`workspace_machines`) likewise enqueues a durable kick for that `(workspace_id, machine_id)` carrier. No credential appears in URL parameters, logs, browser storage, or event payloads.
+Store high-entropy machine-side credentials as hashed verifiers with lookup identifiers. Live account and membership status, scope, revocation, and `credential_version` govern admission. A human authorized to enroll a Machine or delegate Agent access issues the corresponding [one-time setup code](09-http-ws-cli-and-mcp-contracts.md#machine-enrollment-and-agent-pairing) through the BFF with fresh step-up verification. Agent pairing grants only the approved Workspace Agent identity under the attached Machine and current owner and Workspace ceilings. A Machine Credential cannot issue or redeem Agent pairing authority. Browser recovery metadata identifies the setup and resulting registration within the caller's authorized scope; it contains no code or credential.
+
+Explicit rotation or revocation advances `credential_version`, fences old operations, and enqueues kicks for affected WS carriers. Detaching a Workspace enqueues a durable kick for that carrier and removes its dispatch binding. Keep credentials out of URL parameters, logs, browser storage, and event payloads.
+
+**Abandon work claim.** `CardAbandonWork` requires a human with current Card move authority and Workspace admin authority. The human can explicitly [abandon an Agent claim](04-kanban-state-machine-and-handoffs.md#work-claims-and-abandonment). Require a BFF session, fresh step-up, exact Origin, CSRF proof, and an audit record under the same transaction fence. Agents, Machines, PATs, OAuth tokens, and a dispatch grant alone cannot authorize abandonment.
 
 ## Scoped PATs and exchange codes
 
