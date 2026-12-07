@@ -30,7 +30,7 @@ Core rollouts leave Gateway sockets attached. Core replicas carry no Workspace a
 
 ## Licensing and non-goals
 
-The server, its PWA, and the Cloudflare Worker adapter are offered under AGPLv3 with a separate commercial licensing path. Public contracts and client-side integration tools use BSD-3-Clause. Self-host runs without external entitlement services or commercial plan limits. Open-source builds guarantee zero telemetry: no analytics SDKs are compiled into the server, CLI, or embedded PWA, and no phone-home requests are ever sent.
+The server, its PWA, and the Cloudflare Worker adapter are offered under AGPLv3 with a separate commercial licensing path. Public contracts and client-side integration tools use BSD-3-Clause. Self-host runs without external entitlement services or commercial plan limits. Open-source builds compile no analytics SDKs and send no telemetry. The [CLI upgrade check](07-daemon-and-agent-integrations.md#signed-self-upgrade) fetches release artifacts without sending deployment, profile, credential, or usage data.
 
 Out of scope: chat rooms, prompt or transcript mirroring, browser agent runtimes, filesystem mounts, automatic memory extraction, hosted runtime management, native mobile apps, and built-in chat connectors (Lark/Feishu, Slack, Discord, Microsoft Teams). Notification forwarding uses user-selected Proxy Agents or standard HTTPS webhooks.
 

@@ -1,6 +1,6 @@
 # 06. Space Files and CLI access
 
-Space Files is the shared drive for a Workspace. `space://<workspace>/<path>` uses an immutable Workspace ID and a normalized relative path. The PWA browses, uploads, and downloads; the CLI and local MCP expose the same scoped operations. Local Machine files enter OwlSpace only through an explicit upload.
+Space Files is the shared drive for a Workspace. `space://<workspace>/<path>` uses an immutable Workspace ID and a normalized relative path. The PWA and CLI expose authorized file operations. [Server-side Remote MCP](09-http-ws-cli-and-mcp-contracts.md#tools-resources-and-prompts) applies the same file authority and uses this chapter's bounded transfer contract. Local Machine files enter OwlSpace only through an explicit upload.
 
 | Authority     | Responsibility                                                                                                                        |
 | ------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
