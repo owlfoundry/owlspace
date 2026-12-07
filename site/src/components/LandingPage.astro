@@ -38,6 +38,18 @@ const runtimes = [
   ["Cline", "cline", true],
   ["GitHub Copilot", "githubcopilot", true],
 ] as const;
+const closingAgents = {
+  left: [
+    ["Gemini CLI", "gemini-color", 3],
+    ["OpenClaw", "openclaw-color", 2],
+    ["Claude Code", "claude-color", 1],
+  ],
+  right: [
+    ["Codex", "codex-color", 1],
+    ["Antigravity", "antigravity-color", 2],
+    ["Qwen Code", "qwen-color", 3],
+  ],
+} as const;
 ---
 
 <BaseLayout locale={locale} copy={copy}>
@@ -277,8 +289,38 @@ const runtimes = [
     </section>
     <section class="wide-shell finale" data-reveal>
       <div class="finale-inner">
-        <div class="finale-emblem">
-          <img src="/favicon.svg" width="48" height="48" alt="" />
+        <div class="finale-constellation" aria-hidden="true" dir="ltr">
+          <div class="finale-rail">
+            <span class="finale-pulse finale-pulse--left"></span>
+            <span class="finale-pulse finale-pulse--right"></span>
+          </div>
+          <div class="finale-wing finale-wing--left">
+            {closingAgents.left.map(([name, icon, tier]) => (
+              <span class="finale-agent" data-tier={tier} title={name}>
+                <img
+                  src={`/runtimes/${icon}.svg`}
+                  width="22"
+                  height="22"
+                  alt=""
+                />
+              </span>
+            ))}
+          </div>
+          <div class="finale-emblem">
+            <img src="/favicon.svg" width="48" height="48" alt="" />
+          </div>
+          <div class="finale-wing finale-wing--right">
+            {closingAgents.right.map(([name, icon, tier]) => (
+              <span class="finale-agent" data-tier={tier} title={name}>
+                <img
+                  src={`/runtimes/${icon}.svg`}
+                  width="22"
+                  height="22"
+                  alt=""
+                />
+              </span>
+            ))}
+          </div>
         </div>
         <h2 class="display-title">{copy.finale.title}</h2>
         <div class="hero-actions">
