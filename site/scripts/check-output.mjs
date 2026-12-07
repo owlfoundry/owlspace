@@ -21,6 +21,11 @@ for (const code of LOCALES) {
   assert.ok(html.includes(`property="og:locale" content="${ogLocale}"`), code);
   assert.ok(html.includes(`"inLanguage":"${htmlLang}"`), code);
   assert.ok(html.includes('src="/theme-init.js"'), code);
+  assert.equal(
+    html.includes('src="/locale-init.js"'),
+    code === "en",
+    `${code}: locale-init.js`,
+  );
   assert.match(
     html,
     /<script type="module" src="\/_astro\/.+?\.js"><\/script>/,

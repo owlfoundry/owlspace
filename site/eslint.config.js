@@ -47,6 +47,8 @@ export default [
         window: "readonly",
         document: "readonly",
         localStorage: "readonly",
+        location: "readonly",
+        navigator: "readonly",
       },
     },
   },

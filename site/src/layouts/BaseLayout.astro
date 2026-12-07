@@ -43,6 +43,9 @@ const jsonLd = {
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <script is:inline src="/theme-init.js"></script>
+    {locale === "en" && !noindex && (
+      <script is:inline src="/locale-init.js"></script>
+    )}
     <title>{copy.meta.title}</title>
     <meta name="description" content={copy.meta.description} />
     {noindex && <meta name="robots" content="noindex, nofollow" />}

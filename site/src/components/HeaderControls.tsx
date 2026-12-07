@@ -87,6 +87,13 @@ export function HeaderControls({
                   lang={item.htmlLang}
                   dir={item.dir}
                   aria-current={code === locale ? "page" : undefined}
+                  onClick={() => {
+                    try {
+                      localStorage.setItem("owlspace-locale", code);
+                    } catch {
+                      // Ignore storage errors in restricted browsing modes.
+                    }
+                  }}
                 >
                   {item.nativeLabel}
                 </a>
