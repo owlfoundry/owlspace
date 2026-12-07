@@ -12,7 +12,17 @@
 
 Read-only usage endpoints at Workspace and Organization scope return factual usage and effective limits from `QuotaPolicy` (including `used`, `reserved`, `limit`, `max_file_size_bytes`, effective content, replay, run, and audit retention limits, schedule limits, event-trigger limits, and optional `manage_url`). Operations rejected by `QuotaPolicy` return a structured `quota_exceeded` error (`scope`, `metric`, `current`, `limit`, and optional `manage_url`), and Organization write suspensions return a structured `403 organization_suspended` error (while keeping reads, downloads, and deletions available) so the PWA and CLI present limits without hardcoded deployment-specific plan logic.
 
-The Browser and Machine APIs expose authorized Card version history, diffs, revision-fenced restore, and schedule and event-trigger management. The Machine API also exposes automation run claim, lease renewal, and completion to the target Agent. An automation claim returns the server-issued execution context and authorized prompt or event input, separate from a Card work claim.
+The Browser and Machine APIs expose authorized Card assignments, version history, diffs, revision-fenced restore, and schedule and event-trigger management. Human-proof actions, including resolving a Blocking Gate and requesting Agent clarification on a gated Card, require the BFF.
+
+## Agent wakeup and claim
+
+The Machine wakeup envelope carries `wire_version`, `delivery_id`, `attempt_generation`, `workspace_id`, `machine_id`, `target_agent_id`, `purpose`, `claim_by`, and `card_id` when Card-bound. The carrier `connection_epoch` fences routing separately. The envelope contains routing and claim metadata only. Wrapper delivery uses the same logical envelope and claim semantics without the WS carrier.
+
+A receipt acknowledges durable transport acceptance for that delivery attempt; it grants no claim or data access. On claim, the Machine API checks current authority and the applicable delivery or work fence. The target Agent receives a bounded lease and a fresh server-issued `ExecutionContext` for its purpose. A Card-bound claim returns a bounded authorized Card header (`category`, `revision`, `content_version`) and triggering delta or reference; richer input follows the [adapter's context rules](07-daemon-and-agent-integrations.md#card-thread-binding-and-active-updates). Only a work claim returns a `run_fence`; attention and automation claims do not create or renew one.
+
+The API supports authenticated claim reconciliation, renewal, and completion under the matching claim generation. A retry cannot create another claim or repeat a completed action. Continuation of a still-current work claim can obtain a fresh context for the same fence and provenance; minting the context does not extend the lease. A successor claim or lost response cannot revive an expired or superseded generation.
+
+Bind the context to the current Agent, Workspace, purpose, lease generation, applicable Card scope, and server-recorded provenance. A trusted tool adapter or sidecar forwards it as `X-OwlSpace-Execution-Context` alongside the Agent Credential. Keep both out of prompts, retained history, and process arguments. Core checks them at each applicable operation.
 
 ## Deployment and API capability discovery
 

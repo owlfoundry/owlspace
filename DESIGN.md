@@ -1,6 +1,6 @@
 # OwlSpace design system
 
-OwlSpace gives people and their agents a shared place to work. This system governs the embedded app, the public site's product previews, and Cloud billing and operator consoles. [The product specification](spec/README.md) owns workflow and authority; [the public site guide](site/README.md) owns landing composition, localization, and publishing.
+OwlSpace gives people and their agents a shared place to work. This system governs the embedded app, Cloud billing and operator consoles, and the shared product UI primitives embedded inside public previews. [The public site design system](site/DESIGN.md) owns the marketing website's visual language, editorial typography, layout rhythm, and interactive showcase motion; [the product specification](spec/README.md) owns workflow and authority; [the public site guide](site/README.md) owns localization and publishing.
 
 ## Principles
 
@@ -42,15 +42,15 @@ Keep headings, labels, checkmarks, navigation, and ordinary links neutral. In th
 
 Use locally served Geist Variable for interface and prose, and Geist Mono Variable for identifiers, paths, shell input, counters, and timestamps. Use tabular figures on changing counts. Prefer locale-native system fallback (PingFang SC / Microsoft YaHei / Noto Sans CJK SC for Simplified Chinese, Hiragino Sans / Yu Gothic / Noto Sans CJK JP for Japanese). In CJK, set heading tracking to `0` and line-height to `1.18` or `1.2`; let prose and labels wrap naturally.
 
-| Role                | Size / line-height                   | Weight | Tracking  |
-| ------------------- | ------------------------------------ | ------ | --------- |
-| Landing display     | `clamp(42px, 6.4vw, 96px)` / `.98`   | `640`  | `-.048em` |
-| Section heading     | `clamp(30px, 3.6vw, 52px)` / `1.06`  | `640`  | `-.04em`  |
-| View / drawer title | `18–20px` / `1.25`                   | `620`  | `-.025em` |
-| Public prose        | `16–18px` / `1.55`                   | `420`  | `0`       |
-| Card / UI text      | `13–14px` / `1.4`                    | `500`  | `0`       |
-| Label / metadata    | `12px` / `1.4`                       | `520`  | `0`       |
-| Compact identifier  | `11px` / `1.35`                      | `500`  | `0`       |
+| Role                | Size / line-height | Weight | Tracking  |
+| ------------------- | ------------------ | ------ | --------- |
+| View / drawer title | `18–20px` / `1.25` | `620`  | `-.025em` |
+| Body / UI prose     | `14–16px` / `1.5`  | `420`  | `0`       |
+| Card / UI text      | `13–14px` / `1.4`  | `500`  | `0`       |
+| Label / metadata    | `12px` / `1.4`     | `520`  | `0`       |
+| Compact identifier  | `11px` / `1.35`    | `500`  | `0`       |
+
+Display headings and editorial typography for the marketing site are defined in [`site/DESIGN.md`](site/DESIGN.md#typography).
 
 ### Geometry and motion
 
@@ -106,24 +106,9 @@ An open **Blocking Gate** has a `2px` amber leading rule, warning surface, named
 - **Space Files:** Show file name, explicit version, author, and date in rows. Use mono for paths and version references and show conflict recovery inline.
 - **Cloud consoles:** Billing and admin inherit the same tokens and form, table, notice, and empty-state rules. Display numerical comparisons with tabular figures; reserve warning and danger for actual operational states. Render only the actions available to the current caller.
 
-## Marketing composition and copy voice
+## Public marketing site
 
-Use a centered canvas up to `1280px` wide with `16–32px` gutters; large screens get larger type and product, not wider text. The header is a sticky bar: brand at inline start, three anchors centered, quiet language/theme/GitHub icons and one ink pill CTA at inline end; it gains a blurred canvas and hairline only after scrolling. The hero is left-aligned: an availability chip, the display headline, then the subline and actions on one row, followed by the full-width interactive board. Each later section pairs a heading block (label and heading at inline start, short text at inline end) with one wide stage: a `20px`-radius inset panel holding enlarged app fragments (zoom `1.12` from `1280px`, `1.2` from `1680px`). End with a centered closing call to action. On narrow screens, stack text above the stage and scroll board tracks inside their own region.
-
-Marketing motion explains state change, and every animation is removed under reduced-motion preferences:
-
-- **Entrance:** hero chip, headline, and lede rise with a `10px` blur over `900ms`, staggered `80–220ms`; the board tilts in from `18deg` and flattens on scroll where scroll-driven animation is supported.
-- **Demo:** the board replays approval and pickup on an `8s` loop while visible and stops permanently on the first pointer or key interaction. Cards settle into their new Column over `420ms`.
-- **Reveal:** below-the-fold groups fade and rise `28px` once when they enter the viewport.
-- **Live state:** a running Agent card shows a moving teal scan line, a live Machine a beacon dot, and a dependency a flowing dashed link. Ambient tint is limited to one faint teal and amber wash behind the hero and closing call to action.
-
-Lead with the user's next action or what changes in their work. Write one idea per sentence, keep the hero subline below roughly 30 English words, and link to the spec for mechanics. Use operational language people outside engineering recognize: brief, report, decision, handoff. Label illustrative screens and planned capabilities honestly.
-
-| Do                                                    | Avoid                                                        |
-| ----------------------------------------------------- | ------------------------------------------------------------ |
-| “When an agent needs a decision, it pauses and asks.” | “Deterministic dispatch with revision-fenced orchestration.” |
-| “Attach the exact draft someone should review.”       | “Share ChecksumSHA256-verified artifact payloads.”           |
-| Show a person and an agent on the same Board.         | Use teal headings or decorate every word with a badge.       |
+The public marketing website (`site/`) maintains its own visual language, editorial typography, surface warmth, layout rhythm, and interactive showcase choreography in [`site/DESIGN.md`](site/DESIGN.md). Product previews embedded inside the site continue to inherit the shared primitives, neutral workspace tokens, status icons, and person/Agent shape distinctions defined above.
 
 ## Accessibility and internationalization
 

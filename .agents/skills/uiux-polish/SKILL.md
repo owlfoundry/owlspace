@@ -9,7 +9,7 @@ description: Build and refine frontend pages and interactions with strong visual
 
 **Be proactive in judgment and lightweight in execution.** Look and adjust as you build. Avoid lengthy plans, separate acceptance exercises, and repeated polish cycles without meaningful improvement. Ask only when a real product tradeoff or visual direction needs the user's decision.
 
-- Follow [DESIGN.md](../../../DESIGN.md) for semantic color tokens, typography (local Geist and Geist Mono), shared UI primitives, light/dark parity, and RTL and CJK rules, plus [spec/10](../../../spec/10-pwa-ui-operations-and-tech-stack.md) for PWA and strict zero-`'unsafe-inline'` CSP constraints.
+- Follow [DESIGN.md](../../../DESIGN.md) for app and shared product primitives (semantic color tokens, Geist/Geist Mono, light/dark parity, and RTL/CJK rules), [site/DESIGN.md](../../../site/DESIGN.md) for the public marketing site's visual language, editorial typography, and interactive showcase motion, plus [spec/10](../../../spec/10-pwa-ui-operations-and-tech-stack.md) for PWA and strict zero-`'unsafe-inline'` CSP constraints.
 - For multilingual `site/` changes, verify layout resilience across all 5 locales (`en`, `zh`, `ja`, `pt-br`, `es`)—watch for German/Spanish/Portuguese label wrapping and CJK line-height balance.
 - Consider the complete affected interaction, including entry points, keyboard focus, hover/active states, and error or empty states.
 - Open the rendered page in a real browser (both light and dark themes, desktop and mobile viewports where relevant) and fix obvious rough edges before handing off.
