@@ -9,8 +9,9 @@ COPY Cargo.toml Cargo.lock rust-toolchain.toml README.md ./
 COPY crates/owlspace-types crates/owlspace-types
 COPY crates/owlspace-client crates/owlspace-client
 COPY crates/owlspace-cli crates/owlspace-cli
-COPY crates/owlspace-server/Cargo.toml crates/owlspace-server/
+COPY crates/owlspace-server/Cargo.toml crates/owlspace-server/build.rs crates/owlspace-server/
 COPY crates/owlspace-server/src crates/owlspace-server/src
+COPY crates/owlspace-server/migrations crates/owlspace-server/migrations
 
 RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,target=/usr/local/cargo/git,sharing=locked \
@@ -52,11 +53,6 @@ COPY --chown=owlspace:owlspace LICENSE /usr/share/licenses/owlspace/LICENSE
 
 USER owlspace
 WORKDIR /var/lib/owlspace
-
-ENV OWLSPACE_MODE=all \
-    OWLSPACE_SCHEDULER=internal \
-    OWLSPACE_BIND=0.0.0.0:8080 \
-    RUST_LOG=info
 
 EXPOSE 8080
 

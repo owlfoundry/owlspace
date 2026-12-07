@@ -26,16 +26,19 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+    command: ["--config", "/etc/owlspace/config.toml"]
     environment:
-      OWLSPACE_MODE: all
-      OWLSPACE_SCHEDULER: internal
-      OWLSPACE_BIND: 0.0.0.0:8080
-      DATABASE_URL: postgresql://${POSTGRES_USER:-owlspace}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@postgres:5432/${POSTGRES_DB:-owlspace}
       RUST_LOG: ${RUST_LOG:-info}
     ports:
       - "${OWLSPACE_BIND_HOST:-127.0.0.1}:${OWLSPACE_PORT:-8080}:8080"
     volumes:
       - owlspace_data:/var/lib/owlspace
+      - type: bind
+        source: ${OWLSPACE_ALL_CONFIG:-./owlspace.local.toml}
+        target: /etc/owlspace/config.toml
+        read_only: true
+        bind:
+          create_host_path: false
     healthcheck:
       test: ["CMD", "curl", "--fail", "--silent", "--show-error", "http://127.0.0.1:8080/readyz"]
       interval: 15s

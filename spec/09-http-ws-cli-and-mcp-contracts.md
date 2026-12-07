@@ -30,7 +30,7 @@ Both `GET /api/browser/v1/capabilities` (for the embedded PWA) and `GET /api/mac
 
 - `tenancy_mode`: `single_organization` in the open-source binary; `multi_organization` in multi-tenant wrappers.
 - `auth_local_password` and `auth_owlauth`: enabled human authentication providers.
-- `mcp_url` (Machine API): absolute URL `<origin>/api/mcp/v1` for [Server-side Remote MCP](#server-side-remote-mcp).
+- `mcp_url` (Machine API, only when Remote MCP is available): absolute URL `<origin>/api/mcp/v1` for [Server-side Remote MCP](#server-side-remote-mcp).
 - `api_capabilities`: list of neutral API extension descriptors `{ id, api_version, base_path }` advertised by the deployment (empty in the open-source binary; wrappers register extension APIs mounted through `ExtensionRoutes`).
 - `surfaces` (Browser API): caller-scoped UI navigation descriptors (`surface_id`, `scope` in `account | organization | workspace`, `slot`, `label`, `href`).
 - `notices` (Browser API): optional active deployment banners (`notice_id`, `severity`, `message`, optional `href`, `dismissible`).

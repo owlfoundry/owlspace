@@ -1,29 +1,44 @@
-//! Real PostgreSQL 17 integration smoke test backed by Testcontainers.
-//!
-//! When `OWLSPACE_REQUIRE_DOCKER=1` is set (as in `make test-pg` and CI),
-//! Docker unavailability fails the test rather than skipping.
+use std::{
+    future::Future,
+    path::PathBuf,
+    pin::Pin,
+    process::Command,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
 
 use axum::{
-    body::Body,
-    http::{Request, StatusCode},
+    Router,
+    body::{Body, to_bytes},
+    http::{Request, StatusCode, header, request::Parts},
 };
-use owlspace_server::{AppState, ServerMode, build_router};
-use owlspace_types::TenancyMode;
-use sqlx::postgres::PgPoolOptions;
+use owlspace_server::{
+    BrowserCapabilities, CORE_MIGRATION_LOCK_KEY, CORE_MIGRATOR, CapabilitiesProvider,
+    MigrationMode, ReadinessCheck, ServerBuilder, ServerConfig, ServerMode,
+    config::{SecretSource, SecretValue},
+    migrations::{self, MigrationError},
+};
+use owlspace_types::{ApiCapability, DeploymentNotice, ExtensionSurface, SurfaceScope};
+use serde_json::{Value, json};
+use sqlx::{
+    ConnectOptions, Connection, PgConnection, PgPool,
+    postgres::{PgConnectOptions, PgPoolOptions},
+};
 use testcontainers::{
-    GenericImage, ImageExt,
+    ContainerAsync, GenericImage, ImageExt,
     core::{IntoContainerPort, WaitFor},
     runners::AsyncRunner,
 };
 use tower::ServiceExt;
 
-fn docker_required() -> bool {
-    std::env::var("OWLSPACE_REQUIRE_DOCKER")
-        .is_ok_and(|value| matches!(value.as_str(), "1" | "true" | "TRUE"))
+fn inline(url: &str) -> SecretSource {
+    SecretSource::Inline(SecretValue::new(url.to_owned()))
 }
 
-#[tokio::test]
-async fn readyz_verifies_real_postgresql_17_connection() {
+async fn postgres() -> Option<(ContainerAsync<GenericImage>, String, PgPool)> {
     let image = GenericImage::new("postgres", "17-bookworm")
         .with_exposed_port(5432.tcp())
         .with_wait_for(WaitFor::message_on_stderr(
@@ -32,71 +47,389 @@ async fn readyz_verifies_real_postgresql_17_connection() {
         .with_env_var("POSTGRES_USER", "owlspace")
         .with_env_var("POSTGRES_PASSWORD", "owlspace_test")
         .with_env_var("POSTGRES_DB", "owlspace_test");
-
     let container = match image.start().await {
         Ok(container) => container,
         Err(error) => {
             assert!(
-                !docker_required(),
-                "OWLSPACE_REQUIRE_DOCKER=1 is set but PostgreSQL 17 container failed to start: {error}"
+                !std::env::var("OWLSPACE_REQUIRE_DOCKER")
+                    .is_ok_and(|value| matches!(value.as_str(), "1" | "true" | "TRUE")),
+                "could not start the required PostgreSQL 17 container: {error}"
             );
-            eprintln!(
-                "skipping PostgreSQL 17 integration smoke test (Docker unavailable): {error}"
-            );
-            return;
+            eprintln!("skipping PostgreSQL 17 test (Docker unavailable): {error}");
+            return None;
         }
     };
-
-    let host = container.get_host().await.expect("resolve container host");
-    let port = container
-        .get_host_port_ipv4(5432)
-        .await
-        .expect("resolve container postgres port");
+    let host = container.get_host().await.unwrap();
+    let port = container.get_host_port_ipv4(5432).await.unwrap();
     let url = format!("postgres://owlspace:owlspace_test@{host}:{port}/owlspace_test");
-
-    let mut last_error = None;
-    let mut pool = None;
-    for _ in 0..20 {
-        match PgPoolOptions::new().max_connections(2).connect(&url).await {
-            Ok(connected) => {
-                pool = Some(connected);
-                break;
-            }
-            Err(error) => {
-                last_error = Some(error);
-                tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+    let pool = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            match PgPoolOptions::new().max_connections(2).connect(&url).await {
+                Ok(pool) => break pool,
+                Err(_) => tokio::time::sleep(Duration::from_millis(100)).await,
             }
         }
-    }
-    let pool = pool.unwrap_or_else(|| {
-        panic!("failed to connect to PostgreSQL 17 test container: {last_error:?}")
-    });
-
-    let server_version: String = sqlx::query_scalar("SHOW server_version")
+    })
+    .await
+    .expect("PostgreSQL 17 accepts TCP connections");
+    let version: String = sqlx::query_scalar("SHOW server_version")
         .fetch_one(&pool)
         .await
-        .expect("query server_version");
+        .unwrap();
+    assert!(version.starts_with("17."));
+    Some((container, url, pool))
+}
+
+#[tokio::test]
+async fn core_migrations_serialize_and_verify_read_only_against_postgresql_17() {
+    let Some((_container, url, admin)) = postgres().await else {
+        return;
+    };
+    let direct = inline(&url);
+    let (reader, _) = read_only_pool(&url, &admin).await;
+    assert!(matches!(
+        migrations::verify(&reader).await,
+        Err(MigrationError::MissingHistory)
+    ));
+    assert!(!history_exists(&admin).await);
+
+    let mut blocker = PgConnection::connect(&url).await.unwrap();
+    sqlx::query("SELECT pg_advisory_lock($1)")
+        .bind(CORE_MIGRATION_LOCK_KEY)
+        .execute(&mut blocker)
+        .await
+        .unwrap();
+    let concurrent = tokio::spawn(async move {
+        tokio::join!(migrations::apply(&direct), migrations::apply(&direct))
+    });
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let waiting: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted",
+            )
+            .fetch_one(&admin)
+            .await
+            .unwrap();
+            if waiting == 2 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("both apply clients wait on the exported Core lock");
+    assert!(!history_exists(&admin).await);
+    blocker.close().await.unwrap();
+    let (one, two) = concurrent.await.unwrap();
+    one.unwrap();
+    two.unwrap();
+    assert_baseline(&admin).await;
+    assert_read_only_verify_policy(&admin, &reader).await;
+}
+
+#[tokio::test]
+async fn migrate_only_needs_only_the_direct_secret_and_exits() {
+    let Some((_container, url, admin)) = postgres().await else {
+        return;
+    };
+    let directory = tempfile::tempdir().unwrap();
+    let secret_path = directory.path().join("direct-url");
+    std::fs::write(&secret_path, format!("{url}\n")).unwrap();
+    let config_path = directory.path().join("migration.toml");
+    std::fs::write(&config_path, "database_url = 'unused'\ndatabase_url_file = 'unused'\nmigration_database_url_file = 'unused'\n[server]\nbind = '192.0.2.1:8080'\n").unwrap();
+    let output = tokio::task::spawn_blocking(move || {
+        Command::new(env!("CARGO_BIN_EXE_owlspace-server"))
+            .env_clear()
+            .env("OWLSPACE_MIGRATION_DATABASE_URL_FILE", secret_path)
+            .env("OWLSPACE_AUTH_LOCAL_PASSWORD_ENABLED", "false")
+            .env("OWLSPACE_BIND", "invalid")
+            .env("OWLSPACE_MODE", "invalid")
+            .env("OWLSPACE_DATABASE_URL", "ignored")
+            .env("DATABASE_URL", "also ignored")
+            .env("OWLSPACE_CONFIG", "ignored-config.toml")
+            .args(["--migrate-only", "--config"])
+            .arg(config_path)
+            .output()
+            .unwrap()
+    })
+    .await
+    .unwrap();
     assert!(
-        server_version.starts_with("17."),
-        "expected PostgreSQL 17, got {server_version}"
+        output.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_baseline(&admin).await;
+}
+
+#[tokio::test]
+async fn core_builder_verifies_schema_and_keeps_browser_extensions_out_of_machine_discovery() {
+    let Some((_container, url, admin)) = postgres().await else {
+        return;
+    };
+    let (_, runtime_url) = read_only_pool(&url, &admin).await;
+    let mut config = ServerConfig {
+        mode: ServerMode::Core,
+        auth_local_password_enabled: false,
+        auth_owlauth_enabled: true,
+        database_url: Some(inline(&runtime_url)),
+        migration_database_url: Some(SecretSource::File(PathBuf::from("/unreadable"))),
+        ..ServerConfig::default()
+    };
+    assert!(matches!(
+        ServerBuilder::multi_organization(config.clone())
+            .build()
+            .await,
+        Err(MigrationError::MissingHistory)
+    ));
+    assert!(!history_exists(&admin).await);
+
+    config.migration_database_url = Some(inline(&url));
+    config.migration_mode = MigrationMode::Apply;
+    // Bootstrap a fresh database before granting the read-only role access to the history.
+    // Then exercise apply startup against the same history and separate serving role.
+    migrations::apply(&inline(&url)).await.unwrap();
+    grant_history(&admin).await;
+    let ready = Arc::new(AtomicBool::new(false));
+    let app = ServerBuilder::multi_organization(config)
+        .with_readiness_check(ExtensionReady(Arc::clone(&ready)))
+        .with_capabilities_provider(ExtensionCapabilities)
+        .build()
+        .await
+        .unwrap();
+
+    assert_eq!(
+        request(&app, "/healthz", false).await.status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        request(&app, "/readyz", false).await.status(),
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    ready.store(true, Ordering::Relaxed);
+    assert_eq!(
+        request(&app, "/readyz", false).await.status(),
+        StatusCode::OK
     );
 
-    let app = build_router(AppState::new(
-        ServerMode::Core,
-        TenancyMode::SingleOrganization,
-        true,
-        false,
-        Some(pool),
-    ));
+    let machine = json_body(request(&app, "/api/machine/v1/capabilities", true).await).await;
+    let shared = json!({
+        "tenancy_mode": "multi_organization", "auth_local_password": false, "auth_owlauth": true,
+        "api_capabilities": [{"id": "example", "api_version": "v1", "base_path": "/api/example/v1"}]
+    });
+    assert_eq!(
+        machine, shared,
+        "Machine discovery contains only neutral fields and no MCP stub"
+    );
 
-    let response = app
-        .oneshot(
-            Request::builder()
-                .uri("/readyz")
-                .body(Body::empty())
-                .expect("build readyz request"),
-        )
+    let browser = request(&app, "/api/browser/v1/capabilities", true).await;
+    assert_eq!(
+        browser.headers()[header::CACHE_CONTROL],
+        "private, no-store"
+    );
+    let mut browser = json_body(browser).await;
+    assert_eq!(
+        browser.as_object_mut().unwrap().remove("surfaces").unwrap()[0]["surface_id"],
+        "example"
+    );
+    assert_eq!(
+        browser.as_object_mut().unwrap().remove("notices").unwrap()[0]["notice_id"],
+        "example-notice"
+    );
+    assert_eq!(browser, shared);
+    let anonymous = json_body(request(&app, "/api/browser/v1/capabilities", false).await).await;
+    assert_eq!(anonymous["surfaces"], json!([]));
+    assert!(anonymous.get("notices").is_none());
+
+    sqlx::query("UPDATE _sqlx_migrations SET success = false WHERE version = $1")
+        .bind(baseline_version())
+        .execute(&admin)
         .await
-        .expect("readyz response");
+        .unwrap();
+    assert_eq!(
+        request(&app, "/readyz", false).await.status(),
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+}
+
+async fn history_exists(pool: &PgPool) -> bool {
+    sqlx::query_scalar("SELECT to_regclass('_sqlx_migrations') IS NOT NULL")
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+async fn assert_baseline(pool: &PgPool) {
+    let versions: Vec<i64> =
+        sqlx::query_scalar("SELECT version FROM _sqlx_migrations WHERE success ORDER BY version")
+            .fetch_all(pool)
+            .await
+            .unwrap();
+    assert_eq!(versions.first(), Some(&baseline_version()));
+    assert_eq!(versions.len(), CORE_MIGRATOR.iter().count());
+    migrations::verify(pool).await.unwrap();
+}
+
+fn baseline_version() -> i64 {
+    CORE_MIGRATOR
+        .iter()
+        .next()
+        .expect("compiled Core baseline")
+        .version
+}
+
+async fn read_only_pool(url: &str, admin: &PgPool) -> (PgPool, String) {
+    sqlx::raw_sql("CREATE ROLE owlspace_reader LOGIN PASSWORD 'reader'; ALTER ROLE owlspace_reader SET default_transaction_read_only = on; ALTER ROLE owlspace_reader SET bytea_output = escape")
+        .execute(admin).await.unwrap();
+    let options = url
+        .parse::<PgConnectOptions>()
+        .unwrap()
+        .username("owlspace_reader")
+        .password("reader");
+    let reader = PgPoolOptions::new()
+        .max_connections(2)
+        .connect_with(options.clone())
+        .await
+        .unwrap();
+    (reader, options.to_url_lossy().into())
+}
+
+async fn grant_history(admin: &PgPool) {
+    sqlx::query("GRANT SELECT ON _sqlx_migrations TO owlspace_reader")
+        .execute(admin)
+        .await
+        .unwrap();
+}
+
+async fn assert_read_only_verify_policy(admin: &PgPool, reader: &PgPool) {
+    grant_history(admin).await;
+    migrations::verify(reader)
+        .await
+        .expect("the runtime role can verify despite read-only PostgreSQL transactions");
+    let baseline = baseline_version();
+    let newest = CORE_MIGRATOR.iter().last().unwrap().version;
+    let extension_version = newest + 1;
+    for version in [0_i64, extension_version] {
+        sqlx::query("INSERT INTO _sqlx_migrations (version, description, success, checksum, execution_time) VALUES ($1, 'fixture', true, ''::bytea, 0)")
+            .bind(version).execute(admin).await.unwrap();
+    }
+    assert!(matches!(
+        migrations::verify(reader).await,
+        Err(MigrationError::UnexpectedVersion(0))
+    ));
+    sqlx::query("DELETE FROM _sqlx_migrations WHERE version = 0")
+        .execute(admin)
+        .await
+        .unwrap();
+    migrations::verify(reader)
+        .await
+        .expect("allow a successfully applied newer suffix");
+    sqlx::query("UPDATE _sqlx_migrations SET success = false WHERE version = $1")
+        .bind(extension_version)
+        .execute(admin)
+        .await
+        .unwrap();
+    assert!(
+        matches!(migrations::verify(reader).await, Err(MigrationError::Dirty(version)) if version == extension_version)
+    );
+    sqlx::query("DELETE FROM _sqlx_migrations WHERE version = $1")
+        .bind(extension_version)
+        .execute(admin)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE _sqlx_migrations SET checksum = ''::bytea WHERE version = $1")
+        .bind(baseline)
+        .execute(admin)
+        .await
+        .unwrap();
+    assert!(matches!(
+        migrations::verify(reader).await,
+        Err(MigrationError::Checksum(version)) if version == baseline
+    ));
+    sqlx::query("DELETE FROM _sqlx_migrations WHERE version = $1")
+        .bind(baseline)
+        .execute(admin)
+        .await
+        .unwrap();
+    assert!(matches!(
+        migrations::verify(reader).await,
+        Err(MigrationError::MissingVersion(version)) if version == baseline
+    ));
+    let restored: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM _sqlx_migrations WHERE version = $1")
+            .bind(baseline)
+            .fetch_one(admin)
+            .await
+            .unwrap();
+    assert_eq!(restored, 0);
+}
+
+struct ExtensionReady(Arc<AtomicBool>);
+impl ReadinessCheck for ExtensionReady {
+    fn check<'a>(&'a self, pool: &'a PgPool) -> Pin<Box<dyn Future<Output = bool> + Send + 'a>> {
+        Box::pin(async move {
+            self.0.load(Ordering::Relaxed)
+                && sqlx::query_scalar::<_, String>("SHOW transaction_read_only")
+                    .fetch_one(pool)
+                    .await
+                    .is_ok_and(|mode| mode == "on")
+        })
+    }
+}
+
+struct ExtensionCapabilities;
+impl CapabilitiesProvider for ExtensionCapabilities {
+    fn api_capabilities(&self) -> Vec<ApiCapability> {
+        vec![ApiCapability {
+            id: "example".into(),
+            api_version: "v1".into(),
+            base_path: "/api/example/v1".into(),
+        }]
+    }
+
+    fn browser_capabilities<'a>(
+        &'a self,
+        request: &'a Parts,
+    ) -> Pin<Box<dyn Future<Output = BrowserCapabilities> + Send + 'a>> {
+        assert_eq!(request.uri.path(), "/api/browser/v1/capabilities");
+        let browser = if request.headers.contains_key("x-test-caller") {
+            BrowserCapabilities {
+                surfaces: vec![ExtensionSurface {
+                    surface_id: "example".into(),
+                    scope: SurfaceScope::Workspace,
+                    slot: "nav".into(),
+                    label: "Example".into(),
+                    href: "/example".into(),
+                }],
+                notices: Some(vec![DeploymentNotice {
+                    notice_id: "example-notice".into(),
+                    severity: "info".into(),
+                    message: "Example".into(),
+                    href: None,
+                    dismissible: true,
+                }]),
+            }
+        } else {
+            BrowserCapabilities::default()
+        };
+        Box::pin(std::future::ready(browser))
+    }
+}
+
+async fn request(app: &Router, path: &str, caller: bool) -> axum::response::Response {
+    let mut request = Request::get(path);
+    if caller {
+        request = request.header("x-test-caller", "visible");
+    }
+    app.clone()
+        .oneshot(request.body(Body::empty()).unwrap())
+        .await
+        .unwrap()
+}
+
+async fn json_body(response: axum::response::Response) -> Value {
     assert_eq!(response.status(), StatusCode::OK);
+    let body = to_bytes(response.into_body(), 8_192).await.unwrap();
+    serde_json::from_slice(&body).unwrap()
 }

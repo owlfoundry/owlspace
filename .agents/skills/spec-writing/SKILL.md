@@ -33,7 +33,7 @@ Write the resulting design in present tense with testable statements. Explain pu
 
 Read [domain-modeling-and-naming.md](references/domain-modeling-and-naming.md) when adding or reshaping concepts, schemas, identities, revisions, epochs, leases, or shared terms. Derive models from representative flows before drafting fields or endpoints.
 
-- Rust DTOs in `owlspace-types` and generated OpenAPI own exact HTTP wire shapes; `0001_initial.sql` (and subsequent appended migrations) own the physical PostgreSQL schema. Keep conceptual schemas clearly distinguished from exact wire or SQL declarations.
+- Rust DTOs in `owlspace-types` and generated OpenAPI own exact HTTP wire shapes; the forward-only SQL files under `crates/owlspace-server/migrations/` own the physical PostgreSQL schema. Keep conceptual schemas clearly distinguished from exact wire or SQL declarations.
 - Omit private structs, internal helper traits, and implementation details that can change without affecting observable behavior, authority, security, or compatibility.
 - Use Mermaid diagrams (never ASCII diagrams) and compact tables when they clarify topology, sequences, or state transitions. Keep diagrams, tables, and prose semantically aligned.
 

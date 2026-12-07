@@ -26,14 +26,17 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+    command: ["--config", "/etc/owlspace/config.toml"]
     environment:
-      OWLSPACE_MODE: core
-      OWLSPACE_SCHEDULER: internal
-      OWLSPACE_BIND: 0.0.0.0:8081
-      DATABASE_URL: postgresql://${POSTGRES_USER:-owlspace}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@postgres:5432/${POSTGRES_DB:-owlspace}
       RUST_LOG: ${RUST_LOG:-info}
     volumes:
       - owlspace_data:/var/lib/owlspace
+      - type: bind
+        source: ${OWLSPACE_CORE_CONFIG:-./owlspace-core.local.toml}
+        target: /etc/owlspace/config.toml
+        read_only: true
+        bind:
+          create_host_path: false
     healthcheck:
       test: ["CMD", "curl", "--fail", "--silent", "--show-error", "http://127.0.0.1:8081/readyz"]
       interval: 15s
@@ -50,13 +53,18 @@ services:
     depends_on:
       core:
         condition: service_healthy
+    command: ["--config", "/etc/owlspace/config.toml"]
     environment:
-      # Gateway has zero database connection by contract (spec/10).
-      OWLSPACE_MODE: gateway
-      OWLSPACE_BIND: 0.0.0.0:8080
       RUST_LOG: ${RUST_LOG:-info}
     ports:
       - "${OWLSPACE_BIND_HOST:-127.0.0.1}:${OWLSPACE_PORT:-8080}:8080"
+    volumes:
+      - type: bind
+        source: ${OWLSPACE_GATEWAY_CONFIG:-./owlspace-gateway.local.toml}
+        target: /etc/owlspace/config.toml
+        read_only: true
+        bind:
+          create_host_path: false
     healthcheck:
       test: ["CMD", "curl", "--fail", "--silent", "--show-error", "http://127.0.0.1:8080/healthz"]
       interval: 15s

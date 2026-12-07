@@ -5,7 +5,7 @@ PNPM ?= pnpm
 PYTHON ?= python3
 DEV_COMPOSE := docker compose --file dev/compose.yml
 
-.PHONY: help install format lint lint-workflows test-scripts compose-check release-check \
+.PHONY: help install format lint lint-workflows test-scripts migrations-check compose-check release-check \
 	openapi contracts contracts-check \
 	rust-check rust-test test-pg deny docker-build \
 	web-install web-check web-build \
@@ -37,7 +37,11 @@ lint-workflows: ## Validate GitHub Actions workflows with actionlint in Docker
 
 test-scripts: ## Run repository tooling and release script tests
 	$(PYTHON) scripts/test_validate_pr_title.py
+	$(PYTHON) scripts/test_check_migrations.py
 	$(PYTHON) scripts/release/test_release_tooling.py
+
+migrations-check: ## Validate Core migration filenames and versions
+	$(PYTHON) scripts/check_migrations.py
 
 compose-check: ## Validate self-host Docker Compose manifests
 	POSTGRES_PASSWORD=check-only docker compose --file deploy/self-host/compose.yaml config --quiet
@@ -46,14 +50,19 @@ compose-check: ## Validate self-host Docker Compose manifests
 release-check: ## Verify development version sentinels and crate packaging
 	$(PYTHON) scripts/release/prepare_release.py --check-dev
 	cargo package --workspace --locked --allow-dirty --no-verify
+	@members=$$(tar -tzf target/package/owlspace-server-0.0.0-dev.crate) || exit; \
+	for migration in crates/owlspace-server/migrations/*.sql; do \
+	  printf '%s\n' "$$members" | grep -Fx "owlspace-server-0.0.0-dev/migrations/$${migration##*/}" || exit; \
+	done
 
 docker-build: ## Build and smoke-test the local owlspace-server container image
 	docker build --tag owlspace-server:local .
 	scripts/docker/smoke-server-image.sh owlspace-server:local 0.0.0-dev
 
-openapi: ## Export deterministic Browser and Internal OpenAPI 3.1 documents
+openapi: ## Export deterministic Browser, Machine, and Internal OpenAPI 3.1 documents
 	@mkdir -p target/openapi
 	cargo run --quiet --locked --package owlspace-types --bin export-openapi -- browser target/openapi/browser.json
+	cargo run --quiet --locked --package owlspace-types --bin export-openapi -- machine target/openapi/machine.json
 	cargo run --quiet --locked --package owlspace-types --bin export-openapi -- internal target/openapi/internal.json
 
 contracts: openapi ## Regenerate TypeScript API contracts for web/ and deploy/cloudflare/worker/
@@ -121,4 +130,4 @@ dev-status: ## Show local PostgreSQL 17 status
 dev-psql: ## Open psql in local PostgreSQL 17
 	$(DEV_COMPOSE) exec postgres psql --username "$${OWLSPACE_DEV_POSTGRES_USER:-owlspace}" --dbname "$${OWLSPACE_DEV_POSTGRES_DB:-owlspace}"
 
-check: lint lint-workflows test-scripts compose-check rust-check contracts-check web-check web-build worker-check site-check site-build ## Run all local checks (run make test-pg for Docker PG tests)
+check: lint lint-workflows test-scripts migrations-check compose-check rust-check contracts-check web-check web-build worker-check site-check site-build ## Run all local checks (run make test-pg for Docker PG tests)

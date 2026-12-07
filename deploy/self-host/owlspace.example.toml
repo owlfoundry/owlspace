@@ -1,0 +1,22 @@
+# Set these to URLs for your deployment. Managed PostgreSQL typically uses a
+# transaction pooler for runtime traffic and a direct URL for migrations.
+# For the bundled Compose PostgreSQL, the host is postgres. Percent-encode
+# reserved characters in URL usernames and passwords.
+database_url = "postgresql://owlspace:change-me@postgres:5432/owlspace"
+migration_database_url = "postgresql://owlspace:change-me@postgres:5432/owlspace"
+
+# Use file sources instead of inline values. Paths are relative to the process
+# working directory unless absolute. Comment out the corresponding inline URLs.
+# database_url_file = "/run/secrets/owlspace_database_url"
+# migration_database_url_file = "/run/secrets/owlspace_migration_database_url"
+
+[server]
+mode = "all"
+scheduler = "internal"
+bind = "0.0.0.0:8080"
+# Convenience for single-node installs. In production, apply migrations with a
+# separate job, then configure the serving process to verify over the runtime URL.
+migration_mode = "apply"
+auth_local_password_enabled = true
+auth_owlauth_enabled = false
+auth_local_signup_enabled = false

@@ -28,6 +28,7 @@ jobs:
         uses: actions/checkout@v7
         with:
           persist-credentials: false
+          fetch-depth: 0
 
       - name: Cache pre-commit environments
         uses: actions/cache@v6
@@ -59,6 +60,16 @@ jobs:
         run: |
           make test-scripts
           python3 scripts/release/prepare_release.py --check-dev
+
+      - name: Validate Core migrations
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          if [[ -n "$BASE_REF" ]]; then
+            python3 scripts/check_migrations.py --base-ref "refs/remotes/origin/$BASE_REF"
+          else
+            make migrations-check
+          fi
 
       - name: Validate self-host Docker Compose manifests
         run: make compose-check

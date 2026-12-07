@@ -40,6 +40,15 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** @description Neutral API extension descriptor shared by Browser and Machine discovery. */
+        ApiCapability: {
+            /** @description Version of the extension API contract. */
+            api_version: string;
+            /** @description Origin-relative path where the extension API is mounted. */
+            base_path: string;
+            /** @description Stable capability identifier. */
+            id: string;
+        };
         /**
          * @description Browser WebSocket invalidation hint frame (`{ scope, seq }`).
          *
@@ -56,22 +65,46 @@ export interface components {
             seq: number;
         };
         /** @description Browser capability discovery payload (`GET /api/browser/v1/capabilities`). */
-        CapabilitiesResponse: {
-            /** @description Whether local email+password authentication is enabled. */
-            auth_local_password: boolean;
-            /** @description Whether OwlAuth OIDC authentication is enabled. */
-            auth_owlauth: boolean;
+        CapabilitiesResponse: components["schemas"]["DeploymentCapabilities"] & {
+            /** @description Active deployment banners for the current caller. */
+            notices?: components["schemas"]["DeploymentNotice"][] | null;
             /** @description Authorized extension surfaces for the current caller. */
             surfaces: components["schemas"]["ExtensionSurface"][];
+        };
+        /** @description Neutral fields shared by Browser and Machine capability discovery. */
+        DeploymentCapabilities: {
+            /** @description Neutral API extensions enabled by this deployment. */
+            api_capabilities: components["schemas"]["ApiCapability"][];
+            /** @description Whether local email and password authentication is enabled. */
+            auth_local_password: boolean;
+            /** @description Whether OwlAuth authentication is enabled. */
+            auth_owlauth: boolean;
             /** @description Active deployment tenancy mode. */
             tenancy_mode: components["schemas"]["TenancyMode"];
         };
-        /** @description Caller-scoped neutral extension surface descriptor returned by capability discovery. */
+        /** @description Caller-scoped notice returned by Browser discovery. */
+        DeploymentNotice: {
+            /** @description Whether the user may dismiss the notice. */
+            dismissible: boolean;
+            /** @description Optional link associated with the notice. */
+            href?: string | null;
+            /** @description Human-readable banner message. */
+            message: string;
+            /** @description Stable notice identifier, also used for local dismissal. */
+            notice_id: string;
+            /** @description Severity of the banner. */
+            severity: string;
+        };
+        /** @description Caller-scoped extension surface descriptor returned by Browser discovery. */
         ExtensionSurface: {
             /** @description Same-origin route path for the surface. */
             href: string;
             /** @description Human-readable navigation label. */
             label: string;
+            /** @description Scope in which the UI renders the surface. */
+            scope: components["schemas"]["SurfaceScope"];
+            /** @description Navigation slot identifier. */
+            slot: string;
             /** @description Stable identifier of the extension surface. */
             surface_id: string;
         };
@@ -83,7 +116,12 @@ export interface components {
             status: string;
         };
         /**
-         * @description Deployment tenancy mode advertised by Browser capability discovery.
+         * @description Scope of an extension UI surface.
+         * @enum {string}
+         */
+        SurfaceScope: "account" | "organization" | "workspace";
+        /**
+         * @description Deployment tenancy mode advertised by capability discovery.
          * @enum {string}
          */
         TenancyMode: "single_organization" | "multi_organization";
