@@ -6,9 +6,66 @@ Replay reads after an opaque principal- and scope-bound cursor in sequence order
 
 ## Direct deterministic dispatch
 
-The Core reserves work when a Card with an explicit assignment enters `ready`, an assigned Card's dependencies unblock it, or an authorized caller makes an explicit dispatch or actionable `@mention`. Work dispatch requires the current `ready` generation, satisfied dependencies, the authorizer's scheduling and Card permissions, and the target Agent's work grants. An actionable mention assigns an authorized target; an informational mention grants nothing. Persist the authorizer with the assignment or dispatch. Dependency unblocking uses that authorizer. If a governing grant is revoked, leave work available for explicit reassignment.
+The Core reserves direct work (`purpose = work`) when a Card with an explicit Agent assignment enters `ready`, an assigned `ready` Card's `blocked_by` prerequisites become satisfied, or an authorized caller makes an explicit work dispatch on an eligible `ready` Card. Work dispatch requires the current `ready` eligibility generation, satisfied dependencies, the authorizer's scheduling and Card permissions, and the target Agent's work grants (`CardClaim` and Card access). Persist the authorizer with the assignment or dispatch; dependency unblocking uses that recorded authorizer. Claiming a direct work reservation transitions the Card `ready -> active` and establishes its `work_claim` and `run_fence`. If a governing grant is revoked, leave work available for explicit reassignment.
 
-Proxy Agent alerts also route directly to their configured target. The human who configured the route is the authorizer. Verify current consent and the scope of delegated alert fields. Notification reservations grant no Card claim and skip work eligibility checks.
+Proxy Agent alerts (`purpose = notification`) also route directly to their configured target. The human who configured the route is the authorizer. Verify current consent and the scope of delegated alert fields. Notification reservations grant no Card claim and skip work eligibility checks.
+
+## Card attention and steering wakeups
+
+Card attention wakeups (`purpose = attention`) deliver timely Card feedback, `@Agent` mentions, and steering updates to authorized Agents without creating a chat room, forcing reassignment, or invalidating an active `run_fence`.
+
+Core emits an `attention` wakeup in two cases, excluding self-authored events (`actor_principal_id == target_agent_id`):
+
+1. **Actionable `@Agent` mention:** A human Member or authorized Agent mentions `@Agent` in a new Card comment (`card.commented`) or adds a new `@Agent` mention in an edited comment (`card.comment_updated`) on any non-archived Card category (`backlog`, `ready`, `active`, `review`, `blocked`, `done`, or `cancelled`). An actionable mention never reassigns the Card or invalidates an existing `run_fence`.
+2. **Assigned-Agent Card update (live steering and review feedback):** Another principal posts or substantively edits a comment (`card.commented`, `card.comment_updated`) or commits a new Card content version (`card_versions` edit to title, body, or attached artifacts) on an `active`, `review`, or live-reserved `ready` Card currently assigned to an Agent.
+
+Authority, fencing, and outcome semantics:
+
+- **Authorization:** Emitting an `attention` wakeup requires the acting principal to hold `DispatchAction(machine_id, agent_id)` and Card visibility, and the target Agent to hold Card read access. A mention or edit without dispatch authority stays purely informational and dispatches nothing; `viewer` remains strictly read-only.
+- **Coalescing and run-fence preservation:** Pending unclaimed `attention` deliveries coalesce per `(workspace_id, card_id, target_agent_id)` to the latest `card_revision` and triggering event reference, preventing burst edits from launching redundant runs while never conflicting with or cancelling a live `work` reservation or `run_fence`.
+- **Blocking Gate boundary:** Automated schedules and event triggers bound to a gated Card remain skipped while a Blocking Gate is open. An explicit human `@Agent` mention on a `blocked` Card may still emit an `attention` wakeup so the Agent can inspect and reply in comments to aid the decision, while the Blocking Gate fence continues to reject all Card workflow mutations and gate resolutions until an authorized human resolves the gate.
+- **Execution and Agent-driven transitions:** The target Agent claims or acknowledges the `attention` delivery with its own Agent Credential and receives a bounded `ExecutionContext` with `purpose = attention` carrying the triggering event's causal chain (`correlation_id`, `causation_id`, `hop_count + 1`). This lease grants no Card work claim. After reading current authorized Card state, comments, and artifacts, the Agent decides how to respond: no-op if already handled, reply in comments or attach `space://` artifacts, or perform an authorized Card transition under the Card's optimistic `revision` fence (for example claiming `review -> active`, claiming an eligible `ready -> active` Card, advancing `review -> done`, or opening a Blocking Gate on an eligible Card).
+- **Failure handling:** Dead-lettered delivery, expired claim deadline, expired attention lease, Agent-reported failure, or Guard denial on an `attention` path never changes Card workflow state and never opens a Blocking Gate; Core records the failure and emits a `non_blocking` inbox notice to the triggering human or Workspace admins.
+
+```mermaid
+flowchart TD
+    Human["Human or Agent action"] --> Ready["Card enters ready / deps unblock"]
+    Human --> Mention["Comment @Agent (any non-archived category)"]
+    Human --> Update["Comment or content edit on assigned active/review/ready Card"]
+    Human --> GateResolve["Human resolves Blocking Gate"]
+
+    Ready --> WorkW["Reserve work wakeup (purpose = work)"]
+    GateResolve -->|"blocked -> ready"| Ready
+    Mention --> GuardA{"Dispatch grant + Loop Guard"}
+    Update --> GuardA
+    GuardA -->|"authorized"| AttnW["Coalesced attention wakeup (purpose = attention)"]
+    GuardA -->|"unauthorized / denied"| InfoOnly["Informational only (no wakeup)"]
+
+    WorkW --> Daemon["Gateway -> Machine daemon / ManagedAgentExecutor"]
+    AttnW --> Daemon
+
+    Daemon -->|"work claim: ready -> active"| ActiveRun["Active Agent run (holds run_fence)"]
+    Daemon -->|"in-flight + steer-capable runtime"| Steer["Live steer into active session (keeps run_fence)"]
+    Daemon -->|"idle or single-turn runtime"| AttnRun["Attention turn (purpose = attention, no claim)"]
+
+    Steer --> ActiveRun
+    ActiveRun --> OutcomeW{"Agent work outcome"}
+    AttnRun --> OutcomeA{"Agent attention decision"}
+
+    OutcomeW -->|"needs decision"| Blocked["Move to blocked + open Blocking Gate"]
+    OutcomeW -->|"submit for review"| Review["Move to review (ends run_fence)"]
+    OutcomeW -->|"complete"| Done["Move to done (unblocks downstream ready Cards)"]
+    Blocked -->|"human inbox alert"| GateResolve
+
+    OutcomeA -->|"already covered"| Noop["No-op (complete attention run)"]
+    OutcomeA -->|"clarify / advise"| Reply["Post comment or artifact (keep owner & state)"]
+    OutcomeA -->|"rework needed"| Reclaim["Authorized claim review -> active / ready -> active"]
+    OutcomeA -->|"approved / triage"| Advance["Authorized move (e.g. review -> done, backlog -> ready)"]
+
+    Reclaim --> ActiveRun
+    Review -->|"human comments or @Agent"| Update
+    Done -->|"unblocked downstream"| Ready
+```
 
 ## Schedules and event triggers
 
@@ -67,14 +124,14 @@ sequenceDiagram
 
 ## Delivery and Loop & Budget Guard
 
-- Deduplicate each reservation by its durable source, applicable revision or direct action, and target. Reserve one live work wakeup per Card eligibility generation and coalesce redundant matches. Commit the delivery with its governing decision. Both work and automation runs have a finite claim deadline that survives receipt acknowledgement; the target claims once and obtains a bounded renewable run lease.
+- Deduplicate each reservation by its durable source, applicable revision or direct action, and target across all four delivery purposes (`work`, `attention`, `automation`, `notification`). Reserve one live `work` wakeup per Card eligibility generation, coalesce pending `attention` wakeups per `(workspace_id, card_id, target_agent_id)` to the latest revision/event without disturbing an active `work` reservation or `run_fence`, and coalesce redundant matches. Commit the delivery with its governing decision. Work, attention, and automation runs have finite claim deadlines that survive receipt acknowledgement; the target claims once and obtains a bounded renewable run lease.
 - A delivery pins its target and has a stable ID, attempt generation, and bounded attempt lease. Retry transient failures with bounded backoff; dead-letter permanent or exhausted failures. Gateway `delivered` means socket write only; the Machine acknowledges a durable receipt. On repeated delivery, acknowledge the current attempt without queuing another launch. On restart, resume receipts still pending invocation; recover an ambiguous launch only with an idempotent runtime. Otherwise report the failure without a blind rerun.
-- An irrecoverable direct work delivery or expired claim deadline opens a Blocking Gate only while its reservation is current and unclaimed. An expired direct work run lease can open one only for the current claim generation. Superseded failures record audit metadata without pausing newer work. Notification and automation run failures follow their own delivery failure rules.
-- The Core assigns `correlation_id` and `hop_count = 0` at the root. Automated wakeups inherit the correlation, link their `causation_id` to the causing event or run, and increment the hop count. An Agent mutation that can cause wakeups requires a server-issued execution context bound to the Agent, purpose, and causal chain. Retries reuse the context; a new request, credential, or channel cannot start a fresh root.
+- An irrecoverable direct `work` delivery or expired claim deadline opens a Blocking Gate only while its reservation is current and unclaimed. An expired direct `work` run lease can open one only for the current claim generation. Superseded failures record audit metadata without pausing newer work. `attention`, `automation`, and `notification` delivery failures follow their own non-blocking failure rules and never open a Blocking Gate.
+- The Core assigns `correlation_id` and `hop_count = 0` at the root. Automated wakeups and Agent-originated `attention` wakeups inherit the correlation, link their `causation_id` to the causing event or run, and increment the hop count. An Agent mutation that can cause wakeups (including posting comments with `@Agent` mentions or editing assigned Cards) requires a server-issued execution context bound to the Agent, purpose, and causal chain. Retries reuse the context; a new request, credential, or channel cannot start a fresh root.
 - A recurring schedule starts a fresh root on each firing only when its active configuration revision was authored or explicitly approved by a human. An Agent edit cannot carry approval forward from an older revision. An Agent-authored recurring revision that can run without human approval fires as a child of its recorded authoring context. An Agent-created delayed `once` schedule records the creating context's `correlation_id` and `hop_count + 1` for its firing.
 - Reject creating, enabling, or modifying a schedule or event trigger inside any execution context originating from a schedule or event trigger by default. Propagate the automation origin through descendants even when a child has a different execution purpose, such as a direct work claim; switching to CLI, MCP, or a plain Agent Credential does not lift it. An authorized human Workspace administrator may explicitly opt a specific Agent principal into `allow_automation_edits` (requiring step-up verification and mandatory human-authored scope `instructions` describing the permitted automation edits); even when enabled, every Agent-authored schedule or trigger edit remains bounded by quota caps, `hop_count` propagation, human-admin `non_blocking` notices, and no self-approval of fresh-root recurring revisions.
-- Event triggers exclude events authored by any of their own configured candidate target Agents by default (`actor_principal_id IN target_agent_ids`), preventing fallback candidates on the same trigger from recursively waking one another. Enforce per-`(card, trigger)` cooldowns, target cooldowns, the global hop ceiling, and Card, Agent, and Workspace rate limits atomically. Settings can tighten hard bounds; schedule limits provide a separate time-based bound.
-- A Guard denial of a dispatch attempted in an automation-origin context leaves the Card unchanged. For other direct work, Guard escalation cancels superseded automation and moves the affected Card to `blocked` with a `blocking` notification. If already gated, preserve the gate and record the reason. Exclude recursive escalation from Proxy Agent routing. Human resolution of a Blocking Gate starts a fresh correlation while retaining the old audit chain and respecting cooldowns and rates.
+- Event triggers exclude events authored by any of their own configured candidate target Agents by default (`actor_principal_id IN target_agent_ids`), preventing fallback candidates on the same trigger from recursively waking one another. `attention` wakeups exclude self-authored events (`actor_principal_id == target_agent_id`) and enforce per-`(card, target_agent)` cooldowns alongside event-trigger per-`(card, trigger)` cooldowns, target cooldowns, the global hop ceiling, and Card, Agent, and Workspace rate limits atomically. Settings can tighten hard bounds; schedule limits provide a separate time-based bound.
+- A Guard denial on an `attention` wakeup or on a dispatch attempted in an automation-origin context leaves the Card unchanged. For other direct `work` dispatch, Guard escalation cancels superseded automation and moves the affected Card to `blocked` with a `blocking` notification. If already gated, preserve the gate and record the reason. Exclude recursive escalation from Proxy Agent routing. Human resolution of a Blocking Gate starts a fresh correlation while retaining the old audit chain and respecting cooldowns and rates.
 
 ## Notification channels
 

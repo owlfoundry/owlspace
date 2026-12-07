@@ -50,7 +50,12 @@ For an installation without a daemon service, the same verification and recovera
 | Loopback `http` | POST the typed envelope to a locally configured loopback endpoint with a timeout and delivery idempotency key. Deny redirects and non-loopback destinations.                                                       |
 | Atomic `inbox`  | Write the envelope to a temporary file, then publish it under the delivery ID with a same-volume atomic rename. The consumer deduplicates IDs and records disposition.                                             |
 
-The registered adapter selects the driver. The daemon persists a receipt as pending before acknowledging it, then records invocation in progress and its disposition. Restart resumes pending invocations; ambiguous in-progress invocations follow the delivery recovery rule. The Agent uses its own credential to claim work or automation runs through the public API; the daemon keeps the Machine Credential. Automation claims yield a prompt or instructions and a scoped execution context. Automation and notification wakeups grant no Card work claim.
+The registered adapter selects the driver. The daemon persists a receipt as pending before acknowledging it, then records invocation in progress and its disposition. Restart resumes pending invocations; ambiguous in-progress invocations follow the delivery recovery rule. The Agent uses its own credential to claim work, attention, or automation runs through the public API; the daemon keeps the Machine Credential. Attention and automation claims yield the relevant event, comment, or prompt context and a scoped execution context (`purpose = attention` or `purpose = automation`). Attention, automation, and notification wakeups grant no Card work claim.
+
+For [Card attention and steering wakeups](05-event-bus-wakeup-and-loop-guard.md#card-attention-and-steering-wakeups) targeting an Agent that already holds an active local run for the same Card:
+
+- **Steer-capable adapters** (such as session-aware loopback `http` runtimes or `managed_service` executors) deliver the `attention` envelope directly into the live session so the Agent can incorporate updated comments or instructions without interrupting its `run_fence`.
+- **Single-turn or stateless adapters** (such as one-shot `exec` invocations) coalesce pending `attention` receipts per `(card_id, agent_id)` locally and launch a bounded follow-up turn once the current invocation exits (or immediately when idle), allowing the Agent to inspect current Card state and no-op, reply, or self-transition.
 
 ## Integration and Working Memory
 

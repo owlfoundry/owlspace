@@ -12,7 +12,7 @@
 
 Read-only usage endpoints at Workspace and Organization scope return factual usage and effective limits from `QuotaPolicy` (including `used`, `reserved`, `limit`, `max_file_size_bytes`, effective content, replay, run, and audit retention limits, schedule limits, event-trigger limits, and optional `manage_url`). Operations rejected by `QuotaPolicy` return a structured `quota_exceeded` error (`scope`, `metric`, `current`, `limit`, and optional `manage_url`), and Organization write suspensions return a structured `403 organization_suspended` error (while keeping reads, downloads, and deletions available) so the PWA and CLI present limits without hardcoded deployment-specific plan logic.
 
-The Browser and Machine APIs expose authorized Card version history, diffs, revision-fenced restore, and schedule and event-trigger management. The Machine API also exposes automation run claim, lease renewal, and completion to the target Agent. An automation claim returns the server-issued execution context and authorized prompt or event input, separate from a Card work claim.
+The Browser and Machine APIs expose authorized Card version history, diffs, revision-fenced restore, and schedule and event-trigger management. The Machine API also exposes claim, lease renewal, and completion to the target Agent for direct `work`, `attention`, and `automation` runs. `attention` and `automation` claims return a server-issued `ExecutionContext` (`purpose = attention` or `purpose = automation`) and authorized comment, Card-update, prompt, or event input, separate from a Card work claim.
 
 ## Deployment and API capability discovery
 
