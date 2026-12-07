@@ -42,6 +42,20 @@ The diagram shows category transitions; same-category moves support custom Colum
 
 Follow-up work after `done` normally uses a new linked Card. Reopening `done` or `cancelled` returns the Card to `backlog`; moving it to `ready` is a separate decision. Moving either `ready` or `review` to `active` requires a fresh work claim, the current Card `revision`, and satisfied dependencies. Authorized humans and Agents may claim; to request dispatch from `review`, move the Card to `ready` instead.
 
+## Goals
+
+Goals define what a Board is working toward. A Board can hold several Goals. Its `instructions` describe how Agents operate, and its Cards record the work and evidence for human acceptance.
+
+A Goal has `id`, `workspace_id`, a required `board_id`, `title`, Markdown `description`, `status`, and `revision`. The description records the outcome and its acceptance criteria. Its owning Workspace and Board are immutable. Creation sets `status = active`. Under [Goal write authority](03-identity-permissions-and-privacy.md#goal-authority), an editor may pause an active Goal, resume a paused Goal, accept an active Goal as `achieved`, or cancel either an active or paused Goal. `achieved` and `cancelled` are terminal statuses. Goal management exposes no hard-delete operation.
+
+Goal edits and transitions compare `expected_revision` and advance `revision` on each material change. A stale write returns a conflict with the state the caller is authorized to read. Commit the Goal, audit attribution, and the [Goal change event](05-event-bus-wakeup-and-loop-guard.md#goal-change-events) together. On an archived Board, Goals retain their state and links, become read-only, and are ineligible for [Heartbeat](05-event-bus-wakeup-and-loop-guard.md#heartbeat) reconciliation.
+
+### Card links
+
+A Card can link to one Goal through `goal_id` to organize work and filter evidence for review. A new or replacement link requires current Card write authority and the applicable gate, claim, and revision fences. The target must be an active Goal the caller can read on the same Board and in the same Workspace as the Card. Clearing a link uses the same Card write rules and does not require access to the old Goal. Card and Goal reads still use their own [visibility rules](03-identity-permissions-and-privacy.md#goal-authority).
+
+Changing an existing Card's link advances its `revision` and records Card activity and an event. The link change itself does not change `content_version`, `run_fence`, or the Card's eligibility generation. The link plays no part in readiness, claims, dependency satisfaction, or Goal acceptance. Pausing, accepting, or cancelling a Goal preserves existing links and leaves its Cards unchanged. If a Card moves between Boards, reject an incompatible link unless the same operation explicitly clears it or replaces it with an eligible Goal on the destination Board. The move cannot relocate the Goal or silently discard the link.
+
 ## Assignment and work ownership
 
 A Card can have multiple human and Agent assignees. A Card may designate one Agent assignee as its execution Agent (`execution_agent_id`), with a recorded `execution_authorizer_id`. Assignment alone creates no claim. When an explicit add introduces the sole Agent assignee and no execution Agent is set, the add selects that Agent. Otherwise, select or clear the execution Agent explicitly; removing the selected Agent clears the selection unless the same operation selects a replacement.

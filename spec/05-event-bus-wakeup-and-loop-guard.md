@@ -4,6 +4,10 @@ PostgreSQL holds an append-only event log per Workspace. Allocate `seq` under th
 
 Replay reads after an opaque principal- and scope-bound cursor in sequence order, under current visibility. Return the scanned-through cursor even when no row was visible. Snapshots and starting cursors share a database snapshot; `cursor_expired` or an authority change requires a fresh authorized snapshot. Browser WS ticks carry view-invalidation hints only; clients recover from missed signals through reconnect, focus, and explicit refresh.
 
+## Goal change events
+
+Creating, editing, or changing the status of a [Goal](04-kanban-state-machine-and-handoffs.md#goals) commits a typed `goal.changed` event with the Goal's `id` and `revision` in the owning Board scope. Replay uses the caller's current Board read authority. Send the existing Board invalidation `{ scope, seq }` to authorized Browser clients. Goal events are not eligible for event triggers and do not change schedule deadlines.
+
 ## Direct deterministic dispatch
 
 Subject to [Loop Guard](#loop-guard) admission, the Core reserves one direct `work` delivery for the selected [execution Agent](04-kanban-state-machine-and-handoffs.md#assignment-and-work-ownership) when a Card becomes eligible in `ready`, when it selects an execution Agent while eligible, or on authorized explicit dispatch. An explicit dispatch selects its target, adding the Agent to the assignees if needed under current assignment authority, and records the caller as authorizer. Reservation and claim check the current eligibility generation, dependencies, the recorded authorizer's Card and dispatch grants, and the target's work grants. Claiming the reservation atomically moves `ready -> active` and creates the `work_claim` and `run_fence`.
@@ -71,7 +75,7 @@ Both Machine kinds use the same admission rules. The Core evaluates time and eve
 
 ### Scheduled triggers
 
-`schedules` store `once`, `cron`, or `interval` timing, an IANA time zone, an ordered list of candidate target Agents (`target_agent_ids`, 1 or more targets in priority order), a `prompt`, an optional `board_id` or `card_id` anchor, and the durable UTC deadline `next_run_at` (`TIMESTAMPTZ`). A `once` schedule has one occurrence; a `cron` schedule evaluates in its configured zone; an `interval` schedule uses elapsed time. Due processing deduplicates each occurrence into a `schedule_run` and advances or clears `next_run_at` in the same transaction as the firing decision. A committed earlier deadline wakes the [scheduler](10-pwa-ui-operations-and-tech-stack.md#demand-driven-scheduling-and-hibernation).
+`schedules` store `once`, `cron`, or `interval` timing, an IANA time zone, an ordered list of candidate target Agents (`target_agent_ids`, 1 or more targets in priority order), a `prompt`, an optional `board_id` or `card_id` anchor, the [run condition](#heartbeat), and the durable UTC deadline `next_run_at` (`TIMESTAMPTZ`). A `once` schedule has one occurrence; a `cron` schedule evaluates in its configured zone; an `interval` schedule uses elapsed time. Due processing deduplicates each occurrence into a `schedule_run` and advances or clears `next_run_at` in the same transaction as the firing decision. A committed earlier deadline wakes the [scheduler](10-pwa-ui-operations-and-tech-stack.md#demand-driven-scheduling-and-hibernation).
 
 On a claim, the selected target Agent receives the prompt and authorized context. It can inspect boards, cards, schedules, and run histories, create or split Cards, update authorized Card content (appending a [content version](04-kanban-state-machine-and-handoffs.md#card-content-versioning)), assign and wake work Agents, notify humans, or report `succeeded` without touching a Card.
 
@@ -79,6 +83,24 @@ On a claim, the selected target Agent receives the prompt and authorized context
 - Misfire defaults to `coalesce`: collapse missed occurrences into one firing and advance to the next future deadline. Apply the overlap rule to that firing as well.
 - A configurable consecutive-failure limit pauses a recurring schedule and notifies its human administrators or owners. A successful run resets the count; skipped, coalesced, or `skipped_no_available_target` occurrences do not count as failures.
 - Enforce the configured maximum active schedules and minimum recurring interval, supplied by `QuotaPolicy` in wrappers.
+
+### Heartbeat
+
+A Heartbeat uses a schedule's `run_condition = active_goals` to reconcile a Board against its [Goals](04-kanban-state-machine-and-handoffs.md#goals). This condition requires `board_id` and excludes `card_id`. `always` is the default and preserves ordinary schedule behavior. Both conditions use the same timing, overlap, misfire, quotas, candidate order, and run leases.
+
+Before creating a delivery or checking managed executor availability, evaluate a due Heartbeat occurrence under the Workspace authority lock in this order:
+
+1. Recheck the recorded firing authorizer's current authority for the configuration and access to the anchor Board. If that authority has been lost, record a failed firing and send the usual `non_blocking` alert. Candidate-specific dispatch and eligibility checks use the normal candidate rules.
+2. Apply the overlap rule. If `skip` applies because a run is active, advance the schedule and record the overlap outcome.
+3. Check whether the Board has any active Goal eligible for reconciliation. If there is none, record a terminal `skipped_no_active_goals` run and advance or clear `next_run_at` in the same transaction. This consumes a `once` occurrence; a recurring schedule keeps its cadence. The Core creates no delivery or wakeup and skips managed executor availability checks.
+
+After current authority is verified at claim and before granting a lease, recheck the same Goal condition under the Workspace authority lock. If it no longer holds, settle the unclaimed run as `skipped_no_active_goals` and supersede its pending delivery. This terminates the occurrence without candidate fallback; a late receipt or retry cannot revive it. Neither skip changes the consecutive-failure count or Loop Guard counters, sends a notice, or incurs a managed execution charge, even if a wakeup was already offered before the claim-time skip.
+
+After claim, a Goal change does not supersede the run or undo Card writes. The Agent reads current Goals and can report `succeeded` without further action.
+
+Run history exposes Heartbeat outcomes only under current Board read authority.
+
+Start with one Heartbeat per Board. Set a cadence appropriate to the work, subject to the existing automation quotas. Board `instructions` can direct Agents to check related Cards for existing work before creating more and report `succeeded` when nothing needs to change. The per-Card Loop Guard does not deduplicate work across Cards.
 
 ### Event triggers
 
@@ -88,7 +110,7 @@ Enforce `max_active_event_triggers` per Workspace in the transaction that create
 
 ### Automation runs and failures
 
-The principal authorizing the active configuration revision is the firing authorizer. Explicit human approval makes the approver the authorizer for that revision; the original author remains in audit history. Record the authorizer, configuration revision, ordered candidate list, selected target (`candidate_index`), and causal input on each run. Recheck the author's or approver's current grants, as recorded, and each candidate target Agent's current grants at firing and again before claim. If an approver loses authority, fail the firing without falling back to the original author. Recheck resource access at every action. Configuration changes fence unclaimed runs from superseded revisions. Active runs remain subject to current run authority and lease fences.
+The principal authorizing the active configuration revision is the firing authorizer. Explicit human approval makes the approver the authorizer for that revision; the original author remains in audit history. Record the authorizer, configuration revision, ordered candidate list, and causal input on each run. Record the selected target (`candidate_index`) once a candidate is selected. Recheck the author's or approver's current grants, as recorded, and each candidate target Agent's current grants at firing and again before claim. If an approver loses authority, fail the firing without falling back to the original author. Recheck resource access at every action. Configuration changes fence unclaimed runs from superseded revisions. Active runs remain subject to current run authority and lease fences.
 
 **Ordered candidate fallback:** When firing a `schedule_run` or `trigger_run`, walk `target_agent_ids` strictly sequentially (`candidate_index = 0, 1, ...`) so at most one candidate is ever live for the run:
 

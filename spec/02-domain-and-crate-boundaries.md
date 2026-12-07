@@ -1,6 +1,6 @@
 # 02. Domain and crate boundaries
 
-Every Workspace belongs to an immutable `Organization` (`organization_id NOT NULL`). Resolve the owning Workspace ID before authorizing any Workspace-scoped operation; resolve the Organization ID for administrative, Machine-ownership, and usage-rollup operations. An Organization owns Organization membership and enrolled Machine registrations (`machines`); a Workspace owns Workspace membership, explicit Machine bindings (`workspace_machines`), Agent registrations, Boards, Cards, files, schedules, event triggers, and events.
+Every Workspace belongs to an immutable `Organization` (`organization_id NOT NULL`). Resolve the owning Workspace ID before authorizing any Workspace-scoped operation; resolve the Organization ID for administrative, Machine-ownership, and usage-rollup operations. An Organization owns Organization membership and enrolled Machine registrations (`machines`); a Workspace owns Workspace membership, explicit Machine bindings (`workspace_machines`), Agent registrations, Boards (including their Goals and Cards), files, schedules, event triggers, and events.
 
 | Product scope     | Durable shape                                                                                                                                                                                               |
 | ----------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -24,18 +24,19 @@ flowchart TD
     H -->|"Group membership"| G
     A -->|"Group membership"| G
     W --> B["Board"]
+    B --> GO["Goal"]
     B --> C["Column"]
     C --> D["Card"]
 ```
 
-| Domain             | Owns                                                                                                                         |
-| ------------------ | ---------------------------------------------------------------------------------------------------------------------------- |
-| Identity and fleet | Accounts, Organizations, org membership, both principal kinds, Groups, resource grants, Machine scheduling grants, and fleet |
-| Work               | Boards, Columns, instructions, Card revisions and content versions, dependencies, claims, gates, and activity                |
-| Delivery           | Event replay, schedules and event triggers with their runs, wakeup reservation, Loop Guard, and notification channels        |
-| Files              | Paths, versions, publication, storage accounting, and payload reclamation                                                    |
+| Domain             | Owns                                                                                                                                                                  |
+| ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Identity and fleet | Accounts, Organizations, org membership, both principal kinds, Groups, resource grants, Machine scheduling grants, and fleet                                          |
+| Work               | Boards, [Goals](04-kanban-state-machine-and-handoffs.md#goals), Columns, instructions, Card revisions and content versions, dependencies, claims, gates, and activity |
+| Delivery           | Event replay, schedules and event triggers with their runs, wakeup reservation, Loop Guard, and notification channels                                                 |
+| Files              | Paths, versions, publication, storage accounting, and payload reclamation                                                                                             |
 
-One permission evaluator governs both Member and Agent principals, while Group-to-Machine dispatch and outbound resource permissions remain separate checks. The Core enforces both planes; the Gateway transports envelopes only. Workspace, Board, Column, Machine, and Agent records can carry Markdown `instructions` that guide coordination without granting authority or altering workflow semantics. [Schedules and event triggers](05-event-bus-wakeup-and-loop-guard.md#schedules-and-event-triggers) hand prompts or instructions to explicitly selected Agents.
+One permission evaluator governs both Member and Agent principals, while Group-to-Machine dispatch and outbound resource permissions remain separate checks. The Core enforces both planes; the Gateway transports envelopes only. Workspace, Board, Column, Machine, and Agent records can carry Markdown `instructions` that guide how Agents operate without granting authority or altering workflow semantics. Board Goals record the outcomes those Agents coordinate toward. [Schedules and event triggers](05-event-bus-wakeup-and-loop-guard.md#schedules-and-event-triggers) hand prompts or instructions to explicitly selected Agents.
 
 ## Rust workspace and deployment adapter
 

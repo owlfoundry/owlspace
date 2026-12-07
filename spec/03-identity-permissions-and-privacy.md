@@ -53,7 +53,7 @@ Authorized administrators mint revocable invite links (`invites`, stored as hash
 
 ## Two permission planes and RBAC evaluator
 
-All authorization checks run through one central `Authorizer` inside the active PostgreSQL transaction handle across three explicit action families—`OrgAction` (Organization administration, invites, Workspace lifecycle, Machine enrollment, billing), `WorkspaceAction` (`*Read`, `BoardWrite`, `CardWrite`, `CardComment`, `CardClaim`, `GateOpen`, human-only `GateResolve`, `FileWrite`, `AutomationWrite`, `WorkspaceManage*`), and `DispatchAction(machine_id, agent_id)`—in fixed precedence order:
+All authorization checks run through one central `Authorizer` inside the active PostgreSQL transaction handle across three explicit action families—`OrgAction` (Organization administration, invites, Workspace lifecycle, Machine enrollment, billing), `WorkspaceAction` (`*Read`, `BoardWrite`, human-only `GoalWrite`, `CardWrite`, `CardComment`, `CardClaim`, `GateOpen`, human-only `GateResolve`, `FileWrite`, `AutomationWrite`, `WorkspaceManage*`), and `DispatchAction(machine_id, agent_id)`—in fixed precedence order:
 
 1. **Admission:** Verify active account, active membership/principal, and current `credential_version` / `password_version` / session revocation state.
 2. **Non-overridable ceilings:** Enforce `viewer` read-only ceiling, `agent` prohibition on human-only and BFF actions, Scoped PAT and MCP OAuth scope intersection and prohibition on BFF/step-up actions, Agent opt-in for `AutomationWrite` (`allow_automation_edits`), and fresh step-up verification on high-risk human actions.
@@ -92,9 +92,25 @@ A grant binds one account and OAuth client to one Organization and the selected 
 
 OAuth authorization uses the same Authorizer ceilings, scope intersection, live account and membership checks, revocation, and BFF/step-up exclusions as Scoped PATs. Core issues short-lived opaque access tokens and rotates opaque refresh tokens in a grant family. Each refresh rechecks current authority and can issue only scopes within consent and current grants. Reuse of a rotated refresh token revokes the entire family, including its access tokens. The human can inspect and revoke OAuth grants alongside Scoped PATs in [PWA credential settings](10-pwa-ui-operations-and-tech-stack.md#embedded-installable-pwa).
 
+## Goal authority
+
+Reading a [Goal](04-kanban-state-machine-and-handoffs.md#goals) uses the owning Board's read authority. This includes delegated credentials within their read scopes. Filter Goal IDs and titles from Card data, activity, and replay whenever the caller cannot read the Goal, including when viewing a cross-Board dependency. Filtering Cards by Goal requires read access to the Goal, and results remain subject to Card visibility.
+
+Creating, editing, pausing, resuming, accepting, or cancelling a Goal requires `GoalWrite`. This action requires an active human `member`-kind principal using a BFF session with exact `Origin` and CSRF proof. Agent credentials, Scoped PATs, and MCP OAuth credentials cannot authorize it. Goal writes do not require additional step-up verification.
+
+| Workspace role | `GoalWrite` authority                                                                                                                                                                 |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `viewer`       | None.                                                                                                                                                                                 |
+| `admin`        | Requires Board read authority. Granted by default when the human can read the Board.                                                                                                  |
+| `member`       | On Boards where the human has `BoardWrite` in an `open` Workspace. A `restricted` Workspace requires an explicit Board-scoped `GoalWrite` grant; `BoardWrite` alone does not suffice. |
+
+Organization roles confer no Workspace access. [Linking a Card to a Goal](04-kanban-state-machine-and-handoffs.md#card-links) uses Card write authority, not `GoalWrite`.
+
 ## Automation authority
 
 Creating, modifying, or enabling a schedule or event trigger requires `AutomationWrite` and the applicable resource and dispatch grants. For an Agent, it also requires that principal's static `allow_automation_edits` permission, which defaults to `false` and applies across all channels. An authorized human Workspace administrator enables it with fresh step-up verification and mandatory human-authored `instructions` that describe the permitted scope.
+
+`AutomationWrite` and `allow_automation_edits` never grant `GoalWrite`. The edit opt-in does not govern an Agent's eligibility to run an existing schedule; firing and claim have their own admission rules. An Agent authorized to edit automation can change its prompt or cadence. An Agent authorized to edit the Board's `instructions` can change that guidance. Goal write protection leaves those deliberately granted permissions intact.
 
 [Automation admission](05-event-bus-wakeup-and-loop-guard.md#schedules-and-event-triggers) applies quota, notice, and `restricted` Workspace approval rules. A human approval authorizes only the specific configuration revision under the approver's own grants.
 

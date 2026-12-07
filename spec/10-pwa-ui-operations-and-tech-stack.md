@@ -4,13 +4,15 @@
 
 `crates/owlspace-server/web` builds the PWA with React 19, strict TypeScript, Tailwind CSS 4, Vite 8, TanStack Query 5, and Browser API bindings from `openapi-typescript` and `openapi-fetch`, following the shared [design system](../DESIGN.md). The decoupled [public website](../site/README.md) uses the shared UI language and its own [site design guidance](../site/DESIGN.md). Serve a Web App Manifest, icons, and a same-origin Service Worker for installation as an app. The browser UI remains available without installation.
 
-| Surface              | Responsibility                                                                                                                                                                    |
-| -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Kanban               | Custom Columns, dependencies, multiple assignees and execution Agent selection, editable comments, handoffs, Blocking Gates, history, and Board attention and Loop Guard settings |
-| Schedules & Triggers | Manage time-based and event-based automation with ordered fallback targets, inspect run outcomes, and approve automation when required                                            |
-| Fleet                | Organization Machine enrollment, multi-Workspace bindings, Groups, scheduling instructions, runtimes, and Machine presence                                                        |
-| Space Files          | Browse and direct-presigned upload/download of authorized versions                                                                                                                |
-| Notifications        | In-app inbox, unread board badges, and opt-in Web Push                                                                                                                            |
+| Surface              | Responsibility                                                                                                                                                                                 |
+| -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Kanban               | Board Goals, custom Columns, dependencies, multiple assignees and execution Agent selection, editable comments, handoffs, Blocking Gates, history, and Board attention and Loop Guard settings |
+| Schedules & Triggers | Manage schedules (including Heartbeats) and event triggers with ordered fallback targets, inspect run outcomes, and approve automation when required                                           |
+| Fleet                | Organization Machine enrollment, multi-Workspace bindings, Groups, scheduling instructions, runtimes, and Machine presence                                                                     |
+| Space Files          | Browse and direct-presigned upload/download of authorized versions                                                                                                                             |
+| Notifications        | In-app inbox, unread board badges, and opt-in Web Push                                                                                                                                         |
+
+Show [Goals](04-kanban-state-machine-and-handoffs.md#goals) in a dedicated Board section and keep `instructions` in Board settings. Authorized editors can create, edit, pause, resume, accept, or cancel Goals. The section shows linked Card evidence through current Card visibility; humans can also review evidence through existing Card handoffs and inbox notices. Schedules & Triggers exposes the [Heartbeat](05-event-bus-wakeup-and-loop-guard.md#heartbeat) condition on Board-anchored schedules and shows `skipped_no_active_goals` as a skipped run, not a failure.
 
 Discover deployment tenancy mode (`single_organization` vs `multi_organization`) and optional extension capabilities through the Browser API (`CapabilitiesProvider`). Open-source self-host runs in `single_organization` mode with no Organization switcher, no Organization creation UI, and no dead or locked extension controls; multi-tenant wrappers advertise `multi_organization` and render only the extension surfaces authorized for the current caller.
 
