@@ -4,7 +4,7 @@
 | ---------------------- | ------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------- |
 | Browser PWA BFF        | `/api/browser/v1`, same-origin Browser WS at the Gateway                 | BFF session cookie (`local_password` and/or `OwlAuth`); exact Origin on WS and mutations; CSRF on writes              |
 | Machine/Agent API      | `/api/machine/v1`, outbound Machine WS at the Gateway                    | Route-specific Machine Credential, Agent Credential, Scoped PAT (`all`), or one-time enrollment or PAT exchange token |
-| Server-side Remote MCP | `POST /api/mcp/v1`                                                       | [OAuth access token, Scoped PAT, or Agent Credential](#bearer-admission-and-execution-context)                        |
+| Server-side Remote MCP | `POST /api/mcp/v1`                                                       | [OAuth access token, Scoped PAT, or Agent Credential](#bearer-admission)                                              |
 | MCP OAuth facade       | `/.well-known/oauth-*`, `/api/oauth/v1/*`, `{base_path}/oauth/authorize` | [OAuth metadata and client endpoints; BFF session for consent](#oauth-21-for-remote-mcp)                              |
 | OwlAuth webhook ingest | `/api/webhooks/owlauth/v1` (when OwlAuth enabled)                        | Raw-body signature, replay window, and configured Project/Application                                                 |
 
@@ -18,11 +18,11 @@ The Browser and Machine APIs expose authorized Card assignments, version history
 
 The Machine wakeup envelope carries `wire_version`, `delivery_id`, `attempt_generation`, `workspace_id`, `machine_id`, `target_agent_id`, `purpose`, `claim_by`, and `card_id` when Card-bound. The carrier `connection_epoch` fences routing separately. The envelope contains routing and claim metadata only. Wrapper delivery uses the same logical envelope and claim semantics without the WS carrier.
 
-A receipt acknowledges durable transport acceptance for that delivery attempt; it grants no claim or data access. On claim, the Machine API checks current authority and the applicable delivery or work fence. The target Agent receives a bounded lease and a fresh server-issued `ExecutionContext` for its purpose. A Card-bound claim returns a bounded authorized Card header (`category`, `revision`, `content_version`) and triggering delta or reference; richer input follows the [adapter's context rules](07-daemon-and-agent-integrations.md#card-thread-binding-and-active-updates). Only a work claim returns a `run_fence`; attention and automation claims do not create or renew one.
+A receipt acknowledges durable transport acceptance for that delivery attempt; it grants no claim or data access. On claim, the Machine API authenticates the target Agent Credential and checks current authority, registered purpose support, and the applicable fence. Work, attention, and automation claims obtain a bounded lease. When Card-bound, those claims return an authorized Card header (`category`, `revision`, `content_version`) and triggering delta or reference; richer input follows the [adapter's input rules](07-daemon-and-agent-integrations.md#card-thread-binding-and-active-updates). Only a work claim returns a `run_fence`. A `notification` delivery uses [delegated alert redemption](05-event-bus-wakeup-and-loop-guard.md#notification-channels).
 
-The API supports authenticated claim reconciliation, renewal, and completion under the matching claim generation. A retry cannot create another claim or repeat a completed action. Continuation of a still-current work claim can obtain a fresh context for the same fence and provenance; minting the context does not extend the lease. A successor claim or lost response cannot revive an expired or superseded generation.
+The API supports authenticated claim reconciliation, renewal, and completion under the matching claim generation. A retry cannot create another claim or repeat a completed action. A successor claim or lost response cannot revive an expired or superseded generation.
 
-Bind the context to the current Agent, Workspace, purpose, lease generation, applicable Card scope, and server-recorded provenance. A trusted tool adapter or sidecar forwards it as `X-OwlSpace-Execution-Context` alongside the Agent Credential. Keep both out of prompts, retained history, and process arguments. Core checks them at each applicable operation.
+Agent requests authenticate with the Agent Credential and supply the expected `revision` and current `work_claim` `run_fence` where the operation requires them. Core checks those fences and current authorization on every applicable operation. Attention and automation leases fence claim lifecycle operations; resource writes follow their own authorization and fences.
 
 ## Deployment and API capability discovery
 
@@ -52,7 +52,7 @@ The Rust Gateway and Cloudflare Worker transparently proxy `/api/*`, the [OAuth 
 
 The Gateway installs the returned attachment in a pending state before sending `ws_open`, and holds application traffic until the Core revalidates the reservation and current authority and marks the carrier routable. While a matching epoch is pending, pushes either wait briefly for open confirmation or return retryable `503` instead of reporting the carrier absent, and kicks may close the pending socket immediately. If opening fails or authorization changed in the interim, the Gateway closes the socket; both sides drop stale frames at admission and before durable writes.
 
-The Gateway answers Machine keepalives locally, accepts no business frames from browsers, and keeps credentials, Card data, and session secrets out of socket attachments. Browser `seq` values serve as view-invalidation hints that trigger reauthorized HTTP fetches. Agent mutations that can produce wakeups require both the Agent Credential and a server-issued execution context.
+The Gateway answers Machine keepalives locally, accepts no business frames from browsers, and keeps credentials, Card data, and session secrets out of socket attachments. Browser `seq` values serve as view-invalidation hints that trigger reauthorized HTTP fetches.
 
 Every mutating Core route, including internal WS routes and MCP tool calls, returns `X-OwlSpace-Next-Wake-At` (UTC RFC 3339) when a committed mutation creates or advances a durable deadline or retry. Report the earliest affected deadline, including work due immediately. The Cloudflare Worker adapter consumes the hint on both internal and public calls and strips it from public responses. On `5xx` or timeout of a mutating Core call, arm a conservative fallback such as `now + 30s`: the mutation may have committed.
 
@@ -65,7 +65,7 @@ One shared contract suite runs against Rust `--mode gateway` and local `wrangler
 | Command                                                                      | Contract                                                                                                                                                            |
 | ---------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `owlspace enroll`                                                            | Exchange a one-time code and [initialize an Organization Machine profile](07-daemon-and-agent-integrations.md#enrollment-multi-organization-profiles-and-lifecycle) |
-| `owlspace auth exchange`                                                     | Redeem a [one-time PAT exchange code](#bearer-admission-and-execution-context) and store the resulting Scoped PAT locally or configure an MCP client                |
+| `owlspace auth exchange`                                                     | Redeem a [one-time PAT exchange code](#bearer-admission) and store the resulting Scoped PAT locally or configure an MCP client                                      |
 | `owlspace daemon [status\|logs\|reload\|stop\|restart]`                      | Run or control the unified multi-profile daemon                                                                                                                     |
 | `owlspace upgrade [--check] [--version <ver>] [--allow-downgrade] [--force]` | Check or apply a [signed binary upgrade](07-daemon-and-agent-integrations.md#signed-self-upgrade)                                                                   |
 | `owlspace card`                                                              | Inspect, assign, dispatch, claim, transition, comment/edit/delete, hand off work, and list, diff, or restore versions                                               |
@@ -81,7 +81,7 @@ CLI commands accept explicit profile and scope, expose machine-readable JSON, an
 
 ## Server-side Remote MCP
 
-Core serves MCP at `POST /api/mcp/v1`. The Rust Gateway and the Cloudflare Worker proxy the endpoint to any Core replica. MCP clients initiate requests to discover and use the API; Machine and Agent registration and [wakeup delivery](05-event-bus-wakeup-and-loop-guard.md#delivery-and-loop--budget-guard) remain separate from MCP.
+Core serves MCP at `POST /api/mcp/v1`. The Rust Gateway and the Cloudflare Worker proxy the endpoint to any Core replica. MCP clients initiate requests to discover and use the API; Machine and Agent registration and [wakeup delivery](05-event-bus-wakeup-and-loop-guard.md#delivery) remain separate from MCP.
 
 ### Transport
 
@@ -90,7 +90,7 @@ Core serves MCP at `POST /api/mcp/v1`. The Rust Gateway and the Cloudflare Worke
 - Validate the request `Host` (or equivalent HTTP authority) and any supplied `Origin` against the configured public origin. Reject an invalid `Origin` with `403`; only trusted proxy configuration can convey public authority. Enforce finite request-body, response-byte (including streamed responses), page-size, and per-replica concurrency limits. Oversized request bodies return `413`; work that cannot be admitted under the replica limit returns a retryable `503`.
 - Release authentication and transaction connections before streaming. A lost response can leave a mutation's outcome unknown; use the owning operation's idempotency and reconciliation contract before retrying.
 
-### Bearer admission and execution context
+### Bearer admission
 
 Each MCP POST presents `Authorization: Bearer <token>` with a Core-issued OAuth 2.1 access token, Scoped PAT, or Agent Credential. Browser session cookies and bare Machine Credentials cannot authorize MCP. Human onboarding follows three paths:
 
@@ -100,7 +100,7 @@ Each MCP POST presents `Authorization: Bearer <token>` with a Core-issued OAuth 
 
 On each request, enforce the [Scoped PAT surface constraint](03-identity-permissions-and-privacy.md#scoped-pats-and-exchange-codes): both `mcp_only` and `all` can call Remote MCP; only `all` can authorize eligible Machine API operations. Discovery, tool calls, prompt retrieval, and resource/skill reads are subject to [current principal authority](03-identity-permissions-and-privacy.md#two-permission-planes-and-rbac-evaluator). Bind pagination cursors to that authority. In `2026-07-28`, caller-scoped discovery, listing, and resource reads (including `skills/list`) emit `cacheScope: "private"` and `ttlMs: 0`; proxies do not cache authenticated MCP responses.
 
-A mutation by a registered Agent that can produce wakeups carries the server-issued `ExecutionContext` in `X-OwlSpace-Execution-Context` (for per-run header injection such as ContextualMCP) or `params._meta.execution_context`; conflicting values are rejected. Proxies forward the context header as untrusted request input. The owning use case enforces the same Authorizer, QuotaPolicy, and [Loop & Budget Guard](05-event-bus-wakeup-and-loop-guard.md#delivery-and-loop--budget-guard) as Agent HTTP. Forwarding a context never substitutes for an Agent Credential.
+MCP tools use the same Core Authorizer, QuotaPolicy, and [Loop Guard](05-event-bus-wakeup-and-loop-guard.md#loop-guard) as HTTP operations. Agent mutations authenticate with the Agent Credential and follow the same revision and work-fence requirements.
 
 ### OAuth 2.1 for Remote MCP
 

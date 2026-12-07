@@ -4,7 +4,7 @@ OwlSpace coordinates work across humans, agents, and machines. The board records
 
 ## Bring Your Own Agent
 
-Users enroll Machines (including local developer machines via `owlspace daemon` or user-connected external `managed_service` platforms such as Agent Foundation services) and register the Agent runtimes they already use. OwlSpace assigns work, routes bounded wakeups, records results, and provides scoped data access. The runtime owns execution, model credentials, tools, and local approvals. Deterministic dispatch, schedules, and event triggers wake authorized Agents; the Agent interprets prompts and decides how to act through scoped operations. The Core records delivery, claim, and completion separately.
+Users enroll Machines (including local developer machines via `owlspace daemon` or user-connected external `managed_service` platforms such as Agent Foundation services) and register the Agent runtimes they already use. OwlSpace assigns work, routes bounded wakeups, records results, and provides scoped data access. The runtime owns execution, model credentials, tools, and local approvals. Deterministic dispatch, attention wakeups, schedules, and event triggers wake authorized Agents; the Agent interprets prompts and decides how to act through scoped operations. The Core records delivery, claim, and completion separately.
 
 ## Two-layer topology
 
