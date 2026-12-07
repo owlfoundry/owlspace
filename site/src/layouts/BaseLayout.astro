@@ -18,23 +18,57 @@ interface Props {
 const { locale, copy, noindex = false } = Astro.props;
 const meta = localeMeta(locale);
 const canonical = localeUrl(locale);
-const ogImage = "https://owlspace.app/og-image.png";
+const ogImage =
+  locale === "zh"
+    ? "https://owlspace.app/og-image-zh.png"
+    : "https://owlspace.app/og-image.png";
+const socialLinks = [
+  "https://github.com/owlfoundry/owlspace",
+  "https://discord.gg/b2B6SgHyxb",
+  "https://x.com/owlspace_app",
+];
 
 const jsonLd = {
   "@context": "https://schema.org",
-  "@type": "SoftwareApplication",
-  name: "OwlSpace",
-  applicationCategory: "BusinessApplication",
-  operatingSystem: "macOS, Linux, Windows, Web",
-  url: canonical,
-  inLanguage: meta.htmlLang,
-  description: copy.meta.description,
-  license: "https://github.com/owlfoundry/owlspace/blob/main/LICENSE",
-  publisher: {
-    "@type": "Organization",
-    name: "OwlFoundry",
-    url: "https://owlfoundry.org",
-  },
+  "@graph": [
+    {
+      "@type": "Organization",
+      "@id": "https://owlfoundry.org/#organization",
+      name: "OwlFoundry",
+      url: "https://owlfoundry.org",
+      logo: "https://owlspace.app/favicon-192.png",
+      sameAs: ["https://github.com/owlfoundry", ...socialLinks],
+    },
+    {
+      "@type": "WebSite",
+      "@id": "https://owlspace.app/#website",
+      name: "OwlSpace",
+      url: "https://owlspace.app/",
+      inLanguage: meta.htmlLang,
+      publisher: { "@id": "https://owlfoundry.org/#organization" },
+    },
+    {
+      "@type": "SoftwareApplication",
+      "@id": `${canonical}#software`,
+      name: "OwlSpace",
+      applicationCategory: "DeveloperApplication",
+      operatingSystem: "macOS, Linux, Windows, Web",
+      url: canonical,
+      inLanguage: meta.htmlLang,
+      description: copy.meta.description,
+      image: ogImage,
+      isAccessibleForFree: true,
+      offers: {
+        "@type": "Offer",
+        price: "0",
+        priceCurrency: "USD",
+      },
+      codeRepository: "https://github.com/owlfoundry/owlspace",
+      license: "https://github.com/owlfoundry/owlspace/blob/main/LICENSE",
+      sameAs: socialLinks,
+      publisher: { "@id": "https://owlfoundry.org/#organization" },
+    },
+  ],
 };
 ---
 
@@ -43,6 +77,16 @@ const jsonLd = {
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta
+      name="theme-color"
+      content="#fcfbfa"
+      media="(prefers-color-scheme: light)"
+    />
+    <meta
+      name="theme-color"
+      content="#0e1012"
+      media="(prefers-color-scheme: dark)"
+    />
     <script is:inline src="/theme-init.js"></script>
     {locale === "en" && !noindex && (
       <script is:inline src="/locale-init.js"></script>
@@ -51,6 +95,8 @@ const jsonLd = {
     <meta name="description" content={copy.meta.description} />
     {noindex && <meta name="robots" content="noindex, nofollow" />}
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="icon" type="image/png" sizes="192x192" href="/favicon-192.png" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
     <link rel="canonical" href={canonical} />
     {!noindex &&
       LOCALES.map((code) => (
@@ -67,15 +113,25 @@ const jsonLd = {
     <meta property="og:type" content="website" />
     <meta property="og:site_name" content="OwlSpace" />
     <meta property="og:locale" content={meta.ogLocale} />
+    {!noindex &&
+      LOCALES.filter((code) => code !== locale).map((code) => (
+        <meta
+          property="og:locale:alternate"
+          content={localeMeta(code).ogLocale}
+        />
+      ))}
     <meta property="og:title" content={copy.meta.title} />
     <meta property="og:description" content={copy.meta.description} />
     <meta property="og:url" content={canonical} />
     <meta property="og:image" content={ogImage} />
+    <meta property="og:image:type" content="image/png" />
     <meta property="og:image:width" content="1200" />
     <meta property="og:image:height" content="630" />
     <meta property="og:image:alt" content={copy.meta.ogAlt} />
 
     <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:site" content="@owlspace_app" />
+    <meta name="twitter:creator" content="@owlspace_app" />
     <meta name="twitter:title" content={copy.meta.title} />
     <meta name="twitter:description" content={copy.meta.description} />
     <meta name="twitter:image" content={ogImage} />

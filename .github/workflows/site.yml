@@ -325,45 +325,46 @@ jobs:
             fi
           fi
 
-  deploy:
-    name: Deploy site
+  dispatch-cloud:
+    name: Dispatch owlspace-cloud production deploy
     if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
     needs: build
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 5
     environment:
       name: site-production
       url: https://owlspace.app
-    defaults:
-      run:
-        working-directory: site
     permissions:
       contents: read
     steps:
-      - name: Checkout
-        uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-
-      - name: Set up Node.js
-        uses: actions/setup-node@v7
-        with:
-          node-version: "24"
-
-      - name: Install pnpm
-        run: npm install --global pnpm@11.20.0
-
-      - name: Install locked dependencies
-        run: pnpm install --frozen-lockfile
-
-      - name: Download site artifact
-        uses: actions/download-artifact@v8
-        with:
-          name: owlspace-site
-          path: site/dist
-
-      - name: Deploy to Cloudflare Workers
+      - name: Trigger owlspace-cloud site deployment
         env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-        run: pnpm deploy
+          DISPATCH_TOKEN: ${{ secrets.OWLSPACE_CLOUD_DISPATCH_TOKEN }}
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          if [ -z "$DISPATCH_TOKEN" ]; then
+            echo "::warning::OWLSPACE_CLOUD_DISPATCH_TOKEN is not configured in site-production; skipping automatic owlspace-cloud dispatch."
+            cat <<EOF >> "$GITHUB_STEP_SUMMARY"
+          ### OwlSpace Cloud Dispatch Skipped
+
+          \`OWLSPACE_CLOUD_DISPATCH_TOKEN\` is not set in the \`site-production\` environment.
+          Trigger \`Deploy Site\` manually in \`owlfoundry/owlspace-cloud\` with \`owlspace_ref=${HEAD_SHA}\`.
+          EOF
+            exit 0
+          fi
+
+          curl -fsS -X POST \
+            -H "Accept: application/vnd.github+json" \
+            -H "Authorization: Bearer ${DISPATCH_TOKEN}" \
+            -H "X-GitHub-Api-Version: 2022-11-28" \
+            "https://api.github.com/repos/owlfoundry/owlspace-cloud/dispatches" \
+            -d "{\"event_type\":\"site-updated\",\"client_payload\":{\"ref\":\"${HEAD_SHA}\"}}"
+
+          cat <<EOF >> "$GITHUB_STEP_SUMMARY"
+          ### Dispatched OwlSpace Cloud Production Deploy
+
+          - **Source commit:** \`${HEAD_SHA}\`
+          - **Target workflow:** \`owlfoundry/owlspace-cloud\` (\`repository_dispatch: site-updated\`)
+          - **Production URL:** https://owlspace.app
+          EOF

@@ -9,6 +9,7 @@ const read = (path) =>
 const sitemap = read("sitemap-0.xml");
 const urls = sitemap.match(/<url>.*?<\/url>/gs) ?? [];
 assert.equal(urls.length, LOCALES.length, "one sitemap entry per locale");
+assert.ok(read("llms.txt").includes("https://owlspace.app/"), "llms.txt");
 
 for (const code of LOCALES) {
   const { htmlLang, dir, ogLocale, prefix } = localeMeta(code);
@@ -19,6 +20,18 @@ for (const code of LOCALES) {
   );
   assert.ok(html.includes(`rel="canonical" href="${localeUrl(code)}"`), code);
   assert.ok(html.includes(`property="og:locale" content="${ogLocale}"`), code);
+  assert.ok(
+    html.includes('property="og:image:type" content="image/png"'),
+    code,
+  );
+  assert.ok(html.includes('name="twitter:site" content="@owlspace_app"'), code);
+  assert.ok(html.includes('href="/apple-touch-icon.png"'), code);
+  assert.ok(html.includes('href="/favicon-192.png"'), code);
+  const expectedOg =
+    code === "zh"
+      ? "https://owlspace.app/og-image-zh.png"
+      : "https://owlspace.app/og-image.png";
+  assert.ok(html.includes(`property="og:image" content="${expectedOg}"`), code);
   assert.ok(html.includes(`"inLanguage":"${htmlLang}"`), code);
   assert.ok(html.includes('src="/theme-init.js"'), code);
   assert.equal(
