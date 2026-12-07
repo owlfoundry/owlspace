@@ -1,34 +1,15 @@
 //! Thin binary entrypoint for the open-source `owlspace-server`.
 
-use std::net::SocketAddr;
 use std::process::ExitCode;
 
-use clap::Parser;
-use owlspace_server::{AppState, SchedulerMode, ServerMode, build_router};
-use owlspace_types::TenancyMode;
-use sqlx::postgres::PgPoolOptions;
+use clap::{Parser, error::ErrorKind};
+use owlspace_server::{
+    ServerBuilder, ServerConfig,
+    config::{ConfigArgs, ConfigError},
+    migrations,
+};
 use tokio::net::TcpListener;
 use tracing::{error, info};
-
-#[derive(Debug, Parser)]
-#[command(name = "owlspace-server", version, about = "OwlSpace server binary")]
-struct Args {
-    /// Server adapter mode.
-    #[arg(long, env = "OWLSPACE_MODE", default_value = "all")]
-    mode: ServerMode,
-
-    /// Scheduler timer ownership mode.
-    #[arg(long, env = "OWLSPACE_SCHEDULER", default_value = "internal")]
-    scheduler: SchedulerMode,
-
-    /// Socket address to bind.
-    #[arg(long, env = "OWLSPACE_BIND", default_value = "127.0.0.1:8080")]
-    bind: SocketAddr,
-
-    /// Optional PostgreSQL connection URL.
-    #[arg(long, env = "DATABASE_URL")]
-    database_url: Option<String>,
-}
 
 #[tokio::main]
 async fn main() -> ExitCode {
@@ -39,40 +20,68 @@ async fn main() -> ExitCode {
         )
         .init();
 
-    let args = Args::parse();
-    let pool = match (args.mode, args.database_url.as_deref()) {
-        (ServerMode::Gateway, _) | (_, None) => None,
-        (_, Some(url)) => match PgPoolOptions::new().max_connections(5).connect(url).await {
-            Ok(pool) => Some(pool),
-            Err(err) => {
-                error!(error = %err, "failed to connect to PostgreSQL");
-                return ExitCode::FAILURE;
-            }
-        },
+    let args = match ConfigArgs::try_parse() {
+        Ok(args) => args,
+        Err(error)
+            if matches!(
+                error.kind(),
+                ErrorKind::DisplayHelp | ErrorKind::DisplayVersion
+            ) =>
+        {
+            error.exit()
+        }
+        Err(_) => {
+            eprintln!("invalid command-line arguments; see owlspace-server --help");
+            return ExitCode::from(2);
+        }
+    };
+    let config = match ServerConfig::load(&args) {
+        Ok(config) => config,
+        Err(error) => {
+            error!(%error, "invalid server configuration");
+            return ExitCode::FAILURE;
+        }
     };
 
-    // The open-source binary always runs in fixed single-organization mode (spec/02).
-    let state = AppState::new(
-        args.mode,
-        TenancyMode::SingleOrganization,
-        true,
-        false,
-        pool,
-    );
-    let app = build_router(state);
+    if args.migrate_only {
+        let result = if let Some(direct) = &config.migration_database_url {
+            migrations::apply(direct).await
+        } else {
+            Err(ConfigError::Missing("OWLSPACE_MIGRATION_DATABASE_URL").into())
+        };
+        return match result {
+            Ok(()) => {
+                info!("Core migrations applied");
+                ExitCode::SUCCESS
+            }
+            Err(error) => {
+                error!(%error, "migration failed");
+                ExitCode::FAILURE
+            }
+        };
+    }
 
-    let listener = match TcpListener::bind(args.bind).await {
+    let (mode, scheduler, bind) = (config.mode, config.scheduler, config.bind);
+    let app = match ServerBuilder::single_organization(config).build().await {
+        Ok(app) => app,
+        Err(error) => {
+            error!(%error, "server startup failed");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let listener = match TcpListener::bind(bind).await {
         Ok(listener) => listener,
         Err(err) => {
-            error!(bind = %args.bind, error = %err, "failed to bind TCP listener");
+            error!(%bind, error = %err, "failed to bind TCP listener");
             return ExitCode::FAILURE;
         }
     };
 
     info!(
-        mode = args.mode.as_str(),
-        scheduler = ?args.scheduler,
-        bind = %args.bind,
+        mode = mode.as_str(),
+        scheduler = ?scheduler,
+        %bind,
         "owlspace-server listening"
     );
 

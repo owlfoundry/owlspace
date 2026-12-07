@@ -1,0 +1,649 @@
+//! Typed server settings and deferred secret sources.
+
+use std::{
+    env,
+    ffi::OsString,
+    fmt, fs,
+    net::{Ipv4Addr, SocketAddr},
+    path::PathBuf,
+    str::FromStr,
+};
+
+use clap::{ArgAction, Args, Parser, ValueEnum};
+use owlspace_types::TenancyMode;
+use serde::Deserialize;
+use thiserror::Error;
+
+use crate::{MigrationMode, SchedulerMode, ServerMode};
+
+/// Command-line configuration selection and explicit non-secret overrides.
+#[derive(Parser)]
+#[command(name = "owlspace-server", version, about = "OwlSpace server binary")]
+pub struct ConfigArgs {
+    /// TOML file to load (overrides `OWLSPACE_CONFIG`).
+    #[arg(long)]
+    config: Option<PathBuf>,
+
+    /// Apply Core migrations using the direct URL and exit without serving.
+    #[arg(long)]
+    pub migrate_only: bool,
+
+    #[command(flatten)]
+    overrides: SettingsPatch,
+}
+
+#[derive(Args, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SettingsPatch {
+    /// Server adapter mode.
+    #[arg(long, value_enum)]
+    mode: Option<ServerMode>,
+
+    /// Scheduler timer ownership mode.
+    #[arg(long, value_enum)]
+    scheduler: Option<SchedulerMode>,
+
+    /// TCP address to bind.
+    #[arg(long)]
+    bind: Option<SocketAddr>,
+
+    /// Verify the Core schema or apply migrations before serving.
+    #[arg(long, value_enum)]
+    migration_mode: Option<MigrationMode>,
+
+    /// Enable built-in email and password authentication.
+    #[arg(long, action = ArgAction::Set)]
+    auth_local_password_enabled: Option<bool>,
+
+    /// Enable OwlAuth authentication.
+    #[arg(long, action = ArgAction::Set)]
+    auth_owlauth_enabled: Option<bool>,
+
+    /// Enable public signup via built-in email and password.
+    #[arg(long, action = ArgAction::Set)]
+    auth_local_signup_enabled: Option<bool>,
+}
+
+impl SettingsPatch {
+    fn from_env(env: &impl Fn(&str) -> Option<OsString>) -> Result<Self, ConfigError> {
+        Ok(Self {
+            mode: parse_env(env, "OWLSPACE_MODE", |s| ServerMode::from_str(s, false))?,
+            scheduler: parse_env(env, "OWLSPACE_SCHEDULER", |s| {
+                SchedulerMode::from_str(s, false)
+            })?,
+            bind: parse_env(env, "OWLSPACE_BIND", SocketAddr::from_str)?,
+            migration_mode: parse_env(env, "OWLSPACE_MIGRATION_MODE", |s| {
+                MigrationMode::from_str(s, false)
+            })?,
+            auth_local_password_enabled: auth_env(
+                env,
+                "OWLSPACE_AUTH_LOCAL_PASSWORD_ENABLED",
+                "AUTH_LOCAL_PASSWORD_ENABLED",
+            )?,
+            auth_owlauth_enabled: auth_env(
+                env,
+                "OWLSPACE_AUTH_OWLAUTH_ENABLED",
+                "AUTH_OWLAUTH_ENABLED",
+            )?,
+            auth_local_signup_enabled: auth_env(
+                env,
+                "OWLSPACE_AUTH_LOCAL_SIGNUP_ENABLED",
+                "AUTH_LOCAL_SIGNUP_ENABLED",
+            )?,
+        })
+    }
+}
+
+/// A credential value with redacted formatting. Use [`Self::expose`] only at its consumer.
+#[derive(Clone, Deserialize)]
+#[serde(transparent)]
+pub struct SecretValue(String);
+
+impl SecretValue {
+    /// Wrap a credential for explicit use by its consumer.
+    #[must_use]
+    pub const fn new(value: String) -> Self {
+        Self(value)
+    }
+
+    /// Access the credential. Never log or format the returned string.
+    #[must_use]
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Debug for SecretValue {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(self, formatter)
+    }
+}
+
+impl fmt::Display for SecretValue {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("[REDACTED]")
+    }
+}
+
+/// An inline credential or a path to a mounted credential file.
+#[derive(Clone)]
+pub enum SecretSource {
+    /// Credential provided by the secret configuration layer.
+    Inline(SecretValue),
+    /// Read this file only when the operation needs the winning credential.
+    File(PathBuf),
+}
+
+impl fmt::Debug for SecretSource {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(self, formatter)
+    }
+}
+
+impl fmt::Display for SecretSource {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("[REDACTED]")
+    }
+}
+
+impl SecretSource {
+    fn from_pair(
+        name: &'static str,
+        inline: Option<SecretValue>,
+        file: Option<PathBuf>,
+    ) -> Result<Option<Self>, ConfigError> {
+        match (inline, file) {
+            (Some(_), Some(_)) => Err(ConfigError::ConflictingSources(name)),
+            (Some(value), None) => Ok(Some(Self::Inline(value))),
+            (None, Some(path)) => Ok(Some(Self::File(path))),
+            (None, None) => Ok(None),
+        }
+    }
+
+    pub(crate) fn resolve(&self, name: &'static str) -> Result<SecretValue, ConfigError> {
+        let value = match self {
+            Self::Inline(value) => value.clone(),
+            Self::File(path) => {
+                let contents = fs::read_to_string(path)
+                    .map_err(|error| ConfigError::SecretFile(name, error.kind()))?;
+                let value = contents
+                    .strip_suffix("\r\n")
+                    .or_else(|| contents.strip_suffix('\n'))
+                    .unwrap_or(&contents);
+                SecretValue::new(value.to_owned())
+            }
+        };
+        if value.expose().is_empty() {
+            return Err(ConfigError::Empty(name));
+        }
+        Ok(value)
+    }
+}
+
+/// Effective typed settings; secret files remain unopened until runtime composition.
+#[derive(Clone, Debug)]
+pub struct ServerConfig {
+    /// Server adapter mode.
+    pub mode: ServerMode,
+    /// Scheduler timer ownership mode.
+    pub scheduler: SchedulerMode,
+    /// TCP listener address.
+    pub bind: SocketAddr,
+    /// Startup migration behavior for Core and All modes.
+    pub migration_mode: MigrationMode,
+    /// Enable built-in email and password authentication.
+    pub auth_local_password_enabled: bool,
+    /// Enable OwlAuth authentication.
+    pub auth_owlauth_enabled: bool,
+    /// Enable public signup via local password authentication.
+    pub auth_local_signup_enabled: bool,
+    /// PostgreSQL URL for the runtime pool.
+    pub database_url: Option<SecretSource>,
+    /// Direct PostgreSQL URL with migration privileges.
+    pub migration_database_url: Option<SecretSource>,
+    /// Optional first-boot administrator email.
+    pub bootstrap_admin_email: Option<SecretValue>,
+    /// Optional first-boot administrator password.
+    pub bootstrap_admin_password: Option<SecretSource>,
+}
+
+impl Default for ServerConfig {
+    fn default() -> Self {
+        Self {
+            mode: ServerMode::All,
+            scheduler: SchedulerMode::Internal,
+            bind: SocketAddr::from((Ipv4Addr::LOCALHOST, 8080)),
+            migration_mode: MigrationMode::Verify,
+            auth_local_password_enabled: true,
+            auth_owlauth_enabled: false,
+            auth_local_signup_enabled: false,
+            database_url: None,
+            migration_database_url: None,
+            bootstrap_admin_email: None,
+            bootstrap_admin_password: None,
+        }
+    }
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct FileConfig {
+    server: SettingsPatch,
+    database_url: Option<SecretValue>,
+    database_url_file: Option<PathBuf>,
+    migration_database_url: Option<SecretValue>,
+    migration_database_url_file: Option<PathBuf>,
+    bootstrap_admin_email: Option<SecretValue>,
+    bootstrap_admin_password: Option<SecretValue>,
+    bootstrap_admin_password_file: Option<PathBuf>,
+}
+
+/// Configuration failure with a fixed field label, never a user's input.
+#[derive(Debug, Error)]
+pub enum ConfigError {
+    /// The explicitly selected configuration file could not be read.
+    #[error("could not read the selected TOML configuration ({0})")]
+    ConfigFile(std::io::ErrorKind),
+    /// The selected file is malformed or contains an unknown setting.
+    #[error("invalid TOML configuration (check syntax and field names/types)")]
+    InvalidToml,
+    /// An environment value has the wrong type.
+    #[error("invalid environment setting {0}")]
+    InvalidEnv(&'static str),
+    /// More than one source for the same field was present in one layer.
+    #[error("conflicting settings for {0} in the same configuration layer")]
+    ConflictingSources(&'static str),
+    /// A required setting was absent.
+    #[error("{0} is required")]
+    Missing(&'static str),
+    /// An explicitly configured value was empty.
+    #[error("{0} must not be empty")]
+    Empty(&'static str),
+    /// A selected secret file could not be read.
+    #[error("could not read secret file for {0} ({1})")]
+    SecretFile(&'static str, std::io::ErrorKind),
+    /// Enabled providers are incompatible with the deployment tenancy.
+    #[error("{0}")]
+    Auth(&'static str),
+}
+
+impl ServerConfig {
+    /// Load defaults, explicitly selected TOML, environment, then CLI overrides.
+    ///
+    /// # Errors
+    /// Returns a redacted error for unreadable or invalid configuration and same-layer conflicts.
+    pub fn load(args: &ConfigArgs) -> Result<Self, ConfigError> {
+        Self::load_from(args, |name| env::var_os(name))
+    }
+
+    fn load_from(
+        args: &ConfigArgs,
+        env: impl Fn(&str) -> Option<OsString>,
+    ) -> Result<Self, ConfigError> {
+        let path = args
+            .config
+            .clone()
+            .or_else(|| env("OWLSPACE_CONFIG").map(PathBuf::from));
+        let file: FileConfig = match path {
+            Some(path) => {
+                let text = fs::read_to_string(path)
+                    .map_err(|error| ConfigError::ConfigFile(error.kind()))?;
+                toml::from_str(&text).map_err(|_| ConfigError::InvalidToml)?
+            }
+            None => FileConfig::default(),
+        };
+        let mut config = Self::default();
+        config.overlay(&file.server);
+        config.overlay(&SettingsPatch::from_env(&env)?);
+        config.overlay(&args.overrides);
+
+        config.database_url = secret_env(
+            &env,
+            "OWLSPACE_DATABASE_URL",
+            &["OWLSPACE_DATABASE_URL", "DATABASE_URL"],
+            &["OWLSPACE_DATABASE_URL_FILE", "DATABASE_URL_FILE"],
+        )?
+        .or(SecretSource::from_pair(
+            "OWLSPACE_DATABASE_URL",
+            file.database_url,
+            file.database_url_file,
+        )?);
+        config.migration_database_url = secret_env(
+            &env,
+            "OWLSPACE_MIGRATION_DATABASE_URL",
+            &["OWLSPACE_MIGRATION_DATABASE_URL", "MIGRATION_DATABASE_URL"],
+            &[
+                "OWLSPACE_MIGRATION_DATABASE_URL_FILE",
+                "MIGRATION_DATABASE_URL_FILE",
+            ],
+        )?
+        .or(SecretSource::from_pair(
+            "OWLSPACE_MIGRATION_DATABASE_URL",
+            file.migration_database_url,
+            file.migration_database_url_file,
+        )?);
+        config.bootstrap_admin_password = secret_env(
+            &env,
+            "OWLSPACE_BOOTSTRAP_ADMIN_PASSWORD",
+            &["OWLSPACE_BOOTSTRAP_ADMIN_PASSWORD"],
+            &["OWLSPACE_BOOTSTRAP_ADMIN_PASSWORD_FILE"],
+        )?
+        .or(SecretSource::from_pair(
+            "OWLSPACE_BOOTSTRAP_ADMIN_PASSWORD",
+            file.bootstrap_admin_password,
+            file.bootstrap_admin_password_file,
+        )?);
+        config.bootstrap_admin_email = env_text(&env, "OWLSPACE_BOOTSTRAP_ADMIN_EMAIL")?
+            .map(SecretValue::new)
+            .or(file.bootstrap_admin_email);
+        Ok(config)
+    }
+
+    fn overlay(&mut self, layer: &SettingsPatch) {
+        self.mode = layer.mode.unwrap_or(self.mode);
+        self.scheduler = layer.scheduler.unwrap_or(self.scheduler);
+        self.bind = layer.bind.unwrap_or(self.bind);
+        self.migration_mode = layer.migration_mode.unwrap_or(self.migration_mode);
+        self.auth_local_password_enabled = layer
+            .auth_local_password_enabled
+            .unwrap_or(self.auth_local_password_enabled);
+        self.auth_owlauth_enabled = layer
+            .auth_owlauth_enabled
+            .unwrap_or(self.auth_owlauth_enabled);
+        self.auth_local_signup_enabled = layer
+            .auth_local_signup_enabled
+            .unwrap_or(self.auth_local_signup_enabled);
+    }
+
+    pub(crate) fn validate_auth(&self, tenancy_mode: TenancyMode) -> Result<(), ConfigError> {
+        if !self.auth_local_password_enabled && !self.auth_owlauth_enabled {
+            return Err(ConfigError::Auth(
+                "at least one human authentication provider must be enabled",
+            ));
+        }
+        if tenancy_mode == TenancyMode::MultiOrganization && self.auth_local_password_enabled {
+            return Err(ConfigError::Auth(
+                "multi-organization deployments require OwlAuth and cannot enable local passwords",
+            ));
+        }
+        if self.auth_local_signup_enabled && !self.auth_local_password_enabled {
+            return Err(ConfigError::Auth(
+                "local signup requires local password authentication",
+            ));
+        }
+        if self.bootstrap_admin_email.is_some() != self.bootstrap_admin_password.is_some() {
+            return Err(ConfigError::Auth(
+                "bootstrap administrator requires both email and password",
+            ));
+        }
+        if self.bootstrap_admin_email.is_some() && !self.auth_local_password_enabled {
+            return Err(ConfigError::Auth(
+                "bootstrap administrator requires local password authentication",
+            ));
+        }
+        Ok(())
+    }
+}
+
+fn env_text(
+    env: &impl Fn(&str) -> Option<OsString>,
+    name: &'static str,
+) -> Result<Option<String>, ConfigError> {
+    env(name)
+        .map(|value| {
+            value
+                .into_string()
+                .map_err(|_| ConfigError::InvalidEnv(name))
+        })
+        .transpose()
+}
+
+fn parse_env<T, E>(
+    env: &impl Fn(&str) -> Option<OsString>,
+    name: &'static str,
+    parse: impl Fn(&str) -> Result<T, E>,
+) -> Result<Option<T>, ConfigError> {
+    env_text(env, name)?
+        .map(|value| parse(&value).map_err(|_| ConfigError::InvalidEnv(name)))
+        .transpose()
+}
+
+fn auth_env(
+    env: &impl Fn(&str) -> Option<OsString>,
+    name: &'static str,
+    alias: &'static str,
+) -> Result<Option<bool>, ConfigError> {
+    if env(name).is_some() && env(alias).is_some() {
+        return Err(ConfigError::ConflictingSources(name));
+    }
+    let parse = |value: &str| match value {
+        "true" | "1" => Ok(true),
+        "false" | "0" => Ok(false),
+        _ => Err(()),
+    };
+    parse_env(env, if env(name).is_some() { name } else { alias }, parse)
+}
+
+fn secret_env(
+    env: &impl Fn(&str) -> Option<OsString>,
+    name: &'static str,
+    value_names: &[&'static str],
+    file_names: &[&'static str],
+) -> Result<Option<SecretSource>, ConfigError> {
+    let mut present = value_names
+        .iter()
+        .chain(file_names)
+        .filter(|key| env(key).is_some());
+    let Some(key) = present.next() else {
+        return Ok(None);
+    };
+    if present.next().is_some() {
+        return Err(ConfigError::ConflictingSources(name));
+    }
+    if file_names.contains(key) {
+        Ok(env(key).map(|path| SecretSource::File(path.into())))
+    } else {
+        Ok(env_text(env, key)?.map(|value| SecretSource::Inline(SecretValue::new(value))))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::MigrationMode::Verify;
+
+    fn parse(args: &[&str]) -> ConfigArgs {
+        ConfigArgs::try_parse_from(std::iter::once("owlspace-server").chain(args.iter().copied()))
+            .expect("valid test arguments")
+    }
+
+    fn load(args: &[&str], vars: &[(&str, &str)]) -> Result<ServerConfig, ConfigError> {
+        ServerConfig::load_from(&parse(args), |name| {
+            vars.iter()
+                .find(|(key, _)| *key == name)
+                .map(|(_, value)| (*value).into())
+        })
+    }
+
+    #[test]
+    fn layers_preserve_defaults_and_explicit_false() {
+        let temp = tempfile::tempdir().unwrap();
+        let file = temp.path().join("owlspace.toml");
+        fs::write(&file, "[server]\nmode = 'core'\nscheduler = 'external'\nauth_local_password_enabled = true\nauth_owlauth_enabled = true\nauth_local_signup_enabled = true").unwrap();
+        let path = file.to_str().unwrap();
+
+        let defaults = load(&[], &[]).unwrap();
+        assert_eq!(defaults.mode, ServerMode::All);
+        assert_eq!(defaults.migration_mode, Verify);
+        assert!(!defaults.auth_local_signup_enabled);
+
+        let toml = load(&[], &[("OWLSPACE_CONFIG", path)]).unwrap();
+        assert_eq!(toml.mode, ServerMode::Core);
+        assert!(toml.auth_local_signup_enabled);
+
+        let config = load(
+            &[
+                "--config",
+                path,
+                "--mode",
+                "all",
+                "--auth-local-password-enabled=false",
+            ],
+            &[
+                ("OWLSPACE_CONFIG", "/missing/config.toml"),
+                ("OWLSPACE_MODE", "gateway"),
+                ("OWLSPACE_AUTH_LOCAL_SIGNUP_ENABLED", "false"),
+            ],
+        )
+        .unwrap();
+        assert_eq!(config.mode, ServerMode::All);
+        assert_eq!(config.scheduler, SchedulerMode::External);
+        assert_eq!(config.bind, defaults.bind);
+        assert!(!config.auth_local_password_enabled);
+        assert!(config.auth_owlauth_enabled);
+        assert!(!config.auth_local_signup_enabled);
+    }
+
+    #[test]
+    fn validates_auth_provider_tenancy_and_bootstrap_combinations() {
+        let single = TenancyMode::SingleOrganization;
+        let multi = TenancyMode::MultiOrganization;
+        let mut config = ServerConfig::default();
+        assert!(config.validate_auth(single).is_ok());
+        assert!(config.validate_auth(multi).is_err());
+        config.auth_owlauth_enabled = true;
+        assert!(config.validate_auth(single).is_ok());
+        assert!(config.validate_auth(multi).is_err());
+        config.auth_local_password_enabled = false;
+        assert!(config.validate_auth(multi).is_ok());
+        config.auth_local_signup_enabled = true;
+        assert!(config.validate_auth(single).is_err());
+        config.auth_local_signup_enabled = false;
+        config.auth_owlauth_enabled = false;
+        assert!(config.validate_auth(single).is_err());
+        config.auth_local_password_enabled = true;
+        config.bootstrap_admin_email = Some(SecretValue::new("owner@example.com".into()));
+        assert!(config.validate_auth(single).is_err());
+        config.bootstrap_admin_password =
+            Some(SecretSource::Inline(SecretValue::new("test-value".into())));
+        assert!(config.validate_auth(single).is_ok());
+    }
+
+    #[test]
+    fn secrets_read_only_the_winning_file_and_preserve_whitespace() {
+        let temp = tempfile::tempdir().unwrap();
+        let config_path = temp.path().join("owlspace.toml");
+        let missing = temp.path().join("missing.txt");
+        let secret_path = temp.path().join("winning.txt");
+        fs::write(&secret_path, " secret with spaces \r\n").unwrap();
+        fs::write(
+            &config_path,
+            format!("database_url_file = {:?}", missing.to_str().unwrap()),
+        )
+        .unwrap();
+        let args = &["--config", config_path.to_str().unwrap()];
+        let inline = load(args, &[("DATABASE_URL", "winning-inline")]).unwrap();
+        assert_eq!(
+            inline
+                .database_url
+                .unwrap()
+                .resolve("url")
+                .unwrap()
+                .expose(),
+            "winning-inline"
+        );
+        let file = load(
+            args,
+            &[("OWLSPACE_DATABASE_URL_FILE", secret_path.to_str().unwrap())],
+        )
+        .unwrap();
+        assert_eq!(
+            file.database_url.unwrap().resolve("url").unwrap().expose(),
+            " secret with spaces "
+        );
+        let without_override = load(args, &[]).unwrap();
+        assert!(matches!(
+            without_override.database_url.unwrap().resolve("url"),
+            Err(ConfigError::SecretFile("url", _))
+        ));
+    }
+
+    #[test]
+    fn rejects_same_layer_conflicts_including_legacy_aliases() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("config.toml");
+        fs::write(
+            &path,
+            "database_url = 'hidden-url'\ndatabase_url_file = 'hidden-file'\n",
+        )
+        .unwrap();
+        assert!(matches!(
+            load(
+                &["--config", path.to_str().unwrap()],
+                &[("DATABASE_URL", "higher-layer")]
+            ),
+            Err(ConfigError::ConflictingSources("OWLSPACE_DATABASE_URL"))
+        ));
+        for vars in [
+            [
+                ("OWLSPACE_MIGRATION_DATABASE_URL", "secret"),
+                ("MIGRATION_DATABASE_URL_FILE", "path"),
+            ],
+            [
+                ("OWLSPACE_MIGRATION_DATABASE_URL", "secret"),
+                ("MIGRATION_DATABASE_URL", "secret"),
+            ],
+        ] {
+            assert!(matches!(
+                load(&[], &vars),
+                Err(ConfigError::ConflictingSources(
+                    "OWLSPACE_MIGRATION_DATABASE_URL"
+                ))
+            ));
+        }
+        assert!(matches!(
+            load(
+                &[],
+                &[
+                    ("OWLSPACE_BOOTSTRAP_ADMIN_PASSWORD", ""),
+                    ("OWLSPACE_BOOTSTRAP_ADMIN_PASSWORD_FILE", "path")
+                ]
+            ),
+            Err(ConfigError::ConflictingSources(
+                "OWLSPACE_BOOTSTRAP_ADMIN_PASSWORD"
+            ))
+        ));
+    }
+
+    #[test]
+    fn configuration_debug_display_and_errors_redact_user_input() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("canary-config-file");
+        fs::write(&path, "database_url = [ 'canary-malformed' ]").unwrap();
+        let malformed = load(&["--config", path.to_str().unwrap()], &[]).unwrap_err();
+        let invalid_env = load(&[], &[("OWLSPACE_BIND", "canary-invalid-bind")]).unwrap_err();
+        let config = load(
+            &[],
+            &[
+                ("OWLSPACE_DATABASE_URL", "canary-runtime-url"),
+                ("MIGRATION_DATABASE_URL_FILE", "canary-secret-path"),
+                ("OWLSPACE_BOOTSTRAP_ADMIN_EMAIL", "canary-email"),
+                ("OWLSPACE_BOOTSTRAP_ADMIN_PASSWORD", "canary-password"),
+            ],
+        )
+        .unwrap();
+        let file = config.migration_database_url.as_ref().unwrap();
+        let missing = file.resolve("migration URL").unwrap_err();
+        let password = config
+            .bootstrap_admin_password
+            .as_ref()
+            .unwrap()
+            .resolve("password")
+            .unwrap();
+        let output = format!(
+            "{config:?} {file} {password} {password:?} {malformed:?} {malformed} {invalid_env:?} {invalid_env} {missing:?} {missing}"
+        );
+        assert!(!output.contains("canary"), "{output}");
+        assert!(output.contains("[REDACTED]"));
+    }
+}

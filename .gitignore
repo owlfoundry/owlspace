@@ -26,6 +26,7 @@ playwright-report/
 .env*
 !.env.example
 .dev.vars*
+/deploy/self-host/owlspace*.local.toml
 
 # Local development state and reference material
 /.local/

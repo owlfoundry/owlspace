@@ -195,6 +195,7 @@ jobs:
           VERSION: ${{ needs.prepare.outputs.version }}
         run: |
           cargo run --release --locked --package owlspace-types --bin export-openapi -- browser "release-archives/owlspace-openapi-browser-${VERSION}.json"
+          cargo run --release --locked --package owlspace-types --bin export-openapi -- machine "release-archives/owlspace-openapi-machine-${VERSION}.json"
           cargo run --release --locked --package owlspace-types --bin export-openapi -- internal "release-archives/owlspace-openapi-internal-${VERSION}.json"
 
       - name: Upload release archives
@@ -377,7 +378,9 @@ jobs:
       - name: Render release-pinned self-host Compose files
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
-        run: python3 scripts/release/prepare_release.py --render-compose "$VERSION" release-assets
+        run: |
+          python3 scripts/release/prepare_release.py --render-compose "$VERSION" release-assets
+          cp deploy/self-host/owlspace.example.toml release-assets/
 
       - name: Compute SHA256SUMS
         run: |

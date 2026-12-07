@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 use utoipa::{OpenApi, ToSchema};
 
-/// Deployment tenancy mode advertised by Browser capability discovery.
+/// Deployment tenancy mode advertised by capability discovery.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum TenancyMode {
@@ -22,28 +22,95 @@ pub struct HealthResponse {
     pub mode: String,
 }
 
-/// Caller-scoped neutral extension surface descriptor returned by capability discovery.
+/// Neutral API extension descriptor shared by Browser and Machine discovery.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct ApiCapability {
+    /// Stable capability identifier.
+    pub id: String,
+    /// Version of the extension API contract.
+    pub api_version: String,
+    /// Origin-relative path where the extension API is mounted.
+    pub base_path: String,
+}
+
+/// Scope of an extension UI surface.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SurfaceScope {
+    /// Account UI.
+    Account,
+    /// Organization UI.
+    Organization,
+    /// Workspace UI.
+    Workspace,
+}
+
+/// Caller-scoped extension surface descriptor returned by Browser discovery.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct ExtensionSurface {
     /// Stable identifier of the extension surface.
     pub surface_id: String,
+    /// Scope in which the UI renders the surface.
+    pub scope: SurfaceScope,
+    /// Navigation slot identifier.
+    pub slot: String,
     /// Human-readable navigation label.
     pub label: String,
     /// Same-origin route path for the surface.
     pub href: String,
 }
 
+/// Caller-scoped notice returned by Browser discovery.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct DeploymentNotice {
+    /// Stable notice identifier, also used for local dismissal.
+    pub notice_id: String,
+    /// Severity of the banner.
+    pub severity: String,
+    /// Human-readable banner message.
+    pub message: String,
+    /// Optional link associated with the notice.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub href: Option<String>,
+    /// Whether the user may dismiss the notice.
+    pub dismissible: bool,
+}
+
+/// Neutral fields shared by Browser and Machine capability discovery.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct DeploymentCapabilities {
+    /// Active deployment tenancy mode.
+    pub tenancy_mode: TenancyMode,
+    /// Whether local email and password authentication is enabled.
+    pub auth_local_password: bool,
+    /// Whether OwlAuth authentication is enabled.
+    pub auth_owlauth: bool,
+    /// Neutral API extensions enabled by this deployment.
+    pub api_capabilities: Vec<ApiCapability>,
+}
+
 /// Browser capability discovery payload (`GET /api/browser/v1/capabilities`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct CapabilitiesResponse {
-    /// Active deployment tenancy mode.
-    pub tenancy_mode: TenancyMode,
-    /// Whether local email+password authentication is enabled.
-    pub auth_local_password: bool,
-    /// Whether OwlAuth OIDC authentication is enabled.
-    pub auth_owlauth: bool,
+    /// Neutral deployment capabilities.
+    #[serde(flatten)]
+    pub deployment: DeploymentCapabilities,
     /// Authorized extension surfaces for the current caller.
     pub surfaces: Vec<ExtensionSurface>,
+    /// Active deployment banners for the current caller.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub notices: Option<Vec<DeploymentNotice>>,
+}
+
+/// Machine capability discovery payload (`GET /api/machine/v1/capabilities`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct MachineCapabilitiesResponse {
+    /// Neutral deployment capabilities.
+    #[serde(flatten)]
+    pub deployment: DeploymentCapabilities,
+    /// Absolute endpoint URL when Remote MCP is available.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mcp_url: Option<String>,
 }
 
 /// Browser WebSocket invalidation hint frame (`{ scope, seq }`).
@@ -97,7 +164,7 @@ pub struct GatewayPushResponse {
 mod openapi_paths {
     use super::{
         CapabilitiesResponse, GatewayPushRequest, GatewayPushResponse, HealthResponse,
-        InternalJobResponse, InternalTickRequest,
+        InternalJobResponse, InternalTickRequest, MachineCapabilitiesResponse,
     };
 
     #[utoipa::path(
@@ -121,6 +188,17 @@ mod openapi_paths {
     )]
     #[allow(dead_code)]
     fn browser_capabilities() {}
+
+    #[utoipa::path(
+        get,
+        path = "/api/machine/v1/capabilities",
+        tag = "machine",
+        responses(
+            (status = 200, description = "Deployment capabilities", body = MachineCapabilitiesResponse)
+        )
+    )]
+    #[allow(dead_code)]
+    fn machine_capabilities() {}
 
     #[utoipa::path(
         post,
@@ -163,26 +241,45 @@ mod openapi_paths {
 #[openapi(
     info(
         title = "OwlSpace Browser API",
-        version = "0.0.0-dev",
         description = "Same-origin Browser HTTP contract and WebSocket hint schemas for the OwlSpace PWA."
     ),
     paths(openapi_paths::healthz, openapi_paths::browser_capabilities,),
     components(schemas(
         TenancyMode,
         HealthResponse,
+        ApiCapability,
+        DeploymentCapabilities,
+        SurfaceScope,
         ExtensionSurface,
+        DeploymentNotice,
         CapabilitiesResponse,
         BrowserWsHint,
     ))
 )]
 pub struct BrowserOpenApi;
 
+/// Machine OpenAPI 3.1 contract for CLI and Machine clients.
+#[derive(OpenApi)]
+#[openapi(
+    info(
+        title = "OwlSpace Machine API",
+        description = "Machine and Agent HTTP contract."
+    ),
+    paths(openapi_paths::machine_capabilities),
+    components(schemas(
+        TenancyMode,
+        ApiCapability,
+        DeploymentCapabilities,
+        MachineCapabilitiesResponse,
+    ))
+)]
+pub struct MachineOpenApi;
+
 /// Internal Gateway/Core OpenAPI 3.1 contract consumed by the Cloudflare Worker adapter.
 #[derive(OpenApi)]
 #[openapi(
     info(
         title = "OwlSpace Internal Gateway/Core API",
-        version = "0.0.0-dev",
         description = "Authenticated internal Gateway, scheduler, and Core HTTP contract."
     ),
     paths(
@@ -208,39 +305,36 @@ pub struct InternalOpenApi;
 /// cannot occur for valid schema definitions.
 #[must_use]
 pub fn browser_openapi_json() -> serde_json::Value {
-    let mut value =
-        serde_json::to_value(BrowserOpenApi::openapi()).expect("serialize browser openapi");
-    if let Some(object) = value.as_object_mut() {
-        object.insert(
-            "x-owlspace-plane".to_owned(),
-            serde_json::Value::String("browser".to_owned()),
-        );
-    }
-    value
+    openapi_json::<BrowserOpenApi>("browser")
+}
+
+/// Export the Machine OpenAPI 3.1 document with explicit plane metadata.
+///
+/// # Panics
+/// Panics only if serializing the in-memory OpenAPI definition fails.
+#[must_use]
+pub fn machine_openapi_json() -> serde_json::Value {
+    openapi_json::<MachineOpenApi>("machine")
 }
 
 /// Export the Internal Gateway/Core OpenAPI 3.1 document with explicit plane metadata.
 ///
 /// # Panics
-///
-/// Panics only if serializing the in-memory `utoipa` OpenAPI struct fails, which
-/// cannot occur for valid schema definitions.
+/// Panics only if serializing the in-memory OpenAPI definition fails.
 #[must_use]
 pub fn internal_openapi_json() -> serde_json::Value {
-    let mut value =
-        serde_json::to_value(InternalOpenApi::openapi()).expect("serialize internal openapi");
-    if let Some(object) = value.as_object_mut() {
-        object.insert(
-            "x-owlspace-plane".to_owned(),
-            serde_json::Value::String("internal".to_owned()),
-        );
-    }
+    openapi_json::<InternalOpenApi>("internal")
+}
+
+fn openapi_json<D: OpenApi>(plane: &str) -> serde_json::Value {
+    let mut value = serde_json::to_value(D::openapi()).expect("serialize OpenAPI document");
+    value["x-owlspace-plane"] = serde_json::Value::String(plane.to_owned());
     value
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{browser_openapi_json, internal_openapi_json};
+    use super::{browser_openapi_json, internal_openapi_json, machine_openapi_json};
 
     #[test]
     fn browser_contract_isolates_internal_paths_and_includes_ws_hint() {
@@ -255,6 +349,24 @@ mod tests {
             .as_object()
             .expect("schemas object");
         assert!(schemas.contains_key("BrowserWsHint"));
+    }
+
+    #[test]
+    fn machine_contract_has_optional_mcp_url_and_no_browser_descriptors() {
+        let doc = machine_openapi_json();
+        assert_eq!(doc, machine_openapi_json());
+        assert_eq!(doc["x-owlspace-plane"], "machine");
+        let paths = doc["paths"].as_object().expect("paths object");
+        assert_eq!(paths.len(), 1);
+        assert!(paths.contains_key("/api/machine/v1/capabilities"));
+        let schemas = doc["components"]["schemas"]
+            .as_object()
+            .expect("schemas object");
+        assert!(!schemas.contains_key("ExtensionSurface"));
+        assert!(!schemas.contains_key("DeploymentNotice"));
+        let mcp_fields = &schemas["MachineCapabilitiesResponse"]["allOf"][1];
+        assert!(mcp_fields["properties"].get("mcp_url").is_some());
+        assert!(mcp_fields.get("required").is_none());
     }
 
     #[test]

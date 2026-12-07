@@ -1,6 +1,6 @@
 //! Typed HTTP client decoupled from `owlspace-server` internals.
 
-use owlspace_types::{CapabilitiesResponse, HealthResponse};
+use owlspace_types::{HealthResponse, MachineCapabilitiesResponse};
 use thiserror::Error;
 use url::Url;
 
@@ -60,15 +60,15 @@ impl OwlSpaceClient {
         Ok(response.json::<HealthResponse>().await?)
     }
 
-    /// Fetch `GET /api/browser/v1/capabilities`.
+    /// Fetch `GET /api/machine/v1/capabilities`.
     ///
     /// # Errors
     ///
     /// Returns [`ClientError`] on URL join, transport, HTTP status, or decode failure.
-    pub async fn capabilities(&self) -> Result<CapabilitiesResponse, ClientError> {
-        let url = self.base_url.join("api/browser/v1/capabilities")?;
+    pub async fn capabilities(&self) -> Result<MachineCapabilitiesResponse, ClientError> {
+        let url = self.base_url.join("api/machine/v1/capabilities")?;
         let response = self.http.get(url).send().await?.error_for_status()?;
-        Ok(response.json::<CapabilitiesResponse>().await?)
+        Ok(response.json::<MachineCapabilitiesResponse>().await?)
     }
 }
 

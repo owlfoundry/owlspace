@@ -8,11 +8,13 @@ network="owlspace-smoke-${suffix}"
 database_container="owlspace-smoke-postgres-${suffix}"
 server_container="owlspace-smoke-server-${suffix}"
 postgres_image="${OWLSPACE_SMOKE_POSTGRES_IMAGE:-postgres:17-bookworm}"
+config_dir="$(mktemp -d)"
 
 # shellcheck disable=SC2317
 cleanup() {
   docker rm --force "$server_container" "$database_container" >/dev/null 2>&1 || true
   docker network rm "$network" >/dev/null 2>&1 || true
+  rm -rf "$config_dir"
 }
 trap cleanup EXIT
 
@@ -60,16 +62,35 @@ if ! docker exec "$database_container" \
   exit 1
 fi
 
+# The migration container receives only a direct URL; the serving container only
+# receives the mounted TOML and verifies the baseline using the runtime URL.
+docker run --rm --network "$network" --read-only \
+  --env MIGRATION_DATABASE_URL=postgresql://owlspace:owlspace_smoke@postgres:5432/owlspace \
+  "$image" --migrate-only
+
+applied="$(docker exec "$database_container" psql -U owlspace -d owlspace -Atc \
+  'SELECT count(*) FROM _sqlx_migrations WHERE success')"
+if [[ ! "$applied" =~ ^[1-9][0-9]*$ ]]; then
+  printf 'expected at least one successful Core migration, got %q\n' "$applied" >&2
+  exit 1
+fi
+
+cat > "$config_dir/owlspace.toml" <<'TOML'
+database_url = "postgresql://owlspace:owlspace_smoke@postgres:5432/owlspace"
+
+[server]
+mode = "core"
+bind = "0.0.0.0:8080"
+TOML
+chmod 0644 "$config_dir/owlspace.toml"
+
 docker run --detach \
   --name "$server_container" \
   --network "$network" \
   --read-only \
   --tmpfs /tmp \
-  --env OWLSPACE_MODE=all \
-  --env OWLSPACE_SCHEDULER=internal \
-  --env OWLSPACE_BIND=0.0.0.0:8080 \
-  --env DATABASE_URL=postgresql://owlspace:owlspace_smoke@postgres:5432/owlspace \
-  "$image" >/dev/null
+  --mount "type=bind,source=$config_dir/owlspace.toml,target=/etc/owlspace/config.toml,readonly" \
+  "$image" --config /etc/owlspace/config.toml >/dev/null
 
 pid_one=""
 for _ in {1..30}; do
@@ -113,11 +134,13 @@ for _ in {1..60}; do
     break
   fi
   if docker exec "$server_container" \
-    curl --fail --silent --show-error http://127.0.0.1:8080/healthz >/dev/null 2>&1 \
+    curl --fail --silent --show-error http://127.0.0.1:8080/healthz | grep -q '"mode":"core"' \
     && docker exec "$server_container" \
       curl --fail --silent --show-error http://127.0.0.1:8080/readyz >/dev/null 2>&1 \
     && docker exec "$server_container" \
-      curl --fail --silent --show-error http://127.0.0.1:8080/api/browser/v1/capabilities | grep -q '"single_organization"'; then
+      curl --fail --silent --show-error http://127.0.0.1:8080/api/browser/v1/capabilities | grep -q '"single_organization"' \
+    && docker exec "$server_container" \
+      curl --fail --silent --show-error http://127.0.0.1:8080/api/machine/v1/capabilities | grep -q '"single_organization"'; then
     ready=true
     break
   fi
@@ -138,4 +161,4 @@ if [[ "$exit_code" != 0 ]]; then
   docker logs "$server_container" >&2
   exit 1
 fi
-printf 'server image health, readiness, capabilities, tini, non-root, and graceful shutdown checks passed: %s\n' "$image"
+printf 'server image migrations, mounted config, probes, capabilities, tini, non-root, and shutdown checks passed: %s\n' "$image"

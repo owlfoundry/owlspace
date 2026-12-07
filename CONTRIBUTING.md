@@ -14,28 +14,29 @@ Report vulnerabilities privately using [SECURITY.md](SECURITY.md). Follow the [c
 
 Install [Rust](https://rustup.rs/) (pinned by `rust-toolchain.toml`), Node.js 24 with `pnpm@11.20.0`, [pre-commit](https://pre-commit.com/#install), and Docker. Run `make install` once to install Git hooks and fetch locked Rust and Node dependencies.
 
-| Command                | Purpose                                                                                            |
-| ---------------------- | -------------------------------------------------------------------------------------------------- |
-| `make format`          | Apply `cargo fmt --all` and pre-commit formatters.                                                 |
-| `make lint`            | Run pre-commit checks, private-key detection, rustfmt, and Markdown link checks.                   |
-| `make lint-workflows`  | Validate GitHub Actions workflows with actionlint in Docker.                                       |
-| `make test-scripts`    | Run repository tooling and release script tests.                                                   |
-| `make compose-check`   | Validate self-host Docker Compose manifests.                                                       |
-| `make release-check`   | Verify `0.0.0-dev` version sentinels and `cargo package` tarballs for all workspace crates.        |
-| `make docker-build`    | Build the local `owlspace-server` Docker image and run the PostgreSQL 17 smoke test.               |
-| `make rust-check`      | Run `cargo fmt --check` and `cargo clippy --all-targets --all-features -D warnings`.               |
-| `make rust-test`       | Run Rust workspace unit and integration tests (Docker PostgreSQL optional).                        |
-| `make test-pg`         | Run Rust workspace tests with Docker PostgreSQL 17 required.                                       |
-| `make contracts`       | Export OpenAPI 3.1 contracts and regenerate `web/` and `worker/` TypeScript types.                 |
-| `make contracts-check` | Export OpenAPI 3.1 contracts and fail on TypeScript contract drift.                                |
-| `make deny`            | Run `cargo-deny` advisory, license, ban, and source checks (requires `cargo-deny`).                |
-| `make web-check`       | Run ESLint, Prettier, and strict `tsc` checks for `crates/owlspace-server/web/`.                   |
-| `make web-build`       | Build the embedded PWA Vite bundle.                                                                |
-| `make worker-check`    | Run ESLint, Prettier, and strict `tsc` checks for `deploy/cloudflare/worker/`.                     |
-| `make site-check`      | Run Astro typecheck, ESLint, and Prettier checks for `site/`.                                      |
-| `make site-build`      | Build `site/` and dry-run validate the Cloudflare Worker bundle.                                   |
-| `make dev-up`          | Start local PostgreSQL 17 (`dev/compose.yml`; override `OWLSPACE_DEV_POSTGRES_PORT` per worktree). |
-| `make check`           | Run all local repository, workflow, script, Rust lint, contract, PWA, Worker, and site checks.     |
+| Command                 | Purpose                                                                                            |
+| ----------------------- | -------------------------------------------------------------------------------------------------- |
+| `make format`           | Apply `cargo fmt --all` and pre-commit formatters.                                                 |
+| `make lint`             | Run pre-commit checks, private-key detection, rustfmt, and Markdown link checks.                   |
+| `make lint-workflows`   | Validate GitHub Actions workflows with actionlint in Docker.                                       |
+| `make test-scripts`     | Run repository tooling and release script tests.                                                   |
+| `make migrations-check` | Validate Core migration filenames and version uniqueness.                                          |
+| `make compose-check`    | Validate self-host Docker Compose manifests.                                                       |
+| `make release-check`    | Verify `0.0.0-dev` version sentinels and `cargo package` tarballs for all workspace crates.        |
+| `make docker-build`     | Build the local `owlspace-server` Docker image and run the PostgreSQL 17 smoke test.               |
+| `make rust-check`       | Run `cargo fmt --check` and `cargo clippy --all-targets --all-features -D warnings`.               |
+| `make rust-test`        | Run Rust workspace unit and integration tests (Docker PostgreSQL optional).                        |
+| `make test-pg`          | Run Rust workspace tests with Docker PostgreSQL 17 required.                                       |
+| `make contracts`        | Export OpenAPI 3.1 contracts and regenerate `web/` and `worker/` TypeScript types.                 |
+| `make contracts-check`  | Export OpenAPI 3.1 contracts and fail on TypeScript contract drift.                                |
+| `make deny`             | Run `cargo-deny` advisory, license, ban, and source checks (requires `cargo-deny`).                |
+| `make web-check`        | Run ESLint, Prettier, and strict `tsc` checks for `crates/owlspace-server/web/`.                   |
+| `make web-build`        | Build the embedded PWA Vite bundle.                                                                |
+| `make worker-check`     | Run ESLint, Prettier, and strict `tsc` checks for `deploy/cloudflare/worker/`.                     |
+| `make site-check`       | Run Astro typecheck, ESLint, and Prettier checks for `site/`.                                      |
+| `make site-build`       | Build `site/` and dry-run validate the Cloudflare Worker bundle.                                   |
+| `make dev-up`           | Start local PostgreSQL 17 (`dev/compose.yml`; override `OWLSPACE_DEV_POSTGRES_PORT` per worktree). |
+| `make check`            | Run all local repository, workflow, script, Rust lint, contract, PWA, Worker, and site checks.     |
 
 Stage new files before running the hooks so they see them. If a hook changes a file, review and stage the changes, then rerun the checks. Hooks check common file errors (including private keys) and run `cargo fmt --all` when a Rust file under `crates/` matches. `rumdl` formats Markdown and checks relative links and cross-file heading anchors across the repository.
 
@@ -130,7 +131,7 @@ When triggered:
    python3 scripts/release/generate_changelog.py --version 0.1.0 --offline
    ```
 
-2. **Native Binaries & Cache Reuse:** Compiles `owlspace` and `owlspace-server` natively on `ubuntu-24.04` (`x86_64`), `ubuntu-24.04-arm` (`aarch64`), `macos-15` (`aarch64`), and `windows-2025` (`x86_64`), reusing warmed `main` Cargo release caches (`Swatinem/rust-cache`). Linux `amd64` also exports exact-version Browser and Internal OpenAPI 3.1 JSON files.
+2. **Native Binaries & Cache Reuse:** Compiles `owlspace` and `owlspace-server` natively on `ubuntu-24.04` (`x86_64`), `ubuntu-24.04-arm` (`aarch64`), `macos-15` (`aarch64`), and `windows-2025` (`x86_64`), reusing warmed `main` Cargo release caches (`Swatinem/rust-cache`). Linux `amd64` also exports exact-version Browser, Machine, and Internal OpenAPI 3.1 JSON files.
 
 3. **crates.io Publication:** Publishes in dependency order (`owlspace-types` -> `owlspace-client` -> `owlspace-cli` -> `owlspace-server`) using crates.io Trusted Publishing (OIDC via `rust-lang/crates-io-auth-action@v1`) inside the protected `release` GitHub Environment (restricted to `release/v*` branches and `v*` tags), with zero long-lived registry secrets. Publication is checksum-idempotent on reruns.
 

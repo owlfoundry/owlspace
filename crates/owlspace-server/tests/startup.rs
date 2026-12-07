@@ -1,0 +1,89 @@
+use std::{path::PathBuf, process::Command};
+
+use axum::{
+    Router,
+    body::Body,
+    http::{Request, StatusCode},
+};
+use owlspace_server::{
+    MigrationMode, ServerBuilder, ServerConfig, ServerMode, config::SecretSource,
+};
+use tower::ServiceExt;
+
+#[tokio::test]
+async fn gateway_skips_database_and_migrations_even_with_unusable_settings() {
+    let missing = SecretSource::File(PathBuf::from("/missing-test-secret"));
+    let app = ServerBuilder::single_organization(ServerConfig {
+        mode: ServerMode::Gateway,
+        migration_mode: MigrationMode::Apply,
+        database_url: Some(missing.clone()),
+        migration_database_url: Some(missing),
+        ..ServerConfig::default()
+    })
+    .build()
+    .await
+    .expect("Gateway never resolves database URLs");
+    assert_eq!(status(app.clone(), "/healthz").await, StatusCode::OK);
+    assert_eq!(status(app, "/readyz").await, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn multi_organization_cannot_bypass_auth_validation() {
+    let config = ServerConfig {
+        mode: ServerMode::Gateway,
+        ..ServerConfig::default()
+    };
+    assert!(
+        ServerBuilder::multi_organization(config)
+            .build()
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn core_and_all_require_a_runtime_database() {
+    for mode in [ServerMode::Core, ServerMode::All] {
+        let config = ServerConfig {
+            mode,
+            ..ServerConfig::default()
+        };
+        let result = ServerBuilder::single_organization(config).build().await;
+        assert!(matches!(
+            result,
+            Err(owlspace_server::migrations::MigrationError::Config(
+                owlspace_server::config::ConfigError::Missing("OWLSPACE_DATABASE_URL")
+            ))
+        ));
+    }
+}
+
+#[test]
+fn credential_values_cannot_enter_cli_diagnostics() {
+    let binary = env!("CARGO_BIN_EXE_owlspace-server");
+    for args in ["--database-url=postgresql://canary", "--bind=canary"] {
+        let output = Command::new(binary).arg(args).output().unwrap();
+        assert!(!output.status.success());
+        assert!(!String::from_utf8_lossy(&output.stderr).contains("canary"));
+        assert!(!String::from_utf8_lossy(&output.stdout).contains("canary"));
+    }
+    let output = Command::new(binary)
+        .env_clear()
+        .env(
+            "MIGRATION_DATABASE_URL",
+            "postgresql://canary:canary@localhost:1/db?canary=canary&sslmode=canary",
+        )
+        .args(["--migrate-only"])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(!String::from_utf8_lossy(&output.stderr).contains("canary"));
+    assert!(!String::from_utf8_lossy(&output.stdout).contains("canary"));
+}
+
+async fn status(app: Router, uri: &'static str) -> StatusCode {
+    app.oneshot(Request::get(uri).body(Body::empty()).unwrap())
+        .await
+        .unwrap()
+        .status()
+}
