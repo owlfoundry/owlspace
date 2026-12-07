@@ -17,4 +17,4 @@ OwlSpace coordinates human and agent work across machines. This specification de
 
 Start with [system context](01-system-context-and-goals.md). The [permission model](03-identity-permissions-and-privacy.md) governs every surface; the [storage chapter](08-storage-and-migrations.md) defines the write fences and recovery model.
 
-The [CLI and local daemon section](cli/README.md) expands the local contracts for onboarding, commands, adapters, recovery, and operational lifecycle.
+The [CLI and local daemon section](cli/README.md) expands the local contracts for onboarding, private project routing, northbound coordination, southbound harnesses, and operational lifecycle.

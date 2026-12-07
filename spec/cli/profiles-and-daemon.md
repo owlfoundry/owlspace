@@ -1,6 +1,6 @@
 # Profiles and daemon
 
-One daemon process per OS user serves all configured Organizations. A profile has the canonical deployment origin and immutable Organization ID as its identity, a locally unique alias, and its own `machine_id`, credential references, Workspace bindings, and local ledger. Machine credentials and state never cross profiles; Agent credentials additionally bind to one Workspace and Agent. A profile with invalid configuration or an unavailable credential store does not block other profiles.
+One daemon process per OS user serves all configured Organizations. A profile has the canonical deployment origin and immutable Organization ID as its identity, a locally unique alias, and its own `machine_id`, credential references, Workspace bindings, [project registry](project-workspaces.md), and local ledger. Machine credentials and state never cross profiles; Agent credentials additionally bind to one Workspace and Agent. A profile with invalid configuration or an unavailable credential store does not block other profiles.
 
 ## Enrollment and repair
 
