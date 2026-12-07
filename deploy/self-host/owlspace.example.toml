@@ -10,11 +10,6 @@ migration_database_url = "postgresql://owlspace:change-me@postgres:5432/owlspace
 # database_url_file = "/run/secrets/owlspace_database_url"
 # migration_database_url_file = "/run/secrets/owlspace_migration_database_url"
 
-# Optional first-boot administrator settings. Supply both email and password
-# when used. Leave these unset until the local account/bootstrap feature ships.
-# bootstrap_admin_email = "owner@example.com"
-# bootstrap_admin_password_file = "/run/secrets/owlspace_bootstrap_admin_password"
-
 [server]
 mode = "all"
 scheduler = "internal"

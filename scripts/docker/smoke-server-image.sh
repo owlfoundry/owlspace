@@ -65,7 +65,7 @@ fi
 # The migration container receives only a direct URL; the serving container only
 # receives the mounted TOML and verifies the baseline using the runtime URL.
 docker run --rm --network "$network" --read-only \
-  --env MIGRATION_DATABASE_URL=postgresql://owlspace:owlspace_smoke@postgres:5432/owlspace \
+  --env OWLSPACE_MIGRATION_DATABASE_URL=postgresql://owlspace:owlspace_smoke@postgres:5432/owlspace \
   "$image" --migrate-only
 
 applied="$(docker exec "$database_container" psql -U owlspace -d owlspace -Atc \

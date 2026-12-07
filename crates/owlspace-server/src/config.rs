@@ -65,32 +65,53 @@ struct SettingsPatch {
 }
 
 impl SettingsPatch {
-    fn from_env(env: &impl Fn(&str) -> Option<OsString>) -> Result<Self, ConfigError> {
+    fn with_env(&self, env: &impl Fn(&str) -> Option<OsString>) -> Result<Self, ConfigError> {
         Ok(Self {
-            mode: parse_env(env, "OWLSPACE_MODE", |s| ServerMode::from_str(s, false))?,
-            scheduler: parse_env(env, "OWLSPACE_SCHEDULER", |s| {
-                SchedulerMode::from_str(s, false)
+            mode: cli_or_env(self.mode, || {
+                parse_env(env, "OWLSPACE_MODE", |s| ServerMode::from_str(s, false))
             })?,
-            bind: parse_env(env, "OWLSPACE_BIND", SocketAddr::from_str)?,
-            migration_mode: parse_env(env, "OWLSPACE_MIGRATION_MODE", |s| {
-                MigrationMode::from_str(s, false)
+            scheduler: cli_or_env(self.scheduler, || {
+                parse_env(env, "OWLSPACE_SCHEDULER", |s| {
+                    SchedulerMode::from_str(s, false)
+                })
             })?,
-            auth_local_password_enabled: auth_env(
-                env,
-                "OWLSPACE_AUTH_LOCAL_PASSWORD_ENABLED",
-                "AUTH_LOCAL_PASSWORD_ENABLED",
-            )?,
-            auth_owlauth_enabled: auth_env(
-                env,
-                "OWLSPACE_AUTH_OWLAUTH_ENABLED",
-                "AUTH_OWLAUTH_ENABLED",
-            )?,
-            auth_local_signup_enabled: auth_env(
-                env,
-                "OWLSPACE_AUTH_LOCAL_SIGNUP_ENABLED",
-                "AUTH_LOCAL_SIGNUP_ENABLED",
-            )?,
+            bind: cli_or_env(self.bind, || {
+                parse_env(env, "OWLSPACE_BIND", SocketAddr::from_str)
+            })?,
+            migration_mode: cli_or_env(self.migration_mode, || {
+                parse_env(env, "OWLSPACE_MIGRATION_MODE", |s| {
+                    MigrationMode::from_str(s, false)
+                })
+            })?,
+            auth_local_password_enabled: cli_or_env(self.auth_local_password_enabled, || {
+                auth_env(
+                    env,
+                    "OWLSPACE_AUTH_LOCAL_PASSWORD_ENABLED",
+                    "AUTH_LOCAL_PASSWORD_ENABLED",
+                )
+            })?,
+            auth_owlauth_enabled: cli_or_env(self.auth_owlauth_enabled, || {
+                auth_env(env, "OWLSPACE_AUTH_OWLAUTH_ENABLED", "AUTH_OWLAUTH_ENABLED")
+            })?,
+            auth_local_signup_enabled: cli_or_env(self.auth_local_signup_enabled, || {
+                auth_env(
+                    env,
+                    "OWLSPACE_AUTH_LOCAL_SIGNUP_ENABLED",
+                    "AUTH_LOCAL_SIGNUP_ENABLED",
+                )
+            })?,
         })
+    }
+}
+
+fn cli_or_env<T>(
+    value: Option<T>,
+    read_env: impl FnOnce() -> Result<Option<T>, ConfigError>,
+) -> Result<Option<T>, ConfigError> {
+    if value.is_some() {
+        Ok(value)
+    } else {
+        read_env()
     }
 }
 
@@ -201,10 +222,6 @@ pub struct ServerConfig {
     pub database_url: Option<SecretSource>,
     /// Direct PostgreSQL URL with migration privileges.
     pub migration_database_url: Option<SecretSource>,
-    /// Optional first-boot administrator email.
-    pub bootstrap_admin_email: Option<SecretValue>,
-    /// Optional first-boot administrator password.
-    pub bootstrap_admin_password: Option<SecretSource>,
 }
 
 impl Default for ServerConfig {
@@ -219,8 +236,6 @@ impl Default for ServerConfig {
             auth_local_signup_enabled: false,
             database_url: None,
             migration_database_url: None,
-            bootstrap_admin_email: None,
-            bootstrap_admin_password: None,
         }
     }
 }
@@ -233,9 +248,42 @@ struct FileConfig {
     database_url_file: Option<PathBuf>,
     migration_database_url: Option<SecretValue>,
     migration_database_url_file: Option<PathBuf>,
-    bootstrap_admin_email: Option<SecretValue>,
-    bootstrap_admin_password: Option<SecretValue>,
-    bootstrap_admin_password_file: Option<PathBuf>,
+}
+
+impl FileConfig {
+    fn load(
+        args: &ConfigArgs,
+        env: &impl Fn(&str) -> Option<OsString>,
+    ) -> Result<Self, ConfigError> {
+        let Some(path) = args
+            .config
+            .clone()
+            .or_else(|| env("OWLSPACE_CONFIG").map(PathBuf::from))
+        else {
+            return Ok(Self::default());
+        };
+        let text =
+            fs::read_to_string(path).map_err(|error| ConfigError::ConfigFile(error.kind()))?;
+        toml::from_str(&text).map_err(|_| ConfigError::InvalidToml)
+    }
+
+    fn migration_database_url(
+        &self,
+        env: &impl Fn(&str) -> Option<OsString>,
+    ) -> Result<Option<SecretSource>, ConfigError> {
+        const NAME: &str = "OWLSPACE_MIGRATION_DATABASE_URL";
+        Ok(secret_env(
+            env,
+            NAME,
+            &[NAME],
+            &["OWLSPACE_MIGRATION_DATABASE_URL_FILE"],
+        )?
+        .or(SecretSource::from_pair(
+            NAME,
+            self.migration_database_url.clone(),
+            self.migration_database_url_file.clone(),
+        )?))
+    }
 }
 
 /// Configuration failure with a fixed field label, never a user's input.
@@ -280,63 +328,34 @@ impl ServerConfig {
         args: &ConfigArgs,
         env: impl Fn(&str) -> Option<OsString>,
     ) -> Result<Self, ConfigError> {
-        let path = args
-            .config
-            .clone()
-            .or_else(|| env("OWLSPACE_CONFIG").map(PathBuf::from));
-        let file: FileConfig = match path {
-            Some(path) => {
-                let text = fs::read_to_string(path)
-                    .map_err(|error| ConfigError::ConfigFile(error.kind()))?;
-                toml::from_str(&text).map_err(|_| ConfigError::InvalidToml)?
-            }
-            None => FileConfig::default(),
-        };
+        let file = FileConfig::load(args, &env)?;
         let mut config = Self::default();
         config.overlay(&file.server);
-        config.overlay(&SettingsPatch::from_env(&env)?);
-        config.overlay(&args.overrides);
-
+        config.overlay(&args.overrides.with_env(&env)?);
+        config.migration_database_url = file.migration_database_url(&env)?;
         config.database_url = secret_env(
             &env,
             "OWLSPACE_DATABASE_URL",
             &["OWLSPACE_DATABASE_URL", "DATABASE_URL"],
-            &["OWLSPACE_DATABASE_URL_FILE", "DATABASE_URL_FILE"],
+            &["OWLSPACE_DATABASE_URL_FILE"],
         )?
         .or(SecretSource::from_pair(
             "OWLSPACE_DATABASE_URL",
             file.database_url,
             file.database_url_file,
         )?);
-        config.migration_database_url = secret_env(
-            &env,
-            "OWLSPACE_MIGRATION_DATABASE_URL",
-            &["OWLSPACE_MIGRATION_DATABASE_URL", "MIGRATION_DATABASE_URL"],
-            &[
-                "OWLSPACE_MIGRATION_DATABASE_URL_FILE",
-                "MIGRATION_DATABASE_URL_FILE",
-            ],
-        )?
-        .or(SecretSource::from_pair(
-            "OWLSPACE_MIGRATION_DATABASE_URL",
-            file.migration_database_url,
-            file.migration_database_url_file,
-        )?);
-        config.bootstrap_admin_password = secret_env(
-            &env,
-            "OWLSPACE_BOOTSTRAP_ADMIN_PASSWORD",
-            &["OWLSPACE_BOOTSTRAP_ADMIN_PASSWORD"],
-            &["OWLSPACE_BOOTSTRAP_ADMIN_PASSWORD_FILE"],
-        )?
-        .or(SecretSource::from_pair(
-            "OWLSPACE_BOOTSTRAP_ADMIN_PASSWORD",
-            file.bootstrap_admin_password,
-            file.bootstrap_admin_password_file,
-        )?);
-        config.bootstrap_admin_email = env_text(&env, "OWLSPACE_BOOTSTRAP_ADMIN_EMAIL")?
-            .map(SecretValue::new)
-            .or(file.bootstrap_admin_email);
         Ok(config)
+    }
+
+    /// Load only the direct PostgreSQL source for `--migrate-only`, not serving settings.
+    ///
+    /// # Errors
+    /// Returns a redacted error for invalid TOML or a missing or conflicting direct URL.
+    pub fn load_migration_database_url(args: &ConfigArgs) -> Result<SecretSource, ConfigError> {
+        let env = |name: &str| env::var_os(name);
+        FileConfig::load(args, &env)?
+            .migration_database_url(&env)?
+            .ok_or(ConfigError::Missing("OWLSPACE_MIGRATION_DATABASE_URL"))
     }
 
     fn overlay(&mut self, layer: &SettingsPatch) {
@@ -369,16 +388,6 @@ impl ServerConfig {
         if self.auth_local_signup_enabled && !self.auth_local_password_enabled {
             return Err(ConfigError::Auth(
                 "local signup requires local password authentication",
-            ));
-        }
-        if self.bootstrap_admin_email.is_some() != self.bootstrap_admin_password.is_some() {
-            return Err(ConfigError::Auth(
-                "bootstrap administrator requires both email and password",
-            ));
-        }
-        if self.bootstrap_admin_email.is_some() && !self.auth_local_password_enabled {
-            return Err(ConfigError::Auth(
-                "bootstrap administrator requires local password authentication",
             ));
         }
         Ok(())
@@ -505,7 +514,30 @@ mod tests {
     }
 
     #[test]
-    fn validates_auth_provider_tenancy_and_bootstrap_combinations() {
+    fn cli_overrides_skip_invalid_or_conflicting_environment_values() {
+        let vars = [
+            ("OWLSPACE_MODE", "typo"),
+            ("OWLSPACE_AUTH_LOCAL_SIGNUP_ENABLED", "typo"),
+            ("AUTH_LOCAL_SIGNUP_ENABLED", "true"),
+        ];
+        let cli = ["--mode", "gateway", "--auth-local-signup-enabled=false"];
+        let config = load(&cli, &vars).unwrap();
+        assert_eq!(config.mode, ServerMode::Gateway);
+        assert!(!config.auth_local_signup_enabled);
+        assert!(matches!(
+            load(&cli[2..], &vars),
+            Err(ConfigError::InvalidEnv("OWLSPACE_MODE"))
+        ));
+        assert!(matches!(
+            load(&cli[..2], &vars),
+            Err(ConfigError::ConflictingSources(
+                "OWLSPACE_AUTH_LOCAL_SIGNUP_ENABLED"
+            ))
+        ));
+    }
+
+    #[test]
+    fn validates_auth_provider_and_tenancy_combinations() {
         let single = TenancyMode::SingleOrganization;
         let multi = TenancyMode::MultiOrganization;
         let mut config = ServerConfig::default();
@@ -521,12 +553,6 @@ mod tests {
         config.auth_local_signup_enabled = false;
         config.auth_owlauth_enabled = false;
         assert!(config.validate_auth(single).is_err());
-        config.auth_local_password_enabled = true;
-        config.bootstrap_admin_email = Some(SecretValue::new("owner@example.com".into()));
-        assert!(config.validate_auth(single).is_err());
-        config.bootstrap_admin_password =
-            Some(SecretSource::Inline(SecretValue::new("test-value".into())));
-        assert!(config.validate_auth(single).is_ok());
     }
 
     #[test]
@@ -584,35 +610,28 @@ mod tests {
             ),
             Err(ConfigError::ConflictingSources("OWLSPACE_DATABASE_URL"))
         ));
-        for vars in [
-            [
-                ("OWLSPACE_MIGRATION_DATABASE_URL", "secret"),
-                ("MIGRATION_DATABASE_URL_FILE", "path"),
-            ],
-            [
-                ("OWLSPACE_MIGRATION_DATABASE_URL", "secret"),
-                ("MIGRATION_DATABASE_URL", "secret"),
-            ],
+        for (inline, other, field) in [
+            (
+                "OWLSPACE_MIGRATION_DATABASE_URL",
+                "OWLSPACE_MIGRATION_DATABASE_URL_FILE",
+                "OWLSPACE_MIGRATION_DATABASE_URL",
+            ),
+            (
+                "OWLSPACE_DATABASE_URL",
+                "DATABASE_URL",
+                "OWLSPACE_DATABASE_URL",
+            ),
+            (
+                "DATABASE_URL",
+                "OWLSPACE_DATABASE_URL_FILE",
+                "OWLSPACE_DATABASE_URL",
+            ),
         ] {
             assert!(matches!(
-                load(&[], &vars),
-                Err(ConfigError::ConflictingSources(
-                    "OWLSPACE_MIGRATION_DATABASE_URL"
-                ))
+                load(&[], &[(inline, "secret"), (other, "other-source")]),
+                Err(ConfigError::ConflictingSources(name)) if name == field
             ));
         }
-        assert!(matches!(
-            load(
-                &[],
-                &[
-                    ("OWLSPACE_BOOTSTRAP_ADMIN_PASSWORD", ""),
-                    ("OWLSPACE_BOOTSTRAP_ADMIN_PASSWORD_FILE", "path")
-                ]
-            ),
-            Err(ConfigError::ConflictingSources(
-                "OWLSPACE_BOOTSTRAP_ADMIN_PASSWORD"
-            ))
-        ));
     }
 
     #[test]
@@ -626,22 +645,20 @@ mod tests {
             &[],
             &[
                 ("OWLSPACE_DATABASE_URL", "canary-runtime-url"),
-                ("MIGRATION_DATABASE_URL_FILE", "canary-secret-path"),
-                ("OWLSPACE_BOOTSTRAP_ADMIN_EMAIL", "canary-email"),
-                ("OWLSPACE_BOOTSTRAP_ADMIN_PASSWORD", "canary-password"),
+                ("OWLSPACE_MIGRATION_DATABASE_URL_FILE", "canary-secret-path"),
             ],
         )
         .unwrap();
         let file = config.migration_database_url.as_ref().unwrap();
         let missing = file.resolve("migration URL").unwrap_err();
-        let password = config
-            .bootstrap_admin_password
+        let inline = config
+            .database_url
             .as_ref()
             .unwrap()
-            .resolve("password")
+            .resolve("runtime URL")
             .unwrap();
         let output = format!(
-            "{config:?} {file} {password} {password:?} {malformed:?} {malformed} {invalid_env:?} {invalid_env} {missing:?} {missing}"
+            "{config:?} {file} {inline} {inline:?} {malformed:?} {malformed} {invalid_env:?} {invalid_env} {missing:?} {missing}"
         );
         assert!(!output.contains("canary"), "{output}");
         assert!(output.contains("[REDACTED]"));

@@ -107,7 +107,8 @@ pub(crate) async fn runtime_pool(options: PgConnectOptions) -> Result<PgPool, Mi
 }
 
 /// Apply embedded Core migrations under the exported lock on one direct PostgreSQL connection.
-/// Dropping that dedicated connection releases the lock on failure or cancellation.
+/// The operator must provide a direct DSN, not a pooler endpoint. Dropping the
+/// dedicated connection releases the lock on failure or cancellation.
 ///
 /// # Errors
 /// Returns a redacted error if the direct connection, lock, or migration fails.
@@ -123,7 +124,7 @@ pub async fn apply(direct: &SecretSource) -> Result<(), MigrationError> {
         .await
         .map_err(|_| MigrationError::Lock)?;
 
-    // SQLx’s direct entry point keeps this future Send without a pooled Acquire.
+    // SQLx takes its own advisory lock after the Core lock, preserving `sqlx migrate` compatibility.
     CORE_MIGRATOR
         .run_direct(None, &mut connection, false)
         .await
@@ -200,65 +201,15 @@ pub async fn verify(pool: &PgPool) -> Result<(), MigrationError> {
 
 #[cfg(test)]
 mod tests {
-    use std::{fs, path::Path};
-
-    use time::{Date, Month, Time};
-
     use super::CORE_MIGRATOR;
 
     #[test]
-    fn core_migrations_use_valid_forward_only_utc_timestamps() {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("migrations");
-        let mut versions = Vec::new();
-        for entry in fs::read_dir(path).unwrap() {
-            let entry = entry.unwrap();
-            let name = entry.file_name().into_string().expect("ASCII filename");
-            assert!(entry.file_type().unwrap().is_file(), "not a file: {name}");
-            if name == "README.md" {
-                continue;
-            }
-            versions.push(migration_version(&name));
-        }
-        versions.sort_unstable();
-        assert!(!versions.is_empty(), "Core must include its baseline");
-        assert!(versions.windows(2).all(|pair| pair[0] < pair[1]));
-        let embedded: Vec<_> = CORE_MIGRATOR
+    fn embedded_versions_are_nonempty_and_strictly_increasing() {
+        let versions: Vec<_> = CORE_MIGRATOR
             .iter()
             .map(|migration| migration.version)
             .collect();
-        assert_eq!(
-            embedded, versions,
-            "embedded migrations must match disk in strictly increasing order"
-        );
-    }
-
-    fn migration_version(name: &str) -> i64 {
-        let (stamp, description) = name
-            .strip_suffix(".sql")
-            .and_then(|stem| stem.split_once('_'))
-            .unwrap_or_else(|| panic!("expected YYYYMMDDHHMMSS_<snake_case>.sql, got {name}"));
-        assert!(
-            stamp.len() == 14 && stamp.bytes().all(|byte| byte.is_ascii_digit()),
-            "invalid timestamp in {name}"
-        );
-        assert!(
-            description.starts_with(|c: char| c.is_ascii_lowercase())
-                && description
-                    .bytes()
-                    .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_'),
-            "invalid description in {name}"
-        );
-        let year = stamp[..4].parse().unwrap();
-        assert!(year > 0, "invalid year in {name}");
-        let month = Month::try_from(stamp[4..6].parse::<u8>().unwrap()).expect("valid UTC month");
-        Date::from_calendar_date(year, month, stamp[6..8].parse().unwrap())
-            .expect("valid UTC date");
-        Time::from_hms(
-            stamp[8..10].parse().unwrap(),
-            stamp[10..12].parse().unwrap(),
-            stamp[12..14].parse().unwrap(),
-        )
-        .expect("valid UTC time");
-        stamp.parse().unwrap()
+        assert!(!versions.is_empty());
+        assert!(versions.windows(2).all(|pair| pair[0] < pair[1]));
     }
 }

@@ -22,7 +22,7 @@ These manifests run `ghcr.io/owlfoundry/owlspace` and PostgreSQL 17. The deploym
 3. Start the bundled PostgreSQL server and the combined OwlSpace process:
 
    ```bash
-   docker compose up -d
+   docker compose up -d --wait
    ```
 
 4. Verify the deployment:
@@ -56,17 +56,16 @@ At least one provider must be configured. Local signup requires local password a
 
 ### Secrets
 
-Passwords and database URLs have no CLI options. Use an inline secret or a UTF-8 file containing one value:
+Database URLs have no CLI options. Use an inline secret or a UTF-8 file containing one value:
 
 | Top-level TOML field       | Environment variable                | File environment variable                |
 | -------------------------- | ----------------------------------- | ---------------------------------------- |
 | `database_url`             | `OWLSPACE_DATABASE_URL`             | `OWLSPACE_DATABASE_URL_FILE`             |
 | `migration_database_url`   | `OWLSPACE_MIGRATION_DATABASE_URL`   | `OWLSPACE_MIGRATION_DATABASE_URL_FILE`   |
-| `bootstrap_admin_password` | `OWLSPACE_BOOTSTRAP_ADMIN_PASSWORD` | `OWLSPACE_BOOTSTRAP_ADMIN_PASSWORD_FILE` |
 
 For TOML file sources, append `_file` to the field name. Relative secret paths resolve from the process working directory; prefer absolute container paths such as `/run/secrets/owlspace_database_url`. The loader removes one trailing LF or CRLF from a secret file. It rejects multiple sources for the same setting in one layer and only reads the winning file when the selected operation needs it.
 
-`DATABASE_URL` and `MIGRATION_DATABASE_URL` (including their `_FILE` variants) remain aliases for deployments using the original names. Set only one alias or canonical name per field. Bootstrap administrator settings require local password auth and the matching `bootstrap_admin_email` (or `OWLSPACE_BOOTSTRAP_ADMIN_EMAIL`). Leave both unset until local account bootstrap is available.
+`DATABASE_URL` remains an alias for `OWLSPACE_DATABASE_URL`. Set only one source per field in each layer.
 
 ## PostgreSQL migration and upgrades
 

@@ -152,16 +152,6 @@ impl ServerBuilder {
         let db = if config.mode == ServerMode::Gateway {
             None
         } else {
-            if let Some(source) = &config.bootstrap_admin_password {
-                let _ = source.resolve("OWLSPACE_BOOTSTRAP_ADMIN_PASSWORD")?;
-                if config
-                    .bootstrap_admin_email
-                    .as_ref()
-                    .is_some_and(|email| email.expose().trim().is_empty())
-                {
-                    return Err(ConfigError::Empty("OWLSPACE_BOOTSTRAP_ADMIN_EMAIL").into());
-                }
-            }
             let runtime = migrations::runtime_database_options(config.database_url.as_ref())?;
             if config.migration_mode == MigrationMode::Apply {
                 let direct = config
@@ -180,7 +170,7 @@ impl ServerBuilder {
                 tenancy_mode: self.tenancy_mode,
                 auth_local_password: config.auth_local_password_enabled,
                 auth_owlauth: config.auth_owlauth_enabled,
-                api_capabilities: Vec::new(),
+                api_capabilities: self.capabilities.api_capabilities(),
             },
             db,
             capabilities: self.capabilities,
@@ -199,13 +189,6 @@ struct AppState {
 }
 
 impl AppState {
-    fn deployment_capabilities(&self) -> DeploymentCapabilities {
-        DeploymentCapabilities {
-            api_capabilities: self.capabilities.api_capabilities(),
-            ..self.deployment.clone()
-        }
-    }
-
     async fn is_ready(&self, pool: &PgPool) -> bool {
         if migrations::verify(pool).await.is_err() {
             return false;
@@ -268,7 +251,7 @@ async fn browser_capabilities(
     (
         [(header::CACHE_CONTROL, "private, no-store")],
         Json(CapabilitiesResponse {
-            deployment: state.deployment_capabilities(),
+            deployment: state.deployment.clone(),
             surfaces: browser.surfaces,
             notices: browser.notices,
         }),
@@ -277,7 +260,7 @@ async fn browser_capabilities(
 
 async fn machine_capabilities(State(state): State<AppState>) -> Json<MachineCapabilitiesResponse> {
     Json(MachineCapabilitiesResponse {
-        deployment: state.deployment_capabilities(),
+        deployment: state.deployment.clone(),
         // Set this when the Remote MCP endpoint is mounted; do not advertise a stub.
         mcp_url: None,
     })

@@ -3,11 +3,7 @@
 use std::process::ExitCode;
 
 use clap::{Parser, error::ErrorKind};
-use owlspace_server::{
-    ServerBuilder, ServerConfig,
-    config::{ConfigArgs, ConfigError},
-    migrations,
-};
+use owlspace_server::{ServerBuilder, ServerConfig, config::ConfigArgs, migrations};
 use tokio::net::TcpListener;
 use tracing::{error, info};
 
@@ -35,19 +31,10 @@ async fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let config = match ServerConfig::load(&args) {
-        Ok(config) => config,
-        Err(error) => {
-            error!(%error, "invalid server configuration");
-            return ExitCode::FAILURE;
-        }
-    };
-
     if args.migrate_only {
-        let result = if let Some(direct) = &config.migration_database_url {
-            migrations::apply(direct).await
-        } else {
-            Err(ConfigError::Missing("OWLSPACE_MIGRATION_DATABASE_URL").into())
+        let result = match ServerConfig::load_migration_database_url(&args) {
+            Ok(direct) => migrations::apply(&direct).await,
+            Err(error) => Err(error.into()),
         };
         return match result {
             Ok(()) => {
@@ -60,6 +47,14 @@ async fn main() -> ExitCode {
             }
         };
     }
+
+    let config = match ServerConfig::load(&args) {
+        Ok(config) => config,
+        Err(error) => {
+            error!(%error, "invalid server configuration");
+            return ExitCode::FAILURE;
+        }
+    };
 
     let (mode, scheduler, bind) = (config.mode, config.scheduler, config.bind);
     let app = match ServerBuilder::single_organization(config).build().await {

@@ -70,7 +70,7 @@ fn credential_values_cannot_enter_cli_diagnostics() {
     let output = Command::new(binary)
         .env_clear()
         .env(
-            "MIGRATION_DATABASE_URL",
+            "OWLSPACE_MIGRATION_DATABASE_URL",
             "postgresql://canary:canary@localhost:1/db?canary=canary&sslmode=canary",
         )
         .args(["--migrate-only"])
