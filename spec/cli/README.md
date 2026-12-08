@@ -1,38 +1,42 @@
 # CLI and local daemon
 
-OwlSpace ships one `owlspace` binary. `owlspace daemon` runs the **Local Task Manager**, one process per OS user with isolated Organization profiles. It bridges two protocols: northbound, Core authorizes and commits work; southbound, an attached shared server or an owned subprocess executes in a selected local directory under its own provider identity and policy. The Task Manager records local custody and execution evidence. A managed service follows the same [shared executor rules](../07-daemon-and-agent-integrations.md) without the local service and directory contracts.
+`owlspace daemon` is the **Local Task Manager**. Northbound it receives work, claims it as the selected Agent, and reports what happened; southbound it runs the Agent in a local project. One daemon per OS user serves isolated Organization profiles.
 
 ```mermaid
 flowchart LR
-    PWA[OwlSpace PWA] --> Core[Server Core]
-    Core <--> Gateway[Gateway]
-    Gateway <-->|Northbound delivery and carrier| TM[Local Task Manager]
-    TM <-->|Northbound authenticated claims and results| Core
-    TM <-->|Southbound scoped sessions and status| Shared[Attached Shared Server]
-    TM <-->|Southbound input and native observations| Owned[Owned Subprocess]
-    App[User native app] <-->|Native live view| Shared
-    TM --- Registry[Private local project registry]
-    Shared --- Directory[Selected local project directory]
-    Owned --- Directory
+    PWA[Board and Card] <-->|Authorized snapshots| Core[Server Core]
+    Core <-->|Socket routing| G[Gateway]
+    G -->|Status ticks| PWA
+    G <-->|Northbound delivery| TM[Local Task Manager]
+    TM <-->|Northbound claims and outcomes| Core
+    TM <-->|Prefer configured and verified| Shared[Attached Shared Server]
+    TM <-->|Select before receipt| Owned[Owned Subprocess]
+    Native[Native app] <-->|Live view| Shared
+    Shared --> Project[Selected local project]
+    Owned --> Project
 ```
 
-| Contract                                                  | Owns                                                                                      |
-| --------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
-| [Commands and diagnostics](commands.md)                   | Scope selection, command behavior, readiness, and automation output                       |
-| [Profiles and daemon](profiles-and-daemon.md)             | Enrollment, isolated local state, service control, and binding reconciliation             |
-| [Project workspaces](project-workspaces.md)               | Private Board mappings, visible work directories, and exclusive directory custody         |
-| [Delivery and recovery](delivery-and-recovery.md)         | Northbound lifecycle, liveness, replay, and settlement                                    |
-| [Runtime adapters](runtime-adapters.md)                   | Shared southbound capabilities, per-run identity, unattended behavior, and managed assets |
-| [Harness playbooks](harness-playbooks.md)                 | Native protocols, runtime-specific evidence, and compatibility tests                      |
-| [Installation and upgrades](installation-and-upgrades.md) | Distribution provenance, drain, replacement, rollback, and removal                        |
+Prefer a verified **Attached Shared Server** when one is configured; otherwise use an eligible **Owned Subprocess**. The Task Manager pins that choice at receipt. A shared session can be visible in the native app, while OwlSpace sends only typed evidence northbound. Managed services share Core's [executor rules](../07-daemon-and-agent-integrations.md) without the local daemon or project contracts.
+
+Read progress on three independent axes: **delivery and claim** say whether Core granted authority; **native invocation** says what the harness observed; **business outcome** says what Core committed. A socket ACK is not a run, and a disconnected Agent is not a stopped process. The [Board and Card indicators](../10-pwa-ui-operations-and-tech-stack.md#board-agent-and-card-execution-indicators) combine evidence without hiding those distinctions.
 
 ## First task
 
-1. Install `owlspace`. The installer reports the installed executable, whether the current shell resolves it, the service state, and the next command. If a user service is unavailable, run `owlspace daemon` in the foreground.
-2. In the PWA, select the Organization and any initial Workspaces, then generate a Machine enrollment code. Run `owlspace enroll <origin> --profile <name>` on the target machine and enter the code at the hidden prompt. If no Workspace was bound, attach one in the PWA before connecting an Agent.
-3. Run `owlspace integrate discover`, then `owlspace integrate connect --profile <name> --workspace <id>`. Select the detected runtime installation, review the scope and local changes, and pair the Agent with a code issued by an authorized human in the PWA. Connect preserves the runtime's existing approval policy.
-4. Map the intended Board to an existing directory with `owlspace project bind`, or configure and confirm a visible greenfield root with `owlspace project root`. In either case select the intended profile and Workspace explicitly.
-5. Run `owlspace doctor --profile <name> --workspace <id> --board <id> --probe`. Follow the reported next action until the Agent is ready to receive work. The probe does not launch a model turn or create a test Card.
-6. Open a real Card in the PWA and dispatch it to the connected Agent. The [Board and Card indicators](../10-pwa-ui-operations-and-tech-stack.md#board-agent-and-card-execution-indicators) separate readiness, claim, execution, and the committed outcome. An eligible shared session streams in the user’s native app. A connected carrier or delivery receipt alone does not establish execution.
+1. **Install and enroll.** Install `owlspace`; start the user service or run `owlspace daemon`. In the PWA, generate a Machine enrollment code for the intended Organization and Workspaces, then enter it at `owlspace enroll <origin> --profile <name>`.
+2. **Pair an Agent.** Choose a discovered harness with `owlspace integrate connect --profile <name> --workspace <id>` and use the pairing code issued in the PWA. Review the selected topology and the default `yolo` execution trust. Narrow it in Machine or Agent settings if this host needs a tighter policy.
+3. **Choose a project and dispatch.** Select a project on the Board or Card in the PWA, or use the default visible `~/OwlSpace/<workspace>/<board>/`. Dispatch a real Card and watch its state. If it cannot start, follow the PWA's reason or run `owlspace doctor --profile <name> --workspace <id> --board <id> --probe`; the probe does not launch a model turn.
 
-The [permission model](../03-identity-permissions-and-privacy.md) governs each action. The [transport chapter](../09-http-ws-cli-and-mcp-contracts.md) owns network exchanges, and [Space Files](../06-space-files-and-cli-access.md) owns local file materialization and conflict rules.
+## Read the contracts
+
+| Page                                                      | Start here for                                                      |
+| --------------------------------------------------------- | ------------------------------------------------------------------- |
+| [CLI and local daemon](README.md)                         | The mental model and first task                                     |
+| [Commands and diagnostics](commands.md)                   | What to run and what the results establish                          |
+| [Profiles and daemon](profiles-and-daemon.md)             | Enrollment, service control, and hot-applied settings               |
+| [Project workspaces](project-workspaces.md)               | Discovery, owner sharing, PWA selection, and parallel projects      |
+| [Delivery and recovery](delivery-and-recovery.md)         | The receipt-to-result lifecycle and uncertain outcomes              |
+| [Runtime adapters](runtime-adapters.md)                   | Shared and owned lanes, execution trust, and per-run Agent identity |
+| [Harness playbooks](harness-playbooks.md)                 | Native protocols and evidence by harness                            |
+| [Installation and upgrades](installation-and-upgrades.md) | Provenance, drain, rollback, and removal                            |
+
+The [permission model](../03-identity-permissions-and-privacy.md) governs access, the [transport chapter](../09-http-ws-cli-and-mcp-contracts.md) owns network exchanges, and [Space Files](../06-space-files-and-cli-access.md) owns file publication and conflicts.

@@ -1,6 +1,14 @@
 # Profiles and daemon
 
-One daemon process per OS user serves all configured Organizations. A profile has the canonical deployment origin and immutable Organization ID as its identity, a locally unique alias, and its own `machine_id`, credential references, Workspace bindings, [project registry](project-workspaces.md), and local ledger. Machine credentials and state never cross profiles; Agent credentials additionally bind to one Workspace and Agent. A profile with invalid configuration or an unavailable credential store does not block other profiles.
+One daemon per OS user serves all configured Organizations. A profile connects one deployment and Organization to a local Machine and keeps its own credentials, bindings, and delivery ledger. The daemon discovers harnesses and [local projects](project-workspaces.md) at startup and reload; edits in the PWA reach the running service through binding sync.
+
+| Scope   | What it owns                                                                                                            |
+| ------- | ----------------------------------------------------------------------------------------------------------------------- |
+| Daemon  | User service, private local IPC, and shared runtime capacity                                                            |
+| Profile | Canonical origin, immutable Organization ID, unique local alias, `machine_id`, Machine credential, bindings, and ledger |
+| Agent   | Own credential scoped to the profile, Workspace, and Agent registration                                                 |
+
+Machine credentials and state do not cross profiles. A bad profile or unavailable credential store does not block the others.
 
 ## Enrollment and repair
 
@@ -19,6 +27,6 @@ Use a Unix socket with mode `0600` on macOS/Linux or a named pipe with a user-on
 
 ## Binding reconciliation
 
-Fetch the authoritative versioned set from Machine HTTP at startup, on explicit reload, and on reconnect, and once immediately after the first carrier becomes routable. The post-open read closes the race between taking the initial snapshot and establishing a route for invalidations. Keep one outbound WebSocket carrier per bound Workspace. Each daemon process uses a fresh `generation`; Core advances the `connection_epoch` on carrier admission independently of that generation. Reconnect with bounded backoff and discard older snapshots. Apply updates as a set; fence and close removed Workspace carriers and prevent new local admission for removed bindings.
+Fetch the authoritative binding set, project shares and Workspace defaults, and effective Machine/Agent execution trust in one versioned snapshot from Machine HTTP at startup, on explicit reload, and on reconnect, and once immediately after the first carrier becomes routable. The post-open read closes the race between taking the initial snapshot and establishing a route for invalidations. Keep one outbound WebSocket carrier per bound Workspace. Each daemon process uses a fresh `generation`; Core advances the `connection_epoch` on carrier admission independently of that generation. Reconnect with bounded backoff and discard older snapshots. Apply updates as a set: hot-apply project shares, defaults, and [execution trust](runtime-adapters.md#execution-trust), close removed carriers, and stop admission for removed bindings. Recheck the applied policy and route before new input. Publish a refreshed catalog when its discoverable metadata changes; never publish local history contents.
 
 On [versioned invalidation](../09-http-ws-cli-and-mcp-contracts.md#shared-gatewaycore-contract), use a single coalescing refresh per profile. Acknowledge a version only after reconciling a snapshot at least that new. Retry unapplied snapshots with bounded backoff, and repeat an already applied acknowledgment when the current carrier redelivers it. An idle connected profile does not poll Core; when a valid profile has zero current bindings and no carrier, discover the first binding with backoff. A revoked credential stops retries until repaired. Detached work and claims follow the [recovery contract](delivery-and-recovery.md).

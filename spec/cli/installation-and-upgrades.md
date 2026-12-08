@@ -1,5 +1,13 @@
 # Installation and upgrades
 
+Install one signed `owlspace` binary and optionally run it as a per-user service. Upgrades replace that binary after draining work; profiles, project files, and the receipt ledger stay in place.
+
+| Action  | What success means                                                                     |
+| ------- | -------------------------------------------------------------------------------------- |
+| Install | The verified binary runs; report user service and shell resolution separately.         |
+| Upgrade | The candidate runs with compatible IPC and state, or the previous binary is restored.  |
+| Remove  | The requested OwlSpace component is removed; local files and external runtimes remain. |
+
 ## Installation provenance
 
 Standalone installers (`install.sh` for macOS/Linux and `install.ps1` for Windows) verify the Ed25519 release-manifest signature and the target binary's SHA-256 before writing it. Keep trust roots independent of the downloaded release. Record source and executable path in `install-receipt.json`; distinguish standalone from package-manager ownership. Re-running installation repairs owned installation pieces without replacing profiles or taking ownership of a different package. Detect PATH shadowing and report the installed path and the executable the shell actually resolves.
@@ -31,4 +39,4 @@ Keep the ledger and profile data readable by the rollback version until the roll
 | Daemon uninstall      | Drain and deregister the user service; keep binary, profiles, and user data.                                                                                                          |
 | Binary uninstall      | Deregister the standalone service and remove owned executable installation files. Delegate package-managed removal to its manager.                                                    |
 
-Local teardown preserves local artifacts, user edits, [project directories](project-workspaces.md), and recoverable records unless the user explicitly requests data deletion. Preserve [unresolved directory quarantine](project-workspaces.md#exclusive-directory-custody) across profile removal and explicit data wipe. Remove active profile secrets only when reconciliation can proceed without them; otherwise leave removal pending. A quarantined directory remains unavailable to other profiles even if the original profile is gone. Show affected profiles and the PWA route for server revocation. Offline completion says **Removed locally; server revocation unverified**. Neither removing local credentials nor deleting a service revokes a server registration or an Agent identity used elsewhere.
+Local teardown preserves local artifacts, user edits, [project directories](project-workspaces.md), and recoverable records unless the user explicitly requests data deletion. Report unresolved invocations separately from cleanup. Remove active profile secrets only when reconciliation can proceed without them; otherwise leave removal pending. Removal does not certify that a native invocation stopped. Show affected profiles and the PWA route for server revocation. Offline completion says **Removed locally; server revocation unverified**. Neither removing local credentials nor deleting a service revokes a server registration or an Agent identity used elsewhere.
