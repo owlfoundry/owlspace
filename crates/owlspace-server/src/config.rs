@@ -184,13 +184,44 @@ impl FromStr for SchedulerInterval {
     type Err = &'static str;
 
     fn from_str(value: &str) -> Result<Self, Self::Err> {
-        let value = value.trim();
-        if matches!(value, "0" | "off" | "disabled") {
+        const INVALID: &str = "expected a duration (e.g. 1h30m) or off";
+        const OVERFLOW: &str = "duration is too large";
+        const UNITS: [(&str, u64); 5] = [
+            ("ms", 1),
+            ("s", 1_000),
+            ("m", 60_000),
+            ("h", 3_600_000),
+            ("d", 86_400_000),
+        ];
+
+        let mut rest = value.trim();
+        if matches!(rest, "0" | "off" | "disabled") {
             return Ok(Self(None));
         }
-        let duration =
-            humantime::parse_duration(value).map_err(|_| "expected a duration or off")?;
-        Ok(Self((!duration.is_zero()).then_some(duration)))
+        if rest.is_empty() {
+            return Err(INVALID);
+        }
+        let mut total_ms = 0_u64;
+        while !rest.is_empty() {
+            let unit_start = rest.find(|ch: char| !ch.is_ascii_digit()).ok_or(INVALID)?;
+            if unit_start == 0 {
+                return Err(INVALID);
+            }
+            let (number, suffix) = rest.split_at(unit_start);
+            let (tail, multiplier) = UNITS
+                .iter()
+                .find_map(|(unit, multiplier)| {
+                    suffix.strip_prefix(unit).map(|tail| (tail, *multiplier))
+                })
+                .ok_or(INVALID)?;
+            let amount = number.parse::<u64>().map_err(|_| OVERFLOW)?;
+            let millis = amount.checked_mul(multiplier).ok_or(OVERFLOW)?;
+            total_ms = total_ms.checked_add(millis).ok_or(OVERFLOW)?;
+            rest = tail.trim_start();
+        }
+        Ok(Self(
+            (total_ms != 0).then_some(Duration::from_millis(total_ms)),
+        ))
     }
 }
 
@@ -739,6 +770,47 @@ mod tests {
         assert!(!config.auth_local_password_enabled);
         assert!(config.auth_owlauth_enabled);
         assert!(!config.auth_local_signup_enabled);
+    }
+
+    #[test]
+    fn scheduler_intervals_parse_units_compounds_and_zero() {
+        for (input, duration) in [
+            ("500ms", Duration::from_millis(500)),
+            ("30s", Duration::from_secs(30)),
+            ("30m", Duration::from_mins(30)),
+            ("6h", Duration::from_hours(6)),
+            ("1d", Duration::from_hours(24)),
+            ("1h30m", Duration::from_mins(90)),
+            (" 1s 500ms ", Duration::from_millis(1_500)),
+            ("18446744073709551615ms", Duration::from_millis(u64::MAX)),
+        ] {
+            assert_eq!(
+                input.parse::<SchedulerInterval>().unwrap().0,
+                Some(duration)
+            );
+        }
+        for input in ["0", "off", "disabled", "0s", "0h0ms"] {
+            assert_eq!(input.parse::<SchedulerInterval>().unwrap().0, None);
+        }
+    }
+
+    #[test]
+    fn scheduler_intervals_reject_invalid_syntax_and_overflow() {
+        for input in [
+            "", " ", "30", "-1s", "+1s", "1.5h", "1w", "1h30", "30msjunk", "1h-30m",
+        ] {
+            assert!(input.parse::<SchedulerInterval>().is_err(), "{input:?}");
+        }
+        for input in [
+            "18446744073709551616ms",    // number overflow
+            "18446744073709552s",        // unit conversion overflow
+            "18446744073709551615ms1ms", // sum overflow
+        ] {
+            assert_eq!(
+                input.parse::<SchedulerInterval>().err(),
+                Some("duration is too large")
+            );
+        }
     }
 
     #[test]
