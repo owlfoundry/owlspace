@@ -79,9 +79,14 @@ sequenceDiagram
             C-->>T: Claim generation, run fence, authorized delta
             T->>T: Persist input ID and send intent, then recheck local route
             T->>A: Deliver input to matching native invocation
+            A-->>T: Report scoped native phase
+            T->>C: Send decisive fenced phase change
+            C-->>G: Publish scoped status invalidation
+            G-->>P: Forward scope and sequence only
+            P->>C: Read authorized Board and Card status
             par Lease owner renews while claim remains current
                 loop As needed until settled or superseded
-                    T->>C: Renew current claim
+                    T->>C: Renew current claim with optional phase
                 end
             and Execution, control, and settlement
                 opt Matching active-work attention or owned stop
@@ -127,6 +132,8 @@ For a routing refusal, during saturation, or during drain, publish `not_accepted
 
 Use an awake clock for local inactivity and separate it from protocol startup and in-flight tool time. On wake, revalidate the carrier, native identity, and fences before applying pending input. Silence is not exit; verified exit leaves the running state. `status` uses local observations and explicit `doctor --probe` uses bounded active checks. An idle healthy daemon does not send Core heartbeats; Gateway-local ping/pong and existing binding invalidations are sufficient outside active leases.
 
+Publish only bounded [northbound observations](../09-http-ws-cli-and-mcp-contracts.md#board-agent-and-card-execution-status) at meaningful changes or while renewing an active claim. In particular, session creation or input submission is not `running` proof; native phase and current Core claim remain independent. Reconnect reestablishes the carrier and refreshes current evidence without replaying uncertain input. Browser freshness can degrade without a Core request.
+
 ## Failure-to-action matrix
 
 Persist the receipt per profile by Workspace and stable delivery ID, with attempt, original timing, selected Agent, route custody, and durable transitions. Replays preserve first receipt and deadline and do not start a second invocation. The adapter that confirms a claim owns renewal and settlement under its Agent identity; when it cannot establish authority, it stops queuing new input and OwlSpace writes. Before any side-effecting input or launch, persist the confirmed claim, exact input ID, and send intent. Bootstrap has no work input or authority.
@@ -147,6 +154,6 @@ Store unsent reports in a durable, secret-free `terminal_report_queue` associate
 
 ## Stop and fresh rebuild
 
-Target the exact invocation. Request a bounded graceful stop and escalate only within the verified owned POSIX process group or Windows Job Object if necessary. Verify non-start or native write quiescence, including owned children and background tools. Never kill by executable name or bare PID. An RPC ACK, lost relay, or leader exit with unknown children yields `stop_unknown` when related execution can continue. [Directory custody](project-workspaces.md#exclusive-directory-custody) survives uncertain native stop; Core fencing cannot undo an external action.
+Target the exact invocation. For an attached server, use only its exact session/run cancellation and verify quiescence through the scoped native protocol; never kill the shared server or desktop. For an owned subprocess, request a bounded graceful stop and escalate only within the verified owned POSIX process group or Windows Job Object if necessary. Verify non-start or native write quiescence, including owned children and background tools. Never kill by executable name or bare PID. An RPC ACK, lost relay, or leader exit with unknown children yields `stop_unknown` when related execution can continue. [Directory custody](project-workspaces.md#exclusive-directory-custody) survives uncertain native stop; Core fencing cannot undo an external action.
 
 An unusable or poisoned session rebuilds under the [shared isolation rules](../07-daemon-and-agent-integrations.md#card-thread-binding-and-active-updates) from bounded authorized Card state. Verify the old invocation cannot still write, revalidate the directory and current Core authority, and use a fresh native thread. A generic resume command does not establish those prerequisites.

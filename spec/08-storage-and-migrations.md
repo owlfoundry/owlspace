@@ -55,6 +55,10 @@ Persist binding versions and pending [Machine invalidations](05-event-bus-wakeup
 
 Persist a secret-free setup disposition keyed by `setup_id` alongside [Machine enrollment and Agent pairing](09-http-ws-cli-and-mcp-contracts.md#machine-enrollment-and-agent-pairing). Redeeming a code commits its registration correlation with consumption and issuance. Keep that correlation for the resulting credential's lifetime so its authorized operator can recover from a lost response even after maintenance prunes the verifier. Other setup dispositions and correlations for retired credentials follow audit retention. Unknown or pruned setup IDs grant no authority and do not establish that redemption never occurred.
 
+## Execution observation storage
+
+Store only the latest bounded adapter observation per authorized Workspace/Agent carrier epoch and execution observation per claim identity and generation. In a short transaction check current authority and fence, then compare the sequence and commit observation and any [scoped invalidation](05-event-bus-wakeup-and-loop-guard.md#execution-status-invalidation). A duplicate or late observation cannot refresh a timestamp, overwrite a terminal fact, or change a successor. Preserve a terminal report's recorded stop disposition with its committed outcome. Maintenance may compact expired advisory payloads; retain each sequence high-water mark until its observation fence is retired. Expiry never opens a gate or settles a claim. A read evaluates freshness using Core time without updating the row or scheduling an expiry job.
+
 ## Recovery and retention
 
 Two PostgreSQL-backed contracts separate time-sensitive due work from low-frequency maintenance:

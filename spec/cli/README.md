@@ -1,6 +1,6 @@
 # CLI and local daemon
 
-OwlSpace ships one `owlspace` binary. `owlspace daemon` runs the **Local Task Manager**, one process per OS user with isolated Organization profiles. It bridges two protocols: northbound, Core authorizes and commits work; southbound, the Agent CLI executes in a selected local directory under its own provider identity and policy. The Task Manager records local custody and execution evidence. A managed service follows the same [shared executor rules](../07-daemon-and-agent-integrations.md) without the local service and directory contracts.
+OwlSpace ships one `owlspace` binary. `owlspace daemon` runs the **Local Task Manager**, one process per OS user with isolated Organization profiles. It bridges two protocols: northbound, Core authorizes and commits work; southbound, an attached shared server or an owned subprocess executes in a selected local directory under its own provider identity and policy. The Task Manager records local custody and execution evidence. A managed service follows the same [shared executor rules](../07-daemon-and-agent-integrations.md) without the local service and directory contracts.
 
 ```mermaid
 flowchart LR
@@ -8,9 +8,12 @@ flowchart LR
     Core <--> Gateway[Gateway]
     Gateway <-->|Northbound delivery and carrier| TM[Local Task Manager]
     TM <-->|Northbound authenticated claims and results| Core
-    TM <-->|Southbound input and native observations| CLI[Agent CLI]
+    TM <-->|Southbound scoped sessions and status| Shared[Attached Shared Server]
+    TM <-->|Southbound input and native observations| Owned[Owned Subprocess]
+    App[User native app] <-->|Native live view| Shared
     TM --- Registry[Private local project registry]
-    CLI --- Directory[Selected local project directory]
+    Shared --- Directory[Selected local project directory]
+    Owned --- Directory
 ```
 
 | Contract                                                  | Owns                                                                                      |
@@ -30,6 +33,6 @@ flowchart LR
 3. Run `owlspace integrate discover`, then `owlspace integrate connect --profile <name> --workspace <id>`. Select the detected runtime installation, review the scope and local changes, and pair the Agent with a code issued by an authorized human in the PWA. Connect preserves the runtime's existing approval policy.
 4. Map the intended Board to an existing directory with `owlspace project bind`, or configure and confirm a visible greenfield root with `owlspace project root`. In either case select the intended profile and Workspace explicitly.
 5. Run `owlspace doctor --profile <name> --workspace <id> --board <id> --probe`. Follow the reported next action until the Agent is ready to receive work. The probe does not launch a model turn or create a test Card.
-6. Open a real Card in the PWA and dispatch it to the connected Agent. The Card shows its claim and the resulting authorized update, artifact, or explicit outcome. A connected carrier or delivery receipt alone does not establish execution.
+6. Open a real Card in the PWA and dispatch it to the connected Agent. The [Board and Card indicators](../10-pwa-ui-operations-and-tech-stack.md#board-agent-and-card-execution-indicators) separate readiness, claim, execution, and the committed outcome. An eligible shared session streams in the user’s native app. A connected carrier or delivery receipt alone does not establish execution.
 
 The [permission model](../03-identity-permissions-and-privacy.md) governs each action. The [transport chapter](../09-http-ws-cli-and-mcp-contracts.md) owns network exchanges, and [Space Files](../06-space-files-and-cli-access.md) owns local file materialization and conflict rules.

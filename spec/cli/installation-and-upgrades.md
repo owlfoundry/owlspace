@@ -8,7 +8,7 @@ Standalone installation registers and starts the [per-user service](profiles-and
 
 ## Drain and service control
 
-Manual stop, restart, and replacement first close admission to new deliveries and preserve existing durable receipts. Allow running work to settle and resolve ambiguous transitions within a bounded wait. Preserve already accepted pending receipts for recovery; never start new work to empty the queue. An active invocation crosses a daemon restart only if the adapter can prove continuity and reattach without replay or loss of fence. Continue lease management and terminal reporting while draining.
+Stopping, updating, or removing OwlSpace never terminates or uninstalls an attached shared server or desktop app. Manual stop, restart, and replacement first close admission to new deliveries and preserve existing durable receipts. Allow running work to settle and resolve ambiguous transitions within a bounded wait. Preserve already accepted pending receipts for recovery; never start new work to empty the queue. An active invocation crosses a daemon restart only if the adapter can prove continuity and reattach without replay or loss of fence. Continue lease management and terminal reporting while draining.
 
 On timeout, upgrade returns deferred and resumes the old service. Manual stop and restart return `not_stopped` and leave the service running; an operator can request a separate owned invocation stop. An unresolved external invocation is never reported killed. A stop completes when the supervisor confirms the service stopped and IPC is no longer serving. Restart completes when a new daemon answers compatible ready IPC; report remote connectivity independently.
 
