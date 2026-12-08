@@ -36,7 +36,7 @@ stateDiagram-v2
 | `blocked`   | A Blocking Gate is open; automation for the Card is paused       |
 | `review`    | Work submitted for review under the Board's workflow             |
 | `done`      | Work complete; terminal state that satisfies dependencies        |
-| `cancelled` | Work abandoned; terminal state (dependency relief configurable)  |
+| `cancelled` | Work abandoned; terminal state that satisfies dependencies       |
 
 The diagram shows category transitions; same-category moves support custom Column workflows. Humans act under their current grants. Agents act under their current grants and supply the current work fence for actions that require an active claim. Every exit from `active` ends its work claim and invalidates its `run_fence`. Exiting `blocked`, including `blocked -> cancelled`, is a [human-only gate resolution](#human-notifications-and-gates).
 
@@ -59,9 +59,7 @@ Abandonment never sends or acknowledges a runtime kill. It retains the prior exe
 ## Dependencies and revisions
 
 - Every material Card mutation compares and increments `revision`; collection ordering also fences on its governing Board/Column revision. Return authorized conflict state. Commit history and event rows with the affected state.
-- `blocked_by` is a cross-Board DAG within one Workspace that acts as a **dispatch and claim gate**, not a retroactive lock on running or completed work. Serialize edge changes, reject self-edges and any edge whose target already reaches its source, and reject any new work claim unless all prerequisites satisfy their dependency policy. Each Board configures a default `on_cancel` dependency policy overridable per `blocked_by` edge:
-  - **`resolved` (default, Linear-aligned):** Both `done` and `cancelled` satisfy the prerequisite gate, immediately unblocking eligible downstream `ready` Cards (supplying the prerequisite's terminal category and latest cancellation comment in context so the waking Agent can proceed or raise an Agent-to-Human notice or Blocking Gate).
-  - **`done_only`:** Only `done` satisfies the prerequisite gate; moving a prerequisite to `cancelled` leaves downstream `ready` Cards waiting, appends a visibility-filtered activity entry, emits `card.prerequisite_cancelled`, and sends a `non_blocking` inbox notice to any human assignee.
+- `blocked_by` is a cross-Board DAG within one Workspace that acts as a **dispatch and claim gate**, not a retroactive lock on running or completed work. Serialize edge changes, reject self-edges and any edge whose target already reaches its source, and reject any new work claim unless all prerequisites are satisfied. Both `done` and `cancelled` satisfy the prerequisite gate (`resolved`, Linear-aligned), immediately unblocking eligible downstream `ready` Cards (supplying the prerequisite's terminal category and latest cancellation comment in context when cancelled so the waking Agent can proceed or raise a human notice or Blocking Gate).
 - Missing or archived prerequisites never satisfy a dependency. Reject archiving a prerequisite only while it is referenced by a non-terminal (`not in {done, cancelled}`), non-archived downstream Card; once all referencing downstream Cards are terminal or archived, archiving is permitted. Adding a non-cyclic `blocked_by` edge is allowed regardless of downstream Card category: if the downstream Card is `ready` and its dependency eligibility changes, rotate its eligibility generation. Other categories keep their current state and run fence; the gate applies at the next work claim.
 - Reopening a terminal prerequisite (`done -> backlog` or `cancelled -> backlog`) is always permitted without rejecting for or cascading into downstream Cards across Boards:
   - Downstream `ready` Cards that were eligible rotate their eligibility generation; any unclaimed or new dispatch waits until prerequisites are satisfied again.
@@ -86,19 +84,9 @@ An authorized human resolves a Blocking Gate through the BFF against its ID and 
 
 Keep immutable workflow audit separate from editable human/Agent discussion:
 
-- **Workflow activity (`card_activity`, strictly append-only):** Records actor and principal kind, Card revision, time, operation, and applicable event reference for category transitions, Column moves, assignments, claims, Blocking Gates, dependency changes, handoff summaries, and comment create/edit/delete audit events.
+- **Workflow activity (`card_activity`, strictly append-only):** Immutable audit and change log recording actor and principal kind, Card revision, time, operation, field-level change summaries (for title, description/body, attached artifacts, category transitions, Column moves, assignments, claims, Blocking Gates, dependency changes, handoff summaries, and comment create/edit/delete audit events), and applicable event or `schedule_run_id` references.
 - **Card comments (`card_comments`, editable and soft-deletable):** Stores Markdown discussion comments and handoff notes on a Card. The author (human Member or authorized Agent) or a Workspace `admin` may edit a comment (updating body, `edited_at`, and `edited_by_principal_id`) or soft-delete it (clearing public body and recording a tombstone `deleted_at`), committing a corresponding `card_activity` audit entry and emitting `card.comment_updated` or `card.comment_deleted`. Notify mentioned or subscribed humans under current visibility. New or edited comments can emit eligible [Card attention wakeups](05-event-bus-wakeup-and-loop-guard.md#card-attention-and-steering-wakeups); deletion does not directly wake an Agent.
 
-Attach versioned `space://` artifacts or display-only HTTPS links. The Core does not fetch external artifact links. Reading a linked file still requires current file authority. Prefer explicit versions for evidence that must remain reproducible.
-
-## Card content versioning
-
-Every Card starts with `content_version = 1` and an immutable snapshot in `card_versions`. The content boundary is title, body (the Card description), and attached artifact references. A mutation that changes any of these increments `content_version` once and commits the new snapshot with the Card revision. Workflow-only mutations can advance `revision` without changing `content_version`. Humans and Agents use this same history for ordinary edits and recurring updates to a living Card.
-
-A snapshot stores the complete Card content, its content version and Card revision, the actor ID and principal kind, and the timestamp. It can also carry a change summary and an optional `schedule_run_id` for audit. Core [validates a supplied ID](08-storage-and-migrations.md#card-content-snapshots) against an active run owned by the calling Agent in the same Workspace, or records it for an in-process managed run. Artifact references do not embed file bytes or confer file access.
-
-Authorized readers can list retained versions, read a snapshot, and diff two retained versions. Restoring a retained version requires current content-edit authority and the expected current Card `revision`. A content-changing restore appends a new latest snapshot; an already identical restore is a no-op. A restore preserves current workflow state and never rewrites history. Active work remains subject to its claim and run fences.
-
-Retention applies a rolling `max_versions_per_card` cap and optional `version_retention_days`. The asynchronous [maintenance sweep](08-storage-and-migrations.md#recovery-and-retention) prunes excess or expired versions after checking live references. The current latest version and any version referenced by an open Blocking Gate or active run survive both limits. History and diffs are available for retained versions only.
+Attach versioned `space://` artifacts or display-only HTTPS links. The Core does not fetch external artifact links. Reading a linked file still requires current file authority. Prefer explicit [Space Files versions](06-space-files-and-cli-access.md) for immutable evidence that must remain reproducible.
 
 Next: [event bus, wakeup, and Loop Guard](05-event-bus-wakeup-and-loop-guard.md).

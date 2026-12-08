@@ -31,7 +31,7 @@ flowchart TD
 | Domain             | Owns                                                                                                                         |
 | ------------------ | ---------------------------------------------------------------------------------------------------------------------------- |
 | Identity and fleet | Accounts, Organizations, org membership, both principal kinds, Groups, resource grants, Machine scheduling grants, and fleet |
-| Work               | Boards, Columns, instructions, Card revisions and content versions, dependencies, claims, gates, and activity                |
+| Work               | Boards, Columns, instructions, Card revisions, dependencies, claims, gates, comments, and activity                           |
 | Delivery           | Event replay, schedules and event triggers with their runs, wakeup reservation, Loop Guard, and notification channels        |
 | Files              | Paths, versions, publication, storage accounting, and payload reclamation                                                    |
 

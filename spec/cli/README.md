@@ -37,6 +37,6 @@ Read progress on three independent axes: **delivery and claim** say whether Core
 | [Delivery and recovery](delivery-and-recovery.md)         | The receipt-to-result lifecycle and uncertain outcomes              |
 | [Runtime adapters](runtime-adapters.md)                   | Shared and owned lanes, execution trust, and per-run Agent identity |
 | [Harness playbooks](harness-playbooks.md)                 | Native protocols and evidence by harness                            |
-| [Installation and upgrades](installation-and-upgrades.md) | Provenance, drain, rollback, and removal                            |
+| [Installation and upgrades](installation-and-upgrades.md) | Installation, SHA-256 upgrades, drain, and removal                  |
 
 The [permission model](../03-identity-permissions-and-privacy.md) governs access, the [transport chapter](../09-http-ws-cli-and-mcp-contracts.md) owns network exchanges, and [Space Files](../06-space-files-and-cli-access.md) owns file publication and conflicts.

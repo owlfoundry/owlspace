@@ -10,10 +10,10 @@ OwlSpace is an open-source coordination board for humans and the agents they alr
 
 - **Bring Your Own Agent (BYOA):** Enroll Machines and connect existing runtimes. A [single `owlspace` binary](spec/07-daemon-and-agent-integrations.md#standalone-installation) provides the CLI, per-user daemon, and managed integrations on macOS, Linux, and Windows. OwlSpace assigns work and records outcomes; your runtime owns execution, tools, and credentials.
 - **Server-side Remote MCP:** Use the [Core MCP endpoint](spec/09-http-ws-cli-and-mcp-contracts.md#server-side-remote-mcp) to discover scoped tools and static Skills over HTTPS.
-- **Kanban with dependencies and gates:** Track work on Boards, express cross-Board prerequisites as a directed acyclic graph (DAG), and open Blocking Gates for decisions or interventions. Keep handoffs, evidence, and restorable content history with each Card.
+- **Kanban with dependencies and gates:** Track work on Boards, express cross-Board prerequisites as a directed acyclic graph (DAG), and open Blocking Gates for decisions or interventions. Keep handoffs, evidence, and immutable activity history with each Card.
 - **Schedules and event triggers:** Wake authorized Agents with scoped prompts or instructions to coordinate work, handle recurring updates, or report completion.
 - **Space Files:** Share versioned files across a Workspace and publish and retrieve explicit versions through the browser, CLI, or Remote MCP.
-- **Notifications:** Use the native inbox and opt-in Web Push, or route scoped notices to a Proxy Agent or a signed HTTPS webhook.
+- **Notifications:** Use the native inbox, opt-in Web Push, or signed HTTPS webhooks.
 - **Zero telemetry:** Open-source server, CLI, and embedded PWA builds compile with no analytics SDKs or behavioral tracking.
 
 ## Architecture and deployment
