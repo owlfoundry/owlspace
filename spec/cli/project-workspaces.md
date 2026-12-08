@@ -19,7 +19,7 @@ Project paths originate on the Machine. The Owner can add or remove a manual ent
 
 Choose the first selection that exists: **Card override → Board selection → Workspace default project → greenfield**. A selection references a logical Workspace project; each local Machine uses its confirmed mapping to a shared catalog entry. Selecting on one Machine creates or reuses its mapping in one action. The PWA may suggest matching shared names or slugs on additional Machines; an authorized editor confirms each mapping. Never infer a mapping from a name alone.
 
-When the selected project has no permitted or available mapping on the target Machine, apply the Machine Owner's `unmapped_project_policy`. `fallback_to_greenfield` (default) uses the deterministic greenfield path and reports `route_resolution = greenfield_fallback` to authorized readers. `fail_unmapped` refuses the attempt before receipt with `not_accepted(project_unmapped)`. Do not try a lower-priority selection after a higher one fails to map. Non-executing notifications need no directory; notifications that launch a turn use the Workspace default project or its greenfield directory.
+When the selected project has no permitted or available mapping on the target Machine, apply the Machine Owner's `unmapped_project_policy`. `fallback_to_greenfield` (default) uses the deterministic greenfield path and reports `route_resolution = greenfield_fallback` to authorized readers. `fail_unmapped` refuses the attempt before receipt with `not_accepted(project_unmapped)`. Do not try a lower-priority selection after a higher one fails to map.
 
 ### Greenfield directories
 

@@ -7,10 +7,10 @@ OwlSpace coordinates human and agent work across machines. This specification de
 | [01. System context and goals](01-system-context-and-goals.md)                   | Bring Your Own Agent, Gateway/Core topology, deployment, and licensing                |
 | [02. Domain and crate boundaries](02-domain-and-crate-boundaries.md)             | Organization and Workspace ownership, Groups, principals, and dependency direction    |
 | [03. Identity, permissions, and privacy](03-identity-permissions-and-privacy.md) | Human identity, Machine credentials, and the two permission planes                    |
-| [04. Kanban state machine and handoffs](04-kanban-state-machine-and-handoffs.md) | Workflow categories, dependencies, gates, Card activity, and content versions         |
+| [04. Kanban state machine and handoffs](04-kanban-state-machine-and-handoffs.md) | Workflow categories, dependencies, gates, and Card activity                           |
 | [05. Event bus, wakeup, and Loop Guard](05-event-bus-wakeup-and-loop-guard.md)   | Replay, direct dispatch, attention/steering wakeups, schedules, triggers, and notices |
 | [06. Space Files and CLI access](06-space-files-and-cli-access.md)               | Versioned shared files, publication, and conflict-safe local pull                     |
-| [07. Daemon and agent integrations](07-daemon-and-agent-integrations.md)         | Enrollment, per-agent hooks, managed local Skills, and signed upgrades                |
+| [07. Daemon and agent integrations](07-daemon-and-agent-integrations.md)         | Enrollment, per-agent hooks, managed local Skills, and self-upgrades                  |
 | [08. Storage and migrations](08-storage-and-migrations.md)                       | PostgreSQL baseline, transaction fences, due jobs, and retention                      |
 | [09. HTTP, WS, CLI, and MCP contracts](09-http-ws-cli-and-mcp-contracts.md)      | Public and internal transports, CLI, Remote MCP, OAuth, and Skills                    |
 | [10. PWA, operations, and tech stack](10-pwa-ui-operations-and-tech-stack.md)    | Browser product, rollouts, scheduling, CLI release and CI, and extension seams        |

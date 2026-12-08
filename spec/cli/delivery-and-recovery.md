@@ -44,7 +44,6 @@ stateDiagram-v2
 | `work`         | Eligible Card, selected Agent                                     | Work claim with renewable lease and `run_fence`                                  | Authorized workflow result, gate, expiry, supersession, or explicit abandonment |
 | `attention`    | Bounded delta on a Card, optionally gated                         | Separate renewable attention lease; active steer does not replace the work claim | Settle incorporation or independent attention result; failure is non-blocking   |
 | `automation`   | Schedule/trigger with authorized input and optional Board or Card | Renewable lease on the selected run and candidate                                | Success, failure, or supersession; only Core accounts for skips and fallback    |
-| `notification` | Delegated alert reference                                         | Redeem under its one-time authority; no work claim or work lease                 | Record forwarding disposition separately from Card workflow                     |
 
 ## Admission through settlement
 
@@ -116,11 +115,11 @@ sequenceDiagram
     end
 ```
 
-Before receipt, check capacity and `claim_by` and [pin the resolved project](project-workspaces.md#run-in-the-selected-project). Before claim or launch-capable redemption, revalidate that pin against the applied snapshot. After a stale-version response, refresh and check the same pin again; if it is no longer permitted, settle without launch. Bound concurrent invocations and outstanding receipts globally and per runtime, and share slots fairly across profiles. The default supports concurrent runs within those limits, including in the same project.
+Before receipt, check capacity and `claim_by` and [pin the resolved project](project-workspaces.md#run-in-the-selected-project). Before claim, revalidate that pin against the applied snapshot. After a stale-version response, refresh and check the same pin again; if it is no longer permitted, settle without launch. Bound concurrent invocations and outstanding receipts globally and per runtime, and share slots fairly across profiles. The default supports concurrent runs within those limits, including in the same project.
 
 Serialize admission by stable delivery ID. Acknowledge only after the receipt for that attempt commits. Duplicates return its recorded disposition without another launch. If admission fails without a held receipt, send `not_accepted` for that attempt. Inspect the ledger first if the write outcome is uncertain.
 
-Core closes attempts using `attempt_generation` and `claim_by`. After a restart, a late offer can leave a local receipt for a closed attempt; settle it when Core refuses the claim or redemption. Once Core confirms the old attempt closed without execution authority, a newer attempt can take the same delivery's slot. Do not acknowledge a newer attempt with the old receipt.
+Core closes attempts using `attempt_generation` and `claim_by`. After a restart, a late offer can leave a local receipt for a closed attempt; settle it when Core refuses the claim. Once Core confirms the old attempt closed without execution authority, a newer attempt can take the same delivery's slot. Do not acknowledge a newer attempt with the old receipt.
 
 Active-work attention can use a bounded control path without taking another execution slot. Persist a separate attention receipt and verify the Card, Agent, frozen route, session, and active work fence after claim and before control. A replacement inherits the work slot only after verifying stop and both required fences. If the match changes, use independent-attention capacity under the current lease or settle without launching.
 

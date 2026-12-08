@@ -1,10 +1,10 @@
 # 07. Daemon and agent integrations
 
-`owlspace-cli` ships one `owlspace` binary on macOS, Linux, and Windows. The same binary enrolls Machines, runs the unified local daemon, controls and reloads it, upgrades itself, operates the API, and installs per-agent adapters. Platform adapters cover user services, credential storage, and data directories. Runtime drivers use portable process, HTTP, or file operations.
+`owlspace-cli` ships one `owlspace` binary on macOS, Linux, and Windows. The same binary enrolls Machines, runs the unified local daemon, controls and reloads it, upgrades itself, operates the API, and installs per-agent adapters. Platform adapters cover user services, credential storage, and data directories. Runtime drivers use portable local process and protocol operations.
 
 ## Standalone installation
 
-The [installation contract](cli/installation-and-upgrades.md#installation-provenance) owns signature verification, installation provenance, and service registration. The [first-task path](cli/README.md#first-task) starts at installation.
+The [installation contract](cli/installation-and-upgrades.md#installation-and-verification) owns SHA-256 verification and service registration. The [first-task path](cli/README.md#first-task) starts at installation.
 
 ## Enrollment, multi-organization profiles, and lifecycle
 
@@ -15,7 +15,7 @@ The [local enrollment contract](cli/profiles-and-daemon.md#enrollment-and-repair
 | `local_daemon`    | `owlspace daemon` on a user-controlled machine with local runtime adapters                                             |
 | `managed_service` | External or wrapper-hosted service runtime (such as a user-connected Agent Foundation service) using the same contract |
 
-A `managed_service` can connect externally over Gateway WS or be delivered to by a wrapper through [`ManagedAgentExecutor`](10-pwa-ui-operations-and-tech-stack.md#extension-seams). Every Agent remains a standard Workspace principal scoped to one Workspace attached to its parent Machine. Registration records each Agent's supported delivery purposes on `agents`: `work`, `attention`, `automation`, and `notification`. Core checks the target's registered support for the delivery purpose at reservation and claim on both Machine kinds. Standard `local_daemon` Agents support all four by default. For each attached Workspace, a Machine declares its registered Agents and available runtimes, one preferred `default_agent_id` in that Workspace, and Markdown scheduling `instructions`. Operators choose a registered Agent explicitly or fall back to that Workspace default, since [dispatch grants](03-identity-permissions-and-privacy.md) authorize the Machine within that Workspace.
+A `managed_service` can connect externally over Gateway WS or be delivered to by a wrapper through [`ManagedAgentExecutor`](10-pwa-ui-operations-and-tech-stack.md#extension-seams). Every Agent remains a standard Workspace principal scoped to one Workspace attached to its parent Machine. Registration records each Agent's supported delivery purposes on `agents`: `work`, `attention`, and `automation`. Core checks the target's registered support for the delivery purpose at reservation and claim on both Machine kinds. Standard `local_daemon` Agents support all three by default. For each attached Workspace, a Machine declares its registered Agents and available runtimes, one preferred `default_agent_id` in that Workspace, and Markdown scheduling `instructions`. Operators choose a registered Agent explicitly or fall back to that Workspace default, since [dispatch grants](03-identity-permissions-and-privacy.md) authorize the Machine within that Workspace.
 
 A BYOA Flow or coordinator is a standard Agent. Teams guide it with permissions and Markdown `instructions`; it can claim work when registered for `work` and granted that permission. A managed coordinator such as Cloud Flow can register only `automation` and `attention`.
 
@@ -25,13 +25,13 @@ A local daemon multiplexes Organization profiles with separate credentials and s
 
 The local daemon exposes [user-private control and profile reload](cli/profiles-and-daemon.md#daemon-and-local-control). A Core revocation fences server-side actions; it does not stop an external process.
 
-## Signed self-upgrade
+## Self-upgrade
 
-The [upgrade contract](cli/installation-and-upgrades.md#signed-replacement-and-rollback) owns channels, signature verification, drain, binary replacement, and rollback.
+The [upgrade contract](cli/installation-and-upgrades.md#self-upgrade-and-migrations) owns update checks, SHA-256 verification, drain, binary replacement, and forward-compatible local config and state migrations.
 
 ## Wakeup drivers
 
-Use the [runtime adapter contract](cli/runtime-adapters.md#protocol-tiers-and-evidence) for local process, loopback, and inbox drivers. Both Machine kinds use Core delivery and claim fences; [local recovery](cli/delivery-and-recovery.md) owns the daemon receipt ledger and runtime reconciliation.
+Use the [runtime adapter contract](cli/runtime-adapters.md#protocol-tiers-and-evidence) for attached-server, owned-subprocess, and custom `exec` drivers. Both Machine kinds use Core delivery and claim fences; [local recovery](cli/delivery-and-recovery.md) owns the daemon receipt ledger and runtime reconciliation.
 
 ## Card thread binding and active updates
 
@@ -39,7 +39,7 @@ Each executor owns its binding and durable receipt. Within its Machine/Organizat
 
 A new executor installation, missing thread, unusable runtime state, or changed isolation context rebuilds from bounded current authorized Card state. The executor verifies non-start or stop of the old invocation before replacing it. Reconnect and Card reopen do not transfer the binding or renew a work claim. A binding grants no data or action authority. A stateless executor assembles bounded current authorized input for each invocation without retaining a thread.
 
-**Input.** First wake and rebuild supply a bounded Card summary, goal, gate and dependency state, and triggering reference. Incremental turns and live steers supply only the trigger delta and `{category, revision, content_version}`. Pull full comments, versions, instructions, and Space Files on demand through MCP or CLI. `revision` fences writes; `content_version` identifies Card content. Deduplicate by delivery ID, not by Card revision or a replay watermark.
+**Input.** First wake and rebuild supply a bounded Card summary, goal, gate and dependency state, and triggering reference. Incremental turns and live steers supply only the trigger delta and `{category, revision}`. Pull full comments, activity, instructions, and Space Files on demand through MCP or CLI. `revision` fences writes. Deduplicate by delivery ID, not by Card revision or a replay watermark.
 
 **Active work.** Resolve each claimed attention delivery against the matching bound thread and the current work claim. The executor coordinates handoffs per work fence so only one invocation owns it. If handoffs race, recheck the current invocation before steering or replacing it; do not wait for the work turn to finish. Check the attention lease before offering or first injecting its input.
 
@@ -50,18 +50,16 @@ Record the attention delivery and its outcome separately from the work claim. If
 
 An independent attention turn completes its own lease with its outcome. Failure to incorporate settles only the attention lease; if an interrupted work invocation cannot be resumed, report its disposition separately under the current work fence and normal work failure rules. Unreachable executors leave remaining leases to Core expiry. An uncertain stop does not authorize a replacement invocation; a Core fence cannot undo external effects.
 
-## Integration and Working Memory
+## Runtime integration
 
 [Runtime adapters](cli/runtime-adapters.md) bind a runtime selected by the local operator to the authorized Agent. Capabilities determine how the executor supplies input and observes completion. The runtime retains its own tools, credentials, and approvals.
 
 ### Embedded thin Skill and managed files
 
-The binary embeds a canonical thin `SKILL.md` from `skills/`, describing OwlSpace coordination and pointing to installed help, authorized instructions, and user documentation. Workspace bundles are opt-in and pin a verified Space Files version. The [managed asset contract](cli/runtime-adapters.md#managed-assets-and-drift) governs materialization, sync, drift, and uninstall.
+The binary embeds a canonical thin `SKILL.md` from `skills/`, describing OwlSpace coordination and pointing to installed help, authorized instructions, and user documentation. Agents read Workspace and Board `instructions` and Space Files directly. The [managed asset contract](cli/runtime-adapters.md#managed-assets-and-drift) governs Skill file copy, SHA-256 drift detection, sync, and uninstall.
 
 ### Per-agent hooks
 
 Where an adapter uses hooks, they deliver input to the bound runtime and report scoped invocation observations. Reconcile an unclosed lease on terminal exit under its current fence. An adapter-managed interruption leaves settlement to the adapter. Hooks cannot invent a business outcome or interrupt an unconfigured human session. Follow the [per-run identity contract](cli/runtime-adapters.md#per-run-agent-identity).
-
-Working Memory is a locally curated file outside integration manifests. The installer may scaffold it. OwlSpace never extracts, embeds, indexes, uploads, or overwrites it.
 
 Next: [storage and migrations](08-storage-and-migrations.md).
