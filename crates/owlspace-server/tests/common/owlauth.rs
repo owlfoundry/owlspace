@@ -1,0 +1,583 @@
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering::SeqCst},
+};
+
+use axum::{
+    Json, Router,
+    body::Body,
+    extract::State,
+    http::{HeaderMap, Method, Request, StatusCode as S, header},
+    routing::{get, post},
+};
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as B64};
+use owlspace_server::{ServerConfig, config::OwlAuthConfig, migrations};
+use ring::{
+    hmac,
+    signature::{Ed25519KeyPair, KeyPair as _},
+};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use time::{Duration, OffsetDateTime, format_description::well_known::Rfc3339};
+use tower::ServiceExt;
+use uuid::Uuid;
+
+use crate::{
+    browser::{BROWSER, Browser, ORIGIN, build, call, cookie, expect, secret},
+    common, grant, scope,
+};
+
+const PROJECT: &str = "proj_test";
+const APP: &str = "app_test";
+const CALLBACK: &str = "/api/browser/v1/auth/owlauth/callback";
+const SERVER_KEY: &str = "test-only-server-key";
+const REFRESH: &str = "test-only-provider-refresh-token";
+const CURRENT: [u8; 32] = [37; 32];
+const PREVIOUS: [u8; 32] = [63; 32];
+
+struct Provider {
+    origin: String,
+    project_id: Uuid,
+    app_id: Uuid,
+    subject: Uuid,
+    sid: Uuid,
+    key: Ed25519KeyPair,
+    pending: Mutex<Option<(String, String)>>,
+    active: AtomicBool,
+    wrong_jwt: AtomicBool,
+    wrong_introspection: AtomicBool,
+    revision: AtomicI64,
+    recovery_mismatch: AtomicUsize,
+    user_reads: AtomicUsize,
+    exchanges: AtomicUsize,
+    refreshes: AtomicUsize,
+    introspections: AtomicUsize,
+}
+
+impl Provider {
+    fn response(&self, refresh: &str) -> Value {
+        let now = OffsetDateTime::now_utc();
+        let jwt_header = B64.encode(br#"{"alg":"EdDSA","typ":"JWT","kid":"live"}"#);
+        let claims = B64.encode(
+            json!({
+                "iss":format!("{}/projects/{PROJECT}", self.origin), "aud":PROJECT,
+                "app_id":if self.wrong_jwt.load(SeqCst) { "other" } else { APP },
+                "sub":self.subject,"sid":self.sid,"exp":(now+Duration::MINUTE).unix_timestamp(),
+                "iat":now.unix_timestamp(),"nbf":now.unix_timestamp(),"typ":"access",
+            })
+            .to_string(),
+        );
+        let signed = format!("{jwt_header}.{claims}");
+        json!({"access_token":format!("{signed}.{}", B64.encode(self.key.sign(signed.as_bytes()))),
+            "refresh_token":refresh, "token_type":"Bearer", "session_expires_at":(now+Duration::DAY).format(&Rfc3339).unwrap()})
+    }
+
+    fn server_key(headers: &HeaderMap) {
+        assert_eq!(
+            headers[header::AUTHORIZATION],
+            format!("Bearer {SERVER_KEY}")
+        );
+    }
+}
+
+async fn mock() -> (Arc<Provider>, tokio::task::JoinHandle<()>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let state = Arc::new(Provider {
+        origin: format!("http://{}", listener.local_addr().unwrap()),
+        project_id: Uuid::new_v4(),
+        app_id: Uuid::new_v4(),
+        subject: Uuid::new_v4(),
+        sid: Uuid::new_v4(),
+        key: Ed25519KeyPair::from_seed_unchecked(&[8; 32]).unwrap(),
+        pending: Mutex::new(None),
+        active: AtomicBool::new(true),
+        wrong_jwt: AtomicBool::new(false),
+        wrong_introspection: AtomicBool::new(false),
+        revision: AtomicI64::new(1),
+        recovery_mismatch: AtomicUsize::new(0),
+        user_reads: AtomicUsize::new(0),
+        exchanges: AtomicUsize::new(0),
+        refreshes: AtomicUsize::new(0),
+        introspections: AtomicUsize::new(0),
+    });
+    let runtime = |path| format!("/v1/projects/{PROJECT}/auth/{path}");
+    let app = Router::new()
+        .route(&runtime("login/start"), post(|State(p):State<Arc<Provider>>, Json(input):Json<Value>| async move {
+            assert_eq!(input["redirect_uri"],format!("{ORIGIN}{CALLBACK}"));
+            assert_eq!(input["application_id"],APP);
+            assert_eq!(input["publishable_key"],"test-only-publishable-key");
+            let state = input["state"].as_str().unwrap().to_owned();
+            let challenge = input["pkce_challenge"].as_str().unwrap().to_owned();
+            assert_eq!(B64.decode(&challenge).unwrap().len(), 32);
+            *p.pending.lock().unwrap() = Some((state,challenge));
+            Json(json!({"hosted_url":format!("{}/auth/interactions/test",p.origin)}))
+        }))
+        .route(&runtime("handoff/exchange"), post(|State(p):State<Arc<Provider>>, Json(input):Json<Value>| async move {
+            p.exchanges.fetch_add(1,SeqCst);
+            assert_eq!(input["application_id"],APP);
+            assert_eq!(input["handoff_code"],"opaque-handoff");
+            let (_,challenge) = p.pending.lock().unwrap().take().unwrap();
+            let verifier = input["pkce_verifier"].as_str().unwrap();
+            assert_eq!(B64.encode(Sha256::digest(verifier.as_bytes())),challenge);
+            Json(p.response(REFRESH))
+        }))
+        .route(&runtime("sessions/refresh"), post(|State(p):State<Arc<Provider>>, Json(input):Json<Value>| async move {
+            let count = p.refreshes.fetch_add(1,SeqCst);
+            assert_eq!(input["application_id"],APP);
+            assert_eq!(input["refresh_token"],REFRESH);
+            assert_eq!(count,0);
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            Json(p.response("test-only-provider-rotated-token"))
+        }))
+        .route(&runtime("users/me"), get(|State(p):State<Arc<Provider>>, headers:HeaderMap| async move {
+            assert!(headers[header::AUTHORIZATION].to_str().unwrap().starts_with("Bearer ey"));
+            Json(json!({"project_id":PROJECT,"application_id":APP,"user_id":p.subject,
+                "projection":{"user_id":p.subject,"revision":p.revision.load(SeqCst),"display_name":"Initial","verified_email":"login@example.test"}}))
+        }))
+        .route(&format!("/projects/{PROJECT}/.well-known/jwks.json"),get(|State(p):State<Arc<Provider>>| async move {
+            Json(json!({"keys":[{"alg":"EdDSA","typ":"JWT","kid":"live","kty":"OKP","use":"sig","crv":"Ed25519","x":B64.encode(p.key.public_key())}]}))
+        }))
+        .route(&format!("/v1/projects/{}/tokens/introspect", state.project_id),post(|State(p):State<Arc<Provider>>, headers:HeaderMap, Json(input):Json<Value>| async move {
+            Provider::server_key(&headers);
+            p.introspections.fetch_add(1,SeqCst);
+            assert_eq!(input["expected_application_id"],APP);
+            assert!(input["token"].as_str().unwrap().starts_with("ey"));
+            Json(json!({"active":p.active.load(SeqCst),"project_id":p.project_id,"application_id":if p.wrong_introspection.load(SeqCst) { Uuid::nil() } else {p.app_id},"user_id":p.subject,"session_id":p.sid}))
+        }))
+        .route(&format!("/v1/projects/{}/users/{}",state.project_id,state.subject),get(|State(p):State<Arc<Provider>>, headers:HeaderMap| async move {
+            Provider::server_key(&headers);
+            let second = p.user_reads.fetch_add(1, SeqCst) % 2 == 1;
+            let mismatch = p.recovery_mismatch.load(SeqCst);
+            let active = p.active.load(SeqCst) && !(second && mismatch == 1);
+            let security_revision = if second && mismatch == 2 { 82 } else { 81 };
+            Json(json!({"project_id":p.project_id,"user_id":p.subject,"status":if active {"active"} else {"disabled"},"revision":security_revision}))
+        }))
+        .route(&format!("/v1/projects/{}/applications/{}/users/{}",state.project_id,state.app_id,state.subject),get(|State(p):State<Arc<Provider>>, headers:HeaderMap| async move {
+            Provider::server_key(&headers);
+            Json(json!({"project_id":p.project_id,"application_id":p.app_id,"user_id":p.subject,"revision":p.revision.load(SeqCst),"display_name":"Recovered","verified_email":"login@example.test"}))
+        }))
+        .with_state(state.clone());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (state, server)
+}
+
+async fn hosted(app: &Router, p: &Provider, wrong_state: bool) -> axum::response::Response {
+    let handoff = call(
+        app,
+        Method::POST,
+        &format!("{BROWSER}/auth/owlauth/login"),
+        Value::Null,
+        None,
+    )
+    .await;
+    let pending = cookie(&handoff, "__Host-owlspace-owlauth-pending=");
+    let hosted = expect(handoff, S::OK).await;
+    assert_eq!(
+        hosted["hosted_url"],
+        format!("{}/auth/interactions/test", p.origin)
+    );
+    let state = p.pending.lock().unwrap().as_ref().unwrap().0.clone();
+    let state = if wrong_state { "wrong" } else { &state };
+    call(
+        app,
+        Method::GET,
+        &format!("{CALLBACK}?handoff_code=opaque-handoff&state={state}"),
+        Value::Null,
+        Some(&Browser {
+            cookie: pending,
+            csrf: String::new(),
+        }),
+    )
+    .await
+}
+
+async fn hosted_session(app: &Router, p: &Provider) -> (Browser, Uuid) {
+    let callback = hosted(app, p, false).await;
+    assert_eq!(callback.headers()[header::LOCATION], "/");
+    let cookie = cookie(&callback, "__Host-owlspace-session=");
+    expect(callback, S::SEE_OTHER).await;
+    let mut browser = Browser {
+        cookie,
+        csrf: String::new(),
+    };
+    let info = expect(
+        call(
+            app,
+            Method::GET,
+            &format!("{BROWSER}/auth/session"),
+            Value::Null,
+            Some(&browser),
+        )
+        .await,
+        S::OK,
+    )
+    .await;
+    browser.csrf = info["csrf_token"].as_str().unwrap().into();
+    (
+        browser,
+        serde_json::from_value(info["account_id"].clone()).unwrap(),
+    )
+}
+
+async fn grant_owner(p: &Provider, db: &str, selector: &[&str]) -> std::process::Output {
+    let env = [
+        ("OWLSPACE_DATABASE_URL", db.into()),
+        ("AUTH_LOCAL_PASSWORD_ENABLED", "false".into()),
+        ("AUTH_OWLAUTH_ENABLED", "true".into()),
+        ("OWLSPACE_OWLAUTH_ORIGIN", p.origin.clone()),
+        ("OWLSPACE_OWLAUTH_PROJECT_PUBLIC_ID", PROJECT.into()),
+        ("OWLSPACE_OWLAUTH_PROJECT_ID", p.project_id.to_string()),
+        ("OWLSPACE_OWLAUTH_APP_ID", APP.into()),
+        ("OWLSPACE_OWLAUTH_APPLICATION_ID", p.app_id.to_string()),
+        (
+            "OWLSPACE_OWLAUTH_PUBLISHABLE_KEY",
+            "test-only-publishable-key".into(),
+        ),
+        ("OWLSPACE_OWLAUTH_SERVER_KEY", SERVER_KEY.into()),
+        ("OWLSPACE_OWLAUTH_ENCRYPTION_KEY", B64.encode([73; 32])),
+        ("OWLSPACE_OWLAUTH_WEBHOOK_SECRET", B64.encode(CURRENT)),
+    ];
+    let selector: Vec<_> = selector.iter().map(|s| (*s).to_owned()).collect();
+    tokio::task::spawn_blocking(move || {
+        std::process::Command::new(env!("CARGO_BIN_EXE_owlspace-server"))
+            .env_clear()
+            .envs(env)
+            .args(["admin", "grant-owner"])
+            .args(selector)
+            .output()
+            .unwrap()
+    })
+    .await
+    .unwrap()
+}
+
+fn event(p: &Provider, kind: &str, app: &str, revision: i64, name: &str) -> Value {
+    json!({"event_id":Uuid::new_v4(),"event_type":kind,"project_id":PROJECT,"application_id":app,"user_id":p.subject,"user_revision":revision,
+        "projection_revision":revision,"projection_schema":1,"occurred_at":OffsetDateTime::now_utc().format(&Rfc3339).unwrap(),
+        "projection":{"display_name":name,"verified_email":"login@example.test"}})
+}
+
+async fn webhook(
+    app: &Router,
+    message: &Value,
+    key: &[u8],
+    seconds_ago: i64,
+) -> axum::response::Response {
+    let body = message.to_string();
+    let id = message["event_id"].as_str().unwrap();
+    let timestamp = OffsetDateTime::now_utc().unix_timestamp() - seconds_ago;
+    let mac = hmac::sign(
+        &hmac::Key::new(hmac::HMAC_SHA256, key),
+        format!("{timestamp}.{id}.{body}").as_bytes(),
+    );
+    app.clone()
+        .oneshot(
+            Request::post("/api/webhooks/owlauth/v1")
+                .header("owlauth-webhook-id", id)
+                .header("owlauth-webhook-timestamp", timestamp.to_string())
+                .header(
+                    "owlauth-webhook-signature",
+                    format!("v1=bogus, v1={}", B64.encode(mac)),
+                )
+                .body(Body::from(body))
+                .unwrap(),
+        )
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "follow one bound identity through login, refresh, webhook revocation and recovery"
+)]
+async fn jwks_handoff_live_step_up_fenced_refresh_webhooks_and_operator_recovery() {
+    let Some((_pg, url, pool)) = common::postgres().await else {
+        return;
+    };
+    let db = secret(&url);
+    migrations::apply(&db).await.unwrap();
+    let (provider, server) = mock().await;
+    let (app, _) = build(ServerConfig {
+        database_url: Some(db),
+        auth_local_password_enabled: false,
+        auth_owlauth_enabled: true,
+        owlauth: OwlAuthConfig {
+            origin: Some(provider.origin.clone()),
+            project_id: Some(provider.project_id.to_string()),
+            project_public_id: Some(PROJECT.into()),
+            application_id: Some(provider.app_id.to_string()),
+            app_id: Some(APP.into()),
+            publishable_key: Some(secret("test-only-publishable-key")),
+            server_key: Some(secret(SERVER_KEY)),
+            encryption_key: Some(secret(B64.encode([73; 32]))),
+            webhook_secret: Some(secret(B64.encode(CURRENT))),
+            previous_webhook_secret: Some(secret(B64.encode(PREVIOUS))),
+        },
+        ..ServerConfig::default()
+    })
+    .await;
+    let denied = crate::browser::request(
+        &app,
+        Method::POST,
+        &format!("{BROWSER}/auth/owlauth/login"),
+        Value::Null,
+        None,
+        "null",
+    )
+    .await;
+    expect(denied, S::FORBIDDEN).await;
+    assert!(provider.pending.lock().unwrap().is_none());
+    expect(hosted(&app, &provider, true).await, S::UNAUTHORIZED).await;
+    assert_eq!(provider.exchanges.load(SeqCst), 0);
+    provider.wrong_jwt.store(true, SeqCst);
+    expect(hosted(&app, &provider, false).await, S::UNAUTHORIZED).await;
+    provider.wrong_jwt.store(false, SeqCst);
+    let (browser, account) = hosted_session(&app, &provider).await;
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM organization_members")
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+        0
+    );
+    let (envelope, verifier): (Vec<u8>, Vec<u8>) =
+        sqlx::query_as("SELECT provider_tokens,verifier FROM bff_sessions WHERE account_id=$1")
+            .bind(account)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(verifier.len(), 32);
+    assert!(envelope.len() > REFRESH.len());
+    assert!(
+        !envelope
+            .windows(REFRESH.len())
+            .any(|part| part == REFRESH.as_bytes())
+    );
+    assert!(!browser.cookie.contains(REFRESH));
+
+    let ambiguity = Uuid::new_v4();
+    sqlx::query("INSERT INTO accounts (id,email,display_name) VALUES ($1,'login@example.test','Different Account')").bind(ambiguity).execute(&pool).await.unwrap();
+    let failed = grant_owner(&provider, &url, &["--email", "login@example.test"]).await;
+    assert!(!failed.status.success());
+    assert!(
+        String::from_utf8_lossy(&failed.stdout).contains("use --account-id or --sub")
+            || String::from_utf8_lossy(&failed.stderr).contains("use --account-id or --sub")
+    );
+    let grant_owner_result =
+        grant_owner(&provider, &url, &["--sub", &provider.subject.to_string()]).await;
+    assert!(
+        grant_owner_result.status.success(),
+        "{} {}",
+        String::from_utf8_lossy(&grant_owner_result.stdout),
+        String::from_utf8_lossy(&grant_owner_result.stderr)
+    );
+    let role:(String,String) = sqlx::query_as("SELECT o.role,w.role FROM organization_members o JOIN members w USING (account_id,organization_id) WHERE o.account_id=$1").bind(account).fetch_one(&pool).await.unwrap();
+    assert_eq!(role, ("owner".into(), "admin".into()));
+    let input = grant(scope(&pool).await, "write");
+    let pat_path = format!("{BROWSER}/pats");
+    provider.active.store(false, SeqCst);
+    expect(
+        call(&app, Method::POST, &pat_path, input.clone(), Some(&browser)).await,
+        S::UNAUTHORIZED,
+    )
+    .await;
+    provider.active.store(true, SeqCst);
+    provider.wrong_introspection.store(true, SeqCst);
+    expect(
+        call(&app, Method::POST, &pat_path, input.clone(), Some(&browser)).await,
+        S::UNAUTHORIZED,
+    )
+    .await;
+    provider.wrong_introspection.store(false, SeqCst);
+
+    sqlx::query(
+        "UPDATE bff_sessions SET provider_access_expires_at=clock_timestamp() WHERE account_id=$1",
+    )
+    .bind(account)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let (a, b) = tokio::join!(
+        call(&app, Method::POST, &pat_path, input.clone(), Some(&browser)),
+        call(&app, Method::POST, &pat_path, input.clone(), Some(&browser))
+    );
+    let statuses = [a.status(), b.status()];
+    assert!(statuses.contains(&S::CREATED));
+    assert!(
+        statuses
+            .into_iter()
+            .all(|status| status == S::CREATED || status == S::SERVICE_UNAVAILABLE)
+    );
+    assert_eq!(provider.refreshes.load(SeqCst), 1);
+    assert!(provider.introspections.load(SeqCst) >= 3);
+    expect(
+        call(
+            &app,
+            Method::POST,
+            &format!("{BROWSER}/pat-exchange-codes"),
+            input.clone(),
+            Some(&browser),
+        )
+        .await,
+        S::CREATED,
+    )
+    .await;
+
+    let updated = event(&provider, "user.projection.updated", APP, 4, "Newest");
+    expect(
+        webhook(&app, &updated, &CURRENT, 301).await,
+        S::UNAUTHORIZED,
+    )
+    .await;
+    expect(webhook(&app, &updated, &[11; 32], 0).await, S::UNAUTHORIZED).await;
+    expect(
+        webhook(
+            &app,
+            &event(
+                &provider,
+                "user.projection.updated",
+                "wrong-app",
+                4,
+                "Wrong",
+            ),
+            &CURRENT,
+            0,
+        )
+        .await,
+        S::UNAUTHORIZED,
+    )
+    .await;
+    expect(webhook(&app,&json!({"event_type":"webhook.test","application_id":provider.app_id,"event_id":Uuid::new_v4()}),&PREVIOUS,0).await,S::NO_CONTENT).await;
+    for delivery in [
+        &updated,
+        &updated,
+        &event(&provider, "user.projection.created", APP, 2, "Stale"),
+    ] {
+        expect(webhook(&app, delivery, &CURRENT, 0).await, S::NO_CONTENT).await;
+    }
+    let late = event(
+        &provider,
+        "user.projection.disabled",
+        APP,
+        3,
+        "Disable before update",
+    );
+    expect(webhook(&app, &late, &CURRENT, 0).await, S::NO_CONTENT).await;
+    let profile:(String,String,i64,i64) = sqlx::query_as("SELECT a.display_name,a.status,r.revision,r.disabled_revision FROM accounts a JOIN identity_bindings b ON b.account_id=a.id JOIN projection_revisions r USING (project_id,subject) WHERE a.id=$1").bind(account).fetch_one(&pool).await.unwrap();
+    assert_eq!(profile, ("Newest".into(), "disabled".into(), 4, 3));
+    let inactive:(i64,i64,i64) = sqlx::query_as("SELECT (SELECT count(*) FROM bff_sessions WHERE account_id=$1 AND revoked_at IS NULL), (SELECT count(*) FROM personal_access_tokens WHERE account_id=$1 AND revoked_at IS NULL), (SELECT count(*) FROM pat_exchange_codes WHERE account_id=$1 AND revoked_at IS NULL)").bind(account).fetch_one(&pool).await.unwrap();
+    assert_eq!(inactive, (0, 0, 0));
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM webhook_receipts")
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+        4
+    );
+
+    provider.revision.store(4, SeqCst);
+    expect(hosted(&app, &provider, false).await, S::UNAUTHORIZED).await;
+    assert!(
+        grant_owner(&provider, &url, &["--account-id", &account.to_string()])
+            .await
+            .status
+            .success()
+    );
+    let (fresh, id) = hosted_session(&app, &provider).await;
+    assert_eq!(id, account);
+    sqlx::query("UPDATE bff_sessions SET refresh_claim=$2,refresh_deadline=clock_timestamp() WHERE account_id=$1 AND revoked_at IS NULL").bind(account).bind(Uuid::new_v4()).execute(&pool).await.unwrap();
+    expect(
+        call(
+            &app,
+            Method::GET,
+            &format!("{BROWSER}/auth/session"),
+            Value::Null,
+            Some(&fresh),
+        )
+        .await,
+        S::UNAUTHORIZED,
+    )
+    .await;
+    assert_eq!(provider.refreshes.load(SeqCst), 1);
+
+    provider.active.store(false, SeqCst);
+    let disabled = event(&provider, "user.projection.disabled", APP, 5, "Disabled");
+    expect(webhook(&app, &disabled, &CURRENT, 0).await, S::NO_CONTENT).await;
+    assert_eq!(
+        sqlx::query_scalar::<_, String>("SELECT status FROM accounts WHERE id=$1")
+            .bind(account)
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+        "disabled"
+    );
+    assert!(
+        !grant_owner(&provider, &url, &["--account-id", &account.to_string()])
+            .await
+            .status
+            .success()
+    );
+    provider.active.store(true, SeqCst);
+
+    provider.revision.store(8, SeqCst);
+    for mismatch in [1, 2] {
+        provider.user_reads.store(0, SeqCst);
+        provider.recovery_mismatch.store(mismatch, SeqCst);
+        assert!(
+            !grant_owner(&provider, &url, &["--account-id", &account.to_string()])
+                .await
+                .status
+                .success()
+        );
+        assert_eq!(provider.user_reads.load(SeqCst), 2);
+    }
+    provider.recovery_mismatch.store(0, SeqCst);
+    assert!(
+        grant_owner(&provider, &url, &["--account-id", &account.to_string()])
+            .await
+            .status
+            .success()
+    );
+    expect(webhook(&app, &disabled, &CURRENT, 0).await, S::NO_CONTENT).await;
+    let (recovered, id) = hosted_session(&app, &provider).await;
+    assert_eq!(id, account);
+    expect(
+        call(&app, Method::POST, &pat_path, input, Some(&recovered)).await,
+        S::CREATED,
+    )
+    .await;
+    let late_disable = event(
+        &provider,
+        "user.projection.disabled",
+        APP,
+        7,
+        "Delayed disable",
+    );
+    expect(
+        webhook(&app, &late_disable, &CURRENT, 0).await,
+        S::NO_CONTENT,
+    )
+    .await;
+    expect(
+        call(
+            &app,
+            Method::GET,
+            &format!("{BROWSER}/auth/session"),
+            Value::Null,
+            Some(&recovered),
+        )
+        .await,
+        S::OK,
+    )
+    .await;
+    let live: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM personal_access_tokens WHERE account_id=$1 AND revoked_at IS NULL",
+    )
+    .bind(account)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(live, 1);
+    server.abort();
+}

@@ -9,7 +9,7 @@ use std::{
     str::FromStr,
 };
 
-use clap::{ArgAction, Args, Parser, ValueEnum};
+use clap::{ArgAction, Args, Parser, Subcommand, ValueEnum};
 use owlspace_types::TenancyMode;
 use serde::Deserialize;
 use thiserror::Error;
@@ -21,7 +21,7 @@ use crate::{MigrationMode, SchedulerMode, ServerMode};
 #[command(name = "owlspace-server", version, about = "OwlSpace server binary")]
 pub struct ConfigArgs {
     /// TOML file to load (overrides `OWLSPACE_CONFIG`).
-    #[arg(long)]
+    #[arg(long, global = true)]
     config: Option<PathBuf>,
 
     /// Apply Core migrations using the direct URL and exit without serving.
@@ -30,6 +30,54 @@ pub struct ConfigArgs {
 
     #[command(flatten)]
     overrides: SettingsPatch,
+
+    #[command(subcommand)]
+    pub command: Option<ServerCommand>,
+}
+
+/// Offline operator subcommands for the fixed Organization.
+#[derive(Subcommand)]
+pub enum ServerCommand {
+    /// Manage the single-Organization deployment from its trusted server host.
+    Admin {
+        #[command(subcommand)]
+        command: AdminCommand,
+    },
+}
+
+/// Trusted administrative operations.
+#[derive(Subcommand)]
+pub enum AdminCommand {
+    /// Grant owner to exactly one OwlAuth account and initialize the Organization if needed.
+    GrantOwner(GrantOwnerArgs),
+}
+
+/// Single selector for `admin grant-owner`.
+#[derive(Args)]
+#[group(required = true, multiple = false)]
+pub struct GrantOwnerArgs {
+    #[arg(long)]
+    email: Option<String>,
+    #[arg(long)]
+    account_id: Option<uuid::Uuid>,
+    #[arg(long)]
+    sub: Option<uuid::Uuid>,
+}
+
+impl GrantOwnerArgs {
+    /// Resolve the selector validated by the CLI argument group.
+    /// # Panics
+    /// Panics if an invalid instance bypassed argument parsing.
+    #[must_use]
+    pub fn into_selector(self) -> crate::auth::OwnerSelector {
+        use crate::auth::OwnerSelector;
+        match (self.email, self.account_id, self.sub) {
+            (Some(email), None, None) => OwnerSelector::Email(email),
+            (None, Some(id), None) => OwnerSelector::AccountId(id),
+            (None, None, Some(sub)) => OwnerSelector::Subject(sub),
+            _ => unreachable!("clap enforces exactly one owner selector"),
+        }
+    }
 }
 
 #[derive(Args, Default, Deserialize)]
@@ -218,6 +266,16 @@ pub struct ServerConfig {
     pub auth_owlauth_enabled: bool,
     /// Enable public signup via local password authentication.
     pub auth_local_signup_enabled: bool,
+    /// Canonical public origin, without a path. Forwarded request headers do not select it.
+    pub public_origin: String,
+    /// Mount path for first-run setup and human-facing links.
+    pub pwa_base_path: String,
+    /// Optional first-boot local administrator login email.
+    pub bootstrap_admin_email: Option<String>,
+    /// Optional first-boot local administrator password authority.
+    pub bootstrap_admin_password: Option<SecretSource>,
+    /// OwlAuth endpoints, identity pins, and dedicated credentials.
+    pub owlauth: OwlAuthConfig,
     /// PostgreSQL URL for the runtime pool.
     pub database_url: Option<SecretSource>,
     /// Direct PostgreSQL URL with migration privileges.
@@ -234,15 +292,37 @@ impl Default for ServerConfig {
             auth_local_password_enabled: true,
             auth_owlauth_enabled: false,
             auth_local_signup_enabled: false,
+            public_origin: "http://localhost:8080".into(),
+            pwa_base_path: "/".into(),
+            bootstrap_admin_email: None,
+            bootstrap_admin_password: None,
+            owlauth: OwlAuthConfig::default(),
             database_url: None,
             migration_database_url: None,
         }
     }
 }
 
+/// Exact OwlAuth deployment and Application bindings.
+#[derive(Clone, Debug, Default)]
+pub struct OwlAuthConfig {
+    pub origin: Option<String>,
+    pub project_public_id: Option<String>,
+    pub project_id: Option<String>,
+    pub app_id: Option<String>,
+    pub application_id: Option<String>,
+    pub publishable_key: Option<SecretSource>,
+    pub server_key: Option<SecretSource>,
+    pub encryption_key: Option<SecretSource>,
+    pub webhook_secret: Option<SecretSource>,
+    pub previous_webhook_secret: Option<SecretSource>,
+}
+
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct FileConfig {
+    public_origin: Option<String>,
+    pwa_base_path: Option<String>,
     server: SettingsPatch,
     database_url: Option<SecretValue>,
     database_url_file: Option<PathBuf>,
@@ -344,6 +424,51 @@ impl ServerConfig {
             file.database_url,
             file.database_url_file,
         )?);
+        config.public_origin = env_text(&env, "OWLSPACE_PUBLIC_ORIGIN")?
+            .or(file.public_origin)
+            .unwrap_or(config.public_origin);
+        config.pwa_base_path = env_text(&env, "OWLSPACE_PWA_BASE_PATH")?
+            .or(file.pwa_base_path)
+            .unwrap_or(config.pwa_base_path);
+        if config.mode != ServerMode::Gateway && config.auth_local_password_enabled {
+            config.bootstrap_admin_email = env_text(&env, "OWLSPACE_BOOTSTRAP_ADMIN_EMAIL")?;
+            config.bootstrap_admin_password = secret_env(
+                &env,
+                "OWLSPACE_BOOTSTRAP_ADMIN_PASSWORD",
+                &["OWLSPACE_BOOTSTRAP_ADMIN_PASSWORD"],
+                &["OWLSPACE_BOOTSTRAP_ADMIN_PASSWORD_FILE"],
+            )?;
+        }
+        if config.mode != ServerMode::Gateway && config.auth_owlauth_enabled {
+            let base_secret = |name, file| secret_env(&env, name, &[name], &[file]);
+            config.owlauth = OwlAuthConfig {
+                origin: env_text(&env, "OWLSPACE_OWLAUTH_ORIGIN")?,
+                project_public_id: env_text(&env, "OWLSPACE_OWLAUTH_PROJECT_PUBLIC_ID")?,
+                project_id: env_text(&env, "OWLSPACE_OWLAUTH_PROJECT_ID")?,
+                app_id: env_text(&env, "OWLSPACE_OWLAUTH_APP_ID")?,
+                application_id: env_text(&env, "OWLSPACE_OWLAUTH_APPLICATION_ID")?,
+                publishable_key: base_secret(
+                    "OWLSPACE_OWLAUTH_PUBLISHABLE_KEY",
+                    "OWLSPACE_OWLAUTH_PUBLISHABLE_KEY_FILE",
+                )?,
+                server_key: base_secret(
+                    "OWLSPACE_OWLAUTH_SERVER_KEY",
+                    "OWLSPACE_OWLAUTH_SERVER_KEY_FILE",
+                )?,
+                encryption_key: base_secret(
+                    "OWLSPACE_OWLAUTH_ENCRYPTION_KEY",
+                    "OWLSPACE_OWLAUTH_ENCRYPTION_KEY_FILE",
+                )?,
+                webhook_secret: base_secret(
+                    "OWLSPACE_OWLAUTH_WEBHOOK_SECRET",
+                    "OWLSPACE_OWLAUTH_WEBHOOK_SECRET_FILE",
+                )?,
+                previous_webhook_secret: base_secret(
+                    "OWLSPACE_OWLAUTH_PREVIOUS_WEBHOOK_SECRET",
+                    "OWLSPACE_OWLAUTH_PREVIOUS_WEBHOOK_SECRET_FILE",
+                )?,
+            };
+        }
         Ok(config)
     }
 

@@ -18,7 +18,7 @@ use axum::{
 use owlspace_server::{
     BrowserCapabilities, CORE_MIGRATION_LOCK_KEY, CORE_MIGRATOR, CapabilitiesProvider,
     MigrationMode, ReadinessCheck, ServerBuilder, ServerConfig, ServerMode,
-    config::{SecretSource, SecretValue},
+    config::{OwlAuthConfig, SecretSource, SecretValue},
     migrations::{self, MigrationError},
 };
 use owlspace_types::{ApiCapability, DeploymentNotice, ExtensionSurface, SurfaceScope};
@@ -129,6 +129,18 @@ async fn core_builder_verifies_schema_and_keeps_browser_extensions_out_of_machin
         mode: ServerMode::Core,
         auth_local_password_enabled: false,
         auth_owlauth_enabled: true,
+        owlauth: OwlAuthConfig {
+            origin: Some("http://127.0.0.1:8888".into()),
+            project_public_id: Some("test-project".into()),
+            project_id: Some(uuid::Uuid::new_v4().to_string()),
+            app_id: Some("test-app".into()),
+            application_id: Some(uuid::Uuid::new_v4().to_string()),
+            publishable_key: Some(inline("test-publishable-key")),
+            server_key: Some(inline("test-server-key")),
+            encryption_key: Some(inline("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")),
+            webhook_secret: Some(inline("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")),
+            ..OwlAuthConfig::default()
+        },
         database_url: Some(inline(&runtime_url)),
         migration_database_url: Some(SecretSource::File(PathBuf::from("/unreadable"))),
         ..ServerConfig::default()

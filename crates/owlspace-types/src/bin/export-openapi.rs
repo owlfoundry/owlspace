@@ -5,16 +5,18 @@ use std::fs;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use owlspace_types::{browser_openapi_json, internal_openapi_json, machine_openapi_json};
+use owlspace_types::{
+    browser_openapi_json, internal_openapi_json, machine_openapi_json, webhook_openapi_json,
+};
 
 fn main() -> ExitCode {
     let mut args = env::args().skip(1);
     let Some(plane) = args.next() else {
-        eprintln!("Usage: export-openapi <browser|machine|internal> <output.json>");
+        eprintln!("Usage: export-openapi <browser|machine|internal|webhook> <output.json>");
         return ExitCode::FAILURE;
     };
     let Some(output) = args.next() else {
-        eprintln!("Usage: export-openapi <browser|machine|internal> <output.json>");
+        eprintln!("Usage: export-openapi <browser|machine|internal|webhook> <output.json>");
         return ExitCode::FAILURE;
     };
 
@@ -22,9 +24,10 @@ fn main() -> ExitCode {
         "browser" => browser_openapi_json(),
         "machine" => machine_openapi_json(),
         "internal" => internal_openapi_json(),
+        "webhook" => webhook_openapi_json(),
         other => {
             eprintln!(
-                "Unknown OpenAPI plane '{other}'. Expected 'browser', 'machine', or 'internal'."
+                "Unknown OpenAPI plane '{other}'. Expected 'browser', 'machine', 'internal', or 'webhook'."
             );
             return ExitCode::FAILURE;
         }

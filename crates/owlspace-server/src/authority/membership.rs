@@ -339,7 +339,7 @@ pub(super) async fn ensure_team_membership(db: &mut PgConnection, org: Uuid) -> 
     Ok(())
 }
 
-pub(super) async fn org_role(
+pub(crate) async fn org_role(
     db: &mut PgConnection,
     org: Uuid,
     account: Uuid,
@@ -359,7 +359,7 @@ pub(super) async fn workspace_member(
     ).bind(scope.organization_id).bind(scope.workspace_id).bind(account).fetch_optional(db).await?)
 }
 
-pub(super) async fn put_org_member(
+pub(crate) async fn put_org_member(
     db: &mut PgConnection,
     org: Uuid,
     account: Uuid,
@@ -437,7 +437,11 @@ async fn fence_workspace_memberships(
     Ok(())
 }
 
-async fn ensure_other_org_owner(db: &mut PgConnection, org: Uuid, excluding: Uuid) -> Result<()> {
+pub(crate) async fn ensure_other_org_owner(
+    db: &mut PgConnection,
+    org: Uuid,
+    excluding: Uuid,
+) -> Result<()> {
     let other: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM organization_members om JOIN accounts a ON a.id = om.account_id
           WHERE om.organization_id = $1 AND om.account_id <> $2 AND om.role = 'owner' AND om.active AND a.status = 'active')",

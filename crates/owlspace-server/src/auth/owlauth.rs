@@ -1,0 +1,1010 @@
+use std::time::Duration;
+
+use axum::http::{HeaderMap, StatusCode};
+use base64::Engine as _;
+use owlspace_types::{
+    TenancyMode,
+    auth::{OwlAuthProjection, OwlAuthProjectionEvent, OwlAuthWebhook},
+};
+use ring::{aead, hmac, signature};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde_json::json;
+use sqlx::{PgConnection, Postgres, Transaction};
+use time::{OffsetDateTime, format_description::well_known::Rfc3339};
+use url::Url;
+use uuid::Uuid;
+
+use super::{
+    AuthError, AuthService, B64, BOOTSTRAP_LOCK, Result, Secret, advisory, hash,
+    local::normalize_email,
+    matches_digest, parse_origin, random, random_text,
+    session::{NewSession, SessionLive, VerifiedSession, disable_account, revoke_sessions},
+};
+use crate::{
+    authority::{Authority, AuthorityError, OrgRole, lock_accounts, put_org_member},
+    config::{ConfigError, SecretSource, SecretValue, ServerConfig},
+};
+
+pub(super) const CALLBACK: &str = "/api/browser/v1/auth/owlauth/callback";
+
+/// Exactly one user selector for the single-Organization operator command.
+pub enum OwnerSelector {
+    Email(String),
+    AccountId(Uuid),
+    Subject(Uuid),
+}
+
+pub(super) struct OwlAuth {
+    client: reqwest::Client,
+    origin: Url,
+    project_public_id: String,
+    project_id: Uuid,
+    app_id: String,
+    application_id: Uuid,
+    publishable: SecretValue,
+    server_key: SecretValue,
+    seal_key: aead::LessSafeKey,
+    webhook_keys: Vec<hmac::Key>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct LoginState {
+    state: String,
+    verifier: String,
+    expires: i64,
+}
+
+#[derive(Deserialize)]
+struct HostedLogin {
+    hosted_url: String,
+}
+
+#[derive(Deserialize)]
+struct TokenReply {
+    access_token: String,
+    refresh_token: String,
+    token_type: String,
+    session_expires_at: String,
+}
+
+#[derive(Serialize, Deserialize)]
+struct ProviderTokens {
+    access: String,
+    refresh: String,
+}
+
+#[derive(Deserialize)]
+struct Jwks {
+    keys: Vec<Jwk>,
+}
+
+#[derive(Deserialize)]
+struct Jwk {
+    alg: String,
+    kty: String,
+    crv: String,
+    kid: String,
+    x: String,
+    #[serde(rename = "use")]
+    usage: String,
+}
+
+#[derive(Deserialize)]
+struct JwtHeader {
+    alg: String,
+    typ: String,
+    kid: String,
+}
+
+#[derive(Deserialize)]
+struct AccessClaims {
+    iss: String,
+    aud: String,
+    app_id: String,
+    sub: Uuid,
+    sid: Uuid,
+    exp: i64,
+    iat: i64,
+    nbf: i64,
+    #[serde(rename = "typ")]
+    token_type: String,
+}
+
+struct CheckedTokens {
+    tokens: ProviderTokens,
+    claims: AccessClaims,
+    access_expires: OffsetDateTime,
+    session_expires: OffsetDateTime,
+}
+
+#[derive(Deserialize)]
+struct CurrentUser {
+    project_id: String,
+    application_id: String,
+    user_id: Uuid,
+    projection: CurrentProjection,
+}
+
+#[derive(Deserialize)]
+struct CurrentProjection {
+    user_id: Uuid,
+    revision: i64,
+    #[serde(flatten)]
+    fields: OwlAuthProjection,
+}
+
+#[derive(Deserialize)]
+struct Introspection {
+    active: bool,
+    project_id: Option<Uuid>,
+    application_id: Option<Uuid>,
+    user_id: Option<Uuid>,
+    session_id: Option<Uuid>,
+}
+
+#[derive(Deserialize)]
+struct ServerUser {
+    project_id: Uuid,
+    revision: i64,
+    user_id: Uuid,
+    status: String,
+}
+
+#[derive(Deserialize)]
+struct ServerProjection {
+    project_id: Uuid,
+    application_id: Uuid,
+    user_id: Uuid,
+    revision: i64,
+    #[serde(flatten)]
+    fields: OwlAuthProjection,
+}
+
+impl OwlAuth {
+    const PREVIOUS: &str = "OWLSPACE_OWLAUTH_PREVIOUS_WEBHOOK_SECRET";
+    const WEBHOOK: &str = "OWLSPACE_OWLAUTH_WEBHOOK_SECRET";
+    const ENC: &str = "OWLSPACE_OWLAUTH_ENCRYPTION_KEY";
+    pub(super) fn new(config: &ServerConfig) -> Result<Self> {
+        let config = &config.owlauth;
+        let origin = parse_origin(
+            required(config.origin.as_deref(), "OWLSPACE_OWLAUTH_ORIGIN")?,
+            "OWLSPACE_OWLAUTH_ORIGIN",
+        )?;
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(Duration::from_secs(3))
+            .timeout(Duration::from_secs(8))
+            .build()
+            .map_err(|_| AuthError::Internal)?;
+        let key = key_bytes(
+            &resolve(config.encryption_key.as_ref(), Self::ENC)?,
+            Self::ENC,
+        )?;
+        let seal_key = aead::LessSafeKey::new(
+            aead::UnboundKey::new(&aead::AES_256_GCM, &key).map_err(|_| AuthError::Internal)?,
+        );
+        let raw = key_bytes(
+            &resolve(config.webhook_secret.as_ref(), Self::WEBHOOK)?,
+            Self::WEBHOOK,
+        )?;
+        let mut webhook_keys = vec![hmac::Key::new(hmac::HMAC_SHA256, &raw)];
+        if let Some(previous) = &config.previous_webhook_secret {
+            let raw = key_bytes(&previous.resolve(Self::PREVIOUS)?, Self::PREVIOUS)?;
+            webhook_keys.push(hmac::Key::new(hmac::HMAC_SHA256, &raw));
+        }
+        Ok(Self {
+            client,
+            origin,
+            seal_key,
+            webhook_keys,
+            project_public_id: public_id(
+                config.project_public_id.as_deref(),
+                "OWLSPACE_OWLAUTH_PROJECT_PUBLIC_ID",
+            )?,
+            project_id: uuid_setting(config.project_id.as_deref(), "OWLSPACE_OWLAUTH_PROJECT_ID")?,
+            app_id: public_id(config.app_id.as_deref(), "OWLSPACE_OWLAUTH_APP_ID")?,
+            application_id: uuid_setting(
+                config.application_id.as_deref(),
+                "OWLSPACE_OWLAUTH_APPLICATION_ID",
+            )?,
+            publishable: resolve(
+                config.publishable_key.as_ref(),
+                "OWLSPACE_OWLAUTH_PUBLISHABLE_KEY",
+            )?,
+            server_key: resolve(config.server_key.as_ref(), "OWLSPACE_OWLAUTH_SERVER_KEY")?,
+        })
+    }
+
+    pub(super) fn matches_session(&self, row: &SessionLive) -> bool {
+        row.owlauth_project_id.as_ref() == Some(&self.project_public_id)
+            && row.owlauth_app_id.as_ref() == Some(&self.app_id)
+    }
+
+    fn path(&self, path: &str) -> Url {
+        self.origin
+            .join(path)
+            .expect("pinned origin and fixed route path")
+    }
+    fn runtime(&self, path: &str) -> Url {
+        self.path(&format!(
+            "/v1/projects/{}/auth/{path}",
+            self.project_public_id
+        ))
+    }
+
+    async fn start(&self, callback: &str) -> Result<(String, String)> {
+        let state = LoginState {
+            state: random_text()?,
+            verifier: random_text()?,
+            expires: OffsetDateTime::now_utc().unix_timestamp() + 600,
+        };
+        let challenge = B64.encode(hash(state.verifier.as_bytes()));
+        let response: HostedLogin = read_json(self.client.post(self.runtime("login/start")).json(&json!({
+            "application_id": self.app_id, "publishable_key": self.publishable.expose(), "redirect_uri": callback,
+            "pkce_challenge": challenge, "state": state.state,
+        }))).await?;
+        let url = Url::parse(&response.hosted_url).map_err(|_| AuthError::ProviderUnavailable)?;
+        if url.origin() != self.origin.origin()
+            || !url.path().starts_with("/auth/interactions/")
+            || !url.username().is_empty()
+            || url.password().is_some()
+            || url.fragment().is_some()
+        {
+            return Err(AuthError::ProviderUnavailable);
+        }
+        let pending = B64.encode(self.seal(callback.as_bytes(), &state)?);
+        Ok((url.into(), pending))
+    }
+
+    async fn finish(
+        &self,
+        callback: &str,
+        pending: &str,
+        query: &str,
+    ) -> Result<(CheckedTokens, CurrentProjection)> {
+        if pending.len() > 1024 || query.len() > 2048 {
+            return Err(AuthError::Unauthorized);
+        }
+        let pending = B64.decode(pending).map_err(|_| AuthError::Unauthorized)?;
+        let state: LoginState = self
+            .open(callback.as_bytes(), pending)
+            .map_err(|_| AuthError::Unauthorized)?;
+        let (mut presented, mut handoff) = (None, None);
+        for (name, value) in url::form_urlencoded::parse(query.as_bytes()) {
+            let slot = match name.as_ref() {
+                "state" => &mut presented,
+                "handoff_code" => &mut handoff,
+                "error" => return Err(AuthError::Unauthorized),
+                _ => continue,
+            };
+            if value.is_empty() || slot.replace(value).is_some() {
+                return Err(AuthError::Unauthorized);
+            }
+        }
+        if state.expires <= OffsetDateTime::now_utc().unix_timestamp()
+            || !presented
+                .is_some_and(|value| matches_digest(value.as_bytes(), state.state.as_bytes()))
+        {
+            return Err(AuthError::Unauthorized);
+        }
+        let reply: TokenReply = read_json(self.client.post(self.runtime("handoff/exchange")).json(&json!({
+            "application_id": self.app_id, "handoff_code": handoff.ok_or(AuthError::Unauthorized)?, "pkce_verifier": state.verifier,
+        }))).await?;
+        let checked = self.verify_tokens(reply).await?;
+        let user: CurrentUser = read_json(
+            self.client
+                .get(self.runtime("users/me"))
+                .bearer_auth(&checked.tokens.access),
+        )
+        .await?;
+        if user.project_id != self.project_public_id
+            || user.application_id != self.app_id
+            || user.user_id != checked.claims.sub
+            || user.projection.user_id != user.user_id
+            || user.projection.revision <= 0
+        {
+            return Err(AuthError::Unauthorized);
+        }
+        Ok((checked, user.projection))
+    }
+
+    async fn verify_tokens(&self, reply: TokenReply) -> Result<CheckedTokens> {
+        if reply.token_type != "Bearer"
+            || reply.access_token.len() > 4096
+            || !(1..=4096).contains(&reply.refresh_token.len())
+        {
+            return Err(AuthError::Unauthorized);
+        }
+        let (signed, sig) = reply
+            .access_token
+            .rsplit_once('.')
+            .ok_or(AuthError::Unauthorized)?;
+        let (head, claims) = signed.split_once('.').ok_or(AuthError::Unauthorized)?;
+        let head: JwtHeader = token_part(head)?;
+        if head.alg != "EdDSA" || head.typ != "JWT" || head.kid.is_empty() {
+            return Err(AuthError::Unauthorized);
+        }
+        let jwks: Jwks = read_json(self.client.get(self.path(&format!(
+            "/projects/{}/.well-known/jwks.json",
+            self.project_public_id
+        ))))
+        .await?;
+        let mut keys = jwks.keys.iter().filter(|key| key.kid == head.kid);
+        let key = keys.next().ok_or(AuthError::Unauthorized)?;
+        if keys.next().is_some()
+            || key.alg != "EdDSA"
+            || key.kty != "OKP"
+            || key.crv != "Ed25519"
+            || key.usage != "sig"
+        {
+            return Err(AuthError::Unauthorized);
+        }
+        let public = B64.decode(&key.x).map_err(|_| AuthError::Unauthorized)?;
+        let sig = B64.decode(sig).map_err(|_| AuthError::Unauthorized)?;
+        signature::UnparsedPublicKey::new(&signature::ED25519, public)
+            .verify(signed.as_bytes(), &sig)
+            .map_err(|_| AuthError::Unauthorized)?;
+        let claims: AccessClaims = token_part(claims)?;
+        let issuer = self.path(&format!("/projects/{}", self.project_public_id));
+        let now = OffsetDateTime::now_utc();
+        let access_expires =
+            OffsetDateTime::from_unix_timestamp(claims.exp).map_err(|_| AuthError::Unauthorized)?;
+        let session_expires = OffsetDateTime::parse(&reply.session_expires_at, &Rfc3339)
+            .map_err(|_| AuthError::Unauthorized)?;
+        let latest = now.unix_timestamp() + 30;
+        if claims.iss != issuer.as_str()
+            || claims.aud != self.project_public_id
+            || claims.app_id != self.app_id
+            || claims.token_type != "access"
+            || access_expires <= now
+            || session_expires < access_expires
+            || claims.iat > latest
+            || claims.nbf > latest
+        {
+            return Err(AuthError::Unauthorized);
+        }
+        Ok(CheckedTokens {
+            tokens: ProviderTokens {
+                access: reply.access_token,
+                refresh: reply.refresh_token,
+            },
+            claims,
+            access_expires,
+            session_expires,
+        })
+    }
+
+    fn seal(&self, context: &[u8], value: &impl Serialize) -> Result<Vec<u8>> {
+        let nonce = random::<12>()?;
+        let mut payload = serde_json::to_vec(value).map_err(|_| AuthError::Internal)?;
+        self.seal_key
+            .seal_in_place_append_tag(
+                aead::Nonce::assume_unique_for_key(nonce),
+                aead::Aad::from(context),
+                &mut payload,
+            )
+            .map_err(|_| AuthError::Internal)?;
+        Ok([nonce.as_slice(), &payload].concat())
+    }
+
+    fn open<T: DeserializeOwned>(&self, context: &[u8], mut envelope: Vec<u8>) -> Result<T> {
+        let (nonce, encrypted) = envelope
+            .split_first_chunk_mut::<12>()
+            .ok_or(AuthError::Internal)?;
+        let plaintext = self
+            .seal_key
+            .open_in_place(
+                aead::Nonce::assume_unique_for_key(*nonce),
+                aead::Aad::from(context),
+                encrypted,
+            )
+            .map_err(|_| AuthError::Internal)?;
+        serde_json::from_slice(plaintext).map_err(|_| AuthError::Internal)
+    }
+
+    async fn refresh(&self, tokens: &ProviderTokens) -> Result<CheckedTokens> {
+        let reply: TokenReply = read_json(self.client.post(self.runtime("sessions/refresh")).json(
+            &json!({
+                "application_id": self.app_id, "refresh_token": tokens.refresh,
+            }),
+        ))
+        .await?;
+        self.verify_tokens(reply).await
+    }
+
+    async fn introspect_access(
+        &self,
+        token: &str,
+        subject: Uuid,
+        provider_session: Uuid,
+    ) -> Result<()> {
+        let outcome: Introspection = read_json(
+            self.client
+                .post(self.path(&format!(
+                    "/v1/projects/{}/tokens/introspect",
+                    self.project_id
+                )))
+                .bearer_auth(self.server_key.expose())
+                .json(&json!({ "token": token, "expected_application_id": self.app_id })),
+        )
+        .await?;
+        if outcome.active
+            && outcome.project_id == Some(self.project_id)
+            && outcome.application_id == Some(self.application_id)
+            && outcome.user_id == Some(subject)
+            && outcome.session_id == Some(provider_session)
+        {
+            Ok(())
+        } else {
+            Err(AuthError::Unauthorized)
+        }
+    }
+
+    fn verify_webhook(&self, headers: &HeaderMap, raw: &[u8], now: i64) -> Result<Uuid> {
+        let id = header(headers, "owlauth-webhook-id")?;
+        let event = id.parse::<Uuid>().map_err(|_| AuthError::Unauthorized)?;
+        let timestamp = header(headers, "owlauth-webhook-timestamp")?;
+        if now.abs_diff(
+            timestamp
+                .parse::<i64>()
+                .map_err(|_| AuthError::Unauthorized)?,
+        ) > 300
+        {
+            return Err(AuthError::Unauthorized);
+        }
+        let signatures = header(headers, "owlauth-webhook-signature")?;
+        if signatures.len() > 192 {
+            return Err(AuthError::Unauthorized);
+        }
+        let signed = [timestamp.as_bytes(), b".", id.as_bytes(), b".", raw].concat();
+        let valid = signatures
+            .split(',')
+            .filter_map(|part| B64.decode(part.trim().strip_prefix("v1=")?).ok())
+            .any(|tag| {
+                self.webhook_keys
+                    .iter()
+                    .any(|key| hmac::verify(key, &signed, &tag).is_ok())
+            });
+        if valid {
+            Ok(event)
+        } else {
+            Err(AuthError::Unauthorized)
+        }
+    }
+
+    async fn recovery_profile(&self, subject: Uuid) -> Result<ServerProjection> {
+        let before = self.active_security_revision(subject).await?;
+        let projection: ServerProjection = read_json(
+            self.client
+                .get(self.path(&format!(
+                    "/v1/projects/{}/applications/{}/users/{subject}",
+                    self.project_id, self.application_id
+                )))
+                .bearer_auth(self.server_key.expose()),
+        )
+        .await?;
+        if projection.project_id != self.project_id
+            || projection.application_id != self.application_id
+            || projection.user_id != subject
+        {
+            return Err(AuthError::OwnerNotFound);
+        }
+        if before != self.active_security_revision(subject).await? {
+            return Err(AuthError::OwnerNotFound);
+        }
+        Ok(projection)
+    }
+    async fn active_security_revision(&self, subject: Uuid) -> Result<i64> {
+        let user: ServerUser = read_json(
+            self.client
+                .get(self.path(&format!("/v1/projects/{}/users/{subject}", self.project_id)))
+                .bearer_auth(self.server_key.expose()),
+        )
+        .await?;
+        if user.project_id != self.project_id || user.user_id != subject || user.status != "active"
+        {
+            return Err(AuthError::OwnerNotFound);
+        }
+        Ok(user.revision)
+    }
+}
+
+impl AuthService {
+    fn provider(&self) -> Result<&OwlAuth> {
+        self.owlauth.as_deref().ok_or(AuthError::NotFound)
+    }
+
+    pub(super) async fn start_owlauth(&self) -> Result<(String, String)> {
+        self.provider()?
+            .start(&format!("{}{CALLBACK}", self.origin))
+            .await
+    }
+
+    pub(super) async fn finish_owlauth(&self, pending: &str, query: &str) -> Result<NewSession> {
+        let provider = self.provider()?;
+        let (checked, profile) = provider
+            .finish(&format!("{}{CALLBACK}", self.origin), pending, query)
+            .await?;
+        let subject = checked.claims.sub;
+        let mut tx = self.begin().await?;
+        lock_subject(&mut tx, provider, subject).await?;
+        let revision = projection_revision(&mut tx, provider, subject).await?;
+        if revision.is_some_and(|(revision, disabled)| {
+            profile.revision < revision || (disabled && profile.revision == revision)
+        }) {
+            return Err(AuthError::Unauthorized);
+        }
+        let account = if let Some(account) = bound_account(&mut tx, provider, subject).await? {
+            lock_accounts(&mut tx, &[account]).await?;
+            crate::authority::active_account(&mut tx, account)
+                .await
+                .map_err(|error| match error {
+                    AuthorityError::Denied => AuthError::Unauthorized,
+                    error => error.into(),
+                })?;
+            if revision.is_none_or(|(revision, _)| profile.revision > revision) {
+                update_attributes(&mut tx, account, &profile.fields).await?;
+            }
+            account
+        } else {
+            if self.local_enabled {
+                advisory(&mut tx, BOOTSTRAP_LOCK).await?;
+            }
+            let (email, name) = attributes(&profile.fields);
+            let account = Authority::register_account(&mut tx, email.as_deref(), name).await?;
+            sqlx::query(
+                "INSERT INTO identity_bindings (project_id, subject, account_id) VALUES ($1,$2,$3)",
+            )
+            .bind(&provider.project_public_id)
+            .bind(subject)
+            .bind(account)
+            .execute(&mut *tx)
+            .await?;
+            account
+        };
+        record_projection(&mut tx, provider, subject, profile.revision, false).await?;
+        let secret = Secret::mint()?;
+        let envelope = provider.seal(secret.id.as_bytes(), &checked.tokens)?;
+        sqlx::query("INSERT INTO bff_sessions (id, account_id, verifier, owlauth_project_id, owlauth_subject, owlauth_app_id, provider_session_id,
+            provider_tokens, provider_access_expires_at, expires_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9, LEAST($10, clock_timestamp() + interval '7 days'))")
+            .bind(secret.id).bind(account).bind(secret.verifier().as_slice()).bind(&provider.project_public_id).bind(subject)
+            .bind(&provider.app_id).bind(checked.claims.sid).bind(envelope).bind(checked.access_expires).bind(checked.session_expires)
+            .execute(&mut *tx).await?;
+        tx.commit().await?;
+        Ok(NewSession {
+            secret,
+            account_id: account,
+            must_change_password: false,
+        })
+    }
+
+    pub(super) async fn introspect(
+        &self,
+        session: &VerifiedSession,
+        row: SessionLive,
+    ) -> Result<()> {
+        let provider = self.provider()?;
+        let subject = row.owlauth_subject.ok_or(AuthError::Internal)?;
+        let sid = row.provider_session_id.ok_or(AuthError::Internal)?;
+        let tokens = if row
+            .provider_access_expires_at
+            .is_some_and(|expiry| expiry > OffsetDateTime::now_utc())
+        {
+            provider.open(
+                session.id.as_bytes(),
+                row.provider_tokens.ok_or(AuthError::Internal)?,
+            )?
+        } else {
+            self.refresh_session(session, provider, subject, sid)
+                .await?
+        };
+        provider
+            .introspect_access(&tokens.access, subject, sid)
+            .await
+    }
+
+    async fn refresh_session(
+        &self,
+        session: &VerifiedSession,
+        provider: &OwlAuth,
+        subject: Uuid,
+        sid: Uuid,
+    ) -> Result<ProviderTokens> {
+        let mut tx = self.begin().await?;
+        lock_accounts(&mut tx, &[session.account_id()]).await?;
+        let row = self.check_session(&mut tx, session, false).await?;
+        let old = provider.open(
+            session.id.as_bytes(),
+            row.provider_tokens.ok_or(AuthError::Internal)?,
+        )?;
+        if row
+            .provider_access_expires_at
+            .is_some_and(|expiry| expiry > OffsetDateTime::now_utc())
+        {
+            return Ok(old);
+        }
+        if row.refresh_claim.is_some() {
+            return Err(AuthError::ProviderUnavailable);
+        }
+        let claim = Uuid::new_v4();
+        sqlx::query("UPDATE bff_sessions SET refresh_claim = $3, refresh_deadline = clock_timestamp() + interval '30 seconds' WHERE id = $1 AND account_id = $2")
+            .bind(session.id)
+            .bind(session.account_id())
+            .bind(claim)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        // A lost response can consume the upstream refresh token; never retry that generation.
+        let result = provider.refresh(&old).await;
+        let mut tx = self.begin().await?;
+        lock_accounts(&mut tx, &[session.account_id()]).await?;
+        let row = self.check_session(&mut tx, session, false).await?;
+        if row.refresh_claim != Some(claim) {
+            return Err(AuthError::Unauthorized);
+        }
+        let rotated = match result {
+            Ok(tokens) if tokens.claims.sid == sid && tokens.claims.sub == subject => tokens,
+            error => {
+                revoke_sessions(&mut tx, session.account_id(), Some(session.id)).await?;
+                tx.commit().await?;
+                return Err(error.err().unwrap_or(AuthError::Unauthorized));
+            }
+        };
+        let envelope = provider.seal(session.id.as_bytes(), &rotated.tokens)?;
+        sqlx::query("UPDATE bff_sessions SET provider_tokens = $3, provider_access_expires_at = $4,
+            expires_at = LEAST(expires_at, $5), refresh_claim = NULL, refresh_deadline = NULL WHERE id = $1 AND account_id = $2")
+            .bind(session.id).bind(session.account_id()).bind(envelope).bind(rotated.access_expires).bind(rotated.session_expires)
+            .execute(&mut *tx).await?;
+        tx.commit().await?;
+        Ok(rotated.tokens)
+    }
+
+    pub(super) async fn accept_webhook(&self, headers: &HeaderMap, raw: &[u8]) -> Result<()> {
+        let provider = self.provider()?;
+        let id =
+            provider.verify_webhook(headers, raw, OffsetDateTime::now_utc().unix_timestamp())?;
+        let payload: OwlAuthWebhook =
+            serde_json::from_slice(raw).map_err(|_| AuthError::Invalid)?;
+        let disabled = matches!(payload, OwlAuthWebhook::Disabled(_));
+        let event = match payload {
+            // OwlAuth's test payload omits Project and uses the internal Application UUID.
+            OwlAuthWebhook::Test {
+                event_id,
+                application_id,
+            } if event_id == id && application_id == provider.application_id => None,
+            OwlAuthWebhook::Test { .. } => return Err(AuthError::Unauthorized),
+            OwlAuthWebhook::Created(event)
+            | OwlAuthWebhook::Updated(event)
+            | OwlAuthWebhook::Disabled(event) => {
+                if !event_matches(&event, provider, id) {
+                    return Err(AuthError::Unauthorized);
+                }
+                Some(event)
+            }
+        };
+        let mut tx = self.begin().await?;
+        let receipt = sqlx::query("INSERT INTO webhook_receipts (project_id, app_id, event_id) VALUES ($1,$2,$3) ON CONFLICT DO NOTHING")
+            .bind(&provider.project_public_id).bind(&provider.app_id).bind(id).execute(&mut *tx).await?;
+        if receipt.rows_affected() == 1
+            && let Some(event) = event
+        {
+            lock_subject(&mut tx, provider, event.user_id).await?;
+            if projection_revision(&mut tx, provider, event.user_id)
+                .await?
+                .is_some_and(|(revision, _)| event.projection_revision.saturating_sub(revision) > 1)
+            {
+                tracing::warn!(subject = %event.user_id, revision = event.projection_revision, "OwlAuth projection revision gap");
+            }
+            let applied = if disabled {
+                record_disable(&mut tx, provider, event.user_id, event.projection_revision).await?
+            } else {
+                record_projection(
+                    &mut tx,
+                    provider,
+                    event.user_id,
+                    event.projection_revision,
+                    false,
+                )
+                .await?
+            };
+            if applied
+                && let Some(account) = bound_account(&mut tx, provider, event.user_id).await?
+            {
+                lock_accounts(&mut tx, &[account]).await?;
+                if disabled {
+                    if self.tenancy == TenancyMode::SingleOrganization
+                        && let Some(org) = self.authority.fixed_organization(&mut tx).await?
+                    {
+                        self.authority
+                            .lock_org(&mut tx, org.organization_id)
+                            .await?;
+                    }
+                    // Newer profile events do not restore local admission. Revoke even
+                    // when a newer profile arrived first, without rolling its fields back.
+                    disable_account(&mut tx, account).await?;
+                } else {
+                    update_attributes(&mut tx, account, &event.projection).await?;
+                }
+            }
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// Assign the fixed Organization owner from a verified OwlAuth binding.
+    /// # Errors
+    /// Rejects invalid mode, missing/ambiguous selectors, or a still-disabled upstream user.
+    pub async fn grant_owner(&self, selector: OwnerSelector) -> Result<Uuid> {
+        let provider = self.provider()?;
+        if self.tenancy != TenancyMode::SingleOrganization {
+            return Err(AuthorityError::Tenancy.into());
+        }
+        let selector = match selector {
+            OwnerSelector::Email(email) => OwnerSelector::Email(normalize_email(&email)?),
+            selector => selector,
+        };
+        let (account, subject, disabled) =
+            select_owner(&mut *self.pool.acquire().await?, provider, &selector).await?;
+        let recovered = if disabled {
+            if self.local_enabled {
+                return Err(AuthError::OwnerNotFound);
+            }
+            Some(provider.recovery_profile(subject).await?)
+        } else {
+            None
+        };
+        let mut tx = self.begin().await?;
+        lock_subject(&mut tx, provider, subject).await?;
+        lock_accounts(&mut tx, &[account]).await?;
+        // Serialize operator grants for different subjects during first Organization creation.
+        advisory(&mut tx, BOOTSTRAP_LOCK).await?;
+        let (current, current_subject, now_disabled) =
+            select_owner(&mut tx, provider, &selector).await?;
+        if (current, current_subject) != (account, subject) {
+            return Err(AuthError::OwnerNotFound);
+        }
+        if now_disabled {
+            let recovered = recovered.ok_or(AuthError::OwnerNotFound)?;
+            if projection_revision(&mut tx, provider, subject)
+                .await?
+                .is_some_and(|(revision, disabled)| {
+                    revision > recovered.revision || (disabled && revision == recovered.revision)
+                })
+            {
+                return Err(AuthError::OwnerNotFound);
+            }
+            // The webhook floor uses the Application projection revision, not
+            // the user security revision compared across the upstream reads.
+            sqlx::query("INSERT INTO projection_revisions (project_id, app_id, subject, revision, disabled, disabled_revision)
+                VALUES ($1,$2,$3,$4,false,$4)
+                ON CONFLICT (project_id, app_id, subject) DO UPDATE
+                SET revision = excluded.revision, disabled = false,
+                    disabled_revision = GREATEST(projection_revisions.disabled_revision, excluded.revision)")
+                .bind(&provider.project_public_id).bind(&provider.app_id).bind(subject).bind(recovered.revision).execute(&mut *tx).await?;
+            sqlx::query("UPDATE accounts SET status = 'active' WHERE id = $1")
+                .bind(account)
+                .execute(&mut *tx)
+                .await?;
+            update_attributes(&mut tx, account, &recovered.fields).await?;
+        }
+        if let Some(org) = self.authority.fixed_organization(&mut tx).await? {
+            self.authority
+                .lock_org(&mut tx, org.organization_id)
+                .await?;
+            put_org_member(&mut tx, org.organization_id, account, OrgRole::Owner).await?;
+        } else {
+            self.authority
+                .bootstrap_single(&mut tx, account, "OwlSpace")
+                .await?;
+        }
+        tx.commit().await?;
+        Ok(account)
+    }
+}
+
+async fn select_owner(
+    db: &mut PgConnection,
+    provider: &OwlAuth,
+    selector: &OwnerSelector,
+) -> Result<(Uuid, Uuid, bool)> {
+    let (account, subject, email) = match selector {
+        OwnerSelector::AccountId(id) => (Some(*id), None, None),
+        OwnerSelector::Subject(id) => (None, Some(*id), None),
+        OwnerSelector::Email(email) => (None, None, Some(email)),
+    };
+    let rows: Vec<(Uuid, Option<Uuid>, bool)> = sqlx::query_as(
+        "SELECT a.id, b.subject, a.status = 'disabled' FROM accounts a
+        LEFT JOIN identity_bindings b ON b.account_id = a.id AND b.project_id = $1
+        WHERE a.id = $2 OR b.subject = $3 OR a.email = $4 LIMIT 2",
+    )
+    .bind(&provider.project_public_id)
+    .bind(account)
+    .bind(subject)
+    .bind(email)
+    .fetch_all(db)
+    .await?;
+    match rows.as_slice() {
+        [(account, Some(subject), disabled)] => Ok((*account, *subject, *disabled)),
+        [_, _, ..] => Err(AuthError::AmbiguousOwnerEmail),
+        _ => Err(AuthError::OwnerNotFound),
+    }
+}
+
+fn event_matches(event: &OwlAuthProjectionEvent, provider: &OwlAuth, id: Uuid) -> bool {
+    event.event_id == id
+        && event.project_id == provider.project_public_id
+        && event.application_id == provider.app_id
+        && event.projection_schema == 1
+        && event.projection_revision > 0
+        && event.user_revision > 0
+}
+
+fn attributes(profile: &OwlAuthProjection) -> (Option<String>, &str) {
+    let email = profile
+        .verified_email
+        .as_deref()
+        .and_then(|email| normalize_email(email).ok());
+    let name = profile
+        .display_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty() && name.len() <= 200 && !name.contains('\0'))
+        .unwrap_or("OwlAuth user");
+    (email, name)
+}
+
+async fn update_attributes(
+    db: &mut PgConnection,
+    account: Uuid,
+    profile: &OwlAuthProjection,
+) -> Result<()> {
+    let (email, name) = attributes(profile);
+    sqlx::query("UPDATE accounts SET email = $2, display_name = $3 WHERE id = $1")
+        .bind(account)
+        .bind(email)
+        .bind(name)
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
+async fn lock_subject(
+    tx: &mut Transaction<'_, Postgres>,
+    provider: &OwlAuth,
+    subject: Uuid,
+) -> Result<()> {
+    let input = format!("owlspace:owlauth:{}:{subject}", provider.project_public_id);
+    let mut key = [0; 8];
+    key.copy_from_slice(&hash(input.as_bytes())[..8]);
+    advisory(tx, i64::from_be_bytes(key)).await
+}
+
+async fn bound_account(
+    db: &mut PgConnection,
+    provider: &OwlAuth,
+    subject: Uuid,
+) -> Result<Option<Uuid>> {
+    Ok(sqlx::query_scalar(
+        "SELECT account_id FROM identity_bindings WHERE project_id = $1 AND subject = $2",
+    )
+    .bind(&provider.project_public_id)
+    .bind(subject)
+    .fetch_optional(db)
+    .await?)
+}
+
+async fn projection_revision(
+    db: &mut PgConnection,
+    provider: &OwlAuth,
+    subject: Uuid,
+) -> Result<Option<(i64, bool)>> {
+    Ok(sqlx::query_as("SELECT revision, disabled FROM projection_revisions WHERE project_id = $1 AND app_id = $2 AND subject = $3")
+        .bind(&provider.project_public_id).bind(&provider.app_id).bind(subject).fetch_optional(db).await?)
+}
+
+async fn record_projection(
+    db: &mut PgConnection,
+    provider: &OwlAuth,
+    subject: Uuid,
+    revision: i64,
+    disabled: bool,
+) -> Result<bool> {
+    let result = sqlx::query("INSERT INTO projection_revisions (project_id, app_id, subject, revision, disabled) VALUES ($1,$2,$3,$4,$5)
+        ON CONFLICT (project_id, app_id, subject) DO UPDATE SET revision = excluded.revision, disabled = excluded.disabled
+        WHERE projection_revisions.revision < excluded.revision")
+        .bind(&provider.project_public_id).bind(&provider.app_id).bind(subject).bind(revision).bind(disabled).execute(db).await?;
+    Ok(result.rows_affected() == 1)
+}
+
+async fn record_disable(
+    db: &mut PgConnection,
+    provider: &OwlAuth,
+    subject: Uuid,
+    revision: i64,
+) -> Result<bool> {
+    let result = sqlx::query("INSERT INTO projection_revisions (project_id, app_id, subject, revision, disabled, disabled_revision) VALUES ($1,$2,$3,$4,true,$4)
+        ON CONFLICT (project_id, app_id, subject) DO UPDATE
+        SET disabled_revision = excluded.disabled_revision,
+            disabled = projection_revisions.disabled OR excluded.revision > projection_revisions.revision,
+            revision = GREATEST(projection_revisions.revision, excluded.revision)
+        WHERE projection_revisions.disabled_revision < excluded.disabled_revision")
+        .bind(&provider.project_public_id).bind(&provider.app_id).bind(subject).bind(revision).execute(db).await?;
+    Ok(result.rows_affected() == 1)
+}
+
+fn header<'a>(headers: &'a HeaderMap, name: &'static str) -> Result<&'a str> {
+    let mut values = headers.get_all(name).iter();
+    let value = values
+        .next()
+        .ok_or(AuthError::Unauthorized)?
+        .to_str()
+        .map_err(|_| AuthError::Unauthorized)?;
+    if values.next().is_some() {
+        return Err(AuthError::Unauthorized);
+    }
+    Ok(value)
+}
+
+fn token_part<T: DeserializeOwned>(part: &str) -> Result<T> {
+    let json = B64.decode(part).map_err(|_| AuthError::Unauthorized)?;
+    serde_json::from_slice(&json).map_err(|_| AuthError::Unauthorized)
+}
+
+async fn read_json<T: DeserializeOwned>(request: reqwest::RequestBuilder) -> Result<T> {
+    let mut response = request
+        .send()
+        .await
+        .map_err(|_| AuthError::ProviderUnavailable)?;
+    if !response.status().is_success() {
+        return Err(match response.status() {
+            StatusCode::UNAUTHORIZED
+            | StatusCode::FORBIDDEN
+            | StatusCode::BAD_REQUEST
+            | StatusCode::NOT_FOUND
+            | StatusCode::CONFLICT => AuthError::Unauthorized,
+            _ => AuthError::ProviderUnavailable,
+        });
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|_| AuthError::ProviderUnavailable)?
+    {
+        if body.len() + chunk.len() > 64 * 1024 {
+            return Err(AuthError::ProviderUnavailable);
+        }
+        body.extend_from_slice(&chunk);
+    }
+    serde_json::from_slice(&body).map_err(|_| AuthError::ProviderUnavailable)
+}
+
+fn required<'a>(value: Option<&'a str>, field: &'static str) -> Result<&'a str> {
+    value.ok_or(ConfigError::Missing(field).into())
+}
+fn uuid_setting(value: Option<&str>, field: &'static str) -> Result<Uuid> {
+    required(value, field)?
+        .parse()
+        .map_err(|_| ConfigError::InvalidEnv(field).into())
+}
+fn public_id(value: Option<&str>, field: &'static str) -> Result<String> {
+    let id = required(value, field)?;
+    if !(1..=128).contains(&id.len())
+        || !id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"-_".contains(&byte))
+    {
+        return Err(ConfigError::InvalidEnv(field).into());
+    }
+    Ok(id.to_owned())
+}
+fn resolve(value: Option<&SecretSource>, field: &'static str) -> Result<SecretValue> {
+    Ok(value.ok_or(ConfigError::Missing(field))?.resolve(field)?)
+}
+fn key_bytes(value: &SecretValue, field: &'static str) -> Result<[u8; 32]> {
+    B64.decode(value.expose())
+        .ok()
+        .and_then(|bytes| bytes.try_into().ok())
+        .ok_or(ConfigError::InvalidEnv(field).into())
+}

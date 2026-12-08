@@ -2,7 +2,7 @@
 
 | Surface                | Route family                                                             | Admission                                                                                                      |
 | ---------------------- | ------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------- |
-| Browser PWA BFF        | `/api/browser/v1`, same-origin Browser WS at the Gateway                 | BFF session cookie (`local_password` and/or `OwlAuth`); exact Origin on WS and mutations; CSRF on writes       |
+| Browser PWA BFF        | `/api/browser/v1`, same-origin Browser WS at the Gateway                 | Exact Origin on WS and all mutations; BFF session cookie and session-bound CSRF on authenticated writes        |
 | Machine/Agent API      | `/api/machine/v1`, outbound Machine WS at the Gateway                    | Route-specific Machine Credential, Agent Credential, Scoped PAT (`all`), or route-specific one-time setup code |
 | Server-side Remote MCP | `POST /api/mcp/v1`                                                       | [OAuth access token, Scoped PAT, or Agent Credential](#bearer-admission)                                       |
 | MCP OAuth facade       | `/.well-known/oauth-*`, `/api/oauth/v1/*`, `{base_path}/oauth/authorize` | [OAuth metadata and client endpoints; BFF session for consent](#oauth-21-for-remote-mcp)                       |

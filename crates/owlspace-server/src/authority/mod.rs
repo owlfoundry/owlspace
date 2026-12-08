@@ -6,6 +6,7 @@
 use std::{future::Future, pin::Pin, sync::Arc};
 
 pub use authorize::{AuthorizedHuman, Authorizer, OrgAction, WorkspaceAction};
+pub(crate) use authorize::{WorkspaceAdmission, workspace_authority_sql};
 pub use invites::{InviteBounds, InviteMint, InviteRedemption, MintedInvite};
 pub use membership::{GroupChange, WorkspaceLifecycle};
 use owlspace_types::TenancyMode;
@@ -127,6 +128,7 @@ text_enum! {
 mod authorize;
 mod invites;
 mod membership;
+pub(crate) use membership::{ensure_other_org_owner, org_role, put_org_member};
 mod records;
 
 /// Future returned by a transaction-local policy or lifecycle hook.
@@ -393,7 +395,7 @@ impl Authority {
         Authorizer::new(self.tenancy)
     }
 
-    async fn lock_org(&self, db: &mut PgConnection, org: Uuid) -> Result<()> {
+    pub(crate) async fn lock_org(&self, db: &mut PgConnection, org: Uuid) -> Result<()> {
         sqlx::query_scalar::<_, Uuid>(
             "SELECT id FROM organizations WHERE id = $1 AND (kind = 'fixed') = $2 FOR UPDATE",
         )
@@ -403,6 +405,23 @@ impl Authority {
         .await?
         .ok_or(AuthorityError::Denied)?;
         Ok(())
+    }
+
+    pub(crate) async fn admit_local_member(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        org: Uuid,
+        account: Uuid,
+    ) -> Result<()> {
+        lock_accounts(tx, &[account]).await?;
+        self.lock_org(tx, org).await?;
+        let limits = self.write_limits(tx, org).await?;
+        check_seat(tx, org, limits).await?;
+        put_org_member(tx, org, account, OrgRole::Member).await
+    }
+
+    pub(crate) async fn check_write_access(&self, db: &mut PgConnection, org: Uuid) -> Result<()> {
+        self.quota.check_write_access(db, org).await
     }
 
     async fn write_limits(&self, db: &mut PgConnection, org: Uuid) -> Result<AuthorityLimits> {
@@ -419,7 +438,7 @@ fn name(input: &str) -> Result<&str> {
     Ok(input)
 }
 
-async fn active_account(db: &mut PgConnection, account: Uuid) -> Result<()> {
+pub(crate) async fn active_account(db: &mut PgConnection, account: Uuid) -> Result<()> {
     let active: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM accounts WHERE id = $1 AND status = 'active')",
     )
@@ -432,7 +451,7 @@ async fn active_account(db: &mut PgConnection, account: Uuid) -> Result<()> {
     Ok(())
 }
 
-async fn lock_accounts(db: &mut PgConnection, accounts: &[Uuid]) -> Result<()> {
+pub(crate) async fn lock_accounts(db: &mut PgConnection, accounts: &[Uuid]) -> Result<()> {
     sqlx::query("SELECT id FROM accounts WHERE id = ANY($1) ORDER BY id FOR UPDATE")
         .bind(accounts)
         .fetch_all(db)
@@ -440,7 +459,7 @@ async fn lock_accounts(db: &mut PgConnection, accounts: &[Uuid]) -> Result<()> {
     Ok(())
 }
 
-async fn lock_workspace(db: &mut PgConnection, scope: WorkspaceScope) -> Result<()> {
+pub(crate) async fn lock_workspace(db: &mut PgConnection, scope: WorkspaceScope) -> Result<()> {
     sqlx::query_scalar::<_, Uuid>(
         "SELECT id FROM workspaces WHERE organization_id = $1 AND id = $2 FOR UPDATE",
     )

@@ -59,11 +59,12 @@ docker-build: ## Build and smoke-test the local owlspace-server container image
 	docker build --tag owlspace-server:local .
 	scripts/docker/smoke-server-image.sh owlspace-server:local 0.0.0-dev
 
-openapi: ## Export deterministic Browser, Machine, and Internal OpenAPI 3.1 documents
+openapi: ## Export deterministic Browser, Machine, Internal, and Webhook OpenAPI 3.1 documents
 	@mkdir -p target/openapi
 	cargo run --quiet --locked --package owlspace-types --bin export-openapi -- browser target/openapi/browser.json
 	cargo run --quiet --locked --package owlspace-types --bin export-openapi -- machine target/openapi/machine.json
 	cargo run --quiet --locked --package owlspace-types --bin export-openapi -- internal target/openapi/internal.json
+	cargo run --quiet --locked --package owlspace-types --bin export-openapi -- webhook target/openapi/webhook.json
 
 contracts: openapi ## Regenerate TypeScript API contracts for web/ and deploy/cloudflare/worker/
 	node crates/owlspace-server/web/scripts/generate-contracts.mjs --write

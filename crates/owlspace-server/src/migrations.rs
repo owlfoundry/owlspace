@@ -39,6 +39,9 @@ pub enum MigrationError {
     /// A required database setting was missing, empty, or unreadable.
     #[error(transparent)]
     Config(#[from] ConfigError),
+    /// Human authentication could not initialize or complete its operator action.
+    #[error(transparent)]
+    Auth(#[from] crate::auth::AuthError),
     /// An invalid PostgreSQL URL was supplied.
     #[error("{0} must contain a valid PostgreSQL URL")]
     InvalidDatabaseUrl(&'static str),
