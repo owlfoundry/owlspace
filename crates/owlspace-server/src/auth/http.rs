@@ -40,18 +40,23 @@ where
     AuthService: FromRef<S>,
 {
     type Rejection = AuthError;
-    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self> {
+    fn from_request_parts(
+        parts: &mut Parts,
+        state: &S,
+    ) -> impl Future<Output = Result<Self>> + Send {
         let service = AuthService::from_ref(state);
         let mut origins = parts.headers.get_all(header::ORIGIN).iter();
-        if origins
-            .next()
-            .is_some_and(|origin| origin.as_bytes() == service.origin.as_bytes())
-            && origins.next().is_none()
-        {
-            Ok(Self)
-        } else {
-            Err(AuthError::BrowserProof)
-        }
+        std::future::ready(
+            if origins
+                .next()
+                .is_some_and(|origin| origin.as_bytes() == service.origin.as_bytes())
+                && origins.next().is_none()
+            {
+                Ok(Self)
+            } else {
+                Err(AuthError::BrowserProof)
+            },
+        )
     }
 }
 
