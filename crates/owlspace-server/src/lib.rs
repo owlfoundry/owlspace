@@ -157,6 +157,13 @@ impl ServerBuilder {
         self
     }
 
+    /// Initialize deployment policy in the Organization creation transaction, before quota checks.
+    #[must_use]
+    pub fn with_organization_created(mut self, hook: impl authority::OrganizationCreated) -> Self {
+        self.authority = self.authority.with_organization_created(hook);
+        self
+    }
+
     /// Mount a Core-only extension. Its handlers can extract the shared BFF session and proof.
     #[must_use]
     pub fn with_extension_routes(

@@ -82,7 +82,6 @@ impl Authority {
         {
             return Err(AuthorityError::Denied);
         }
-        ensure_team_membership(tx, org).await?;
         if role == Some(OrgRole::Owner) && current.is_none() {
             return Err(AuthorityError::Denied);
         }
@@ -323,20 +322,6 @@ impl Authority {
         lock_workspace(tx, scope).await?;
         self.authorizer().workspace(tx, caller, scope, action).await
     }
-}
-
-pub(super) async fn ensure_team_membership(db: &mut PgConnection, org: Uuid) -> Result<()> {
-    let personal: bool =
-        sqlx::query_scalar("SELECT kind = 'personal' FROM organizations WHERE id = $1")
-            .bind(org)
-            .fetch_one(db)
-            .await?;
-    if personal {
-        return Err(AuthorityError::Invalid(
-            "personal Organizations have only their owner",
-        ));
-    }
-    Ok(())
 }
 
 pub(crate) async fn org_role(

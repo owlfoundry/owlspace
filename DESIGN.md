@@ -88,7 +88,7 @@ The React primitives in [`site/src/components/ui/`](site/src/components/ui/) tak
 | Command palette | `min(560px, viewport minus 32px)` dialog. Place search above results, group actions by scope, show shortcuts beside labels. `Cmd/Ctrl+K` opens it; arrows select, Enter activates, Escape restores focus.                                                                                                                             |
 | Toast           | `320px` target width, `12px` padding, one sentence and optional recovery action. Announce routine confirmation politely; keep actionable failures available inline after the toast disappears.                                                                                                                                        |
 
-An open **Blocking Gate** has a `2px` amber leading rule, warning surface, named decision owner, a question, and explicit resolution. Put the question and action in Card detail and the inbox; show a short amber cue on the Board. Keep a waiting dependency neutral and name the prerequisite. The [handoff contract](spec/04-kanban-state-machine-and-handoffs.md#human-notifications-and-gates) owns legal destinations and the authority to resolve.
+An open **Blocking Gate** has a `2px` amber leading rule, warning surface, named decision owner, a question, and explicit resolution. Put the question and action in Card detail and the inbox; show a short amber cue on the Board. Keep a waiting dependency neutral and name the prerequisite. The [handoff contract](spec/04-kanban-state-machine-and-handoffs.md#notifications-and-blocking-gates) owns legal destinations and the authority to resolve.
 
 ### Empty, loading, and error states
 

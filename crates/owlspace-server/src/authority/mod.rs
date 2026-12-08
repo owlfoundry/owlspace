@@ -33,8 +33,6 @@ pub enum AuthorityError {
     Tenancy,
     #[error("fixed organization is already initialized")]
     AlreadyBootstrapped,
-    #[error("account already has a personal organization")]
-    PersonalOrganizationExists,
     #[error("organization must retain an active owner")]
     LastOrgOwner,
     #[error("invalid, expired, revoked or exhausted invite")]
@@ -86,13 +84,6 @@ impl InviteScope {
             Self::Workspace(scope) => (scope.organization_id, Some(scope.workspace_id)),
         }
     }
-}
-
-/// Organization kind selectable by a multi-Organization deployment.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum OrganizationKind {
-    Personal,
-    Team,
 }
 
 /// A persisted Organization and its built-in default Workspace.
@@ -282,34 +273,22 @@ impl Authority {
         self.create(tx, account, organization_name, "fixed").await
     }
 
-    /// Create a team Organization or the human's one personal Organization.
+    /// Create a team Organization and its default Workspace.
     ///
     /// # Errors
-    /// Rejects the wrong tenancy mode, duplicate personal scope, or inactive account.
+    /// Rejects the wrong tenancy mode or an inactive account.
     pub async fn create_organization(
         &self,
         tx: &mut Transaction<'_, Postgres>,
         caller: HumanCaller,
         organization_name: &str,
-        kind: OrganizationKind,
     ) -> Result<Organization> {
         if self.tenancy != TenancyMode::MultiOrganization {
             return Err(AuthorityError::Tenancy);
         }
         lock_accounts(tx, &[caller.account_id]).await?;
         active_account(tx, caller.account_id).await?;
-        let kind = match kind {
-            OrganizationKind::Personal => {
-                let exists: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM organizations WHERE kind = 'personal' AND personal_owner_account_id = $1)")
-                    .bind(caller.account_id).fetch_one(&mut **tx).await?;
-                if exists {
-                    return Err(AuthorityError::PersonalOrganizationExists);
-                }
-                "personal"
-            }
-            OrganizationKind::Team => "team",
-        };
-        self.create(tx, caller.account_id, organization_name, kind)
+        self.create(tx, caller.account_id, organization_name, "team")
             .await
     }
 
@@ -324,9 +303,9 @@ impl Authority {
             organization_id: Uuid::new_v4(),
             workspace_id: Uuid::new_v4(),
         };
-        sqlx::query("INSERT INTO organizations (id, kind, name, personal_owner_account_id, default_workspace_id) VALUES ($1, $2, $3, $4, $5)")
+        sqlx::query("INSERT INTO organizations (id, kind, name, default_workspace_id) VALUES ($1, $2, $3, $4)")
             .bind(scope.organization_id).bind(kind).bind(name(organization_name)?)
-            .bind((kind == "personal").then_some(account)).bind(scope.workspace_id)
+            .bind(scope.workspace_id)
             .execute(&mut *db).await?;
         let organization = Organization {
             organization_id: scope.organization_id,

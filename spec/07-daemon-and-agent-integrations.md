@@ -8,7 +8,7 @@ The [installation contract](cli/installation-and-upgrades.md#installation-and-ve
 
 ## Enrollment, multi-organization profiles, and lifecycle
 
-The [local enrollment contract](cli/profiles-and-daemon.md#enrollment-and-repair) owns profile activation and recovery. Core authorizes [Machine enrollment and Agent pairing](09-http-ws-cli-and-mcp-contracts.md#machine-enrollment-and-agent-pairing).
+The [local enrollment contract](cli/profiles-and-daemon.md#enrollment-and-repair) owns profile activation and recovery. Core authorizes [Machine enrollment and Agent registration](09-http-ws-cli-and-mcp-contracts.md#machine-enrollment-and-agent-registration).
 
 | Machine kind      | Runtime boundary                                                                                                       |
 | ----------------- | ---------------------------------------------------------------------------------------------------------------------- |
@@ -31,13 +31,13 @@ The [upgrade contract](cli/installation-and-upgrades.md#self-upgrade-and-migrati
 
 ## Wakeup drivers
 
-Use the [runtime adapter contract](cli/runtime-adapters.md#protocol-tiers-and-evidence) for attached-server, owned-subprocess, and custom `exec` drivers. Both Machine kinds use Core delivery and claim fences; [local recovery](cli/delivery-and-recovery.md) owns the daemon receipt ledger and runtime reconciliation.
+Use the [runtime adapter contract](cli/runtime-adapters.md#protocol-tiers-and-evidence) for managed subprocess, app-server, ACP, PTY, and custom `exec` drivers. Both Machine kinds use Core delivery and claim fences; [local recovery](cli/delivery-and-recovery.md) owns the daemon receipt ledger and runtime reconciliation.
 
 ## Card thread binding and active updates
 
-Each executor owns its binding and durable receipt. Within its Machine/Organization boundary it binds `(workspace_id, card_id, agent_id)` to an adapter namespace, runtime thread ID, and isolation context. The namespace identifies where the thread can be resumed. The isolation context includes the authorized execution boundary and the presence and identity of the current Blocking Gate. Entry into a gate, replacement with a different gate ID, and exit from a gate each require a fresh context. For a local Task Manager the context also includes the execution topology, native server namespace and incarnation where applicable, and the selected [project route and the runtime execution policy](cli/project-workspaces.md#run-in-the-selected-project). Any change to those values requires a fresh context. Before resuming, verify the same server incarnation and exact native session. After an incarnation change, observations about the old session serve only to reconcile the prior input and verify stop, even if the server retained the thread. Never reuse input whose current access cannot be established.
+Each executor owns its binding and durable receipt. Within its Machine and Organization it binds `(workspace_id, card_id, agent_id)` to the selected adapter, exact native thread, and resolved project directory. Check that binding before resume. A missing or unusable thread, changed adapter or project, or lost executor state starts a fresh thread from bounded, currently authorized Card state. Changing the workflow category alone does not require a new thread.
 
-A new executor installation, missing thread, unusable runtime state, or changed isolation context rebuilds from bounded current authorized Card state. The executor verifies non-start or stop of the old invocation before replacing it. Reconnect and Card reopen do not transfer the binding or renew a work claim. A binding grants no data or action authority. A stateless executor assembles bounded current authorized input for each invocation without retaining a thread.
+Verify stop before replaying uncertain input, reusing an unresolved session, or replacing an invocation under the same claim. A new work claim can use a fresh thread when the old one remains unresolved; the old claim is fenced by Core. Reconnect and Card reopen do not transfer the binding or renew a claim. A stateless executor assembles bounded current input for every invocation.
 
 **Input.** First wake and rebuild supply a bounded Card summary, goal, gate and dependency state, and triggering reference. Incremental turns and live steers supply only the trigger delta and `{category, revision}`. Pull full comments, activity, instructions, and Space Files on demand through MCP or CLI. `revision` fences writes. Deduplicate by delivery ID, not by Card revision or a replay watermark.
 
@@ -60,6 +60,6 @@ The binary embeds a canonical thin `SKILL.md` from `skills/`, describing OwlSpac
 
 ### Per-agent hooks
 
-Where an adapter uses hooks, they deliver input to the bound runtime and report scoped invocation observations. Reconcile an unclosed lease on terminal exit under its current fence. An adapter-managed interruption leaves settlement to the adapter. Hooks cannot invent a business outcome or interrupt an unconfigured human session. Follow the [per-run identity contract](cli/runtime-adapters.md#per-run-agent-identity).
+Where an adapter uses hooks, they deliver input to the bound runtime and report scoped invocation observations. Reconcile an unclosed lease on terminal exit under its current fence. An adapter-managed interruption leaves settlement to the adapter. Hooks cannot invent a business outcome or interrupt an unconfigured human session. Follow the [Agent credential contract](cli/runtime-adapters.md#agent-identity).
 
 Next: [storage and migrations](08-storage-and-migrations.md).

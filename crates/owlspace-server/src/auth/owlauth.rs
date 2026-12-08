@@ -21,7 +21,9 @@ use super::{
     session::{NewSession, SessionLive, VerifiedSession, disable_account, revoke_sessions},
 };
 use crate::{
-    authority::{Authority, AuthorityError, OrgRole, lock_accounts, put_org_member},
+    authority::{
+        Authority, AuthorityError, HumanCaller, OrgRole, StepUp, lock_accounts, put_org_member,
+    },
     config::{ConfigError, SecretSource, SecretValue, ServerConfig},
 };
 
@@ -561,6 +563,18 @@ impl AuthService {
             .bind(account)
             .execute(&mut *tx)
             .await?;
+            if self.tenancy == TenancyMode::MultiOrganization {
+                self.authority
+                    .create_organization(
+                        &mut tx,
+                        HumanCaller {
+                            account_id: account,
+                            step_up: StepUp::Absent,
+                        },
+                        name,
+                    )
+                    .await?;
+            }
             account
         };
         record_projection(&mut tx, provider, subject, profile.revision, false).await?;

@@ -28,17 +28,17 @@ stateDiagram-v2
     cancelled --> backlog
 ```
 
-| Category    | Meaning                                                          |
-| ----------- | ---------------------------------------------------------------- |
-| `backlog`   | Planned work; no automatic run                                   |
-| `ready`     | Eligible for dispatch once prerequisites and policy permit       |
-| `active`    | One current work claim                                           |
-| `blocked`   | A Blocking Gate is open; automation for the Card is paused       |
-| `review`    | Work submitted for review under the Board's workflow             |
-| `done`      | Work complete; terminal state that satisfies dependencies        |
-| `cancelled` | Work abandoned; terminal state that satisfies dependencies       |
+| Category    | Meaning                                                             |
+| ----------- | ------------------------------------------------------------------- |
+| `backlog`   | Planned work; no automatic run                                      |
+| `ready`     | Eligible for dispatch once prerequisites and policy permit          |
+| `active`    | One current work claim                                              |
+| `blocked`   | Waiting on a blocker or decision; automatic work dispatch is paused |
+| `review`    | Work submitted for review under the Board's workflow                |
+| `done`      | Work complete; terminal state that satisfies dependencies           |
+| `cancelled` | Work abandoned; terminal state that satisfies dependencies          |
 
-The diagram shows category transitions; same-category moves support custom Column workflows. Humans act under their current grants. Agents act under their current grants and supply the current work fence for actions that require an active claim. Every exit from `active` ends its work claim and invalidates its `run_fence`. Exiting `blocked`, including `blocked -> cancelled`, is a [human-only gate resolution](#human-notifications-and-gates).
+The diagram shows category transitions; same-category moves support custom Column workflows. Human and Agent colleagues use the same `CardWrite` permission and current Card `revision` for normal workflow moves through the PWA, CLI, or MCP under each surface’s credentials. Agents supply the current work fence for actions that require an active claim. Every exit from `active` ends its work claim and invalidates its `run_fence`. A normal move from `blocked` to `ready`, `backlog`, or `cancelled` closes the open gate in the same transaction.
 
 Follow-up work after `done` normally uses a new linked Card. Reopening `done` or `cancelled` returns the Card to `backlog`; moving it to `ready` is a separate decision. Moving either `ready` or `review` to `active` requires a fresh work claim, the current Card `revision`, and satisfied dependencies. Authorized humans and Agents may claim; to request dispatch from `review`, move the Card to `ready` instead.
 
@@ -50,11 +50,9 @@ An authorized Agent with registered `work` support can self-claim from `ready` o
 
 Changing or removing the execution Agent while `active` returns the Card to `ready` and fences the old claim in the same transaction. Adding or removing non-executing collaborators advances `revision` without changing the work fence or eligibility generation. [Direct dispatch](05-event-bus-wakeup-and-loop-guard.md#direct-deterministic-dispatch) targets the selected execution Agent.
 
-### Work claims and abandonment
+### Work claims and execution status
 
-If the prior invocation cannot be verified stopped (including when its executor is unreachable), an [authorized human](03-identity-permissions-and-privacy.md) can explicitly **Abandon/Fence** the active Agent work claim. Show stop evidence when available. Require the human to confirm that the prior invocation was not proven stopped and that external effects may still occur. Require the current Card `revision` and exact work fence. In one transaction close the claim as abandoned, invalidate `run_fence`, move the Card `active -> ready`, advance revision and eligibility generation, and commit audit, activity, and event records. Record that the Card requires explicit human redispatch. Reject a stale request without changing the newer claim. An identical operation replay observes the original settlement.
-
-Abandonment never sends or acknowledges a runtime kill. It retains the prior execution observation, records that stop was unproven, and does not auto-dispatch a replacement as part of the operation. The [dispatch contract](05-event-bus-wakeup-and-loop-guard.md#direct-deterministic-dispatch) owns how the Card resumes work. The old invocation remains unresolved until reconciled; do not replay its input or reuse its session while it can still run. Old renewals, fenced writes, and results cannot change the successor. Abandonment does not revoke the Agent registration or unrelated permissions. This human action does not open a Blocking Gate; unrelated attention or automation leases settle independently.
+Card workflow state and Agent task execution state are independent. The latter reports what the executor observed and never gates a workflow transition. An authorized move of a stuck Card out of `active` closes and fences the current work claim, advances the Card revision, and records the move normally. Moving to `ready` creates a new eligibility generation and can dispatch under the normal rules. A workflow move does not prove the old invocation stopped or undo its external effects. A stale claim cannot renew, settle, or apply fenced changes to the successor.
 
 ## Dependencies and revisions
 
@@ -67,18 +65,18 @@ Abandonment never sends or acknowledges a runtime kill. It retains the prior exe
   - Downstream `done` and `cancelled` Cards remain unchanged (clients may surface a passive indicator that a prerequisite was reopened).
 - Rotate the eligibility generation when a Card enters `ready`, changes or loses its execution Agent, or while `ready` changes whether its prerequisites are satisfied. Rotate once for each such transaction. Satisfying the dependency gate emits an eligibility event for each newly eligible `ready` Card with its current generation. A dependency-blocked `ready` Card has no automatic Blocking Gate.
 
-## Human notifications and gates
+## Notifications and Blocking Gates
 
-| Mode           | Effect                                                                                                                                                                            |
-| -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `non_blocking` | Completion, review, or FYI signal; creates an inbox item without pausing automation. Dependencies still follow the Card category.                                                 |
-| `blocking`     | Request a decision, approval, or intervention. Move eligible work to the Board's `blocked` Column, open one Blocking Gate, and supersede Card-bound runs in the same transaction. |
+| Mode           | Effect                                                                                                                                                |
+| -------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `non_blocking` | Completion, review, or FYI signal; creates an inbox item without pausing automation. Dependencies still follow the Card category.                     |
+| `blocking`     | Request a decision, approval, or intervention. Move eligible work to the Board's `blocked` Column and open one Blocking Gate in the same transaction. |
 
-Opening a Blocking Gate supersedes the existing runs bound to the Card and invalidates their leases and any work fence. While the gate is open, only [explicit human-requested clarification](05-event-bus-wakeup-and-loop-guard.md#card-attention-and-steering-wakeups) can start a Card-bound Agent run. Agents may read and comment on the gated Card under current grants; all other Agent mutations on that Card are barred. Other resources remain governed by their own grants and operation fences.
+A Blocking Gate pauses automatic work dispatch. Any human or Agent with `CardWrite` can open or resolve a gate at the current Card `revision` through the PWA, CLI, or MCP under the surface’s credential rules. Entering `blocked` from `active` ends the current claim under the normal transition rule.
 
-Send one inbox item per visible human assignee. If none can see the Card, use visible human Board or Workspace admins who can resolve the gate. An Agent cannot substitute for a human recipient, and routing grants no Card visibility.
+Resolution moves the Card to `ready`, `backlog`, or `cancelled` and closes the current gate atomically. If supplied, an expected gate ID must match the open gate. Record the actor (`member` or `agent`) and any resolution note in `card_activity`. Returning to `ready` requires satisfied dependencies; the [Loop Guard](05-event-bus-wakeup-and-loop-guard.md#loop-guard) governs any resulting automatic dispatch.
 
-An authorized human resolves a Blocking Gate through the BFF against its ID and current Card revision, records the decision, and returns the Card to `ready`, `backlog`, or `cancelled` in the same transaction. A return to `ready` requires satisfied dependencies; the [Loop Guard](05-event-bus-wakeup-and-loop-guard.md#loop-guard) governs any resulting automatic dispatch. A `non_blocking` notification can accompany `done` so downstream work runs while a human reads the handoff.
+Route one PWA inbox item to each visible human assignee, falling back to visible human Board or Workspace admins with `CardWrite` if none can see the Card. Agents can learn about blockers through normal [`@Agent` mentions](05-event-bus-wakeup-and-loop-guard.md#card-attention-and-steering-wakeups) or authorized [event triggers](05-event-bus-wakeup-and-loop-guard.md#event-triggers). Routing grants no Card visibility. A `non_blocking` notification can accompany `done` so downstream work runs while a human reads the handoff.
 
 ## Handoffs, comments, and artifacts
 
