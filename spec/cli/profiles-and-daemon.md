@@ -1,0 +1,31 @@
+# Profiles and daemon
+
+One daemon per OS user serves all configured Organizations. A profile connects one deployment and Organization to a local Machine and keeps its own credentials, bindings, and delivery ledger. The daemon discovers harnesses and optionally [local projects](project-workspaces.md) at startup and reload. PWA policy changes reach the running service through binding sync.
+
+| Scope   | What it owns                                                                                                            |
+| ------- | ----------------------------------------------------------------------------------------------------------------------- |
+| Daemon  | User service, private local IPC, and shared runtime capacity                                                            |
+| Profile | Canonical origin, immutable Organization ID, unique local alias, `machine_id`, Machine credential, bindings, and ledger |
+| Agent   | Own credential scoped to the profile, Workspace, and Agent registration                                                 |
+
+Machine credentials and state do not cross profiles. A bad profile or unavailable credential store does not block the others.
+
+## Enrollment and repair
+
+1. Inspect the [setup code](../09-http-ws-cli-and-mcp-contracts.md#machine-enrollment-and-agent-pairing) without consuming it. Verify the Organization, available profile alias, and credential-store writability. Keep the non-secret `setup_id` and intended Machine ID available for repair across restarts. Accept the code by hidden prompt or stdin.
+2. Redeem for that Organization with a stable `machine_id`. Store the credential without silent plaintext fallback, atomically save the profile, and reload the running daemon over IPC. If reload fails, keep the profile and report that activation is pending.
+3. On a lost response or credential-store failure after redemption, print the non-secret `setup_id` and use the PWA to verify and repair. If the credential already reached the store, finish saving the profile without another redemption. Otherwise, an unused code can be retried with the same Machine ID; a consumed code cannot recover the secret. Use explicit credential repair, not implicit rotation. Agent pairing uses the same setup recovery path and verifies its approved Workspace, Machine, and Agent.
+
+Attaching or detaching Workspaces in the same Organization reuses the profile. Register a different Organization as a separate profile, even at the same origin. A revoked credential halts affected admission and uses the repair flow; changing an alias does not change its identity or credential.
+
+## Daemon and local control
+
+Use a per-user supervisor (launchd LaunchAgent, systemd user service, or Windows per-user scheduled task) or run `owlspace daemon` in the foreground. An unconfigured daemon stays idle without outbound connections, including update checks. Prevent concurrent daemon instances for the same OS user even across starts and upgrades. Give the service the same configuration and credential references as the foreground process; if a platform credential store is unavailable for a service, report that condition and offer foreground operation or explicitly configured access-restricted storage.
+
+Use a Unix socket with mode `0600` on macOS/Linux or a named pipe with a user-only Windows ACL; open no network listener for service control. Negotiate IPC compatibility before control requests; reject unknown versions without applying mutations. Do not put bearer credentials, Card payloads, or transcripts in the control protocol. `start` confirms ready IPC; `stop` and `restart` follow [drain](installation-and-upgrades.md#drain-and-service-control). `reload` validates each changed profile before replacing its configuration, preserves unaffected carriers, and returns per-profile outcomes. Report failed reloads and which configuration remains active. The shell running the command is not the service's configuration authority.
+
+## Binding reconciliation
+
+Fetch bindings, discovery and unmapped policy, authorized Organization and Workspace slugs, shared mapping IDs, Workspace defaults, and execution trust in one versioned Machine snapshot at startup, on explicit reload, and on reconnect, and once immediately after the first carrier becomes routable. The post-open read closes the race between taking the initial snapshot and establishing a route for invalidations. Keep one outbound WebSocket carrier per bound Workspace. Each daemon process uses a fresh `generation`; Core advances the `connection_epoch` on carrier admission independently of that generation. Reconnect with bounded backoff and discard older snapshots. Apply updates as a set: hot-apply project shares, defaults, and [execution trust](runtime-adapters.md#execution-trust), close removed carriers, and stop admission for removed bindings. Recheck the applied policy and route before new input. Before scanning, confirm that both `allow_machine_project_discovery` and `project_discovery_enabled` permit discovery for this profile. A local `--no-project-discovery` enrollment option or profile setting disables scans and discovered uploads regardless of Core policy. Evaluate profiles independently; do not reuse another profile's scan to publish into a disabled profile. Apply disablement before acknowledging the binding version: stop scanning, discard queued discovery uploads, and stop using cleared mappings. Enabled profiles publish changed metadata, never local history contents. Local opt-out withdraws this profile's discovered entries with a metadata-only catalog update when online; manual registrations and the greenfield root remain available.
+
+On [versioned invalidation](../09-http-ws-cli-and-mcp-contracts.md#shared-gatewaycore-contract), use a single coalescing refresh per profile. Acknowledge a version only after reconciling a snapshot at least that new. Retry unapplied snapshots with bounded backoff, and repeat an already applied acknowledgment when the current carrier redelivers it. An idle connected profile does not poll Core; when a valid profile has zero current bindings and no carrier, discover the first binding with backoff. A revoked credential stops retries until repaired. Detached work and claims follow the [recovery contract](delivery-and-recovery.md).

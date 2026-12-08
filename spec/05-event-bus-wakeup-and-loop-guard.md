@@ -8,6 +8,8 @@ Replay reads after an opaque principal- and scope-bound cursor in sequence order
 
 Subject to [Loop Guard](#loop-guard) admission, the Core reserves one direct `work` delivery for the selected [execution Agent](04-kanban-state-machine-and-handoffs.md#assignment-and-work-ownership) when a Card becomes eligible in `ready`, when it selects an execution Agent while eligible, or on authorized explicit dispatch. An explicit dispatch selects its target, adding the Agent to the assignees if needed under current assignment authority, and records the caller as authorizer. Reservation and claim check the current eligibility generation, dependencies, the recorded authorizer's Card and dispatch grants, and the target's work grants. Claiming the reservation atomically moves `ready -> active` and creates the `work_claim` and `run_fence`.
 
+A Card marked for explicit human redispatch by [Abandon/Fence](04-kanban-state-machine-and-handoffs.md#work-claims-and-abandonment) cannot auto-dispatch or acquire another work claim before an authorized human explicitly dispatches it. Selection, dependency changes, eligibility rotation, and automation cannot clear this requirement. A successful explicit dispatch clears it in the same transaction that reserves fresh work under normal gates. A human can still move the Card to a non-work category normally.
+
 An eligible Card with no selected execution Agent does not auto-dispatch. The Board prompts for selection; an authorized caller may explicitly dispatch or `@Agent` for attention. The `card.ready_unassigned` event means newly eligible with zero assignees, not merely no execution Agent. If a governing grant is revoked, leave the Card available for explicit reassignment.
 
 Proxy Agent alerts (`purpose = notification`) also route directly to their configured target. The human who configured the route is the authorizer. Verify current consent and the scope of delegated alert fields. Notification reservations grant no Card claim and skip work eligibility checks.
@@ -92,9 +94,9 @@ The principal authorizing the active configuration revision is the firing author
 
 **Ordered candidate fallback:** When firing a `schedule_run` or `trigger_run`, walk `target_agent_ids` strictly sequentially (`candidate_index = 0, 1, ...`) so at most one candidate is ever live for the run:
 
-- Advance to the next candidate only when the current candidate is unavailable **before execution starts**: no active Machine WS carrier (for `local_daemon` or external WS `managed_service`), revoked grant, missing registered `automation` support, per-target rate limit or cooldown, `ManagedAgentExecutor::check_availability(...)` returning `Unavailable(reason)` (invoked asynchronously by `DrainWorker` / due-job dispatch strictly outside Workspace-locked firing transactions so wrappers preserve `organizations -> workspaces` lock order), or Gateway `410 not_connected` prior to any Machine receipt acknowledgement.
-- Once a candidate acknowledges a durable receipt or claims the run, lock run ownership to that candidate; mid-execution timeouts or errors fail the run normally and never blindly fail over to a second candidate (preventing duplicate card splits or double dispatch).
-- If every candidate in `target_agent_ids` is unavailable before execution, complete the firing as `skipped_no_available_target` without waking any Agent, without counting toward the schedule consecutive-failure circuit breaker, and without opening a Blocking Gate.
+- A candidate is unavailable before dispatch if a WS-routed Machine has no active carrier, the candidate lacks a live grant or registered `automation` support, it is rate-limited or in cooldown, or its managed executor returns `Unavailable`. For wrapper-managed execution, use `ManagedAgentExecutor::check_availability(...)` asynchronously during dispatch by `DrainWorker` or due jobs, outside the Workspace-locked firing transaction, preserving the `organizations -> workspaces` lock order. A wrapper-managed executor does not require a WS carrier. Once dispatch is offered, Gateway `410 not_connected` proves only the addressed send could not reach a carrier. A valid `not_accepted` closes only its matching attempt under the delivery fence. A later refusal cannot erase an earlier uncertain send.
+- Before advancing, account for every prior live attempt. Require positive evidence that it did not durably accept or claim work, or that it was fenced before it could accept or start. Serialize the check, invalidation, and candidate advance with claim admission. A receipt already acknowledged by Core or a claim already acquired pins that candidate. A matching refusal closes an attempt with neither; a later local receipt does not reopen it. An uncertain socket write alone is neither a refusal nor proof that the daemon did not persist a receipt. When neither proof nor safe fencing is possible, retry or settle that candidate under the existing deadline; do not advance on uncertainty.
+- If every candidate is unavailable before execution, settle `skipped_no_available_target` without an Agent wakeup, a consecutive-failure count, or a Blocking Gate.
 
 A run is bound to a Card when its schedule selects `card_id` or its triggering event concerns that Card. Under the Card fence, skip firings bound to a Card with an open Blocking Gate and supersede a bound run if a gate opens before it finishes. Skipped schedule occurrences advance timing without counting as failures. Superseded automation runs cannot renew or complete; Agent operations still follow current grants, including the gated Card's read/comment-only rule. Notification delivery remains independent of the gate.
 
@@ -102,32 +104,25 @@ Both run types reuse `deliveries` with `purpose = automation`. The target claims
 
 Dead-letter delivery, expired claim deadline, expired run lease, Agent-reported failure, and revoked authority fail the current run and emit a `non_blocking` alert through the configured [notification channels](#notification-channels). Failure at firing creates a failed run without waking the Agent. Failure handling and Guard denials on these paths do not change a Card's workflow, open a Blocking Gate, or undo committed Agent actions.
 
-```mermaid
-sequenceDiagram
-    participant C as Rust Core
-    participant P as PostgreSQL
-    participant G as Thin WS Gateway
-    participant M as Machine daemon
-    participant A as Agent runtime
-    C->>P: Commit guarded delivery and any automation run
-    C->>G: Push wakeup for current epoch
-    G->>M: Forward wakeup frame
-    M->>M: Persist deduplicated receipt
-    M-->>G: Acknowledge receipt
-    G-->>C: Forward acknowledgement
-    M->>A: Hand off durable delivery
-    A->>C: Claim with Agent authority
-    C-->>A: Authorized input and claim metadata
-    A->>C: Complete with matching lease or work fence
-```
+See [northbound admission through settlement](cli/delivery-and-recovery.md#admission-through-settlement) for the delivery sequence. Managed executors follow the same claim and outcome boundaries through their own transport.
 
 ## Delivery
 
 Core checks the target Agent's [registered purpose support](07-daemon-and-agent-integrations.md#enrollment-multi-organization-profiles-and-lifecycle) at reservation and claim for both Machine kinds.
 
 - Deduplicate each reservation by its durable source, applicable revision or direct action, and target across all four delivery purposes (`work`, `attention`, `automation`, `notification`). Reserve one live `work` wakeup per Card eligibility generation. Apply the attention coalescing rule before dispatch; freeze each delivery's input once offered. Commit the delivery with its governing decision. Work, attention, and automation runs have finite claim deadlines that survive receipt acknowledgement; the target claims once and obtains a bounded renewable run lease.
+- At reservation, freeze the logical Board route: the Card's owning Board, the configured Board anchor when there is no Card, or the Workspace default for unanchored automation. For `local_daemon`, also freeze the first [logical project selection](cli/project-workspaces.md#select-or-generate-a-project) or greenfield mode. At claim, validate the frozen logical route under the governing Workspace and workflow fences, using the [applied binding version](09-http-ws-cli-and-mcp-contracts.md#agent-wakeup-and-claim) for local routes. A managed executor has no local project requirement. If the Board or effective route changes before claim, supersede the old reservation; do not claim it under the new route. Reevaluate eligible work under a fresh reservation and eligibility fence when applicable. For scoped attention or automation, use the existing supersession and source-admission rules; no route change authorizes a second firing or changes the target of an active invocation.
 - A delivery pins its target and has a stable ID, attempt generation, and bounded attempt lease. Retry transient failures with bounded backoff; dead-letter permanent or exhausted failures. Gateway `delivered` means socket write only; the Machine acknowledges a durable receipt. On repeated delivery, acknowledge the current attempt without queuing another launch. On restart, resume receipts still pending invocation; recover an ambiguous launch only with an idempotent runtime. Otherwise report the failure without a blind rerun.
+- On capacity, drain, or route failure, `not_accepted` reports that no local receipt was held at admission. Under the delivery fence, serialize refusal against receipt acknowledgment, claim, and delegated redemption. A refusal closes only its matching attempt and cannot displace an accepted or claimed attempt; a claim or redemption from a refused or superseded attempt cannot execute. A settled refusal can authorize ordered fallback only for schedule/trigger candidates when no earlier acceptance is unresolved. Direct work uses bounded same-target retry and failure policy.
 - An irrecoverable direct `work` delivery or expired claim deadline opens a Blocking Gate only while its reservation is current and unclaimed. Agent-reported work failure or work lease expiry closes the matching claim and can open a gate only for the current claim generation. Superseded failures record audit metadata without pausing newer work. `attention`, `automation`, and `notification` delivery failures follow their own non-blocking failure rules and never open a Blocking Gate.
+
+## Execution status invalidation
+
+Coalesce [execution status changes](09-http-ws-cli-and-mcp-contracts.md#board-agent-and-card-execution-status) through the existing outbox. Send standard Workspace or Board `{scope, seq}` ticks to authorized affected readers; recheck visibility at publish time. Clients refetch the authorized snapshot. Runtime payloads stay off Browser WS, and private local activity and private catalog metadata do not generate these ticks. Expiration is read-only at `fresh_until`; it schedules no wakeup or idle polling.
+
+## Binding invalidations
+
+A change to the Machine binding snapshot (bindings, effective discovery, shared mappings, unmapped policy, Workspace defaults, or execution settings) increments its Organization/Machine version and durably records it in the same transaction. Board or Card project selections stay in Core and do not expose a Machine-wide invalidation. Coalesce pending versions to the highest outstanding version. Existing [due jobs and earlier-only scheduling](10-pwa-ui-operations-and-tech-stack.md#demand-driven-scheduling-and-hibernation) drive bounded retries through an eligible current carrier. A Gateway socket write is not settlement. Clear pending work only through the version acknowledged by the Machine after snapshot application; a late ACK cannot clear a newer version. When no carrier is routable, retain the fact without scheduling a hot retry loop; reschedule on carrier admission. Detach continues to kick the affected Workspace independently.
 
 ## Loop Guard
 

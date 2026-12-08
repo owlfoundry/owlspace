@@ -50,6 +50,12 @@ An authorized Agent with registered `work` support can self-claim from `ready` o
 
 Changing or removing the execution Agent while `active` returns the Card to `ready` and fences the old claim in the same transaction. Adding or removing non-executing collaborators advances `revision` without changing the work fence or eligibility generation. [Direct dispatch](05-event-bus-wakeup-and-loop-guard.md#direct-deterministic-dispatch) targets the selected execution Agent.
 
+### Work claims and abandonment
+
+If the prior invocation cannot be verified stopped (including when its executor is unreachable), an [authorized human](03-identity-permissions-and-privacy.md) can explicitly **Abandon/Fence** the active Agent work claim. Show stop evidence when available. Require the human to confirm that the prior invocation was not proven stopped and that external effects may still occur. Require the current Card `revision` and exact work fence. In one transaction close the claim as abandoned, invalidate `run_fence`, move the Card `active -> ready`, advance revision and eligibility generation, and commit audit, activity, and event records. Record that the Card requires explicit human redispatch. Reject a stale request without changing the newer claim. An identical operation replay observes the original settlement.
+
+Abandonment never sends or acknowledges a runtime kill. It retains the prior execution observation, records that stop was unproven, and does not auto-dispatch a replacement as part of the operation. The [dispatch contract](05-event-bus-wakeup-and-loop-guard.md#direct-deterministic-dispatch) owns how the Card resumes work. The old invocation remains unresolved until reconciled; do not replay its input or reuse its session while it can still run. Old renewals, fenced writes, and results cannot change the successor. Abandonment does not revoke the Agent registration or unrelated permissions. This human action does not open a Blocking Gate; unrelated attention or automation leases settle independently.
+
 ## Dependencies and revisions
 
 - Every material Card mutation compares and increments `revision`; collection ordering also fences on its governing Board/Column revision. Return authorized conflict state. Commit history and event rows with the affected state.

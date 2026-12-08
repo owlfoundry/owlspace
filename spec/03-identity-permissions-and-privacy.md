@@ -22,7 +22,7 @@ Every human user has one internal immutable `account_id` in `accounts` (with opt
 ### Shared BFF sessions, step-up verification, and lifecycle
 
 - All authentication modes share the same opaque revocable `__Host-` session cookie (`HttpOnly; Secure; SameSite=Lax`, `Path=/`, no `Domain`) and live local account and scope checks. Browser mutations and Browser WS admission require exact `Origin`. Authenticated Browser mutations also require session-bound CSRF proof.
-- Changing Organization ownership, deleting a Workspace, disabling accounts or issuing password-reset links (`local_password` single-Organization `owner` only), issuing Scoped PATs or PAT exchange codes, approving MCP OAuth consent, and enabling Agent `allow_automation_edits` require fresh step-up verification with local session and authority rechecked at commit:
+- Changing Organization ownership, deleting a Workspace, disabling accounts or issuing password-reset links (`local_password` single-Organization `owner` only), issuing Scoped PATs or PAT exchange codes, approving MCP OAuth consent, issuing Machine enrollment or Agent pairing codes, abandoning a work claim, and enabling Agent `allow_automation_edits` require fresh step-up verification with local session and authority rechecked at commit:
   - OwlAuth sessions perform live introspection at OwlAuth `/tokens/introspect` through the Server API, pinned to the configured Application and subject.
   - `local_password` sessions require recent password confirmation (for example within 10 minutes or supplied with the action) verified against the current `password_version`.
   - Routine membership changes, Group and grant changes, `default_access` changes, and minting or revoking invites use normal session admission without step-up.
@@ -55,7 +55,7 @@ Authorized administrators mint revocable invite links (`invites`, stored as hash
 
 ## Two permission planes and RBAC evaluator
 
-All authorization checks run through one central `Authorizer` inside the active PostgreSQL transaction handle across three explicit action families—`OrgAction` (Organization administration, invites, Workspace lifecycle, Machine enrollment, billing), `WorkspaceAction` (`*Read`, `BoardWrite`, `CardWrite`, `CardComment`, `CardClaim`, `GateOpen`, human-only `GateResolve`, `FileWrite`, `AutomationWrite`, `WorkspaceManage*`), and `DispatchAction(machine_id, agent_id)`—in fixed precedence order:
+All authorization checks run through one central `Authorizer` inside the active PostgreSQL transaction handle across three explicit action families—`OrgAction` (Organization administration, invites, Workspace lifecycle, Machine enrollment, billing), `WorkspaceAction` (`*Read`, `BoardWrite`, `CardWrite`, `CardComment`, `CardClaim`, `GateOpen`, human-only `GateResolve` and `CardAbandonWork`, `FileWrite`, `AutomationWrite`, `WorkspaceManage*`), and `DispatchAction(machine_id, agent_id)`—in fixed precedence order:
 
 1. **Admission:** Verify active account, active Organization membership, any applicable local principal, and current `credential_version` / `password_version` / session revocation state.
 2. **Non-overridable ceilings:** Enforce `viewer` read-only ceiling, `agent` prohibition on human-only and BFF actions, Scoped PAT and MCP OAuth scope intersection and prohibition on BFF/step-up actions, Agent opt-in for `AutomationWrite` (`allow_automation_edits`), and fresh step-up verification on high-risk human actions.
@@ -85,8 +85,19 @@ A `member`-kind principal (human Member) and an `agent`-kind principal (Agent) u
 | PAT exchange code                    | Single redemption within 10 minutes for a [pre-authorized Scoped PAT](#scoped-pats-and-exchange-codes)                               |
 | MCP OAuth access token               | [Delegated human authority](#mcp-oauth-delegation) for the Remote MCP resource only                                                  |
 | Enrollment token                     | Single redemption within 10 minutes for the issuing human's Organization (plus optional initial Workspace bindings) and Machine kind |
+| Agent pairing code                   | Single redemption for one approved Workspace Agent on an attached Machine; no Machine or human data authority                        |
 
-Store high-entropy machine-side credentials as hashed verifiers with lookup identifiers. Local account and membership status, scope, revocation, and `credential_version` govern admission. Rate-limit enrollment; atomically consume the temporary token, bind the installation ID, and reveal the long-lived Machine Credential once in a `no-store` response. Explicit rotate or revoke advances `credential_version`, fences old operations, and enqueues kicks for all affected WS carriers across bound Workspaces; detaching a Workspace (`workspace_machines`) likewise enqueues a durable kick for that `(workspace_id, machine_id)` carrier. No credential appears in URL parameters, logs, browser storage, or event payloads.
+Store high-entropy machine-side credentials as hashed verifiers with lookup identifiers. Live account and membership status, scope, revocation, and `credential_version` govern admission. An authorized human issues a [Machine enrollment or Agent pairing code](09-http-ws-cli-and-mcp-contracts.md#machine-enrollment-and-agent-pairing) in the BFF with fresh step-up. Pairing delegates only the approved Workspace Agent under its attached Machine and current authority ceilings. A Machine Credential cannot issue or redeem Agent pairing. The authorized PWA can recover the setup disposition and registration via `setup_id`, without returning the code or credential.
+
+Explicit rotation or revocation advances `credential_version`, fences old operations, and enqueues kicks for affected WS carriers. Detaching a Workspace removes its dispatch binding and durably kicks its carrier. Keep credentials out of URLs, logs, browser storage, and events.
+
+**Abandon work claim.** `CardAbandonWork` requires current Card move and Workspace admin authority, evaluated under the Organization and Workspace rules above. Use a human BFF session with fresh step-up, exact Origin, and CSRF proof. [Abandonment](04-kanban-state-machine-and-handoffs.md#work-claims-and-abandonment) records the decision under the same transaction fence. Agent, Machine, PAT, OAuth, or dispatch authority alone cannot abandon a claim.
+
+### Local Machine project authority
+
+An Organization `owner` or `admin` sets `allow_machine_project_discovery` (default `true`) through normal BFF session admission without step-up. This Organization ceiling applies to every local Machine in the Organization. Only the Machine Owner changes `project_discovery_enabled` (default `true`); Org and Workspace administrators cannot opt a Machine back in on the Owner's behalf. The effective server policy requires both flags. A local profile may opt out as well.
+
+The Machine Owner manages manual project registration, attachment-level project sharing and path visibility, unmapped-project policy, and local execution trust. Organization and Workspace administrators retain their Workspace authority; it does not grant access to unshared catalog entries or hidden paths. [Project selection and sharing](09-http-ws-cli-and-mcp-contracts.md#local-project-catalog-and-execution-settings) leave both permission planes unchanged: Workspace permissions control data access, and Machine dispatch grants control execution targeting.
 
 ## Scoped PATs and exchange codes
 

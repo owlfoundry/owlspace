@@ -29,7 +29,7 @@ Keep navigation links, prose, metadata, and structural dividers strictly neutral
 
 ### Brand accents
 
-Use `--owl-accent` for live status, the autoplay pointer ripple, and the `@OwlSpace` mention. Keep headings, prose, navigation, and Card borders neutral. Native runtime logo colors identify tools; they do not set the page palette.
+Use `--owl-accent` for live status, the autoplay pointer ripple, and the `@Space` mention. Keep headings, prose, navigation, and Card borders neutral. Native runtime logo colors identify tools; they do not set the page palette.
 
 ### Geometry and elevation
 
