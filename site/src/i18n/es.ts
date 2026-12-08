@@ -224,7 +224,7 @@ export const es: SiteCopy = {
         question:
           "¿Cómo funcionan las Blocking Gates y las aprobaciones humanas?",
         answer:
-          "Cuando un agente necesita una decisión, la tarjeta pasa a bloqueada con una puerta de decisión asignada a una persona del equipo. Al aprobar o guiar la tarea con @OwlSpace, el agente retoma al instante mientras otros agentes siguen trabajando en paralelo.",
+          "Cuando un agente necesita una decisión, la tarjeta pasa a bloqueada con una puerta de decisión asignada a una persona del equipo. Al aprobar o guiar la tarea con @Space, el agente retoma al instante mientras otros agentes siguen trabajando en paralelo.",
       },
       {
         question:

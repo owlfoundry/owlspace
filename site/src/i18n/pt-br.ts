@@ -213,7 +213,7 @@ export const ptBr: SiteCopy = {
       {
         question: "Como funcionam as Blocking Gates e aprovações humanas?",
         answer:
-          "Quando um agente precisa de uma decisão, o cartão vai para bloqueado com uma porta de decisão atribuída a alguém do time. Assim que a pessoa aprova ou orienta com @OwlSpace, o agente retoma na hora enquanto outros agentes seguem trabalhando em paralelo.",
+          "Quando um agente precisa de uma decisão, o cartão vai para bloqueado com uma porta de decisão atribuída a alguém do time. Assim que a pessoa aprova ou orienta com @Space, o agente retoma na hora enquanto outros agentes seguem trabalhando em paralelo.",
       },
       {
         question:
