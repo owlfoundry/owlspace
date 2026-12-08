@@ -79,7 +79,7 @@ for (const code of LOCALES) {
       languageList.includes(`href="${localeMeta(locale).prefix}"`),
       `${code}: header link for ${locale}`,
     );
-  assert.match(html, /<bdi[^>]*dir="ltr"[^>]*>\s*@OwlSpace\s*<\/bdi>/, code);
+  assert.match(html, /<bdi[^>]*dir="ltr"[^>]*>\s*@Space\s*<\/bdi>/, code);
   assert.doesNotMatch(html, /@Scribe/, `${code}: unexpected mention handle`);
   const sitemapEntry = urls.find((url) =>
     url.includes(`<loc>${localeUrl(code)}</loc>`),

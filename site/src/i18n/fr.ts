@@ -230,7 +230,7 @@ export const fr: SiteCopy = {
         question:
           "Comment fonctionnent les Blocking Gates et validations humaines ?",
         answer:
-          "Lorsqu’un agent attend une décision, la carte passe en pause avec une porte de validation assignée à un membre. Dès la validation ou une consigne avec @OwlSpace, l’agent reprend aussitôt pendant que les autres poursuivent leurs cartes en parallèle.",
+          "Lorsqu’un agent attend une décision, la carte passe en pause avec une porte de validation assignée à un membre. Dès la validation ou une consigne avec @Space, l’agent reprend aussitôt pendant que les autres poursuivent leurs cartes en parallèle.",
       },
       {
         question:
