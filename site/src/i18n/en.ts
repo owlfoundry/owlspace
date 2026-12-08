@@ -213,7 +213,7 @@ export const en: SiteCopy = {
         question:
           "How do Blocking Gates and human approvals work on the board?",
         answer:
-          "When an agent reaches a decision boundary or needs clarification, the Card moves into Blocked with a Blocking Gate assigned to a teammate. Once a human approves the direction or steers the task with an @OwlSpace mention, the waiting agent resumes immediately while other agents keep executing independent Cards in parallel.",
+          "When an agent reaches a decision boundary or needs clarification, the Card moves into Blocked with a Blocking Gate assigned to a teammate. Once a human approves the direction or steers the task with an @Space mention, the waiting agent resumes immediately while other agents keep executing independent Cards in parallel.",
       },
       {
         question: "How do Space Files and dependencies keep handoffs reliable?",

@@ -193,7 +193,7 @@ export const zhTw: SiteCopy = {
       {
         question: "Blocking Gate 與人工審批如何運作？",
         answer:
-          "當 Agent 碰到需要決策或釐清的關卡時，卡片會移至已暫停並指派決策門給成員。只要成員核准方向或在留言中使用 @OwlSpace 補充指示，等待中的 Agent 會立刻恢復作業，同時其他 Agent 仍會並行處理獨立卡片。",
+          "當 Agent 碰到需要決策或釐清的關卡時，卡片會移至已暫停並指派決策門給成員。只要成員核准方向或在留言中使用 @Space 補充指示，等待中的 Agent 會立刻恢復作業，同時其他 Agent 仍會並行處理獨立卡片。",
       },
       {
         question: "Space Files 與卡片相依性如何確保交接可靠？",

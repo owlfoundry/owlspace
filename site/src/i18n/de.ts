@@ -218,7 +218,7 @@ export const de: SiteCopy = {
       {
         question: "Wie funktionieren Blocking Gates und menschliche Freigaben?",
         answer:
-          "Stößt ein Agent an eine Entscheidungsgrenze, wechselt die Karte in den Wartezustand mit einem Blocking Gate für ein Teammitglied. Nach Freigabe oder Hinweis per @OwlSpace arbeitet der Agent sofort weiter, während andere Agents parallel fortfahren.",
+          "Stößt ein Agent an eine Entscheidungsgrenze, wechselt die Karte in den Wartezustand mit einem Blocking Gate für ein Teammitglied. Nach Freigabe oder Hinweis per @Space arbeitet der Agent sofort weiter, während andere Agents parallel fortfahren.",
       },
       {
         question:

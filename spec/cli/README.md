@@ -24,7 +24,7 @@ Read progress on three independent axes: **delivery and claim** say whether Core
 
 1. **Install and enroll.** Install `owlspace`; start the user service or run `owlspace daemon`. In the PWA, generate a Machine enrollment code for the intended Organization and Workspaces, then enter it at `owlspace enroll <origin> --profile <name>`.
 2. **Pair an Agent.** Choose a discovered harness with `owlspace integrate connect --profile <name> --workspace <id>` and use the pairing code issued in the PWA. Review the selected topology and the default `yolo` execution trust. Narrow it in Machine or Agent settings if this host needs a tighter policy.
-3. **Choose a project and dispatch.** Select a project on the Board or Card in the PWA, or use the default visible `~/OwlSpace/<workspace>/<board>/`. Dispatch a real Card and watch its state. If it cannot start, follow the PWA's reason or run `owlspace doctor --profile <name> --workspace <id> --board <id> --probe`; the probe does not launch a model turn.
+3. **Choose a project and dispatch.** Use the Workspace default project, choose one on the Board, or override it on the Card. With no selection, or with no permitted mapping under the default policy, use the visible `~/opt/owlspace/<org-slug>/<workspace-slug>/` directory (see [Windows and path rules](project-workspaces.md#greenfield-directories)). Dispatch a real Card and watch its state. If it cannot start, follow the PWA's reason or run `owlspace doctor --profile <name> --workspace <id> --board <id> --probe`; the probe does not launch a model turn.
 
 ## Read the contracts
 

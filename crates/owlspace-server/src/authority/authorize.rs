@@ -1,0 +1,180 @@
+use owlspace_types::TenancyMode;
+use sqlx::{PgConnection, Postgres, Transaction};
+use uuid::Uuid;
+
+use super::{
+    AuthorityError, DefaultAccess, HumanCaller, OrgRole, Result, StepUp, WorkspaceRole,
+    WorkspaceScope,
+};
+
+/// Actions in the Organization permission plane.
+#[derive(Clone, Copy, Debug)]
+pub enum OrgAction {
+    Discover,
+    ReadUsage,
+    ManageWorkspaces,
+    DeleteWorkspace,
+    ChangeMembership,
+    ChangeOwner,
+    MintInvite(WorkspaceRole),
+    RevokeInvite,
+}
+
+/// Workspace authority. Resource-specific actions can refine data admission as targets land.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WorkspaceAction {
+    Discover,
+    Read,
+    Write,
+    ManageMembers,
+    ManagePolicy,
+    MintInvite(WorkspaceRole),
+    RevokeInvite,
+}
+
+/// Live human authority returned by the central evaluator for this transaction.
+#[derive(Clone, Copy, Debug)]
+pub struct AuthorizedHuman {
+    pub account_id: Uuid,
+    pub principal_id: Option<Uuid>,
+    pub organization_role: OrgRole,
+}
+
+impl AuthorizedHuman {
+    pub(super) const fn organization(account_id: Uuid, role: OrgRole) -> Self {
+        Self {
+            account_id,
+            principal_id: None,
+            organization_role: role,
+        }
+    }
+}
+
+/// Evaluates live scoped authority on the transaction that owns the operation.
+/// Use a READ COMMITTED transaction. Mutations must recheck under their governing
+/// account and scope locks before applying any changes.
+#[derive(Clone, Copy)]
+pub struct Authorizer {
+    tenancy: TenancyMode,
+}
+
+impl Authorizer {
+    pub(super) const fn new(tenancy: TenancyMode) -> Self {
+        Self { tenancy }
+    }
+
+    /// Check an Organization action on the caller's active transaction.
+    ///
+    /// # Errors
+    /// Rejects inactive, mismatched, or insufficient authority, missing step-up, and SQL errors.
+    pub async fn organization(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        caller: HumanCaller,
+        org: Uuid,
+        action: OrgAction,
+    ) -> Result<AuthorizedHuman> {
+        let role = self.org_role(tx, caller.account_id, org).await?;
+        let (minimum, step_up) = match action {
+            OrgAction::Discover => (OrgRole::Viewer, false),
+            OrgAction::DeleteWorkspace => (OrgRole::Admin, true),
+            OrgAction::ChangeOwner => (OrgRole::Owner, true),
+            OrgAction::MintInvite(WorkspaceRole::Admin) => (OrgRole::Owner, false),
+            OrgAction::ReadUsage
+            | OrgAction::ManageWorkspaces
+            | OrgAction::MintInvite(_)
+            | OrgAction::ChangeMembership
+            | OrgAction::RevokeInvite => (OrgRole::Admin, false),
+        };
+        if role < minimum {
+            return Err(AuthorityError::Denied);
+        }
+        if step_up {
+            require_step_up(caller)?;
+        }
+        Ok(AuthorizedHuman::organization(caller.account_id, role))
+    }
+
+    /// Check a human Workspace action on the caller's active transaction.
+    ///
+    /// # Errors
+    /// Rejects inactive, mismatched, or insufficient authority, missing step-up, and SQL errors.
+    pub async fn workspace(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        caller: HumanCaller,
+        scope: WorkspaceScope,
+        action: WorkspaceAction,
+    ) -> Result<AuthorizedHuman> {
+        // Resolve the active human, optional local principal, and explicit membership in one snapshot.
+        let (principal_id, role, org_role, active, baseline): (
+            Option<Uuid>, Option<WorkspaceRole>, OrgRole, bool, DefaultAccess,
+        ) = sqlx::query_as(
+            "SELECT p.id, CASE WHEN p.id IS NOT NULL THEN m.role END, om.role, w.status = 'active', w.default_access
+             FROM workspaces w
+             JOIN organizations o ON o.id = w.organization_id
+             JOIN organization_members om ON om.organization_id = o.id AND om.account_id = $3
+             JOIN accounts a ON a.id = om.account_id
+             LEFT JOIN members m ON (m.organization_id, m.workspace_id, m.account_id) = (w.organization_id, w.id, a.id) AND m.active
+             LEFT JOIN principals p ON (p.organization_id, p.workspace_id, p.member_id) = (m.organization_id, m.workspace_id, m.id) AND p.kind = 'member'
+             WHERE w.organization_id = $1 AND w.id = $2 AND w.status <> 'deleted'
+               AND (o.kind = 'fixed') = $4 AND om.active AND a.status = 'active'",
+        ).bind(scope.organization_id).bind(scope.workspace_id).bind(caller.account_id)
+            .bind(self.tenancy == TenancyMode::SingleOrganization)
+            .fetch_optional(&mut **tx).await?.ok_or(AuthorityError::Denied)?;
+
+        if !active
+            && matches!(
+                action,
+                WorkspaceAction::Write | WorkspaceAction::MintInvite(_)
+            )
+        {
+            return Err(AuthorityError::Denied);
+        }
+        let read_only = org_role == OrgRole::Viewer || role == Some(WorkspaceRole::Viewer);
+        let administrator =
+            org_role >= OrgRole::Admin || (!read_only && role == Some(WorkspaceRole::Admin));
+        if !administrator {
+            let local = match role {
+                None => DefaultAccess::None,
+                Some(WorkspaceRole::Viewer) => DefaultAccess::Read,
+                Some(WorkspaceRole::Member | WorkspaceRole::Admin) => DefaultAccess::Write,
+            };
+            let effective = baseline.max(local);
+            let effective = if read_only {
+                effective.min(DefaultAccess::Read)
+            } else {
+                effective
+            };
+            match action {
+                WorkspaceAction::Discover | WorkspaceAction::Read
+                    if effective >= DefaultAccess::Read => {}
+                WorkspaceAction::Write if effective == DefaultAccess::Write => {}
+                _ => return Err(AuthorityError::Denied),
+            }
+        }
+        Ok(AuthorizedHuman {
+            account_id: caller.account_id,
+            principal_id,
+            organization_role: org_role,
+        })
+    }
+
+    async fn org_role(&self, db: &mut PgConnection, account: Uuid, org: Uuid) -> Result<OrgRole> {
+        sqlx::query_scalar(
+            "SELECT om.role FROM organization_members om
+             JOIN accounts a ON a.id = om.account_id
+             JOIN organizations o ON o.id = om.organization_id
+             WHERE om.organization_id = $1 AND om.account_id = $2 AND om.active AND a.status = 'active'
+               AND (o.kind = 'fixed') = $3",
+        ).bind(org).bind(account).bind(self.tenancy == TenancyMode::SingleOrganization)
+            .fetch_optional(db).await?.ok_or(AuthorityError::Denied)
+    }
+}
+
+fn require_step_up(caller: HumanCaller) -> Result<()> {
+    if caller.step_up != StepUp::Fresh {
+        return Err(AuthorityError::StepUpRequired);
+    }
+    Ok(())
+}

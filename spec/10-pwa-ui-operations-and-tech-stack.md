@@ -22,9 +22,9 @@ Cache fingerprinted public assets and a public offline shell only; never cache a
 
 ### Local projects and execution settings
 
-On a Board, show a project picker scoped to the selected Machine and Workspace. Suggest a shared project by name; a Card may override the Board choice. With no selection, show the Machine's visible greenfield destination label. If an explicit project becomes unavailable, show the reason and next action instead of silently selecting another directory. Use the [catalog visibility rules](cli/project-workspaces.md#discover-and-share-projects) for all views, including diagnostics visible to Workspace members.
+Offer a logical project picker at Workspace, Board, and Card scope. Suggest matching shared entries on additional Machines for explicit confirmation. Show the effective selection and a path-free greenfield label to readers without path access. For an unmapped project, show fallback on the run or a repair action in strict mode. Apply the [catalog visibility rules](cli/project-workspaces.md#discover-and-share-projects) throughout.
 
-Machine settings show the owner-only discovered catalog and per-Workspace sharing controls, including whether to expose the path or only the project name. Machine and Agent settings expose [execution trust](cli/runtime-adapters.md#execution-trust), default **Full auto (`yolo`)**, and show when the daemon has applied a change. Explain that full auto can execute with the harness's host permissions without approval prompts; narrower settings do not change Card or Workspace grants. These are authorized human controls, not actions available to an Agent or read-only viewer.
+Organization settings expose the discovery ceiling to owners and admins. Machine Owner settings show the full catalog, Machine discovery and unmapped policies, and per-Workspace sharing and path controls. Direct manual registration to the local CLI. Machine and Agent settings expose [execution trust](cli/runtime-adapters.md#execution-trust), default **Full auto (`yolo`)**, and show when the daemon has applied a change. Explain that full auto can execute with the harness's host permissions without approval prompts; narrower settings do not change Card or Workspace grants. These are authorized human controls, not actions available to an Agent or read-only viewer.
 
 ### Board Agent and Card execution indicators
 

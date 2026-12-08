@@ -66,7 +66,7 @@ sequenceDiagram
         G-->>C: Forward typed refusal
         C->>C: Settle attempt and retry or fall back by purpose
     else Admitted
-        T->>T: Check capacity and route, then persist receipt
+        T->>T: Resolve project or allowed greenfield and persist receipt
         T-->>G: Acknowledge durable receipt
         G-->>C: Forward receipt
         T->>C: Claim as target Agent with delivery ID and attempt
@@ -116,7 +116,7 @@ sequenceDiagram
     end
 ```
 
-Admission checks capacity, the [selected project](project-workspaces.md#run-in-the-selected-project), and time remaining before `claim_by`. Bound concurrent invocations and outstanding receipts globally and per runtime, and share slots fairly across profiles. The default supports concurrent runs within those limits, including in the same project.
+Before receipt, check capacity and `claim_by` and [pin the resolved project](project-workspaces.md#run-in-the-selected-project). Before claim or launch-capable redemption, revalidate that pin against the applied snapshot. After a stale-version response, refresh and check the same pin again; if it is no longer permitted, settle without launch. Bound concurrent invocations and outstanding receipts globally and per runtime, and share slots fairly across profiles. The default supports concurrent runs within those limits, including in the same project.
 
 Serialize admission by stable delivery ID. Acknowledge only after the receipt for that attempt commits. Duplicates return its recorded disposition without another launch. If admission fails without a held receipt, send `not_accepted` for that attempt. Inspect the ledger first if the write outcome is uncertain.
 
@@ -140,18 +140,18 @@ Publish only bounded [northbound observations](../09-http-ws-cli-and-mcp-contrac
 
 ## Failure-to-action matrix
 
-Persist receipts by `(workspace_id, delivery_id, attempt_generation)` within the profile. Record timing, selected Agent and route, and the disposition. Track invocation and send intent by stable delivery ID across attempts so a retry cannot launch it twice. Repeated offers preserve the original claim deadline. The adapter that confirms a claim owns renewal and settlement under its Agent identity; when it cannot establish authority, it stops queuing new input and OwlSpace writes. Before any side-effecting input or launch, persist the confirmed claim, exact input ID, and send intent. Bootstrap has no work input or authority.
+Persist receipts by `(workspace_id, delivery_id, attempt_generation)` within the profile. Record timing, selected Agent, pinned local resolution, and the disposition. Report a path-free `greenfield_fallback` on the execution observation when applicable. Track invocation and send intent by stable delivery ID across attempts so a retry cannot launch it twice. Repeated offers preserve the original claim deadline. The adapter that confirms a claim owns renewal and settlement under its Agent identity; when it cannot establish authority, it stops queuing new input and OwlSpace writes. Before any side-effecting input or launch, persist the confirmed claim, exact input ID, and send intent. Bootstrap has no work input or authority.
 
-| Evidence                           | Next action                                                                                                                   |
-| ---------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
-| `project_unmapped`                 | Refuse before receipt and direct the operator to the PWA project picker.                                                      |
-| `receipt_persisted`                | Acknowledge the valid attempt; acquire its claim before launch.                                                               |
-| `claim_unknown`                    | Query the same logical claim; proceed only when Core confirms authority.                                                      |
-| `invocation_uncertain`             | Inspect the exact input. Resend only with proven non-send and no late arrival, or durable same-ID deduplication.              |
-| `clarification_or_approval_denied` | Follow [non-blocking clarification](runtime-adapters.md#non-blocking-clarification-and-approval) under the current authority. |
-| `stop_unknown`                     | Reconcile the exact invocation. Offer human Abandon/Fence for an active work claim; do not reuse the unresolved session.      |
-| `terminal_unreported`              | Replay the typed result with the same operation ID or reconcile its commit.                                                   |
-| `lease_expired`                    | Stop new input and writes, reconcile the old invocation, and let Core settle the expired lease.                               |
+| Evidence                           | Next action                                                                                                                               |
+| ---------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| `project_unmapped`                 | Under `fail_unmapped`, refuse before receipt and direct the operator to repair the mapping. The default policy admits greenfield instead. |
+| `receipt_persisted`                | Acknowledge the valid attempt; acquire its claim before launch.                                                                           |
+| `claim_unknown`                    | Query the same logical claim; proceed only when Core confirms authority.                                                                  |
+| `invocation_uncertain`             | Inspect the exact input. Resend only with proven non-send and no late arrival, or durable same-ID deduplication.                          |
+| `clarification_or_approval_denied` | Follow [non-blocking clarification](runtime-adapters.md#non-blocking-clarification-and-approval) under the current authority.             |
+| `stop_unknown`                     | Reconcile the exact invocation. Offer human Abandon/Fence for an active work claim; do not reuse the unresolved session.                  |
+| `terminal_unreported`              | Replay the typed result with the same operation ID or reconcile its commit.                                                               |
+| `lease_expired`                    | Stop new input and writes, reconcile the old invocation, and let Core settle the expired lease.                                           |
 
 Store unsent reports in a durable, secret-free `terminal_report_queue` associated with the ledger. Persist only typed outcomes, correlation IDs, and stable operation identity; obtain credentials from the active store. A stale result settles the local report as superseded and cannot change its successor. Exit zero or a native terminal event cannot fabricate Card success. Prune settled history after its replay window. If unresolved evidence exhausts local bounds, refuse new admissions rather than lose required evidence.
 
