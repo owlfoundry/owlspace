@@ -1,5 +1,6 @@
 //! OwlSpace server library exposing Gateway, Core, and combined runtime modes.
 
+pub mod auth;
 pub mod authority;
 pub mod config;
 pub mod migrations;
@@ -25,6 +26,8 @@ use tower_http::trace::TraceLayer;
 pub use config::ServerConfig;
 pub use migrations::{CORE_MIGRATION_LOCK_KEY, CORE_MIGRATOR, MigrationMode};
 
+use auth::{AuthService, OwnerSelector};
+use authority::Authority;
 use config::ConfigError;
 use migrations::{DATABASE_TIMEOUT, MigrationError};
 
@@ -105,6 +108,8 @@ pub struct ServerBuilder {
     tenancy_mode: TenancyMode,
     capabilities: Arc<dyn CapabilitiesProvider>,
     readiness_checks: Vec<Arc<dyn ReadinessCheck>>,
+    authority: Authority,
+    extension_routes: Vec<Box<dyn FnOnce(AuthService) -> Router + Send>>,
 }
 
 impl ServerBuilder {
@@ -126,6 +131,8 @@ impl ServerBuilder {
             tenancy_mode,
             capabilities: Arc::new(OssCapabilities),
             readiness_checks: Vec::new(),
+            authority: Authority::new(tenancy_mode),
+            extension_routes: Vec::new(),
         }
     }
 
@@ -143,6 +150,39 @@ impl ServerBuilder {
         self
     }
 
+    /// Evaluate authentication-related writes with the deployment's transactional quota policy.
+    #[must_use]
+    pub fn with_quota_policy(mut self, quota: impl authority::QuotaPolicy) -> Self {
+        self.authority = self.authority.with_quota_policy(quota);
+        self
+    }
+
+    /// Mount a Core-only extension. Its handlers can extract the shared BFF session and proof.
+    #[must_use]
+    pub fn with_extension_routes(
+        mut self,
+        routes: impl FnOnce(AuthService) -> Router + Send + 'static,
+    ) -> Self {
+        self.extension_routes.push(Box::new(routes));
+        self
+    }
+
+    /// Grant owner access from the server host after verifying migrations.
+    /// # Errors
+    /// Returns a configuration, migration, or owner resolution failure.
+    pub async fn grant_owner(self, selector: OwnerSelector) -> Result<uuid::Uuid, MigrationError> {
+        self.config.validate_auth(self.tenancy_mode)?;
+        if self.config.mode == ServerMode::Gateway || !self.config.auth_owlauth_enabled {
+            return Err(ConfigError::Auth(
+                "grant-owner requires OwlAuth and Core database configuration",
+            )
+            .into());
+        }
+        let db = core_pool(&self.config).await?;
+        let auth = AuthService::new(db, self.authority, self.tenancy_mode, &self.config)?;
+        Ok(auth.grant_owner(selector).await?)
+    }
+
     /// Validate configuration and prepare the selected serving adapter.
     ///
     /// # Errors
@@ -150,34 +190,49 @@ impl ServerBuilder {
     pub async fn build(self) -> Result<Router, MigrationError> {
         let config = self.config;
         config.validate_auth(self.tenancy_mode)?;
+        let mut auth_routes = Router::new();
         let db = if config.mode == ServerMode::Gateway {
             None
         } else {
-            let runtime = migrations::runtime_database_options(config.database_url.as_ref())?;
-            if config.migration_mode == MigrationMode::Apply {
-                let direct = config
-                    .migration_database_url
-                    .as_ref()
-                    .ok_or(ConfigError::Missing("OWLSPACE_MIGRATION_DATABASE_URL"))?;
-                migrations::apply(direct).await?;
+            let pool = core_pool(&config).await?;
+            let auth = AuthService::new(pool.clone(), self.authority, self.tenancy_mode, &config)?;
+            auth.bootstrap_env(&config).await?;
+            auth_routes = auth.routes();
+            for extension in self.extension_routes {
+                auth_routes = auth_routes.merge(extension(auth.clone()));
             }
-            let pool = migrations::runtime_pool(runtime).await?;
-            migrations::verify(&pool).await?;
             Some(pool)
         };
-        Ok(build_router(AppState {
-            mode: config.mode,
-            deployment: DeploymentCapabilities {
-                tenancy_mode: self.tenancy_mode,
-                auth_local_password: config.auth_local_password_enabled,
-                auth_owlauth: config.auth_owlauth_enabled,
-                api_capabilities: self.capabilities.api_capabilities(),
+        Ok(build_router(
+            AppState {
+                mode: config.mode,
+                deployment: DeploymentCapabilities {
+                    tenancy_mode: self.tenancy_mode,
+                    auth_local_password: config.auth_local_password_enabled,
+                    auth_owlauth: config.auth_owlauth_enabled,
+                    api_capabilities: self.capabilities.api_capabilities(),
+                },
+                db,
+                capabilities: self.capabilities,
+                readiness_checks: self.readiness_checks,
             },
-            db,
-            capabilities: self.capabilities,
-            readiness_checks: self.readiness_checks,
-        }))
+            auth_routes,
+        ))
     }
+}
+
+async fn core_pool(config: &ServerConfig) -> Result<PgPool, MigrationError> {
+    let runtime = migrations::runtime_database_options(config.database_url.as_ref())?;
+    if config.migration_mode == MigrationMode::Apply {
+        let direct = config
+            .migration_database_url
+            .as_ref()
+            .ok_or(ConfigError::Missing("OWLSPACE_MIGRATION_DATABASE_URL"))?;
+        migrations::apply(direct).await?;
+    }
+    let pool = migrations::runtime_pool(runtime).await?;
+    migrations::verify(&pool).await?;
+    Ok(pool)
 }
 
 #[derive(Clone)]
@@ -203,7 +258,7 @@ impl AppState {
     }
 }
 
-fn build_router(state: AppState) -> Router {
+fn build_router(state: AppState, auth_routes: Router) -> Router {
     let mut router = Router::new()
         .route("/healthz", get(healthz))
         .route("/readyz", get(readyz));
@@ -217,7 +272,19 @@ fn build_router(state: AppState) -> Router {
                 post(internal_jobs_maintenance),
             );
     }
-    router.layer(TraceLayer::new_for_http()).with_state(state)
+    router
+        .with_state(state)
+        .merge(auth_routes)
+        .layer(
+            TraceLayer::new_for_http().make_span_with(|request: &Request| {
+                // Login callback query strings and reset/invite paths can contain one-time secrets.
+                let route = request
+                    .extensions()
+                    .get::<axum::extract::MatchedPath>()
+                    .map_or("unmatched", axum::extract::MatchedPath::as_str);
+                tracing::debug_span!("http_request", method = %request.method(), route)
+            }),
+        )
 }
 
 async fn healthz(State(state): State<AppState>) -> Json<HealthResponse> {

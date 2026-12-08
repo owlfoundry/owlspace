@@ -3,7 +3,11 @@
 use std::process::ExitCode;
 
 use clap::{Parser, error::ErrorKind};
-use owlspace_server::{ServerBuilder, ServerConfig, config::ConfigArgs, migrations};
+use owlspace_server::{
+    ServerBuilder, ServerConfig,
+    config::{AdminCommand, ConfigArgs, ServerCommand},
+    migrations,
+};
 use tokio::net::TcpListener;
 use tracing::{error, info};
 
@@ -32,6 +36,10 @@ async fn main() -> ExitCode {
         }
     };
     if args.migrate_only {
+        if args.command.is_some() {
+            eprintln!("--migrate-only cannot be used with an operator subcommand");
+            return ExitCode::from(2);
+        }
         let result = match ServerConfig::load_migration_database_url(&args) {
             Ok(direct) => migrations::apply(&direct).await,
             Err(error) => Err(error.into()),
@@ -55,6 +63,25 @@ async fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+
+    if let Some(ServerCommand::Admin {
+        command: AdminCommand::GrantOwner(input),
+    }) = args.command
+    {
+        return match ServerBuilder::single_organization(config)
+            .grant_owner(input.into_selector())
+            .await
+        {
+            Ok(account_id) => {
+                println!("Granted Organization owner to {account_id}");
+                ExitCode::SUCCESS
+            }
+            Err(error) => {
+                error!(%error, "could not grant Organization owner");
+                ExitCode::FAILURE
+            }
+        };
+    }
 
     let (mode, scheduler, bind) = (config.mode, config.scheduler, config.bind);
     let app = match ServerBuilder::single_organization(config).build().await {

@@ -1,5 +1,9 @@
 //! Canonical HTTP DTOs, WebSocket frame schemas, and OpenAPI contracts for OwlSpace.
 
+pub mod auth;
+mod auth_openapi;
+
+use auth_openapi::BrowserProofSchemes;
 use serde::{Deserialize, Serialize};
 use utoipa::{OpenApi, ToSchema};
 
@@ -243,7 +247,17 @@ mod openapi_paths {
         title = "OwlSpace Browser API",
         description = "Same-origin Browser HTTP contract and WebSocket hint schemas for the OwlSpace PWA."
     ),
-    paths(openapi_paths::healthz, openapi_paths::browser_capabilities,),
+    paths(openapi_paths::healthz, openapi_paths::browser_capabilities,
+        auth_openapi::preauth_csrf, auth_openapi::setup, auth_openapi::setup_available,
+        auth_openapi::local_login, auth_openapi::local_signup, auth_openapi::register_with_invite,
+        auth_openapi::accept_invite, auth_openapi::read_session, auth_openapi::logout,
+        auth_openapi::confirm_password, auth_openapi::change_password, auth_openapi::complete_password_reset,
+        auth_openapi::owner_create_account, auth_openapi::owner_issue_reset, auth_openapi::owner_disable_account,
+        auth_openapi::owlauth_start, auth_openapi::owlauth_callback,
+        auth_openapi::mint_pat, auth_openapi::mint_code, auth_openapi::list_pat_credentials,
+        auth_openapi::revoke_pat, auth_openapi::cancel_code,
+    ),
+    modifiers(&BrowserProofSchemes),
     components(schemas(
         TenancyMode,
         HealthResponse,
@@ -265,7 +279,7 @@ pub struct BrowserOpenApi;
         title = "OwlSpace Machine API",
         description = "Machine and Agent HTTP contract."
     ),
-    paths(openapi_paths::machine_capabilities),
+    paths(openapi_paths::machine_capabilities, auth_openapi::exchange_pat),
     components(schemas(
         TenancyMode,
         ApiCapability,
@@ -274,6 +288,22 @@ pub struct BrowserOpenApi;
     ))
 )]
 pub struct MachineOpenApi;
+
+/// OwlAuth webhook ingress OpenAPI 3.1 contract.
+#[derive(OpenApi)]
+#[openapi(
+    info(title = "OwlSpace OwlAuth Webhook API"),
+    paths(auth_openapi::owlauth_webhook)
+)]
+pub struct WebhookOpenApi;
+
+/// Export the OwlAuth webhook OpenAPI 3.1 document with explicit plane metadata.
+/// # Panics
+/// Panics only if serializing the in-memory OpenAPI definition fails.
+#[must_use]
+pub fn webhook_openapi_json() -> serde_json::Value {
+    openapi_json::<WebhookOpenApi>("webhook")
+}
 
 /// Internal Gateway/Core OpenAPI 3.1 contract consumed by the Cloudflare Worker adapter.
 #[derive(OpenApi)]
@@ -334,7 +364,9 @@ fn openapi_json<D: OpenApi>(plane: &str) -> serde_json::Value {
 
 #[cfg(test)]
 mod tests {
-    use super::{browser_openapi_json, internal_openapi_json, machine_openapi_json};
+    use super::{
+        browser_openapi_json, internal_openapi_json, machine_openapi_json, webhook_openapi_json,
+    };
 
     #[test]
     fn browser_contract_isolates_internal_paths_and_includes_ws_hint() {
@@ -357,8 +389,13 @@ mod tests {
         assert_eq!(doc, machine_openapi_json());
         assert_eq!(doc["x-owlspace-plane"], "machine");
         let paths = doc["paths"].as_object().expect("paths object");
-        assert_eq!(paths.len(), 1);
+        assert_eq!(paths.len(), 2);
         assert!(paths.contains_key("/api/machine/v1/capabilities"));
+        assert!(paths.contains_key("/api/machine/v1/pat-exchange"));
+        assert_eq!(
+            doc["components"]["schemas"]["PatExchange"]["additionalProperties"],
+            false
+        );
         let schemas = doc["components"]["schemas"]
             .as_object()
             .expect("schemas object");
@@ -367,6 +404,15 @@ mod tests {
         let mcp_fields = &schemas["MachineCapabilitiesResponse"]["allOf"][1];
         assert!(mcp_fields["properties"].get("mcp_url").is_some());
         assert!(mcp_fields.get("required").is_none());
+    }
+
+    #[test]
+    fn webhook_contract_does_not_export_browser_or_machine_paths() {
+        let doc = webhook_openapi_json();
+        assert_eq!(doc["x-owlspace-plane"], "webhook");
+        let paths = doc["paths"].as_object().expect("paths object");
+        assert_eq!(paths.len(), 1);
+        assert!(paths.contains_key("/api/webhooks/owlauth/v1"));
     }
 
     #[test]

@@ -74,7 +74,7 @@ async fn upgrades_from_deployed_baseline_and_retains_rolling_verify_history() {
         return;
     };
     let baseline = CORE_MIGRATOR.iter().next().unwrap().clone();
-    let new_version = CORE_MIGRATOR.iter().last().unwrap().version;
+    let new_version = CORE_MIGRATOR.iter().nth(1).unwrap().version;
     Migrator::with_migrations(vec![baseline.clone()])
         .run(&pool)
         .await
@@ -99,6 +99,57 @@ async fn upgrades_from_deployed_baseline_and_retains_rolling_verify_history() {
             .await
             .unwrap();
     assert_eq!(checksum, baseline.checksum.as_ref());
+}
+
+#[tokio::test]
+async fn auth_migration_upgrades_existing_organization_without_reopening_setup() {
+    let Some((_container, url, pool)) = postgres().await else {
+        return;
+    };
+    let previous: Vec<_> = CORE_MIGRATOR
+        .iter()
+        .take_while(|entry| entry.version <= 20_261_207_141_400)
+        .cloned()
+        .collect();
+    Migrator::with_migrations(previous)
+        .run(&pool)
+        .await
+        .unwrap();
+    let authority = Authority::new(TenancyMode::SingleOrganization);
+    let owner = account(&pool).await;
+    let org = bootstrap(&pool, &authority, owner).await.unwrap();
+    let direct = SecretSource::Inline(SecretValue::new(url));
+    migrations::apply(&direct).await.unwrap();
+    migrations::verify(&pool).await.unwrap();
+    let mut tx = authority_transaction(&pool).await;
+    assert_eq!(
+        authority.fixed_organization(&mut tx).await.unwrap(),
+        Some(org)
+    );
+    tx.commit().await.unwrap();
+    let credentials: i64 = sqlx::query_scalar("SELECT count(*) FROM local_credentials")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(credentials, 0);
+    let app = owlspace_server::ServerBuilder::single_organization(owlspace_server::ServerConfig {
+        database_url: Some(direct),
+        bootstrap_admin_email: Some("ignored@example.test".into()),
+        bootstrap_admin_password: Some(SecretSource::File("/unreadable".into())),
+        ..owlspace_server::ServerConfig::default()
+    })
+    .build()
+    .await
+    .unwrap();
+    let response = tower::ServiceExt::oneshot(
+        app,
+        axum::http::Request::get("/setup")
+            .body(axum::body::Body::empty())
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(response.status(), axum::http::StatusCode::NOT_FOUND);
 }
 
 async fn bootstrap(

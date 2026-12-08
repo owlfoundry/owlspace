@@ -1,6 +1,6 @@
 # Self-host OwlSpace
 
-These manifests run `ghcr.io/owlfoundry/owlspace` and PostgreSQL 17. The deployment foundation serves health, readiness, and capability discovery. Human authentication flows, Gateway forwarding, and Remote MCP ship separately.
+These manifests run `ghcr.io/owlfoundry/owlspace` and PostgreSQL 17. Core serves human authentication and scoped credential APIs alongside health, readiness, and capability discovery. Gateway forwarding, Remote MCP, and the PWA authentication screens are not part of this deployment yet.
 
 ## Image tags
 
@@ -66,6 +66,43 @@ Database URLs have no CLI options. Use an inline secret or a UTF-8 file containi
 For TOML file sources, append `_file` to the field name. Relative secret paths resolve from the process working directory; prefer absolute container paths such as `/run/secrets/owlspace_database_url`. The loader removes one trailing LF or CRLF from a secret file. It rejects multiple sources for the same setting in one layer and only reads the winning file when the selected operation needs it.
 
 `DATABASE_URL` remains an alias for `OWLSPACE_DATABASE_URL`. Set only one source per field in each layer.
+
+## Human authentication
+
+Set the top-level `public_origin` TOML field or `OWLSPACE_PUBLIC_ORIGIN` to the exact external HTTPS origin, including the port if it is not the default. Do not include a path. Loopback HTTP is for local development. Set `pwa_base_path` or `OWLSPACE_PWA_BASE_PATH` if the public app is mounted under a prefix; `/` is the default. Auth API paths do not move with the PWA.
+
+### Local administrator and onboarding
+
+On an empty database, set `OWLSPACE_BOOTSTRAP_ADMIN_EMAIL` and `OWLSPACE_BOOTSTRAP_ADMIN_PASSWORD_FILE` on the Core or combined service, and mount the password file into that service. `OWLSPACE_BOOTSTRAP_ADMIN_PASSWORD` is an alternative; do not set both. The settings cannot replace an existing account. If neither bootstrap setting is supplied, `GET {base_path}/setup` supplies a CSRF challenge for `POST {base_path}/setup`. Do not expose an uninitialized local-password instance publicly before creating the first owner.
+
+For the Browser API, obtain the pre-authentication cookie and CSRF token from `GET /api/browser/v1/auth/csrf`. Send the cookie, exact `Origin`, and `X-OwlSpace-CSRF` on anonymous mutations, including login. After login, use the session cookie and its own CSRF token from `GET /api/browser/v1/auth/session`. Password confirmation is good for ten minutes on that session. Directly created accounts must change their initial password before using ordinary authenticated endpoints.
+
+Owners can issue ten-minute, single-use reset links without SMTP. A Browser client handles `{base_path}/reset-password/{token}` and submits the token and new password to `POST /api/browser/v1/auth/reset-password`; the reset screen is not bundled yet. Do not log reset paths, cookies, or callback query strings at the reverse proxy.
+
+### OwlAuth
+
+Enable `OWLSPACE_AUTH_OWLAUTH_ENABLED` on Core and disable `OWLSPACE_AUTH_LOCAL_PASSWORD_ENABLED` for an OwlAuth-only deployment. Configure these settings on every Core replica:
+
+| Environment variable                       | Value                                                  |
+| ------------------------------------------ | ------------------------------------------------------ |
+| `OWLSPACE_OWLAUTH_ORIGIN`                  | OwlAuth Runtime and Server API origin                  |
+| `OWLSPACE_OWLAUTH_PROJECT_PUBLIC_ID`       | Public Project identifier used by Runtime and JWKS     |
+| `OWLSPACE_OWLAUTH_PROJECT_ID`              | Internal Project UUID used by the Server API           |
+| `OWLSPACE_OWLAUTH_APP_ID`                  | Public Application identifier used by Runtime          |
+| `OWLSPACE_OWLAUTH_APPLICATION_ID`          | Internal Application UUID                              |
+| `OWLSPACE_OWLAUTH_PUBLISHABLE_KEY`         | Application publishable key                            |
+| `OWLSPACE_OWLAUTH_SERVER_KEY`              | Server key for live introspection and recovery lookups |
+| `OWLSPACE_OWLAUTH_ENCRYPTION_KEY`          | Shared 32-byte key encoded as unpadded Base64url       |
+| `OWLSPACE_OWLAUTH_WEBHOOK_SECRET`          | Application webhook signing secret                     |
+| `OWLSPACE_OWLAUTH_PREVIOUS_WEBHOOK_SECRET` | Optional previous signing secret during overlap        |
+
+All five key and secret settings accept a `_FILE` source instead of the inline variable. Register the exact redirect URI `{public_origin}/api/browser/v1/auth/owlauth/callback` and the webhook endpoint `{public_origin}/api/webhooks/owlauth/v1` in OwlAuth. OwlSpace uses the OwlAuth Runtime handoff with S256 PKCE, then verifies the Runtime access token against the Project JWKS. It does not expose upstream tokens to the Browser.
+
+The first OwlAuth login has no local Organization access. On the server host, run `owlspace-server admin grant-owner --sub <subject-uuid>` using the same Core settings. `--account-id` and `--email` are alternate selectors; use exactly one. An email must match exactly one account because OwlSpace does not merge accounts by email. For operator recovery in OwlAuth-only mode, restore the upstream account before running `grant-owner` again.
+
+### Scoped credentials
+
+PAT and exchange-code issuance requires a Browser session and fresh step-up. `mcp_only` is the default PAT surface; `all` also admits the Machine API. Both are limited by explicit Workspace scopes and current local authority. Exchange codes expire after ten minutes and are sent only as JSON to `POST /api/machine/v1/pat-exchange`. The response reveals the PAT once. Use the retained `setup_id` to identify it later in the credential list; the code itself cannot be recovered or replayed.
 
 ## PostgreSQL migration and upgrades
 

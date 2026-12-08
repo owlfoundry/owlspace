@@ -1,0 +1,736 @@
+#[path = "common/auth.rs"]
+mod browser;
+mod common;
+#[path = "common/owlauth.rs"]
+mod owlauth;
+
+use axum::{
+    Router,
+    http::{Method, StatusCode as S, header},
+};
+use browser::{
+    BROWSER, Browser, PASSWORD, build, call, challenge, expect, login, registration, request,
+    secret, session,
+};
+use owlspace_server::{
+    ServerConfig,
+    auth::{AuthError, AuthService, PatRequestSurface},
+    authority::{
+        AuthorityError, HumanCaller, InviteBounds, InviteMint, InviteScope, StepUp,
+        WorkspaceAction, WorkspaceRole, WorkspaceScope,
+    },
+    config::SecretSource,
+    migrations,
+};
+use serde_json::{Value, json};
+use sqlx::PgPool;
+use time::{Duration, OffsetDateTime};
+use uuid::Uuid;
+
+const EXCHANGE: &str = "/api/machine/v1/pat-exchange";
+
+async fn scope(pool: &PgPool) -> WorkspaceScope {
+    let (organization_id, workspace_id) =
+        sqlx::query_as("SELECT id, default_workspace_id FROM organizations WHERE kind = 'fixed'")
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    WorkspaceScope {
+        organization_id,
+        workspace_id,
+    }
+}
+
+async fn post(app: &Router, path: &str, input: Value, browser: &Browser, status: S) -> Value {
+    expect(
+        call(
+            app,
+            Method::POST,
+            &format!("{BROWSER}{path}"),
+            input,
+            Some(browser),
+        )
+        .await,
+        status,
+    )
+    .await
+}
+
+async fn password_confirmation(app: &Router, user: &Browser, password: &str) {
+    post(
+        app,
+        "/auth/confirm-password",
+        json!({"password":password}),
+        user,
+        S::NO_CONTENT,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn startup_bootstraps_from_password_file_and_never_reads_it_again() {
+    let Some((_pg, url, pool)) = common::postgres().await else {
+        return;
+    };
+    let db = secret(url);
+    migrations::apply(&db).await.unwrap();
+    let file = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(file.path(), format!("{PASSWORD}\n")).unwrap();
+    let config = ServerConfig {
+        database_url: Some(db),
+        pwa_base_path: "/owl/".into(),
+        bootstrap_admin_email: Some("  ADMIN@EXAMPLE.TEST  ".into()),
+        bootstrap_admin_password: Some(SecretSource::File(file.path().to_owned())),
+        ..ServerConfig::default()
+    };
+    let (app, _) = build(config.clone()).await;
+    let (_, account) = login(&app, "admin@example.test", PASSWORD).await;
+    let actual: (String, String, String) = sqlx::query_as("SELECT c.email, m.role, w.role FROM organization_members m JOIN local_credentials c ON c.account_id=m.account_id JOIN members w ON w.account_id=c.account_id AND w.organization_id=m.organization_id")
+        .fetch_one(&pool).await.unwrap();
+    assert_eq!(
+        actual,
+        ("admin@example.test".into(), "owner".into(), "admin".into())
+    );
+    assert!(!account["must_change_password"].as_bool().unwrap());
+    file.close().unwrap();
+    let (restarted, _) = build(config).await;
+    for method in [Method::GET, Method::POST] {
+        expect(
+            call(&restarted, method, "/owl/setup", Value::Null, None).await,
+            S::NOT_FOUND,
+        )
+        .await;
+    }
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM accounts")
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+        1
+    );
+}
+
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "exercise a single local deployment through onboarding and recovery"
+)]
+async fn setup_invite_password_lifecycle_and_rate_limits() {
+    let Some((_pg, url, pool)) = common::postgres().await else {
+        return;
+    };
+    let db = secret(url);
+    migrations::apply(&db).await.unwrap();
+    let (app, auth) = build(ServerConfig {
+        database_url: Some(db),
+        ..ServerConfig::default()
+    })
+    .await;
+    let pre = challenge(&app, "/setup").await;
+    let (a, b) = tokio::join!(
+        call(
+            &app,
+            Method::POST,
+            "/setup",
+            registration("owner@example.test"),
+            Some(&pre)
+        ),
+        call(
+            &app,
+            Method::POST,
+            "/setup",
+            registration("owner@example.test"),
+            Some(&pre)
+        ),
+    );
+    let mut statuses = [a.status(), b.status()];
+    statuses.sort_unstable();
+    assert_eq!(statuses, [S::CREATED, S::NOT_FOUND]);
+    expect(
+        call(&app, Method::POST, "/setup", Value::Null, None).await,
+        S::NOT_FOUND,
+    )
+    .await;
+    post(
+        &app,
+        "/auth/signup",
+        registration("closed@example.test"),
+        &pre,
+        S::NOT_FOUND,
+    )
+    .await;
+    let (owner, info) = login(&app, "owner@example.test", PASSWORD).await;
+    let owner_id: Uuid = serde_json::from_value(info["account_id"].clone()).unwrap();
+    let boundary = scope(&pool).await;
+    let mut tx = auth.begin().await.unwrap();
+    let invite = auth
+        .authority()
+        .mint_invite(
+            &mut tx,
+            HumanCaller {
+                account_id: owner_id,
+                step_up: StepUp::Fresh,
+            },
+            InviteMint {
+                scope: InviteScope::Workspace(boundary),
+                role: WorkspaceRole::Member,
+                idempotency_key: "local-invite",
+                bounds: InviteBounds {
+                    max_uses: Some(1),
+                    expires_at: Some(OffsetDateTime::now_utc() + Duration::HOUR),
+                },
+            },
+        )
+        .await
+        .unwrap()
+        .token
+        .unwrap();
+    tx.commit().await.unwrap();
+    let invite_path = format!("{BROWSER}/auth/invite-registration");
+    let (a, b) = tokio::join!(
+        call(
+            &app,
+            Method::POST,
+            &invite_path,
+            json!({"token":invite,"registration":registration("a@example.test")}),
+            Some(&pre)
+        ),
+        call(
+            &app,
+            Method::POST,
+            &invite_path,
+            json!({"token":invite,"registration":registration("b@example.test")}),
+            Some(&pre)
+        ),
+    );
+    let (winner, loser) = if a.status() == S::OK { (a, b) } else { (b, a) };
+    let (member, member_info) = session(winner).await;
+    expect(loser, S::BAD_REQUEST).await;
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM local_credentials")
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+        2
+    );
+
+    let created = post(
+        &app,
+        "/accounts",
+        registration("created@example.test"),
+        &owner,
+        S::CREATED,
+    )
+    .await;
+    let (temporary, account) = login(&app, "created@example.test", PASSWORD).await;
+    assert_eq!(account["account_id"], created["account_id"]);
+    assert_eq!(account["must_change_password"], true);
+    let blocked = post(
+        &app,
+        "/auth/confirm-password",
+        json!({"password":PASSWORD}),
+        &temporary,
+        S::FORBIDDEN,
+    )
+    .await;
+    assert_eq!(blocked["code"], "password_change_required");
+    let new_password = "a different correct battery";
+    post(
+        &app,
+        "/auth/change-password",
+        json!({"current_password":PASSWORD,"new_password":new_password}),
+        &temporary,
+        S::NO_CONTENT,
+    )
+    .await;
+    expect(
+        call(
+            &app,
+            Method::GET,
+            &format!("{BROWSER}/auth/session"),
+            Value::Null,
+            Some(&temporary),
+        )
+        .await,
+        S::UNAUTHORIZED,
+    )
+    .await;
+    assert_eq!(
+        login(&app, "created@example.test", new_password).await.1["must_change_password"],
+        false
+    );
+
+    let reset_path = format!(
+        "/accounts/{}/password-reset",
+        member_info["account_id"].as_str().unwrap()
+    );
+    let response = post(&app, &reset_path, Value::Null, &owner, S::FORBIDDEN).await;
+    assert_eq!(response["code"], "step_up_required");
+    password_confirmation(&app, &owner, PASSWORD).await;
+    let issued = call(
+        &app,
+        Method::POST,
+        &format!("{BROWSER}{reset_path}"),
+        Value::Null,
+        Some(&owner),
+    )
+    .await;
+    assert_eq!(issued.headers()[header::CACHE_CONTROL], "no-store");
+    let issued = expect(issued, S::CREATED).await;
+    let token = issued["reset_path"]
+        .as_str()
+        .unwrap()
+        .rsplit('/')
+        .next()
+        .unwrap();
+    let reset = json!({"token":token,"new_password":new_password});
+    post(
+        &app,
+        "/auth/reset-password",
+        reset.clone(),
+        &pre,
+        S::NO_CONTENT,
+    )
+    .await;
+    post(&app, "/auth/reset-password", reset, &pre, S::UNAUTHORIZED).await;
+    expect(
+        call(
+            &app,
+            Method::GET,
+            &format!("{BROWSER}/auth/session"),
+            Value::Null,
+            Some(&member),
+        )
+        .await,
+        S::UNAUTHORIZED,
+    )
+    .await;
+    let disable_owner = format!("/accounts/{owner_id}/disable");
+    assert_eq!(
+        post(&app, &disable_owner, Value::Null, &owner, S::CONFLICT).await["code"],
+        "last_org_owner"
+    );
+
+    for _ in 0..10 {
+        post(
+            &app,
+            "/auth/login",
+            json!({"email":"missing@example.test","password":PASSWORD}),
+            &pre,
+            S::UNAUTHORIZED,
+        )
+        .await;
+    }
+    post(
+        &app,
+        "/auth/login",
+        json!({"email":"MISSING@example.test","password":PASSWORD}),
+        &pre,
+        S::TOO_MANY_REQUESTS,
+    )
+    .await;
+}
+
+fn grant(scope: WorkspaceScope, mode: &str) -> Value {
+    json!({"organization_id":scope.organization_id,"workspaces":[{"workspace_id":scope.workspace_id,"scope":mode}],"label":"Integration test"})
+}
+
+async fn admits(
+    auth: &AuthService,
+    token: &str,
+    surface: PatRequestSurface,
+    scope: WorkspaceScope,
+    action: WorkspaceAction,
+) -> bool {
+    pat_admission(auth, token, surface, scope, action)
+        .await
+        .is_ok()
+}
+
+async fn pat_admission(
+    auth: &AuthService,
+    token: &str,
+    surface: PatRequestSurface,
+    scope: WorkspaceScope,
+    action: WorkspaceAction,
+) -> Result<(), AuthError> {
+    let mut tx = auth.begin().await.unwrap();
+    let result = auth
+        .authorize_pat(&mut tx, token, surface, scope, action)
+        .await;
+    tx.rollback().await.unwrap();
+    result.map(|_| ())
+}
+
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "follow one account and its issued credentials through their full lifecycle"
+)]
+async fn scoped_credentials_exchange_once_and_revoke_under_live_authority() {
+    let Some((_pg, url, pool)) = common::postgres().await else {
+        return;
+    };
+    let db = secret(url);
+    migrations::apply(&db).await.unwrap();
+    let (app, auth) = build(ServerConfig {
+        database_url: Some(db),
+        auth_local_signup_enabled: true,
+        bootstrap_admin_email: Some("owner@example.test".into()),
+        bootstrap_admin_password: Some(secret(PASSWORD)),
+        ..ServerConfig::default()
+    })
+    .await;
+    let boundary = scope(&pool).await;
+    let read = grant(boundary, "read");
+    let mut write = grant(boundary, "write");
+    write["surface"] = json!("all");
+    let (owner, _) = login(&app, "owner@example.test", PASSWORD).await;
+    let pre = challenge(&app, &format!("{BROWSER}/auth/csrf")).await;
+    let (member, info) = session(
+        call(
+            &app,
+            Method::POST,
+            &format!("{BROWSER}/auth/signup"),
+            registration("member@example.test"),
+            Some(&pre),
+        )
+        .await,
+    )
+    .await;
+    let member_id: Uuid = serde_json::from_value(info["account_id"].clone()).unwrap();
+    let mut bad_proof = member.clone();
+    bad_proof.csrf = pre.csrf.clone();
+    assert_eq!(
+        post(&app, "/pats", read.clone(), &bad_proof, S::FORBIDDEN).await["code"],
+        "invalid_browser_proof"
+    );
+    expect(
+        request(
+            &app,
+            Method::POST,
+            &format!("{BROWSER}/pats"),
+            read.clone(),
+            Some(&member),
+            "http://other.example.test",
+        )
+        .await,
+        S::FORBIDDEN,
+    )
+    .await;
+    assert_eq!(
+        post(&app, "/pats", read.clone(), &member, S::FORBIDDEN).await["code"],
+        "step_up_required"
+    );
+    password_confirmation(&app, &member, PASSWORD).await;
+    let pat = post(&app, "/pats", read.clone(), &member, S::CREATED).await;
+    let token = pat["token"].as_str().unwrap();
+    assert_eq!(pat["pat"]["surface"], "mcp_only");
+    assert!(token.starts_with("owls_mcp_"));
+    assert!(
+        admits(
+            &auth,
+            token,
+            PatRequestSurface::Mcp,
+            boundary,
+            WorkspaceAction::Read
+        )
+        .await
+    );
+    assert!(
+        !admits(
+            &auth,
+            token,
+            PatRequestSurface::Machine,
+            boundary,
+            WorkspaceAction::Read
+        )
+        .await
+    );
+    assert!(matches!(
+        pat_admission(
+            &auth,
+            token,
+            PatRequestSurface::Mcp,
+            boundary,
+            WorkspaceAction::Write
+        )
+        .await,
+        Err(AuthError::Authority(AuthorityError::Denied))
+    ));
+    assert!(
+        !admits(
+            &auth,
+            token,
+            PatRequestSurface::Mcp,
+            boundary,
+            WorkspaceAction::ManagePolicy
+        )
+        .await
+    );
+    let other = WorkspaceScope {
+        workspace_id: Uuid::new_v4(),
+        ..boundary
+    };
+    sqlx::query("INSERT INTO workspaces (organization_id, id, name) VALUES ($1, $2, 'Other')")
+        .bind(other.organization_id)
+        .bind(other.workspace_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(matches!(
+        pat_admission(
+            &auth,
+            token,
+            PatRequestSurface::Mcp,
+            other,
+            WorkspaceAction::Read
+        )
+        .await,
+        Err(AuthError::Authority(AuthorityError::Denied))
+    ));
+
+    let timed_pat = post(&app, "/pats", read.clone(), &member, S::CREATED).await;
+    let timed_pat_id: Uuid = serde_json::from_value(timed_pat["pat"]["id"].clone()).unwrap();
+    sqlx::query("UPDATE personal_access_tokens SET expires_at=clock_timestamp() WHERE id=$1")
+        .bind(timed_pat_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let stale_bearer = timed_pat["token"].as_str().unwrap();
+    let missing = WorkspaceScope {
+        workspace_id: Uuid::new_v4(),
+        ..boundary
+    };
+    for scope in [boundary, missing] {
+        assert!(matches!(
+            pat_admission(
+                &auth,
+                stale_bearer,
+                PatRequestSurface::Mcp,
+                scope,
+                WorkspaceAction::Write
+            )
+            .await,
+            Err(AuthError::Unauthorized)
+        ));
+    }
+
+    let issued = post(
+        &app,
+        "/pat-exchange-codes",
+        write.clone(),
+        &member,
+        S::CREATED,
+    )
+    .await;
+    let code = &issued["code"];
+    let setup_id: Uuid = serde_json::from_value(issued["exchange"]["setup_id"].clone()).unwrap();
+    expect(
+        call(
+            &app,
+            Method::POST,
+            EXCHANGE,
+            json!({"code":code,"surface":"all"}),
+            None,
+        )
+        .await,
+        S::UNPROCESSABLE_ENTITY,
+    )
+    .await;
+    let body = json!({"code":code});
+    let (a, b) = tokio::join!(
+        call(&app, Method::POST, EXCHANGE, body.clone(), None),
+        call(&app, Method::POST, EXCHANGE, body.clone(), None)
+    );
+    let (winner, loser) = if a.status() == S::OK { (a, b) } else { (b, a) };
+    assert_eq!(winner.headers()[header::CACHE_CONTROL], "no-store");
+    let minted = expect(winner, S::OK).await;
+    assert_eq!(minted["pat"]["setup_id"], setup_id.to_string());
+    let rejected = expect(loser, S::UNAUTHORIZED).await;
+    assert!(rejected.get("token").is_none());
+    expect(
+        call(&app, Method::POST, EXCHANGE, body, None).await,
+        S::UNAUTHORIZED,
+    )
+    .await;
+    let all = minted["token"].as_str().unwrap();
+    assert!(all.starts_with("owls_pat_"));
+    for surface in [PatRequestSurface::Machine, PatRequestSurface::Mcp] {
+        assert!(admits(&auth, all, surface, boundary, WorkspaceAction::Write).await);
+    }
+    sqlx::query("UPDATE pat_exchange_codes SET expires_at=clock_timestamp() WHERE id=$1")
+        .bind(setup_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let mut tx = auth.begin().await.unwrap();
+    auth.prune_expired(&mut tx).await.unwrap();
+    tx.commit().await.unwrap();
+    let listing = format!(
+        "{BROWSER}/organizations/{}/pat-credentials",
+        boundary.organization_id
+    );
+    let listed = expect(
+        call(&app, Method::GET, &listing, Value::Null, Some(&member)).await,
+        S::OK,
+    )
+    .await;
+    assert!(
+        listed["pats"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["setup_id"] == setup_id.to_string())
+    );
+    let revoke = format!(
+        "{BROWSER}/organizations/{}/pats/{}",
+        boundary.organization_id,
+        minted["pat"]["id"].as_str().unwrap()
+    );
+    expect(
+        call(&app, Method::DELETE, &revoke, Value::Null, Some(&member)).await,
+        S::NO_CONTENT,
+    )
+    .await;
+    for scope in [boundary, missing] {
+        assert!(matches!(
+            pat_admission(
+                &auth,
+                all,
+                PatRequestSurface::Machine,
+                scope,
+                WorkspaceAction::Write
+            )
+            .await,
+            Err(AuthError::Unauthorized)
+        ));
+    }
+
+    let pending = post(
+        &app,
+        "/pat-exchange-codes",
+        write.clone(),
+        &member,
+        S::CREATED,
+    )
+    .await;
+    let cancelled = post(
+        &app,
+        "/pat-exchange-codes",
+        read.clone(),
+        &member,
+        S::CREATED,
+    )
+    .await;
+    let cancel = format!(
+        "{BROWSER}/organizations/{}/pat-exchange-codes/{}",
+        boundary.organization_id,
+        cancelled["exchange"]["setup_id"].as_str().unwrap()
+    );
+    expect(
+        call(&app, Method::DELETE, &cancel, Value::Null, Some(&member)).await,
+        S::NO_CONTENT,
+    )
+    .await;
+    expect(
+        call(
+            &app,
+            Method::POST,
+            EXCHANGE,
+            json!({"code":cancelled["code"]}),
+            None,
+        )
+        .await,
+        S::UNAUTHORIZED,
+    )
+    .await;
+    let expired = post(
+        &app,
+        "/pat-exchange-codes",
+        read.clone(),
+        &member,
+        S::CREATED,
+    )
+    .await;
+    let expired_id: Uuid = serde_json::from_value(expired["exchange"]["setup_id"].clone()).unwrap();
+    sqlx::query("UPDATE pat_exchange_codes SET expires_at=clock_timestamp() WHERE id=$1")
+        .bind(expired_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    expect(
+        call(
+            &app,
+            Method::POST,
+            EXCHANGE,
+            json!({"code":expired["code"]}),
+            None,
+        )
+        .await,
+        S::UNAUTHORIZED,
+    )
+    .await;
+
+    sqlx::query("UPDATE organization_members SET role='viewer' WHERE account_id=$1")
+        .bind(member_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    expect(
+        call(
+            &app,
+            Method::POST,
+            EXCHANGE,
+            json!({"code":pending["code"]}),
+            None,
+        )
+        .await,
+        S::FORBIDDEN,
+    )
+    .await;
+    post(&app, "/pats", write, &member, S::FORBIDDEN).await;
+    assert!(
+        admits(
+            &auth,
+            token,
+            PatRequestSurface::Mcp,
+            boundary,
+            WorkspaceAction::Read
+        )
+        .await
+    );
+    password_confirmation(&app, &owner, PASSWORD).await;
+    post(
+        &app,
+        &format!("/accounts/{member_id}/disable"),
+        Value::Null,
+        &owner,
+        S::NO_CONTENT,
+    )
+    .await;
+    let live: (String, i64, i64, i64) = sqlx::query_as("SELECT status, (SELECT count(*) FROM bff_sessions WHERE account_id=$1 AND revoked_at IS NULL), (SELECT count(*) FROM personal_access_tokens WHERE account_id=$1 AND revoked_at IS NULL), (SELECT count(*) FROM pat_exchange_codes WHERE account_id=$1 AND revoked_at IS NULL AND consumed_at IS NULL) FROM accounts WHERE id=$1").bind(member_id).fetch_one(&pool).await.unwrap();
+    assert_eq!(live, ("disabled".into(), 0, 0, 0));
+    expect(
+        call(
+            &app,
+            Method::POST,
+            EXCHANGE,
+            json!({"code":pending["code"]}),
+            None,
+        )
+        .await,
+        S::UNAUTHORIZED,
+    )
+    .await;
+    assert!(
+        !admits(
+            &auth,
+            token,
+            PatRequestSurface::Mcp,
+            boundary,
+            WorkspaceAction::Read
+        )
+        .await
+    );
+}

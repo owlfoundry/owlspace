@@ -1,0 +1,436 @@
+use axum::{
+    Json, Router,
+    body::Bytes,
+    extract::{DefaultBodyLimit, FromRef, FromRequestParts, Path, RawQuery, Request, State},
+    http::{HeaderMap, HeaderValue, StatusCode, header, request::Parts},
+    middleware::{self, Next},
+    response::{IntoResponse, Redirect, Response},
+    routing::{delete, get, post},
+};
+use owlspace_types::auth::{
+    BrowserCsrf, HumanAccount, InviteAcceptance, InviteRegistration, LocalRegistration,
+    OwlAuthLogin, PasswordChange, PasswordConfirmation, PasswordLogin, PasswordResetCompletion,
+    PatExchange, PatRequest,
+};
+use uuid::Uuid;
+
+use super::{
+    AuthError, AuthService, Result, Secret,
+    owlauth::CALLBACK,
+    session::{COOKIE, NewSession, VerifiedSession, cookie, csrf_token, require_csrf},
+};
+
+const PREAUTH: &str = "__Host-owlspace-preauth";
+const OWLAUTH_PENDING: &str = "__Host-owlspace-owlauth-pending";
+
+/// Exact configured public Origin proof for a Browser request or upgrade.
+/// This is independent of the HTTP Host and forwarded headers.
+pub struct ExactOrigin;
+
+/// Ordinary BFF mutation proof: exact Origin, live session, and matching CSRF.
+/// Recheck the session and any role/step-up in the write transaction.
+pub struct BrowserMutation(pub VerifiedSession);
+
+struct SetupPending;
+struct AnonymousMutation;
+struct PasswordMutation(VerifiedSession);
+
+impl<S: Send + Sync> FromRequestParts<S> for ExactOrigin
+where
+    AuthService: FromRef<S>,
+{
+    type Rejection = AuthError;
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self> {
+        let service = AuthService::from_ref(state);
+        let mut origins = parts.headers.get_all(header::ORIGIN).iter();
+        if origins
+            .next()
+            .is_some_and(|origin| origin.as_bytes() == service.origin.as_bytes())
+            && origins.next().is_none()
+        {
+            Ok(Self)
+        } else {
+            Err(AuthError::BrowserProof)
+        }
+    }
+}
+
+impl<S: Send + Sync> FromRequestParts<S> for VerifiedSession
+where
+    AuthService: FromRef<S>,
+{
+    type Rejection = AuthError;
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self> {
+        let session = AuthService::from_ref(state)
+            .authenticate(&parts.headers)
+            .await?;
+        if session.must_change_password {
+            return Err(AuthError::PasswordChangeRequired);
+        }
+        Ok(session)
+    }
+}
+
+impl<S: Send + Sync> FromRequestParts<S> for BrowserMutation
+where
+    AuthService: FromRef<S>,
+{
+    type Rejection = AuthError;
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self> {
+        ExactOrigin::from_request_parts(parts, state).await?;
+        let session = VerifiedSession::from_request_parts(parts, state).await?;
+        session.require_csrf(&parts.headers)?;
+        Ok(Self(session))
+    }
+}
+
+impl FromRequestParts<AuthService> for PasswordMutation {
+    type Rejection = AuthError;
+    async fn from_request_parts(parts: &mut Parts, state: &AuthService) -> Result<Self> {
+        ExactOrigin::from_request_parts(parts, state).await?;
+        let session = state.authenticate(&parts.headers).await?;
+        session.require_csrf(&parts.headers)?;
+        Ok(Self(session))
+    }
+}
+
+impl FromRequestParts<AuthService> for SetupPending {
+    type Rejection = AuthError;
+    async fn from_request_parts(_: &mut Parts, state: &AuthService) -> Result<Self> {
+        if state.setup_pending().await? {
+            Ok(Self)
+        } else {
+            Err(AuthError::NotFound)
+        }
+    }
+}
+
+impl FromRequestParts<AuthService> for AnonymousMutation {
+    type Rejection = AuthError;
+    async fn from_request_parts(parts: &mut Parts, state: &AuthService) -> Result<Self> {
+        ExactOrigin::from_request_parts(parts, state).await?;
+        let preauth = cookie(&parts.headers, PREAUTH).ok_or(AuthError::BrowserProof)?;
+        let secret = Secret::parse(preauth, "").map_err(|_| AuthError::BrowserProof)?;
+        require_csrf(&parts.headers, &csrf_token(&secret.entropy))?;
+        Ok(Self)
+    }
+}
+
+impl AuthService {
+    pub(crate) fn routes(&self) -> Router {
+        let mut browser = Router::new()
+            .route("/auth/csrf", get(preauth_csrf))
+            .route("/auth/session", get(read_session).delete(logout))
+            .route("/auth/invite", post(accept_invite))
+            .route(
+                "/organizations/{org}/pat-credentials",
+                get(list_credentials),
+            )
+            .route("/organizations/{org}/pats/{id}", delete(revoke_pat))
+            .route(
+                "/organizations/{org}/pat-exchange-codes/{id}",
+                delete(cancel_code),
+            )
+            .route("/pats", post(mint_pat))
+            .route("/pat-exchange-codes", post(mint_code));
+        let mut routes = Router::new().route("/api/machine/v1/pat-exchange", post(exchange_pat));
+        if self.local_enabled {
+            browser = browser
+                .route("/auth/login", post(login))
+                .route("/auth/signup", post(signup))
+                .route("/auth/invite-registration", post(invite_registration))
+                .route("/auth/confirm-password", post(confirm_password))
+                .route("/auth/change-password", post(change_password))
+                .route("/auth/reset-password", post(complete_reset))
+                .route("/accounts", post(owner_create))
+                .route("/accounts/{account}/password-reset", post(issue_reset))
+                .route("/accounts/{account}/disable", post(disable));
+            routes = routes.route(
+                &format!("{}setup", self.base_path),
+                get(setup_available).post(setup),
+            );
+        }
+        if self.owlauth.is_some() {
+            browser = browser.route("/auth/owlauth/login", post(start_owlauth));
+            routes = routes
+                .route(CALLBACK, get(owlauth_callback))
+                .route("/api/webhooks/owlauth/v1", post(webhook));
+        }
+        routes
+            .nest("/api/browser/v1", browser)
+            .layer(DefaultBodyLimit::max(64 * 1024))
+            .layer(middleware::from_fn(no_store))
+            .with_state(self.clone())
+    }
+}
+
+async fn no_store(request: Request, next: Next) -> Response {
+    let mut response = next.run(request).await;
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response.headers_mut().insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
+    );
+    response
+}
+
+fn set_cookie(headers: &mut HeaderMap, name: &str, value: &str, age: u32) -> Result<()> {
+    let value = format!("{name}={value}; Max-Age={age}; Path=/; HttpOnly; Secure; SameSite=Lax");
+    headers.append(
+        header::SET_COOKIE,
+        HeaderValue::from_str(&value).map_err(|_| AuthError::Internal)?,
+    );
+    Ok(())
+}
+
+async fn preauth_csrf() -> Result<impl IntoResponse> {
+    let secret = Secret::mint()?;
+    let mut headers = HeaderMap::new();
+    set_cookie(&mut headers, PREAUTH, &secret.encode(""), 600)?;
+    Ok((
+        headers,
+        Json(BrowserCsrf {
+            csrf_token: csrf_token(&secret.entropy),
+        }),
+    ))
+}
+
+async fn setup_available(_: SetupPending) -> Result<impl IntoResponse> {
+    preauth_csrf().await
+}
+
+async fn setup(
+    State(service): State<AuthService>,
+    _: SetupPending,
+    _: AnonymousMutation,
+    Json(input): Json<LocalRegistration>,
+) -> Result<impl IntoResponse> {
+    service.rate_limit("setup", None, 0).await?;
+    let account_id = service.bootstrap(input).await?;
+    Ok((StatusCode::CREATED, Json(HumanAccount { account_id })))
+}
+
+fn establish(session: NewSession) -> Result<impl IntoResponse> {
+    let (secret, body) = session.into_session();
+    let mut headers = HeaderMap::new();
+    set_cookie(&mut headers, COOKIE, &secret.encode(""), 7 * 24 * 60 * 60)?;
+    set_cookie(&mut headers, PREAUTH, "", 0)?;
+    Ok((headers, Json(body)))
+}
+
+async fn login(
+    State(service): State<AuthService>,
+    _: AnonymousMutation,
+    Json(input): Json<PasswordLogin>,
+) -> Result<impl IntoResponse> {
+    establish(service.login(input).await?)
+}
+
+async fn signup(
+    State(service): State<AuthService>,
+    _: AnonymousMutation,
+    Json(input): Json<LocalRegistration>,
+) -> Result<impl IntoResponse> {
+    establish(service.signup(input, None).await?)
+}
+
+async fn invite_registration(
+    State(service): State<AuthService>,
+    _: AnonymousMutation,
+    Json(input): Json<InviteRegistration>,
+) -> Result<impl IntoResponse> {
+    establish(
+        service
+            .signup(input.registration, Some(&input.token))
+            .await?,
+    )
+}
+
+async fn accept_invite(
+    State(service): State<AuthService>,
+    BrowserMutation(session): BrowserMutation,
+    Json(input): Json<InviteAcceptance>,
+) -> Result<StatusCode> {
+    service.accept_invite(&session, &input.token).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn read_session(
+    State(service): State<AuthService>,
+    headers: HeaderMap,
+) -> Result<impl IntoResponse> {
+    Ok(Json(service.authenticate(&headers).await?.browser_view()))
+}
+
+async fn logout(
+    State(service): State<AuthService>,
+    PasswordMutation(session): PasswordMutation,
+) -> Result<impl IntoResponse> {
+    service.logout(&session).await?;
+    let mut headers = HeaderMap::new();
+    set_cookie(&mut headers, COOKIE, "", 0)?;
+    set_cookie(&mut headers, OWLAUTH_PENDING, "", 0)?;
+    Ok((StatusCode::NO_CONTENT, headers))
+}
+
+async fn owner_create(
+    State(service): State<AuthService>,
+    BrowserMutation(session): BrowserMutation,
+    Json(input): Json<LocalRegistration>,
+) -> Result<impl IntoResponse> {
+    let account_id = service.owner_add_account(&session, input).await?;
+    Ok((StatusCode::CREATED, Json(HumanAccount { account_id })))
+}
+
+async fn confirm_password(
+    State(service): State<AuthService>,
+    BrowserMutation(session): BrowserMutation,
+    Json(input): Json<PasswordConfirmation>,
+) -> Result<StatusCode> {
+    service.confirm_password(&session, input.password).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn change_password(
+    State(service): State<AuthService>,
+    PasswordMutation(session): PasswordMutation,
+    Json(input): Json<PasswordChange>,
+) -> Result<impl IntoResponse> {
+    service.change_password(&session, input).await?;
+    let mut headers = HeaderMap::new();
+    set_cookie(&mut headers, COOKIE, "", 0)?;
+    Ok((StatusCode::NO_CONTENT, headers))
+}
+
+async fn issue_reset(
+    State(service): State<AuthService>,
+    BrowserMutation(session): BrowserMutation,
+    Path(account): Path<Uuid>,
+) -> Result<impl IntoResponse> {
+    Ok((
+        StatusCode::CREATED,
+        Json(service.issue_reset(&session, account).await?),
+    ))
+}
+
+async fn disable(
+    State(service): State<AuthService>,
+    BrowserMutation(session): BrowserMutation,
+    Path(account): Path<Uuid>,
+) -> Result<StatusCode> {
+    service.owner_disable(&session, account).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn complete_reset(
+    State(service): State<AuthService>,
+    _: AnonymousMutation,
+    Json(input): Json<PasswordResetCompletion>,
+) -> Result<StatusCode> {
+    service
+        .complete_reset(&input.token, input.new_password)
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn mint_pat(
+    State(service): State<AuthService>,
+    BrowserMutation(session): BrowserMutation,
+    Json(input): Json<PatRequest>,
+) -> Result<impl IntoResponse> {
+    Ok((
+        StatusCode::CREATED,
+        Json(service.mint_pat(&session, input).await?),
+    ))
+}
+
+async fn mint_code(
+    State(service): State<AuthService>,
+    BrowserMutation(session): BrowserMutation,
+    Json(input): Json<PatRequest>,
+) -> Result<impl IntoResponse> {
+    Ok((
+        StatusCode::CREATED,
+        Json(service.mint_exchange_code(&session, input).await?),
+    ))
+}
+
+async fn list_credentials(
+    State(service): State<AuthService>,
+    session: VerifiedSession,
+    Path(org): Path<Uuid>,
+) -> Result<impl IntoResponse> {
+    Ok(Json(service.list_pats(&session, org).await?))
+}
+
+async fn revoke_pat(
+    State(service): State<AuthService>,
+    BrowserMutation(session): BrowserMutation,
+    Path((org, id)): Path<(Uuid, Uuid)>,
+) -> Result<StatusCode> {
+    service.revoke_pat(&session, org, id, false).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn cancel_code(
+    State(service): State<AuthService>,
+    BrowserMutation(session): BrowserMutation,
+    Path((org, id)): Path<(Uuid, Uuid)>,
+) -> Result<StatusCode> {
+    service.revoke_pat(&session, org, id, true).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn exchange_pat(
+    State(service): State<AuthService>,
+    Json(input): Json<PatExchange>,
+) -> Result<impl IntoResponse> {
+    Ok(Json(service.exchange_pat(&input.code).await?))
+}
+
+async fn start_owlauth(
+    State(service): State<AuthService>,
+    _: AnonymousMutation,
+) -> Result<impl IntoResponse> {
+    let (hosted_url, pending) = service.start_owlauth().await?;
+    let mut headers = HeaderMap::new();
+    set_cookie(&mut headers, OWLAUTH_PENDING, &pending, 600)?;
+    Ok((headers, Json(OwlAuthLogin { hosted_url })))
+}
+
+async fn owlauth_callback(
+    State(service): State<AuthService>,
+    headers: HeaderMap,
+    RawQuery(query): RawQuery,
+) -> Response {
+    let finish = async {
+        let pending = cookie(&headers, OWLAUTH_PENDING).ok_or(AuthError::Unauthorized)?;
+        let new = service
+            .finish_owlauth(pending, query.as_deref().ok_or(AuthError::Unauthorized)?)
+            .await?;
+        let mut headers = HeaderMap::new();
+        set_cookie(
+            &mut headers,
+            COOKIE,
+            &new.secret.encode(""),
+            7 * 24 * 60 * 60,
+        )?;
+        set_cookie(&mut headers, PREAUTH, "", 0)?;
+        Ok::<_, AuthError>((headers, Redirect::to(&service.base_path)).into_response())
+    }
+    .await;
+    let mut response = finish.unwrap_or_else(IntoResponse::into_response);
+    let _ = set_cookie(response.headers_mut(), OWLAUTH_PENDING, "", 0);
+    response
+}
+
+async fn webhook(
+    State(service): State<AuthService>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<StatusCode> {
+    service.accept_webhook(&headers, &body).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
