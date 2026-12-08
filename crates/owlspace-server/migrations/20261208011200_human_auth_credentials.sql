@@ -125,3 +125,4 @@ CREATE TABLE webhook_receipts (
     received_at timestamptz NOT NULL DEFAULT clock_timestamp(),
     PRIMARY KEY (project_id, app_id, event_id)
 );
+CREATE INDEX webhook_receipts_received_at ON webhook_receipts (received_at);

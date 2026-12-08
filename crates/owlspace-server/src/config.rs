@@ -7,6 +7,7 @@ use std::{
     net::{Ipv4Addr, SocketAddr},
     path::PathBuf,
     str::FromStr,
+    time::Duration,
 };
 
 use clap::{ArgAction, Args, Parser, Subcommand, ValueEnum};
@@ -15,6 +16,8 @@ use serde::Deserialize;
 use thiserror::Error;
 
 use crate::{MigrationMode, SchedulerMode, ServerMode};
+
+pub(crate) const INTERNAL_SHARED_SECRET: &str = "OWLSPACE_INTERNAL_SHARED_SECRET";
 
 /// Command-line configuration selection and explicit non-secret overrides.
 #[derive(Parser)]
@@ -91,6 +94,14 @@ struct SettingsPatch {
     #[arg(long, value_enum)]
     scheduler: Option<SchedulerMode>,
 
+    /// Maintenance period (default: 6h; use off to disable).
+    #[arg(long)]
+    maintenance_interval: Option<SchedulerInterval>,
+
+    /// Optional duration cap for waiting on deadlines armed by another Core replica.
+    #[arg(long)]
+    scheduler_max_wait: Option<SchedulerInterval>,
+
     /// TCP address to bind.
     #[arg(long)]
     bind: Option<SocketAddr>,
@@ -123,6 +134,20 @@ impl SettingsPatch {
                     SchedulerMode::from_str(s, false)
                 })
             })?,
+            maintenance_interval: cli_or_env(self.maintenance_interval, || {
+                parse_env(
+                    env,
+                    "OWLSPACE_MAINTENANCE_INTERVAL",
+                    SchedulerInterval::from_str,
+                )
+            })?,
+            scheduler_max_wait: cli_or_env(self.scheduler_max_wait, || {
+                parse_env(
+                    env,
+                    "OWLSPACE_SCHEDULER_MAX_WAIT",
+                    SchedulerInterval::from_str,
+                )
+            })?,
             bind: cli_or_env(self.bind, || {
                 parse_env(env, "OWLSPACE_BIND", SocketAddr::from_str)
             })?,
@@ -149,6 +174,42 @@ impl SettingsPatch {
                 )
             })?,
         })
+    }
+}
+
+#[derive(Clone, Copy)]
+struct SchedulerInterval(Option<Duration>);
+
+impl FromStr for SchedulerInterval {
+    type Err = &'static str;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        let value = value.trim();
+        if matches!(value, "0" | "off" | "disabled") {
+            return Ok(Self(None));
+        }
+        let duration =
+            humantime::parse_duration(value).map_err(|_| "expected a duration or off")?;
+        Ok(Self((!duration.is_zero()).then_some(duration)))
+    }
+}
+
+impl<'de> Deserialize<'de> for SchedulerInterval {
+    fn deserialize<D: serde::Deserializer<'de>>(input: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Value {
+            Text(String),
+            Integer(u64),
+        }
+
+        match Value::deserialize(input)? {
+            Value::Text(text) => text.parse().map_err(serde::de::Error::custom),
+            Value::Integer(0) => Ok(Self(None)),
+            Value::Integer(_) => Err(serde::de::Error::custom(
+                "expected a duration string or off",
+            )),
+        }
     }
 }
 
@@ -256,6 +317,12 @@ pub struct ServerConfig {
     pub mode: ServerMode,
     /// Scheduler timer ownership mode.
     pub scheduler: SchedulerMode,
+    /// Private Core job-route credential; absent credentials leave the job routes unmounted.
+    pub internal_shared_secret: Option<SecretSource>,
+    /// Period between maintenance sweeps; `None` disables the internal maintenance loop.
+    pub maintenance_interval: Option<Duration>,
+    /// Optional self-host cross-replica wait cap. `None` means no idle due-work polling.
+    pub scheduler_max_wait: Option<Duration>,
     /// TCP listener address.
     pub bind: SocketAddr,
     /// Startup migration behavior for Core and All modes.
@@ -287,6 +354,9 @@ impl Default for ServerConfig {
         Self {
             mode: ServerMode::All,
             scheduler: SchedulerMode::Internal,
+            internal_shared_secret: None,
+            maintenance_interval: Some(Duration::from_hours(6)),
+            scheduler_max_wait: None,
             bind: SocketAddr::from((Ipv4Addr::LOCALHOST, 8080)),
             migration_mode: MigrationMode::Verify,
             auth_local_password_enabled: true,
@@ -324,6 +394,8 @@ struct FileConfig {
     public_origin: Option<String>,
     pwa_base_path: Option<String>,
     server: SettingsPatch,
+    internal_shared_secret: Option<SecretValue>,
+    internal_shared_secret_file: Option<PathBuf>,
     database_url: Option<SecretValue>,
     database_url_file: Option<PathBuf>,
     migration_database_url: Option<SecretValue>,
@@ -390,6 +462,9 @@ pub enum ConfigError {
     /// A selected secret file could not be read.
     #[error("could not read secret file for {0} ({1})")]
     SecretFile(&'static str, std::io::ErrorKind),
+    /// The private job credential cannot be sent as a Bearer token.
+    #[error("{0} must be a valid Bearer token")]
+    InvalidBearerSecret(&'static str),
     /// Enabled providers are incompatible with the deployment tenancy.
     #[error("{0}")]
     Auth(&'static str),
@@ -413,6 +488,18 @@ impl ServerConfig {
         config.overlay(&file.server);
         config.overlay(&args.overrides.with_env(&env)?);
         config.migration_database_url = file.migration_database_url(&env)?;
+        config.internal_shared_secret = secret_env(
+            &env,
+            INTERNAL_SHARED_SECRET,
+            &[INTERNAL_SHARED_SECRET],
+            &["OWLSPACE_INTERNAL_SHARED_SECRET_FILE"],
+        )?
+        .or(SecretSource::from_pair(
+            INTERNAL_SHARED_SECRET,
+            file.internal_shared_secret,
+            file.internal_shared_secret_file,
+        )?);
+        config.validate_scheduler()?;
         config.database_url = secret_env(
             &env,
             "OWLSPACE_DATABASE_URL",
@@ -486,6 +573,12 @@ impl ServerConfig {
     fn overlay(&mut self, layer: &SettingsPatch) {
         self.mode = layer.mode.unwrap_or(self.mode);
         self.scheduler = layer.scheduler.unwrap_or(self.scheduler);
+        if let Some(interval) = layer.maintenance_interval {
+            self.maintenance_interval = interval.0;
+        }
+        if let Some(max_wait) = layer.scheduler_max_wait {
+            self.scheduler_max_wait = max_wait.0;
+        }
         self.bind = layer.bind.unwrap_or(self.bind);
         self.migration_mode = layer.migration_mode.unwrap_or(self.migration_mode);
         self.auth_local_password_enabled = layer
@@ -497,6 +590,16 @@ impl ServerConfig {
         self.auth_local_signup_enabled = layer
             .auth_local_signup_enabled
             .unwrap_or(self.auth_local_signup_enabled);
+    }
+
+    pub(crate) fn validate_scheduler(&self) -> Result<(), ConfigError> {
+        if self.mode != ServerMode::Gateway
+            && self.scheduler == SchedulerMode::External
+            && self.internal_shared_secret.is_none()
+        {
+            return Err(ConfigError::Missing(INTERNAL_SHARED_SECRET));
+        }
+        Ok(())
     }
 
     pub(crate) fn validate_auth(&self, tenancy_mode: TenancyMode) -> Result<(), ConfigError> {
@@ -603,7 +706,7 @@ mod tests {
     fn layers_preserve_defaults_and_explicit_false() {
         let temp = tempfile::tempdir().unwrap();
         let file = temp.path().join("owlspace.toml");
-        fs::write(&file, "[server]\nmode = 'core'\nscheduler = 'external'\nauth_local_password_enabled = true\nauth_owlauth_enabled = true\nauth_local_signup_enabled = true").unwrap();
+        fs::write(&file, "internal_shared_secret = 'test-secret'\n[server]\nmode = 'core'\nscheduler = 'external'\nauth_local_password_enabled = true\nauth_owlauth_enabled = true\nauth_local_signup_enabled = true").unwrap();
         let path = file.to_str().unwrap();
 
         let defaults = load(&[], &[]).unwrap();
@@ -636,6 +739,100 @@ mod tests {
         assert!(!config.auth_local_password_enabled);
         assert!(config.auth_owlauth_enabled);
         assert!(!config.auth_local_signup_enabled);
+    }
+
+    #[test]
+    fn scheduler_settings_follow_precedence_and_support_explicit_disable() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        fs::write(
+            file.path(),
+            "[server]\nmaintenance_interval = '30m'\nscheduler_max_wait = '10s'",
+        )
+        .unwrap();
+        let path = file.path().to_str().unwrap();
+        let defaults = load(&[], &[]).unwrap();
+        assert_eq!(defaults.maintenance_interval, Some(Duration::from_hours(6)));
+        assert_eq!(defaults.scheduler_max_wait, None);
+        let toml = load(&["--config", path], &[]).unwrap();
+        assert_eq!(toml.maintenance_interval, Some(Duration::from_mins(30)));
+        assert_eq!(toml.scheduler_max_wait, Some(Duration::from_secs(10)));
+        let env = [
+            ("OWLSPACE_MAINTENANCE_INTERVAL", "disabled"),
+            ("OWLSPACE_SCHEDULER_MAX_WAIT", "20s"),
+        ];
+        let config = load(&["--config", path], &env).unwrap();
+        assert_eq!(config.maintenance_interval, None);
+        assert_eq!(config.scheduler_max_wait, Some(Duration::from_secs(20)));
+        let config = load(
+            &[
+                "--config",
+                path,
+                "--maintenance-interval",
+                "6h",
+                "--scheduler-max-wait",
+                "off",
+            ],
+            &env,
+        )
+        .unwrap();
+        assert_eq!(config.maintenance_interval, defaults.maintenance_interval);
+        assert_eq!(config.scheduler_max_wait, None);
+        fs::write(file.path(), "[server]\nmaintenance_interval = 0").unwrap();
+        assert_eq!(
+            load(&["--config", path], &[]).unwrap().maintenance_interval,
+            None
+        );
+        assert!(matches!(
+            load(&[], &[("OWLSPACE_MAINTENANCE_INTERVAL", "soon")]),
+            Err(ConfigError::InvalidEnv("OWLSPACE_MAINTENANCE_INTERVAL"))
+        ));
+    }
+
+    #[test]
+    fn internal_secret_uses_the_winning_layer_without_resolving_losing_files() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let secret_file = tempfile::NamedTempFile::new().unwrap();
+        fs::write(secret_file.path(), "test-canary\r\n").unwrap();
+        let path = file.path().to_str().unwrap();
+        let file_path = secret_file.path().to_str().unwrap();
+        fs::write(file.path(), "internal_shared_secret_file = '/never-opened'").unwrap();
+        let args = ["--config", path, "--scheduler", "external"];
+        let config = load(
+            &args,
+            &[("OWLSPACE_INTERNAL_SHARED_SECRET_FILE", file_path)],
+        )
+        .unwrap();
+        assert!(!format!("{config:?}").contains(file_path));
+        assert_eq!(
+            config
+                .internal_shared_secret
+                .unwrap()
+                .resolve(INTERNAL_SHARED_SECRET)
+                .unwrap()
+                .expose(),
+            "test-canary"
+        );
+        let config = load(&args, &[(INTERNAL_SHARED_SECRET, "test-canary")]).unwrap();
+        assert!(!format!("{config:?}").contains("test-canary"));
+        assert!(matches!(
+            load(
+                &args,
+                &[
+                    (INTERNAL_SHARED_SECRET, "x"),
+                    ("OWLSPACE_INTERNAL_SHARED_SECRET_FILE", file_path)
+                ]
+            ),
+            Err(ConfigError::ConflictingSources(INTERNAL_SHARED_SECRET))
+        ));
+        fs::write(
+            file.path(),
+            "internal_shared_secret = 'a'\ninternal_shared_secret_file = 'b'",
+        )
+        .unwrap();
+        assert!(matches!(
+            load(&args, &[(INTERNAL_SHARED_SECRET, "x")]),
+            Err(ConfigError::ConflictingSources(INTERNAL_SHARED_SECRET))
+        ));
     }
 
     #[test]

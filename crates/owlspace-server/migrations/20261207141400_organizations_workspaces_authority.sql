@@ -9,16 +9,12 @@ CREATE INDEX accounts_email_idx ON accounts (email) WHERE email IS NOT NULL;
 
 CREATE TABLE organizations (
     id uuid PRIMARY KEY,
-    kind text NOT NULL CHECK (kind IN ('fixed', 'personal', 'team')),
+    kind text NOT NULL CHECK (kind IN ('fixed', 'team')),
     name text NOT NULL CHECK (name <> ''),
-    personal_owner_account_id uuid REFERENCES accounts (id),
-    default_workspace_id uuid NOT NULL,
-    CHECK ((kind = 'personal') = (personal_owner_account_id IS NOT NULL))
+    default_workspace_id uuid NOT NULL
 );
 
 CREATE UNIQUE INDEX organizations_fixed_idx ON organizations (kind) WHERE kind = 'fixed';
-CREATE UNIQUE INDEX organizations_personal_owner_idx ON organizations (personal_owner_account_id)
-    WHERE kind = 'personal';
 
 CREATE TABLE organization_members (
     organization_id uuid NOT NULL REFERENCES organizations (id),
@@ -84,6 +80,8 @@ CREATE TABLE invites (
     CHECK (role = 'viewer' OR (max_uses IS NOT NULL AND expires_at IS NOT NULL))
 );
 
+CREATE INDEX invites_expiry ON invites (expires_at) WHERE expires_at IS NOT NULL;
+
 CREATE TABLE groups (
     organization_id uuid NOT NULL,
     workspace_id uuid NOT NULL,
@@ -124,6 +122,8 @@ CREATE TABLE idempotency_records (
 );
 
 -- Core only appends events. Targets are historical identifiers, not live grants.
+CREATE INDEX idempotency_records_expiry ON idempotency_records (expires_at);
+
 CREATE TABLE audit_events (
     id uuid PRIMARY KEY,
     organization_id uuid NOT NULL,

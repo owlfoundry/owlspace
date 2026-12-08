@@ -10,9 +10,15 @@ migration_database_url = "postgresql://owlspace:change-me@postgres:5432/owlspace
 # database_url_file = "/run/secrets/owlspace_database_url"
 # migration_database_url_file = "/run/secrets/owlspace_migration_database_url"
 
+# Required when Core uses scheduler = "external". Setting it also enables the
+# private job routes in internal mode. Keep these routes off public ingress.
+# internal_shared_secret_file = "/run/secrets/owlspace_internal_shared_secret"
+
 [server]
 mode = "all"
 scheduler = "internal"
+# maintenance_interval = "6h"  # Use "off" to disable in-process maintenance.
+# scheduler_max_wait = "30s"  # Optional for multi-replica internal scheduling.
 bind = "0.0.0.0:8080"
 # Convenience for single-node installs. In production, apply migrations with a
 # separate job, then configure the serving process to verify over the runtime URL.

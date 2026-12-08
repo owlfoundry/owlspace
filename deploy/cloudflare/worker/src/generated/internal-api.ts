@@ -90,19 +90,22 @@ export interface components {
         };
         /** @description Response body for `POST /internal/v1/jobs/tick` and `POST /internal/v1/jobs/maintenance`. */
         InternalJobResponse: {
-            /** @description Earliest future RFC 3339 wake deadline if pending scheduled work remains. */
-            next_wake_at?: string | null;
+            /**
+             * Format: date-time
+             * @description Earliest UTC RFC 3339 wake deadline, including work due now; null when none remains.
+             */
+            next_wake_at: string | null;
             /**
              * Format: int64
-             * @description Number of due items processed during this invocation.
+             * @description Number of items processed during this invocation, including maintenance when applicable.
              */
             processed: number;
         };
-        /** @description Request body for `POST /internal/v1/jobs/tick`. */
+        /** @description Optional request body for `POST /internal/v1/jobs/tick` and `POST /internal/v1/jobs/maintenance`. */
         InternalTickRequest: {
             /**
              * Format: int32
-             * @description Optional bounded batch size override.
+             * @description Per-consumer batch size; defaults to 100 and caps at 1000.
              */
             max_batch_size?: number | null;
         };
@@ -122,16 +125,43 @@ export interface operations {
             path?: never;
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["InternalTickRequest"] | null;
+            };
+        };
         responses: {
             /** @description Maintenance sweep completed */
             200: {
                 headers: {
+                    /** @description Earliest UTC RFC 3339 deadline, when present */
+                    "X-OwlSpace-Next-Wake-At"?: string;
                     [name: string]: unknown;
                 };
                 content: {
                     "application/json": components["schemas"]["InternalJobResponse"];
                 };
+            };
+            /** @description Invalid job request or batch size */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Missing or invalid private Bearer credential */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Core job execution failed; retry with backoff */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };
@@ -142,20 +172,43 @@ export interface operations {
             path?: never;
             cookie?: never;
         };
-        requestBody: {
+        requestBody?: {
             content: {
-                "application/json": components["schemas"]["InternalTickRequest"];
+                "application/json": components["schemas"]["InternalTickRequest"] | null;
             };
         };
         responses: {
             /** @description Due job tick completed */
             200: {
                 headers: {
+                    /** @description Earliest UTC RFC 3339 deadline, when present */
+                    "X-OwlSpace-Next-Wake-At"?: string;
                     [name: string]: unknown;
                 };
                 content: {
                     "application/json": components["schemas"]["InternalJobResponse"];
                 };
+            };
+            /** @description Invalid job request or batch size */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Missing or invalid private Bearer credential */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Core job execution failed; retry with backoff */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };

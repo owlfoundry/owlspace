@@ -3,6 +3,7 @@
 pub mod auth;
 pub mod authority;
 pub mod config;
+pub mod jobs;
 pub mod migrations;
 
 use std::{future::Future, pin::Pin, sync::Arc};
@@ -11,24 +12,29 @@ use axum::{
     Json, Router,
     extract::{Request, State},
     http::{StatusCode, header, request::Parts},
-    routing::{get, post},
+    middleware,
+    routing::get,
 };
 use clap::ValueEnum;
 use owlspace_types::{
     ApiCapability, CapabilitiesResponse, DeploymentCapabilities, DeploymentNotice,
-    ExtensionSurface, HealthResponse, InternalJobResponse, InternalTickRequest,
-    MachineCapabilitiesResponse, TenancyMode,
+    ExtensionSurface, HealthResponse, MachineCapabilitiesResponse, TenancyMode,
 };
 use serde::Deserialize;
 use sqlx::PgPool;
 use tower_http::trace::TraceLayer;
 
 pub use config::ServerConfig;
+pub use jobs::{NEXT_WAKE_AT_HEADER, record_next_wake_at};
 pub use migrations::{CORE_MIGRATION_LOCK_KEY, CORE_MIGRATOR, MigrationMode};
 
 use auth::{AuthService, OwnerSelector};
 use authority::Authority;
-use config::ConfigError;
+use config::{ConfigError, INTERNAL_SHARED_SECRET};
+use jobs::{
+    DueJobHook, JobRunner, MaintenanceHook, Scheduler, is_bearer_token, job_routes,
+    publish_next_wake_at,
+};
 use migrations::{DATABASE_TIMEOUT, MigrationError};
 
 /// Runtime role selected by `--mode gateway|core|all`.
@@ -108,6 +114,8 @@ pub struct ServerBuilder {
     tenancy_mode: TenancyMode,
     capabilities: Arc<dyn CapabilitiesProvider>,
     readiness_checks: Vec<Arc<dyn ReadinessCheck>>,
+    due_hooks: Vec<Arc<dyn DueJobHook>>,
+    maintenance_hooks: Vec<Arc<dyn MaintenanceHook>>,
     authority: Authority,
     extension_routes: Vec<Box<dyn FnOnce(AuthService) -> Router + Send>>,
 }
@@ -131,6 +139,8 @@ impl ServerBuilder {
             tenancy_mode,
             capabilities: Arc::new(OssCapabilities),
             readiness_checks: Vec::new(),
+            due_hooks: Vec::new(),
+            maintenance_hooks: Vec::new(),
             authority: Authority::new(tenancy_mode),
             extension_routes: Vec::new(),
         }
@@ -164,7 +174,22 @@ impl ServerBuilder {
         self
     }
 
-    /// Mount a Core-only extension. Its handlers can extract the shared BFF session and proof.
+    /// Register bounded time-sensitive work for both scheduler modes.
+    #[must_use]
+    pub fn with_due_job_hook(mut self, hook: impl DueJobHook) -> Self {
+        self.due_hooks.push(Arc::new(hook));
+        self
+    }
+
+    /// Register bounded low-frequency maintenance work for both scheduler modes.
+    #[must_use]
+    pub fn with_maintenance_hook(mut self, hook: impl MaintenanceHook) -> Self {
+        self.maintenance_hooks.push(Arc::new(hook));
+        self
+    }
+
+    /// Mount a Core-only extension. Its handlers can extract the shared BFF session and proof,
+    /// and call [`record_next_wake_at`] after committing a mutation with a durable deadline.
     #[must_use]
     pub fn with_extension_routes(
         mut self,
@@ -190,27 +215,62 @@ impl ServerBuilder {
         Ok(auth.grant_owner(selector).await?)
     }
 
-    /// Validate configuration and prepare the selected serving adapter.
+    /// Build a router without starting background tasks. Use [`Self::build_server`] to serve
+    /// with the configured scheduler.
     ///
     /// # Errors
-    /// Fails if auth configuration or a required Core database operation fails.
+    /// Fails on invalid configuration or a required Core database operation.
     pub async fn build(self) -> Result<Router, MigrationError> {
+        Ok(self.build_server().await?.router)
+    }
+
+    /// Build the selected serving adapter and expose the in-process scheduler, when enabled.
+    ///
+    /// # Errors
+    /// Fails on invalid configuration or a required Core database operation.
+    pub async fn build_server(self) -> Result<BuiltServer, MigrationError> {
         let config = self.config;
+        config.validate_scheduler()?;
         config.validate_auth(self.tenancy_mode)?;
-        let mut auth_routes = Router::new();
+        let mut core_routes = Router::new();
+        let mut jobs = None;
+        let mut scheduler = None;
         let db = if config.mode == ServerMode::Gateway {
             None
         } else {
+            let internal_secret = config
+                .internal_shared_secret
+                .as_ref()
+                .map(|source| source.resolve(INTERNAL_SHARED_SECRET))
+                .transpose()?;
+            if internal_secret
+                .as_ref()
+                .is_some_and(|secret| !is_bearer_token(secret.expose()))
+            {
+                return Err(ConfigError::InvalidBearerSecret(INTERNAL_SHARED_SECRET).into());
+            }
             let pool = core_pool(&config).await?;
             let auth = AuthService::new(pool.clone(), self.authority, self.tenancy_mode, &config)?;
             auth.bootstrap_env(&config).await?;
-            auth_routes = auth.routes();
+            core_routes = auth.routes();
             for extension in self.extension_routes {
-                auth_routes = auth_routes.merge(extension(auth.clone()));
+                core_routes = core_routes.merge(extension(auth.clone()));
             }
+            let runner = JobRunner::new(pool.clone(), self.due_hooks, self.maintenance_hooks);
+            if let Some(secret) = &internal_secret {
+                core_routes = core_routes.merge(job_routes(runner.clone(), secret));
+            }
+            if config.scheduler == SchedulerMode::Internal {
+                scheduler = Some(Scheduler::new(
+                    runner.clone(),
+                    config.scheduler_max_wait,
+                    config.maintenance_interval,
+                ));
+            }
+            jobs = Some(runner);
             Some(pool)
         };
-        Ok(build_router(
+        let router = build_router(
             AppState {
                 mode: config.mode,
                 deployment: DeploymentCapabilities {
@@ -223,9 +283,25 @@ impl ServerBuilder {
                 capabilities: self.capabilities,
                 readiness_checks: self.readiness_checks,
             },
-            auth_routes,
-        ))
+            core_routes,
+            scheduler.as_ref(),
+        );
+        Ok(BuiltServer {
+            router,
+            jobs,
+            scheduler,
+        })
     }
+}
+
+/// Serving adapter and optional Core runtime handles. Building does not start timer tasks.
+pub struct BuiltServer {
+    /// Router for this serving mode.
+    pub router: Router,
+    /// Shared Core job service (absent in Gateway mode).
+    pub jobs: Option<JobRunner>,
+    /// Scheduler owned by this process (absent in external and Gateway modes).
+    pub scheduler: Option<Scheduler>,
 }
 
 async fn core_pool(config: &ServerConfig) -> Result<PgPool, MigrationError> {
@@ -265,33 +341,33 @@ impl AppState {
     }
 }
 
-fn build_router(state: AppState, auth_routes: Router) -> Router {
+fn build_router(state: AppState, core_routes: Router, scheduler: Option<&Scheduler>) -> Router {
+    let core = state.mode != ServerMode::Gateway;
     let mut router = Router::new()
         .route("/healthz", get(healthz))
         .route("/readyz", get(readyz));
-    if state.mode != ServerMode::Gateway {
+    if core {
         router = router
             .route("/api/browser/v1/capabilities", get(browser_capabilities))
-            .route("/api/machine/v1/capabilities", get(machine_capabilities))
-            .route("/internal/v1/jobs/tick", post(internal_jobs_tick))
-            .route(
-                "/internal/v1/jobs/maintenance",
-                post(internal_jobs_maintenance),
-            );
+            .route("/api/machine/v1/capabilities", get(machine_capabilities));
     }
-    router
-        .with_state(state)
-        .merge(auth_routes)
-        .layer(
-            TraceLayer::new_for_http().make_span_with(|request: &Request| {
-                // Login callback query strings and reset/invite paths can contain one-time secrets.
-                let route = request
-                    .extensions()
-                    .get::<axum::extract::MatchedPath>()
-                    .map_or("unmatched", axum::extract::MatchedPath::as_str);
-                tracing::debug_span!("http_request", method = %request.method(), route)
-            }),
-        )
+    let mut router = router.with_state(state).merge(core_routes);
+    if core {
+        router = router.layer(middleware::from_fn_with_state(
+            scheduler.map(Scheduler::wake_coordinator),
+            publish_next_wake_at,
+        ));
+    }
+    router.layer(
+        TraceLayer::new_for_http().make_span_with(|request: &Request| {
+            // Login callback query strings and reset/invite paths can contain one-time secrets.
+            let route = request
+                .extensions()
+                .get::<axum::extract::MatchedPath>()
+                .map_or("unmatched", axum::extract::MatchedPath::as_str);
+            tracing::debug_span!("http_request", method = %request.method(), route)
+        }),
+    )
 }
 
 async fn healthz(State(state): State<AppState>) -> Json<HealthResponse> {
@@ -338,21 +414,5 @@ async fn machine_capabilities(State(state): State<AppState>) -> Json<MachineCapa
         deployment: state.deployment.clone(),
         // Set this when the Remote MCP endpoint is mounted; do not advertise a stub.
         mcp_url: None,
-    })
-}
-
-async fn internal_jobs_tick(
-    Json(_request): Json<InternalTickRequest>,
-) -> Json<InternalJobResponse> {
-    Json(InternalJobResponse {
-        processed: 0,
-        next_wake_at: None,
-    })
-}
-
-async fn internal_jobs_maintenance() -> Json<InternalJobResponse> {
-    Json(InternalJobResponse {
-        processed: 0,
-        next_wake_at: None,
     })
 }
