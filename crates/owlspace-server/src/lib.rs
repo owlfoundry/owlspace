@@ -1,5 +1,6 @@
 //! OwlSpace server library exposing Gateway, Core, and combined runtime modes.
 
+pub mod authority;
 pub mod config;
 pub mod migrations;
 
