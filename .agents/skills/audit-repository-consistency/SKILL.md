@@ -43,7 +43,7 @@ Check every changed or audited surface against OwlSpace's core boundaries:
 - **Gateway vs Core:** Gateway has zero PostgreSQL connections, zero business policy, and answers local keepalives without waking Core.
 - **Durable storage:** PostgreSQL is the sole mutable authority; no session-level state, no `LISTEN/NOTIFY`, no database business triggers; transactions stay short and release locks before external I/O or streams.
 - **Scoping & fencing:** Every durable join and mutation is scoped to its Organization or Workspace and preserves `revision`, `connection_epoch`, and `lease` fences.
-- **Permissions:** Machine dispatch grants and principal data/action grants remain orthogonal; Personal Scope stays private across members and Organization owners.
+- **Permissions:** Machine dispatch grants and principal data/action grants remain orthogonal; fleet and project-directory views follow current Workspace and Machine authority.
 - **Contracts & licenses:** `owlspace-types` owns wire DTOs and OpenAPI exports; `owlspace-types`, `owlspace-client`, `owlspace-cli`, and `site/` stay BSD-3-Clause with zero server coupling; no private commercial rules, secrets, or telemetry leak into open-source `owlspace`.
 - **Scheduling & hibernation:** No fixed high-frequency background polling loops that defeat Core/database scale-to-zero.
 

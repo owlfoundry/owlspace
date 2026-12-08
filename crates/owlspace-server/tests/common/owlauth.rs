@@ -11,7 +11,7 @@ use axum::{
     routing::{get, post},
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as B64};
-use owlspace_server::{ServerConfig, config::OwlAuthConfig, migrations};
+use owlspace_server::{ServerBuilder, ServerConfig, config::OwlAuthConfig, migrations};
 use ring::{
     hmac,
     signature::{Ed25519KeyPair, KeyPair as _},
@@ -286,19 +286,8 @@ async fn webhook(
         .unwrap()
 }
 
-#[tokio::test]
-#[expect(
-    clippy::too_many_lines,
-    reason = "follow one bound identity through login, refresh, webhook revocation and recovery"
-)]
-async fn jwks_handoff_live_step_up_fenced_refresh_webhooks_and_operator_recovery() {
-    let Some((_pg, url, pool)) = common::postgres().await else {
-        return;
-    };
-    let db = secret(&url);
-    migrations::apply(&db).await.unwrap();
-    let (provider, server) = mock().await;
-    let (app, _) = build(ServerConfig {
+fn config(provider: &Provider, db: owlspace_server::config::SecretSource) -> ServerConfig {
+    ServerConfig {
         database_url: Some(db),
         auth_local_password_enabled: false,
         auth_owlauth_enabled: true,
@@ -315,8 +304,63 @@ async fn jwks_handoff_live_step_up_fenced_refresh_webhooks_and_operator_recovery
             previous_webhook_secret: Some(secret(B64.encode(PREVIOUS))),
         },
         ..ServerConfig::default()
-    })
-    .await;
+    }
+}
+
+#[tokio::test]
+async fn first_multi_organization_login_creates_one_invitable_team() {
+    let Some((_pg, url, pool)) = common::postgres().await else {
+        return;
+    };
+    let db = secret(&url);
+    migrations::apply(&db).await.unwrap();
+    let (provider, server) = mock().await;
+    let app = ServerBuilder::multi_organization(config(&provider, db))
+        .build()
+        .await
+        .unwrap();
+    let (_, account) = hosted_session(&app, &provider).await;
+    assert_eq!(hosted_session(&app, &provider).await.1, account);
+    let rows: Vec<(String, String, String, String)> = sqlx::query_as(
+        "SELECT o.kind, om.role, w.name, m.role FROM organizations o
+         JOIN organization_members om ON om.organization_id = o.id AND om.account_id = $1
+         JOIN workspaces w ON (w.organization_id, w.id) = (o.id, o.default_workspace_id)
+         JOIN members m ON (m.organization_id, m.workspace_id, m.account_id) = (om.organization_id, w.id, om.account_id)",
+    )
+    .bind(account)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        rows,
+        [(
+            "team".into(),
+            "owner".into(),
+            "default".into(),
+            "admin".into()
+        )]
+    );
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM organizations")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(count, 1);
+    server.abort();
+}
+
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "follow one bound identity through login, refresh, webhook revocation and recovery"
+)]
+async fn jwks_handoff_live_step_up_fenced_refresh_webhooks_and_operator_recovery() {
+    let Some((_pg, url, pool)) = common::postgres().await else {
+        return;
+    };
+    let db = secret(&url);
+    migrations::apply(&db).await.unwrap();
+    let (provider, server) = mock().await;
+    let (app, _) = build(config(&provider, db)).await;
     let denied = crate::browser::request(
         &app,
         Method::POST,

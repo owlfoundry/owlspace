@@ -21,14 +21,8 @@ Authorize each read before issuing a short-lived presigned download URL (served 
 
 ## On-demand local copies
 
-Use `owlspace fs ls|pull|push|stat`. A pull materializes the requested version in a user-selected directory, using a staged write and atomic local replacement. Track the last materialized version and digest when managing a local copy. A push compares its expected remote path revision before publication; force is not the default.
+Use `owlspace fs ls|pull|push|stat` for on-demand copies. `pull` writes the requested remote version to the chosen local destination with a staged write and atomic replacement. If a local file already exists with identical bytes, leave it unchanged. If its bytes differ, fail without changing it unless the caller supplies `--force`. A remote tombstone is reported without deleting a local file.
 
-| Local or remote change                                           | Pull outcome                                                                                                           |
-| ---------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
-| Destination missing, or unchanged since the last pull            | Materialize the requested version atomically; record its version and digest.                                           |
-| Local and remote versions both changed, or provenance is unknown | Keep both: write an explicit conflict copy or ask for explicit resolution. Never overwrite on ambiguous provenance.    |
-| Remote tombstone                                                 | Report deletion; keep existing local user files. Recreating the remote path requires an explicit revision-fenced push. |
-
-Pulling an already materialized version preserves local edits, and local copies work on demand without a background sync daemon.
+`push` publishes against the expected remote path revision. A concurrent remote change returns a revision conflict; read the current revision before retrying or recreating a tombstoned path.
 
 Next: [daemon and agent integrations](07-daemon-and-agent-integrations.md).

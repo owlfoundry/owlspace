@@ -7,9 +7,7 @@ use super::{
     Authority, AuthorityError, AuthorizedHuman, HumanCaller, InviteScope, OrgAction, OrgRole,
     Result, WorkspaceAction, WorkspaceRole, WorkspaceScope, active_account, check_seat,
     lock_accounts, lock_workspace,
-    membership::{
-        ensure_team_membership, org_role, put_org_member, put_workspace_member, workspace_member,
-    },
+    membership::{org_role, put_org_member, put_workspace_member, workspace_member},
     records::{AuditOutcome, Idempotency, audit},
 };
 
@@ -68,7 +66,7 @@ impl Authority {
     /// Mint a scoped invite and record an idempotent public result, with no persisted plaintext.
     ///
     /// # Errors
-    /// Rejects invalid bounds, personal Organizations, insufficient authority, suspension, or key conflict.
+    /// Rejects invalid bounds, insufficient authority, suspension, or key conflict.
     pub async fn mint_invite(
         &self,
         tx: &mut Transaction<'_, Postgres>,
@@ -81,7 +79,6 @@ impl Authority {
         let actor = self
             .invite_actor(tx, caller, input.scope, input.role)
             .await?;
-        ensure_team_membership(tx, org).await?;
         let record = Idempotency {
             scope: input.scope,
             actor,

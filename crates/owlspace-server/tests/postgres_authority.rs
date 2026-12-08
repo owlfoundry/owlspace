@@ -6,8 +6,8 @@ use owlspace_server::{
     authority::{
         Authority, AuthorityError, AuthorityFuture, AuthorityLimits, DefaultAccess, GroupChange,
         HumanCaller, InviteBounds, InviteMint, InviteRedemption, InviteScope, MintedInvite,
-        OrgRole, Organization, OrganizationCreated, OrganizationKind, QuotaPolicy, StepUp,
-        WorkspaceAction, WorkspaceLifecycle, WorkspaceRole, WorkspaceScope,
+        OrgRole, Organization, OrganizationCreated, QuotaPolicy, StepUp, WorkspaceAction,
+        WorkspaceLifecycle, WorkspaceRole, WorkspaceScope,
     },
     config::{SecretSource, SecretValue},
     migrations::{self, MigrationError},
@@ -54,7 +54,7 @@ async fn account(pool: &PgPool) -> Uuid {
 async fn team(authority: &Authority, pool: &PgPool, owner: Uuid) -> WorkspaceScope {
     let mut tx = authority_transaction(pool).await;
     let result = authority
-        .create_organization(&mut tx, caller(owner), "Team", OrganizationKind::Team)
+        .create_organization(&mut tx, caller(owner), "Team")
         .await
         .unwrap();
     tx.commit().await.unwrap();
@@ -190,7 +190,7 @@ async fn fixed_bootstrap_is_atomic_and_concurrent_replicas_share_the_pin() {
     );
     assert!(matches!(
         authority
-            .create_organization(&mut tx, caller(owner), "Other", OrganizationKind::Team)
+            .create_organization(&mut tx, caller(owner), "Other")
             .await,
         Err(AuthorityError::Tenancy)
     ));
@@ -777,12 +777,7 @@ async fn authority_hooks_and_quota_share_uncommitted_state_and_delete_remains_av
         .with_organization_created(Extension { fail: true });
     let mut tx = authority_transaction(&pool).await;
     let result = failing
-        .create_organization(
-            &mut tx,
-            caller(owner),
-            "Rolled back",
-            OrganizationKind::Team,
-        )
+        .create_organization(&mut tx, caller(owner), "Rolled back")
         .await;
     assert!(matches!(
         finish(tx, result).await,
@@ -848,44 +843,70 @@ async fn authority_hooks_and_quota_share_uncommitted_state_and_delete_remains_av
 }
 
 #[tokio::test]
-async fn personal_organization_is_unique_per_account_and_has_no_invites() {
-    let Some((_container, _, pool)) = postgres().await else {
+async fn upgrades_legacy_organization_and_preserves_workspace_and_invites() {
+    let Some((_container, url, pool)) = postgres().await else {
         return;
     };
-    migrated(&pool).await;
+    let previous = CORE_MIGRATOR
+        .iter()
+        .take_while(|entry| entry.version <= 20_261_208_011_200);
+    Migrator::with_migrations(previous.cloned().collect::<Vec<_>>())
+        .run(&pool)
+        .await
+        .unwrap();
     let svc = Authority::new(TenancyMode::MultiOrganization);
     let owner = account(&pool).await;
-    let create = || async {
-        let mut tx = authority_transaction(&pool).await;
-        let result = svc
-            .create_organization(
-                &mut tx,
-                caller(owner),
-                "Personal",
-                OrganizationKind::Personal,
-            )
-            .await;
-        finish(tx, result).await
-    };
-    let (one, two) = tokio::join!(create(), create());
-    let ((Ok(organization), Err(AuthorityError::PersonalOrganizationExists))
-    | (Err(AuthorityError::PersonalOrganizationExists), Ok(organization))) = (one, two)
-    else {
-        panic!("only one personal Organization can be created");
-    };
-    let scope = InviteScope::Organization(organization.organization_id);
-    assert!(matches!(
-        mint(
-            &svc,
-            &pool,
-            owner,
-            invite(scope, WorkspaceRole::Viewer, "personal", 0)
-        )
-        .await,
-        Err(AuthorityError::Invalid(_))
-    ));
-    let other = team(&svc, &pool, owner).await;
-    assert_ne!(other.organization_id, organization.organization_id);
+    let scope = team(&svc, &pool, owner).await;
+    sqlx::query(
+        "UPDATE organizations SET kind = 'personal', personal_owner_account_id = $2 WHERE id = $1",
+    )
+    .bind(scope.organization_id)
+    .bind(owner)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    migrations::apply(&SecretSource::Inline(SecretValue::new(url)))
+        .await
+        .unwrap();
+    migrations::verify(&pool).await.unwrap();
+    let row: (String, Uuid) =
+        sqlx::query_as("SELECT kind, default_workspace_id FROM organizations WHERE id = $1")
+            .bind(scope.organization_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(row, ("team".into(), scope.workspace_id));
+    let invalid = sqlx::query("UPDATE organizations SET kind = 'personal' WHERE id = $1")
+        .bind(scope.organization_id)
+        .execute(&pool)
+        .await
+        .unwrap_err();
+    assert!(
+        invalid
+            .as_database_error()
+            .is_some_and(|e| e.constraint() == Some("organizations_kind_check"))
+    );
+
+    let viewer = account(&pool).await;
+    let invite = invite(
+        InviteScope::Workspace(scope),
+        WorkspaceRole::Viewer,
+        "upgraded",
+        0,
+    );
+    let minted = mint(&svc, &pool, owner, invite).await.unwrap();
+    assert!(
+        redeem(&svc, &pool, viewer, &minted.token.unwrap())
+            .await
+            .unwrap()
+            .applied
+    );
+    assert!(
+        allow(&svc, &pool, viewer, scope, WorkspaceAction::Read)
+            .await
+            .is_ok()
+    );
 }
 
 #[tokio::test]
