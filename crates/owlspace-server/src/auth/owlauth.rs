@@ -145,6 +145,7 @@ struct Introspection {
 #[derive(Deserialize)]
 struct ServerUser {
     project_id: Uuid,
+    revision: i64,
     user_id: Uuid,
     status: String,
 }
@@ -473,16 +474,7 @@ impl OwlAuth {
     }
 
     async fn recovery_profile(&self, subject: Uuid) -> Result<ServerProjection> {
-        let user: ServerUser = read_json(
-            self.client
-                .get(self.path(&format!("/v1/projects/{}/users/{subject}", self.project_id)))
-                .bearer_auth(self.server_key.expose()),
-        )
-        .await?;
-        if user.project_id != self.project_id || user.user_id != subject || user.status != "active"
-        {
-            return Err(AuthError::OwnerNotFound);
-        }
+        let before = self.active_security_revision(subject).await?;
         let projection: ServerProjection = read_json(
             self.client
                 .get(self.path(&format!(
@@ -498,7 +490,23 @@ impl OwlAuth {
         {
             return Err(AuthError::OwnerNotFound);
         }
+        if before != self.active_security_revision(subject).await? {
+            return Err(AuthError::OwnerNotFound);
+        }
         Ok(projection)
+    }
+    async fn active_security_revision(&self, subject: Uuid) -> Result<i64> {
+        let user: ServerUser = read_json(
+            self.client
+                .get(self.path(&format!("/v1/projects/{}/users/{subject}", self.project_id)))
+                .bearer_auth(self.server_key.expose()),
+        )
+        .await?;
+        if user.project_id != self.project_id || user.user_id != subject || user.status != "active"
+        {
+            return Err(AuthError::OwnerNotFound);
+        }
+        Ok(user.revision)
     }
 }
 
@@ -508,7 +516,6 @@ impl AuthService {
     }
 
     pub(super) async fn start_owlauth(&self) -> Result<(String, String)> {
-        self.rate_limit("owlauth-start", None, 0).await?;
         self.provider()?
             .start(&format!("{}{CALLBACK}", self.origin))
             .await
@@ -683,6 +690,12 @@ impl AuthService {
             && let Some(event) = event
         {
             lock_subject(&mut tx, provider, event.user_id).await?;
+            if projection_revision(&mut tx, provider, event.user_id)
+                .await?
+                .is_some_and(|(revision, _)| event.projection_revision.saturating_sub(revision) > 1)
+            {
+                tracing::warn!(subject = %event.user_id, revision = event.projection_revision, "OwlAuth projection revision gap");
+            }
             let applied = if disabled {
                 record_disable(&mut tx, provider, event.user_id, event.projection_revision).await?
             } else {
@@ -761,7 +774,14 @@ impl AuthService {
             {
                 return Err(AuthError::OwnerNotFound);
             }
-            record_projection(&mut tx, provider, subject, recovered.revision, false).await?;
+            // The webhook floor uses the Application projection revision, not
+            // the user security revision compared across the upstream reads.
+            sqlx::query("INSERT INTO projection_revisions (project_id, app_id, subject, revision, disabled, disabled_revision)
+                VALUES ($1,$2,$3,$4,false,$4)
+                ON CONFLICT (project_id, app_id, subject) DO UPDATE
+                SET revision = excluded.revision, disabled = false,
+                    disabled_revision = GREATEST(projection_revisions.disabled_revision, excluded.revision)")
+                .bind(&provider.project_public_id).bind(&provider.app_id).bind(subject).bind(recovered.revision).execute(&mut *tx).await?;
             sqlx::query("UPDATE accounts SET status = 'active' WHERE id = $1")
                 .bind(account)
                 .execute(&mut *tx)

@@ -4,6 +4,7 @@ mod http;
 mod local;
 mod owlauth;
 mod pat;
+mod rate_limit;
 mod session;
 
 use std::sync::Arc;
@@ -36,7 +37,6 @@ pub use session::{StepUpProof, VerifiedSession};
 pub(crate) type Result<T> = std::result::Result<T, AuthError>;
 pub(crate) const ISOLATION: &str = "BEGIN ISOLATION LEVEL READ COMMITTED";
 const BOOTSTRAP_LOCK: i64 = 0x4f57_4c53_4155_5448;
-const PRUNE_LOCK: i64 = 0x4f57_4c53_4155_5449;
 
 /// Redacted errors at the human and delegated credential boundary.
 #[derive(Debug, Error)]
@@ -119,6 +119,7 @@ pub struct AuthService {
     local_enabled: bool,
     signup_enabled: bool,
     password_workers: Arc<Semaphore>,
+    limiter: Arc<rate_limit::Limiter>,
     owlauth: Option<Arc<owlauth::OwlAuth>>,
 }
 
@@ -152,6 +153,7 @@ impl AuthService {
             local_enabled: config.auth_local_password_enabled,
             signup_enabled: config.auth_local_signup_enabled,
             password_workers: Arc::new(Semaphore::new(4)),
+            limiter: Arc::default(),
             owlauth: config
                 .auth_owlauth_enabled
                 .then(|| owlauth::OwlAuth::new(config))
@@ -173,54 +175,6 @@ impl AuthService {
         &self.authority
     }
 
-    async fn rate_limit(
-        &self,
-        bucket: &'static str,
-        key: Option<&str>,
-        ceiling: i32,
-    ) -> Result<()> {
-        // A shared deployment limit bounds bursts and storage even when input keys are all distinct.
-        let mut tx = self.begin().await?;
-        let shared = count_attempt(&mut tx, bucket, &hash(b"deployment"), 300).await?;
-        let allowed = if shared {
-            if let Some(key) = key {
-                count_attempt(&mut tx, bucket, &hash(key.as_bytes()), ceiling).await?
-            } else {
-                true
-            }
-        } else {
-            false
-        };
-        tx.commit().await?;
-        if allowed {
-            self.prune_on_traffic().await;
-            Ok(())
-        } else {
-            Err(AuthError::RateLimited)
-        }
-    }
-
-    // Across replicas, at most one request per minute pays for cleanup. Run it
-    // separately so a failed maintenance query cannot lose a rate-limit write.
-    async fn prune_on_traffic(&self) {
-        let result = async {
-            let mut tx = self.begin().await?;
-            let claim: bool = sqlx::query_scalar("SELECT pg_try_advisory_xact_lock($1)")
-                .bind(PRUNE_LOCK)
-                .fetch_one(&mut *tx)
-                .await?;
-            if claim && count_attempt(&mut tx, "auth-prune", &hash(b"deployment"), 1).await? {
-                self.prune_expired(&mut tx).await?;
-            }
-            tx.commit().await?;
-            Ok::<_, AuthError>(())
-        }
-        .await;
-        if result.is_err() {
-            tracing::warn!("could not prune expired authentication records");
-        }
-    }
-
     /// Prune one bounded batch of expired human authentication records.
     /// # Errors
     /// Returns a redacted PostgreSQL failure.
@@ -229,27 +183,10 @@ impl AuthService {
             DELETE FROM bff_sessions WHERE id IN (SELECT id FROM bff_sessions WHERE refresh_deadline <= clock_timestamp() ORDER BY refresh_deadline LIMIT 2000 FOR UPDATE SKIP LOCKED);
             DELETE FROM pat_exchange_codes WHERE id IN (SELECT id FROM pat_exchange_codes WHERE expires_at <= clock_timestamp() ORDER BY expires_at LIMIT 500 FOR UPDATE SKIP LOCKED);
             DELETE FROM password_reset_tokens WHERE id IN (SELECT id FROM password_reset_tokens WHERE expires_at <= clock_timestamp() ORDER BY expires_at LIMIT 500 FOR UPDATE SKIP LOCKED);
-            DELETE FROM auth_rate_limits WHERE (bucket, lookup) IN (SELECT bucket, lookup FROM auth_rate_limits WHERE expires_at <= clock_timestamp() ORDER BY expires_at LIMIT 5000 FOR UPDATE SKIP LOCKED);
             DELETE FROM webhook_receipts WHERE (project_id, app_id, event_id) IN (SELECT project_id, app_id, event_id FROM webhook_receipts WHERE received_at <= clock_timestamp() - interval '7 days' ORDER BY received_at LIMIT 500 FOR UPDATE SKIP LOCKED);")
             .execute(&mut **tx).await?;
         Ok(())
     }
-}
-
-async fn count_attempt(
-    tx: &mut Transaction<'_, Postgres>,
-    bucket: &str,
-    lookup: &[u8],
-    limit: i32,
-) -> Result<bool> {
-    let allowed: Option<bool> = sqlx::query_scalar("INSERT INTO auth_rate_limits (bucket, lookup, attempts, expires_at)
-        VALUES ($1, $2, 1, clock_timestamp() + interval '1 minute')
-        ON CONFLICT (bucket, lookup) DO UPDATE
-        SET attempts = CASE WHEN auth_rate_limits.expires_at <= clock_timestamp() THEN 1 ELSE auth_rate_limits.attempts + 1 END,
-            expires_at = CASE WHEN auth_rate_limits.expires_at <= clock_timestamp() THEN excluded.expires_at ELSE auth_rate_limits.expires_at END
-        WHERE auth_rate_limits.attempts < $3 OR auth_rate_limits.expires_at <= clock_timestamp() RETURNING true")
-        .bind(bucket).bind(lookup).bind(limit).fetch_optional(&mut **tx).await?;
-    Ok(allowed.is_some())
 }
 
 async fn advisory(tx: &mut Transaction<'_, Postgres>, key: i64) -> Result<()> {

@@ -108,16 +108,6 @@ fn split_cookie(raw: &str) -> String {
     raw.split(';').next().unwrap().to_owned()
 }
 
-pub async fn challenge(app: &Router, path: &str) -> Browser {
-    let response = call(app, Method::GET, path, Value::Null, None).await;
-    let cookie = cookie(&response, "__Host-owlspace-preauth=");
-    let body = expect(response, StatusCode::OK).await;
-    Browser {
-        cookie,
-        csrf: body["csrf_token"].as_str().unwrap().into(),
-    }
-}
-
 pub async fn session(response: Response) -> (Browser, Value) {
     assert_eq!(response.status(), StatusCode::OK);
     let cookie = cookie(&response, "__Host-owlspace-session=");
@@ -132,14 +122,13 @@ pub async fn session(response: Response) -> (Browser, Value) {
 }
 
 pub async fn login(app: &Router, email: &str, password: &str) -> (Browser, Value) {
-    let no_session = challenge(app, &format!("{BROWSER}/auth/csrf")).await;
     session(
         call(
             app,
             Method::POST,
             &format!("{BROWSER}/auth/login"),
             json!({"email":email,"password":password}),
-            Some(&no_session),
+            None,
         )
         .await,
     )

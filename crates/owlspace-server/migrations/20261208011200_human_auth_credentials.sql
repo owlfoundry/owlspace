@@ -125,12 +125,3 @@ CREATE TABLE webhook_receipts (
     received_at timestamptz NOT NULL DEFAULT clock_timestamp(),
     PRIMARY KEY (project_id, app_id, event_id)
 );
-
-CREATE TABLE auth_rate_limits (
-    bucket text NOT NULL,
-    lookup bytea NOT NULL CHECK (octet_length(lookup) = 32),
-    expires_at timestamptz NOT NULL,
-    attempts integer NOT NULL CHECK (attempts > 0),
-    PRIMARY KEY (bucket, lookup)
-);
-CREATE INDEX auth_rate_limits_expiry ON auth_rate_limits (expires_at);

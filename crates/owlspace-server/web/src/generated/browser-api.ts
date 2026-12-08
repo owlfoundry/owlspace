@@ -84,22 +84,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/browser/v1/auth/csrf": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get: operations["preauth_csrf"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/browser/v1/auth/invite": {
         parameters: {
             query?: never;
@@ -324,6 +308,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/browser/v1/setup": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["setup_available"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/healthz": {
         parameters: {
             query?: never;
@@ -347,7 +347,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get: operations["setup_available"];
+        get: operations["setup_page_available"];
         put?: never;
         post: operations["setup"];
         delete?: never;
@@ -371,9 +371,6 @@ export interface components {
         };
         AuthFailure: {
             code: string;
-        };
-        BrowserCsrf: {
-            csrf_token: string;
         };
         BrowserSession: {
             /** Format: uuid */
@@ -713,37 +710,6 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
-            };
-            /** @description Authentication or action failed */
-            default: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["AuthFailure"];
-                };
-            };
-        };
-    };
-    preauth_csrf: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Pre-session CSRF proof and cookie */
-            200: {
-                headers: {
-                    /** @description no-store */
-                    "Cache-Control"?: string;
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["BrowserCsrf"];
-                };
             };
             /** @description Authentication or action failed */
             default: {
@@ -1237,6 +1203,35 @@ export interface operations {
             };
         };
     };
+    setup_available: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description First-run setup available */
+            204: {
+                headers: {
+                    /** @description no-store */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication or action failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
     healthz: {
         parameters: {
             query?: never;
@@ -1257,7 +1252,7 @@ export interface operations {
             };
         };
     };
-    setup_available: {
+    setup_page_available: {
         parameters: {
             query?: never;
             header?: never;
@@ -1267,15 +1262,13 @@ export interface operations {
         requestBody?: never;
         responses: {
             /** @description First-run setup available at the default PWA mount path */
-            200: {
+            204: {
                 headers: {
                     /** @description no-store */
                     "Cache-Control"?: string;
                     [name: string]: unknown;
                 };
-                content: {
-                    "application/json": components["schemas"]["BrowserCsrf"];
-                };
+                content?: never;
             };
             /** @description Authentication or action failed */
             default: {

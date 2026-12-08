@@ -6,6 +6,7 @@
 use std::{future::Future, pin::Pin, sync::Arc};
 
 pub use authorize::{AuthorizedHuman, Authorizer, OrgAction, WorkspaceAction};
+pub(crate) use authorize::{WorkspaceAdmission, workspace_authority_sql};
 pub use invites::{InviteBounds, InviteMint, InviteRedemption, MintedInvite};
 pub use membership::{GroupChange, WorkspaceLifecycle};
 use owlspace_types::TenancyMode;

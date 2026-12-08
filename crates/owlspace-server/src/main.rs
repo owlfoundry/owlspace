@@ -107,9 +107,12 @@ async fn main() -> ExitCode {
         "owlspace-server listening"
     );
 
-    if let Err(err) = axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown_signal())
-        .await
+    if let Err(err) = axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .with_graceful_shutdown(shutdown_signal())
+    .await
     {
         error!(error = %err, "server exited with error");
         return ExitCode::FAILURE;

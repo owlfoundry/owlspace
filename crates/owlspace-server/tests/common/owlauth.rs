@@ -23,7 +23,7 @@ use tower::ServiceExt;
 use uuid::Uuid;
 
 use crate::{
-    browser::{BROWSER, Browser, ORIGIN, build, call, challenge, cookie, expect, secret},
+    browser::{BROWSER, Browser, ORIGIN, build, call, cookie, expect, secret},
     common, grant, scope,
 };
 
@@ -47,6 +47,8 @@ struct Provider {
     wrong_jwt: AtomicBool,
     wrong_introspection: AtomicBool,
     revision: AtomicI64,
+    recovery_mismatch: AtomicUsize,
+    user_reads: AtomicUsize,
     exchanges: AtomicUsize,
     refreshes: AtomicUsize,
     introspections: AtomicUsize,
@@ -92,6 +94,8 @@ async fn mock() -> (Arc<Provider>, tokio::task::JoinHandle<()>) {
         wrong_jwt: AtomicBool::new(false),
         wrong_introspection: AtomicBool::new(false),
         revision: AtomicI64::new(1),
+        recovery_mismatch: AtomicUsize::new(0),
+        user_reads: AtomicUsize::new(0),
         exchanges: AtomicUsize::new(0),
         refreshes: AtomicUsize::new(0),
         introspections: AtomicUsize::new(0),
@@ -142,7 +146,11 @@ async fn mock() -> (Arc<Provider>, tokio::task::JoinHandle<()>) {
         }))
         .route(&format!("/v1/projects/{}/users/{}",state.project_id,state.subject),get(|State(p):State<Arc<Provider>>, headers:HeaderMap| async move {
             Provider::server_key(&headers);
-            Json(json!({"project_id":p.project_id,"user_id":p.subject,"status":if p.active.load(SeqCst) {"active"} else {"disabled"}}))
+            let second = p.user_reads.fetch_add(1, SeqCst) % 2 == 1;
+            let mismatch = p.recovery_mismatch.load(SeqCst);
+            let active = p.active.load(SeqCst) && !(second && mismatch == 1);
+            let security_revision = if second && mismatch == 2 { 82 } else { 81 };
+            Json(json!({"project_id":p.project_id,"user_id":p.subject,"status":if active {"active"} else {"disabled"},"revision":security_revision}))
         }))
         .route(&format!("/v1/projects/{}/applications/{}/users/{}",state.project_id,state.app_id,state.subject),get(|State(p):State<Arc<Provider>>, headers:HeaderMap| async move {
             Provider::server_key(&headers);
@@ -154,13 +162,12 @@ async fn mock() -> (Arc<Provider>, tokio::task::JoinHandle<()>) {
 }
 
 async fn hosted(app: &Router, p: &Provider, wrong_state: bool) -> axum::response::Response {
-    let anon = challenge(app, &format!("{BROWSER}/auth/csrf")).await;
     let handoff = call(
         app,
         Method::POST,
         &format!("{BROWSER}/auth/owlauth/login"),
         Value::Null,
-        Some(&anon),
+        None,
     )
     .await;
     let pending = cookie(&handoff, "__Host-owlspace-owlauth-pending=");
@@ -178,7 +185,7 @@ async fn hosted(app: &Router, p: &Provider, wrong_state: bool) -> axum::response
         Value::Null,
         Some(&Browser {
             cookie: pending,
-            csrf: anon.csrf,
+            csrf: String::new(),
         }),
     )
     .await
@@ -310,6 +317,17 @@ async fn jwks_handoff_live_step_up_fenced_refresh_webhooks_and_operator_recovery
         ..ServerConfig::default()
     })
     .await;
+    let denied = crate::browser::request(
+        &app,
+        Method::POST,
+        &format!("{BROWSER}/auth/owlauth/login"),
+        Value::Null,
+        None,
+        "null",
+    )
+    .await;
+    expect(denied, S::FORBIDDEN).await;
+    assert!(provider.pending.lock().unwrap().is_none());
     expect(hosted(&app, &provider, true).await, S::UNAUTHORIZED).await;
     assert_eq!(provider.exchanges.load(SeqCst), 0);
     provider.wrong_jwt.store(true, SeqCst);
@@ -501,7 +519,20 @@ async fn jwks_handoff_live_step_up_fenced_refresh_webhooks_and_operator_recovery
             .success()
     );
     provider.active.store(true, SeqCst);
-    provider.revision.store(6, SeqCst);
+
+    provider.revision.store(8, SeqCst);
+    for mismatch in [1, 2] {
+        provider.user_reads.store(0, SeqCst);
+        provider.recovery_mismatch.store(mismatch, SeqCst);
+        assert!(
+            !grant_owner(&provider, &url, &["--account-id", &account.to_string()])
+                .await
+                .status
+                .success()
+        );
+        assert_eq!(provider.user_reads.load(SeqCst), 2);
+    }
+    provider.recovery_mismatch.store(0, SeqCst);
     assert!(
         grant_owner(&provider, &url, &["--account-id", &account.to_string()])
             .await
@@ -509,6 +540,44 @@ async fn jwks_handoff_live_step_up_fenced_refresh_webhooks_and_operator_recovery
             .success()
     );
     expect(webhook(&app, &disabled, &CURRENT, 0).await, S::NO_CONTENT).await;
-    assert_eq!(hosted_session(&app, &provider).await.1, account);
+    let (recovered, id) = hosted_session(&app, &provider).await;
+    assert_eq!(id, account);
+    expect(
+        call(&app, Method::POST, &pat_path, input, Some(&recovered)).await,
+        S::CREATED,
+    )
+    .await;
+    let late_disable = event(
+        &provider,
+        "user.projection.disabled",
+        APP,
+        7,
+        "Delayed disable",
+    );
+    expect(
+        webhook(&app, &late_disable, &CURRENT, 0).await,
+        S::NO_CONTENT,
+    )
+    .await;
+    expect(
+        call(
+            &app,
+            Method::GET,
+            &format!("{BROWSER}/auth/session"),
+            Value::Null,
+            Some(&recovered),
+        )
+        .await,
+        S::OK,
+    )
+    .await;
+    let live: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM personal_access_tokens WHERE account_id=$1 AND revoked_at IS NULL",
+    )
+    .bind(account)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(live, 1);
     server.abort();
 }

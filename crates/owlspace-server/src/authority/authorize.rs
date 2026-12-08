@@ -7,6 +7,22 @@ use super::{
     WorkspaceScope,
 };
 
+// Both human and PAT admission use the same Workspace facts and evaluator.
+macro_rules! workspace_authority_sql {
+    ($account:literal, $fixed:literal) => {
+        concat!("SELECT p.id AS principal_id, CASE WHEN p.id IS NOT NULL THEN m.role END AS workspace_role, om.role AS org_role, w.status = 'active' AS active, w.default_access
+             FROM workspaces w
+             JOIN organizations o ON o.id = w.organization_id
+             JOIN organization_members om ON om.organization_id = o.id AND om.account_id = ", $account, "
+             JOIN accounts a ON a.id = om.account_id
+             LEFT JOIN members m ON (m.organization_id, m.workspace_id, m.account_id) = (w.organization_id, w.id, a.id) AND m.active
+             LEFT JOIN principals p ON (p.organization_id, p.workspace_id, p.member_id) = (m.organization_id, m.workspace_id, m.id) AND p.kind = 'member'
+             WHERE w.organization_id = $1 AND w.id = $2 AND w.status <> 'deleted'
+               AND (o.kind = 'fixed') = ", $fixed, " AND om.active AND a.status = 'active'")
+    };
+}
+pub(crate) use workspace_authority_sql;
+
 /// Actions in the Organization permission plane.
 #[derive(Clone, Copy, Debug)]
 pub enum OrgAction {
@@ -107,22 +123,56 @@ impl Authorizer {
         action: WorkspaceAction,
     ) -> Result<AuthorizedHuman> {
         // Resolve the active human, optional local principal, and explicit membership in one snapshot.
-        let (principal_id, role, org_role, active, baseline): (
-            Option<Uuid>, Option<WorkspaceRole>, OrgRole, bool, DefaultAccess,
-        ) = sqlx::query_as(
-            "SELECT p.id, CASE WHEN p.id IS NOT NULL THEN m.role END, om.role, w.status = 'active', w.default_access
-             FROM workspaces w
-             JOIN organizations o ON o.id = w.organization_id
-             JOIN organization_members om ON om.organization_id = o.id AND om.account_id = $3
-             JOIN accounts a ON a.id = om.account_id
-             LEFT JOIN members m ON (m.organization_id, m.workspace_id, m.account_id) = (w.organization_id, w.id, a.id) AND m.active
-             LEFT JOIN principals p ON (p.organization_id, p.workspace_id, p.member_id) = (m.organization_id, m.workspace_id, m.id) AND p.kind = 'member'
-             WHERE w.organization_id = $1 AND w.id = $2 AND w.status <> 'deleted'
-               AND (o.kind = 'fixed') = $4 AND om.active AND a.status = 'active'",
-        ).bind(scope.organization_id).bind(scope.workspace_id).bind(caller.account_id)
-            .bind(self.tenancy == TenancyMode::SingleOrganization)
-            .fetch_optional(&mut **tx).await?.ok_or(AuthorityError::Denied)?;
+        let admission =
+            sqlx::query_as::<_, WorkspaceAdmission>(workspace_authority_sql!("$3", "$4"))
+                .bind(scope.organization_id)
+                .bind(scope.workspace_id)
+                .bind(caller.account_id)
+                .bind(self.tenancy == TenancyMode::SingleOrganization)
+                .fetch_optional(&mut **tx)
+                .await?
+                .ok_or(AuthorityError::Denied)?;
+        admission.authorize(caller.account_id, action)
+    }
 
+    pub(crate) const fn single_organization(self) -> bool {
+        matches!(self.tenancy, TenancyMode::SingleOrganization)
+    }
+
+    async fn org_role(&self, db: &mut PgConnection, account: Uuid, org: Uuid) -> Result<OrgRole> {
+        sqlx::query_scalar(
+            "SELECT om.role FROM organization_members om
+             JOIN accounts a ON a.id = om.account_id
+             JOIN organizations o ON o.id = om.organization_id
+             WHERE om.organization_id = $1 AND om.account_id = $2 AND om.active AND a.status = 'active'
+               AND (o.kind = 'fixed') = $3",
+        ).bind(org).bind(account).bind(self.tenancy == TenancyMode::SingleOrganization)
+            .fetch_optional(db).await?.ok_or(AuthorityError::Denied)
+    }
+}
+
+#[derive(sqlx::FromRow)]
+pub(crate) struct WorkspaceAdmission {
+    pub principal_id: Option<Uuid>,
+    pub workspace_role: Option<WorkspaceRole>,
+    pub org_role: OrgRole,
+    pub active: bool,
+    pub default_access: DefaultAccess,
+}
+
+impl WorkspaceAdmission {
+    pub(crate) fn authorize(
+        self,
+        account_id: Uuid,
+        action: WorkspaceAction,
+    ) -> Result<AuthorizedHuman> {
+        let Self {
+            principal_id,
+            workspace_role: role,
+            org_role,
+            active,
+            default_access: baseline,
+        } = self;
         if !active
             && matches!(
                 action,
@@ -154,21 +204,10 @@ impl Authorizer {
             }
         }
         Ok(AuthorizedHuman {
-            account_id: caller.account_id,
+            account_id,
             principal_id,
             organization_role: org_role,
         })
-    }
-
-    async fn org_role(&self, db: &mut PgConnection, account: Uuid, org: Uuid) -> Result<OrgRole> {
-        sqlx::query_scalar(
-            "SELECT om.role FROM organization_members om
-             JOIN accounts a ON a.id = om.account_id
-             JOIN organizations o ON o.id = om.organization_id
-             WHERE om.organization_id = $1 AND om.account_id = $2 AND om.active AND a.status = 'active'
-               AND (o.kind = 'fixed') = $3",
-        ).bind(org).bind(account).bind(self.tenancy == TenancyMode::SingleOrganization)
-            .fetch_optional(db).await?.ok_or(AuthorityError::Denied)
     }
 }
 

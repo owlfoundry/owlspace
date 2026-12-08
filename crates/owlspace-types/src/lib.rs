@@ -248,7 +248,7 @@ mod openapi_paths {
         description = "Same-origin Browser HTTP contract and WebSocket hint schemas for the OwlSpace PWA."
     ),
     paths(openapi_paths::healthz, openapi_paths::browser_capabilities,
-        auth_openapi::preauth_csrf, auth_openapi::setup, auth_openapi::setup_available,
+        auth_openapi::setup, auth_openapi::setup_available, auth_openapi::setup_page_available,
         auth_openapi::local_login, auth_openapi::local_signup, auth_openapi::register_with_invite,
         auth_openapi::accept_invite, auth_openapi::read_session, auth_openapi::logout,
         auth_openapi::confirm_password, auth_openapi::change_password, auth_openapi::complete_password_reset,

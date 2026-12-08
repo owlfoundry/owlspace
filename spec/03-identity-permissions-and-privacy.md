@@ -21,7 +21,7 @@ Every human user has one internal immutable `account_id` in `accounts` (with opt
 
 ### Shared BFF sessions, step-up verification, and lifecycle
 
-- All authentication modes share the same opaque revocable `__Host-` session cookie (`HttpOnly; Secure; SameSite=Lax`, `Path=/`, no `Domain`), exact `Origin` and CSRF proof on browser mutations, exact `Origin` on browser WS admission, and live local account and scope checks.
+- All authentication modes share the same opaque revocable `__Host-` session cookie (`HttpOnly; Secure; SameSite=Lax`, `Path=/`, no `Domain`) and live local account and scope checks. Browser mutations and Browser WS admission require exact `Origin`. Authenticated Browser mutations also require session-bound CSRF proof.
 - Changing Organization ownership, deleting a Workspace, disabling accounts or issuing password-reset links (`local_password` single-Organization `owner` only), issuing Scoped PATs or PAT exchange codes, approving MCP OAuth consent, and enabling Agent `allow_automation_edits` require fresh step-up verification with local session and authority rechecked at commit:
   - OwlAuth sessions perform live introspection at OwlAuth `/tokens/introspect` through the Server API, pinned to the configured Application and subject.
   - `local_password` sessions require recent password confirmation (for example within 10 minutes or supplied with the action) verified against the current `password_version`.

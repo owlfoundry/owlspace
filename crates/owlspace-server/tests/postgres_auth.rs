@@ -9,14 +9,13 @@ use axum::{
     http::{Method, StatusCode as S, header},
 };
 use browser::{
-    BROWSER, Browser, PASSWORD, build, call, challenge, expect, login, registration, request,
-    secret, session,
+    BROWSER, Browser, PASSWORD, build, call, expect, login, registration, request, secret, session,
 };
 use owlspace_server::{
     ServerConfig,
     auth::{AuthError, AuthService, PatRequestSurface},
     authority::{
-        AuthorityError, HumanCaller, InviteBounds, InviteMint, InviteScope, StepUp,
+        AuthorityError, HumanCaller, InviteBounds, InviteMint, InviteScope, OrgRole, StepUp,
         WorkspaceAction, WorkspaceRole, WorkspaceScope,
     },
     config::SecretSource,
@@ -51,6 +50,14 @@ async fn post(app: &Router, path: &str, input: Value, browser: &Browser, status:
             Some(browser),
         )
         .await,
+        status,
+    )
+    .await
+}
+
+async fn anonymous_post(app: &Router, path: &str, input: Value, status: S) -> Value {
+    expect(
+        call(app, Method::POST, &format!("{BROWSER}{path}"), input, None).await,
         status,
     )
     .await
@@ -115,7 +122,7 @@ async fn startup_bootstraps_from_password_file_and_never_reads_it_again() {
     clippy::too_many_lines,
     reason = "exercise a single local deployment through onboarding and recovery"
 )]
-async fn setup_invite_password_lifecycle_and_rate_limits() {
+async fn setup_invite_and_password_lifecycle() {
     let Some((_pg, url, pool)) = common::postgres().await else {
         return;
     };
@@ -126,21 +133,25 @@ async fn setup_invite_password_lifecycle_and_rate_limits() {
         ..ServerConfig::default()
     })
     .await;
-    let pre = challenge(&app, "/setup").await;
+    for path in ["/setup", "/api/browser/v1/setup"] {
+        let available = call(&app, Method::GET, path, Value::Null, None).await;
+        assert!(!available.headers().contains_key(header::SET_COOKIE));
+        expect(available, S::NO_CONTENT).await;
+    }
     let (a, b) = tokio::join!(
         call(
             &app,
             Method::POST,
             "/setup",
             registration("owner@example.test"),
-            Some(&pre)
+            None
         ),
         call(
             &app,
             Method::POST,
             "/setup",
             registration("owner@example.test"),
-            Some(&pre)
+            None
         ),
     );
     let mut statuses = [a.status(), b.status()];
@@ -151,11 +162,10 @@ async fn setup_invite_password_lifecycle_and_rate_limits() {
         S::NOT_FOUND,
     )
     .await;
-    post(
+    anonymous_post(
         &app,
         "/auth/signup",
         registration("closed@example.test"),
-        &pre,
         S::NOT_FOUND,
     )
     .await;
@@ -193,14 +203,14 @@ async fn setup_invite_password_lifecycle_and_rate_limits() {
             Method::POST,
             &invite_path,
             json!({"token":invite,"registration":registration("a@example.test")}),
-            Some(&pre)
+            None
         ),
         call(
             &app,
             Method::POST,
             &invite_path,
             json!({"token":invite,"registration":registration("b@example.test")}),
-            Some(&pre)
+            None
         ),
     );
     let (winner, loser) = if a.status() == S::OK { (a, b) } else { (b, a) };
@@ -284,15 +294,8 @@ async fn setup_invite_password_lifecycle_and_rate_limits() {
         .next()
         .unwrap();
     let reset = json!({"token":token,"new_password":new_password});
-    post(
-        &app,
-        "/auth/reset-password",
-        reset.clone(),
-        &pre,
-        S::NO_CONTENT,
-    )
-    .await;
-    post(&app, "/auth/reset-password", reset, &pre, S::UNAUTHORIZED).await;
+    anonymous_post(&app, "/auth/reset-password", reset.clone(), S::NO_CONTENT).await;
+    anonymous_post(&app, "/auth/reset-password", reset, S::UNAUTHORIZED).await;
     expect(
         call(
             &app,
@@ -310,25 +313,6 @@ async fn setup_invite_password_lifecycle_and_rate_limits() {
         post(&app, &disable_owner, Value::Null, &owner, S::CONFLICT).await["code"],
         "last_org_owner"
     );
-
-    for _ in 0..10 {
-        post(
-            &app,
-            "/auth/login",
-            json!({"email":"missing@example.test","password":PASSWORD}),
-            &pre,
-            S::UNAUTHORIZED,
-        )
-        .await;
-    }
-    post(
-        &app,
-        "/auth/login",
-        json!({"email":"MISSING@example.test","password":PASSWORD}),
-        &pre,
-        S::TOO_MANY_REQUESTS,
-    )
-    .await;
 }
 
 fn grant(scope: WorkspaceScope, mode: &str) -> Value {
@@ -385,22 +369,25 @@ async fn scoped_credentials_exchange_once_and_revoke_under_live_authority() {
     let read = grant(boundary, "read");
     let mut write = grant(boundary, "write");
     write["surface"] = json!("all");
-    let (owner, _) = login(&app, "owner@example.test", PASSWORD).await;
-    let pre = challenge(&app, &format!("{BROWSER}/auth/csrf")).await;
+    let (owner, owner_info) = login(&app, "owner@example.test", PASSWORD).await;
+    let actor = HumanCaller {
+        account_id: serde_json::from_value(owner_info["account_id"].clone()).unwrap(),
+        step_up: StepUp::Absent,
+    };
     let (member, info) = session(
         call(
             &app,
             Method::POST,
             &format!("{BROWSER}/auth/signup"),
             registration("member@example.test"),
-            Some(&pre),
+            None,
         )
         .await,
     )
     .await;
     let member_id: Uuid = serde_json::from_value(info["account_id"].clone()).unwrap();
     let mut bad_proof = member.clone();
-    bad_proof.csrf = pre.csrf.clone();
+    bad_proof.csrf = owner.csrf.clone();
     assert_eq!(
         post(&app, "/pats", read.clone(), &bad_proof, S::FORBIDDEN).await["code"],
         "invalid_browser_proof"
@@ -425,6 +412,31 @@ async fn scoped_credentials_exchange_once_and_revoke_under_live_authority() {
     password_confirmation(&app, &member, PASSWORD).await;
     let pat = post(&app, "/pats", read.clone(), &member, S::CREATED).await;
     let token = pat["token"].as_str().unwrap();
+    // These reads must not wait on the account or Workspace writer.
+    let mut held = pool.begin().await.unwrap();
+    sqlx::query("SELECT id FROM accounts WHERE id=$1 FOR UPDATE")
+        .bind(member_id)
+        .execute(&mut *held)
+        .await
+        .unwrap();
+    sqlx::query("SELECT id FROM workspaces WHERE organization_id=$1 AND id=$2 FOR UPDATE")
+        .bind(boundary.organization_id)
+        .bind(boundary.workspace_id)
+        .execute(&mut *held)
+        .await
+        .unwrap();
+    for action in [WorkspaceAction::Read, WorkspaceAction::Discover] {
+        assert!(
+            tokio::time::timeout(
+                std::time::Duration::from_secs(3),
+                admits(&auth, token, PatRequestSurface::Mcp, boundary, action)
+            )
+            .await
+            .unwrap()
+        );
+    }
+    held.rollback().await.unwrap();
+
     assert_eq!(pat["pat"]["surface"], "mcp_only");
     assert!(token.starts_with("owls_mcp_"));
     assert!(
@@ -567,6 +579,23 @@ async fn scoped_credentials_exchange_once_and_revoke_under_live_authority() {
     let mut tx = auth.begin().await.unwrap();
     auth.prune_expired(&mut tx).await.unwrap();
     tx.commit().await.unwrap();
+    let mut tx = auth.begin().await.unwrap();
+    auth.authority()
+        .set_organization_member(&mut tx, actor, boundary.organization_id, member_id, None)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    assert!(matches!(
+        pat_admission(
+            &auth,
+            all,
+            PatRequestSurface::Machine,
+            boundary,
+            WorkspaceAction::Read
+        )
+        .await,
+        Err(AuthError::Authority(AuthorityError::Denied))
+    ));
     let listing = format!(
         "{BROWSER}/organizations/{}/pat-credentials",
         boundary.organization_id
@@ -576,23 +605,45 @@ async fn scoped_credentials_exchange_once_and_revoke_under_live_authority() {
         S::OK,
     )
     .await;
-    assert!(
-        listed["pats"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|item| item["setup_id"] == setup_id.to_string())
-    );
+    let recovered = listed["pats"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["setup_id"] == setup_id.to_string())
+        .unwrap();
     let revoke = format!(
         "{BROWSER}/organizations/{}/pats/{}",
         boundary.organization_id,
-        minted["pat"]["id"].as_str().unwrap()
+        recovered["id"].as_str().unwrap()
     );
     expect(
         call(&app, Method::DELETE, &revoke, Value::Null, Some(&member)).await,
         S::NO_CONTENT,
     )
     .await;
+    let mut tx = auth.begin().await.unwrap();
+    auth.authority()
+        .set_organization_member(
+            &mut tx,
+            actor,
+            boundary.organization_id,
+            member_id,
+            Some(OrgRole::Member),
+        )
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    assert!(matches!(
+        pat_admission(
+            &auth,
+            all,
+            PatRequestSurface::Machine,
+            boundary,
+            WorkspaceAction::Read
+        )
+        .await,
+        Err(AuthError::Unauthorized)
+    ));
     for scope in [boundary, missing] {
         assert!(matches!(
             pat_admission(
@@ -733,4 +784,73 @@ async fn scoped_credentials_exchange_once_and_revoke_under_live_authority() {
         )
         .await
     );
+}
+
+#[tokio::test]
+async fn anonymous_writes_require_exact_origin_and_limit_only_the_trusted_peer() {
+    use axum::{body::Body, extract::ConnectInfo, http::Request};
+    use std::net::SocketAddr;
+    use tower::ServiceExt;
+
+    let Some((_pg, url, _pool)) = common::postgres().await else {
+        return;
+    };
+    let db = secret(url);
+    migrations::apply(&db).await.unwrap();
+    let (app, _) = build(ServerConfig {
+        database_url: Some(db),
+        bootstrap_admin_email: Some("owner@example.test".into()),
+        bootstrap_admin_password: Some(secret(PASSWORD)),
+        ..ServerConfig::default()
+    })
+    .await;
+    let uri = format!("{BROWSER}/auth/login");
+    for origins in [
+        vec![],
+        vec!["null"],
+        vec!["https://evil.example"],
+        vec![browser::ORIGIN, browser::ORIGIN],
+    ] {
+        let mut builder = Request::post(&uri);
+        for origin in origins {
+            builder = builder.header(header::ORIGIN, origin);
+        }
+        let response = app
+            .clone()
+            .oneshot(builder.body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(
+            expect(response, S::FORBIDDEN).await["code"],
+            "invalid_browser_proof"
+        );
+    }
+    let login_from = |peer: &str, forwarded: usize, email: &str| {
+        app.clone().oneshot(
+            Request::post(&uri)
+                .header(header::ORIGIN, browser::ORIGIN)
+                .header(header::CONTENT_TYPE, "application/json")
+                .header("x-forwarded-for", format!("203.0.113.{forwarded}"))
+                .extension(ConnectInfo(peer.parse::<SocketAddr>().unwrap()))
+                .body(Body::from(
+                    json!({"email":email,"password":PASSWORD}).to_string(),
+                ))
+                .unwrap(),
+        )
+    };
+    for attempt in 0..10 {
+        let email = format!("absent{attempt}@example.test");
+        let response = login_from("192.0.2.10:1234", attempt, &email)
+            .await
+            .unwrap();
+        expect(response, S::UNAUTHORIZED).await;
+    }
+    let same_peer = login_from("192.0.2.10:7789", 10, "owner@example.test")
+        .await
+        .unwrap();
+    expect(same_peer, S::TOO_MANY_REQUESTS).await;
+    let other_peer = login_from("192.0.2.11:1234", 10, "owner@example.test")
+        .await
+        .unwrap();
+    session(other_peer).await;
 }

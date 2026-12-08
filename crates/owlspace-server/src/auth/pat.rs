@@ -8,8 +8,9 @@ use uuid::Uuid;
 
 use super::{AuthError, AuthService, Result, Secret, StepUpProof, VerifiedSession, matches_digest};
 use crate::authority::{
-    AuthorityError, AuthorizedHuman, HumanCaller, OrgRole, StepUp, WorkspaceAction, WorkspaceScope,
-    lock_accounts, lock_workspace,
+    AuthorityError, AuthorizedHuman, DefaultAccess, HumanCaller, OrgRole, StepUp, WorkspaceAction,
+    WorkspaceAdmission, WorkspaceRole, WorkspaceScope, lock_accounts, lock_workspace,
+    workspace_authority_sql,
 };
 
 const MCP_PREFIX: &str = "owls_mcp_";
@@ -93,6 +94,13 @@ impl Grant {
         })
     }
 
+    fn workspace_columns(&self) -> (Vec<Uuid>, Vec<&'static str>) {
+        self.workspaces
+            .iter()
+            .map(|ws| (ws.workspace_id, scope_text(ws.scope)))
+            .unzip()
+    }
+
     fn pat_metadata(self, id: Uuid, setup_id: Option<Uuid>) -> Result<PatMetadata> {
         Ok(PatMetadata {
             id,
@@ -159,6 +167,7 @@ impl AuthService {
         session: &VerifiedSession,
         input: PatRequest,
     ) -> Result<IssuedPat> {
+        self.limiter.check("pat-issue", session.account_id(), 30)?;
         let grant = Grant::from_request(input)?;
         let proof = self.step_up(session).await?;
         let mut tx = self.begin().await?;
@@ -174,6 +183,7 @@ impl AuthService {
         session: &VerifiedSession,
         input: PatRequest,
     ) -> Result<IssuedExchangeCode> {
+        self.limiter.check("code-issue", session.account_id(), 30)?;
         let grant = Grant::from_request(input)?;
         let proof = self.step_up(session).await?;
         let mut tx = self.begin().await?;
@@ -185,10 +195,10 @@ impl AuthService {
             VALUES ($1, $2, $3, $4, $5, $6, $7, clock_timestamp() + interval '10 minutes') RETURNING expires_at")
             .bind(secret.id).bind(session.account_id()).bind(grant.organization_id).bind(secret.verifier().as_slice())
             .bind(&grant.label).bind(surface_text(grant.surface)).bind(grant.expires_at).fetch_one(&mut *tx).await?;
-        for ws in &grant.workspaces {
-            sqlx::query("INSERT INTO pat_exchange_code_workspaces (organization_id, code_id, workspace_id, scope) VALUES ($1,$2,$3,$4)")
-                .bind(grant.organization_id).bind(secret.id).bind(ws.workspace_id).bind(scope_text(ws.scope)).execute(&mut *tx).await?;
-        }
+        let (workspace_ids, scopes) = grant.workspace_columns();
+        sqlx::query("INSERT INTO pat_exchange_code_workspaces (organization_id, code_id, workspace_id, scope)
+            SELECT $1,$2,workspace_id,scope FROM UNNEST($3::uuid[], $4::text[]) AS selected(workspace_id, scope)")
+            .bind(grant.organization_id).bind(secret.id).bind(workspace_ids).bind(scopes).execute(&mut *tx).await?;
         let exchange = grant.code_metadata(secret.id, code_expires_at)?;
         tx.commit().await?;
         Ok(IssuedExchangeCode {
@@ -269,7 +279,6 @@ impl AuthService {
     }
 
     pub(super) async fn exchange_pat(&self, code: &str) -> Result<IssuedPat> {
-        self.rate_limit("pat-exchange", None, 0).await?;
         let secret = Secret::parse(code, CODE_PREFIX)?;
         let mut tx = self.begin().await?;
         let (account, org, verifier): (Uuid, Uuid, Vec<u8>) = sqlx::query_as(
@@ -318,9 +327,11 @@ impl AuthService {
         session: &VerifiedSession,
         org: Uuid,
     ) -> Result<PatCredentials> {
-        let mut tx = self.begin().await?;
-        self.fence_organization(&mut tx, session, None, org, OrgRole::Viewer)
+        let mut tx = self
+            .pool
+            .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
             .await?;
+        self.check_session(&mut tx, session, false).await?;
         let pats = sqlx::query_as::<_, StoredGrant>(PATS)
             .bind(session.account_id())
             .bind(org)
@@ -358,6 +369,8 @@ impl AuthService {
         id: Uuid,
         exchange: bool,
     ) -> Result<()> {
+        self.limiter
+            .check("credential-revoke", session.account_id(), 30)?;
         let mut tx = self.begin().await?;
         // Revocation is allowed even after Organization membership was removed.
         self.fence_session(&mut tx, session, None).await?;
@@ -396,71 +409,91 @@ impl AuthService {
             return Err(AuthError::Unauthorized);
         };
         let secret = Secret::parse(bearer, prefix(token_surface))?;
-        let (account, verifier): (Uuid, Vec<u8>) = sqlx::query_as(
-            "SELECT account_id, verifier FROM personal_access_tokens
-            WHERE organization_id = $1 AND id = $2 AND surface = $3",
+        let admission = load_pat(
+            tx,
+            scope,
+            &secret,
+            token_surface,
+            self.authority.authorizer().single_organization(),
         )
-        .bind(scope.organization_id)
-        .bind(secret.id)
-        .bind(surface_text(token_surface))
-        .fetch_optional(&mut **tx)
-        .await?
-        .ok_or(AuthError::Unauthorized)?;
-        if !matches_digest(&verifier, &secret.verifier()) {
-            return Err(AuthError::Unauthorized);
-        }
-        lock_accounts(tx, &[account]).await?;
-        let live: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM personal_access_tokens
-            WHERE organization_id = $1 AND id = $2 AND account_id = $3
-            AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > clock_timestamp()))",
-        )
-        .bind(scope.organization_id)
-        .bind(secret.id)
-        .bind(account)
-        .fetch_one(&mut **tx)
         .await?;
-        if !live {
-            return Err(AuthError::Unauthorized);
-        }
-        self.authority.lock_org(tx, scope.organization_id).await?;
-        if action == WorkspaceAction::Write {
-            self.authority
-                .check_write_access(tx, scope.organization_id)
+        match action {
+            WorkspaceAction::Read | WorkspaceAction::Discover => admission.authorize(action),
+            WorkspaceAction::Write => {
+                lock_accounts(tx, &[admission.account_id]).await?;
+                let quota = self
+                    .authority
+                    .check_write_access(tx, scope.organization_id)
+                    .await;
+                let locked = lock_workspace(tx, scope).await;
+                // Resolve liveness again after any lock wait, before reporting a denial.
+                let live = load_pat(
+                    tx,
+                    scope,
+                    &secret,
+                    token_surface,
+                    self.authority.authorizer().single_organization(),
+                )
                 .await?;
+                locked?;
+                let human = live.authorize(action)?;
+                quota?;
+                Ok(human)
+            }
+            _ => Err(AuthorityError::Denied.into()),
         }
-        lock_workspace(tx, scope).await?;
-        // The token can expire while waiting for the Organization or Workspace lock.
-        let delegation: Option<Option<String>> = sqlx::query_scalar("SELECT b.scope FROM personal_access_tokens p
-            LEFT JOIN personal_access_token_workspaces b ON (b.organization_id, b.token_id) = (p.organization_id, p.id) AND b.workspace_id = $4
-            WHERE p.organization_id = $1 AND p.id = $2 AND p.account_id = $3
-            AND (p.expires_at IS NULL OR p.expires_at > clock_timestamp())")
-            .bind(scope.organization_id).bind(secret.id).bind(account).bind(scope.workspace_id).fetch_optional(&mut **tx).await?;
-        let delegation = delegation
-            .ok_or(AuthError::Unauthorized)?
-            .ok_or(AuthorityError::Denied)?;
-        let credential_can = match action {
-            WorkspaceAction::Read | WorkspaceAction::Discover => true,
-            WorkspaceAction::Write => delegation == "write",
-            _ => false,
-        };
-        if !credential_can {
+    }
+}
+
+#[derive(sqlx::FromRow)]
+struct PatAdmission {
+    account_id: Uuid,
+    verifier: Vec<u8>,
+    scope: Option<String>,
+    principal_id: Option<Uuid>,
+    workspace_role: Option<WorkspaceRole>,
+    org_role: Option<OrgRole>,
+    active: Option<bool>,
+    default_access: Option<DefaultAccess>,
+}
+
+impl PatAdmission {
+    fn authorize(self, action: WorkspaceAction) -> Result<AuthorizedHuman> {
+        let scope = self.scope.ok_or(AuthorityError::Denied)?;
+        if action == WorkspaceAction::Write && scope != "write" {
             return Err(AuthorityError::Denied.into());
         }
-        Ok(self
-            .authority
-            .authorizer()
-            .workspace(
-                tx,
-                HumanCaller {
-                    account_id: account,
-                    step_up: StepUp::Absent,
-                },
-                scope,
-                action,
-            )
-            .await?)
+        let workspace = WorkspaceAdmission {
+            principal_id: self.principal_id,
+            workspace_role: self.workspace_role,
+            org_role: self.org_role.ok_or(AuthorityError::Denied)?,
+            active: self.active.ok_or(AuthorityError::Denied)?,
+            default_access: self.default_access.ok_or(AuthorityError::Denied)?,
+        };
+        Ok(workspace.authorize(self.account_id, action)?)
     }
+}
+
+async fn load_pat(
+    tx: &mut Transaction<'_, Postgres>,
+    scope: WorkspaceScope,
+    secret: &Secret,
+    surface: PatSurface,
+    fixed: bool,
+) -> Result<PatAdmission> {
+    // A missing credential and a missing Workspace grant are distinct in the same snapshot.
+    let row: PatAdmission = sqlx::query_as(concat!(
+        "SELECT pat.account_id, pat.verifier, binding.scope, authority.* FROM personal_access_tokens pat
+         LEFT JOIN personal_access_token_workspaces binding ON (binding.organization_id, binding.token_id) = (pat.organization_id, pat.id) AND binding.workspace_id = $2
+         LEFT JOIN LATERAL (", workspace_authority_sql!("pat.account_id", "$4"), ") authority ON true
+         WHERE pat.organization_id = $1 AND pat.id = $3 AND pat.surface = $5
+         AND pat.revoked_at IS NULL AND (pat.expires_at IS NULL OR pat.expires_at > clock_timestamp())"))
+        .bind(scope.organization_id).bind(scope.workspace_id).bind(secret.id).bind(fixed).bind(surface_text(surface))
+        .fetch_optional(&mut **tx).await?.ok_or(AuthError::Unauthorized)?;
+    if !matches_digest(&row.verifier, &secret.verifier()) {
+        return Err(AuthError::Unauthorized);
+    }
+    Ok(row)
 }
 
 async fn issue(
@@ -474,10 +507,10 @@ async fn issue(
         (id, account_id, organization_id, verifier, label, surface, expires_at, setup_id) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)")
         .bind(secret.id).bind(account).bind(grant.organization_id).bind(secret.verifier().as_slice()).bind(&grant.label)
         .bind(surface_text(grant.surface)).bind(grant.expires_at).bind(setup_id).execute(&mut **tx).await?;
-    for ws in &grant.workspaces {
-        sqlx::query("INSERT INTO personal_access_token_workspaces (organization_id, token_id, workspace_id, scope) VALUES ($1,$2,$3,$4)")
-            .bind(grant.organization_id).bind(secret.id).bind(ws.workspace_id).bind(scope_text(ws.scope)).execute(&mut **tx).await?;
-    }
+    let (workspace_ids, scopes) = grant.workspace_columns();
+    sqlx::query("INSERT INTO personal_access_token_workspaces (organization_id, token_id, workspace_id, scope)
+        SELECT $1,$2,workspace_id,scope FROM UNNEST($3::uuid[], $4::text[]) AS selected(workspace_id, scope)")
+        .bind(grant.organization_id).bind(secret.id).bind(workspace_ids).bind(scopes).execute(&mut **tx).await?;
     let token = secret.encode(prefix(grant.surface));
     Ok(IssuedPat {
         pat: grant.pat_metadata(secret.id, setup_id)?,

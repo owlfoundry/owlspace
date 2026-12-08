@@ -1,26 +1,27 @@
 use axum::{
     Json, Router,
     body::Bytes,
-    extract::{DefaultBodyLimit, FromRef, FromRequestParts, Path, RawQuery, Request, State},
+    extract::{
+        ConnectInfo, DefaultBodyLimit, FromRef, FromRequestParts, Path, RawQuery, Request, State,
+    },
     http::{HeaderMap, HeaderValue, StatusCode, header, request::Parts},
     middleware::{self, Next},
     response::{IntoResponse, Redirect, Response},
     routing::{delete, get, post},
 };
 use owlspace_types::auth::{
-    BrowserCsrf, HumanAccount, InviteAcceptance, InviteRegistration, LocalRegistration,
-    OwlAuthLogin, PasswordChange, PasswordConfirmation, PasswordLogin, PasswordResetCompletion,
-    PatExchange, PatRequest,
+    HumanAccount, InviteAcceptance, InviteRegistration, LocalRegistration, OwlAuthLogin,
+    PasswordChange, PasswordConfirmation, PasswordLogin, PasswordResetCompletion, PatExchange,
+    PatRequest,
 };
 use uuid::Uuid;
 
 use super::{
-    AuthError, AuthService, Result, Secret,
+    AuthError, AuthService, Result,
     owlauth::CALLBACK,
-    session::{COOKIE, NewSession, VerifiedSession, cookie, csrf_token, require_csrf},
+    session::{COOKIE, NewSession, VerifiedSession, cookie},
 };
 
-const PREAUTH: &str = "__Host-owlspace-preauth";
 const OWLAUTH_PENDING: &str = "__Host-owlspace-owlauth-pending";
 
 /// Exact configured public Origin proof for a Browser request or upgrade.
@@ -32,7 +33,6 @@ pub struct ExactOrigin;
 pub struct BrowserMutation(pub VerifiedSession);
 
 struct SetupPending;
-struct AnonymousMutation;
 struct PasswordMutation(VerifiedSession);
 
 impl<S: Send + Sync> FromRequestParts<S> for ExactOrigin
@@ -110,21 +110,28 @@ impl FromRequestParts<AuthService> for SetupPending {
     }
 }
 
-impl FromRequestParts<AuthService> for AnonymousMutation {
-    type Rejection = AuthError;
-    async fn from_request_parts(parts: &mut Parts, state: &AuthService) -> Result<Self> {
-        ExactOrigin::from_request_parts(parts, state).await?;
-        let preauth = cookie(&parts.headers, PREAUTH).ok_or(AuthError::BrowserProof)?;
-        let secret = Secret::parse(preauth, "").map_err(|_| AuthError::BrowserProof)?;
-        require_csrf(&parts.headers, &csrf_token(&secret.entropy))?;
-        Ok(Self)
+// The socket address comes from Axum's listener, not forwarding headers.
+// In-process routers have a deterministic fallback local to this service.
+struct Source(super::rate_limit::Key);
+
+impl<S: Send + Sync> FromRequestParts<S> for Source {
+    type Rejection = std::convert::Infallible;
+
+    fn from_request_parts(
+        parts: &mut Parts,
+        _: &S,
+    ) -> impl Future<Output = std::result::Result<Self, Self::Rejection>> + Send {
+        let ip = parts
+            .extensions
+            .get::<ConnectInfo<std::net::SocketAddr>>()
+            .map(|ConnectInfo(peer)| peer.ip().to_canonical());
+        std::future::ready(Ok(Self(super::rate_limit::Key::Source(ip))))
     }
 }
 
 impl AuthService {
     pub(crate) fn routes(&self) -> Router {
         let mut browser = Router::new()
-            .route("/auth/csrf", get(preauth_csrf))
             .route("/auth/session", get(read_session).delete(logout))
             .route("/auth/invite", post(accept_invite))
             .route(
@@ -141,6 +148,7 @@ impl AuthService {
         let mut routes = Router::new().route("/api/machine/v1/pat-exchange", post(exchange_pat));
         if self.local_enabled {
             browser = browser
+                .route("/setup", get(setup_available))
                 .route("/auth/login", post(login))
                 .route("/auth/signup", post(signup))
                 .route("/auth/invite-registration", post(invite_registration))
@@ -190,29 +198,18 @@ fn set_cookie(headers: &mut HeaderMap, name: &str, value: &str, age: u32) -> Res
     Ok(())
 }
 
-async fn preauth_csrf() -> Result<impl IntoResponse> {
-    let secret = Secret::mint()?;
-    let mut headers = HeaderMap::new();
-    set_cookie(&mut headers, PREAUTH, &secret.encode(""), 600)?;
-    Ok((
-        headers,
-        Json(BrowserCsrf {
-            csrf_token: csrf_token(&secret.entropy),
-        }),
-    ))
-}
-
-async fn setup_available(_: SetupPending) -> Result<impl IntoResponse> {
-    preauth_csrf().await
+async fn setup_available(_: SetupPending) -> StatusCode {
+    StatusCode::NO_CONTENT
 }
 
 async fn setup(
     State(service): State<AuthService>,
     _: SetupPending,
-    _: AnonymousMutation,
+    _: ExactOrigin,
+    source: Source,
     Json(input): Json<LocalRegistration>,
 ) -> Result<impl IntoResponse> {
-    service.rate_limit("setup", None, 0).await?;
+    service.limiter.check("setup", source.0, 10)?;
     let account_id = service.bootstrap(input).await?;
     Ok((StatusCode::CREATED, Json(HumanAccount { account_id })))
 }
@@ -221,31 +218,36 @@ fn establish(session: NewSession) -> Result<impl IntoResponse> {
     let (secret, body) = session.into_session();
     let mut headers = HeaderMap::new();
     set_cookie(&mut headers, COOKIE, &secret.encode(""), 7 * 24 * 60 * 60)?;
-    set_cookie(&mut headers, PREAUTH, "", 0)?;
     Ok((headers, Json(body)))
 }
 
 async fn login(
     State(service): State<AuthService>,
-    _: AnonymousMutation,
+    _: ExactOrigin,
+    source: Source,
     Json(input): Json<PasswordLogin>,
 ) -> Result<impl IntoResponse> {
+    service.limiter.check("login", source.0, 10)?;
     establish(service.login(input).await?)
 }
 
 async fn signup(
     State(service): State<AuthService>,
-    _: AnonymousMutation,
+    _: ExactOrigin,
+    source: Source,
     Json(input): Json<LocalRegistration>,
 ) -> Result<impl IntoResponse> {
+    service.limiter.check("signup", source.0, 5)?;
     establish(service.signup(input, None).await?)
 }
 
 async fn invite_registration(
     State(service): State<AuthService>,
-    _: AnonymousMutation,
+    _: ExactOrigin,
+    source: Source,
     Json(input): Json<InviteRegistration>,
 ) -> Result<impl IntoResponse> {
+    service.limiter.check("invite-registration", source.0, 30)?;
     establish(
         service
             .signup(input.registration, Some(&input.token))
@@ -331,9 +333,11 @@ async fn disable(
 
 async fn complete_reset(
     State(service): State<AuthService>,
-    _: AnonymousMutation,
+    _: ExactOrigin,
+    source: Source,
     Json(input): Json<PasswordResetCompletion>,
 ) -> Result<StatusCode> {
+    service.limiter.check("reset-complete", source.0, 30)?;
     service
         .complete_reset(&input.token, input.new_password)
         .await?;
@@ -390,15 +394,19 @@ async fn cancel_code(
 
 async fn exchange_pat(
     State(service): State<AuthService>,
+    source: Source,
     Json(input): Json<PatExchange>,
 ) -> Result<impl IntoResponse> {
+    service.limiter.check("pat-exchange", source.0, 60)?;
     Ok(Json(service.exchange_pat(&input.code).await?))
 }
 
 async fn start_owlauth(
     State(service): State<AuthService>,
-    _: AnonymousMutation,
+    _: ExactOrigin,
+    source: Source,
 ) -> Result<impl IntoResponse> {
+    service.limiter.check("owlauth-start", source.0, 30)?;
     let (hosted_url, pending) = service.start_owlauth().await?;
     let mut headers = HeaderMap::new();
     set_cookie(&mut headers, OWLAUTH_PENDING, &pending, 600)?;
@@ -408,9 +416,11 @@ async fn start_owlauth(
 async fn owlauth_callback(
     State(service): State<AuthService>,
     headers: HeaderMap,
+    source: Source,
     RawQuery(query): RawQuery,
 ) -> Response {
     let finish = async {
+        service.limiter.check("owlauth-callback", source.0, 60)?;
         let pending = cookie(&headers, OWLAUTH_PENDING).ok_or(AuthError::Unauthorized)?;
         let new = service
             .finish_owlauth(pending, query.as_deref().ok_or(AuthError::Unauthorized)?)
@@ -422,7 +432,6 @@ async fn owlauth_callback(
             &new.secret.encode(""),
             7 * 24 * 60 * 60,
         )?;
-        set_cookie(&mut headers, PREAUTH, "", 0)?;
         Ok::<_, AuthError>((headers, Redirect::to(&service.base_path)).into_response())
     }
     .await;

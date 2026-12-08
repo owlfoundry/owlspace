@@ -72,11 +72,6 @@ pub struct HumanAccount {
 }
 
 #[derive(Serialize, Deserialize, ToSchema)]
-pub struct BrowserCsrf {
-    pub csrf_token: String,
-}
-
-#[derive(Serialize, Deserialize, ToSchema)]
 pub struct BrowserSession {
     pub account_id: Uuid,
     pub csrf_token: String,

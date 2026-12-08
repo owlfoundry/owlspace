@@ -92,7 +92,6 @@ impl AuthService {
     pub(super) async fn login(&self, input: PasswordLogin) -> Result<NewSession> {
         self.require_local()?;
         let email = normalize_email(&input.email).map_err(|_| AuthError::Unauthorized)?;
-        self.rate_limit("login", Some(&email), 10).await?;
         let credential: Option<Credential> = sqlx::query_as("SELECT account_id, password_hash, password_version, must_change_password FROM local_credentials WHERE email = $1")
             .bind(&email).fetch_optional(&self.pool).await?;
         let hash = credential
@@ -133,12 +132,6 @@ impl AuthService {
             return Err(AuthError::NotFound);
         }
         let email = normalize_email(&input.email)?;
-        self.rate_limit(
-            if invite.is_some() { "invite" } else { "signup" },
-            Some(&email),
-            5,
-        )
-        .await?;
         let password = self.hash_password(input.password).await?;
         let mut tx = self.begin().await?;
         let org = self
@@ -169,8 +162,8 @@ impl AuthService {
     }
 
     pub(super) async fn accept_invite(&self, session: &VerifiedSession, token: &str) -> Result<()> {
-        self.rate_limit("invite", Some(&session.account_id().to_string()), 10)
-            .await?;
+        self.limiter
+            .check("invite-accept", session.account_id(), 10)?;
         let mut tx = self.begin().await?;
         let caller = self.fence_session(&mut tx, session, None).await?;
         self.authority.redeem_invite(&mut tx, caller, token).await?;
@@ -183,6 +176,8 @@ impl AuthService {
         session: &VerifiedSession,
         input: LocalRegistration,
     ) -> Result<Uuid> {
+        self.limiter
+            .check("account-create", session.account_id(), 10)?;
         self.require_local()?;
         // Take the expensive password hash only after an initial owner check.
         let mut tx = self.begin().await?;
@@ -250,6 +245,8 @@ impl AuthService {
         session: &VerifiedSession,
         input: PasswordChange,
     ) -> Result<()> {
+        self.limiter
+            .check("password-change", session.account_id(), 10)?;
         let version = self
             .verify_current_password(session, input.current_password)
             .await?;
@@ -274,13 +271,9 @@ impl AuthService {
         session: &VerifiedSession,
         password: String,
     ) -> Result<i64> {
+        self.limiter
+            .check("password-verify", session.account_id(), 10)?;
         self.require_local()?;
-        self.rate_limit(
-            "password-confirmation",
-            Some(&session.account_id().to_string()),
-            10,
-        )
-        .await?;
         let (hash, version): (String, i64) = sqlx::query_as(
             "SELECT password_hash, password_version FROM local_credentials WHERE account_id = $1",
         )
@@ -299,9 +292,9 @@ impl AuthService {
         session: &VerifiedSession,
         account: Uuid,
     ) -> Result<PasswordResetIssued> {
+        self.limiter
+            .check("reset-issue", session.account_id(), 10)?;
         self.require_local()?;
-        self.rate_limit("reset-issue", Some(&session.account_id().to_string()), 10)
-            .await?;
         let proof = self.step_up(session).await?;
         let mut tx = self.begin().await?;
         let org = self
@@ -327,7 +320,6 @@ impl AuthService {
 
     pub(super) async fn complete_reset(&self, token: &str, new_password: String) -> Result<()> {
         self.require_local()?;
-        self.rate_limit("reset-complete", None, 0).await?;
         let secret = Secret::parse(token, RESET_PREFIX)?;
         let (account, verifier): (Uuid, Vec<u8>) = sqlx::query_as(
             "SELECT account_id, verifier FROM password_reset_tokens
@@ -357,6 +349,8 @@ impl AuthService {
         session: &VerifiedSession,
         target: Uuid,
     ) -> Result<()> {
+        self.limiter
+            .check("account-disable", session.account_id(), 10)?;
         self.require_local()?;
         let proof = self.step_up(session).await?;
         let mut tx = self.begin().await?;
