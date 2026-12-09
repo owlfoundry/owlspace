@@ -24,7 +24,8 @@ use owlspace_server::{
 use owlspace_types::{ApiCapability, DeploymentNotice, ExtensionSurface, SurfaceScope};
 use serde_json::{Value, json};
 use sqlx::{
-    ConnectOptions, Connection, PgConnection, PgPool,
+    ConnectOptions, Connection, PgConnection, PgPool, SqlStr,
+    migrate::{Migration, MigrationType, Migrator},
     postgres::{PgConnectOptions, PgPoolOptions},
 };
 use tower::ServiceExt;
@@ -81,6 +82,42 @@ async fn core_migrations_serialize_and_verify_read_only_against_postgresql_17() 
     two.unwrap();
     assert_baseline(&admin).await;
     assert_read_only_verify_policy(&admin, &reader).await;
+}
+
+#[tokio::test]
+async fn appended_migration_preserves_core_history_for_rolling_verification() {
+    let Some((_container, url, admin)) = postgres().await else {
+        return;
+    };
+    migrations::apply(&inline(&url)).await.unwrap();
+    assert_baseline(&admin).await;
+
+    let mut upgraded: Vec<_> = CORE_MIGRATOR.iter().cloned().collect();
+    let next_version = upgraded.last().unwrap().version + 1;
+    upgraded.push(Migration::new(
+        next_version,
+        "test append-only upgrade".into(),
+        MigrationType::Simple,
+        SqlStr::from_static("CREATE TABLE migration_upgrade_fixture (id bigint PRIMARY KEY)"),
+        false,
+    ));
+    let upgraded = Migrator::with_migrations(upgraded);
+    upgraded.run(&admin).await.unwrap();
+    upgraded.run(&admin).await.unwrap();
+
+    let applied: bool =
+        sqlx::query_scalar("SELECT success FROM _sqlx_migrations WHERE version = $1")
+            .bind(next_version)
+            .fetch_one(&admin)
+            .await
+            .unwrap();
+    assert!(applied);
+    let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM migration_upgrade_fixture")
+        .fetch_one(&admin)
+        .await
+        .unwrap();
+    assert_eq!(rows, 0);
+    migrations::verify(&admin).await.unwrap();
 }
 
 #[tokio::test]

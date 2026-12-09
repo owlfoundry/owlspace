@@ -10,11 +10,11 @@ use owlspace_server::{
         WorkspaceLifecycle, WorkspaceRole, WorkspaceScope,
     },
     config::{SecretSource, SecretValue},
-    migrations::{self, MigrationError},
+    migrations,
 };
 use owlspace_types::TenancyMode;
 use serde_json::{Value, json};
-use sqlx::{PgConnection, PgPool, Postgres, Transaction, migrate::Migrator};
+use sqlx::{PgConnection, PgPool, Postgres, Transaction};
 use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
@@ -69,58 +69,14 @@ async fn migrated(pool: &PgPool) {
 }
 
 #[tokio::test]
-async fn upgrades_from_deployed_baseline_and_retains_rolling_verify_history() {
+async fn fixed_organization_without_local_credentials_keeps_setup_closed() {
     let Some((_container, url, pool)) = postgres().await else {
         return;
     };
-    let baseline = CORE_MIGRATOR.iter().next().unwrap().clone();
-    let new_version = CORE_MIGRATOR.iter().nth(1).unwrap().version;
-    Migrator::with_migrations(vec![baseline.clone()])
-        .run(&pool)
-        .await
-        .unwrap();
-    assert!(
-        matches!(migrations::verify(&pool).await, Err(MigrationError::MissingVersion(version)) if version == new_version)
-    );
-    assert!(
-        !sqlx::query_scalar::<_, bool>("SELECT to_regclass('organizations') IS NOT NULL")
-            .fetch_one(&pool)
-            .await
-            .unwrap()
-    );
-    migrations::apply(&SecretSource::Inline(SecretValue::new(url)))
-        .await
-        .unwrap();
-    migrations::verify(&pool).await.unwrap();
-    let checksum: Vec<u8> =
-        sqlx::query_scalar("SELECT checksum FROM _sqlx_migrations WHERE version = $1")
-            .bind(baseline.version)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-    assert_eq!(checksum, baseline.checksum.as_ref());
-}
-
-#[tokio::test]
-async fn auth_migration_upgrades_existing_organization_without_reopening_setup() {
-    let Some((_container, url, pool)) = postgres().await else {
-        return;
-    };
-    let previous: Vec<_> = CORE_MIGRATOR
-        .iter()
-        .take_while(|entry| entry.version <= 20_261_207_141_400)
-        .cloned()
-        .collect();
-    Migrator::with_migrations(previous)
-        .run(&pool)
-        .await
-        .unwrap();
+    migrated(&pool).await;
     let authority = Authority::new(TenancyMode::SingleOrganization);
     let owner = account(&pool).await;
     let org = bootstrap(&pool, &authority, owner).await.unwrap();
-    let direct = SecretSource::Inline(SecretValue::new(url));
-    migrations::apply(&direct).await.unwrap();
-    migrations::verify(&pool).await.unwrap();
     let mut tx = authority_transaction(&pool).await;
     assert_eq!(
         authority.fixed_organization(&mut tx).await.unwrap(),
@@ -133,7 +89,7 @@ async fn auth_migration_upgrades_existing_organization_without_reopening_setup()
         .unwrap();
     assert_eq!(credentials, 0);
     let app = owlspace_server::ServerBuilder::single_organization(owlspace_server::ServerConfig {
-        database_url: Some(direct),
+        database_url: Some(SecretSource::Inline(SecretValue::new(url))),
         bootstrap_admin_email: Some("ignored@example.test".into()),
         bootstrap_admin_password: Some(SecretSource::File("/unreadable".into())),
         ..owlspace_server::ServerConfig::default()

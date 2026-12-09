@@ -2,7 +2,7 @@
 
 ARG OWLSPACE_BINARY_SOURCE=source
 
-FROM rust:1-bookworm AS binary-source
+FROM rust:1-trixie AS binary-source
 
 WORKDIR /workspace
 COPY Cargo.toml Cargo.lock rust-toolchain.toml README.md ./
@@ -19,7 +19,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     cargo build --release --locked --package owlspace-server --bin owlspace-server \
     && install -D -m 0755 /workspace/target/release/owlspace-server /out/owlspace-server
 
-FROM debian:bookworm-slim AS binary-prebuilt
+FROM debian:trixie-slim AS binary-prebuilt
 
 ARG TARGETARCH
 COPY dist/docker-binaries/${TARGETARCH}/owlspace-server /out/owlspace-server
@@ -27,7 +27,8 @@ RUN chmod 0755 /out/owlspace-server
 
 FROM binary-${OWLSPACE_BINARY_SOURCE} AS binary
 
-FROM debian:bookworm-slim AS runtime
+# The runtime must support binaries built on Ubuntu 24.04 in CI.
+FROM debian:trixie-slim AS runtime
 
 ARG OWLSPACE_VERSION=dev
 ARG VCS_REF=unknown

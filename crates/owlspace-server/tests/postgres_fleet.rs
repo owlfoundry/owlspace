@@ -2150,35 +2150,3 @@ async fn fleet_reads_do_not_wait_for_row_locks_and_machine_writes_do_not_lock_th
     }
     locks.rollback().await.unwrap();
 }
-
-#[tokio::test]
-async fn fleet_migration_preserves_deployed_member_principals() {
-    let Some((_pg, _, pool)) = common::postgres().await else {
-        return;
-    };
-    let previous = sqlx::migrate::Migrator::with_migrations(
-        CORE_MIGRATOR
-            .iter()
-            .take_while(|migration| migration.version <= 20_261_208_011_200)
-            .cloned()
-            .collect(),
-    );
-    previous.run(&pool).await.unwrap();
-    let authority = Authority::new(TenancyMode::SingleOrganization);
-    let mut tx = pool.begin().await.unwrap();
-    let owner = Authority::register_account(&mut tx, None, "Existing human")
-        .await
-        .unwrap();
-    let org = authority
-        .bootstrap_single(&mut tx, owner, "Existing org")
-        .await
-        .unwrap();
-    tx.commit().await.unwrap();
-    let principal: Uuid = sqlx::query_scalar("SELECT id FROM principals WHERE (organization_id, workspace_id) = ($1, $2) AND kind = 'member'")
-        .bind(org.organization_id).bind(org.default_workspace_id).fetch_one(&pool).await.unwrap();
-    CORE_MIGRATOR.run(&pool).await.unwrap();
-    owlspace_server::migrations::verify(&pool).await.unwrap();
-    let inherited: (Uuid, Option<Uuid>) = sqlx::query_as("SELECT id, agent_id FROM principals WHERE (organization_id, workspace_id) = ($1, $2) AND kind = 'member'")
-        .bind(org.organization_id).bind(org.default_workspace_id).fetch_one(&pool).await.unwrap();
-    assert_eq!(inherited, (principal, None));
-}

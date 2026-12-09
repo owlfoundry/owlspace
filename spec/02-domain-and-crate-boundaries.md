@@ -39,7 +39,7 @@ One permission evaluator governs both Member and Agent principals, while Group-t
 
 ## Channels and Agent DMs
 
-A Channel is a flat, ordered message log in one Workspace. `public` Channels provide Workspace-wide discussion; `private` Channels limit participation through [Channel authority](03-identity-permissions-and-privacy.md#channel-and-dm-authority). Workspace creation atomically creates one built-in `#general` (`is_default = true`), which remains public and cannot be archived or deleted. Other public Channels can become private. Private Channels cannot become public in v1. Archived Channels retain readable history under current authority and reject posting.
+A Channel is a flat, ordered message log in one Workspace. `public` Channels provide Workspace-wide discussion; `private` Channels limit participation through [Channel authority](03-identity-permissions-and-privacy.md#channel-and-dm-authority). Workspace creation atomically creates one built-in `#general` (`is_default = true`), which remains public and cannot be archived or deleted. Other public Channels can become private. Private Channels cannot become public. Archived Channels retain readable history under current authority and reject posting.
 
 A `dm` Channel is the canonical conversation between one human `dm_user_account_id` and one Workspace Agent `dm_agent_id`. Create it lazily on the first authorized open or send. The Workspace and participants are immutable. Deleting the Agent, detaching its Machine, or revoking a governing grant preserves the timeline; participants with current read authority can read retained history when exchange is disabled.
 
