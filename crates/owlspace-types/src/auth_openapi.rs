@@ -55,6 +55,8 @@ macro_rules! json_endpoint {
     };
 }
 
+pub(crate) use {endpoint, json_endpoint};
+
 // Request bodies use utoipa's full syntax so the declaration also accepts header/path parameters.
 endpoint!(setup_available, get "/api/browser/v1/setup", 204 "First-run setup available");
 endpoint!(setup_page_available, get "/setup", 204 "First-run setup available at the default PWA mount path");

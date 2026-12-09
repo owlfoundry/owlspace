@@ -1,0 +1,126 @@
+use crate::{
+    auth::AuthFailure,
+    auth_openapi::{endpoint, json_endpoint},
+    fleet::{
+        AgentCredentialIssued, AgentRegistrationRequest, DefaultAgentSelection,
+        DefaultProjectSelection, EnrollmentApproval, EnrollmentInspection, EnrollmentIssued,
+        EnrollmentRedemption, EnrollmentRequest, Instructions, MachineBindingAck,
+        MachineBindingSnapshot, MachineCredentialIssued, MachineRegistration, ProjectDirectories,
+        ProjectMapping, WorkspaceMachine, WorkspaceProject, WorkspaceProjectName,
+    },
+};
+use utoipa::{
+    Modify,
+    openapi::security::{Http, HttpAuthScheme, SecurityScheme},
+};
+
+pub(crate) struct FleetBearerSchemes;
+
+impl Modify for FleetBearerSchemes {
+    fn modify(&self, api: &mut utoipa::openapi::OpenApi) {
+        let components = api.components.get_or_insert_with(Default::default);
+        for name in ["machine_bearer", "agent_bearer", "scoped_pat"] {
+            components.add_security_scheme(
+                name,
+                SecurityScheme::Http(Http::new(HttpAuthScheme::Bearer)),
+            );
+        }
+    }
+}
+
+json_endpoint!(issue_enrollment, post "/api/browser/v1/organizations/{org}/machine-enrollments", 201 "Single-use enrollment code; fresh step-up required" => EnrollmentIssued,
+    request_body (content = EnrollmentRequest),
+    params(("org" = Uuid, Path)),
+    security(("browser_session" = [], "origin" = [], "csrf" = [])));
+json_endpoint!(get_machine, get "/api/browser/v1/organizations/{org}/machines/{machine}", 200 "Organization Machine metadata without credentials" => MachineRegistration,
+    params(("org" = Uuid, Path), ("machine" = Uuid, Path)),
+    security(("browser_session" = [])));
+endpoint!(revoke_machine, delete "/api/browser/v1/organizations/{org}/machines/{machine}/credential", 204 "Machine Credential revoked",
+    params(("org" = Uuid, Path), ("machine" = Uuid, Path)),
+    security(("browser_session" = [], "origin" = [], "csrf" = [])));
+json_endpoint!(get_binding, get "/api/browser/v1/organizations/{org}/workspaces/{workspace}/machines/{machine}", 200 "Workspace Machine and authorized Agent presence" => WorkspaceMachine,
+    params(("org" = Uuid, Path), ("workspace" = Uuid, Path), ("machine" = Uuid, Path)),
+    security(("browser_session" = [])));
+endpoint!(attach_machine, put "/api/browser/v1/organizations/{org}/workspaces/{workspace}/machines/{machine}", 204 "Machine attached within its Organization",
+    params(("org" = Uuid, Path), ("workspace" = Uuid, Path), ("machine" = Uuid, Path)),
+    security(("browser_session" = [], "origin" = [], "csrf" = [])));
+endpoint!(detach_machine, delete "/api/browser/v1/organizations/{org}/workspaces/{workspace}/machines/{machine}", 204 "Machine detached from this Workspace",
+    params(("org" = Uuid, Path), ("workspace" = Uuid, Path), ("machine" = Uuid, Path)),
+    security(("browser_session" = [], "origin" = [], "csrf" = [])));
+endpoint!(set_default_agent, put "/api/browser/v1/organizations/{org}/workspaces/{workspace}/machines/{machine}/default-agent", 204 "Default Agent within this Workspace Machine binding",
+    request_body (content = DefaultAgentSelection),
+    params(("org" = Uuid, Path), ("workspace" = Uuid, Path), ("machine" = Uuid, Path)),
+    security(("browser_session" = [], "origin" = [], "csrf" = [])));
+json_endpoint!(register_agent, post "/api/browser/v1/organizations/{org}/workspaces/{workspace}/machines/{machine}/agents", 201 "Agent registered and credential shown once; fresh step-up required" => AgentCredentialIssued,
+    request_body (content = AgentRegistrationRequest),
+    params(("org" = Uuid, Path), ("workspace" = Uuid, Path), ("machine" = Uuid, Path)),
+    security(("browser_session" = [], "origin" = [], "csrf" = [])));
+endpoint!(remove_agent, delete "/api/browser/v1/organizations/{org}/workspaces/{workspace}/machines/{machine}/agents/{agent}", 204 "Agent removed and credential revoked",
+    params(("org" = Uuid, Path), ("workspace" = Uuid, Path), ("machine" = Uuid, Path), ("agent" = Uuid, Path)),
+    security(("browser_session" = [], "origin" = [], "csrf" = [])));
+json_endpoint!(replace_agent_credential, post "/api/browser/v1/organizations/{org}/workspaces/{workspace}/machines/{machine}/agents/{agent}/credential", 201 "Revoked credential replaced; fresh step-up required" => AgentCredentialIssued,
+    params(("org" = Uuid, Path), ("workspace" = Uuid, Path), ("machine" = Uuid, Path), ("agent" = Uuid, Path)),
+    security(("browser_session" = [], "origin" = [], "csrf" = [])));
+endpoint!(revoke_agent, delete "/api/browser/v1/organizations/{org}/workspaces/{workspace}/machines/{machine}/agents/{agent}/credential", 204 "Agent Credential revoked",
+    params(("org" = Uuid, Path), ("workspace" = Uuid, Path), ("machine" = Uuid, Path), ("agent" = Uuid, Path)),
+    security(("browser_session" = [], "origin" = [], "csrf" = [])));
+json_endpoint!(get_agent_instructions, get "/api/browser/v1/organizations/{org}/workspaces/{workspace}/machines/{machine}/agents/{agent}/instructions", 200 "Agent instructions" => Instructions,
+    params(("org" = Uuid, Path), ("workspace" = Uuid, Path), ("machine" = Uuid, Path), ("agent" = Uuid, Path)),
+    security(("browser_session" = [])));
+endpoint!(set_agent_instructions, put "/api/browser/v1/organizations/{org}/workspaces/{workspace}/machines/{machine}/agents/{agent}/instructions", 204 "Agent instructions saved",
+    request_body (content = Instructions),
+    params(("org" = Uuid, Path), ("workspace" = Uuid, Path), ("machine" = Uuid, Path), ("agent" = Uuid, Path)),
+    security(("browser_session" = [], "origin" = [], "csrf" = [])));
+json_endpoint!(get_machine_instructions, get "/api/browser/v1/organizations/{org}/workspaces/{workspace}/machines/{machine}/instructions", 200 "Machine scheduling instructions in this Workspace" => Instructions,
+    params(("org" = Uuid, Path), ("workspace" = Uuid, Path), ("machine" = Uuid, Path)),
+    security(("browser_session" = [])));
+endpoint!(set_machine_instructions, put "/api/browser/v1/organizations/{org}/workspaces/{workspace}/machines/{machine}/instructions", 204 "Machine scheduling instructions saved",
+    request_body (content = Instructions),
+    params(("org" = Uuid, Path), ("workspace" = Uuid, Path), ("machine" = Uuid, Path)),
+    security(("browser_session" = [], "origin" = [], "csrf" = [])));
+endpoint!(grant_group_machine, put "/api/browser/v1/organizations/{org}/workspaces/{workspace}/groups/{group}/machines/{machine}", 204 "Explicit Workspace Machine dispatch grant",
+    params(("org" = Uuid, Path), ("workspace" = Uuid, Path), ("group" = Uuid, Path), ("machine" = Uuid, Path)),
+    security(("browser_session" = [], "origin" = [], "csrf" = [])));
+endpoint!(remove_group_machine, delete "/api/browser/v1/organizations/{org}/workspaces/{workspace}/groups/{group}/machines/{machine}", 204 "Workspace Machine dispatch grant removed",
+    params(("org" = Uuid, Path), ("workspace" = Uuid, Path), ("group" = Uuid, Path), ("machine" = Uuid, Path)),
+    security(("browser_session" = [], "origin" = [], "csrf" = [])));
+json_endpoint!(get_workspace_instructions, get "/api/browser/v1/organizations/{org}/workspaces/{workspace}/instructions", 200 "Workspace instructions" => Instructions,
+    params(("org" = Uuid, Path), ("workspace" = Uuid, Path)),
+    security(("browser_session" = [])));
+endpoint!(set_workspace_instructions, put "/api/browser/v1/organizations/{org}/workspaces/{workspace}/instructions", 204 "Workspace instructions saved",
+    request_body (content = Instructions),
+    params(("org" = Uuid, Path), ("workspace" = Uuid, Path)),
+    security(("browser_session" = [], "origin" = [], "csrf" = [])));
+json_endpoint!(get_project_directories, get "/api/browser/v1/organizations/{org}/workspaces/{workspace}/machines/{machine}/project-directories", 200 "Authorized Machine directory list" => ProjectDirectories,
+    params(("org" = Uuid, Path), ("workspace" = Uuid, Path), ("machine" = Uuid, Path)),
+    security(("browser_session" = [])));
+json_endpoint!(list_workspace_projects, get "/api/browser/v1/organizations/{org}/workspaces/{workspace}/projects", 200 "Workspace logical projects" => Vec<WorkspaceProject>,
+    params(("org" = Uuid, Path), ("workspace" = Uuid, Path)),
+    security(("browser_session" = [])));
+json_endpoint!(create_project, post "/api/browser/v1/organizations/{org}/workspaces/{workspace}/projects", 201 "Workspace project created" => WorkspaceProject,
+    request_body (content = WorkspaceProjectName),
+    params(("org" = Uuid, Path), ("workspace" = Uuid, Path)),
+    security(("browser_session" = [], "origin" = [], "csrf" = [])));
+endpoint!(set_default_project, put "/api/browser/v1/organizations/{org}/workspaces/{workspace}/default-project", 204 "Workspace default project updated",
+    request_body (content = DefaultProjectSelection),
+    params(("org" = Uuid, Path), ("workspace" = Uuid, Path)),
+    security(("browser_session" = [], "origin" = [], "csrf" = [])));
+endpoint!(set_project_mapping, put "/api/browser/v1/organizations/{org}/workspaces/{workspace}/projects/{project}/machines/{machine}", 204 "Project mapping on this Machine updated",
+    request_body (content = ProjectMapping),
+    params(("org" = Uuid, Path), ("workspace" = Uuid, Path), ("project" = Uuid, Path), ("machine" = Uuid, Path)),
+    security(("browser_session" = [], "origin" = [], "csrf" = [])));
+json_endpoint!(inspect_enrollment, post "/api/machine/v1/enrollments/inspect", 200 "Approved Organization, Machine kind and Workspace attachments" => EnrollmentApproval,
+    request_body (content = EnrollmentInspection));
+json_endpoint!(redeem_enrollment, post "/api/machine/v1/enrollments/redeem", 201 "One-time enrollment consumed and Machine Credential issued" => MachineCredentialIssued,
+    request_body (content = EnrollmentRedemption));
+json_endpoint!(binding_snapshot, get "/api/machine/v1/bindings", 200 "Versioned authoritative Machine bindings" => MachineBindingSnapshot,
+    security(("machine_bearer" = [])));
+endpoint!(binding_ack, post "/api/machine/v1/bindings/ack", 204 "Applied version acknowledged",
+    request_body (content = MachineBindingAck),
+    security(("machine_bearer" = [])));
+endpoint!(publish_directories, put "/api/machine/v1/project-directories", 204 "Machine directory list replaced",
+    request_body (content = ProjectDirectories),
+    security(("machine_bearer" = [])));
+json_endpoint!(agent_workspace_instructions, get "/api/machine/v1/organizations/{org}/workspaces/{workspace}/instructions", 200 "Workspace instructions for an Agent or all-surface Scoped PAT" => Instructions,
+    params(("org" = Uuid, Path), ("workspace" = Uuid, Path)),
+    security(("agent_bearer" = []), ("scoped_pat" = [])));

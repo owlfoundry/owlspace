@@ -1,0 +1,2171 @@
+#[path = "common/auth.rs"]
+mod browser;
+mod common;
+
+use axum::{
+    Router,
+    body::Body,
+    http::{Method, Request, StatusCode as S, header},
+    response::Response,
+};
+use browser::{
+    BROWSER, Browser, PASSWORD, build, call, expect, login, registration, secret, session,
+};
+use owlspace_server::{
+    CORE_MIGRATOR, NEXT_WAKE_AT_HEADER, ServerConfig,
+    auth::{AuthError, AuthService, ManagedAgentRegistration},
+    authority::{
+        Authority, AuthorityError, DefaultAccess, DispatchAction, GroupChange, HumanCaller,
+        OrgRole, StepUp, WorkspaceAction, WorkspaceRole, WorkspaceScope,
+    },
+};
+use owlspace_types::{
+    TenancyMode,
+    fleet::{AgentPermission, AgentRegistrationRequest, DeliveryPurpose},
+};
+use serde_json::{Value, json};
+use sqlx::PgPool;
+use time::{OffsetDateTime, format_description::well_known::Rfc3339};
+use tower::ServiceExt;
+use uuid::Uuid;
+
+const M: &str = "/api/machine/v1";
+const MAINTENANCE_KEY: &str = "fleet-test-maintenance";
+
+struct Fixture {
+    app: Router,
+    auth: AuthService,
+    scope: WorkspaceScope,
+    owner: Browser,
+    caller: HumanCaller,
+}
+
+async fn fixture(url: String, pool: &PgPool) -> Fixture {
+    CORE_MIGRATOR.run(pool).await.unwrap();
+    let (app, auth) = build(ServerConfig {
+        database_url: Some(secret(url)),
+        auth_local_signup_enabled: true,
+        bootstrap_admin_email: Some("owner@example.test".into()),
+        bootstrap_admin_password: Some(secret(PASSWORD)),
+        internal_shared_secret: Some(secret(MAINTENANCE_KEY)),
+        ..ServerConfig::default()
+    })
+    .await;
+    let (organization_id, workspace_id) =
+        sqlx::query_as("SELECT id, default_workspace_id FROM organizations WHERE kind = 'fixed'")
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    let (owner, user) = login(&app, "owner@example.test", PASSWORD).await;
+    let caller = HumanCaller {
+        account_id: id(&user, "account_id"),
+        step_up: StepUp::Fresh,
+    };
+    Fixture {
+        app,
+        auth,
+        scope: WorkspaceScope {
+            organization_id,
+            workspace_id,
+        },
+        owner,
+        caller,
+    }
+}
+
+fn id(data: &Value, key: &str) -> Uuid {
+    serde_json::from_value(data[key].clone()).unwrap()
+}
+fn text<'a>(data: &'a Value, key: &str) -> &'a str {
+    data[key].as_str().unwrap()
+}
+fn ws(scope: WorkspaceScope) -> String {
+    format!(
+        "{BROWSER}/organizations/{}/workspaces/{}",
+        scope.organization_id, scope.workspace_id
+    )
+}
+fn binding(scope: WorkspaceScope, machine: Uuid) -> String {
+    format!("{}/machines/{machine}", ws(scope))
+}
+fn enroll_path(scope: WorkspaceScope) -> String {
+    format!(
+        "{BROWSER}/organizations/{}/machine-enrollments",
+        scope.organization_id
+    )
+}
+fn data_path(scope: WorkspaceScope) -> String {
+    format!(
+        "{M}/organizations/{}/workspaces/{}/instructions",
+        scope.organization_id, scope.workspace_id
+    )
+}
+
+async fn transport(
+    app: &Router,
+    method: Method,
+    path: &str,
+    data: Value,
+    bearer: Option<&str>,
+) -> Response {
+    let mut request = Request::builder().method(method).uri(path);
+    if let Some(bearer) = bearer {
+        request = request.header(header::AUTHORIZATION, format!("Bearer {bearer}"));
+    }
+    let body = if data.is_null() {
+        Body::empty()
+    } else {
+        request = request.header(header::CONTENT_TYPE, "application/json");
+        Body::from(data.to_string())
+    };
+    app.clone()
+        .oneshot(request.body(body).unwrap())
+        .await
+        .unwrap()
+}
+
+async fn confirm(app: &Router, who: &Browser) {
+    expect(
+        call(
+            app,
+            Method::POST,
+            &format!("{BROWSER}/auth/confirm-password"),
+            json!({"password": PASSWORD}),
+            Some(who),
+        )
+        .await,
+        S::NO_CONTENT,
+    )
+    .await;
+}
+
+async fn issue(f: &Fixture, kind: &str, workspaces: &[Uuid], recovery: Option<Uuid>) -> Value {
+    let response = call(
+        &f.app,
+        Method::POST,
+        &enroll_path(f.scope),
+        json!({"kind": kind,
+        "workspace_ids": workspaces, "recovery_machine_id": recovery}),
+        Some(&f.owner),
+    )
+    .await;
+    assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+    expect(response, S::CREATED).await
+}
+
+fn redemption(scope: WorkspaceScope, code: &str, machine: Uuid, installation: Uuid) -> Value {
+    json!({"code": code, "organization_id": scope.organization_id, "machine_id": machine,
+        "installation_id": installation, "name": "test machine"})
+}
+
+async fn redeem(app: &Router, input: Value) -> Response {
+    transport(
+        app,
+        Method::POST,
+        &format!("{M}/enrollments/redeem"),
+        input,
+        None,
+    )
+    .await
+}
+
+async fn machine(f: &Fixture, kind: &str, workspaces: &[Uuid]) -> (Uuid, String) {
+    let approval = issue(f, kind, workspaces, None).await;
+    let machine = Uuid::new_v4();
+    let body = expect(
+        redeem(
+            &f.app,
+            redemption(f.scope, text(&approval, "code"), machine, Uuid::new_v4()),
+        )
+        .await,
+        S::CREATED,
+    )
+    .await;
+    (machine, text(&body, "credential").to_owned())
+}
+
+async fn snapshot(f: &Fixture, token: &str) -> Value {
+    expect(
+        transport(
+            &f.app,
+            Method::GET,
+            &format!("{M}/bindings"),
+            Value::Null,
+            Some(token),
+        )
+        .await,
+        S::OK,
+    )
+    .await
+}
+
+async fn additional_workspace(f: &Fixture, name: &str, access: DefaultAccess) -> WorkspaceScope {
+    let mut tx = f.auth.begin().await.unwrap();
+    let scope = f
+        .auth
+        .authority()
+        .create_workspace(&mut tx, f.caller, f.scope.organization_id, name, access)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    scope
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn enrollment_is_single_use_and_recoverable_by_machine_id() {
+    let Some((_pg, url, pool)) = common::postgres().await else {
+        return;
+    };
+    let f = fixture(url, &pool).await;
+    let no_step_up = expect(
+        call(
+            &f.app,
+            Method::POST,
+            &enroll_path(f.scope),
+            json!({"kind":"local_daemon"}),
+            Some(&f.owner),
+        )
+        .await,
+        S::FORBIDDEN,
+    )
+    .await;
+    assert_eq!(no_step_up["code"], "step_up_required");
+    confirm(&f.app, &f.owner).await;
+    let now: OffsetDateTime = sqlx::query_scalar("SELECT clock_timestamp()")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let issued = issue(&f, "local_daemon", &[f.scope.workspace_id], None).await;
+    let expires = OffsetDateTime::parse(text(&issued, "expires_at"), &Rfc3339).unwrap();
+    assert!((600..=605).contains(&(expires - now).whole_seconds()));
+    let code = text(&issued, "code");
+    let inspect_path = format!("{M}/enrollments/inspect");
+    let inspect = || {
+        transport(
+            &f.app,
+            Method::POST,
+            &inspect_path,
+            json!({"code": code}),
+            None,
+        )
+    };
+    let approval = expect(inspect().await, S::OK).await;
+    assert_eq!(approval["workspace_ids"], json!([f.scope.workspace_id]));
+    let machine = Uuid::new_v4();
+    let installation = Uuid::new_v4();
+    let input = redemption(f.scope, code, machine, installation);
+    let mut wrong_org = input.clone();
+    wrong_org["organization_id"] = json!(Uuid::new_v4());
+    expect(redeem(&f.app, wrong_org).await, S::FORBIDDEN).await;
+    let (left, right) = tokio::join!(redeem(&f.app, input.clone()), redeem(&f.app, input));
+    let (issued, replay) = if left.status() == S::CREATED {
+        (left, right)
+    } else {
+        (right, left)
+    };
+    assert_eq!(issued.headers()[header::CACHE_CONTROL], "no-store");
+    assert!(issued.headers().contains_key(NEXT_WAKE_AT_HEADER));
+    let body = expect(issued, S::CREATED).await;
+    assert_eq!(id(&body, "machine_id"), machine);
+    let token = text(&body, "credential");
+    expect(replay, S::UNAUTHORIZED).await;
+    expect(inspect().await, S::UNAUTHORIZED).await;
+    let another = issue(&f, "local_daemon", &[], None).await;
+    expect(
+        redeem(
+            &f.app,
+            redemption(
+                f.scope,
+                text(&another, "code"),
+                Uuid::new_v4(),
+                installation,
+            ),
+        )
+        .await,
+        S::CONFLICT,
+    )
+    .await;
+    assert_eq!(snapshot(&f, token).await["binding_version"], 1);
+    let machine_path = format!(
+        "{BROWSER}/organizations/{}/machines/{machine}",
+        f.scope.organization_id
+    );
+    let registered = expect(
+        call(
+            &f.app,
+            Method::GET,
+            &machine_path,
+            Value::Null,
+            Some(&f.owner),
+        )
+        .await,
+        S::OK,
+    )
+    .await;
+    assert_eq!(registered["credential_active"], true);
+    assert!(registered.get("credential").is_none());
+    expect(
+        call(
+            &f.app,
+            Method::DELETE,
+            &format!("{machine_path}/credential"),
+            Value::Null,
+            Some(&f.owner),
+        )
+        .await,
+        S::NO_CONTENT,
+    )
+    .await;
+    expect(
+        transport(
+            &f.app,
+            Method::GET,
+            &format!("{M}/bindings"),
+            Value::Null,
+            Some(token),
+        )
+        .await,
+        S::UNAUTHORIZED,
+    )
+    .await;
+    let recovery = issue(&f, "local_daemon", &[], Some(machine)).await;
+    let code = text(&recovery, "code");
+    expect(
+        redeem(
+            &f.app,
+            redemption(f.scope, code, Uuid::new_v4(), installation),
+        )
+        .await,
+        S::FORBIDDEN,
+    )
+    .await;
+    expect(
+        redeem(&f.app, redemption(f.scope, code, machine, Uuid::new_v4())).await,
+        S::CONFLICT,
+    )
+    .await;
+    let replacement = expect(
+        redeem(&f.app, redemption(f.scope, code, machine, installation)).await,
+        S::CREATED,
+    )
+    .await;
+    let replacement = text(&replacement, "credential");
+    assert_ne!(replacement, token);
+    assert_eq!(
+        snapshot(&f, replacement).await["bindings"][0]["workspace_id"],
+        json!(f.scope.workspace_id)
+    );
+    expect(
+        transport(
+            &f.app,
+            Method::GET,
+            &format!("{M}/bindings"),
+            Value::Null,
+            Some(token),
+        )
+        .await,
+        S::UNAUTHORIZED,
+    )
+    .await;
+    let stale_approval = issue(&f, "local_daemon", &[f.scope.workspace_id], None).await;
+    // The ID is the public lookup portion of the code, not its verifier.
+    let expired_code = text(&stale_approval, "code");
+    let expired_id = Uuid::parse_str(
+        expired_code
+            .strip_prefix("owls_enroll_")
+            .unwrap()
+            .split_once('.')
+            .unwrap()
+            .0,
+    )
+    .unwrap();
+    sqlx::query(
+        "UPDATE enrollments SET expires_at = clock_timestamp() - interval '1 second' WHERE id = $1",
+    )
+    .bind(expired_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    expect(
+        redeem(
+            &f.app,
+            redemption(f.scope, expired_code, Uuid::new_v4(), Uuid::new_v4()),
+        )
+        .await,
+        S::UNAUTHORIZED,
+    )
+    .await;
+    let report = expect(
+        transport(
+            &f.app,
+            Method::POST,
+            "/internal/v1/jobs/maintenance",
+            Value::Null,
+            Some(MAINTENANCE_KEY),
+        )
+        .await,
+        S::OK,
+    )
+    .await;
+    assert_eq!(report["processed"], 1);
+    let rows: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM enrollment_workspaces WHERE enrollment_id = $1")
+            .bind(expired_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(rows, 0);
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn agents_are_scoped_and_old_credentials_stay_revoked() {
+    let Some((_pg, url, pool)) = common::postgres().await else {
+        return;
+    };
+    let f = fixture(url, &pool).await;
+    confirm(&f.app, &f.owner).await;
+    let other = additional_workspace(&f, "other", DefaultAccess::None).await;
+    let (machine, machine_token) = machine(
+        &f,
+        "local_daemon",
+        &[f.scope.workspace_id, other.workspace_id],
+    )
+    .await;
+    let (other_machine, _) = self::machine(&f, "local_daemon", &[f.scope.workspace_id]).await;
+    let (without_step, _) = login(&f.app, "owner@example.test", PASSWORD).await;
+    let path = binding(f.scope, machine);
+    let input = json!({"agent_id":Uuid::new_v4(), "name":"local", "permissions":["read","write","dispatch"]});
+    let uri = format!("{path}/agents");
+    let rejected = expect(
+        call(
+            &f.app,
+            Method::POST,
+            &uri,
+            input.clone(),
+            Some(&without_step),
+        )
+        .await,
+        S::FORBIDDEN,
+    )
+    .await;
+    assert_eq!(rejected["code"], "step_up_required");
+    let result = call(&f.app, Method::POST, &uri, input.clone(), Some(&f.owner)).await;
+    expect(
+        call(&f.app, Method::POST, &uri, input, Some(&f.owner)).await,
+        S::CONFLICT,
+    )
+    .await;
+    assert_eq!(result.headers()[header::CACHE_CONTROL], "no-store");
+    let agent = expect(result, S::CREATED).await;
+    let agent_id = id(&agent, "agent_id");
+    let agent_token = text(&agent, "credential");
+    let other_path = binding(other, machine);
+    let selection = json!({"default_agent_id": agent_id});
+    expect(
+        call(
+            &f.app,
+            Method::PUT,
+            &format!("{}/default-agent", binding(f.scope, other_machine)),
+            selection.clone(),
+            Some(&f.owner),
+        )
+        .await,
+        S::NOT_FOUND,
+    )
+    .await;
+    let mut tx = pool.begin().await.unwrap();
+    let bad_default = sqlx::query("UPDATE workspace_machines SET default_agent_id = $4 WHERE (organization_id, workspace_id, machine_id) = ($1,$2,$3)")
+        .bind(other.organization_id).bind(other.workspace_id).bind(machine).bind(agent_id).execute(&mut *tx).await.unwrap_err();
+    assert_eq!(
+        bad_default.as_database_error().unwrap().constraint(),
+        Some("workspace_machines_default_agent_fk")
+    );
+    tx.rollback().await.unwrap();
+    expect(
+        call(
+            &f.app,
+            Method::PUT,
+            &format!("{other_path}/default-agent"),
+            selection.clone(),
+            Some(&f.owner),
+        )
+        .await,
+        S::NOT_FOUND,
+    )
+    .await;
+    expect(
+        call(
+            &f.app,
+            Method::PUT,
+            &format!("{path}/default-agent"),
+            selection,
+            Some(&f.owner),
+        )
+        .await,
+        S::NO_CONTENT,
+    )
+    .await;
+    let fleet = expect(
+        call(&f.app, Method::GET, &path, Value::Null, Some(&f.owner)).await,
+        S::OK,
+    )
+    .await;
+    assert_eq!(
+        fleet["agents"][0]["delivery_purposes"],
+        json!(["attention", "automation", "work"])
+    );
+    assert_eq!(fleet["agents"][0]["presence"], "unknown");
+    assert!(fleet["agents"][0].get("credential").is_none());
+    let carried = data_path(f.scope);
+    expect(
+        transport(
+            &f.app,
+            Method::GET,
+            &carried,
+            Value::Null,
+            Some(machine_token.as_str()),
+        )
+        .await,
+        S::UNAUTHORIZED,
+    )
+    .await;
+    expect(
+        transport(
+            &f.app,
+            Method::GET,
+            &format!("{}/instructions", ws(f.scope)),
+            Value::Null,
+            Some(&machine_token),
+        )
+        .await,
+        S::UNAUTHORIZED,
+    )
+    .await;
+    expect(
+        transport(
+            &f.app,
+            Method::GET,
+            &format!("{M}/bindings"),
+            Value::Null,
+            Some(agent_token),
+        )
+        .await,
+        S::UNAUTHORIZED,
+    )
+    .await;
+    expect(
+        transport(
+            &f.app,
+            Method::GET,
+            &data_path(other),
+            Value::Null,
+            Some(agent_token),
+        )
+        .await,
+        S::UNAUTHORIZED,
+    )
+    .await;
+    expect(
+        transport(
+            &f.app,
+            Method::GET,
+            &carried,
+            Value::Null,
+            Some(agent_token),
+        )
+        .await,
+        S::OK,
+    )
+    .await;
+    let removable = expect(
+        call(
+            &f.app,
+            Method::POST,
+            &uri,
+            json!({"agent_id":Uuid::new_v4(),"name":"removable","permissions":["read"]}),
+            Some(&f.owner),
+        )
+        .await,
+        S::CREATED,
+    )
+    .await;
+    let removable_token = text(&removable, "credential");
+    expect(
+        transport(
+            &f.app,
+            Method::GET,
+            &carried,
+            Value::Null,
+            Some(removable_token),
+        )
+        .await,
+        S::OK,
+    )
+    .await;
+    expect(
+        call(
+            &f.app,
+            Method::DELETE,
+            &format!("{uri}/{}", id(&removable, "agent_id")),
+            Value::Null,
+            Some(&f.owner),
+        )
+        .await,
+        S::NO_CONTENT,
+    )
+    .await;
+    expect(
+        transport(
+            &f.app,
+            Method::GET,
+            &carried,
+            Value::Null,
+            Some(removable_token),
+        )
+        .await,
+        S::UNAUTHORIZED,
+    )
+    .await;
+    let secret_uri = format!("{path}/agents/{agent_id}/credential");
+    expect(
+        call(
+            &f.app,
+            Method::POST,
+            &secret_uri,
+            Value::Null,
+            Some(&f.owner),
+        )
+        .await,
+        S::CONFLICT,
+    )
+    .await;
+    expect(
+        call(
+            &f.app,
+            Method::DELETE,
+            &secret_uri,
+            Value::Null,
+            Some(&f.owner),
+        )
+        .await,
+        S::NO_CONTENT,
+    )
+    .await;
+    expect(
+        transport(
+            &f.app,
+            Method::GET,
+            &carried,
+            Value::Null,
+            Some(agent_token),
+        )
+        .await,
+        S::UNAUTHORIZED,
+    )
+    .await;
+    let replacement = expect(
+        call(
+            &f.app,
+            Method::POST,
+            &secret_uri,
+            Value::Null,
+            Some(&f.owner),
+        )
+        .await,
+        S::CREATED,
+    )
+    .await;
+    let replacement = text(&replacement, "credential");
+    expect(
+        transport(
+            &f.app,
+            Method::GET,
+            &carried,
+            Value::Null,
+            Some(replacement),
+        )
+        .await,
+        S::OK,
+    )
+    .await;
+    expect(
+        call(&f.app, Method::DELETE, &path, Value::Null, Some(&f.owner)).await,
+        S::NO_CONTENT,
+    )
+    .await;
+    expect(
+        transport(
+            &f.app,
+            Method::GET,
+            &carried,
+            Value::Null,
+            Some(replacement),
+        )
+        .await,
+        S::UNAUTHORIZED,
+    )
+    .await;
+    let snapshot_after = snapshot(&f, &machine_token).await;
+    assert_eq!(snapshot_after["bindings"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        snapshot_after["bindings"][0]["workspace_id"],
+        json!(other.workspace_id)
+    );
+    expect(
+        call(&f.app, Method::PUT, &path, Value::Null, Some(&f.owner)).await,
+        S::NO_CONTENT,
+    )
+    .await;
+    expect(
+        transport(
+            &f.app,
+            Method::GET,
+            &carried,
+            Value::Null,
+            Some(replacement),
+        )
+        .await,
+        S::UNAUTHORIZED,
+    )
+    .await;
+}
+
+async fn admit_dispatch(
+    f: &Fixture,
+    scope: WorkspaceScope,
+    caller: HumanCaller,
+    action: DispatchAction,
+) -> Result<Uuid, AuthorityError> {
+    let mut tx = f.auth.begin().await.unwrap();
+    f.auth
+        .authority()
+        .authorizer()
+        .dispatch(&mut tx, caller, scope, action)
+        .await
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn dispatch_grants_follow_live_policy_and_agent_authority_intersects_owner() {
+    let Some((_pg, url, pool)) = common::postgres().await else {
+        return;
+    };
+    let f = fixture(url, &pool).await;
+    confirm(&f.app, &f.owner).await;
+    let restricted = additional_workspace(&f, "restricted", DefaultAccess::Read).await;
+    let (machine, _) = machine(
+        &f,
+        "managed_service",
+        &[f.scope.workspace_id, restricted.workspace_id],
+    )
+    .await;
+    let mut agents = Vec::new();
+    for scope in [f.scope, restricted] {
+        let mut tx = f.auth.begin().await.unwrap();
+        let request = ManagedAgentRegistration {
+            scope,
+            machine_id: machine,
+            agent: AgentRegistrationRequest {
+                agent_id: Uuid::new_v4(),
+                name: "managed coordinator".into(),
+                permissions: vec![
+                    AgentPermission::Read,
+                    AgentPermission::AutomationWrite,
+                    AgentPermission::Dispatch,
+                ],
+            },
+            delivery_purposes: vec![DeliveryPurpose::Attention, DeliveryPurpose::Automation],
+        };
+        let agent = f
+            .auth
+            .register_managed_agent(&mut tx, f.caller, &request)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        agents.push(agent);
+        let fleet = expect(
+            call(
+                &f.app,
+                Method::GET,
+                &binding(scope, machine),
+                Value::Null,
+                Some(&f.owner),
+            )
+            .await,
+            S::OK,
+        )
+        .await;
+        assert_eq!(
+            fleet["agents"][0]["delivery_purposes"],
+            json!(["attention", "automation"])
+        );
+    }
+    let open_action = DispatchAction {
+        machine_id: machine,
+        agent_id: Some(agents[0].agent_id),
+    };
+    let restricted_action = DispatchAction {
+        machine_id: machine,
+        agent_id: Some(agents[1].agent_id),
+    };
+    assert_eq!(
+        admit_dispatch(&f, f.scope, f.caller, open_action)
+            .await
+            .unwrap(),
+        agents[0].agent_id
+    );
+    assert!(matches!(
+        admit_dispatch(&f, restricted, f.caller, restricted_action).await,
+        Err(AuthorityError::Denied)
+    ));
+    let default_group: Uuid = sqlx::query_scalar(
+        "SELECT id FROM groups WHERE (organization_id, workspace_id, name) = ($1,$2,'default')",
+    )
+    .bind(restricted.organization_id)
+    .bind(restricted.workspace_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let restricted_grant = format!(
+        "{}/groups/{default_group}/machines/{machine}",
+        ws(restricted)
+    );
+    expect(
+        call(
+            &f.app,
+            Method::PUT,
+            &restricted_grant,
+            Value::Null,
+            Some(&f.owner),
+        )
+        .await,
+        S::NO_CONTENT,
+    )
+    .await;
+    assert_eq!(
+        admit_dispatch(&f, restricted, f.caller, restricted_action)
+            .await
+            .unwrap(),
+        agents[1].agent_id
+    );
+    let mut tx = f.auth.begin().await.unwrap();
+    let token = &agents[1].credential;
+    assert!(matches!(
+        f.auth
+            .authorize_agent(&mut tx, token, restricted, WorkspaceAction::Write)
+            .await,
+        Err(AuthError::Authority(AuthorityError::Denied))
+    ));
+    assert!(
+        f.auth
+            .authorize_agent(&mut tx, token, restricted, WorkspaceAction::AutomationWrite)
+            .await
+            .is_ok()
+    );
+    assert_eq!(
+        f.auth
+            .dispatch_agent(&mut tx, token, restricted, restricted_action)
+            .await
+            .unwrap(),
+        agents[1].agent_id
+    );
+    tx.rollback().await.unwrap();
+    let mut tx = f.auth.begin().await.unwrap();
+    f.auth
+        .authority()
+        .change_group(
+            &mut tx,
+            f.caller,
+            restricted,
+            GroupChange::Membership {
+                group: default_group,
+                principal: agents[1].agent_id,
+                present: false,
+            },
+        )
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let mut tx = f.auth.begin().await.unwrap();
+    assert!(
+        f.auth
+            .dispatch_agent(&mut tx, token, restricted, restricted_action)
+            .await
+            .is_err()
+    );
+    tx.rollback().await.unwrap();
+    let mut tx = f.auth.begin().await.unwrap();
+    f.auth
+        .authority()
+        .change_group(
+            &mut tx,
+            f.caller,
+            restricted,
+            GroupChange::Membership {
+                group: default_group,
+                principal: agents[1].agent_id,
+                present: true,
+            },
+        )
+        .await
+        .unwrap();
+    f.auth
+        .authority()
+        .set_default_access(&mut tx, f.caller, f.scope, DefaultAccess::None)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    assert!(
+        admit_dispatch(&f, f.scope, f.caller, open_action)
+            .await
+            .is_err()
+    );
+    assert!(
+        admit_dispatch(&f, restricted, f.caller, restricted_action)
+            .await
+            .is_ok()
+    );
+    expect(
+        call(
+            &f.app,
+            Method::DELETE,
+            &restricted_grant,
+            Value::Null,
+            Some(&f.owner),
+        )
+        .await,
+        S::NO_CONTENT,
+    )
+    .await;
+    assert!(
+        admit_dispatch(&f, restricted, f.caller, restricted_action)
+            .await
+            .is_err()
+    );
+
+    let (member, info) = session(
+        call(
+            &f.app,
+            Method::POST,
+            &format!("{BROWSER}/auth/signup"),
+            registration("member@example.test"),
+            None,
+        )
+        .await,
+    )
+    .await;
+    let account = id(&info, "account_id");
+    let mut tx = f.auth.begin().await.unwrap();
+    f.auth
+        .authority()
+        .set_workspace_member(
+            &mut tx,
+            f.caller,
+            restricted,
+            account,
+            Some(WorkspaceRole::Member),
+        )
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    confirm(&f.app, &member).await;
+    let member_fixture = Fixture {
+        app: f.app.clone(),
+        auth: f.auth.clone(),
+        scope: f.scope,
+        owner: member,
+        caller: HumanCaller {
+            account_id: account,
+            step_up: StepUp::Fresh,
+        },
+    };
+    let (member_machine, member_machine_token) =
+        self::machine(&member_fixture, "local_daemon", &[restricted.workspace_id]).await;
+    let member_agent = expect(
+        call(
+            &f.app,
+            Method::POST,
+            &format!("{}/agents", binding(restricted, member_machine)),
+            json!({"agent_id":Uuid::new_v4(),"name":"member agent", "permissions":["read","write"]}),
+            Some(&member_fixture.owner),
+        )
+        .await,
+        S::CREATED,
+    )
+    .await;
+    let member_token = text(&member_agent, "credential");
+    // Dispatch uses the same transaction as the operation that commits the target.
+    // A different target owner's authority and the Workspace grant must both stay fenced.
+    let target_grant = format!(
+        "{}/groups/{default_group}/machines/{member_machine}",
+        ws(restricted)
+    );
+    expect(
+        call(
+            &f.app,
+            Method::PUT,
+            &target_grant,
+            Value::Null,
+            Some(&f.owner),
+        )
+        .await,
+        S::NO_CONTENT,
+    )
+    .await;
+    let mut admitted = f.auth.begin().await.unwrap();
+    f.auth
+        .authority()
+        .authorizer()
+        .dispatch(
+            &mut admitted,
+            f.caller,
+            restricted,
+            DispatchAction {
+                machine_id: member_machine,
+                agent_id: Some(id(&member_agent, "agent_id")),
+            },
+        )
+        .await
+        .unwrap();
+    let owner_locked = sqlx::query("SELECT id FROM accounts WHERE id = $1 FOR UPDATE NOWAIT")
+        .bind(account)
+        .execute(&pool)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        owner_locked.as_database_error().unwrap().code().unwrap(),
+        "55P03"
+    );
+    let workspace_locked = sqlx::query(
+        "SELECT id FROM workspaces WHERE (organization_id, id) = ($1,$2) FOR UPDATE NOWAIT",
+    )
+    .bind(restricted.organization_id)
+    .bind(restricted.workspace_id)
+    .execute(&pool)
+    .await
+    .unwrap_err();
+    assert_eq!(
+        workspace_locked
+            .as_database_error()
+            .unwrap()
+            .code()
+            .unwrap(),
+        "55P03"
+    );
+    admitted.rollback().await.unwrap();
+    let mut tx = f.auth.begin().await.unwrap();
+    assert!(
+        f.auth
+            .authorize_agent(&mut tx, member_token, restricted, WorkspaceAction::Write)
+            .await
+            .is_ok()
+    );
+    tx.rollback().await.unwrap();
+    let mut tx = f.auth.begin().await.unwrap();
+    f.auth
+        .authority()
+        .set_workspace_member(
+            &mut tx,
+            f.caller,
+            restricted,
+            account,
+            Some(WorkspaceRole::Viewer),
+        )
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let mut tx = f.auth.begin().await.unwrap();
+    assert!(
+        f.auth
+            .authorize_agent(&mut tx, member_token, restricted, WorkspaceAction::Write)
+            .await
+            .is_err()
+    );
+    tx.rollback().await.unwrap();
+    expect(
+        transport(
+            &f.app,
+            Method::GET,
+            &data_path(restricted),
+            Value::Null,
+            Some(member_token),
+        )
+        .await,
+        S::OK,
+    )
+    .await;
+    let mut tx = f.auth.begin().await.unwrap();
+    f.auth
+        .authority()
+        .set_organization_member(
+            &mut tx,
+            f.caller,
+            f.scope.organization_id,
+            account,
+            Some(OrgRole::Viewer),
+        )
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    expect(
+        transport(
+            &f.app,
+            Method::GET,
+            &data_path(restricted),
+            Value::Null,
+            Some(member_token),
+        )
+        .await,
+        S::UNAUTHORIZED,
+    )
+    .await;
+    expect(
+        transport(
+            &f.app,
+            Method::GET,
+            &format!("{M}/bindings"),
+            Value::Null,
+            Some(&member_machine_token),
+        )
+        .await,
+        S::UNAUTHORIZED,
+    )
+    .await;
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn binding_changes_coalesce_and_project_paths_stay_machine_scoped() {
+    let Some((_pg, url, pool)) = common::postgres().await else {
+        return;
+    };
+    let f = fixture(url, &pool).await;
+    confirm(&f.app, &f.owner).await;
+    let (machine, token) = machine(&f, "local_daemon", &[]).await;
+    assert_eq!(snapshot(&f, &token).await["binding_version"], 0);
+    let path = binding(f.scope, machine);
+    let result = call(&f.app, Method::PUT, &path, Value::Null, Some(&f.owner)).await;
+    assert!(result.headers().contains_key(NEXT_WAKE_AT_HEADER));
+    expect(result, S::NO_CONTENT).await;
+    let result = call(&f.app, Method::PUT, &path, Value::Null, Some(&f.owner)).await;
+    assert!(!result.headers().contains_key(NEXT_WAKE_AT_HEADER));
+    expect(result, S::NO_CONTENT).await;
+    let approval = snapshot(&f, &token).await;
+    assert_eq!(approval["binding_version"], 1);
+    let root = "/local/hello";
+    let directories = format!("{M}/project-directories");
+    let too_many = json!({"directories": (0..65).map(|i| json!({"name":"hello", "path":format!("/local/p{i}")})).collect::<Vec<_>>()});
+    for invalid in [
+        too_many,
+        json!({"directories":[{"name":"hello","path":""}]}),
+        json!({"directories":[{"name":"hi","path":root},{"name":"hi","path":root}]}),
+    ] {
+        expect(
+            transport(&f.app, Method::PUT, &directories, invalid, Some(&token)).await,
+            S::BAD_REQUEST,
+        )
+        .await;
+    }
+    let report = json!({"directories":[{"name":"hello","path":root},{"name":"hello","path":"/other/hello"}]});
+    expect(
+        transport(
+            &f.app,
+            Method::PUT,
+            &directories,
+            report.clone(),
+            Some(&token),
+        )
+        .await,
+        S::NO_CONTENT,
+    )
+    .await;
+    let view = expect(
+        call(
+            &f.app,
+            Method::GET,
+            &format!("{path}/project-directories"),
+            Value::Null,
+            Some(&f.owner),
+        )
+        .await,
+        S::OK,
+    )
+    .await;
+    assert_eq!(view, report);
+    let project = expect(
+        call(
+            &f.app,
+            Method::POST,
+            &format!("{}/projects", ws(f.scope)),
+            json!({"name":"hello"}),
+            Some(&f.owner),
+        )
+        .await,
+        S::CREATED,
+    )
+    .await;
+    let project = id(&project, "project_id");
+    expect(
+        call(
+            &f.app,
+            Method::PUT,
+            &format!("{}/default-project", ws(f.scope)),
+            json!({"default_project_id":project}),
+            Some(&f.owner),
+        )
+        .await,
+        S::NO_CONTENT,
+    )
+    .await;
+    let mapping = format!("{}/projects/{project}/machines/{machine}", ws(f.scope));
+    expect(
+        call(
+            &f.app,
+            Method::PUT,
+            &mapping,
+            json!({"path":"/forged"}),
+            Some(&f.owner),
+        )
+        .await,
+        S::BAD_REQUEST,
+    )
+    .await;
+    for _ in 0..2 {
+        expect(
+            call(
+                &f.app,
+                Method::PUT,
+                &mapping,
+                json!({"path":root}),
+                Some(&f.owner),
+            )
+            .await,
+            S::NO_CONTENT,
+        )
+        .await;
+    }
+    let agent = expect(
+        call(
+            &f.app,
+            Method::POST,
+            &format!("{path}/agents"),
+            json!({"agent_id":Uuid::new_v4(),"name":"local","permissions":[]}),
+            Some(&f.owner),
+        )
+        .await,
+        S::CREATED,
+    )
+    .await;
+    let agent = id(&agent, "agent_id");
+    expect(
+        call(
+            &f.app,
+            Method::PUT,
+            &format!("{path}/default-agent"),
+            json!({"default_agent_id":agent}),
+            Some(&f.owner),
+        )
+        .await,
+        S::NO_CONTENT,
+    )
+    .await;
+    let current = snapshot(&f, &token).await;
+    assert_eq!(current["binding_version"], 4);
+    assert_eq!(
+        current["bindings"][0]["default_project"]["project_id"],
+        json!(project)
+    );
+    assert_eq!(current["bindings"][0]["project_mappings"][0]["path"], root);
+    let state = || {
+        sqlx::query_as::<_, (i64, i64, Option<OffsetDateTime>)>("SELECT binding_version, acked_binding_version, binding_retry_at FROM machines WHERE (organization_id, id) = ($1,$2)")
+        .bind(f.scope.organization_id).bind(machine).fetch_one(&pool)
+    };
+    let original_deadline = state().await.unwrap().2.unwrap();
+    let ack_path = format!("{M}/bindings/ack");
+    for (version, status) in [(1, S::NO_CONTENT), (0, S::NO_CONTENT), (5, S::CONFLICT)] {
+        expect(
+            transport(
+                &f.app,
+                Method::POST,
+                &ack_path,
+                json!({"binding_version":version}),
+                Some(&token),
+            )
+            .await,
+            status,
+        )
+        .await;
+    }
+    assert_eq!(state().await.unwrap(), (4, 1, Some(original_deadline)));
+    expect(
+        transport(
+            &f.app,
+            Method::POST,
+            &ack_path,
+            json!({"binding_version":4}),
+            Some(&token),
+        )
+        .await,
+        S::NO_CONTENT,
+    )
+    .await;
+    assert_eq!(state().await.unwrap(), (4, 4, None));
+
+    let mut tx = pool.begin().await.unwrap();
+    let team = Authority::new(TenancyMode::MultiOrganization)
+        .create_organization(&mut tx, f.caller, "other org")
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let other = WorkspaceScope {
+        organization_id: team.organization_id,
+        workspace_id: team.default_workspace_id,
+    };
+    expect(
+        call(
+            &f.app,
+            Method::PUT,
+            &binding(other, machine),
+            Value::Null,
+            Some(&f.owner),
+        )
+        .await,
+        S::FORBIDDEN,
+    )
+    .await;
+    expect(
+        call(
+            &f.app,
+            Method::POST,
+            &enroll_path(f.scope),
+            json!({"kind":"local_daemon", "workspace_ids":[other.workspace_id]}),
+            Some(&f.owner),
+        )
+        .await,
+        S::FORBIDDEN,
+    )
+    .await;
+    let rejected = sqlx::query("INSERT INTO workspace_machines (organization_id, workspace_id, machine_id) VALUES ($1,$2,$3)")
+        .bind(other.organization_id).bind(other.workspace_id).bind(machine).execute(&pool).await.unwrap_err();
+    assert_eq!(
+        rejected.as_database_error().unwrap().code().unwrap(),
+        "23503"
+    );
+    expect(
+        call(
+            &f.app,
+            Method::DELETE,
+            &format!("{path}/agents/{agent}"),
+            Value::Null,
+            Some(&f.owner),
+        )
+        .await,
+        S::NO_CONTENT,
+    )
+    .await;
+    let latest = snapshot(&f, &token).await;
+    assert_eq!(latest["binding_version"], 5);
+    assert_eq!(latest["bindings"][0]["default_agent_id"], Value::Null);
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn owner_losing_private_workspace_access_retires_the_binding_and_advances_version() {
+    let Some((_pg, url, pool)) = common::postgres().await else {
+        return;
+    };
+    let f = fixture(url, &pool).await;
+    let workspace = additional_workspace(&f, "private", DefaultAccess::None).await;
+    let (member, info) = session(
+        call(
+            &f.app,
+            Method::POST,
+            &format!("{BROWSER}/auth/signup"),
+            registration("edge@example.test"),
+            None,
+        )
+        .await,
+    )
+    .await;
+    let account = id(&info, "account_id");
+    let membership = |role| {
+        let f = &f;
+        async move {
+            let mut tx = f.auth.begin().await.unwrap();
+            f.auth
+                .authority()
+                .set_workspace_member(&mut tx, f.caller, workspace, account, role)
+                .await
+                .unwrap();
+            tx.commit().await.unwrap();
+        }
+    };
+    membership(Some(WorkspaceRole::Member)).await;
+    confirm(&f.app, &member).await;
+    let m = Fixture {
+        app: f.app.clone(),
+        auth: f.auth.clone(),
+        scope: f.scope,
+        owner: member,
+        caller: HumanCaller {
+            account_id: account,
+            step_up: StepUp::Fresh,
+        },
+    };
+    let (machine_id, token) = machine(
+        &m,
+        "local_daemon",
+        &[f.scope.workspace_id, workspace.workspace_id],
+    )
+    .await;
+    let path = binding(workspace, machine_id);
+    let agent = expect(
+        call(
+            &f.app,
+            Method::POST,
+            &format!("{path}/agents"),
+            json!({"agent_id":Uuid::new_v4(),"name":"private agent","permissions":["read"]}),
+            Some(&m.owner),
+        )
+        .await,
+        S::CREATED,
+    )
+    .await;
+    let agent_token = text(&agent, "credential");
+    let agent_path = format!("{path}/agents/{}", id(&agent, "agent_id"));
+    let view = snapshot(&f, &token).await;
+    assert_eq!(view["binding_version"], 1);
+    assert_eq!(view["bindings"].as_array().unwrap().len(), 2);
+    expect(
+        transport(
+            &f.app,
+            Method::POST,
+            &format!("{M}/bindings/ack"),
+            json!({"binding_version":1}),
+            Some(&token),
+        )
+        .await,
+        S::NO_CONTENT,
+    )
+    .await;
+    membership(Some(WorkspaceRole::Viewer)).await;
+    for endpoint in [&path, &agent_path, &format!("{agent_path}/credential")] {
+        expect(
+            call(
+                &f.app,
+                Method::DELETE,
+                endpoint,
+                Value::Null,
+                Some(&m.owner),
+            )
+            .await,
+            S::FORBIDDEN,
+        )
+        .await;
+    }
+    expect(
+        transport(
+            &f.app,
+            Method::GET,
+            &data_path(workspace),
+            Value::Null,
+            Some(agent_token),
+        )
+        .await,
+        S::OK,
+    )
+    .await;
+    membership(None).await;
+    let view = snapshot(&f, &token).await;
+    assert_eq!(view["binding_version"], 2);
+    assert_eq!(view["bindings"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        view["bindings"][0]["workspace_id"],
+        json!(f.scope.workspace_id)
+    );
+    expect(
+        transport(
+            &f.app,
+            Method::GET,
+            &data_path(workspace),
+            Value::Null,
+            Some(agent_token),
+        )
+        .await,
+        S::UNAUTHORIZED,
+    )
+    .await;
+    membership(Some(WorkspaceRole::Member)).await;
+    // Granting membership doesn't silently reattach a formerly authorized Machine.
+    expect(
+        call(&f.app, Method::PUT, &path, Value::Null, Some(&f.owner)).await,
+        S::FORBIDDEN,
+    )
+    .await;
+    expect(
+        call(&f.app, Method::PUT, &path, Value::Null, Some(&m.owner)).await,
+        S::NO_CONTENT,
+    )
+    .await;
+    expect(
+        transport(
+            &f.app,
+            Method::GET,
+            &data_path(workspace),
+            Value::Null,
+            Some(agent_token),
+        )
+        .await,
+        S::UNAUTHORIZED,
+    )
+    .await;
+    let mut tx = f.auth.begin().await.unwrap();
+    f.auth
+        .authority()
+        .set_workspace_lifecycle(
+            &mut tx,
+            f.caller,
+            workspace,
+            owlspace_server::authority::WorkspaceLifecycle::Delete,
+        )
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let view = snapshot(&f, &token).await;
+    assert_eq!(view["binding_version"], 4);
+    assert_eq!(view["bindings"].as_array().unwrap().len(), 1);
+    // The same owner has only baseline access to the other Workspace. Making it
+    // private retires that attachment in the policy mutation itself.
+    let mut tx = f.auth.begin().await.unwrap();
+    f.auth
+        .authority()
+        .set_default_access(&mut tx, f.caller, f.scope, DefaultAccess::None)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let view = snapshot(&f, &token).await;
+    assert_eq!(view["binding_version"], 5);
+    assert_eq!(view["bindings"], json!([]));
+}
+
+async fn signup_without_workspace_membership(f: &Fixture, email: &str) -> Fixture {
+    let (owner, user) = session(
+        call(
+            &f.app,
+            Method::POST,
+            &format!("{BROWSER}/auth/signup"),
+            registration(email),
+            None,
+        )
+        .await,
+    )
+    .await;
+    confirm(&f.app, &owner).await;
+    Fixture {
+        app: f.app.clone(),
+        auth: f.auth.clone(),
+        scope: f.scope,
+        owner,
+        caller: HumanCaller {
+            account_id: id(&user, "account_id"),
+            step_up: StepUp::Fresh,
+        },
+    }
+}
+
+async fn assert_no_local_member(pool: &PgPool, scope: WorkspaceScope, account: Uuid) {
+    let exists: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM members WHERE (organization_id, workspace_id, account_id) = ($1, $2, $3))")
+        .bind(scope.organization_id).bind(scope.workspace_id).bind(account).fetch_one(pool).await.unwrap();
+    assert!(!exists);
+}
+
+async fn register_agent(f: &Fixture, scope: WorkspaceScope, machine: Uuid) -> (Uuid, String) {
+    let agent = Uuid::new_v4();
+    let response = expect(
+        call(
+            &f.app,
+            Method::POST,
+            &format!("{}/agents", binding(scope, machine)),
+            json!({"agent_id": agent, "name": "organization agent", "permissions": ["read", "write", "dispatch"]}),
+            Some(&f.owner),
+        )
+        .await,
+        S::CREATED,
+    )
+    .await;
+    assert_eq!(id(&response, "agent_id"), agent);
+    (agent, text(&response, "credential").to_owned())
+}
+
+async fn create_agent_group(f: &Fixture, scope: WorkspaceScope, agent: Uuid) -> Uuid {
+    let mut tx = f.auth.begin().await.unwrap();
+    let group = f
+        .auth
+        .authority()
+        .change_group(&mut tx, f.caller, scope, GroupChange::Create("custom"))
+        .await
+        .unwrap();
+    f.auth
+        .authority()
+        .change_group(
+            &mut tx,
+            f.caller,
+            scope,
+            GroupChange::Membership {
+                group,
+                principal: agent,
+                present: true,
+            },
+        )
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    group
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn open_workspace_org_member_can_use_fleet_without_a_local_member_row() {
+    let Some((_pg, url, pool)) = common::postgres().await else {
+        return;
+    };
+    let f = fixture(url, &pool).await;
+    let member = signup_without_workspace_membership(&f, "org-member@example.test").await;
+    let scope = f.scope;
+    let (machine, machine_token) = machine(&member, "local_daemon", &[]).await;
+    let path = binding(scope, machine);
+    expect(
+        call(&f.app, Method::PUT, &path, Value::Null, Some(&member.owner)).await,
+        S::NO_CONTENT,
+    )
+    .await;
+    let (agent, old_token) = register_agent(&member, scope, machine).await;
+    let credential = format!("{path}/agents/{agent}/credential");
+    expect(
+        call(
+            &f.app,
+            Method::DELETE,
+            &credential,
+            Value::Null,
+            Some(&member.owner),
+        )
+        .await,
+        S::NO_CONTENT,
+    )
+    .await;
+    let replacement = expect(
+        call(
+            &f.app,
+            Method::POST,
+            &credential,
+            Value::Null,
+            Some(&member.owner),
+        )
+        .await,
+        S::CREATED,
+    )
+    .await;
+    let token = text(&replacement, "credential");
+    assert_ne!(token, old_token);
+    let instructions = data_path(scope);
+    expect(
+        transport(
+            &f.app,
+            Method::GET,
+            &instructions,
+            Value::Null,
+            Some(&old_token),
+        )
+        .await,
+        S::UNAUTHORIZED,
+    )
+    .await;
+    expect(
+        transport(&f.app, Method::GET, &instructions, Value::Null, Some(token)).await,
+        S::OK,
+    )
+    .await;
+    let fleet = expect(
+        call(&f.app, Method::GET, &path, Value::Null, Some(&member.owner)).await,
+        S::OK,
+    )
+    .await;
+    assert_eq!(fleet["agents"][0]["agent_id"], json!(agent));
+    assert_eq!(fleet["agents"][0]["presence"], "unknown");
+    let group = create_agent_group(&f, scope, agent).await;
+    let action = DispatchAction {
+        machine_id: machine,
+        agent_id: Some(agent),
+    };
+    assert_eq!(
+        admit_dispatch(&f, scope, member.caller, action)
+            .await
+            .unwrap(),
+        agent
+    );
+    let mut tx = f.auth.begin().await.unwrap();
+    assert_eq!(
+        f.auth
+            .authorize_agent(&mut tx, token, scope, WorkspaceAction::Write)
+            .await
+            .unwrap()
+            .agent_id,
+        agent
+    );
+    assert_eq!(
+        f.auth
+            .dispatch_agent(&mut tx, token, scope, action)
+            .await
+            .unwrap(),
+        agent
+    );
+    tx.rollback().await.unwrap();
+
+    // An Org-only member can read another owner's Fleet via the implicit default Group grant.
+    confirm(&f.app, &f.owner).await;
+    let (shared_machine, _) = self::machine(&f, "local_daemon", &[scope.workspace_id]).await;
+    expect(
+        call(
+            &f.app,
+            Method::GET,
+            &binding(scope, shared_machine),
+            Value::Null,
+            Some(&member.owner),
+        )
+        .await,
+        S::OK,
+    )
+    .await;
+
+    let root = "/org-member/project";
+    expect(
+        transport(
+            &f.app,
+            Method::PUT,
+            &format!("{M}/project-directories"),
+            json!({"directories":[{"name":"project","path":root}]}),
+            Some(&machine_token),
+        )
+        .await,
+        S::NO_CONTENT,
+    )
+    .await;
+    let project = expect(
+        call(
+            &f.app,
+            Method::POST,
+            &format!("{}/projects", ws(scope)),
+            json!({"name":"project"}),
+            Some(&member.owner),
+        )
+        .await,
+        S::CREATED,
+    )
+    .await;
+    let project = id(&project, "project_id");
+    let mapping = format!("{}/projects/{project}/machines/{machine}", ws(scope));
+    expect(
+        call(
+            &f.app,
+            Method::PUT,
+            &mapping,
+            json!({"path": root}),
+            Some(&member.owner),
+        )
+        .await,
+        S::NO_CONTENT,
+    )
+    .await;
+    assert_eq!(
+        snapshot(&f, &machine_token).await["bindings"][0]["project_mappings"][0]["path"],
+        root
+    );
+
+    let default_group: Uuid = sqlx::query_scalar(
+        "SELECT id FROM groups WHERE (organization_id, workspace_id, name) = ($1, $2, 'default')",
+    )
+    .bind(scope.organization_id)
+    .bind(scope.workspace_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let default_grant = format!("{}/groups/{default_group}/machines/{machine}", ws(scope));
+    expect(
+        call(
+            &f.app,
+            Method::DELETE,
+            &default_grant,
+            Value::Null,
+            Some(&f.owner),
+        )
+        .await,
+        S::NO_CONTENT,
+    )
+    .await;
+    // A custom Group that contains both the Agent and the Machine is not an implicit human grant.
+    let custom_grant = format!("{}/groups/{group}/machines/{machine}", ws(scope));
+    expect(
+        call(
+            &f.app,
+            Method::PUT,
+            &custom_grant,
+            Value::Null,
+            Some(&f.owner),
+        )
+        .await,
+        S::NO_CONTENT,
+    )
+    .await;
+    assert!(matches!(
+        admit_dispatch(&f, scope, member.caller, action).await,
+        Err(AuthorityError::Denied)
+    ));
+    expect(
+        call(
+            &f.app,
+            Method::PUT,
+            &mapping,
+            json!({"path": root}),
+            Some(&member.owner),
+        )
+        .await,
+        S::FORBIDDEN,
+    )
+    .await;
+    let mut tx = f.auth.begin().await.unwrap();
+    assert!(matches!(
+        f.auth.dispatch_agent(&mut tx, token, scope, action).await,
+        Err(AuthError::Authority(AuthorityError::Denied))
+    ));
+    // Group changes control dispatch, not the Agent's independent data permission.
+    assert!(
+        f.auth
+            .authorize_agent(&mut tx, token, scope, WorkspaceAction::Write)
+            .await
+            .is_ok()
+    );
+    tx.rollback().await.unwrap();
+    expect(
+        call(
+            &f.app,
+            Method::PUT,
+            &default_grant,
+            Value::Null,
+            Some(&f.owner),
+        )
+        .await,
+        S::NO_CONTENT,
+    )
+    .await;
+    assert_eq!(
+        admit_dispatch(&f, scope, member.caller, action)
+            .await
+            .unwrap(),
+        agent
+    );
+
+    for (access, read_status, fleet_status) in [
+        (DefaultAccess::Read, S::OK, S::OK),
+        (DefaultAccess::None, S::UNAUTHORIZED, S::NOT_FOUND),
+    ] {
+        let mut tx = f.auth.begin().await.unwrap();
+        f.auth
+            .authority()
+            .set_default_access(&mut tx, f.caller, scope, access)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        assert!(matches!(
+            admit_dispatch(&f, scope, member.caller, action).await,
+            Err(AuthorityError::Denied)
+        ));
+        // Even a different caller with Write and a Group grant cannot dispatch this target.
+        assert!(matches!(
+            admit_dispatch(&f, scope, f.caller, action).await,
+            Err(AuthorityError::Denied)
+        ));
+        let mut tx = f.auth.begin().await.unwrap();
+        let write = f
+            .auth
+            .authorize_agent(&mut tx, token, scope, WorkspaceAction::Write)
+            .await;
+        assert!(matches!(
+            (access, write),
+            (DefaultAccess::Read, Err(AuthError::Authority(AuthorityError::Denied)))
+            // With no read access left the Machine is detached and the Agent revoked.
+            | (DefaultAccess::None, Err(AuthError::Unauthorized))
+        ));
+        tx.rollback().await.unwrap();
+        expect(
+            transport(&f.app, Method::GET, &instructions, Value::Null, Some(token)).await,
+            read_status,
+        )
+        .await;
+        let fleet = expect(
+            call(&f.app, Method::GET, &path, Value::Null, Some(&f.owner)).await,
+            fleet_status,
+        )
+        .await;
+        if access == DefaultAccess::Read {
+            assert_eq!(fleet["agents"][0]["presence"], "offline");
+        }
+    }
+    assert_no_local_member(&pool, scope, member.caller.account_id).await;
+    let mut tx = f.auth.begin().await.unwrap();
+    assert!(matches!(
+        f.auth
+            .authority()
+            .change_group(
+                &mut tx,
+                f.caller,
+                scope,
+                GroupChange::Membership {
+                    group,
+                    principal: agent,
+                    present: true,
+                }
+            )
+            .await,
+        Err(AuthorityError::Denied)
+    ));
+    tx.rollback().await.unwrap();
+}
+
+#[tokio::test]
+async fn org_admin_can_use_agent_authority_in_a_private_workspace_without_local_membership() {
+    let Some((_pg, url, pool)) = common::postgres().await else {
+        return;
+    };
+    let f = fixture(url, &pool).await;
+    let admin = signup_without_workspace_membership(&f, "org-admin@example.test").await;
+    let scope = additional_workspace(&f, "private", DefaultAccess::None).await;
+    let mut tx = f.auth.begin().await.unwrap();
+    f.auth
+        .authority()
+        .set_organization_member(
+            &mut tx,
+            f.caller,
+            scope.organization_id,
+            admin.caller.account_id,
+            Some(OrgRole::Admin),
+        )
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let (machine, _) = machine(&admin, "local_daemon", &[]).await;
+    let path = binding(scope, machine);
+    expect(
+        call(&f.app, Method::PUT, &path, Value::Null, Some(&admin.owner)).await,
+        S::NO_CONTENT,
+    )
+    .await;
+    let (agent, token) = register_agent(&admin, scope, machine).await;
+    create_agent_group(&f, scope, agent).await;
+    assert_no_local_member(&pool, scope, admin.caller.account_id).await;
+    let fleet = expect(
+        call(&f.app, Method::GET, &path, Value::Null, Some(&admin.owner)).await,
+        S::OK,
+    )
+    .await;
+    assert_eq!(fleet["agents"][0]["agent_id"], json!(agent));
+    assert_eq!(fleet["agents"][0]["presence"], "unknown");
+    expect(
+        transport(
+            &f.app,
+            Method::GET,
+            &data_path(scope),
+            Value::Null,
+            Some(&token),
+        )
+        .await,
+        S::OK,
+    )
+    .await;
+    let mut tx = f.auth.begin().await.unwrap();
+    assert_eq!(
+        f.auth
+            .authorize_agent(&mut tx, &token, scope, WorkspaceAction::Write)
+            .await
+            .unwrap()
+            .agent_id,
+        agent
+    );
+    tx.rollback().await.unwrap();
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn fleet_reads_do_not_wait_for_row_locks_and_machine_writes_do_not_lock_the_org() {
+    use std::time::Duration;
+    use tokio::time::timeout;
+
+    let Some((_pg, url, pool)) = common::postgres().await else {
+        return;
+    };
+    let f = fixture(url, &pool).await;
+    confirm(&f.app, &f.owner).await;
+    let scope = f.scope;
+    let (machine, token) = machine(&f, "local_daemon", &[scope.workspace_id]).await;
+    let (agent, agent_token) = register_agent(&f, scope, machine).await;
+    let pat = expect(
+        call(
+            &f.app,
+            Method::POST,
+            &format!("{BROWSER}/pats"),
+            json!({
+                "organization_id": scope.organization_id,
+                "workspaces": [{"workspace_id": scope.workspace_id, "scope": "read"}],
+                "label": "Fleet read", "surface": "all",
+            }),
+            Some(&f.owner),
+        )
+        .await,
+        S::CREATED,
+    )
+    .await;
+    let code = issue(&f, "local_daemon", &[], None).await;
+    let version = snapshot(&f, &token).await["binding_version"].clone();
+    let window = Duration::from_secs(5);
+
+    let mut org_lock = pool.begin().await.unwrap();
+    sqlx::query("SELECT id FROM organizations WHERE id = $1 FOR UPDATE")
+        .bind(scope.organization_id)
+        .fetch_one(&mut *org_lock)
+        .await
+        .unwrap();
+    for (method, route, body) in [
+        (
+            Method::POST,
+            "bindings/ack",
+            json!({"binding_version": version}),
+        ),
+        (
+            Method::PUT,
+            "project-directories",
+            json!({"directories":[{"name":"project","path":"/local/project"}]}),
+        ),
+    ] {
+        let response = timeout(
+            window,
+            transport(&f.app, method, &format!("{M}/{route}"), body, Some(&token)),
+        )
+        .await
+        .unwrap_or_else(|_| panic!("Machine write waited for the Organization lock: {route}"));
+        expect(response, S::NO_CONTENT).await;
+    }
+    org_lock.rollback().await.unwrap();
+    // Keep every row a read might have locked fenced on a separate connection.
+    let mut locks = pool.begin().await.unwrap();
+    for (statement, id) in [
+        (
+            "SELECT id FROM accounts WHERE id = $1 FOR UPDATE",
+            f.caller.account_id,
+        ),
+        (
+            "SELECT id FROM organizations WHERE id = $1 FOR UPDATE",
+            scope.organization_id,
+        ),
+        (
+            "SELECT id FROM workspaces WHERE id = $1 FOR UPDATE",
+            scope.workspace_id,
+        ),
+        ("SELECT id FROM machines WHERE id = $1 FOR UPDATE", machine),
+    ] {
+        sqlx::query(statement)
+            .bind(id)
+            .fetch_one(&mut *locks)
+            .await
+            .unwrap();
+    }
+    sqlx::query("SELECT id FROM enrollments WHERE consumed_at IS NULL FOR UPDATE")
+        .fetch_one(&mut *locks)
+        .await
+        .unwrap();
+    let path = binding(scope, machine);
+    for route in [
+        format!(
+            "{BROWSER}/organizations/{}/machines/{machine}",
+            scope.organization_id
+        ),
+        path.clone(),
+        format!("{path}/instructions"),
+        format!("{path}/agents/{agent}/instructions"),
+        format!("{path}/project-directories"),
+        format!("{}/instructions", ws(scope)),
+        format!("{}/projects", ws(scope)),
+    ] {
+        let response = timeout(
+            window,
+            call(&f.app, Method::GET, &route, Value::Null, Some(&f.owner)),
+        )
+        .await
+        .unwrap_or_else(|_| panic!("Browser read waited for a row lock: {route}"));
+        expect(response, S::OK).await;
+    }
+    for (method, route, body, bearer) in [
+        (
+            Method::POST,
+            format!("{M}/enrollments/inspect"),
+            json!({"code": text(&code, "code")}),
+            None,
+        ),
+        (
+            Method::GET,
+            format!("{M}/bindings"),
+            Value::Null,
+            Some(token.as_str()),
+        ),
+        (
+            Method::GET,
+            data_path(scope),
+            Value::Null,
+            Some(agent_token.as_str()),
+        ),
+        (
+            Method::GET,
+            data_path(scope),
+            Value::Null,
+            Some(text(&pat, "token")),
+        ),
+    ] {
+        let response = timeout(window, transport(&f.app, method, &route, body, bearer))
+            .await
+            .unwrap_or_else(|_| panic!("Machine read waited for a row lock: {route}"));
+        expect(response, S::OK).await;
+    }
+    locks.rollback().await.unwrap();
+}
+
+#[tokio::test]
+async fn fleet_migration_preserves_deployed_member_principals() {
+    let Some((_pg, _, pool)) = common::postgres().await else {
+        return;
+    };
+    let previous = sqlx::migrate::Migrator::with_migrations(
+        CORE_MIGRATOR
+            .iter()
+            .take_while(|migration| migration.version <= 20_261_208_011_200)
+            .cloned()
+            .collect(),
+    );
+    previous.run(&pool).await.unwrap();
+    let authority = Authority::new(TenancyMode::SingleOrganization);
+    let mut tx = pool.begin().await.unwrap();
+    let owner = Authority::register_account(&mut tx, None, "Existing human")
+        .await
+        .unwrap();
+    let org = authority
+        .bootstrap_single(&mut tx, owner, "Existing org")
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let principal: Uuid = sqlx::query_scalar("SELECT id FROM principals WHERE (organization_id, workspace_id) = ($1, $2) AND kind = 'member'")
+        .bind(org.organization_id).bind(org.default_workspace_id).fetch_one(&pool).await.unwrap();
+    CORE_MIGRATOR.run(&pool).await.unwrap();
+    owlspace_server::migrations::verify(&pool).await.unwrap();
+    let inherited: (Uuid, Option<Uuid>) = sqlx::query_as("SELECT id, agent_id FROM principals WHERE (organization_id, workspace_id) = ($1, $2) AND kind = 'member'")
+        .bind(org.organization_id).bind(org.default_workspace_id).fetch_one(&pool).await.unwrap();
+    assert_eq!(inherited, (principal, None));
+}

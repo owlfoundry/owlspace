@@ -1,0 +1,269 @@
+//! Fleet operations share human session admission without sharing credential authority.
+
+mod agents;
+mod bindings;
+mod enrollment;
+mod http;
+mod projects;
+
+use owlspace_types::fleet::MachineKind;
+use sqlx::{PgConnection, Postgres, Transaction};
+use time::OffsetDateTime;
+use uuid::Uuid;
+
+use super::{AuthError, AuthService, Result, Secret, StepUpProof, VerifiedSession, matches_digest};
+use crate::authority::{
+    AuthorityError, AuthorizedHuman, HumanCaller, OrgAction, OrgRole, WorkspaceAction,
+    WorkspaceScope, lock_accounts, lock_workspace,
+};
+
+pub use agents::{AgentAuthority, ManagedAgentRegistration};
+
+const MACHINE_PREFIX: &str = "owls_machine_";
+
+#[derive(Clone, Copy)]
+struct Machine {
+    organization_id: Uuid,
+    id: Uuid,
+}
+
+#[derive(sqlx::FromRow)]
+struct MachineRow {
+    owner_account_id: Uuid,
+    kind: String,
+    name: String,
+    installation_id: Uuid,
+    credential_active: bool,
+}
+
+impl MachineKindExt for MachineKind {
+    fn as_str(&self) -> &'static str {
+        match self {
+            Self::LocalDaemon => "local_daemon",
+            Self::ManagedService => "managed_service",
+        }
+    }
+
+    fn from_text(value: &str) -> Result<Self> {
+        match value {
+            "local_daemon" => Ok(Self::LocalDaemon),
+            "managed_service" => Ok(Self::ManagedService),
+            _ => Err(AuthError::Internal),
+        }
+    }
+}
+trait MachineKindExt: Sized {
+    fn as_str(&self) -> &'static str;
+    fn from_text(value: &str) -> Result<Self>;
+}
+
+fn denied() -> AuthError {
+    AuthorityError::Denied.into()
+}
+
+fn check_text(value: &str, max: usize, allow_empty: bool) -> Result<()> {
+    if (allow_empty || !value.trim().is_empty())
+        && !value.contains('\0')
+        && value.chars().count() <= max
+    {
+        Ok(())
+    } else {
+        Err(AuthError::Invalid)
+    }
+}
+
+async fn lock_machine(db: &mut PgConnection, machine: Machine) -> Result<MachineRow> {
+    load_machine(db, machine, true).await
+}
+
+async fn load_machine(db: &mut PgConnection, machine: Machine, lock: bool) -> Result<MachineRow> {
+    macro_rules! lookup {
+        ($locking:literal) => { concat!("SELECT m.owner_account_id, m.kind, m.name, m.installation_id,
+            EXISTS (SELECT 1 FROM machine_credentials c
+               WHERE (c.organization_id, c.machine_id, c.credential_version) = (m.organization_id, m.id, m.credential_version)
+                 AND c.revoked_at IS NULL) AS credential_active
+          FROM machines m WHERE (m.organization_id, m.id) = ($1, $2)", $locking) };
+    }
+    sqlx::query_as(if lock {
+        lookup!(" FOR UPDATE OF m")
+    } else {
+        lookup!("")
+    })
+    .bind(machine.organization_id)
+    .bind(machine.id)
+    .fetch_optional(db)
+    .await?
+    .ok_or(AuthError::NotFound)
+}
+
+async fn bump_bindings(db: &mut PgConnection, machine: Machine) -> Result<OffsetDateTime> {
+    Ok(crate::authority::bump_machine_bindings(db, machine.organization_id, machine.id).await?)
+}
+
+impl AuthService {
+    async fn fleet_session(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        session: &VerifiedSession,
+        proof: Option<&StepUpProof>,
+        machine: Machine,
+    ) -> Result<(HumanCaller, OrgRole)> {
+        let caller = self
+            .fence_organization(tx, session, proof, machine.organization_id, OrgRole::Member)
+            .await?;
+        let role = self
+            .fleet_role(tx, caller, machine.organization_id, OrgAction::Discover)
+            .await?;
+        Ok((caller, role))
+    }
+
+    async fn fleet_role(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        caller: HumanCaller,
+        organization_id: Uuid,
+        action: OrgAction,
+    ) -> Result<OrgRole> {
+        let role = self
+            .authority
+            .authorizer()
+            .organization(tx, caller, organization_id, action)
+            .await?
+            .organization_role;
+        if role < OrgRole::Member {
+            return Err(denied());
+        }
+        Ok(role)
+    }
+
+    async fn lock_owned_machine(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        machine: Machine,
+        caller: HumanCaller,
+        role: OrgRole,
+    ) -> Result<MachineRow> {
+        let row = lock_machine(tx, machine).await?;
+        if row.owner_account_id != caller.account_id && role < OrgRole::Admin {
+            return Err(denied());
+        }
+        Ok(row)
+    }
+
+    async fn lock_write_workspace(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        caller: HumanCaller,
+        scope: WorkspaceScope,
+        action: WorkspaceAction,
+    ) -> Result<AuthorizedHuman> {
+        let authorizer = self.authority.authorizer();
+        authorizer.workspace(tx, caller, scope, action).await?;
+        self.authority
+            .check_write_access(tx, scope.organization_id)
+            .await?;
+        lock_workspace(tx, scope).await?;
+        Ok(authorizer.workspace(tx, caller, scope, action).await?)
+    }
+
+    async fn authorize_attachment(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        caller: HumanCaller,
+        scope: WorkspaceScope,
+    ) -> Result<()> {
+        self.authority
+            .authorizer()
+            .workspace(tx, caller, scope, WorkspaceAction::Write)
+            .await?;
+        Ok(())
+    }
+
+    // A Machine credential never enters the Workspace data/action admission paths.
+    async fn read_machine_credential(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        bearer: &str,
+    ) -> Result<Machine> {
+        let secret = Secret::parse(bearer, MACHINE_PREFIX)?;
+        let (machine, owner) = load_machine_credential(tx, &secret).await?;
+        self.check_machine_owner(tx, machine, owner).await?;
+        Ok(machine)
+    }
+
+    async fn fence_machine_credential(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        bearer: &str,
+    ) -> Result<Machine> {
+        let secret = Secret::parse(bearer, MACHINE_PREFIX)?;
+        let (machine, owner) = load_machine_credential(tx, &secret).await?;
+        // Membership/account mutations lock the owner account. Revocation also takes
+        // the Machine lock. Neither handshake needs to serialize the whole Organization.
+        lock_accounts(tx, &[owner]).await?;
+        self.check_machine_owner(tx, machine, owner).await?;
+        lock_machine(tx, machine).await?;
+        load_machine_credential(tx, &secret).await?;
+        Ok(machine)
+    }
+
+    async fn check_machine_owner(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        machine: Machine,
+        owner: Uuid,
+    ) -> Result<()> {
+        let caller = HumanCaller {
+            account_id: owner,
+            step_up: crate::authority::StepUp::Absent,
+        };
+        self.fleet_role(tx, caller, machine.organization_id, OrgAction::Discover)
+            .await
+            .map_err(mask_denial)?;
+        Ok(())
+    }
+}
+
+async fn load_machine_credential(
+    db: &mut PgConnection,
+    secret: &Secret,
+) -> Result<(Machine, Uuid)> {
+    let (organization_id, id, owner, verifier): (Uuid, Uuid, Uuid, Vec<u8>) = sqlx::query_as(
+        "SELECT c.organization_id, c.machine_id, m.owner_account_id, c.verifier FROM machine_credentials c
+         JOIN machines m ON (m.organization_id, m.id, m.credential_version) = (c.organization_id, c.machine_id, c.credential_version)
+         WHERE c.id = $1 AND c.revoked_at IS NULL",
+    ).bind(secret.id).fetch_optional(db).await?.ok_or(AuthError::Unauthorized)?;
+    if !matches_digest(&verifier, &secret.verifier()) {
+        return Err(AuthError::Unauthorized);
+    }
+    Ok((
+        Machine {
+            organization_id,
+            id,
+        },
+        owner,
+    ))
+}
+
+fn mask_denial(error: AuthError) -> AuthError {
+    match error {
+        AuthError::Authority(AuthorityError::Denied) => AuthError::Unauthorized,
+        other => other,
+    }
+}
+
+async fn attached(db: &mut PgConnection, scope: WorkspaceScope, machine_id: Uuid) -> Result<()> {
+    let active: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM workspace_machines
+        WHERE (organization_id, workspace_id, machine_id) = ($1, $2, $3) AND detached_at IS NULL)",
+    )
+    .bind(scope.organization_id)
+    .bind(scope.workspace_id)
+    .bind(machine_id)
+    .fetch_one(db)
+    .await?;
+    if !active {
+        return Err(AuthError::NotFound);
+    }
+    Ok(())
+}

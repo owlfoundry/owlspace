@@ -1,0 +1,216 @@
+//! Organization Machine transport and Workspace Agent contracts.
+
+use serde::{Deserialize, Serialize};
+use utoipa::ToSchema;
+use uuid::Uuid;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MachineKind {
+    LocalDaemon,
+    ManagedService,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DeliveryPurpose {
+    Work,
+    Attention,
+    Automation,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentPermission {
+    Read,
+    Write,
+    AutomationWrite,
+    Dispatch,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentPresence {
+    Online,
+    Busy,
+    Offline,
+    Unknown,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EnrollmentRequest {
+    pub kind: MachineKind,
+    #[serde(default)]
+    #[schema(max_items = 64)]
+    pub workspace_ids: Vec<Uuid>,
+    pub recovery_machine_id: Option<Uuid>,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct EnrollmentIssued {
+    pub code: String,
+    #[schema(value_type = String, format = DateTime)]
+    pub expires_at: String,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EnrollmentInspection {
+    #[schema(write_only)]
+    pub code: String,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct EnrollmentApproval {
+    pub organization_id: Uuid,
+    pub kind: MachineKind,
+    pub workspace_ids: Vec<Uuid>,
+    pub recovery_machine_id: Option<Uuid>,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EnrollmentRedemption {
+    #[schema(write_only)]
+    pub code: String,
+    pub organization_id: Uuid,
+    pub machine_id: Uuid,
+    pub installation_id: Uuid,
+    #[schema(min_length = 1, max_length = 128)]
+    pub name: String,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct MachineCredentialIssued {
+    pub organization_id: Uuid,
+    pub machine_id: Uuid,
+    pub credential: String,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct MachineRegistration {
+    pub organization_id: Uuid,
+    pub machine_id: Uuid,
+    pub name: String,
+    pub kind: MachineKind,
+    pub credential_active: bool,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DefaultAgentSelection {
+    pub default_agent_id: Option<Uuid>,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AgentRegistrationRequest {
+    /// A caller-generated stable ID. An already registered ID never issues a secret on retry.
+    pub agent_id: Uuid,
+    #[schema(min_length = 1, max_length = 128)]
+    pub name: String,
+    pub permissions: Vec<AgentPermission>,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct AgentCredentialIssued {
+    pub agent_id: Uuid,
+    pub credential: String,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct AgentRegistration {
+    pub agent_id: Uuid,
+    pub name: String,
+    pub delivery_purposes: Vec<DeliveryPurpose>,
+    pub presence: AgentPresence,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct WorkspaceMachine {
+    pub machine_id: Uuid,
+    pub name: String,
+    pub kind: MachineKind,
+    pub default_agent_id: Option<Uuid>,
+    pub agents: Vec<AgentRegistration>,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Instructions {
+    #[schema(max_length = 16000)]
+    pub instructions: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectDirectory {
+    #[schema(min_length = 1, max_length = 128)]
+    pub name: String,
+    #[schema(min_length = 1, max_length = 2048)]
+    pub path: String,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectDirectories {
+    #[schema(max_items = 64)]
+    pub directories: Vec<ProjectDirectory>,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct WorkspaceProjectName {
+    #[schema(min_length = 1, max_length = 128)]
+    pub name: String,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct WorkspaceProject {
+    pub project_id: Uuid,
+    pub name: String,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DefaultProjectSelection {
+    pub default_project_id: Option<Uuid>,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectMapping {
+    /// A reported path on this Machine. Null removes an explicit mapping.
+    #[schema(max_length = 2048)]
+    pub path: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct MappedProject {
+    pub project: WorkspaceProject,
+    pub path: String,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct MachineBinding {
+    pub workspace_id: Uuid,
+    pub default_agent_id: Option<Uuid>,
+    pub default_project: Option<WorkspaceProject>,
+    pub project_mappings: Vec<MappedProject>,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct MachineBindingSnapshot {
+    pub organization_id: Uuid,
+    pub machine_id: Uuid,
+    pub binding_version: i64,
+    pub bindings: Vec<MachineBinding>,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MachineBindingAck {
+    #[schema(minimum = 0)]
+    pub binding_version: i64,
+}

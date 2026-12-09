@@ -1,0 +1,164 @@
+use std::collections::BTreeSet;
+
+use sqlx::PgConnection;
+use time::OffsetDateTime;
+use uuid::Uuid;
+
+use super::{Result, WorkspaceScope};
+
+// Lock Machine peers in UUID order. The caller already owns the Workspace lock.
+pub(crate) async fn bump_workspace_bindings(
+    db: &mut PgConnection,
+    scope: WorkspaceScope,
+) -> Result<Option<OffsetDateTime>> {
+    Ok(sqlx::query_scalar("WITH affected AS MATERIALIZED (
+        SELECT m.organization_id, m.id FROM machines m JOIN workspace_machines b
+          ON (m.organization_id, m.id) = (b.organization_id, b.machine_id)
+        WHERE (b.organization_id, b.workspace_id) = ($1, $2) AND b.detached_at IS NULL ORDER BY m.id FOR UPDATE OF m
+    ), deadlines AS (
+        UPDATE machines m SET binding_version = m.binding_version + 1, binding_retry_at = COALESCE(m.binding_retry_at, clock_timestamp())
+        FROM affected a WHERE (m.organization_id, m.id) = (a.organization_id, a.id) RETURNING m.binding_retry_at
+    ) SELECT min(binding_retry_at) FROM deadlines")
+        .bind(scope.organization_id).bind(scope.workspace_id).fetch_one(db).await?)
+}
+
+pub(crate) async fn detach_binding(
+    db: &mut PgConnection,
+    scope: WorkspaceScope,
+    id: Uuid,
+) -> Result<bool> {
+    let changed = sqlx::query(
+        "UPDATE workspace_machines SET detached_at = clock_timestamp(), default_agent_id = NULL
+        WHERE (organization_id, workspace_id, machine_id) = ($1, $2, $3) AND detached_at IS NULL",
+    )
+    .bind(scope.organization_id)
+    .bind(scope.workspace_id)
+    .bind(id)
+    .execute(&mut *db)
+    .await?
+    .rows_affected()
+        != 0;
+    if changed {
+        let agents: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM agents
+            WHERE (organization_id, workspace_id, machine_id) = ($1, $2, $3) AND removed_at IS NULL ORDER BY id")
+            .bind(scope.organization_id).bind(scope.workspace_id).bind(id).fetch_all(&mut *db).await?;
+        revoke_agents(db, scope, &agents).await?;
+        mark_agents_removed(db, scope, &agents).await?;
+        sqlx::query("DELETE FROM group_machines WHERE (organization_id, workspace_id, machine_id) = ($1, $2, $3)")
+            .bind(scope.organization_id).bind(scope.workspace_id).bind(id).execute(&mut *db).await?;
+        sqlx::query("DELETE FROM workspace_project_machines WHERE (organization_id, workspace_id, machine_id) = ($1, $2, $3)")
+            .bind(scope.organization_id).bind(scope.workspace_id).bind(id).execute(db).await?;
+    }
+    Ok(changed)
+}
+
+pub(crate) async fn revoke_agents(
+    db: &mut PgConnection,
+    scope: WorkspaceScope,
+    ids: &[Uuid],
+) -> Result<()> {
+    sqlx::query("WITH revoked AS (UPDATE agent_credentials SET revoked_at = clock_timestamp()
+        WHERE (organization_id, workspace_id) = ($1, $2) AND agent_id = ANY($3) AND revoked_at IS NULL RETURNING agent_id)
+        UPDATE agents SET credential_version = credential_version + 1
+        WHERE (organization_id, workspace_id) = ($1, $2) AND id IN (SELECT agent_id FROM revoked)")
+        .bind(scope.organization_id).bind(scope.workspace_id).bind(ids).execute(db).await?;
+    Ok(())
+}
+
+pub(crate) async fn mark_agents_removed(
+    db: &mut PgConnection,
+    scope: WorkspaceScope,
+    ids: &[Uuid],
+) -> Result<()> {
+    sqlx::query("DELETE FROM group_principals WHERE (organization_id, workspace_id) = ($1, $2) AND principal_id = ANY($3)")
+        .bind(scope.organization_id).bind(scope.workspace_id).bind(ids).execute(&mut *db).await?;
+    sqlx::query(
+        "UPDATE agents SET removed_at = clock_timestamp()
+        WHERE (organization_id, workspace_id) = ($1, $2) AND id = ANY($3) AND removed_at IS NULL",
+    )
+    .bind(scope.organization_id)
+    .bind(scope.workspace_id)
+    .bind(ids)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+pub(crate) async fn bump_machine_bindings(
+    db: &mut PgConnection,
+    organization_id: Uuid,
+    machine_id: Uuid,
+) -> Result<OffsetDateTime> {
+    Ok(sqlx::query_scalar(
+        "UPDATE machines SET binding_version = binding_version + 1,
+        binding_retry_at = COALESCE(binding_retry_at, clock_timestamp())
+        WHERE (organization_id, id) = ($1, $2) RETURNING binding_retry_at",
+    )
+    .bind(organization_id)
+    .bind(machine_id)
+    .fetch_one(db)
+    .await?)
+}
+
+// Account and Organization authority are already locked. Lock every affected Workspace
+// in one ordered pass before fencing membership or touching fleet and credentials.
+pub(super) async fn lock_member_workspaces(
+    db: &mut PgConnection,
+    org: Uuid,
+    account: Uuid,
+) -> Result<()> {
+    sqlx::query("SELECT w.id FROM workspaces w WHERE w.organization_id = $1 AND (
+        EXISTS (SELECT 1 FROM members m WHERE (m.organization_id, m.workspace_id, m.account_id) = (w.organization_id, w.id, $2) AND m.active)
+        OR EXISTS (SELECT 1 FROM workspace_machines b JOIN machines m ON (m.organization_id, m.id) = (b.organization_id, b.machine_id)
+            WHERE (b.organization_id, b.workspace_id, m.owner_account_id) = (w.organization_id, w.id, $2) AND b.detached_at IS NULL)
+        ) ORDER BY w.id FOR UPDATE")
+        .bind(org).bind(account).fetch_all(db).await?;
+    Ok(())
+}
+
+// A Machine credential lives at Organization scope. When the owner loses Workspace
+// visibility, retire only those attachments; other bindings keep working without rotation.
+// The caller owns all affected Workspace locks. Use one new version per affected Machine.
+pub(super) async fn detach_inaccessible(
+    db: &mut PgConnection,
+    org: Uuid,
+    workspace: Option<Uuid>,
+    owner: Option<Uuid>,
+) -> Result<()> {
+    let bindings: Vec<(Uuid, Uuid)> = sqlx::query_as("SELECT m.id, b.workspace_id FROM workspace_machines b
+        JOIN machines m ON (m.organization_id, m.id) = (b.organization_id, b.machine_id)
+        JOIN workspaces w ON (w.organization_id, w.id) = (b.organization_id, b.workspace_id)
+        JOIN organization_members om ON (om.organization_id, om.account_id) = (m.organization_id, m.owner_account_id)
+        WHERE b.organization_id = $1 AND ($2::uuid IS NULL OR b.workspace_id = $2)
+          AND ($3::uuid IS NULL OR m.owner_account_id = $3) AND b.detached_at IS NULL AND (
+            NOT om.active OR om.role = 'viewer' OR (
+                w.default_access = 'none' AND om.role NOT IN ('owner', 'admin') AND NOT EXISTS (
+                    SELECT 1 FROM members owner WHERE (owner.organization_id, owner.workspace_id, owner.account_id) =
+                        (m.organization_id, b.workspace_id, m.owner_account_id) AND owner.active)))
+        ORDER BY m.id, b.workspace_id FOR UPDATE OF m")
+        .bind(org).bind(workspace).bind(owner).fetch_all(&mut *db).await?;
+    let mut changed = BTreeSet::new();
+    for (machine_id, workspace_id) in bindings {
+        let scope = WorkspaceScope {
+            organization_id: org,
+            workspace_id,
+        };
+        if detach_binding(db, scope, machine_id).await? {
+            changed.insert(machine_id);
+        }
+    }
+    for id in changed {
+        bump_machine_bindings(db, org, id).await?;
+    }
+    Ok(())
+}
+
+pub(super) async fn revoke_member_agents(
+    db: &mut PgConnection,
+    scope: WorkspaceScope,
+    account: Uuid,
+) -> Result<()> {
+    let ids: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM agents WHERE (organization_id, workspace_id, owner_account_id) = ($1, $2, $3) AND removed_at IS NULL ORDER BY id")
+        .bind(scope.organization_id).bind(scope.workspace_id).bind(account).fetch_all(&mut *db).await?;
+    revoke_agents(db, scope, &ids).await
+}
