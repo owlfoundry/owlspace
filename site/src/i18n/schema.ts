@@ -147,9 +147,12 @@ export interface SiteCopy {
     boards: string;
     board: string;
     otherBoard: string;
+    channels: string;
+    dms: string;
     inbox: string;
-    fleet: string;
     files: string;
+    automation: string;
+    fleet: string;
     reset: string;
     resetMessage: string;
     preview: {
@@ -169,6 +172,35 @@ export interface SiteCopy {
       resumed: string;
       researchHandoff: string;
       reportUnlocked: string;
+    };
+    inboxView: {
+      categories: {
+        action: string;
+        mention: string;
+        update: string;
+        system: string;
+      };
+      markDone: string;
+      restore: string;
+      empty: string;
+      items: {
+        actionReady: string;
+        updateWorking: string;
+        updateDone: string;
+        channelMention: string;
+        dmReply: string;
+      };
+    };
+    channelView: {
+      topic: string;
+      composerHint: string;
+      messages: [string, string, string];
+    };
+    dmView: {
+      you: string;
+      newContext: string;
+      composerHint: string;
+      messages: [string, string];
     };
     runtimeDock: {
       label: string;
@@ -210,8 +242,10 @@ export interface SiteCopy {
     assigned: string;
     flowTriggered: string;
     versionPinned: string;
-    automation: Story;
+    channels: Story & { messages: [string, string] };
+    inbox: Story & { items: [string, string, string] };
     schedule: string;
+    automation: Story;
     fleet: Story;
     machines: [string, string, string];
   };

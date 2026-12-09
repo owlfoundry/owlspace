@@ -12,6 +12,7 @@ import { RotateIcon } from "./Icons";
 import { RuntimeDock } from "./RuntimeDock";
 import {
   AppShell,
+  Avatar,
   BlockingGate,
   Button,
   Card,
@@ -25,30 +26,35 @@ import {
   initialScenario,
   scenarioAgent,
   scenarioColumns,
+  scenarioInboxBadge,
+  scenarioInboxItems,
   scenarioReducer,
   steps,
+  type DemoInboxId,
+  type DemoView,
   type ScenarioAction,
 } from "./workspace-demo";
 
 const items = {
-  report: { id: "OPS-24", owner: "nora" },
-  outreach: { id: "MKT-19", owner: "maya" },
+  report: { id: "#24", owner: "nora" },
+  outreach: { id: "#19", owner: "maya" },
   research: {
-    id: "RES-15",
+    id: "#15",
     owner: "scout",
     machine: "research-box",
     file: "interview-notes.md",
   },
   campaign: {
-    id: "MKT-21",
+    id: "#21",
     owner: "scribe",
     machine: "studio-laptop",
     file: "campaign-brief.md",
   },
-  interviews: { id: "RES-12", owner: "nora", file: "interview-notes.md" },
+  interviews: { id: "#12", owner: "nora", file: "interview-notes.md" },
 } as const;
 
 const detailId = "demo-card-detail";
+const viewTitleId = "demo-view-title";
 const motionQuery = "(prefers-reduced-motion: reduce)";
 const delay = [800, 2850, 2700, 3150];
 const researchHandoffDelay = 700;
@@ -56,8 +62,15 @@ const flightId = "owl-card-flight";
 
 export function InteractiveWorkspace({ demo }: { demo: SiteCopy["demo"] }) {
   const [state, dispatch] = useReducer(scenarioReducer, initialScenario);
-  const { step, playing, selected, pressing, researchDone, outreachAssigned } =
-    state;
+  const {
+    step,
+    view,
+    playing,
+    selected,
+    pressing,
+    researchDone,
+    outreachAssigned,
+  } = state;
   const [visible, setVisible] = useState(false);
   const [reduced, setReduced] = useState(false);
   const root = useRef<HTMLElement>(null);
@@ -75,6 +88,14 @@ export function InteractiveWorkspace({ demo }: { demo: SiteCopy["demo"] }) {
   )!;
   const item = items[selected];
   const copy = demo.preview;
+  const researchView = view === "board" && selected === "research";
+  const boardTitle = researchView ? demo.otherBoard : demo.board;
+  const viewTitle = {
+    board: boardTitle,
+    inbox: demo.inbox,
+    channel: "product",
+    dm: "@Space",
+  }[view];
   const caption =
     step === 3 && !researchDone
       ? copy.resumed
@@ -125,18 +146,24 @@ export function InteractiveWorkspace({ demo }: { demo: SiteCopy["demo"] }) {
     };
     update();
     media.addEventListener("change", update);
+    return () => media.removeEventListener("change", update);
+  }, []);
+
+  useEffect(() => {
+    const scroll = board.current;
+    if (!scroll) {
+      setVisible(false);
+      return;
+    }
     const observer = new IntersectionObserver(
       ([entry]) => {
         setVisible(Boolean(entry?.isIntersecting));
       },
       { threshold: 0.18 },
     );
-    if (board.current) observer.observe(board.current);
-    return () => {
-      media.removeEventListener("change", update);
-      observer.disconnect();
-    };
-  }, []);
+    observer.observe(scroll);
+    return () => observer.disconnect();
+  }, [view]);
 
   useEffect(() => {
     if (!visible || !playingMotion || window.matchMedia(motionQuery).matches)
@@ -277,6 +304,7 @@ export function InteractiveWorkspace({ demo }: { demo: SiteCopy["demo"] }) {
   }
 
   function selectCard(key: DemoCardKey) {
+    if (view !== "board") pendingFocus.current = true;
     const stacked =
       board.current &&
       heading.current &&
@@ -309,6 +337,69 @@ export function InteractiveWorkspace({ demo }: { demo: SiteCopy["demo"] }) {
     setAnnouncement(message);
     apply({ type });
   }
+
+  function navigate(nextView: DemoView) {
+    apply({ type: "navigate", view: nextView });
+  }
+
+  function inboxAction(id: DemoInboxId) {
+    if (id === "channelMention") navigate("channel");
+    else if (id === "dmReply") navigate("dm");
+    else selectCard(id === "gate" ? "campaign" : "report");
+  }
+
+  const inboxBadge = scenarioInboxBadge(state);
+  const inboxCopy = demo.inboxView;
+  const inboxItems = [
+    {
+      id: "gate",
+      category: "action",
+      icon: <StatusIcon kind="blocked" />,
+      text: inboxCopy.items.actionReady,
+      card: "campaign",
+    },
+    {
+      id: "channelMention",
+      category: "mention",
+      icon: <DemoIcon name="chat" />,
+      text: inboxCopy.items.channelMention,
+    },
+    {
+      id: "dmReply",
+      category: "mention",
+      icon: <DemoIcon name="chat" />,
+      text: inboxCopy.items.dmReply,
+    },
+    {
+      id: "update",
+      category: "update",
+      icon: <StatusIcon kind="done" />,
+      text: researchDone
+        ? inboxCopy.items.updateDone
+        : inboxCopy.items.updateWorking,
+      card: "report",
+    },
+  ] as const;
+  const visibleInboxItems = scenarioInboxItems(state);
+  const canRestore = visibleInboxItems.some((id) =>
+    state.doneInbox.includes(id),
+  );
+  const conversation = view === "dm" ? demo.dmView : demo.channelView;
+  const senders =
+    view === "dm"
+      ? [
+          <DemoAgent demo={demo} agent="space" state="ready" />,
+          <Avatar mark={demo.dmView.you.slice(0, 1)} name={demo.dmView.you} />,
+        ]
+      : [
+          <DemoAgent demo={demo} agent="space" state="ready" />,
+          <DemoAgent
+            demo={demo}
+            agent="scribe"
+            state={step === 1 || step === 3 ? "running" : "ready"}
+          />,
+          <DemoPerson demo={demo} person="nora" />,
+        ];
 
   return (
     <section
@@ -344,34 +435,106 @@ export function InteractiveWorkspace({ demo }: { demo: SiteCopy["demo"] }) {
               </span>
               <strong>{demo.workspace}</strong>
             </div>
-            <div className="workspace-shortcuts">
-              <span>
+            <nav className="workspace-nav" aria-label={demo.workspace}>
+              <button
+                type="button"
+                className="sidebar-nav-button"
+                aria-current={view === "inbox" ? "page" : undefined}
+                onClick={() => navigate("inbox")}
+              >
                 <DemoIcon name="inbox" />
-                {demo.inbox}
-                {step === 2 && (
+                <span>{demo.inbox}</span>
+                {inboxBadge.count > 0 && (
                   <bdi className="inbox-count" dir="ltr">
-                    1
+                    {inboxBadge.count}
                   </bdi>
                 )}
+              </button>
+            </nav>
+            <p className="sidebar-label">{demo.boards}</p>
+            <div className="workspace-nav">
+              <button
+                type="button"
+                className="sidebar-nav-button"
+                aria-current={
+                  view === "board" && !researchView ? "page" : undefined
+                }
+                onClick={() => {
+                  if (selected === "research")
+                    apply({ type: "select", card: "campaign" });
+                  else navigate("board");
+                }}
+              >
+                <DemoIcon name="board" />
+                <span>{demo.board}</span>
+              </button>
+              <button
+                type="button"
+                className="sidebar-nav-button"
+                aria-current={researchView ? "page" : undefined}
+                onClick={() => {
+                  apply({ type: "select", card: "research" });
+                }}
+              >
+                <DemoIcon name="board" />
+                <span>{demo.otherBoard}</span>
+              </button>
+            </div>
+            <p className="sidebar-label">{demo.channels}</p>
+            <div className="workspace-nav">
+              <span className="sidebar-nav-row">
+                <DemoIcon name="hash" />
+                <span>general</span>
               </span>
-              <span>
-                <DemoIcon name="fleet" />
-                {demo.fleet}
-              </span>
-              <span>
-                <DemoIcon name="files" />
-                {demo.files}
+              <button
+                type="button"
+                className="sidebar-nav-button"
+                aria-current={view === "channel" ? "page" : undefined}
+                onClick={() => navigate("channel")}
+              >
+                <DemoIcon name="hash" />
+                <span>product</span>
+                {!state.channelRead && (
+                  <span className="nav-cue" aria-label="unread">
+                    @
+                  </span>
+                )}
+              </button>
+            </div>
+            <p className="sidebar-label">{demo.dms}</p>
+            <div className="workspace-nav">
+              <button
+                type="button"
+                className="sidebar-nav-button"
+                aria-current={view === "dm" ? "page" : undefined}
+                onClick={() => navigate("dm")}
+              >
+                <span
+                  className="presence-dot presence-dot--online"
+                  aria-hidden="true"
+                />
+                <bdi dir="ltr">@Space</bdi>
+              </button>
+              <span className="sidebar-nav-row">
+                <span
+                  className="presence-dot presence-dot--busy"
+                  aria-hidden="true"
+                />
+                <bdi dir="ltr">@Scribe</bdi>
               </span>
             </div>
-            <p className="sidebar-label">{demo.boards}</p>
-            <div className="workspace-shortcuts">
-              <span className="workspace-current">
-                <DemoIcon name="board" />
-                {demo.board}
+            <div className="workspace-nav workspace-nav--resources">
+              <span className="sidebar-nav-row">
+                <DemoIcon name="files" />
+                <span>{demo.files}</span>
               </span>
-              <span>
-                <DemoIcon name="board" />
-                {demo.otherBoard}
+              <span className="sidebar-nav-row">
+                <DemoIcon name="link" />
+                <span>{demo.automation}</span>
+              </span>
+              <span className="sidebar-nav-row">
+                <DemoIcon name="fleet" />
+                <span>{demo.fleet}</span>
               </span>
             </div>
           </Sidebar>
@@ -381,12 +544,45 @@ export function InteractiveWorkspace({ demo }: { demo: SiteCopy["demo"] }) {
             <TopBar
               context={
                 <>
-                  <DemoIcon name="board" />
-                  <h2>{demo.board}</h2>
+                  {view === "dm" ? (
+                    <span
+                      className="presence-dot presence-dot--online"
+                      aria-hidden="true"
+                    />
+                  ) : (
+                    <DemoIcon
+                      name={
+                        view === "inbox"
+                          ? "inbox"
+                          : view === "channel"
+                            ? "hash"
+                            : "board"
+                      }
+                    />
+                  )}
+                  <h2 id={viewTitleId}>
+                    {view === "dm" || view === "channel" ? (
+                      <bdi dir="ltr">{viewTitle}</bdi>
+                    ) : (
+                      viewTitle
+                    )}
+                  </h2>
                 </>
               }
               actions={
-                step === 2 && (
+                view === "inbox" && canRestore ? (
+                  <Button
+                    variant="quiet"
+                    onClick={() => {
+                      root.current
+                        ?.querySelector<HTMLButtonElement>(".inbox-item-main")
+                        ?.focus();
+                      apply({ type: "restoreInbox" });
+                    }}
+                  >
+                    {inboxCopy.restore}
+                  </Button>
+                ) : view === "board" && step === 2 ? (
                   <Button
                     className="demo-attention"
                     variant="quiet"
@@ -395,7 +591,7 @@ export function InteractiveWorkspace({ demo }: { demo: SiteCopy["demo"] }) {
                     <StatusIcon kind="blocked" />
                     {demo.gate.cue}
                   </Button>
-                )
+                ) : undefined
               }
             />
             <div className="scenario-bar" data-beat={step}>
@@ -448,225 +644,310 @@ export function InteractiveWorkspace({ demo }: { demo: SiteCopy["demo"] }) {
           </>
         }
       >
-        <div className="workspace-content">
-          <div
-            className="workspace-scroll"
-            role="region"
-            aria-label={demo.board}
-            tabIndex={0}
-            ref={board}
-          >
-            <div className="workspace-columns">
-              {(Object.keys(columns) as DemoColumn[]).map((column) => (
-                <Column
-                  key={column}
-                  kind={column}
-                  title={demo.columns[column]}
-                  count={columns[column].length}
-                >
-                  {columns[column].map((key) => (
-                    <div
-                      className="demo-card"
-                      key={key}
-                      data-demo-card={key}
-                      data-unlocked={key === "report" && researchDone}
-                      data-running-agent={
-                        column === "active" &&
-                        Boolean(scenarioAgent(state, key))
-                      }
-                    >
-                      <Card
-                        identifier={items[key].id}
-                        title={demo.cards[key].title}
-                        selected={key === selected}
-                        gated={column === "blocked"}
-                        context={
-                          column === "blocked" ? (
-                            <>
-                              <StatusIcon kind="blocked" />
-                              {demo.gate.cue}
-                            </>
-                          ) : key === "report" ? (
-                            researchDone ? (
+        {view === "board" ? (
+          <div className="workspace-content">
+            <div
+              className="workspace-scroll"
+              role="region"
+              aria-label={boardTitle}
+              tabIndex={0}
+              ref={board}
+            >
+              <div className="workspace-columns">
+                {(Object.keys(columns) as DemoColumn[]).map((column) => (
+                  <Column
+                    key={column}
+                    kind={column}
+                    title={demo.columns[column]}
+                    count={columns[column].length}
+                  >
+                    {columns[column].map((key) => (
+                      <div
+                        className="demo-card"
+                        key={key}
+                        data-demo-card={key}
+                        data-unlocked={key === "report" && researchDone}
+                        data-running-agent={
+                          column === "active" &&
+                          Boolean(scenarioAgent(state, key))
+                        }
+                      >
+                        <Card
+                          identifier={items[key].id}
+                          title={demo.cards[key].title}
+                          selected={key === selected}
+                          gated={column === "blocked"}
+                          context={
+                            column === "blocked" ? (
                               <>
-                                <StatusIcon kind="ready" />
-                                {copy.unlocked}
+                                <StatusIcon kind="blocked" />
+                                {demo.gate.cue}
                               </>
-                            ) : (
+                            ) : key === "report" ? (
+                              researchDone ? (
+                                <>
+                                  <StatusIcon kind="ready" />
+                                  {copy.unlocked}
+                                </>
+                              ) : (
+                                <>
+                                  <DemoIcon name="link" />
+                                  {demo.dependency}{" "}
+                                  <bdi className="ui-id" dir="ltr">
+                                    {items.research.id}
+                                  </bdi>
+                                </>
+                              )
+                            ) : key === "research" && researchDone ? (
                               <>
-                                <DemoIcon name="link" />
-                                {demo.dependency}{" "}
+                                <DemoIcon name="file" />
                                 <bdi className="ui-id" dir="ltr">
-                                  {items.research.id}
+                                  interview-notes.md v2
                                 </bdi>
                               </>
-                            )
-                          ) : key === "research" && researchDone ? (
-                            <>
-                              <DemoIcon name="file" />
-                              <bdi className="ui-id" dir="ltr">
-                                interview-notes.md v2
-                              </bdi>
-                            </>
-                          ) : undefined
-                        }
-                        onSelect={() => selectCard(key)}
-                        detailId={detailId}
-                      >
-                        {identity(key, column)}
-                      </Card>
+                            ) : undefined
+                          }
+                          onSelect={() => selectCard(key)}
+                          detailId={detailId}
+                        >
+                          {identity(key, column)}
+                        </Card>
+                      </div>
+                    ))}
+                    {columns[column].length === 0 && (
+                      <p className="column-empty">{demo.gate.empty}</p>
+                    )}
+                  </Column>
+                ))}
+              </div>
+            </div>
+            <aside
+              className="workspace-detail"
+              id={detailId}
+              aria-label={demo.details}
+            >
+              <div className="detail-meta">
+                <bdi dir="ltr" className="ui-id">
+                  {item.id}
+                </bdi>
+                <span>
+                  <StatusIcon kind={activeColumn} />
+                  {demo.columns[activeColumn]}
+                </span>
+              </div>
+              <h3 ref={heading} tabIndex={-1}>
+                {demo.cards[selected].title}
+              </h3>
+              {activeColumn === "blocked" ? (
+                <BlockingGate
+                  label={demo.gate.label}
+                  question={demo.gate.question}
+                  action={
+                    <Button
+                      className="demo-approve"
+                      variant="decision"
+                      data-pressing={pressing}
+                      onClick={() =>
+                        act(
+                          "approve",
+                          `${demo.gate.approved} ${demo.gate.pickedUp}`,
+                        )
+                      }
+                    >
+                      {demo.gate.approve}
+                    </Button>
+                  }
+                >
+                  <DemoPerson demo={demo} person="maya" />
+                </BlockingGate>
+              ) : (
+                <p className="detail-body">
+                  {researchDone && selected === "research"
+                    ? copy.researchHandoff
+                    : researchDone && selected === "report"
+                      ? copy.reportUnlocked
+                      : demo.cards[selected].text}
+                </p>
+              )}
+              <dl className="detail-fields">
+                <div>
+                  <dt>{demo.owner}</dt>
+                  <dd>{identity(selected, activeColumn)}</dd>
+                </div>
+                {selected === "report" && (
+                  <div>
+                    <dt>{researchDone ? copy.unlocked : demo.dependency}</dt>
+                    <dd>
+                      <Pill>
+                        <bdi dir="ltr" className="ui-id">
+                          {items.research.id}
+                        </bdi>
+                      </Pill>
+                    </dd>
+                  </div>
+                )}
+                {(("machine" in item &&
+                  (selected !== "campaign" || step > 0)) ||
+                  (selected === "outreach" && outreachAssigned)) && (
+                  <div>
+                    <dt>{demo.machine}</dt>
+                    <dd>
+                      <bdi dir="ltr" className="ui-id">
+                        {"machine" in item ? item.machine : "studio-laptop"}
+                      </bdi>
+                    </dd>
+                  </div>
+                )}
+                {"file" in item &&
+                  (selected !== "research" || researchDone) && (
+                    <div>
+                      <dt>
+                        {selected === "research" ? copy.pinned : demo.file}
+                      </dt>
+                      <dd>
+                        <bdi dir="ltr" className="ui-id">
+                          {item.file}
+                          {selected === "research" && " v2"}
+                        </bdi>
+                      </dd>
                     </div>
-                  ))}
-                  {columns[column].length === 0 && (
-                    <p className="column-empty">{demo.gate.empty}</p>
                   )}
-                </Column>
-              ))}
-            </div>
-          </div>
-          <aside
-            className="workspace-detail"
-            id={detailId}
-            aria-label={demo.details}
-          >
-            <div className="detail-meta">
-              <bdi dir="ltr" className="ui-id">
-                {item.id}
-              </bdi>
-              <span>
-                <StatusIcon kind={activeColumn} />
-                {demo.columns[activeColumn]}
-              </span>
-            </div>
-            <h3 ref={heading} tabIndex={-1}>
-              {demo.cards[selected].title}
-            </h3>
-            {activeColumn === "blocked" ? (
-              <BlockingGate
-                label={demo.gate.label}
-                question={demo.gate.question}
-                action={
+              </dl>
+              {selected === "campaign" && (step === 1 || step >= 3) && (
+                <ol
+                  className="detail-activity"
+                  key={step === 1 ? "claim" : "approval"}
+                >
+                  <li>
+                    <StatusIcon kind="ready" />
+                    {step === 1 ? copy.assigned : demo.gate.approved}
+                  </li>
+                  <li>
+                    <StatusIcon kind="active" />
+                    {demo.gate.pickedUp}
+                  </li>
+                </ol>
+              )}
+              {selected === "research" &&
+                (researchDone ? (
+                  <p className="detail-activity">
+                    <span>
+                      <bdi dir="ltr">{items.report.id}</bdi> · {copy.unlocked}
+                    </span>
+                  </p>
+                ) : (
                   <Button
-                    className="demo-approve"
-                    variant="decision"
-                    data-pressing={pressing}
+                    className="detail-action"
                     onClick={() =>
                       act(
-                        "approve",
-                        `${demo.gate.approved} ${demo.gate.pickedUp}`,
+                        "finish",
+                        `${demo.columns.done}. ${items.report.id}: ${copy.unlocked}`,
                       )
                     }
                   >
-                    {demo.gate.approve}
+                    {copy.finish}
                   </Button>
-                }
-              >
-                <DemoPerson demo={demo} person="maya" />
-              </BlockingGate>
-            ) : (
-              <p className="detail-body">
-                {researchDone && selected === "research"
-                  ? copy.researchHandoff
-                  : researchDone && selected === "report"
-                    ? copy.reportUnlocked
-                    : demo.cards[selected].text}
-              </p>
-            )}
-            <dl className="detail-fields">
-              <div>
-                <dt>{demo.owner}</dt>
-                <dd>{identity(selected, activeColumn)}</dd>
-              </div>
-              {selected === "report" && (
-                <div>
-                  <dt>{researchDone ? copy.unlocked : demo.dependency}</dt>
-                  <dd>
-                    <Pill>
-                      <bdi dir="ltr" className="ui-id">
-                        {items.research.id}
-                      </bdi>
-                    </Pill>
-                  </dd>
-                </div>
-              )}
-              {(("machine" in item && (selected !== "campaign" || step > 0)) ||
-                (selected === "outreach" && outreachAssigned)) && (
-                <div>
-                  <dt>{demo.machine}</dt>
-                  <dd>
-                    <bdi dir="ltr" className="ui-id">
-                      {"machine" in item ? item.machine : "studio-laptop"}
-                    </bdi>
-                  </dd>
-                </div>
-              )}
-              {"file" in item && (selected !== "research" || researchDone) && (
-                <div>
-                  <dt>{selected === "research" ? copy.pinned : demo.file}</dt>
-                  <dd>
-                    <bdi dir="ltr" className="ui-id">
-                      {item.file}
-                      {selected === "research" && " v2"}
-                    </bdi>
-                  </dd>
-                </div>
-              )}
-            </dl>
-            {selected === "campaign" && (step === 1 || step >= 3) && (
-              <ol
-                className="detail-activity"
-                key={step === 1 ? "claim" : "approval"}
-              >
-                <li>
-                  <StatusIcon kind="ready" />
-                  {step === 1 ? copy.assigned : demo.gate.approved}
-                </li>
-                <li>
-                  <StatusIcon kind="active" />
-                  {demo.gate.pickedUp}
-                </li>
-              </ol>
-            )}
-            {selected === "research" &&
-              (researchDone ? (
-                <p className="detail-activity">
-                  <span>
-                    <bdi dir="ltr">OPS-24</bdi> · {copy.unlocked}
-                  </span>
-                </p>
-              ) : (
+                ))}
+              {selected === "outreach" && !outreachAssigned && (
                 <Button
                   className="detail-action"
-                  onClick={() =>
-                    act(
-                      "finish",
-                      `${demo.columns.done}. OPS-24: ${copy.unlocked}`,
-                    )
-                  }
+                  onClick={() => act("assign", copy.outreachAssigned)}
                 >
-                  {copy.finish}
+                  {copy.assign} <bdi dir="ltr">Scribe</bdi>
                 </Button>
+              )}
+            </aside>
+          </div>
+        ) : view === "inbox" ? (
+          <section className="workspace-view" aria-labelledby={viewTitleId}>
+            <div className="inbox-list">
+              {inboxItems.map((entry) => {
+                if (!visibleInboxItems.includes(entry.id)) return null;
+                const done = state.doneInbox.includes(entry.id);
+                return (
+                  <article
+                    className={`inbox-item${done ? " is-done" : ""}`}
+                    key={entry.id}
+                  >
+                    <button
+                      type="button"
+                      className="inbox-item-main"
+                      onClick={() => inboxAction(entry.id)}
+                    >
+                      <span className="inbox-item-icon">{entry.icon}</span>
+                      <span className="inbox-item-copy">
+                        <strong>{inboxCopy.categories[entry.category]}</strong>
+                        <span>{entry.text}</span>
+                      </span>
+                      {"card" in entry && (
+                        <bdi className="ui-id" dir="ltr">
+                          {items[entry.card].id}
+                        </bdi>
+                      )}
+                    </button>
+                    <Button
+                      variant="quiet"
+                      className="inbox-done"
+                      onClick={() =>
+                        apply({ type: "toggleInbox", id: entry.id })
+                      }
+                    >
+                      {done ? inboxCopy.restore : inboxCopy.markDone}
+                    </Button>
+                  </article>
+                );
+              })}
+              {inboxBadge.count === 0 && (
+                <p className="inbox-empty">{inboxCopy.empty}</p>
+              )}
+            </div>
+          </section>
+        ) : (
+          <section
+            className="workspace-view conversation-view"
+            aria-labelledby={viewTitleId}
+          >
+            <p className="conversation-context">
+              {view === "dm" ? demo.dmView.newContext : demo.channelView.topic}
+            </p>
+            <div className="conversation-messages">
+              {conversation.messages.map((message, index) => (
+                <div className="conversation-message" key={message}>
+                  {senders[index]}
+                  <p>{message}</p>
+                </div>
               ))}
-            {selected === "outreach" && !outreachAssigned && (
-              <Button
-                className="detail-action"
-                onClick={() => act("assign", copy.outreachAssigned)}
+              <button
+                type="button"
+                className="conversation-card-link"
+                onClick={() => selectCard("campaign")}
               >
-                {copy.assign} <bdi dir="ltr">Scribe</bdi>
-              </Button>
-            )}
-          </aside>
-          <p className="sr-only" role="status">
-            {announcement}
-          </p>
-        </div>
+                <DemoIcon name="link" />
+                <bdi className="ui-id" dir="ltr">
+                  {items.campaign.id}
+                </bdi>
+                <span aria-hidden="true">·</span>
+                <span>{demo.cards.campaign.title}</span>
+              </button>
+            </div>
+            <p className="conversation-composer">
+              <DemoIcon name="chat" />
+              {conversation.composerHint}
+            </p>
+          </section>
+        )}
+        <p className="sr-only" role="status">
+          {announcement}
+        </p>
       </AppShell>
-      <RuntimeDock
-        demo={demo}
-        state={state}
-        onSelect={selectCard}
-        detailId={detailId}
-      />
+      {view === "board" && (
+        <RuntimeDock
+          demo={demo}
+          state={state}
+          onSelect={selectCard}
+          detailId={detailId}
+        />
+      )}
       <div
         className="demo-pointer-overlay"
         aria-hidden="true"

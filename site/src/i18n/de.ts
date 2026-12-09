@@ -31,8 +31,11 @@ export const de: SiteCopy = {
     board: "Team-Board",
     otherBoard: "Recherche",
     inbox: "Posteingang",
-    fleet: "Geräte",
-    files: "Space Files",
+    fleet: "Geräte und Agents",
+    files: "Dateien",
+    channels: "Kanäle",
+    dms: "Agent-DMs",
+    automation: "Automatisierung",
     reset: "Zurücksetzen",
     resetMessage: "Demo zurückgesetzt.",
     preview: {
@@ -55,6 +58,42 @@ export const de: SiteCopy = {
         "Scribe übernimmt das Briefing.",
         "Scribe wartet auf Mayas Entscheidung.",
         "Freigegeben. Die Recherche entsperrt den Bericht.",
+      ],
+    },
+    inboxView: {
+      categories: {
+        action: "Aktion nötig",
+        mention: "Erwähnung",
+        update: "Update",
+        system: "System",
+      },
+      markDone: "Erledigt markieren",
+      restore: "Wiederherstellen",
+      empty: "Nichts Neues",
+      items: {
+        actionReady: "Blocking Gate · #21 wartet auf dich",
+        updateWorking: "Agent-Zusammenfassung für #24 ist da",
+        updateDone: "Die Recherche ist fertig; #24 kann starten",
+        channelMention: "@Space hat dich in #product erwähnt",
+        dmReply: "@Space hat zu #21 geantwortet",
+      },
+    },
+    channelView: {
+      topic: "Frühjahrskampagne · Entscheidungen und Übergaben",
+      composerHint: "Antwort schreiben …",
+      messages: [
+        "Die Kundengeschichte bleibt der rote Faden.",
+        "Ich überarbeite #21 und teile den nächsten Entwurf.",
+        "Die Recherche ist fertig; #24 kann starten.",
+      ],
+    },
+    dmView: {
+      you: "Du",
+      newContext: "Neuer Kontext",
+      composerHint: "Nachricht schreiben …",
+      messages: [
+        "#21 wartet auf deine Entscheidung.",
+        "Die Kundengeschichten-Richtung ist freigegeben.",
       ],
     },
     runtimeDock: {
@@ -135,6 +174,22 @@ export const de: SiteCopy = {
     assigned: "Nora und Scribe haben übernommen",
     flowTriggered: "Flow per Kommentar gestartet",
     versionPinned: "Version an Karte geheftet",
+    channels: {
+      label: "Kanäle und Agent-DMs",
+      title: "Gespräche bleiben bei der Arbeit",
+      text: "Eine Erwähnung weckt den richtigen Agent, ohne die Zuständigkeit zu ändern.",
+      messages: ["In #product erwähnt", "@Space mit #21 verknüpft"],
+    },
+    inbox: {
+      label: "Ein Posteingang zum Scannen",
+      title: "Nach Anker triagieren",
+      text: "Aktionen, Erwähnungen und Agent-Updates führen direkt zur Karte oder zum Thread.",
+      items: [
+        "Blocking Gate auf #21",
+        "Erwähnung aus #product",
+        "Agent-Update auf #24",
+      ],
+    },
     schedule: "Jeden Freitag",
     automation: {
       label: "Automatisierung",

@@ -9,6 +9,12 @@ interface Props {
 }
 const { copy } = Astro.props;
 const { demo, story } = copy;
+const campaignId = "#21";
+const campaignHref = "#story-campaign-card";
+const [channelMention, linkedCard] = story.channels.messages;
+const [gate, inboxMention, update] = story.inbox.items;
+const [linkedCardBefore, linkedCardAfter] = linkedCard.split(campaignId);
+const [gateBefore, gateAfter] = gate.split(campaignId);
 const fleet = [
   {
     runtime: "Claude Code",
@@ -41,14 +47,14 @@ const fleet = [
       <p>{story.lifecycle.text}</p>
     </div>
     <div class="lifecycle-stage">
-      <article class="lifecycle-window">
+      <article class="lifecycle-window" id="story-campaign-card" tabindex="-1">
         <header class="lifecycle-header">
           <div>
             <DemoIcon name="board" />
             {demo.board}
             <span aria-hidden="true">/</span>
             <bdi class="ui-id" dir="ltr">
-              MKT-21
+              {campaignId}
             </bdi>
           </div>
           <div>
@@ -125,7 +131,7 @@ const fleet = [
             <DemoIcon name="board" />
             {demo.otherBoard}
             <bdi dir="ltr" class="ui-id">
-              RES-15
+              #15
             </bdi>
           </div>
           <p>
@@ -142,7 +148,7 @@ const fleet = [
             <DemoIcon name="board" />
             {demo.board}
             <bdi dir="ltr" class="ui-id">
-              OPS-24
+              #24
             </bdi>
           </div>
           <p>
@@ -168,7 +174,7 @@ const fleet = [
         <h3 class="display-title">{story.fleet.title}</h3>
         <p>{story.fleet.text}</p>
       </div>
-      <ul class="fleet-list">
+      <ul class="bento-list fleet-list">
         {fleet.map((machine, index) => (
           <li>
             <img
@@ -193,6 +199,64 @@ const fleet = [
             </span>
           </li>
         ))}
+      </ul>
+    </article>
+  </div>
+  <div class="story-bento" data-reveal>
+    <article class="bento-card">
+      <div class="section-copy">
+        <p class="eyebrow">
+          <DemoIcon name="chat" />
+          {story.channels.label}
+        </p>
+        <h3 class="display-title">{story.channels.title}</h3>
+        <p>{story.channels.text}</p>
+      </div>
+      <ul class="bento-list">
+        <li>
+          <DemoIcon name="chat" />
+          <span>{channelMention}</span>
+        </li>
+        <li>
+          <DemoIcon name="link" />
+          <span>
+            {linkedCardBefore}
+            <a class="story-card-link" href={campaignHref}>
+              <bdi dir="ltr">{campaignId}</bdi>
+            </a>
+            {linkedCardAfter}
+          </span>
+        </li>
+      </ul>
+    </article>
+    <article class="bento-card">
+      <div class="section-copy">
+        <p class="eyebrow">
+          <DemoIcon name="inbox" />
+          {story.inbox.label}
+        </p>
+        <h3 class="display-title">{story.inbox.title}</h3>
+        <p>{story.inbox.text}</p>
+      </div>
+      <ul class="bento-list">
+        <li>
+          <StatusIcon kind="blocked" />
+          <span>
+            {gateBefore}
+            <a class="story-card-link" href={campaignHref}>
+              <bdi dir="ltr">{campaignId}</bdi>
+            </a>
+            {gateAfter}
+          </span>
+        </li>
+        <li>
+          <DemoIcon name="chat" />
+          <span>{inboxMention}</span>
+        </li>
+        <li>
+          <StatusIcon kind="done" />
+          <span>{update}</span>
+        </li>
       </ul>
     </article>
   </div>

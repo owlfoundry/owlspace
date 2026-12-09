@@ -31,8 +31,11 @@ export const fr: SiteCopy = {
     board: "Tableau d’équipe",
     otherBoard: "Études",
     inbox: "Boîte de réception",
-    fleet: "Machines",
-    files: "Space Files",
+    fleet: "Machines et agents",
+    files: "Fichiers",
+    channels: "Canaux",
+    dms: "DM d’Agent",
+    automation: "Automatisation",
     reset: "Réinitialiser",
     resetMessage: "Démo réinitialisée.",
     preview: {
@@ -55,6 +58,42 @@ export const fr: SiteCopy = {
         "Scribe prend le brief en main.",
         "Scribe attend la décision de Maya.",
         "Validé. La recherche débloque le rapport.",
+      ],
+    },
+    inboxView: {
+      categories: {
+        action: "À traiter",
+        mention: "Mention",
+        update: "Mise à jour",
+        system: "Système",
+      },
+      markDone: "Marquer comme traité",
+      restore: "Restaurer",
+      empty: "Rien de nouveau",
+      items: {
+        actionReady: "Blocking Gate · décision requise sur #21",
+        updateWorking: "Résumé de l’Agent prêt pour #24",
+        updateDone: "La recherche est terminée : #24 peut démarrer",
+        channelMention: "@Space vous a mentionné dans #product",
+        dmReply: "@Space a répondu au sujet de #21",
+      },
+    },
+    channelView: {
+      topic: "Campagne de printemps · décisions et relais",
+      composerHint: "Écrire une réponse…",
+      messages: [
+        "Gardons le témoignage client comme fil conducteur.",
+        "Je révise #21 et partage la prochaine version.",
+        "La recherche est prête ; #24 peut démarrer.",
+      ],
+    },
+    dmView: {
+      you: "Vous",
+      newContext: "Nouveau contexte",
+      composerHint: "Écrire un message…",
+      messages: [
+        "#21 attend votre décision.",
+        "Validez l’angle du témoignage client.",
       ],
     },
     runtimeDock: {
@@ -145,6 +184,22 @@ export const fr: SiteCopy = {
     assigned: "Nora et Scribe ont pris la carte",
     flowTriggered: "Flux déclenché par le commentaire",
     versionPinned: "Version épinglée à la carte",
+    channels: {
+      label: "Canaux et DM d’Agent",
+      title: "Les échanges restent près du travail",
+      text: "Une mention réveille le bon Agent sans changer la responsabilité.",
+      messages: ["Mention dans #product", "@Space lié à #21"],
+    },
+    inbox: {
+      label: "Une boîte de réception lisible",
+      title: "Trier par ancre",
+      text: "Les actions, mentions et mises à jour mènent directement à la carte ou au fil.",
+      items: [
+        "Blocking Gate sur #21",
+        "Mention depuis #product",
+        "Mise à jour de l’Agent sur #24",
+      ],
+    },
     schedule: "Chaque vendredi",
     automation: {
       label: "Automatisation",

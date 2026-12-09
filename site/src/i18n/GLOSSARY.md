@@ -15,4 +15,6 @@ Use the local term instead of leaving an implementation name in public copy. Pre
 | `de`    | Board   | Karte   | Agent        | Entscheidung offen                  | Space Files   |
 | `ar`    | لوحة    | بطاقة   | وكيل         | بانتظار قرار بشري                   | ملفات المساحة |
 
+Use the localized equivalents of **Files** and **Fleet & Agents** for the sidebar destinations. **Space Files** is the versioned file type inside Files, alongside temporary Chat Files.
+
 Translate a dependency wait separately: a Card can wait on another task without asking a person to intervene. Use the local equivalents of “Ready”, “In progress”, “Blocked”, and “Done” from the locale dictionary for Board columns.
