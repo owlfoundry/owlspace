@@ -1,9 +1,6 @@
-#[path = "common/auth.rs"]
-mod browser;
-mod common;
-#[path = "common/owlauth.rs"]
 mod owlauth;
 
+use crate::common::{self, auth as browser};
 use axum::{
     Router,
     http::{Method, StatusCode as S, header},

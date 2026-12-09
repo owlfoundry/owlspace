@@ -1,8 +1,4 @@
-#[allow(dead_code)]
-#[path = "common/auth.rs"]
-mod browser;
-mod common;
-
+use crate::common::{self, auth as browser};
 use axum::{
     Router,
     http::{Method, StatusCode as S},

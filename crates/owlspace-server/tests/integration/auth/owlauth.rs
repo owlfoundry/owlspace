@@ -26,10 +26,11 @@ use tokio::sync::oneshot;
 use tower::ServiceExt;
 use uuid::Uuid;
 
-use crate::{
-    browser::{BROWSER, Browser, ORIGIN, build, call, cookie, expect, secret},
-    common, grant, scope,
+use super::{
+    browser::{self, BROWSER, Browser, ORIGIN, build, call, cookie, expect, secret},
+    grant, scope,
 };
+use crate::common;
 
 const PROJECT: &str = "proj_test";
 const APP: &str = "app_test";
@@ -552,7 +553,7 @@ async fn jwks_handoff_live_step_up_fenced_refresh_webhooks_and_operator_recovery
     let db = secret(&url);
     let (provider, server) = mock().await;
     let (app, _) = build(config(&provider, db)).await;
-    let denied = crate::browser::request(
+    let denied = browser::request(
         &app,
         Method::POST,
         &format!("{BROWSER}/auth/owlauth/login"),

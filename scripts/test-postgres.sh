@@ -7,7 +7,7 @@ if [ "${OWLSPACE_TEST_POSTGRES_URL+x}" = x ]; then
     exec "$@"
 fi
 
-# Keep the initdb settings aligned with rust.yml and tests/common/mod.rs.
+# Keep the initdb settings aligned with rust.yml and tests/integration/common/mod.rs.
 container=$(docker run --rm --detach \
     --label org.owlspace.test-postgres=workspace \
     --publish 127.0.0.1::5432 \

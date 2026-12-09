@@ -1,3 +1,5 @@
+pub(super) mod auth;
+
 use std::{env, thread, time::Duration};
 
 use owlspace_server::CORE_MIGRATOR;
@@ -31,7 +33,6 @@ struct SharedDatabase {
 }
 
 impl TestDatabase {
-    #[allow(dead_code, reason = "Only postgres_smoke creates a read-only role")]
     pub fn new_reader_role(&mut self) -> String {
         let role = format!("test_reader_{}", Uuid::new_v4().simple());
         if let Some(shared) = &mut self.shared {
@@ -81,18 +82,10 @@ impl Drop for TestDatabase {
     }
 }
 
-#[allow(
-    dead_code,
-    reason = "Only migration smoke tests need an empty database"
-)]
 pub async fn postgres_empty() -> Option<(TestDatabase, String, PgPool)> {
     postgres(false).await
 }
 
-#[allow(
-    dead_code,
-    reason = "Migration smoke tests always use an empty database"
-)]
 pub async fn postgres_migrated() -> Option<(TestDatabase, String, PgPool)> {
     postgres(true).await
 }
@@ -155,7 +148,7 @@ async fn shared_postgres(url: &str, migrated: bool) -> (TestDatabase, String, Pg
 }
 
 async fn prepare_template(admin: &mut PgConnection, options: &PgConnectOptions) {
-    // Cargo runs multiple test binaries. Serialize template creation on the maintenance DB.
+    // Separate test runs may use the same PostgreSQL instance.
     sqlx::query("SELECT pg_advisory_lock($1)")
         .bind(TEMPLATE_LOCK)
         .execute(&mut *admin)

@@ -1,3 +1,4 @@
+use crate::common;
 use std::{
     future::Future,
     path::PathBuf,
@@ -30,7 +31,6 @@ use sqlx::{
 };
 use tower::ServiceExt;
 
-mod common;
 use common::postgres_empty;
 
 fn inline(url: &str) -> SecretSource {
