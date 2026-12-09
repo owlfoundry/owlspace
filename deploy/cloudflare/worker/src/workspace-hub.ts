@@ -182,7 +182,14 @@ export class WorkspaceHubDO extends DurableObject<GatewayEnv> {
       (input.epochs == null || Array.isArray(input.epochs)) &&
       input.hint
     ) {
-      const frame = JSON.stringify(input.hint);
+      if (
+        input.hint.scope === "inbox" &&
+        (input.hint.seq != null || !input.epochs?.length)
+      )
+        return new Response(null, { status: 400 });
+      const frame = JSON.stringify(
+        input.hint.scope === "inbox" ? { scope: "inbox" } : input.hint,
+      );
       const epochs = input.epochs == null ? null : new Set(input.epochs);
       for (const member of new Set(input.member_ids)) {
         for (const socket of this.ctx.getWebSockets(`browser:${member}`)) {

@@ -4,7 +4,9 @@ pub mod auth;
 pub mod authority;
 mod carriers;
 pub mod config;
+pub mod events;
 mod gateway;
+pub mod inbox;
 pub mod jobs;
 pub mod migrations;
 
@@ -279,16 +281,19 @@ impl ServerBuilder {
         let pool = core_pool(&config).await?;
         let auth = AuthService::new(pool.clone(), self.authority, self.tenancy_mode, &config)?;
         auth.bootstrap_env(&config).await?;
-        let mut core_api = auth.routes();
-        for extension in self.extension_routes {
-            core_api = core_api.merge(extension(auth.clone()));
-        }
         let jobs = JobRunner::new(
             pool.clone(),
             callbacks,
             self.due_hooks,
             self.maintenance_hooks,
         );
+        let signing_secret = secret
+            .clone()
+            .unwrap_or_else(|| SecretValue::new(uuid::Uuid::new_v4().to_string()));
+        let mut core_api = auth.routes(&signing_secret, jobs.clone());
+        for extension in self.extension_routes {
+            core_api = core_api.merge(extension(auth.clone()));
+        }
         if let Some(secret) = &secret {
             core_api = core_api.merge(auth::ws::routes(auth, secret, callback_url));
             if config.mode == ServerMode::Core {

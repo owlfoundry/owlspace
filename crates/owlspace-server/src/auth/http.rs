@@ -1,5 +1,5 @@
 use axum::{
-    Json, Router,
+    Extension, Json, Router,
     body::Bytes,
     extract::{
         ConnectInfo, DefaultBodyLimit, FromRef, FromRequestParts, Path, RawQuery, Request, State,
@@ -130,7 +130,11 @@ impl<S: Send + Sync> FromRequestParts<S> for Source {
 }
 
 impl AuthService {
-    pub(crate) fn routes(&self) -> Router {
+    pub(crate) fn routes(
+        &self,
+        secret: &crate::config::SecretValue,
+        jobs: crate::jobs::JobRunner,
+    ) -> Router {
         let mut browser = Router::new()
             .route("/auth/session", get(read_session).delete(logout))
             .route("/auth/invite", post(accept_invite))
@@ -145,7 +149,8 @@ impl AuthService {
             )
             .route("/pats", post(mint_pat))
             .route("/pat-exchange-codes", post(mint_code))
-            .merge(Self::browser_fleet_routes());
+            .merge(Self::browser_fleet_routes())
+            .merge(super::feed::routes());
         let mut routes =
             Self::machine_fleet_routes().route("/api/machine/v1/pat-exchange", post(exchange_pat));
         if self.local_enabled {
@@ -172,7 +177,10 @@ impl AuthService {
                 .route("/api/webhooks/owlauth/v1", post(webhook));
         }
         routes
-            .nest("/api/browser/v1", browser)
+            .nest(
+                "/api/browser/v1",
+                browser.layer(Extension(super::feed::Feed::new(secret, jobs))),
+            )
             .layer(DefaultBodyLimit::max(64 * 1024))
             .layer(middleware::from_fn(no_store))
             .with_state(self.clone())

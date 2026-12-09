@@ -81,7 +81,7 @@ pub enum GatewayPushRequest {
     Browser {
         workspace_id: String,
         member_ids: Vec<String>,
-        /// When present, restrict delivery to the exact authorized carrier epochs.
+        /// Restrict delivery to the exact authorized carrier epochs. Required for Inbox hints.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         epochs: Option<Vec<i64>>,
         hint: BrowserWsHint,
@@ -137,6 +137,7 @@ pub(crate) fn event() {}
 #[utoipa::path(post, path = "/internal/v1/ws/push", tag = "internal",
     request_body = GatewayPushRequest, security(("internal_bearer" = [])),
     responses((status = 200, body = GatewayPushResponse, description = "Frame delivered"),
+        (status = 400, description = "Invalid push address or hint"),
         (status = 401, description = "Invalid internal credentials"),
         (status = 410, body = GatewayUnavailable, description = "Addressed carrier absent"),
         (status = 503, body = GatewayUnavailable, description = "Carrier still opening; retry")))]

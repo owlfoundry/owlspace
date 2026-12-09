@@ -135,17 +135,26 @@ impl Authorizer {
         scope: WorkspaceScope,
         action: WorkspaceAction,
     ) -> Result<AuthorizedHuman> {
+        self.workspace_admission(tx, caller, scope)
+            .await?
+            .authorize(caller.account_id, action)
+    }
+
+    pub(crate) async fn workspace_admission(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        caller: HumanCaller,
+        scope: WorkspaceScope,
+    ) -> Result<WorkspaceAdmission> {
         // Resolve the active human, optional local principal, and explicit membership in one snapshot.
-        let admission =
-            sqlx::query_as::<_, WorkspaceAdmission>(workspace_authority_sql!("$3", "$4"))
-                .bind(scope.organization_id)
-                .bind(scope.workspace_id)
-                .bind(caller.account_id)
-                .bind(self.tenancy == TenancyMode::SingleOrganization)
-                .fetch_optional(&mut **tx)
-                .await?
-                .ok_or(AuthorityError::Denied)?;
-        admission.authorize(caller.account_id, action)
+        sqlx::query_as(workspace_authority_sql!("$3", "$4"))
+            .bind(scope.organization_id)
+            .bind(scope.workspace_id)
+            .bind(caller.account_id)
+            .bind(self.tenancy == TenancyMode::SingleOrganization)
+            .fetch_optional(&mut **tx)
+            .await?
+            .ok_or(AuthorityError::Denied)
     }
 
     /// Lock the caller, target owner, and Workspace, then resolve an authorized dispatch target.
@@ -242,7 +251,7 @@ impl Authorizer {
     }
 }
 
-#[derive(sqlx::FromRow)]
+#[derive(Clone, Copy, sqlx::FromRow)]
 pub(crate) struct WorkspaceAdmission {
     pub principal_id: Option<Uuid>,
     pub workspace_role: Option<WorkspaceRole>,

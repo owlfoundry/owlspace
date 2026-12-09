@@ -121,7 +121,8 @@ impl Authority {
             crate::carriers::kick_browser(tx, account, None, Some(org), None).await?;
             super::fleet::detach_inaccessible(tx, org, None, Some(account)).await?;
         }
-        audit(tx, InviteScope::Organization(org), actor, account, outcome).await
+        audit(tx, InviteScope::Organization(org), actor, account, outcome).await?;
+        Ok(())
     }
 
     /// Add, change, or remove a human Workspace membership.
@@ -197,7 +198,8 @@ impl Authority {
             .await?;
             (principal, AuditOutcome::WorkspaceMemberRemoved)
         };
-        audit(tx, InviteScope::Workspace(scope), actor, target, outcome).await
+        audit(tx, InviteScope::Workspace(scope), actor, target, outcome).await?;
+        Ok(())
     }
 
     /// Archive or delete an additional Workspace. Deletion preserves its scoped audit history.

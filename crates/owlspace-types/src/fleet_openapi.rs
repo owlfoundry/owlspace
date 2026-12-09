@@ -94,9 +94,20 @@ endpoint!(set_workspace_instructions, put "/api/browser/v1/organizations/{org}/w
 json_endpoint!(get_project_directories, get "/api/browser/v1/organizations/{org}/workspaces/{workspace}/machines/{machine}/project-directories", 200 "Authorized Machine directory list" => ProjectDirectories,
     params(("org" = Uuid, Path), ("workspace" = Uuid, Path), ("machine" = Uuid, Path)),
     security(("browser_session" = [])));
-json_endpoint!(list_workspace_projects, get "/api/browser/v1/organizations/{org}/workspaces/{workspace}/projects", 200 "Workspace logical projects" => Vec<WorkspaceProject>,
+#[utoipa::path(
+    get,
+    path = "/api/browser/v1/organizations/{org}/workspaces/{workspace}/projects",
+    tag = "browser",
     params(("org" = Uuid, Path), ("workspace" = Uuid, Path)),
-    security(("browser_session" = [])));
+    security(("browser_session" = [])),
+    responses(
+        (status = 200, description = "Workspace logical projects", body = Vec<WorkspaceProject>,
+         headers(("x-owlspace-replay-cursor" = String, description = "Start Workspace replay with resource_kind=project after this snapshot"))),
+        (status = "default", description = "Authentication or action failed", body = AuthFailure)
+    )
+)]
+#[allow(dead_code)]
+pub(crate) fn list_workspace_projects() {}
 json_endpoint!(create_project, post "/api/browser/v1/organizations/{org}/workspaces/{workspace}/projects", 201 "Workspace project created" => WorkspaceProject,
     request_body (content = WorkspaceProjectName),
     params(("org" = Uuid, Path), ("workspace" = Uuid, Path)),

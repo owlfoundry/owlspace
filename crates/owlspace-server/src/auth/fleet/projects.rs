@@ -2,17 +2,20 @@ use std::collections::HashSet;
 
 use owlspace_types::fleet::{ProjectDirectories, ProjectDirectory, WorkspaceProject};
 use sqlx::{PgConnection, Postgres, Transaction};
-use time::OffsetDateTime;
+use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
 use super::{Machine, attached, bump_bindings, check_text, lock_machine};
 use crate::{
-    auth::{AuthError, AuthService, Result, VerifiedSession},
+    auth::{AuthError, AuthService, Result, VerifiedSession, feed},
     authority::{
         AuthorizedHuman, InviteScope, OrgRole, WorkspaceAction, WorkspaceScope,
         records::{AuditOutcome, audit},
     },
+    events::{self, WorkspaceEventInput},
 };
+
+const PROJECT_REPLAY_RETENTION: Duration = Duration::days(30);
 
 impl AuthService {
     pub(super) async fn publish_directories(
@@ -111,7 +114,7 @@ impl AuthService {
         if inserted == 0 {
             return Err(AuthError::Conflict);
         }
-        audit(
+        let audit_event_id = audit(
             &mut tx,
             InviteScope::Workspace(scope),
             actor,
@@ -119,24 +122,42 @@ impl AuthService {
             AuditOutcome::Fleet("workspace.project.create"),
         )
         .await?;
-        tx.commit().await?;
-        Ok(WorkspaceProject {
+        let project = WorkspaceProject {
             project_id,
             name: name.to_owned(),
-        })
+        };
+        let occurred_at = OffsetDateTime::now_utc();
+        events::append(
+            &mut tx,
+            scope,
+            WorkspaceEventInput {
+                event_id: Uuid::new_v4(),
+                event_type: "project.created".into(),
+                resource_kind: "project".into(),
+                resource_id: project_id,
+                resource_revision: None,
+                actor_kind: "human".into(),
+                actor_id: Some(actor.account_id),
+                audit_event_id: Some(audit_event_id),
+                correlation_id: None,
+                causation_id: None,
+                payload: serde_json::to_value(&project).map_err(|_| AuthError::Internal)?,
+                occurred_at,
+                expires_at: Some(occurred_at + PROJECT_REPLAY_RETENTION),
+            },
+        )
+        .await?;
+        tx.commit().await?;
+        Ok(project)
     }
 
     pub(super) async fn workspace_projects(
         &self,
+        replay: &feed::Feed,
         session: &VerifiedSession,
         scope: WorkspaceScope,
-    ) -> Result<Vec<WorkspaceProject>> {
-        let mut tx = self.begin_read().await?;
-        let caller = self.recheck_caller(&mut tx, session, None).await?;
-        self.authority
-            .authorizer()
-            .workspace(&mut tx, caller, scope, WorkspaceAction::Read)
-            .await?;
+    ) -> Result<(Vec<WorkspaceProject>, String)> {
+        let (mut tx, admission) = feed::read(self, session, scope).await?;
         let rows: Vec<(Uuid, String)> = sqlx::query_as(
             "SELECT id, name FROM workspace_projects
             WHERE (organization_id, workspace_id) = ($1, $2) ORDER BY name, id",
@@ -145,11 +166,16 @@ impl AuthService {
         .bind(scope.workspace_id)
         .fetch_all(&mut *tx)
         .await?;
+        let cursor = replay
+            .snapshot_cursor(&mut tx, scope, session.account_id(), admission, "project")
+            .await?;
         tx.commit().await?;
-        Ok(rows
-            .into_iter()
-            .map(|(project_id, name)| WorkspaceProject { project_id, name })
-            .collect())
+        Ok((
+            rows.into_iter()
+                .map(|(project_id, name)| WorkspaceProject { project_id, name })
+                .collect(),
+            cursor,
+        ))
     }
 
     pub(super) async fn set_default_project(

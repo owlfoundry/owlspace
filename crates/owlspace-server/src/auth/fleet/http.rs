@@ -1,7 +1,7 @@
 use axum::{
-    Json, Router,
+    Extension, Json, Router,
     extract::{DefaultBodyLimit, Path, State},
-    http::{HeaderMap, StatusCode, header},
+    http::{HeaderMap, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
     routing::{delete, get, post, put},
 };
@@ -16,7 +16,9 @@ use uuid::Uuid;
 
 use super::{Machine, bindings::InstructionTarget};
 use crate::{
-    auth::{AuthError, AuthService, BrowserMutation, Result, VerifiedSession, http::Source},
+    auth::{
+        AuthError, AuthService, BrowserMutation, Result, VerifiedSession, feed::Feed, http::Source,
+    },
     authority::WorkspaceScope,
     record_next_wake_at,
 };
@@ -527,12 +529,15 @@ async fn project_directories(
 
 async fn workspace_projects(
     State(service): State<AuthService>,
+    Extension(replay): Extension<Feed>,
     session: VerifiedSession,
     Path(path): Path<Workspace>,
 ) -> Result<impl IntoResponse> {
-    Ok(Json(
-        service.workspace_projects(&session, path.scope()).await?,
-    ))
+    let (projects, cursor) = service
+        .workspace_projects(&replay, &session, path.scope())
+        .await?;
+    let cursor = HeaderValue::from_str(&cursor).map_err(|_| AuthError::Internal)?;
+    Ok(([("x-owlspace-replay-cursor", cursor)], Json(projects)))
 }
 
 async fn create_project(

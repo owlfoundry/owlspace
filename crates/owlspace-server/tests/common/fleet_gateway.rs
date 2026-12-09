@@ -459,7 +459,7 @@ async fn browser_fanout_filters_logged_out_epochs_before_the_kick_runs() {
     );
     let hint = owlspace_types::BrowserWsHint {
         scope: "workspace:members".into(),
-        seq: 42,
+        seq: Some(42),
     };
     assert_eq!(
         jobs.push_browser_hint(scope, vec![recipient.to_string()], hint.clone())
@@ -472,7 +472,93 @@ async fn browser_fanout_filters_logged_out_epochs_before_the_kick_runs() {
         serde_json::from_str::<Value>(frame.to_text().unwrap()).unwrap(),
         serde_json::to_value(hint).unwrap()
     );
+    let account: Uuid = sqlx::query_scalar("SELECT account_id FROM members WHERE id = $1")
+        .bind(recipient)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    owlspace_server::inbox::hint(&jobs, scope, account).await;
+    let frame = next_frame(&mut active_socket).await;
+    assert_eq!(
+        serde_json::from_str::<Value>(frame.to_text().unwrap()).unwrap(),
+        json!({"scope":"inbox"})
+    );
     assert_local_pong(&mut old_socket).await;
+    server.abort();
+}
+
+#[tokio::test]
+async fn inbox_hint_reaches_an_org_admin_without_a_local_member_and_no_other_account() {
+    let Some((_pg, url, pool)) = common::postgres().await else {
+        return;
+    };
+    CORE_MIGRATOR.run(&pool).await.unwrap();
+    let built = owlspace_server::ServerBuilder::single_organization(ServerConfig {
+        mode: ServerMode::All,
+        database_url: Some(secret(url)),
+        bootstrap_admin_email: Some("owner@example.test".into()),
+        bootstrap_admin_password: Some(secret(PASSWORD)),
+        auth_local_signup_enabled: true,
+        ..ServerConfig::default()
+    })
+    .build_server()
+    .await
+    .unwrap();
+    let (app, jobs) = (built.router, built.jobs.unwrap());
+    let (owner, view) = login(&app, "owner@example.test", PASSWORD).await;
+    let account = id(&view, "account_id");
+    let (other, _) = session(
+        call(
+            &app,
+            Method::POST,
+            &format!("{BROWSER}/auth/signup"),
+            registration("other@example.test"),
+            None,
+        )
+        .await,
+    )
+    .await;
+    let organization_id = sqlx::query_scalar("SELECT id FROM organizations")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let workspace_id = Uuid::new_v4();
+    sqlx::query("INSERT INTO workspaces (organization_id, id, name, default_access) VALUES ($1, $2, 'Read-only', 'read')")
+        .bind(organization_id).bind(workspace_id).execute(&pool).await.unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let socket_url = format!(
+        "ws://{}/api/browser/v1/ws?workspace_id={workspace_id}",
+        listener.local_addr().unwrap()
+    );
+    let server = tokio::spawn(async { axum::serve(listener, app).await.unwrap() });
+    let mut owner_socket = connect_browser(&socket_url, &owner).await;
+    let mut other_socket = connect_browser(&socket_url, &other).await;
+    assert_local_pong(&mut owner_socket).await;
+    assert_local_pong(&mut other_socket).await;
+    let principal: String = sqlx::query_scalar(
+        "SELECT principal_id FROM ws_connections WHERE workspace_id = $1 AND account_id = $2",
+    )
+    .bind(workspace_id)
+    .bind(account)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(principal, format!("account:{account}"));
+    owlspace_server::inbox::hint(
+        &jobs,
+        WorkspaceScope {
+            organization_id,
+            workspace_id,
+        },
+        account,
+    )
+    .await;
+    let hint = next_frame(&mut owner_socket).await;
+    assert_eq!(
+        serde_json::from_str::<Value>(hint.to_text().unwrap()).unwrap(),
+        json!({"scope":"inbox"})
+    );
+    assert_local_pong(&mut other_socket).await;
     server.abort();
 }
 

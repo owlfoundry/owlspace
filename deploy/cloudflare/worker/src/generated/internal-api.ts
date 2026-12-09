@@ -115,9 +115,9 @@ export interface components {
             scope: string;
             /**
              * Format: int64
-             * @description Monotonic workspace event sequence number.
+             * @description Monotonic workspace event sequence number for public Workspace/Board scopes.
              */
-            seq: number;
+            seq?: number | null;
         };
         /**
          * @description Socket carrier kind.
@@ -133,7 +133,7 @@ export interface components {
         };
         /** @description Targeted push to one Machine epoch or explicit Workspace Browser recipients. */
         GatewayPushRequest: {
-            /** @description When present, restrict delivery to the exact authorized carrier epochs. */
+            /** @description Restrict delivery to the exact authorized carrier epochs. Required for Inbox hints. */
             epochs?: number[] | null;
             hint: components["schemas"]["BrowserWsHint"];
             /** @enum {string} */
@@ -480,6 +480,13 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["GatewayPushResponse"];
                 };
+            };
+            /** @description Invalid push address or hint */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Invalid internal credentials */
             401: {

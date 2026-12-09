@@ -228,6 +228,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/browser/v1/notification-preferences": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["notification_preferences"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch: operations["update_notification_preferences"];
+        trace?: never;
+    };
     "/api/browser/v1/organizations/{org}/machine-enrollments": {
         parameters: {
             query?: never;
@@ -340,6 +356,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/events": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["workspace_events"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/browser/v1/organizations/{org}/workspaces/{workspace}/groups/{group}/machines/{machine}": {
         parameters: {
             query?: never;
@@ -351,6 +383,86 @@ export interface paths {
         put: operations["grant_group_machine"];
         post?: never;
         delete: operations["remove_group_machine"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/inbox": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["inbox"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/inbox/done": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["inbox_done"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/inbox/notices": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["inbox_notices"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/inbox/read": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["inbox_read"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/inbox/reopen": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["inbox_reopen"];
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -670,9 +782,9 @@ export interface components {
             scope: string;
             /**
              * Format: int64
-             * @description Monotonic workspace event sequence number.
+             * @description Monotonic workspace event sequence number for public Workspace/Board scopes.
              */
-            seq: number;
+            seq?: number | null;
         };
         /** @description Browser capability discovery payload (`GET /api/browser/v1/capabilities`). */
         CapabilitiesResponse: components["schemas"]["DeploymentCapabilities"] & {
@@ -763,6 +875,49 @@ export interface components {
             /** Format: uuid */
             account_id: string;
         };
+        InboxGroup: {
+            /** Format: uuid */
+            anchor_id: string;
+            anchor_kind: string;
+            category: components["schemas"]["NotificationCategory"];
+            done: boolean;
+            has_more_notices: boolean;
+            notices: components["schemas"]["InboxNotice"][];
+        };
+        InboxNotice: {
+            /** Format: uuid */
+            anchor_id: string;
+            anchor_kind: string;
+            /** Format: date-time */
+            archived_at?: string | null;
+            body?: string | null;
+            category: components["schemas"]["NotificationCategory"];
+            /** Format: date-time */
+            created_at: string;
+            /** Format: uuid */
+            gate_id?: string | null;
+            /** Format: uuid */
+            id: string;
+            /** Format: date-time */
+            read_at?: string | null;
+            reason: string;
+            /** Format: date-time */
+            resolved_at?: string | null;
+            /** Format: uuid */
+            source_id: string;
+            source_kind: string;
+            title?: string | null;
+        };
+        InboxNoticesResponse: {
+            next_cursor?: string | null;
+            notices: components["schemas"]["InboxNotice"][];
+        };
+        InboxResponse: {
+            groups: components["schemas"]["InboxGroup"][];
+            next_cursor?: string | null;
+            /** Format: int64 */
+            unread_group_count: number;
+        };
         Instructions: {
             instructions: string;
         };
@@ -796,6 +951,23 @@ export interface components {
             name: string;
             /** Format: uuid */
             organization_id: string;
+        };
+        /** @enum {string} */
+        NotificationCategory: "needs_action" | "mention" | "system" | "update";
+        NotificationIdsRequest: {
+            notification_ids: string[];
+        };
+        NotificationPreferences: {
+            push_mention: boolean;
+            push_needs_action: boolean;
+            push_system: boolean;
+            push_update: boolean;
+        };
+        NotificationPreferencesPatch: {
+            push_mention?: boolean | null;
+            push_needs_action?: boolean | null;
+            push_system?: boolean | null;
+            push_update?: boolean | null;
         };
         OwlAuthLogin: {
             hosted_url: string;
@@ -875,6 +1047,40 @@ export interface components {
          * @enum {string}
          */
         TenancyMode: "single_organization" | "multi_organization";
+        /** @description A replayable, Workspace-authorized event. */
+        WorkspaceEvent: {
+            /** Format: uuid */
+            actor_id?: string | null;
+            actor_kind: string;
+            /** Format: uuid */
+            audit_event_id?: string | null;
+            /** Format: uuid */
+            causation_id?: string | null;
+            /** Format: uuid */
+            correlation_id?: string | null;
+            /** Format: uuid */
+            event_id: string;
+            event_type: string;
+            /** Format: date-time */
+            occurred_at: string;
+            payload: unknown;
+            /** Format: uuid */
+            resource_id: string;
+            resource_kind: string;
+            /** Format: int64 */
+            resource_revision?: number | null;
+            /** Format: int64 */
+            seq: number;
+        };
+        WorkspaceEventsResponse: {
+            events: components["schemas"]["WorkspaceEvent"][];
+            /** Format: int64 */
+            last_seq: number;
+            next_cursor: string;
+            /** Format: int64 */
+            pruned_before_seq: number;
+            snapshot_cursor: string;
+        };
         WorkspaceMachine: {
             agents: components["schemas"]["AgentRegistration"][];
             /** Format: uuid */
@@ -1380,6 +1586,72 @@ export interface operations {
             };
         };
     };
+    notification_preferences: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NotificationPreferences"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    update_notification_preferences: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NotificationPreferencesPatch"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NotificationPreferences"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     issue_enrollment: {
         parameters: {
             query?: never;
@@ -1616,6 +1888,69 @@ export interface operations {
             };
         };
     };
+    workspace_events: {
+        parameters: {
+            query?: {
+                cursor?: string;
+                event_type?: string;
+                limit?: number;
+                resource_kind?: string;
+                since_seq?: number;
+            };
+            header?: never;
+            path: {
+                /** @description Organization */
+                org: string;
+                /** @description Workspace */
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkspaceEventsResponse"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+            /** @description Replay cursor expired; read a fresh snapshot */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
     grant_group_machine: {
         parameters: {
             query?: never;
@@ -1675,6 +2010,254 @@ export interface operations {
             };
             /** @description Authentication or action failed */
             default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    inbox: {
+        parameters: {
+            query?: {
+                category?: components["schemas"]["NotificationCategory"];
+                cursor?: string;
+                done?: boolean;
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InboxResponse"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    inbox_done: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NotificationIdsRequest"];
+            };
+        };
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    inbox_notices: {
+        parameters: {
+            query: {
+                anchor_id: string;
+                anchor_kind: string;
+                category?: components["schemas"]["NotificationCategory"];
+                cursor?: string;
+                done?: boolean;
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InboxNoticesResponse"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    inbox_read: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NotificationIdsRequest"];
+            };
+        };
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    inbox_reopen: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NotificationIdsRequest"];
+            };
+        };
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -2231,8 +2814,8 @@ export interface operations {
             /** @description Workspace logical projects */
             200: {
                 headers: {
-                    /** @description no-store */
-                    "Cache-Control"?: string;
+                    /** @description Start Workspace replay with resource_kind=project after this snapshot */
+                    "x-owlspace-replay-cursor"?: string;
                     [name: string]: unknown;
                 };
                 content: {

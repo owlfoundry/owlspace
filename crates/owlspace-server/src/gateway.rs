@@ -208,6 +208,17 @@ impl Sockets {
         &self,
         push: GatewayPushRequest,
     ) -> (StatusCode, Result<GatewayPushResponse, GatewayUnavailable>) {
+        if let GatewayPushRequest::Browser { epochs, hint, .. } = &push
+            && hint.scope == "inbox"
+            && (hint.seq.is_some() || epochs.as_ref().is_none_or(Vec::is_empty))
+        {
+            return (
+                StatusCode::BAD_REQUEST,
+                Err(GatewayUnavailable {
+                    reason: GatewayUnavailableReason::NotConnected,
+                }),
+            );
+        }
         let (targets, pending, stale) = self.targets(&push);
         let frame = match push {
             GatewayPushRequest::Machine { frame, .. } => serde_json::to_string(&frame),
@@ -291,6 +302,9 @@ pub(crate) fn internal_routes(sockets: Sockets, secret: &SecretValue) -> Router 
 
 async fn push(State(sockets): State<Sockets>, Json(body): Json<GatewayPushRequest>) -> Response {
     let (status, result) = sockets.push(body).await;
+    if status == StatusCode::BAD_REQUEST {
+        return status.into_response();
+    }
     match result {
         Ok(delivered) => (status, Json(delivered)).into_response(),
         Err(reason) => (status, Json(reason)).into_response(),

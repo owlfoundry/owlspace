@@ -1,5 +1,6 @@
 //! Core human authentication; extracts browser proof and fences credential use in PostgreSQL.
 
+mod feed;
 mod fleet;
 mod http;
 mod local;
@@ -54,6 +55,10 @@ pub enum AuthError {
     NotFound,
     #[error("invalid authentication request")]
     Invalid,
+    #[error("invalid cursor")]
+    InvalidCursor,
+    #[error("replay cursor expired")]
+    CursorExpired,
     #[error("credential already exists")]
     Conflict,
     #[error("rate limit exceeded")]
@@ -92,6 +97,8 @@ impl IntoResponse for AuthError {
             Self::Invalid | Self::Authority(A::Invalid(_)) => {
                 (StatusCode::BAD_REQUEST, "invalid_request")
             }
+            Self::InvalidCursor => (StatusCode::BAD_REQUEST, "invalid_cursor"),
+            Self::CursorExpired => (StatusCode::GONE, "cursor_expired"),
             Self::NotFound => (StatusCode::NOT_FOUND, "not_found"),
             Self::Conflict => (StatusCode::CONFLICT, "conflict"),
             Self::RateLimited => (StatusCode::TOO_MANY_REQUESTS, "rate_limited"),

@@ -109,13 +109,53 @@ impl GatewayClient {
             WHERE (organization_id, workspace_id) = ($1, $2) AND kind = 'browser' AND kick_requested_at IS NULL
             AND authority_expires_at > statement_timestamp() AND principal_id = ANY($3) AND state = 'open'")
             .bind(scope.organization_id).bind(scope.workspace_id).bind(&member_ids).fetch_all(pool).await?;
+        Ok(self.send_browser(scope, carriers, hint).await)
+    }
+
+    pub(crate) async fn invalidate_inbox(
+        &self,
+        pool: &PgPool,
+        scope: WorkspaceScope,
+        account: Uuid,
+    ) -> Result<usize, sqlx::Error> {
+        let carriers = sqlx::query_as(
+            "SELECT c.gateway_url, c.principal_id, c.connection_epoch FROM ws_connections c
+             JOIN bff_sessions s ON (s.id, s.account_id) = (c.bff_session_id, c.account_id)
+             WHERE (c.organization_id, c.workspace_id, c.account_id) = ($1, $2, $3)
+               AND c.kind = 'browser' AND c.state = 'open' AND c.kick_requested_at IS NULL
+               AND c.authority_expires_at > statement_timestamp()
+               AND s.revoked_at IS NULL AND s.expires_at > statement_timestamp()",
+        )
+        .bind(scope.organization_id)
+        .bind(scope.workspace_id)
+        .bind(account)
+        .fetch_all(pool)
+        .await?;
+        Ok(self
+            .send_browser(
+                scope,
+                carriers,
+                BrowserWsHint {
+                    scope: "inbox".into(),
+                    seq: None,
+                },
+            )
+            .await)
+    }
+
+    async fn send_browser(
+        &self,
+        scope: WorkspaceScope,
+        carriers: Vec<(String, String, i64)>,
+        hint: BrowserWsHint,
+    ) -> usize {
         let mut routes = HashMap::<String, (BTreeSet<String>, Vec<i64>)>::new();
         for (url, principal, epoch) in carriers {
             let (members, epochs) = routes.entry(url).or_default();
             members.insert(principal);
             epochs.push(epoch);
         }
-        Ok(stream::iter(routes)
+        stream::iter(routes)
             .map(|(url, (members, epochs))| {
                 let push = GatewayPushRequest::Browser {
                     workspace_id: scope.workspace_id.to_string(),
@@ -128,7 +168,7 @@ impl GatewayClient {
             .buffer_unordered(PARALLEL_ATTEMPTS)
             .filter(|result| std::future::ready(*result == Attempt::Delivered))
             .count()
-            .await)
+            .await
     }
 }
 
