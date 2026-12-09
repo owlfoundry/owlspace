@@ -468,16 +468,14 @@ pub(crate) async fn preferences(
     db: &mut PgConnection,
     account: Uuid,
 ) -> Result<NotificationPreferences, sqlx::Error> {
-    Ok(
-        sqlx::query_scalar::<_, sqlx::types::Json<NotificationPreferences>>(
-            "SELECT to_jsonb(p) FROM notification_preferences p WHERE p.account_id = $1",
-        )
-        .bind(account)
-        .fetch_optional(db)
-        .await?
-        .map(|row| row.0)
-        .unwrap_or_default(),
+    let sqlx::types::Json(preferences) = sqlx::query_scalar(
+        "SELECT to_jsonb(p) FROM notification_preferences p WHERE p.account_id = $1",
     )
+    .bind(account)
+    .fetch_optional(db)
+    .await?
+    .unwrap_or_default();
+    Ok(preferences)
 }
 
 pub(crate) async fn update_preferences(
