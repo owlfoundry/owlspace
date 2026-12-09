@@ -2,8 +2,11 @@
 
 pub mod auth;
 mod auth_openapi;
+pub mod fleet;
+mod fleet_openapi;
 
 use auth_openapi::BrowserProofSchemes;
+use fleet_openapi::FleetBearerSchemes;
 use serde::{Deserialize, Serialize};
 use utoipa::{
     Modify, OpenApi, ToSchema,
@@ -271,6 +274,30 @@ mod openapi_paths {
         auth_openapi::owlauth_start, auth_openapi::owlauth_callback,
         auth_openapi::mint_pat, auth_openapi::mint_code, auth_openapi::list_pat_credentials,
         auth_openapi::revoke_pat, auth_openapi::cancel_code,
+        fleet_openapi::issue_enrollment,
+        fleet_openapi::get_machine,
+        fleet_openapi::revoke_machine,
+        fleet_openapi::get_binding,
+        fleet_openapi::attach_machine,
+        fleet_openapi::detach_machine,
+        fleet_openapi::set_default_agent,
+        fleet_openapi::register_agent,
+        fleet_openapi::remove_agent,
+        fleet_openapi::replace_agent_credential,
+        fleet_openapi::revoke_agent,
+        fleet_openapi::get_agent_instructions,
+        fleet_openapi::set_agent_instructions,
+        fleet_openapi::get_machine_instructions,
+        fleet_openapi::set_machine_instructions,
+        fleet_openapi::grant_group_machine,
+        fleet_openapi::remove_group_machine,
+        fleet_openapi::get_workspace_instructions,
+        fleet_openapi::set_workspace_instructions,
+        fleet_openapi::get_project_directories,
+        fleet_openapi::list_workspace_projects,
+        fleet_openapi::create_project,
+        fleet_openapi::set_default_project,
+        fleet_openapi::set_project_mapping,
     ),
     modifiers(&BrowserProofSchemes),
     components(schemas(
@@ -294,7 +321,16 @@ pub struct BrowserOpenApi;
         title = "OwlSpace Machine API",
         description = "Machine and Agent HTTP contract."
     ),
-    paths(openapi_paths::machine_capabilities, auth_openapi::exchange_pat),
+    paths(
+        openapi_paths::machine_capabilities, auth_openapi::exchange_pat,
+        fleet_openapi::inspect_enrollment,
+        fleet_openapi::redeem_enrollment,
+        fleet_openapi::binding_snapshot,
+        fleet_openapi::binding_ack,
+        fleet_openapi::publish_directories,
+        fleet_openapi::agent_workspace_instructions,
+    ),
+    modifiers(&FleetBearerSchemes),
     components(schemas(
         TenancyMode,
         ApiCapability,
@@ -418,7 +454,23 @@ mod tests {
         assert_eq!(doc, machine_openapi_json());
         assert_eq!(doc["x-owlspace-plane"], "machine");
         let paths = doc["paths"].as_object().expect("paths object");
-        assert_eq!(paths.len(), 2);
+        assert!(
+            paths
+                .keys()
+                .all(|path| path.starts_with("/api/machine/v1/"))
+        );
+        assert_eq!(
+            paths["/api/machine/v1/bindings"]["get"]["security"][0],
+            serde_json::json!({"machine_bearer": []})
+        );
+        assert!(
+            paths["/api/machine/v1/organizations/{org}/workspaces/{workspace}/instructions"]["get"]
+                ["security"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|option| option.get("machine_bearer").is_none())
+        );
         assert!(paths.contains_key("/api/machine/v1/capabilities"));
         assert!(paths.contains_key("/api/machine/v1/pat-exchange"));
         assert_eq!(

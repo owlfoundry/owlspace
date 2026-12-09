@@ -1,0 +1,600 @@
+use axum::{
+    Json, Router,
+    extract::{DefaultBodyLimit, Path, State},
+    http::{HeaderMap, StatusCode, header},
+    response::{IntoResponse, Response},
+    routing::{delete, get, post, put},
+};
+use owlspace_types::fleet::{
+    AgentRegistrationRequest, DefaultAgentSelection, DefaultProjectSelection, EnrollmentInspection,
+    EnrollmentRedemption, EnrollmentRequest, Instructions, MachineBindingAck, ProjectDirectories,
+    ProjectMapping, WorkspaceProjectName,
+};
+use serde::Deserialize;
+use time::OffsetDateTime;
+use uuid::Uuid;
+
+use super::{Machine, bindings::InstructionTarget};
+use crate::{
+    auth::{AuthError, AuthService, BrowserMutation, Result, VerifiedSession, http::Source},
+    authority::WorkspaceScope,
+    record_next_wake_at,
+};
+
+#[derive(Deserialize)]
+struct OrgMachine {
+    org: Uuid,
+    machine: Uuid,
+}
+
+impl OrgMachine {
+    const fn machine(&self) -> Machine {
+        Machine {
+            organization_id: self.org,
+            id: self.machine,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct Workspace {
+    org: Uuid,
+    workspace: Uuid,
+}
+
+impl Workspace {
+    const fn scope(&self) -> WorkspaceScope {
+        WorkspaceScope {
+            organization_id: self.org,
+            workspace_id: self.workspace,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct Binding {
+    org: Uuid,
+    workspace: Uuid,
+    machine: Uuid,
+}
+
+impl Binding {
+    const fn scope(&self) -> WorkspaceScope {
+        WorkspaceScope {
+            organization_id: self.org,
+            workspace_id: self.workspace,
+        }
+    }
+    const fn machine(&self) -> Machine {
+        Machine {
+            organization_id: self.org,
+            id: self.machine,
+        }
+    }
+}
+
+impl AuthService {
+    pub(in crate::auth) fn browser_fleet_routes() -> Router<Self> {
+        let binding_routes = Router::new()
+            .route("/", get(get_binding).put(attach).delete(detach))
+            .route("/default-agent", put(set_default_agent))
+            .route("/agents", post(register_agent))
+            .route("/agents/{agent}", delete(remove_agent))
+            .route(
+                "/agents/{agent}/credential",
+                post(replace_agent).delete(revoke_agent),
+            )
+            .route(
+                "/agents/{agent}/instructions",
+                get(get_agent_instructions).put(set_agent_instructions),
+            )
+            .route(
+                "/instructions",
+                get(get_machine_instructions).put(set_machine_instructions),
+            )
+            .route("/project-directories", get(project_directories));
+        Router::new()
+            .route(
+                "/organizations/{org}/machine-enrollments",
+                post(issue_enrollment),
+            )
+            .route("/organizations/{org}/machines/{machine}", get(get_machine))
+            .route(
+                "/organizations/{org}/machines/{machine}/credential",
+                delete(revoke_machine),
+            )
+            .nest(
+                "/organizations/{org}/workspaces/{workspace}/machines/{machine}",
+                binding_routes,
+            )
+            .route(
+                "/organizations/{org}/workspaces/{workspace}/groups/{group}/machines/{machine}",
+                put(grant_group_machine).delete(remove_group_machine),
+            )
+            .route(
+                "/organizations/{org}/workspaces/{workspace}/instructions",
+                get(get_workspace_instructions).put(set_workspace_instructions),
+            )
+            .route(
+                "/organizations/{org}/workspaces/{workspace}/projects",
+                get(workspace_projects).post(create_project),
+            )
+            .route(
+                "/organizations/{org}/workspaces/{workspace}/default-project",
+                put(set_default_project),
+            )
+            .route(
+                "/organizations/{org}/workspaces/{workspace}/projects/{project}/machines/{machine}",
+                put(set_mapping),
+            )
+    }
+
+    pub(in crate::auth) fn machine_fleet_routes() -> Router<Self> {
+        Router::new()
+            .route(
+                "/api/machine/v1/enrollments/inspect",
+                post(inspect_enrollment),
+            )
+            .route(
+                "/api/machine/v1/enrollments/redeem",
+                post(redeem_enrollment),
+            )
+            .route("/api/machine/v1/bindings", get(bindings))
+            .route("/api/machine/v1/bindings/ack", post(ack_bindings))
+            .route(
+                "/api/machine/v1/project-directories",
+                put(publish_directories).layer(DefaultBodyLimit::max(600 * 1024)),
+            )
+            .route(
+                "/api/machine/v1/organizations/{org}/workspaces/{workspace}/instructions",
+                get(agent_workspace_instructions),
+            )
+    }
+}
+
+fn bearer(headers: &HeaderMap) -> Result<&str> {
+    let mut headers = headers.get_all(header::AUTHORIZATION).iter();
+    let (scheme, value) = headers
+        .next()
+        .and_then(|part| part.to_str().ok())
+        .and_then(|part| part.split_once(' '))
+        .ok_or(AuthError::Unauthorized)?;
+    if !scheme.eq_ignore_ascii_case("bearer") || value.is_empty() || headers.next().is_some() {
+        return Err(AuthError::Unauthorized);
+    }
+    Ok(value)
+}
+
+fn response(body: impl IntoResponse, wake: Option<OffsetDateTime>) -> Response {
+    let mut response = body.into_response();
+    if let Some(wake) = wake {
+        record_next_wake_at(&mut response, wake);
+    }
+    response
+}
+
+async fn issue_enrollment(
+    State(service): State<AuthService>,
+    BrowserMutation(session): BrowserMutation,
+    Path(org): Path<Uuid>,
+    Json(input): Json<EnrollmentRequest>,
+) -> Result<impl IntoResponse> {
+    let proof = service.step_up(&session).await?;
+    Ok((
+        StatusCode::CREATED,
+        Json(
+            service
+                .issue_enrollment(&session, &proof, org, input)
+                .await?,
+        ),
+    ))
+}
+
+async fn inspect_enrollment(
+    State(service): State<AuthService>,
+    Source(source): Source,
+    Json(input): Json<EnrollmentInspection>,
+) -> Result<impl IntoResponse> {
+    service.limiter.check("enrollment.inspect", source, 30)?;
+    Ok(Json(service.inspect_enrollment(&input.code).await?))
+}
+
+async fn redeem_enrollment(
+    State(service): State<AuthService>,
+    Source(source): Source,
+    Json(input): Json<EnrollmentRedemption>,
+) -> Result<Response> {
+    service.limiter.check("enrollment.redeem", source, 15)?;
+    let (body, wake) = service.redeem_enrollment(input).await?;
+    Ok(response((StatusCode::CREATED, Json(body)), wake))
+}
+
+async fn get_machine(
+    State(service): State<AuthService>,
+    session: VerifiedSession,
+    Path(path): Path<OrgMachine>,
+) -> Result<impl IntoResponse> {
+    Ok(Json(
+        service
+            .machine_registration(&session, path.machine())
+            .await?,
+    ))
+}
+
+async fn revoke_machine(
+    State(service): State<AuthService>,
+    BrowserMutation(session): BrowserMutation,
+    Path(path): Path<OrgMachine>,
+) -> Result<StatusCode> {
+    service.revoke_machine(&session, path.machine()).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn get_binding(
+    State(service): State<AuthService>,
+    session: VerifiedSession,
+    Path(path): Path<Binding>,
+) -> Result<impl IntoResponse> {
+    Ok(Json(
+        service
+            .workspace_machine(&session, path.scope(), path.machine)
+            .await?,
+    ))
+}
+
+async fn attach(
+    State(service): State<AuthService>,
+    BrowserMutation(session): BrowserMutation,
+    Path(path): Path<Binding>,
+) -> Result<Response> {
+    let wake = service
+        .change_attachment(&session, path.scope(), path.machine(), true)
+        .await?;
+    Ok(response(StatusCode::NO_CONTENT, wake))
+}
+
+async fn detach(
+    State(service): State<AuthService>,
+    BrowserMutation(session): BrowserMutation,
+    Path(path): Path<Binding>,
+) -> Result<Response> {
+    let wake = service
+        .change_attachment(&session, path.scope(), path.machine(), false)
+        .await?;
+    Ok(response(StatusCode::NO_CONTENT, wake))
+}
+
+async fn set_default_agent(
+    State(service): State<AuthService>,
+    BrowserMutation(session): BrowserMutation,
+    Path(path): Path<Binding>,
+    Json(input): Json<DefaultAgentSelection>,
+) -> Result<Response> {
+    let wake = service
+        .change_default_agent(
+            &session,
+            path.scope(),
+            path.machine(),
+            input.default_agent_id,
+        )
+        .await?;
+    Ok(response(StatusCode::NO_CONTENT, wake))
+}
+
+async fn register_agent(
+    State(service): State<AuthService>,
+    BrowserMutation(session): BrowserMutation,
+    Path(path): Path<Binding>,
+    Json(input): Json<AgentRegistrationRequest>,
+) -> Result<impl IntoResponse> {
+    let proof = service.step_up(&session).await?;
+    Ok((
+        StatusCode::CREATED,
+        Json(
+            service
+                .issue_agent(&session, &proof, path.scope(), path.machine, input)
+                .await?,
+        ),
+    ))
+}
+
+async fn replace_agent(
+    State(service): State<AuthService>,
+    BrowserMutation(session): BrowserMutation,
+    Path((org, workspace, machine, agent)): Path<(Uuid, Uuid, Uuid, Uuid)>,
+) -> Result<impl IntoResponse> {
+    let path = Binding {
+        org,
+        workspace,
+        machine,
+    };
+    let proof = service.step_up(&session).await?;
+    Ok((
+        StatusCode::CREATED,
+        Json(
+            service
+                .replace_agent(&session, &proof, path.scope(), path.machine(), agent)
+                .await?,
+        ),
+    ))
+}
+
+async fn revoke_agent(
+    State(service): State<AuthService>,
+    BrowserMutation(session): BrowserMutation,
+    Path((org, workspace, machine, agent)): Path<(Uuid, Uuid, Uuid, Uuid)>,
+) -> Result<Response> {
+    let path = Binding {
+        org,
+        workspace,
+        machine,
+    };
+    Ok(response(
+        StatusCode::NO_CONTENT,
+        service
+            .retire_agent(&session, path.scope(), path.machine(), agent, false)
+            .await?,
+    ))
+}
+
+async fn remove_agent(
+    State(service): State<AuthService>,
+    BrowserMutation(session): BrowserMutation,
+    Path((org, workspace, machine, agent)): Path<(Uuid, Uuid, Uuid, Uuid)>,
+) -> Result<Response> {
+    let path = Binding {
+        org,
+        workspace,
+        machine,
+    };
+    Ok(response(
+        StatusCode::NO_CONTENT,
+        service
+            .retire_agent(&session, path.scope(), path.machine(), agent, true)
+            .await?,
+    ))
+}
+
+async fn grant_group_machine(
+    State(service): State<AuthService>,
+    BrowserMutation(session): BrowserMutation,
+    Path((org, workspace, group, machine)): Path<(Uuid, Uuid, Uuid, Uuid)>,
+) -> Result<StatusCode> {
+    service
+        .change_group_machine(
+            &session,
+            Workspace { org, workspace }.scope(),
+            machine,
+            group,
+            true,
+        )
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn remove_group_machine(
+    State(service): State<AuthService>,
+    BrowserMutation(session): BrowserMutation,
+    Path((org, workspace, group, machine)): Path<(Uuid, Uuid, Uuid, Uuid)>,
+) -> Result<StatusCode> {
+    service
+        .change_group_machine(
+            &session,
+            Workspace { org, workspace }.scope(),
+            machine,
+            group,
+            false,
+        )
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn get_workspace_instructions(
+    State(service): State<AuthService>,
+    session: VerifiedSession,
+    Path(path): Path<Workspace>,
+) -> Result<impl IntoResponse> {
+    Ok(Json(
+        service
+            .workspace_instructions(path.scope(), Some(&session), None)
+            .await?,
+    ))
+}
+
+async fn agent_workspace_instructions(
+    State(service): State<AuthService>,
+    Path(path): Path<Workspace>,
+    headers: HeaderMap,
+) -> Result<impl IntoResponse> {
+    Ok(Json(
+        service
+            .workspace_instructions(path.scope(), None, Some(bearer(&headers)?))
+            .await?,
+    ))
+}
+
+async fn get_machine_instructions(
+    State(service): State<AuthService>,
+    session: VerifiedSession,
+    Path(path): Path<Binding>,
+) -> Result<impl IntoResponse> {
+    Ok(Json(
+        service
+            .fleet_instructions(&session, path.scope(), path.machine, None)
+            .await?,
+    ))
+}
+
+async fn get_agent_instructions(
+    State(service): State<AuthService>,
+    session: VerifiedSession,
+    Path((org, workspace, machine, agent)): Path<(Uuid, Uuid, Uuid, Uuid)>,
+) -> Result<impl IntoResponse> {
+    Ok(Json(
+        service
+            .fleet_instructions(
+                &session,
+                Workspace { org, workspace }.scope(),
+                machine,
+                Some(agent),
+            )
+            .await?,
+    ))
+}
+
+async fn set_workspace_instructions(
+    State(service): State<AuthService>,
+    BrowserMutation(session): BrowserMutation,
+    Path(path): Path<Workspace>,
+    Json(input): Json<Instructions>,
+) -> Result<StatusCode> {
+    service
+        .set_instructions(
+            &session,
+            path.scope(),
+            InstructionTarget::Workspace,
+            &input.instructions,
+        )
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn set_machine_instructions(
+    State(service): State<AuthService>,
+    BrowserMutation(session): BrowserMutation,
+    Path(path): Path<Binding>,
+    Json(input): Json<Instructions>,
+) -> Result<StatusCode> {
+    service
+        .set_instructions(
+            &session,
+            path.scope(),
+            InstructionTarget::Machine(path.machine),
+            &input.instructions,
+        )
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn set_agent_instructions(
+    State(service): State<AuthService>,
+    BrowserMutation(session): BrowserMutation,
+    Path((org, workspace, machine, agent)): Path<(Uuid, Uuid, Uuid, Uuid)>,
+    Json(input): Json<Instructions>,
+) -> Result<StatusCode> {
+    service
+        .set_instructions(
+            &session,
+            Workspace { org, workspace }.scope(),
+            InstructionTarget::Agent(machine, agent),
+            &input.instructions,
+        )
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn bindings(
+    State(service): State<AuthService>,
+    headers: HeaderMap,
+) -> Result<impl IntoResponse> {
+    Ok(Json(service.binding_snapshot(bearer(&headers)?).await?))
+}
+
+async fn ack_bindings(
+    State(service): State<AuthService>,
+    headers: HeaderMap,
+    Json(input): Json<MachineBindingAck>,
+) -> Result<StatusCode> {
+    service
+        .binding_ack(bearer(&headers)?, input.binding_version)
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn publish_directories(
+    State(service): State<AuthService>,
+    headers: HeaderMap,
+    Json(input): Json<ProjectDirectories>,
+) -> Result<StatusCode> {
+    service
+        .publish_directories(bearer(&headers)?, input)
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn project_directories(
+    State(service): State<AuthService>,
+    session: VerifiedSession,
+    Path(path): Path<Binding>,
+) -> Result<impl IntoResponse> {
+    Ok(Json(
+        service
+            .project_directories(&session, path.scope(), path.machine)
+            .await?,
+    ))
+}
+
+async fn workspace_projects(
+    State(service): State<AuthService>,
+    session: VerifiedSession,
+    Path(path): Path<Workspace>,
+) -> Result<impl IntoResponse> {
+    Ok(Json(
+        service.workspace_projects(&session, path.scope()).await?,
+    ))
+}
+
+async fn create_project(
+    State(service): State<AuthService>,
+    BrowserMutation(session): BrowserMutation,
+    Path(path): Path<Workspace>,
+    Json(input): Json<WorkspaceProjectName>,
+) -> Result<impl IntoResponse> {
+    Ok((
+        StatusCode::CREATED,
+        Json(
+            service
+                .create_project(&session, path.scope(), &input.name)
+                .await?,
+        ),
+    ))
+}
+
+async fn set_default_project(
+    State(service): State<AuthService>,
+    BrowserMutation(session): BrowserMutation,
+    Path(path): Path<Workspace>,
+    Json(input): Json<DefaultProjectSelection>,
+) -> Result<Response> {
+    Ok(response(
+        StatusCode::NO_CONTENT,
+        service
+            .set_default_project(&session, path.scope(), input.default_project_id)
+            .await?,
+    ))
+}
+
+async fn set_mapping(
+    State(service): State<AuthService>,
+    BrowserMutation(session): BrowserMutation,
+    Path((org, workspace, project, machine)): Path<(Uuid, Uuid, Uuid, Uuid)>,
+    Json(input): Json<ProjectMapping>,
+) -> Result<Response> {
+    let path = Binding {
+        org,
+        workspace,
+        machine,
+    };
+    Ok(response(
+        StatusCode::NO_CONTENT,
+        service
+            .set_mapping(
+                &session,
+                path.scope(),
+                path.machine(),
+                project,
+                input.path.as_deref(),
+            )
+            .await?,
+    ))
+}

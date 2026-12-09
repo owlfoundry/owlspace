@@ -4,7 +4,7 @@ use uuid::Uuid;
 
 use super::{
     AuthorityError, DefaultAccess, HumanCaller, OrgRole, Result, StepUp, WorkspaceRole,
-    WorkspaceScope,
+    WorkspaceScope, lock_accounts, lock_workspace,
 };
 
 // Both human and PAT admission use the same Workspace facts and evaluator.
@@ -27,6 +27,8 @@ pub(crate) use workspace_authority_sql;
 #[derive(Clone, Copy, Debug)]
 pub enum OrgAction {
     Discover,
+    IssueEnrollment,
+    RedeemEnrollment,
     ReadUsage,
     ManageWorkspaces,
     DeleteWorkspace,
@@ -42,10 +44,19 @@ pub enum WorkspaceAction {
     Discover,
     Read,
     Write,
+    AutomationWrite,
+    FleetCleanup,
     ManageMembers,
     ManagePolicy,
     MintInvite(WorkspaceRole),
     RevokeInvite,
+}
+
+/// Select an explicit Agent or resolve the default on the same Workspace binding.
+#[derive(Clone, Copy, Debug)]
+pub struct DispatchAction {
+    pub machine_id: Uuid,
+    pub agent_id: Option<Uuid>,
 }
 
 /// Live human authority returned by the central evaluator for this transaction.
@@ -93,6 +104,8 @@ impl Authorizer {
         let role = self.org_role(tx, caller.account_id, org).await?;
         let (minimum, step_up) = match action {
             OrgAction::Discover => (OrgRole::Viewer, false),
+            OrgAction::IssueEnrollment => (OrgRole::Member, true),
+            OrgAction::RedeemEnrollment => (OrgRole::Member, false),
             OrgAction::DeleteWorkspace => (OrgRole::Admin, true),
             OrgAction::ChangeOwner => (OrgRole::Owner, true),
             OrgAction::MintInvite(WorkspaceRole::Admin) => (OrgRole::Owner, false),
@@ -133,6 +146,84 @@ impl Authorizer {
                 .await?
                 .ok_or(AuthorityError::Denied)?;
         admission.authorize(caller.account_id, action)
+    }
+
+    /// Lock the caller, target owner, and Workspace, then resolve an authorized dispatch target.
+    /// Delivery and claim also check the selected Agent's purpose and operation fences.
+    /// # Errors
+    /// Rejects missing grants, inactive bindings and Agents, or insufficient authority.
+    pub async fn dispatch(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        caller: HumanCaller,
+        scope: WorkspaceScope,
+        action: DispatchAction,
+    ) -> Result<Uuid> {
+        let owner = dispatch_target_owner(tx, scope, action.machine_id).await?;
+        lock_accounts(tx, &[caller.account_id, owner]).await?;
+        lock_workspace(tx, scope).await?;
+        self.dispatch_locked(tx, caller, scope, action).await
+    }
+
+    // The requesting and target owner accounts and the Workspace are locked by the caller.
+    pub(crate) async fn dispatch_locked(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        caller: HumanCaller,
+        scope: WorkspaceScope,
+        action: DispatchAction,
+    ) -> Result<Uuid> {
+        let actor = self
+            .workspace(tx, caller, scope, WorkspaceAction::Write)
+            .await?;
+        self.check_dispatch_group(tx, scope, actor.principal_id, action.machine_id)
+            .await?;
+        let (agent_id, owner): (Uuid, Uuid) = sqlx::query_as("SELECT a.id, a.owner_account_id FROM workspace_machines b
+            JOIN agents a ON (a.organization_id, a.workspace_id, a.machine_id, a.id) =
+                (b.organization_id, b.workspace_id, b.machine_id, COALESCE($4, b.default_agent_id))
+            WHERE (b.organization_id, b.workspace_id, b.machine_id) = ($1, $2, $3)
+              AND b.detached_at IS NULL AND a.removed_at IS NULL
+              AND EXISTS (SELECT 1 FROM agent_credentials c WHERE
+                  (c.organization_id, c.workspace_id, c.agent_id, c.credential_version) = (a.organization_id, a.workspace_id, a.id, a.credential_version)
+                  AND c.revoked_at IS NULL)")
+            .bind(scope.organization_id).bind(scope.workspace_id).bind(action.machine_id).bind(action.agent_id)
+            .fetch_optional(&mut **tx).await?.ok_or(AuthorityError::Denied)?;
+        self.agent_owner(tx, scope, owner, WorkspaceAction::Write)
+            .await?;
+        Ok(agent_id)
+    }
+
+    // Agent authority is capped by the same live Workspace policy as its human owner.
+    // A local Member principal is optional; Organization viewers can never own Agents.
+    pub(crate) async fn agent_owner(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        scope: WorkspaceScope,
+        owner: Uuid,
+        action: WorkspaceAction,
+    ) -> Result<AuthorizedHuman> {
+        let caller = HumanCaller {
+            account_id: owner,
+            step_up: StepUp::Absent,
+        };
+        let owner = self.workspace(tx, caller, scope, action).await?;
+        if owner.organization_role < OrgRole::Member {
+            return Err(AuthorityError::Denied);
+        }
+        Ok(owner)
+    }
+
+    pub(crate) async fn check_dispatch_group(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        scope: WorkspaceScope,
+        principal: Option<Uuid>,
+        machine: Uuid,
+    ) -> Result<()> {
+        if !group_machine_grant(tx, scope, principal, machine).await? {
+            return Err(AuthorityError::Denied);
+        }
+        Ok(())
     }
 
     pub(crate) const fn single_organization(self) -> bool {
@@ -176,7 +267,9 @@ impl WorkspaceAdmission {
         if !active
             && matches!(
                 action,
-                WorkspaceAction::Write | WorkspaceAction::MintInvite(_)
+                WorkspaceAction::Write
+                    | WorkspaceAction::AutomationWrite
+                    | WorkspaceAction::MintInvite(_)
             )
         {
             return Err(AuthorityError::Denied);
@@ -199,7 +292,10 @@ impl WorkspaceAdmission {
             match action {
                 WorkspaceAction::Discover | WorkspaceAction::Read
                     if effective >= DefaultAccess::Read => {}
-                WorkspaceAction::Write if effective == DefaultAccess::Write => {}
+                WorkspaceAction::Write
+                | WorkspaceAction::AutomationWrite
+                | WorkspaceAction::FleetCleanup
+                    if effective == DefaultAccess::Write => {}
                 _ => return Err(AuthorityError::Denied),
             }
         }
@@ -209,6 +305,41 @@ impl WorkspaceAdmission {
             organization_role: org_role,
         })
     }
+}
+
+pub(crate) async fn dispatch_target_owner(
+    db: &mut PgConnection,
+    scope: WorkspaceScope,
+    machine: Uuid,
+) -> Result<Uuid> {
+    sqlx::query_scalar(
+        "SELECT owner_account_id FROM machines WHERE (organization_id, id) = ($1, $2)",
+    )
+    .bind(scope.organization_id)
+    .bind(machine)
+    .fetch_optional(db)
+    .await?
+    .ok_or(AuthorityError::Denied)
+}
+
+pub(crate) async fn group_machine_grant(
+    db: &mut PgConnection,
+    scope: WorkspaceScope,
+    principal: Option<Uuid>,
+    machine: Uuid,
+) -> Result<bool> {
+    // Explicit Members and Agents follow their recorded Group membership. Humans with
+    // baseline access only use the default Group when the Workspace is open.
+    Ok(sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM group_machines gm
+        JOIN groups g ON (g.organization_id, g.workspace_id, g.id) = (gm.organization_id, gm.workspace_id, gm.group_id)
+        JOIN workspaces w ON (w.organization_id, w.id) = (gm.organization_id, gm.workspace_id)
+        JOIN workspace_machines b ON (b.organization_id, b.workspace_id, b.machine_id) = (gm.organization_id, gm.workspace_id, gm.machine_id)
+        LEFT JOIN group_principals gp ON (gp.organization_id, gp.workspace_id, gp.group_id, gp.principal_id) =
+            (gm.organization_id, gm.workspace_id, gm.group_id, $4)
+        WHERE (gm.organization_id, gm.workspace_id, gm.machine_id) = ($1, $2, $3) AND b.detached_at IS NULL
+          AND ((gp.principal_id IS NOT NULL AND (NOT gm.automatic OR w.default_access = 'write'))
+            OR ($4::uuid IS NULL AND w.default_access = 'write' AND g.name = 'default')))")
+        .bind(scope.organization_id).bind(scope.workspace_id).bind(machine).bind(principal).fetch_one(db).await?)
 }
 
 fn require_step_up(caller: HumanCaller) -> Result<()> {

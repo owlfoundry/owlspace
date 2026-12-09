@@ -112,7 +112,7 @@ impl FromRequestParts<AuthService> for SetupPending {
 
 // The socket address comes from Axum's listener, not forwarding headers.
 // In-process routers have a deterministic fallback local to this service.
-struct Source(super::rate_limit::Key);
+pub(super) struct Source(pub(super) super::rate_limit::Key);
 
 impl<S: Send + Sync> FromRequestParts<S> for Source {
     type Rejection = std::convert::Infallible;
@@ -144,8 +144,10 @@ impl AuthService {
                 delete(cancel_code),
             )
             .route("/pats", post(mint_pat))
-            .route("/pat-exchange-codes", post(mint_code));
-        let mut routes = Router::new().route("/api/machine/v1/pat-exchange", post(exchange_pat));
+            .route("/pat-exchange-codes", post(mint_code))
+            .merge(Self::browser_fleet_routes());
+        let mut routes =
+            Self::machine_fleet_routes().route("/api/machine/v1/pat-exchange", post(exchange_pat));
         if self.local_enabled {
             browser = browser
                 .route("/setup", get(setup_available))

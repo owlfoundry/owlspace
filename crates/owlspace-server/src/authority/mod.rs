@@ -5,8 +5,14 @@
 
 use std::{future::Future, pin::Pin, sync::Arc};
 
-pub use authorize::{AuthorizedHuman, Authorizer, OrgAction, WorkspaceAction};
-pub(crate) use authorize::{WorkspaceAdmission, workspace_authority_sql};
+pub use authorize::{AuthorizedHuman, Authorizer, DispatchAction, OrgAction, WorkspaceAction};
+pub(crate) use authorize::{
+    WorkspaceAdmission, dispatch_target_owner, group_machine_grant, workspace_authority_sql,
+};
+pub(crate) use fleet::{
+    bump_machine_bindings, bump_workspace_bindings, detach_binding, mark_agents_removed,
+    revoke_agents,
+};
 pub use invites::{InviteBounds, InviteMint, InviteRedemption, MintedInvite};
 pub use membership::{GroupChange, WorkspaceLifecycle};
 use owlspace_types::TenancyMode;
@@ -117,10 +123,11 @@ text_enum! {
 }
 
 mod authorize;
+mod fleet;
 mod invites;
 mod membership;
 pub(crate) use membership::{ensure_other_org_owner, org_role, put_org_member};
-mod records;
+pub(crate) mod records;
 
 /// Future returned by a transaction-local policy or lifecycle hook.
 pub type AuthorityFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T>> + Send + 'a>>;

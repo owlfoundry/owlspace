@@ -16,6 +16,11 @@ pub(super) async fn prune(pool: &PgPool, batch_size: u32) -> Result<u64, sqlx::E
             WHERE refresh_deadline IS NOT NULL AND refresh_deadline <= (SELECT clock_timestamp())
             ORDER BY refresh_deadline ASC LIMIT $1 FOR UPDATE SKIP LOCKED
         ) DELETE FROM bff_sessions s USING expired WHERE s.id = expired.id",
+        "WITH expired AS (
+            SELECT organization_id, id FROM enrollments WHERE expires_at <= (SELECT clock_timestamp())
+            ORDER BY expires_at ASC LIMIT $1 FOR UPDATE SKIP LOCKED
+        ) DELETE FROM enrollments e USING expired
+          WHERE (e.organization_id, e.id) = (expired.organization_id, expired.id)",
         // No surrogate key: use the physical row locator within this one statement only.
         "WITH expired AS (
             SELECT ctid FROM idempotency_records WHERE expires_at <= (SELECT clock_timestamp())

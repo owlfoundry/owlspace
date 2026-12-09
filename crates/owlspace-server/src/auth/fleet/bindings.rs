@@ -1,0 +1,474 @@
+use owlspace_types::fleet::{
+    AgentPresence, AgentRegistration, Instructions, MachineBinding, MachineBindingSnapshot,
+    MachineKind, WorkspaceMachine,
+};
+use sqlx::{PgConnection, Postgres, Transaction, types::Json};
+use time::OffsetDateTime;
+use uuid::Uuid;
+
+use super::{Machine, MachineKindExt, attached, bump_bindings, check_text, denied};
+use crate::{
+    auth::{AuthError, AuthService, Result, VerifiedSession},
+    authority::{
+        AuthorityError, AuthorizedHuman, InviteScope, OrgRole, WorkspaceAction, WorkspaceScope,
+        group_machine_grant, lock_workspace,
+        records::{AuditOutcome, audit},
+    },
+};
+
+pub(super) async fn attach(db: &mut PgConnection, scope: WorkspaceScope, id: Uuid) -> Result<bool> {
+    let changed = sqlx::query("INSERT INTO workspace_machines (organization_id, workspace_id, machine_id) VALUES ($1, $2, $3)
+        ON CONFLICT (organization_id, workspace_id, machine_id) DO UPDATE SET detached_at = NULL, instructions = ''
+        WHERE workspace_machines.detached_at IS NOT NULL")
+        .bind(scope.organization_id).bind(scope.workspace_id).bind(id).execute(&mut *db).await?.rows_affected() != 0;
+    if changed {
+        // An automatic grant follows the live Workspace policy. Admins can remove it or replace it
+        // with an explicit grant that survives a change to `read` or `none`.
+        sqlx::query("INSERT INTO group_machines (organization_id, workspace_id, group_id, machine_id, automatic)
+            SELECT organization_id, workspace_id, id, $3, true FROM groups
+            WHERE (organization_id, workspace_id) = ($1, $2) AND name = 'default'")
+            .bind(scope.organization_id).bind(scope.workspace_id).bind(id).execute(db).await?;
+    }
+    Ok(changed)
+}
+
+impl AuthService {
+    pub(super) async fn change_attachment(
+        &self,
+        session: &VerifiedSession,
+        scope: WorkspaceScope,
+        machine: Machine,
+        should_attach: bool,
+    ) -> Result<Option<OffsetDateTime>> {
+        let mut tx = self.begin().await?;
+        let (caller, role) = self.fleet_session(&mut tx, session, None, machine).await?;
+        let actor = if should_attach {
+            self.lock_write_workspace(&mut tx, caller, scope, WorkspaceAction::Write)
+                .await?
+        } else {
+            lock_workspace(&mut tx, scope).await?;
+            self.authority
+                .authorizer()
+                .workspace(&mut tx, caller, scope, WorkspaceAction::FleetCleanup)
+                .await?
+        };
+        let owner = self
+            .lock_owned_machine(&mut tx, machine, caller, role)
+            .await?
+            .owner_account_id;
+        let changed = if should_attach {
+            if owner != caller.account_id {
+                return Err(denied());
+            }
+            attach(&mut tx, scope, machine.id).await?
+        } else {
+            crate::authority::detach_binding(&mut tx, scope, machine.id).await?
+        };
+        let wake = if changed {
+            let operation = if should_attach {
+                "machine.attach"
+            } else {
+                "machine.detach"
+            };
+            audit(
+                &mut tx,
+                InviteScope::Workspace(scope),
+                actor,
+                machine.id,
+                AuditOutcome::Fleet(operation),
+            )
+            .await?;
+            Some(bump_bindings(&mut tx, machine).await?)
+        } else {
+            None
+        };
+        tx.commit().await?;
+        Ok(wake)
+    }
+
+    pub(super) async fn change_default_agent(
+        &self,
+        session: &VerifiedSession,
+        scope: WorkspaceScope,
+        machine: Machine,
+        agent: Option<Uuid>,
+    ) -> Result<Option<OffsetDateTime>> {
+        let mut tx = self.begin().await?;
+        let (caller, role) = self.fleet_session(&mut tx, session, None, machine).await?;
+        let actor = self
+            .lock_write_workspace(&mut tx, caller, scope, WorkspaceAction::Write)
+            .await?;
+        self.lock_owned_machine(&mut tx, machine, caller, role)
+            .await?;
+        attached(&mut tx, scope, machine.id).await?;
+        if let Some(agent) = agent {
+            let live: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM agents
+                WHERE (organization_id, workspace_id, machine_id, id) = ($1, $2, $3, $4) AND removed_at IS NULL)")
+                .bind(scope.organization_id).bind(scope.workspace_id).bind(machine.id).bind(agent).fetch_one(&mut *tx).await?;
+            if !live {
+                return Err(AuthError::NotFound);
+            }
+        }
+        let changed = sqlx::query("UPDATE workspace_machines SET default_agent_id = $4
+            WHERE (organization_id, workspace_id, machine_id) = ($1, $2, $3) AND default_agent_id IS DISTINCT FROM $4")
+            .bind(scope.organization_id).bind(scope.workspace_id).bind(machine.id).bind(agent).execute(&mut *tx).await?.rows_affected() != 0;
+        let wake = if changed {
+            audit(
+                &mut tx,
+                InviteScope::Workspace(scope),
+                actor,
+                machine.id,
+                AuditOutcome::Fleet("machine.default_agent.set"),
+            )
+            .await?;
+            Some(bump_bindings(&mut tx, machine).await?)
+        } else {
+            None
+        };
+        tx.commit().await?;
+        Ok(wake)
+    }
+
+    pub(super) async fn change_group_machine(
+        &self,
+        session: &VerifiedSession,
+        scope: WorkspaceScope,
+        machine: Uuid,
+        group: Uuid,
+        grant: bool,
+    ) -> Result<()> {
+        let mut tx = self.begin().await?;
+        let caller = self
+            .fence_organization(
+                &mut tx,
+                session,
+                None,
+                scope.organization_id,
+                OrgRole::Member,
+            )
+            .await?;
+        let actor = if grant {
+            self.lock_write_workspace(&mut tx, caller, scope, WorkspaceAction::ManagePolicy)
+                .await?
+        } else {
+            lock_workspace(&mut tx, scope).await?;
+            self.authority
+                .authorizer()
+                .workspace(&mut tx, caller, scope, WorkspaceAction::ManagePolicy)
+                .await?
+        };
+        attached(&mut tx, scope, machine).await?;
+        let changed = if grant {
+            let exists: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM groups WHERE (organization_id, workspace_id, id) = ($1, $2, $3))")
+                .bind(scope.organization_id).bind(scope.workspace_id).bind(group).fetch_one(&mut *tx).await?;
+            if !exists { return Err(AuthError::NotFound); }
+            sqlx::query("INSERT INTO group_machines (organization_id, workspace_id, group_id, machine_id) VALUES ($1, $2, $3, $4)
+                ON CONFLICT (organization_id, workspace_id, group_id, machine_id) DO UPDATE SET automatic = false WHERE group_machines.automatic")
+        } else {
+            sqlx::query("DELETE FROM group_machines WHERE (organization_id, workspace_id, group_id, machine_id) = ($1, $2, $3, $4)")
+        }.bind(scope.organization_id).bind(scope.workspace_id).bind(group).bind(machine).execute(&mut *tx).await?.rows_affected() != 0;
+        if changed {
+            let operation = if grant {
+                "group.machine.grant"
+            } else {
+                "group.machine.remove"
+            };
+            audit(
+                &mut tx,
+                InviteScope::Workspace(scope),
+                actor,
+                machine,
+                AuditOutcome::Fleet(operation),
+            )
+            .await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
+    pub(super) async fn binding_snapshot(&self, bearer: &str) -> Result<MachineBindingSnapshot> {
+        let mut tx = self.begin_read().await?;
+        let machine = self.read_machine_credential(&mut tx, bearer).await?;
+        let (binding_version, Json(bindings)): (i64, Json<Vec<MachineBinding>>) = sqlx::query_as("SELECT m.binding_version,
+            COALESCE((SELECT jsonb_agg(jsonb_build_object(
+                'workspace_id', b.workspace_id, 'default_agent_id', b.default_agent_id,
+                'default_project', CASE WHEN p.id IS NULL THEN NULL ELSE jsonb_build_object('project_id', p.id, 'name', p.name) END,
+                'project_mappings', COALESCE((SELECT jsonb_agg(jsonb_build_object(
+                    'project', jsonb_build_object('project_id', mp.id, 'name', mp.name), 'path', mm.path) ORDER BY mp.id)
+                    FROM workspace_project_machines mm JOIN workspace_projects mp
+                      ON (mp.organization_id, mp.workspace_id, mp.id) = (mm.organization_id, mm.workspace_id, mm.project_id)
+                    WHERE (mm.organization_id, mm.workspace_id, mm.machine_id) = (b.organization_id, b.workspace_id, b.machine_id)), '[]'::jsonb)
+                ) ORDER BY b.workspace_id)
+                FROM workspace_machines b
+                JOIN workspaces w ON (w.organization_id, w.id) = (b.organization_id, b.workspace_id)
+                LEFT JOIN workspace_projects p ON (p.organization_id, p.workspace_id, p.id) = (w.organization_id, w.id, w.default_project_id)
+                WHERE (b.organization_id, b.machine_id) = (m.organization_id, m.id) AND b.detached_at IS NULL AND w.status <> 'deleted'), '[]'::jsonb)
+            FROM machines m WHERE (m.organization_id, m.id) = ($1, $2)")
+            .bind(machine.organization_id).bind(machine.id).fetch_one(&mut *tx).await?;
+        tx.commit().await?;
+        Ok(MachineBindingSnapshot {
+            organization_id: machine.organization_id,
+            machine_id: machine.id,
+            binding_version,
+            bindings,
+        })
+    }
+
+    pub(super) async fn binding_ack(&self, bearer: &str, version: i64) -> Result<()> {
+        if version < 0 {
+            return Err(AuthError::Invalid);
+        }
+        let mut tx = self.begin().await?;
+        let machine = self.fence_machine_credential(&mut tx, bearer).await?;
+        let result = sqlx::query(
+            "UPDATE machines SET acked_binding_version = GREATEST(acked_binding_version, $3),
+            binding_retry_at = CASE WHEN binding_version = $3 THEN NULL ELSE binding_retry_at END
+            WHERE (organization_id, id) = ($1, $2) AND $3 <= binding_version",
+        )
+        .bind(machine.organization_id)
+        .bind(machine.id)
+        .bind(version)
+        .execute(&mut *tx)
+        .await?;
+        if result.rows_affected() == 0 {
+            return Err(AuthError::Conflict);
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
+    pub(super) async fn fleet_read(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        session: &VerifiedSession,
+        scope: WorkspaceScope,
+        id: Uuid,
+    ) -> Result<AuthorizedHuman> {
+        let caller = self.recheck_caller(tx, session, None).await?;
+        let authorizer = self.authority.authorizer();
+        let actor = authorizer
+            .workspace(tx, caller, scope, WorkspaceAction::Read)
+            .await?;
+        attached(tx, scope, id).await?;
+        let owner: Uuid = sqlx::query_scalar(
+            "SELECT owner_account_id FROM machines WHERE (organization_id, id) = ($1, $2)",
+        )
+        .bind(scope.organization_id)
+        .bind(id)
+        .fetch_one(&mut **tx)
+        .await?;
+        if owner == caller.account_id || actor.organization_role >= OrgRole::Admin {
+            return Ok(actor);
+        }
+        if group_machine_grant(tx, scope, actor.principal_id, id).await? {
+            return Ok(actor);
+        }
+        authorizer
+            .workspace(tx, caller, scope, WorkspaceAction::ManagePolicy)
+            .await?;
+        Ok(actor)
+    }
+
+    pub(super) async fn workspace_machine(
+        &self,
+        session: &VerifiedSession,
+        scope: WorkspaceScope,
+        id: Uuid,
+    ) -> Result<WorkspaceMachine> {
+        let mut tx = self.begin_read().await?;
+        self.fleet_read(&mut tx, session, scope, id).await?;
+        let (name, kind, default_agent_id, owner): (String, String, Option<Uuid>, Uuid) = sqlx::query_as("SELECT m.name, m.kind, b.default_agent_id, m.owner_account_id
+            FROM workspace_machines b JOIN machines m ON (m.organization_id, m.id) = (b.organization_id, b.machine_id)
+            WHERE (b.organization_id, b.workspace_id, b.machine_id) = ($1, $2, $3)")
+            .bind(scope.organization_id).bind(scope.workspace_id).bind(id).fetch_one(&mut *tx).await?;
+        let owner_can_write = match self
+            .authority
+            .authorizer()
+            .agent_owner(&mut tx, scope, owner, WorkspaceAction::Write)
+            .await
+        {
+            Ok(_) => true,
+            Err(AuthorityError::Denied) => false,
+            Err(error) => return Err(error.into()),
+        };
+        let agents = sqlx::query_as::<_, (Uuid, String, Json<Vec<owlspace_types::fleet::DeliveryPurpose>>, bool)>(
+            "SELECT a.id, a.name, to_jsonb(a.delivery_purposes), EXISTS
+                    (SELECT 1 FROM agent_credentials c WHERE (c.organization_id, c.workspace_id, c.agent_id, c.credential_version) =
+                     (a.organization_id, a.workspace_id, a.id, a.credential_version) AND c.revoked_at IS NULL) AS credential_active
+             FROM agents a
+             WHERE (a.organization_id, a.workspace_id, a.machine_id) = ($1, $2, $3) AND a.removed_at IS NULL ORDER BY a.id")
+            .bind(scope.organization_id).bind(scope.workspace_id).bind(id).fetch_all(&mut *tx).await?
+            .into_iter().map(|(agent_id, name, Json(delivery_purposes), credential_active)| AgentRegistration {
+                agent_id, name, delivery_purposes, presence: if owner_can_write && credential_active { AgentPresence::Unknown } else { AgentPresence::Offline },
+            }).collect();
+        tx.commit().await?;
+        Ok(WorkspaceMachine {
+            machine_id: id,
+            name,
+            kind: MachineKind::from_text(&kind)?,
+            default_agent_id,
+            agents,
+        })
+    }
+
+    pub(super) async fn workspace_instructions(
+        &self,
+        scope: WorkspaceScope,
+        session: Option<&VerifiedSession>,
+        bearer: Option<&str>,
+    ) -> Result<Instructions> {
+        let mut tx = self.begin_read().await?;
+        if let Some(session) = session {
+            let caller = self.recheck_caller(&mut tx, session, None).await?;
+            self.authority
+                .authorizer()
+                .workspace(&mut tx, caller, scope, WorkspaceAction::Read)
+                .await?;
+        } else {
+            let bearer = bearer.ok_or(AuthError::Unauthorized)?;
+            if bearer.starts_with(super::agents::AGENT_PREFIX) {
+                self.authorize_agent(&mut tx, bearer, scope, WorkspaceAction::Read)
+                    .await?;
+            } else {
+                self.authorize_pat(
+                    &mut tx,
+                    bearer,
+                    crate::auth::PatRequestSurface::Machine,
+                    scope,
+                    WorkspaceAction::Read,
+                )
+                .await?;
+            }
+        }
+        let instructions = sqlx::query_scalar(
+            "SELECT instructions FROM workspaces WHERE (organization_id, id) = ($1, $2)",
+        )
+        .bind(scope.organization_id)
+        .bind(scope.workspace_id)
+        .fetch_one(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(Instructions { instructions })
+    }
+
+    pub(super) async fn fleet_instructions(
+        &self,
+        session: &VerifiedSession,
+        scope: WorkspaceScope,
+        machine: Uuid,
+        agent: Option<Uuid>,
+    ) -> Result<Instructions> {
+        let mut tx = self.begin_read().await?;
+        self.fleet_read(&mut tx, session, scope, machine).await?;
+        let (query, agent) = match agent {
+            Some(agent) => (
+                "SELECT instructions FROM agents WHERE (organization_id, workspace_id, machine_id, id) = ($1, $2, $3, $4) AND removed_at IS NULL",
+                Some(agent),
+            ),
+            None => (
+                "SELECT instructions FROM workspace_machines WHERE (organization_id, workspace_id, machine_id) = ($1, $2, $3)",
+                None,
+            ),
+        };
+        let query = sqlx::query_scalar(query)
+            .bind(scope.organization_id)
+            .bind(scope.workspace_id)
+            .bind(machine);
+        let query = if let Some(agent) = agent {
+            query.bind(agent)
+        } else {
+            query
+        };
+        let instructions = query
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or(AuthError::NotFound)?;
+        tx.commit().await?;
+        Ok(Instructions { instructions })
+    }
+
+    pub(super) async fn set_instructions(
+        &self,
+        session: &VerifiedSession,
+        scope: WorkspaceScope,
+        target: InstructionTarget,
+        text: &str,
+    ) -> Result<()> {
+        check_text(text, 16000, true)?;
+        let mut tx = self.begin().await?;
+        let caller = self
+            .fence_organization(
+                &mut tx,
+                session,
+                None,
+                scope.organization_id,
+                OrgRole::Member,
+            )
+            .await?;
+        let actor = self
+            .lock_write_workspace(&mut tx, caller, scope, WorkspaceAction::Write)
+            .await?;
+        let (query, target_id, operation) = match target {
+            InstructionTarget::Workspace => (
+                "UPDATE workspaces SET instructions = $3 WHERE (organization_id, id) = ($1, $2)",
+                scope.workspace_id,
+                "workspace.instructions.set",
+            ),
+            InstructionTarget::Machine(id) => (
+                "UPDATE workspace_machines SET instructions = $3 WHERE (organization_id, workspace_id, machine_id) = ($1, $2, $4) AND detached_at IS NULL",
+                id,
+                "machine.instructions.set",
+            ),
+            InstructionTarget::Agent(_, id) => (
+                "UPDATE agents SET instructions = $3 WHERE (organization_id, workspace_id, machine_id, id) = ($1, $2, $4, $5) AND removed_at IS NULL",
+                id,
+                "agent.instructions.set",
+            ),
+        };
+        let query = sqlx::query(query)
+            .bind(scope.organization_id)
+            .bind(scope.workspace_id)
+            .bind(text);
+        let query = match target {
+            InstructionTarget::Workspace => query,
+            InstructionTarget::Machine(id) | InstructionTarget::Agent(id, _) => {
+                self.lock_owned_machine(
+                    &mut tx,
+                    Machine {
+                        organization_id: scope.organization_id,
+                        id,
+                    },
+                    caller,
+                    actor.organization_role,
+                )
+                .await?;
+                attached(&mut tx, scope, id).await?;
+                if let InstructionTarget::Agent(_, agent) = target {
+                    query.bind(id).bind(agent)
+                } else {
+                    query.bind(id)
+                }
+            }
+        };
+        if query.execute(&mut *tx).await?.rows_affected() == 0 {
+            return Err(AuthError::NotFound);
+        }
+        audit(
+            &mut tx,
+            InviteScope::Workspace(scope),
+            actor,
+            target_id,
+            AuditOutcome::Fleet(operation),
+        )
+        .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum InstructionTarget {
+    Workspace,
+    Machine(Uuid),
+    Agent(Uuid, Uuid),
+}

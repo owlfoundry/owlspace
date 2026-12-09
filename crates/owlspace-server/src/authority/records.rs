@@ -8,7 +8,8 @@ use super::{
 
 /// Only report committed, non-secret outcomes. No raw input or invite verifier reaches this type.
 #[derive(Clone, Copy)]
-pub(super) enum AuditOutcome {
+pub(crate) enum AuditOutcome {
+    Fleet(&'static str),
     OrganizationCreated,
     OrganizationMemberSet(OrgRole),
     OrganizationMemberRemoved,
@@ -29,6 +30,7 @@ pub(super) enum AuditOutcome {
 impl AuditOutcome {
     fn record(self) -> (&'static str, Option<Value>) {
         match self {
+            Self::Fleet(operation) => (operation, None),
             Self::OrganizationCreated => ("organization.create", None),
             Self::OrganizationMemberSet(role) => {
                 ("organization.member.set", Some(json!({"role": role})))
@@ -59,7 +61,7 @@ impl AuditOutcome {
     }
 }
 
-pub(super) async fn audit(
+pub(crate) async fn audit(
     db: &mut PgConnection,
     scope: InviteScope,
     actor: AuthorizedHuman,

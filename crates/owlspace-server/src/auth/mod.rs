@@ -1,5 +1,6 @@
 //! Core human authentication; extracts browser proof and fences credential use in PostgreSQL.
 
+mod fleet;
 mod http;
 mod local;
 mod owlauth;
@@ -29,6 +30,7 @@ use crate::{
     config::{ConfigError, ServerConfig},
 };
 
+pub use fleet::{AgentAuthority, ManagedAgentRegistration};
 pub use http::{BrowserMutation, ExactOrigin};
 pub use owlauth::OwnerSelector;
 pub use pat::PatRequestSurface;
@@ -167,6 +169,16 @@ impl AuthService {
     /// Returns a redacted database failure.
     pub async fn begin(&self) -> Result<Transaction<'_, Postgres>> {
         Ok(self.pool.begin_with(ISOLATION).await?)
+    }
+
+    /// Read authority and response data from one snapshot without taking row locks.
+    /// # Errors
+    /// Returns a redacted database failure.
+    pub async fn begin_read(&self) -> Result<Transaction<'_, Postgres>> {
+        Ok(self
+            .pool
+            .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            .await?)
     }
 
     /// The same Core authority used by built-in authentication routes.

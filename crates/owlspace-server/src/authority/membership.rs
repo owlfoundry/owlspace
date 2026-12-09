@@ -102,6 +102,10 @@ impl Authority {
                 check_seat(tx, org, limits).await?;
             }
         }
+        let narrowing = role < current;
+        if narrowing {
+            super::fleet::lock_member_workspaces(tx, org, account).await?;
+        }
         if role <= Some(OrgRole::Viewer) {
             fence_workspace_memberships(tx, org, account, role.is_none()).await?;
         }
@@ -113,6 +117,9 @@ impl Authority {
                 .bind(org).bind(account).execute(&mut **tx).await?;
             AuditOutcome::OrganizationMemberRemoved
         };
+        if narrowing {
+            super::fleet::detach_inaccessible(tx, org, None, Some(account)).await?;
+        }
         audit(tx, InviteScope::Organization(org), actor, account, outcome).await
     }
 
@@ -177,6 +184,13 @@ impl Authority {
             let Some(principal) = remove_workspace_member(tx, scope, account).await? else {
                 return Ok(());
             };
+            super::fleet::detach_inaccessible(
+                tx,
+                scope.organization_id,
+                Some(scope.workspace_id),
+                Some(account),
+            )
+            .await?;
             (principal, AuditOutcome::WorkspaceMemberRemoved)
         };
         audit(tx, InviteScope::Workspace(scope), actor, target, outcome).await
@@ -231,6 +245,9 @@ impl Authority {
         let changed = sqlx::query("UPDATE workspaces SET status = $3 WHERE organization_id = $1 AND id = $2 AND status NOT IN ('deleted', $3)")
             .bind(scope.organization_id).bind(scope.workspace_id).bind(state).execute(&mut **tx).await?;
         if changed.rows_affected() != 0 {
+            if change == WorkspaceLifecycle::Delete {
+                super::bump_workspace_bindings(tx, scope).await?;
+            }
             audit(
                 tx,
                 InviteScope::Organization(scope.organization_id),
@@ -266,6 +283,15 @@ impl Authority {
             .execute(&mut **tx)
             .await?;
         if changed.rows_affected() != 0 {
+            if default_access == DefaultAccess::None {
+                super::fleet::detach_inaccessible(
+                    tx,
+                    scope.organization_id,
+                    Some(scope.workspace_id),
+                    None,
+                )
+                .await?;
+            }
             audit(
                 tx,
                 InviteScope::Workspace(scope),
@@ -393,7 +419,8 @@ async fn remove_workspace_member(
     sqlx::query("UPDATE members SET active = false WHERE organization_id = $1 AND workspace_id = $2 AND account_id = $3")
         .bind(scope.organization_id).bind(scope.workspace_id).bind(account).execute(&mut *db).await?;
     sqlx::query("DELETE FROM group_principals WHERE organization_id = $1 AND workspace_id = $2 AND principal_id = $3")
-        .bind(scope.organization_id).bind(scope.workspace_id).bind(principal).execute(db).await?;
+        .bind(scope.organization_id).bind(scope.workspace_id).bind(principal).execute(&mut *db).await?;
+    super::fleet::revoke_member_agents(db, scope, account).await?;
     Ok(Some(principal))
 }
 
@@ -405,7 +432,7 @@ async fn fence_workspace_memberships(
 ) -> Result<()> {
     let affected: Vec<Uuid> = sqlx::query_scalar(
         "SELECT w.id FROM workspaces w JOIN members m ON (m.organization_id, m.workspace_id) = (w.organization_id, w.id)
-         WHERE w.organization_id = $1 AND m.account_id = $2 AND m.active ORDER BY w.id FOR UPDATE OF w",
+         WHERE w.organization_id = $1 AND m.account_id = $2 AND m.active ORDER BY w.id",
     ).bind(org).bind(account).fetch_all(&mut *db).await?;
     let scopes = affected.iter().map(|&workspace_id| WorkspaceScope {
         organization_id: org,
@@ -445,11 +472,17 @@ async fn require_active_group_principal(
     let active: bool = sqlx::query_scalar(
         "SELECT EXISTS (
             SELECT 1 FROM principals p
-            JOIN members m ON (m.organization_id, m.workspace_id, m.id) = (p.organization_id, p.workspace_id, p.member_id)
-            JOIN organization_members om ON (om.organization_id, om.account_id) = (m.organization_id, m.account_id)
-            JOIN accounts a ON a.id = m.account_id
-            WHERE p.organization_id = $1 AND p.workspace_id = $2 AND p.id = $3 AND p.kind = 'member'
-              AND m.active AND om.active AND a.status = 'active'
+            JOIN workspaces w ON (w.organization_id, w.id) = (p.organization_id, p.workspace_id)
+            LEFT JOIN members m ON (m.organization_id, m.workspace_id, m.id) = (p.organization_id, p.workspace_id, p.member_id) AND m.active
+            LEFT JOIN agents agent ON (agent.organization_id, agent.workspace_id, agent.id) = (p.organization_id, p.workspace_id, p.agent_id) AND agent.removed_at IS NULL
+            JOIN organization_members om ON (om.organization_id, om.account_id) = (p.organization_id, COALESCE(m.account_id, agent.owner_account_id))
+            JOIN accounts a ON a.id = om.account_id
+            WHERE (p.organization_id, p.workspace_id, p.id) = ($1, $2, $3)
+              AND om.active AND a.status = 'active'
+              AND (m.id IS NOT NULL OR (agent.id IS NOT NULL AND om.role <> 'viewer' AND (
+                  om.role IN ('admin', 'owner') OR w.default_access <> 'none' OR EXISTS (
+                      SELECT 1 FROM members owner WHERE (owner.organization_id, owner.workspace_id, owner.account_id) =
+                          (p.organization_id, p.workspace_id, agent.owner_account_id) AND owner.active))))
         )",
     ).bind(scope.organization_id).bind(scope.workspace_id).bind(principal).fetch_one(db).await?;
     if !active {

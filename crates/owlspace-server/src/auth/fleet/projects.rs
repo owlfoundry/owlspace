@@ -1,0 +1,252 @@
+use std::collections::HashSet;
+
+use owlspace_types::fleet::{ProjectDirectories, ProjectDirectory, WorkspaceProject};
+use sqlx::{PgConnection, Postgres, Transaction};
+use time::OffsetDateTime;
+use uuid::Uuid;
+
+use super::{Machine, attached, bump_bindings, check_text, lock_machine};
+use crate::{
+    auth::{AuthError, AuthService, Result, VerifiedSession},
+    authority::{
+        AuthorizedHuman, InviteScope, OrgRole, WorkspaceAction, WorkspaceScope,
+        records::{AuditOutcome, audit},
+    },
+};
+
+impl AuthService {
+    pub(super) async fn publish_directories(
+        &self,
+        bearer: &str,
+        input: ProjectDirectories,
+    ) -> Result<()> {
+        // Exact paths are opaque OS-local routing metadata. Duplicate names are legitimate;
+        // a path can occur only once and must not be normalized to a different local path.
+        if input.directories.len() > 64 {
+            return Err(AuthError::Invalid);
+        }
+        let mut names = Vec::with_capacity(input.directories.len());
+        let mut paths = Vec::with_capacity(input.directories.len());
+        let mut distinct = HashSet::new();
+        for directory in &input.directories {
+            check_text(&directory.name, 128, false)?;
+            check_text(&directory.path, 2048, false)?;
+            if !distinct.insert(directory.path.as_str()) {
+                return Err(AuthError::Invalid);
+            }
+            names.push(directory.name.as_str());
+            paths.push(directory.path.as_str());
+        }
+        let mut tx = self.begin().await?;
+        let machine = self.fence_machine_credential(&mut tx, bearer).await?;
+        sqlx::query("DELETE FROM machine_project_directories WHERE (organization_id, machine_id) = ($1, $2)")
+            .bind(machine.organization_id).bind(machine.id).execute(&mut *tx).await?;
+        sqlx::query("INSERT INTO machine_project_directories (organization_id, machine_id, name, path, slot)
+            SELECT $1, $2, name, path, slot::smallint FROM unnest($3::text[], $4::text[]) WITH ORDINALITY AS directories(name, path, slot)")
+            .bind(machine.organization_id).bind(machine.id).bind(&names).bind(&paths).execute(&mut *tx).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    pub(super) async fn project_directories(
+        &self,
+        session: &VerifiedSession,
+        scope: WorkspaceScope,
+        id: Uuid,
+    ) -> Result<ProjectDirectories> {
+        let mut tx = self.begin_read().await?;
+        self.fleet_read(&mut tx, session, scope, id).await?;
+        let rows: Vec<(String, String)> = sqlx::query_as(
+            "SELECT name, path FROM machine_project_directories
+            WHERE (organization_id, machine_id) = ($1, $2) ORDER BY name, path",
+        )
+        .bind(scope.organization_id)
+        .bind(id)
+        .fetch_all(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(ProjectDirectories {
+            directories: rows
+                .into_iter()
+                .map(|(name, path)| ProjectDirectory { name, path })
+                .collect(),
+        })
+    }
+
+    async fn project_mutation(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        session: &VerifiedSession,
+        scope: WorkspaceScope,
+    ) -> Result<AuthorizedHuman> {
+        let caller = self
+            .fence_organization(tx, session, None, scope.organization_id, OrgRole::Member)
+            .await?;
+        self.lock_write_workspace(tx, caller, scope, WorkspaceAction::Write)
+            .await
+    }
+
+    pub(super) async fn create_project(
+        &self,
+        session: &VerifiedSession,
+        scope: WorkspaceScope,
+        name: &str,
+    ) -> Result<WorkspaceProject> {
+        let name = name.trim();
+        check_text(name, 128, false)?;
+        let mut tx = self.begin().await?;
+        let actor = self.project_mutation(&mut tx, session, scope).await?;
+        let project_id = Uuid::new_v4();
+        let inserted = sqlx::query(
+            "INSERT INTO workspace_projects (organization_id, workspace_id, id, name)
+            VALUES ($1, $2, $3, $4) ON CONFLICT (organization_id, workspace_id, name) DO NOTHING",
+        )
+        .bind(scope.organization_id)
+        .bind(scope.workspace_id)
+        .bind(project_id)
+        .bind(name)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+        if inserted == 0 {
+            return Err(AuthError::Conflict);
+        }
+        audit(
+            &mut tx,
+            InviteScope::Workspace(scope),
+            actor,
+            project_id,
+            AuditOutcome::Fleet("workspace.project.create"),
+        )
+        .await?;
+        tx.commit().await?;
+        Ok(WorkspaceProject {
+            project_id,
+            name: name.to_owned(),
+        })
+    }
+
+    pub(super) async fn workspace_projects(
+        &self,
+        session: &VerifiedSession,
+        scope: WorkspaceScope,
+    ) -> Result<Vec<WorkspaceProject>> {
+        let mut tx = self.begin_read().await?;
+        let caller = self.recheck_caller(&mut tx, session, None).await?;
+        self.authority
+            .authorizer()
+            .workspace(&mut tx, caller, scope, WorkspaceAction::Read)
+            .await?;
+        let rows: Vec<(Uuid, String)> = sqlx::query_as(
+            "SELECT id, name FROM workspace_projects
+            WHERE (organization_id, workspace_id) = ($1, $2) ORDER BY name, id",
+        )
+        .bind(scope.organization_id)
+        .bind(scope.workspace_id)
+        .fetch_all(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(rows
+            .into_iter()
+            .map(|(project_id, name)| WorkspaceProject { project_id, name })
+            .collect())
+    }
+
+    pub(super) async fn set_default_project(
+        &self,
+        session: &VerifiedSession,
+        scope: WorkspaceScope,
+        id: Option<Uuid>,
+    ) -> Result<Option<OffsetDateTime>> {
+        let mut tx = self.begin().await?;
+        let actor = self.project_mutation(&mut tx, session, scope).await?;
+        if let Some(id) = id {
+            check_project(&mut tx, scope, id).await?;
+        }
+        let changed = sqlx::query(
+            "UPDATE workspaces SET default_project_id = $3
+            WHERE (organization_id, id) = ($1, $2) AND default_project_id IS DISTINCT FROM $3",
+        )
+        .bind(scope.organization_id)
+        .bind(scope.workspace_id)
+        .bind(id)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected()
+            != 0;
+        let mut wake = None;
+        if changed {
+            wake = crate::authority::bump_workspace_bindings(&mut tx, scope).await?;
+            audit(
+                &mut tx,
+                InviteScope::Workspace(scope),
+                actor,
+                id.unwrap_or(scope.workspace_id),
+                AuditOutcome::Fleet("workspace.default_project.set"),
+            )
+            .await?;
+        }
+        tx.commit().await?;
+        Ok(wake)
+    }
+
+    pub(super) async fn set_mapping(
+        &self,
+        session: &VerifiedSession,
+        scope: WorkspaceScope,
+        machine: Machine,
+        project: Uuid,
+        path: Option<&str>,
+    ) -> Result<Option<OffsetDateTime>> {
+        let mut tx = self.begin().await?;
+        let actor = self.project_mutation(&mut tx, session, scope).await?;
+        attached(&mut tx, scope, machine.id).await?;
+        self.authority
+            .authorizer()
+            .check_dispatch_group(&mut tx, scope, actor.principal_id, machine.id)
+            .await?;
+        check_project(&mut tx, scope, project).await?;
+        lock_machine(&mut tx, machine).await?;
+        let query = if let Some(path) = path {
+            check_text(path, 2048, false)?;
+            let reported: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM machine_project_directories WHERE (organization_id, machine_id, path) = ($1, $2, $3))")
+                .bind(scope.organization_id).bind(machine.id).bind(path).fetch_one(&mut *tx).await?;
+            if !reported { return Err(AuthError::Invalid); }
+            sqlx::query("INSERT INTO workspace_project_machines (organization_id, workspace_id, machine_id, project_id, path)
+                VALUES ($1, $2, $3, $4, $5) ON CONFLICT (organization_id, workspace_id, project_id, machine_id)
+                DO UPDATE SET path = EXCLUDED.path WHERE workspace_project_machines.path IS DISTINCT FROM EXCLUDED.path")
+        } else {
+            sqlx::query("DELETE FROM workspace_project_machines WHERE (organization_id, workspace_id, machine_id, project_id) = ($1, $2, $3, $4)")
+        }.bind(scope.organization_id).bind(scope.workspace_id).bind(machine.id).bind(project);
+        let query = if let Some(path) = path {
+            query.bind(path)
+        } else {
+            query
+        };
+        let changed = query.execute(&mut *tx).await?.rows_affected() != 0;
+        let wake = if changed {
+            audit(
+                &mut tx,
+                InviteScope::Workspace(scope),
+                actor,
+                project,
+                AuditOutcome::Fleet("workspace.project_mapping.set"),
+            )
+            .await?;
+            Some(bump_bindings(&mut tx, machine).await?)
+        } else {
+            None
+        };
+        tx.commit().await?;
+        Ok(wake)
+    }
+}
+
+async fn check_project(db: &mut PgConnection, scope: WorkspaceScope, id: Uuid) -> Result<()> {
+    let exists: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM workspace_projects WHERE (organization_id, workspace_id, id) = ($1, $2, $3))")
+        .bind(scope.organization_id).bind(scope.workspace_id).bind(id).fetch_one(db).await?;
+    if !exists {
+        return Err(AuthError::NotFound);
+    }
+    Ok(())
+}

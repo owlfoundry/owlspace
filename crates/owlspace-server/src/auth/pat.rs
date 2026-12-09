@@ -327,10 +327,7 @@ impl AuthService {
         session: &VerifiedSession,
         org: Uuid,
     ) -> Result<PatCredentials> {
-        let mut tx = self
-            .pool
-            .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
-            .await?;
+        let mut tx = self.begin_read().await?;
         self.check_session(&mut tx, session, false).await?;
         let pats = sqlx::query_as::<_, StoredGrant>(PATS)
             .bind(session.account_id())
