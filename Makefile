@@ -61,10 +61,13 @@ docker-build: ## Build and smoke-test the local owlspace-server container image
 
 openapi: ## Export deterministic Browser, Machine, Internal, and Webhook OpenAPI 3.1 documents
 	@mkdir -p target/openapi
-	cargo run --quiet --locked --package owlspace-types --bin export-openapi -- browser target/openapi/browser.json
-	cargo run --quiet --locked --package owlspace-types --bin export-openapi -- machine target/openapi/machine.json
-	cargo run --quiet --locked --package owlspace-types --bin export-openapi -- internal target/openapi/internal.json
-	cargo run --quiet --locked --package owlspace-types --bin export-openapi -- webhook target/openapi/webhook.json
+	@# Use Cargo's reported executable path so custom target directories work.
+	@artifacts=$$(cargo build --quiet --locked --package owlspace-types --bin export-openapi --message-format=json-render-diagnostics) && \
+	exporter=$$(printf '%s\n' "$$artifacts" | $(PYTHON) -c 'import json, sys; print(next(artifact["executable"] for line in sys.stdin if (artifact := json.loads(line)).get("executable")))') && \
+	"$$exporter" browser target/openapi/browser.json && \
+	"$$exporter" machine target/openapi/machine.json && \
+	"$$exporter" internal target/openapi/internal.json && \
+	"$$exporter" webhook target/openapi/webhook.json
 
 contracts: openapi ## Regenerate TypeScript API contracts for web/ and deploy/cloudflare/worker/
 	node crates/owlspace-server/web/scripts/generate-contracts.mjs --write
@@ -81,43 +84,43 @@ rust-check: ## Check Rust formatting and Clippy (-D warnings) across the workspa
 rust-test: ## Run Rust workspace unit and integration tests (Docker PG optional)
 	cargo test --workspace --locked
 
-test-pg: ## Run Rust workspace tests with Docker PostgreSQL 17 required
-	OWLSPACE_REQUIRE_DOCKER=1 cargo test --workspace --locked
+test-pg: ## Run Rust workspace tests with a required shared PostgreSQL 17 instance
+	sh scripts/test-postgres.sh cargo test --workspace --locked
 
 deny: ## Run cargo-deny advisories, licenses, bans, and sources checks
 	cargo deny check advisories licenses bans sources
 
 web-install: ## Install locked dependencies for the embedded PWA (crates/owlspace-server/web)
-	$(PNPM) --dir crates/owlspace-server/web install --frozen-lockfile
+	cd crates/owlspace-server/web && $(PNPM) install --frozen-lockfile
 
 web-check: ## Run lint, format, and type checks for the embedded PWA
-	$(PNPM) --dir crates/owlspace-server/web run check
+	cd crates/owlspace-server/web && $(PNPM) run check
 
 web-build: ## Build the embedded PWA bundle
-	$(PNPM) --dir crates/owlspace-server/web run build
+	cd crates/owlspace-server/web && $(PNPM) run build
 
 worker-install: ## Install locked dependencies for the Cloudflare Worker adapter
-	$(PNPM) --dir deploy/cloudflare/worker install --frozen-lockfile
+	cd deploy/cloudflare/worker && $(PNPM) install --frozen-lockfile
 
 worker-check: ## Run lint, format, and type checks for the Cloudflare Worker adapter
-	$(PNPM) --dir deploy/cloudflare/worker run check
+	cd deploy/cloudflare/worker && $(PNPM) run check
 
 gateway-contract-test: ## Run the shared Gateway contract against Rust and local Wrangler
 	cargo build --locked --package owlspace-server
-	OWLSPACE_GATEWAY_BIN="$(abspath $(or $(CARGO_TARGET_DIR),target))/debug/owlspace-server" $(PNPM) --dir deploy/cloudflare/worker test
+	cd deploy/cloudflare/worker && OWLSPACE_GATEWAY_BIN="$(abspath $(or $(CARGO_TARGET_DIR),target))/debug/owlspace-server" $(PNPM) test
 
 site-install: ## Install locked dependencies for the public site
-	$(PNPM) --dir site install --frozen-lockfile
+	cd site && $(PNPM) install --frozen-lockfile
 
 site-dev: ## Start the public site local development server
-	$(PNPM) --dir site dev
+	cd site && $(PNPM) dev
 
 site-check: ## Run type, lint, and format checks for the public site
-	$(PNPM) --dir site check
+	cd site && $(PNPM) check
 
 site-build: ## Build the public site and validate the Cloudflare Worker bundle
-	$(PNPM) --dir site build
-	$(PNPM) --dir site check:worker
+	cd site && $(PNPM) build
+	cd site && $(PNPM) check:worker
 
 dev-up: ## Start local PostgreSQL 17 (override OWLSPACE_DEV_POSTGRES_PORT per worktree)
 	$(DEV_COMPOSE) up --detach --wait

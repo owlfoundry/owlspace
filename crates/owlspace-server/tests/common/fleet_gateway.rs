@@ -189,7 +189,7 @@ async fn set_role(f: &Fixture, account: Uuid, role: OrgRole) {
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
 async fn browser_sessions_reserve_local_or_tagged_recipients_and_kick_inline() {
-    let Some((_pg, url, pool)) = common::postgres().await else {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
         return;
     };
     let (callback, trusted_url, server) = Callback::start(&pool).await;
@@ -389,10 +389,9 @@ async fn assert_local_pong(socket: &mut ClientSocket) {
 
 #[tokio::test]
 async fn browser_fanout_filters_logged_out_epochs_before_the_kick_runs() {
-    let Some((_pg, url, pool)) = common::postgres().await else {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
         return;
     };
-    CORE_MIGRATOR.run(&pool).await.unwrap();
     let all = owlspace_server::ServerBuilder::single_organization(ServerConfig {
         mode: ServerMode::All,
         database_url: Some(secret(url)),
@@ -489,10 +488,9 @@ async fn browser_fanout_filters_logged_out_epochs_before_the_kick_runs() {
 
 #[tokio::test]
 async fn inbox_hint_reaches_an_org_admin_without_a_local_member_and_no_other_account() {
-    let Some((_pg, url, pool)) = common::postgres().await else {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
         return;
     };
-    CORE_MIGRATOR.run(&pool).await.unwrap();
     let built = owlspace_server::ServerBuilder::single_organization(ServerConfig {
         mode: ServerMode::All,
         database_url: Some(secret(url)),
@@ -578,7 +576,7 @@ async fn machine_state(pool: &PgPool, machine: Uuid) -> (i64, i64, Option<Offset
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
 async fn machine_ack_retry_and_revocation_are_epoch_fenced() {
-    let Some((_pg, url, pool)) = common::postgres().await else {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
         return;
     };
     let (callback, trusted_url, server) = Callback::start(&pool).await;

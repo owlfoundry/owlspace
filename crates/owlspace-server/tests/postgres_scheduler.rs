@@ -9,10 +9,9 @@ use axum::{
     response::{IntoResponse, Response},
     routing::post,
 };
-use common::postgres;
+use common::postgres_migrated;
 use owlspace_server::{
-    BuiltServer, CORE_MIGRATOR, NEXT_WAKE_AT_HEADER, SchedulerMode, ServerBuilder, ServerConfig,
-    ServerMode,
+    BuiltServer, NEXT_WAKE_AT_HEADER, SchedulerMode, ServerBuilder, ServerConfig, ServerMode,
     config::{SecretSource, SecretValue},
     jobs::{DueJobHook, DueJobOutcome, JobError, JobFuture, MaintenanceHook},
     record_next_wake_at,
@@ -69,10 +68,9 @@ async fn json_body(response: Response) -> Value {
 
 #[tokio::test]
 async fn job_routes_are_private_and_external_owns_no_core_timers() {
-    let Some((_container, url, pool)) = postgres().await else {
+    let Some((_db, url, pool)) = postgres_migrated().await else {
         return;
     };
-    CORE_MIGRATOR.run(&pool).await.unwrap();
     let config = config(url);
     let local = ServerBuilder::single_organization(config.clone())
         .build_server()
@@ -152,10 +150,9 @@ async fn job_routes_are_private_and_external_owns_no_core_timers() {
 
 #[tokio::test]
 async fn all_keeps_scheduling_in_process_and_blocks_public_ticks() {
-    let Some((_container, url, pool)) = postgres().await else {
+    let Some((_db, url, _pool)) = postgres_migrated().await else {
         return;
     };
-    CORE_MIGRATOR.run(&pool).await.unwrap();
     let all = ServerBuilder::single_organization(ServerConfig {
         mode: ServerMode::All,
         ..config(url)
@@ -255,10 +252,9 @@ async fn receive<T>(receiver: &mut mpsc::UnboundedReceiver<T>) -> T {
 
 #[tokio::test]
 async fn maintenance_isolates_hook_errors_and_sweeps_new_due_work() {
-    let Some((_container, url, pool)) = postgres().await else {
+    let Some((_db, url, pool)) = postgres_migrated().await else {
         return;
     };
-    CORE_MIGRATOR.run(&pool).await.unwrap();
     setup_jobs(&pool).await;
     let future = (OffsetDateTime::now_utc() + time::Duration::seconds(10))
         .replace_nanosecond(0)
@@ -314,10 +310,9 @@ async fn maintenance_isolates_hook_errors_and_sweeps_new_due_work() {
 
 #[tokio::test]
 async fn replacement_core_recovers_persisted_bounded_due_work_at_startup() {
-    let Some((_container, url, pool)) = postgres().await else {
+    let Some((_db, url, pool)) = postgres_migrated().await else {
         return;
     };
-    CORE_MIGRATOR.run(&pool).await.unwrap();
     setup_jobs(&pool).await;
     let config = config(url);
     let old = ServerBuilder::single_organization(config.clone())
@@ -413,10 +408,9 @@ impl DueJobHook for FirstPassGate {
 
 #[tokio::test]
 async fn earlier_committed_extension_deadline_survives_an_in_flight_tick() {
-    let Some((_container, url, pool)) = postgres().await else {
+    let Some((_db, url, pool)) = postgres_migrated().await else {
         return;
     };
-    CORE_MIGRATOR.run(&pool).await.unwrap();
     setup_jobs(&pool).await;
     let config = config(url);
     for later_result in [
@@ -587,10 +581,9 @@ async fn insert_exchange_codes(pool: &PgPool, ids: (Uuid, Uuid, Uuid)) -> Uuid {
 
 #[tokio::test]
 async fn maintenance_prunes_expiry_ordered_bounded_batches_and_preserves_live_references() {
-    let Some((_container, url, pool)) = postgres().await else {
+    let Some((_db, url, pool)) = postgres_migrated().await else {
         return;
     };
-    CORE_MIGRATOR.run(&pool).await.unwrap();
     let ids = seed_cleanup_organization(&pool).await;
     insert_simple_expiries(&pool, ids.0, ids.1).await;
     let stale_sessions = insert_provider_retention(&pool, ids.0).await;
@@ -678,10 +671,9 @@ impl MaintenanceHook for EnqueueAfterMaintenance {
 
 #[tokio::test]
 async fn internal_maintenance_arms_future_work_before_the_next_sweep() {
-    let Some((_container, url, pool)) = postgres().await else {
+    let Some((_db, url, pool)) = postgres_migrated().await else {
         return;
     };
-    CORE_MIGRATOR.run(&pool).await.unwrap();
     setup_jobs(&pool).await;
     let (passes, mut observed) = mpsc::unbounded_channel();
     let app = ServerBuilder::single_organization(ServerConfig {
@@ -718,10 +710,9 @@ async fn internal_maintenance_arms_future_work_before_the_next_sweep() {
 
 #[tokio::test]
 async fn optional_wait_cap_discovers_a_deadline_without_local_notification() {
-    let Some((_container, url, pool)) = postgres().await else {
+    let Some((_db, url, pool)) = postgres_migrated().await else {
         return;
     };
-    CORE_MIGRATOR.run(&pool).await.unwrap();
     setup_jobs(&pool).await;
     let (passes, mut observed) = mpsc::unbounded_channel();
     let app = ServerBuilder::single_organization(ServerConfig {

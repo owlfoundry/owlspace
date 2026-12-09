@@ -9,7 +9,7 @@ use axum::{
 };
 use browser::{BROWSER, Browser, PASSWORD, call, expect, login, registration, secret, session};
 use owlspace_server::{
-    CORE_MIGRATOR, ServerBuilder, ServerConfig,
+    ServerBuilder, ServerConfig,
     authority::WorkspaceScope,
     events::{self, WorkspaceEventInput},
     inbox::{self, NotificationCategory as Category, NotificationInput},
@@ -26,7 +26,6 @@ struct Person {
 }
 
 async fn fixture(url: String, pool: &PgPool) -> (Router, JobRunner, WorkspaceScope, Person) {
-    CORE_MIGRATOR.run(pool).await.unwrap();
     let built = ServerBuilder::single_organization(ServerConfig {
         database_url: Some(secret(url)),
         auth_local_signup_enabled: true,
@@ -107,12 +106,21 @@ async fn wait_for_lock(pool: &PgPool, query_prefix: &str) {
         loop {
             let blocked: bool = sqlx::query_scalar(
                 "SELECT EXISTS (SELECT 1 FROM pg_stat_activity
-                 WHERE pid <> pg_backend_pid() AND wait_event_type = 'Lock' AND starts_with(query, $1))",
-            ).bind(query_prefix).fetch_one(pool).await.unwrap();
-            if blocked { break; }
+                 WHERE datname = current_database() AND pid <> pg_backend_pid()
+                   AND wait_event_type = 'Lock' AND starts_with(query, $1))",
+            )
+            .bind(query_prefix)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+            if blocked {
+                break;
+            }
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
-    }).await.expect("HTTP transaction reached its PostgreSQL lock");
+    })
+    .await
+    .expect("HTTP transaction reached its PostgreSQL lock");
 }
 
 fn event(
@@ -140,7 +148,7 @@ fn event(
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
 async fn replay_orders_concurrent_commits_and_scans_invisible_rows() {
-    let Some((_pg, url, pool)) = common::postgres().await else {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
         return;
     };
     let (app, _jobs, scope, owner) = fixture(url, &pool).await;
@@ -239,7 +247,7 @@ async fn replay_orders_concurrent_commits_and_scans_invisible_rows() {
 
 #[tokio::test]
 async fn project_creation_replays_after_the_browser_snapshot() {
-    let Some((_pg, url, pool)) = common::postgres().await else {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
         return;
     };
     let (app, _jobs, scope, owner) = fixture(url, &pool).await;
@@ -294,7 +302,7 @@ async fn project_creation_replays_after_the_browser_snapshot() {
 
 #[tokio::test]
 async fn resources_resume_replay_from_their_own_snapshot() {
-    let Some((_pg, url, pool)) = common::postgres().await else {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
         return;
     };
     let (app, _jobs, scope, owner) = fixture(url, &pool).await;
@@ -374,7 +382,7 @@ async fn resources_resume_replay_from_their_own_snapshot() {
 
 #[tokio::test]
 async fn replay_maintenance_only_prunes_expired_prefix_and_fences_stale_cursors() {
-    let Some((_pg, url, pool)) = common::postgres().await else {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
         return;
     };
     let (app, _jobs, scope, owner) = fixture(url, &pool).await;
@@ -479,7 +487,7 @@ fn notice(scope: WorkspaceScope, recipient: Uuid, category: Category) -> Notific
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
 async fn inbox_groups_visible_current_rows_and_fences_concrete_personal_changes() {
-    let Some((_pg, url, pool)) = common::postgres().await else {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
         return;
     };
     let (app, _jobs, scope, owner) = fixture(url, &pool).await;
@@ -750,7 +758,7 @@ async fn inbox_groups_visible_current_rows_and_fences_concrete_personal_changes(
 
 #[tokio::test]
 async fn account_without_workspace_access_can_manage_own_preferences() {
-    let Some((_pg, url, pool)) = common::postgres().await else {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
         return;
     };
     let (app, _jobs, scope, owner) = fixture(url, &pool).await;
@@ -815,7 +823,7 @@ async fn account_without_workspace_access_can_manage_own_preferences() {
 
 #[tokio::test]
 async fn busy_anchor_preview_and_expansion_are_bounded_and_recheck_visibility() {
-    let Some((_pg, url, pool)) = common::postgres().await else {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
         return;
     };
     let (app, _jobs, scope, owner) = fixture(url, &pool).await;
@@ -899,7 +907,7 @@ async fn busy_anchor_preview_and_expansion_are_bounded_and_recheck_visibility() 
 
 #[tokio::test]
 async fn gate_resolution_and_retention_preserve_unresolved_gates_without_marking_read() {
-    let Some((_pg, url, pool)) = common::postgres().await else {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
         return;
     };
     let (app, jobs, scope, owner) = fixture(url, &pool).await;

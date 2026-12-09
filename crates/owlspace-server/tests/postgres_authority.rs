@@ -1,8 +1,7 @@
 mod common;
 
-use common::postgres;
+use common::postgres_migrated;
 use owlspace_server::{
-    CORE_MIGRATOR,
     authority::{
         Authority, AuthorityError, AuthorityFuture, AuthorityLimits, DefaultAccess, GroupChange,
         HumanCaller, InviteBounds, InviteMint, InviteRedemption, InviteScope, MintedInvite,
@@ -64,16 +63,11 @@ async fn team(authority: &Authority, pool: &PgPool, owner: Uuid) -> WorkspaceSco
     }
 }
 
-async fn migrated(pool: &PgPool) {
-    CORE_MIGRATOR.run(pool).await.unwrap();
-}
-
 #[tokio::test]
 async fn fixed_organization_without_local_credentials_keeps_setup_closed() {
-    let Some((_container, url, pool)) = postgres().await else {
+    let Some((_db, url, pool)) = postgres_migrated().await else {
         return;
     };
-    migrated(&pool).await;
     let authority = Authority::new(TenancyMode::SingleOrganization);
     let owner = account(&pool).await;
     let org = bootstrap(&pool, &authority, owner).await.unwrap();
@@ -122,10 +116,9 @@ async fn bootstrap(
 
 #[tokio::test]
 async fn fixed_bootstrap_is_atomic_and_concurrent_replicas_share_the_pin() {
-    let Some((_container, _, pool)) = postgres().await else {
+    let Some((_db, _, pool)) = postgres_migrated().await else {
         return;
     };
-    migrated(&pool).await;
     migrations::verify(&pool).await.unwrap();
     let authority = Authority::new(TenancyMode::SingleOrganization);
     let a = account(&pool).await;
@@ -181,10 +174,9 @@ async fn fixed_bootstrap_is_atomic_and_concurrent_replicas_share_the_pin() {
 
 #[tokio::test]
 async fn scoped_foreign_keys_reject_cross_workspace_members_and_cross_organization_default() {
-    let Some((_container, _, pool)) = postgres().await else {
+    let Some((_db, _, pool)) = postgres_migrated().await else {
         return;
     };
-    migrated(&pool).await;
     let svc = Authority::new(TenancyMode::MultiOrganization);
     let owner = account(&pool).await;
     let a = team(&svc, &pool, owner).await;
@@ -480,10 +472,9 @@ async fn redeem(
 
 #[tokio::test]
 async fn invites_are_one_time_secrets_and_only_authority_changes_consume_uses() {
-    let Some((_container, _, pool)) = postgres().await else {
+    let Some((_db, _, pool)) = postgres_migrated().await else {
         return;
     };
-    migrated(&pool).await;
     let svc = Authority::new(TenancyMode::MultiOrganization);
     let owner = account(&pool).await;
     let a = account(&pool).await;
@@ -579,10 +570,9 @@ async fn assert_invite_outcomes(pool: &PgPool, ws: WorkspaceScope, billable: Uui
 
 #[tokio::test]
 async fn billable_role_upgrades_and_invite_redemption_share_the_organization_seat_fence() {
-    let Some((_container, _, pool)) = postgres().await else {
+    let Some((_db, _, pool)) = postgres_migrated().await else {
         return;
     };
-    migrated(&pool).await;
     let svc = Authority::new(TenancyMode::MultiOrganization).with_quota_policy(AuthorityLimits {
         billable_seats: Some(2),
         workspaces: None,
@@ -720,10 +710,9 @@ impl QuotaPolicy for Extension {
 
 #[tokio::test]
 async fn authority_hooks_and_quota_share_uncommitted_state_and_delete_remains_available() {
-    let Some((_container, _, pool)) = postgres().await else {
+    let Some((_db, _, pool)) = postgres_migrated().await else {
         return;
     };
-    migrated(&pool).await;
     install_extension_policy(&pool).await;
     let owner = account(&pool).await;
     let svc =
@@ -800,10 +789,9 @@ async fn authority_hooks_and_quota_share_uncommitted_state_and_delete_remains_av
 
 #[tokio::test]
 async fn clean_schema_accepts_fixed_and_team_organizations_only() {
-    let Some((_container, _, pool)) = postgres().await else {
+    let Some((_db, _, pool)) = postgres_migrated().await else {
         return;
     };
-    migrated(&pool).await;
     let fixed_owner = account(&pool).await;
     let fixed = bootstrap(
         &pool,
@@ -848,10 +836,9 @@ async fn clean_schema_accepts_fixed_and_team_organizations_only() {
 
 #[tokio::test]
 async fn inactive_principal_cannot_receive_group_membership_and_can_rejoin() {
-    let Some((_container, _, pool)) = postgres().await else {
+    let Some((_db, _, pool)) = postgres_migrated().await else {
         return;
     };
-    migrated(&pool).await;
     let svc = Authority::new(TenancyMode::MultiOrganization);
     let owner = account(&pool).await;
     let other = account(&pool).await;
@@ -929,10 +916,9 @@ async fn inactive_principal_cannot_receive_group_membership_and_can_rejoin() {
 
 #[tokio::test]
 async fn archived_workspace_blocks_work_and_invites_but_retains_governance() {
-    let Some((_container, _, pool)) = postgres().await else {
+    let Some((_db, _, pool)) = postgres_migrated().await else {
         return;
     };
-    migrated(&pool).await;
     let svc = Authority::new(TenancyMode::MultiOrganization);
     let owner = account(&pool).await;
     let admin = account(&pool).await;
@@ -995,10 +981,9 @@ async fn archived_workspace_blocks_work_and_invites_but_retains_governance() {
 
 #[tokio::test]
 async fn concurrent_owner_removals_keep_an_active_organization_owner() {
-    let Some((_container, _, pool)) = postgres().await else {
+    let Some((_db, _, pool)) = postgres_migrated().await else {
         return;
     };
-    migrated(&pool).await;
     let svc = Authority::new(TenancyMode::MultiOrganization);
     let first = account(&pool).await;
     let second = account(&pool).await;
@@ -1069,10 +1054,9 @@ async fn wait_for_blocked_transaction(blocker: &mut Transaction<'_, Postgres>, w
 
 #[tokio::test]
 async fn extension_suspension_serializes_with_core_admission() {
-    let Some((_container, _, pool)) = postgres().await else {
+    let Some((_db, _, pool)) = postgres_migrated().await else {
         return;
     };
-    migrated(&pool).await;
     install_extension_policy(&pool).await;
     let svc = Authority::new(TenancyMode::MultiOrganization)
         .with_quota_policy(Extension { fail: false })
@@ -1110,10 +1094,9 @@ async fn extension_suspension_serializes_with_core_admission() {
 
 #[tokio::test]
 async fn suspended_organization_can_narrow_existing_roles_and_remove_group_members() {
-    let Some((_container, _, pool)) = postgres().await else {
+    let Some((_db, _, pool)) = postgres_migrated().await else {
         return;
     };
-    migrated(&pool).await;
     install_extension_policy(&pool).await;
     let svc = Authority::new(TenancyMode::MultiOrganization)
         .with_quota_policy(Extension { fail: false })
@@ -1183,10 +1166,9 @@ async fn audit_outcomes(
 
 #[tokio::test]
 async fn group_audit_records_only_changed_memberships_with_exact_outcomes() {
-    let Some((_container, _, pool)) = postgres().await else {
+    let Some((_db, _, pool)) = postgres_migrated().await else {
         return;
     };
-    migrated(&pool).await;
     let svc = Authority::new(TenancyMode::MultiOrganization);
     let owner = account(&pool).await;
     let ws = team(&svc, &pool, owner).await;
@@ -1237,10 +1219,9 @@ async fn group_audit_records_only_changed_memberships_with_exact_outcomes() {
 
 #[tokio::test]
 async fn member_and_default_access_audit_records_only_state_transitions() {
-    let Some((_container, _, pool)) = postgres().await else {
+    let Some((_db, _, pool)) = postgres_migrated().await else {
         return;
     };
-    migrated(&pool).await;
     let svc = Authority::new(TenancyMode::MultiOrganization);
     let owner = account(&pool).await;
     let member = account(&pool).await;
@@ -1314,10 +1295,9 @@ async fn organization_role(pool: &PgPool, org: Uuid, account: Uuid) -> OrgRole {
 
 #[tokio::test]
 async fn owner_handoff_and_workspace_delete_require_step_up() {
-    let Some((_container, _, pool)) = postgres().await else {
+    let Some((_db, _, pool)) = postgres_migrated().await else {
         return;
     };
-    migrated(&pool).await;
     let svc = Authority::new(TenancyMode::MultiOrganization);
     let owner = account(&pool).await;
     let next = account(&pool).await;
@@ -1388,10 +1368,9 @@ async fn owner_handoff_and_workspace_delete_require_step_up() {
 
 #[tokio::test]
 async fn implicit_organization_authority_has_scoped_audit_and_invite_replay() {
-    let Some((_container, _, pool)) = postgres().await else {
+    let Some((_db, _, pool)) = postgres_migrated().await else {
         return;
     };
-    migrated(&pool).await;
     let svc = Authority::new(TenancyMode::MultiOrganization);
     let owner = account(&pool).await;
     let admin = account(&pool).await;
@@ -1466,10 +1445,9 @@ async fn assert_workspace_invite_actor(
 
 #[tokio::test]
 async fn workspace_default_access_applies_to_members_without_local_roles() {
-    let Some((_container, _, pool)) = postgres().await else {
+    let Some((_db, _, pool)) = postgres_migrated().await else {
         return;
     };
-    migrated(&pool).await;
     let svc = Authority::new(TenancyMode::MultiOrganization);
     let owner = account(&pool).await;
     let member = account(&pool).await;
@@ -1541,10 +1519,9 @@ async fn workspace_default_access_applies_to_members_without_local_roles() {
 
 #[tokio::test]
 async fn normalized_account_email_may_be_duplicate_or_missing() {
-    let Some((_container, _, pool)) = postgres().await else {
+    let Some((_db, _, pool)) = postgres_migrated().await else {
         return;
     };
-    migrated(&pool).await;
     let mut tx = authority_transaction(&pool).await;
     let a = Authority::register_account(&mut tx, Some(" Same@Example.Test "), "A")
         .await
@@ -1575,10 +1552,9 @@ async fn normalized_account_email_may_be_duplicate_or_missing() {
 
 #[tokio::test]
 async fn billable_workspace_assignments_and_invites_upgrade_viewers_under_seat_limit() {
-    let Some((_container, _, pool)) = postgres().await else {
+    let Some((_db, _, pool)) = postgres_migrated().await else {
         return;
     };
-    migrated(&pool).await;
     let svc = Authority::new(TenancyMode::MultiOrganization).with_quota_policy(AuthorityLimits {
         billable_seats: Some(2),
         workspaces: None,
@@ -1631,10 +1607,9 @@ async fn billable_workspace_assignments_and_invites_upgrade_viewers_under_seat_l
 
 #[tokio::test]
 async fn existing_members_can_redeem_admin_invites_in_either_scope() {
-    let Some((_container, _, pool)) = postgres().await else {
+    let Some((_db, _, pool)) = postgres_migrated().await else {
         return;
     };
-    migrated(&pool).await;
     let svc = Authority::new(TenancyMode::MultiOrganization).with_quota_policy(AuthorityLimits {
         billable_seats: Some(2),
         workspaces: None,
@@ -1674,10 +1649,9 @@ async fn existing_members_can_redeem_admin_invites_in_either_scope() {
 
 #[tokio::test]
 async fn invite_retry_namespace_survives_changes_in_local_admin_membership() {
-    let Some((_container, _, pool)) = postgres().await else {
+    let Some((_db, _, pool)) = postgres_migrated().await else {
         return;
     };
-    migrated(&pool).await;
     let svc = Authority::new(TenancyMode::MultiOrganization);
     let owner = account(&pool).await;
     let ws = team(&svc, &pool, owner).await;

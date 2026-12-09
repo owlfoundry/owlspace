@@ -48,8 +48,19 @@ jobs:
         with:
           node-version: "24"
 
-      - name: Install pnpm
-        run: npm install --global pnpm@11.20.0
+      - name: Enable Corepack pnpm and locate its store
+        id: pnpm
+        working-directory: deploy/cloudflare/worker
+        run: |
+          corepack enable pnpm
+          store=$(pnpm store path --silent)
+          printf 'store=%s\n' "$store" >> "$GITHUB_OUTPUT"
+
+      - name: Cache pnpm store
+        uses: actions/cache@v6
+        with:
+          path: ${{ steps.pnpm.outputs.store }}
+          key: pnpm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('deploy/cloudflare/worker/pnpm-lock.yaml') }}
 
       - name: Install locked Worker dependencies
         run: make worker-install
@@ -60,8 +71,12 @@ jobs:
       - name: Install Rust toolchain
         run: rustup show active-toolchain
 
-      - name: Cache Cargo artifacts
+      - name: Restore shared Cargo artifacts
         uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: owlspace-ci-linux-amd64
+          # The workspace checks on main save the shared cache.
+          save-if: "false"
 
       - name: Test the shared Gateway contract
         run: make gateway-contract-test
