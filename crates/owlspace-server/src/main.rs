@@ -4,7 +4,7 @@ use std::process::ExitCode;
 
 use clap::{Parser, error::ErrorKind};
 use owlspace_server::{
-    ServerBuilder, ServerConfig,
+    BuiltServer, ServerBuilder, ServerConfig,
     config::{AdminCommand, ConfigArgs, ServerCommand},
     migrations,
 };
@@ -84,7 +84,10 @@ async fn main() -> ExitCode {
     }
 
     let (mode, scheduler, bind) = (config.mode, config.scheduler, config.bind);
-    let app = match ServerBuilder::single_organization(config).build().await {
+    let app = match ServerBuilder::single_organization(config)
+        .build_server()
+        .await
+    {
         Ok(app) => app,
         Err(error) => {
             error!(%error, "server startup failed");
@@ -107,17 +110,39 @@ async fn main() -> ExitCode {
         "owlspace-server listening"
     );
 
-    if let Err(err) = axum::serve(
+    serve(listener, app).await
+}
+
+async fn serve(listener: TcpListener, app: BuiltServer) -> ExitCode {
+    let (shutdown, scheduler_shutdown) = tokio::sync::watch::channel(());
+    let signal_shutdown = shutdown.clone();
+    let scheduler = app
+        .scheduler
+        .map(|scheduler| scheduler.spawn(scheduler_shutdown));
+    let serve = axum::serve(
         listener,
-        app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        app.router
+            .into_make_service_with_connect_info::<std::net::SocketAddr>(),
     )
-    .with_graceful_shutdown(shutdown_signal())
-    .await
-    {
+    .with_graceful_shutdown(async move {
+        shutdown_signal().await;
+        let _ = signal_shutdown.send(());
+    })
+    .await;
+    drop(shutdown);
+    let scheduler_result = match scheduler {
+        Some(task) => task.await,
+        None => Ok(()),
+    };
+    if let Err(err) = serve {
         error!(error = %err, "server exited with error");
         return ExitCode::FAILURE;
     }
 
+    if let Err(err) = scheduler_result {
+        error!(error = %err, "Core scheduler task failed");
+        return ExitCode::FAILURE;
+    }
     ExitCode::SUCCESS
 }
 

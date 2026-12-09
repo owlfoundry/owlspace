@@ -1,0 +1,207 @@
+use std::{
+    future::pending,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+use axum::{
+    extract::{Request, State},
+    http::{HeaderName, HeaderValue},
+    middleware::Next,
+    response::Response,
+};
+use time::{OffsetDateTime, UtcOffset, format_description::well_known::Rfc3339};
+use tokio::{
+    sync::{Notify, watch},
+    task::JoinHandle,
+    time::sleep,
+};
+
+use super::{JobRunner, RETRY_DELAY};
+
+/// Core response header for the earliest affected durable deadline, in UTC RFC 3339.
+pub const NEXT_WAKE_AT_HEADER: HeaderName = HeaderName::from_static("x-owlspace-next-wake-at");
+
+/// Record a deadline on a Core or extension response **after** committing the mutation.
+/// Multiple calls keep the earliest deadline. The Core router publishes the hint and wakes the
+/// internal scheduler when enabled; external schedulers consume the header instead.
+pub fn record_next_wake_at(response: &mut Response, deadline: OffsetDateTime) {
+    let extensions = response.extensions_mut();
+    let earlier = extensions
+        .get::<WakeHint>()
+        .map_or(deadline, |hint| hint.0.min(deadline));
+    extensions.insert(WakeHint(earlier));
+}
+
+#[derive(Clone)]
+struct WakeHint(OffsetDateTime);
+
+pub(super) fn format_deadline(deadline: OffsetDateTime) -> Option<String> {
+    deadline
+        .checked_to_offset(UtcOffset::UTC)?
+        .format(&Rfc3339)
+        .ok()
+}
+
+pub(crate) async fn publish_next_wake_at(
+    State(wake): State<Option<WakeCoordinator>>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let mut response = next.run(request).await;
+    if let Some(WakeHint(deadline)) = response.extensions_mut().remove() {
+        if let Some(value) = format_deadline(deadline) {
+            let value = HeaderValue::from_str(&value).expect("RFC 3339 is ASCII");
+            response.headers_mut().insert(NEXT_WAKE_AT_HEADER, value);
+        } else {
+            tracing::warn!("Core wake deadline is outside the RFC 3339 range");
+        }
+        if let Some(wake) = wake {
+            wake.arm_earlier(deadline);
+        }
+    }
+    response
+}
+
+/// A process-local alarm shared by mutation responses, maintenance, and the due loop.
+#[derive(Clone, Default)]
+pub struct WakeCoordinator(Arc<PendingWake>);
+
+#[derive(Default)]
+struct PendingWake {
+    deadline: Mutex<Option<OffsetDateTime>>,
+    notify: Notify,
+}
+
+impl WakeCoordinator {
+    /// Arm a deadline if there is no pending deadline or this deadline is earlier.
+    ///
+    /// # Panics
+    /// Panics if the internal deadline lock is poisoned.
+    pub fn arm_earlier(&self, deadline: OffsetDateTime) {
+        let mut pending = self.0.deadline.lock().expect("wake deadline lock");
+        if pending.is_none_or(|current| deadline < current) {
+            *pending = Some(deadline);
+            self.0.notify.notify_one();
+        }
+    }
+
+    async fn wait_for_tick(
+        &self,
+        max_wait: Option<Duration>,
+        shutdown: &mut watch::Receiver<()>,
+    ) -> bool {
+        let cap = sleep_if_set(max_wait);
+        tokio::pin!(cap);
+        while matches!(shutdown.has_changed(), Ok(false)) {
+            let now = OffsetDateTime::now_utc();
+            let deadline = {
+                let mut pending = self.0.deadline.lock().expect("wake deadline lock");
+                if pending.is_some_and(|deadline| deadline <= now) {
+                    // Consume only the alarm that starts this tick, before entering the runner.
+                    *pending = None;
+                    return true;
+                }
+                *pending
+            };
+            let delay = deadline.map(|deadline| (deadline - now).unsigned_abs());
+            tokio::select! {
+                biased;
+                _ = shutdown.changed() => return false,
+                () = &mut cap => return true,
+                () = self.0.notify.notified() => {},
+                () = sleep_if_set(delay) => {},
+            }
+        }
+        false
+    }
+}
+
+async fn sleep_if_set(duration: Option<Duration>) {
+    if let Some(duration) = duration {
+        sleep(duration).await;
+    } else {
+        pending::<()>().await;
+    }
+}
+
+/// In-process timer ownership for a Core or combined server configured for internal scheduling.
+pub struct Scheduler {
+    runner: JobRunner,
+    wake: WakeCoordinator,
+    max_wait: Option<Duration>,
+    maintenance_interval: Option<Duration>,
+}
+
+impl Scheduler {
+    pub(crate) fn new(
+        runner: JobRunner,
+        max_wait: Option<Duration>,
+        maintenance_interval: Option<Duration>,
+    ) -> Self {
+        Self {
+            runner,
+            wake: WakeCoordinator::default(),
+            max_wait: max_wait.filter(|duration| !duration.is_zero()),
+            maintenance_interval: maintenance_interval.filter(|duration| !duration.is_zero()),
+        }
+    }
+
+    /// Share the local alarm with a committed job producer outside HTTP.
+    #[must_use]
+    pub fn wake_coordinator(&self) -> WakeCoordinator {
+        self.wake.clone()
+    }
+
+    /// Start the internal loops once. A send or drop on the shutdown channel stops new passes;
+    /// await the returned task to drain in-flight work.
+    #[must_use]
+    pub fn spawn(self, shutdown: watch::Receiver<()>) -> JoinHandle<()> {
+        tokio::spawn(async move {
+            tokio::join!(
+                self.due_loop(shutdown.clone()),
+                self.maintenance_loop(shutdown)
+            );
+        })
+    }
+
+    async fn due_loop(&self, mut shutdown: watch::Receiver<()>) {
+        while matches!(shutdown.has_changed(), Ok(false)) {
+            let deadline = match self.runner.run_due_jobs(None).await {
+                Ok(run) => run.next_wake_at,
+                Err(error) => {
+                    tracing::warn!(%error, "Core due job pass failed");
+                    Some(OffsetDateTime::now_utc() + RETRY_DELAY)
+                }
+            };
+            // A missing (or later) result must not overwrite a deadline armed during the pass.
+            if let Some(deadline) = deadline {
+                self.wake.arm_earlier(deadline);
+            }
+            if !self.wake.wait_for_tick(self.max_wait, &mut shutdown).await {
+                break;
+            }
+        }
+    }
+
+    async fn maintenance_loop(&self, mut shutdown: watch::Receiver<()>) {
+        let Some(interval) = self.maintenance_interval else {
+            return;
+        };
+        loop {
+            tokio::select! {
+                biased;
+                _ = shutdown.changed() => return,
+                () = sleep(interval) => {},
+            }
+            match self.runner.run_maintenance(None).await {
+                Ok(run) => {
+                    if let Some(deadline) = run.next_wake_at {
+                        self.wake.arm_earlier(deadline);
+                    }
+                }
+                Err(error) => tracing::warn!(%error, "Core maintenance pass failed"),
+            }
+        }
+    }
+}

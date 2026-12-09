@@ -357,14 +357,14 @@ async fn scoped_credentials_exchange_once_and_revoke_under_live_authority() {
     };
     let db = secret(url);
     migrations::apply(&db).await.unwrap();
-    let (app, auth) = build(ServerConfig {
+    let config = ServerConfig {
         database_url: Some(db),
         auth_local_signup_enabled: true,
         bootstrap_admin_email: Some("owner@example.test".into()),
         bootstrap_admin_password: Some(secret(PASSWORD)),
         ..ServerConfig::default()
-    })
-    .await;
+    };
+    let (app, auth) = build(config.clone()).await;
     let boundary = scope(&pool).await;
     let read = grant(boundary, "read");
     let mut write = grant(boundary, "write");
@@ -571,14 +571,33 @@ async fn scoped_credentials_exchange_once_and_revoke_under_live_authority() {
     for surface in [PatRequestSurface::Machine, PatRequestSurface::Mcp] {
         assert!(admits(&auth, all, surface, boundary, WorkspaceAction::Write).await);
     }
-    sqlx::query("UPDATE pat_exchange_codes SET expires_at=clock_timestamp() WHERE id=$1")
-        .bind(setup_id)
-        .execute(&pool)
+    // The exchange code was consumed but its original expiry is still in the future.
+    let jobs = owlspace_server::ServerBuilder::single_organization(config)
+        .build_server()
         .await
+        .unwrap()
+        .jobs
         .unwrap();
-    let mut tx = auth.begin().await.unwrap();
-    auth.prune_expired(&mut tx).await.unwrap();
-    tx.commit().await.unwrap();
+    assert_eq!(jobs.run_maintenance(None).await.unwrap().processed, 1);
+    assert!(
+        !sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (SELECT FROM pat_exchange_codes WHERE id = $1)"
+        )
+        .bind(setup_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+    );
+    assert!(
+        admits(
+            &auth,
+            all,
+            PatRequestSurface::Machine,
+            boundary,
+            WorkspaceAction::Write
+        )
+        .await
+    );
     let mut tx = auth.begin().await.unwrap();
     auth.authority()
         .set_organization_member(&mut tx, actor, boundary.organization_id, member_id, None)
@@ -722,6 +741,16 @@ async fn scoped_credentials_exchange_once_and_revoke_under_live_authority() {
         S::UNAUTHORIZED,
     )
     .await;
+    assert!(
+        sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (SELECT FROM pat_exchange_codes WHERE id = $1)"
+        )
+        .bind(expired_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+    );
+    assert_eq!(jobs.run_maintenance(None).await.unwrap().processed, 1);
 
     sqlx::query("UPDATE organization_members SET role='viewer' WHERE account_id=$1")
         .bind(member_id)
@@ -853,4 +882,136 @@ async fn anonymous_writes_require_exact_origin_and_limit_only_the_trusted_peer()
         .await
         .unwrap();
     session(other_peer).await;
+}
+
+#[tokio::test]
+async fn expired_credentials_invite_and_idempotency_are_rejected_before_pruning() {
+    let Some((_pg, url, pool)) = common::postgres().await else {
+        return;
+    };
+    let db = secret(url);
+    migrations::apply(&db).await.unwrap();
+    let (app, auth) = build(ServerConfig {
+        database_url: Some(db),
+        bootstrap_admin_email: Some("owner@example.test".into()),
+        bootstrap_admin_password: Some(secret(PASSWORD)),
+        ..ServerConfig::default()
+    })
+    .await;
+    let (owner, info) = login(&app, "owner@example.test", PASSWORD).await;
+    let account_id = serde_json::from_value(info["account_id"].clone()).unwrap();
+    let actor = HumanCaller {
+        account_id,
+        step_up: StepUp::Fresh,
+    };
+    assert_expired_reset_denied(&app, &pool, &owner, account_id).await;
+
+    let mut tx = auth.begin().await.unwrap();
+    let boundary = scope(&pool).await;
+    let request = || InviteMint {
+        scope: InviteScope::Workspace(boundary),
+        role: WorkspaceRole::Viewer,
+        idempotency_key: "expiry-check",
+        bounds: InviteBounds {
+            max_uses: None,
+            expires_at: None,
+        },
+    };
+    let invite = auth
+        .authority()
+        .mint_invite(&mut tx, actor, request())
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(sqlx::query("UPDATE invites SET expires_at = clock_timestamp() WHERE organization_id = $1 AND id = $2")
+        .bind(boundary.organization_id).bind(invite.id).execute(&pool).await.unwrap().rows_affected(), 1);
+    anonymous_post(
+        &app,
+        "/auth/invite-registration",
+        json!({"token": invite.token.unwrap(),
+        "registration": registration("viewer@example.test")}),
+        S::BAD_REQUEST,
+    )
+    .await;
+
+    assert_eq!(sqlx::query("UPDATE idempotency_records SET expires_at = clock_timestamp() WHERE key = 'expiry-check'")
+        .execute(&pool).await.unwrap().rows_affected(), 1);
+    let mut tx = auth.begin().await.unwrap();
+    let reminted = auth
+        .authority()
+        .mint_invite(&mut tx, actor, request())
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    assert_ne!(reminted.id, invite.id);
+    assert!(reminted.token.is_some());
+
+    assert_eq!(
+        sqlx::query("UPDATE bff_sessions SET expires_at = clock_timestamp() WHERE account_id = $1")
+            .bind(account_id)
+            .execute(&pool)
+            .await
+            .unwrap()
+            .rows_affected(),
+        1
+    );
+    expect(
+        call(
+            &app,
+            Method::GET,
+            &format!("{BROWSER}/auth/session"),
+            Value::Null,
+            Some(&owner),
+        )
+        .await,
+        S::UNAUTHORIZED,
+    )
+    .await;
+    let expired_rows: (i64, i64, i64) = sqlx::query_as("SELECT
+        (SELECT count(*) FROM bff_sessions WHERE expires_at <= clock_timestamp()),
+        (SELECT count(*) FROM password_reset_tokens WHERE expires_at <= clock_timestamp() AND consumed_at IS NULL),
+        (SELECT count(*) FROM invites WHERE expires_at <= clock_timestamp())")
+        .fetch_one(&pool).await.unwrap();
+    assert_eq!(expired_rows, (1, 1, 1));
+}
+
+async fn assert_expired_reset_denied(
+    app: &Router,
+    pool: &PgPool,
+    owner: &Browser,
+    account_id: Uuid,
+) {
+    password_confirmation(app, owner, PASSWORD).await;
+    let issued = post(
+        app,
+        &format!("/accounts/{account_id}/password-reset"),
+        Value::Null,
+        owner,
+        S::CREATED,
+    )
+    .await;
+    let token = issued["reset_path"]
+        .as_str()
+        .unwrap()
+        .rsplit('/')
+        .next()
+        .unwrap();
+    assert_eq!(
+        sqlx::query(
+            "UPDATE password_reset_tokens SET expires_at = clock_timestamp() WHERE account_id = $1"
+        )
+        .bind(account_id)
+        .execute(pool)
+        .await
+        .unwrap()
+        .rows_affected(),
+        1
+    );
+    anonymous_post(
+        app,
+        "/auth/reset-password",
+        json!({"token": token, "new_password": PASSWORD}),
+        S::UNAUTHORIZED,
+    )
+    .await;
 }

@@ -5,7 +5,10 @@ mod auth_openapi;
 
 use auth_openapi::BrowserProofSchemes;
 use serde::{Deserialize, Serialize};
-use utoipa::{OpenApi, ToSchema};
+use utoipa::{
+    Modify, OpenApi, ToSchema,
+    openapi::security::{Http, HttpAuthScheme, SecurityScheme},
+};
 
 /// Deployment tenancy mode advertised by capability discovery.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -129,10 +132,11 @@ pub struct BrowserWsHint {
     pub seq: u64,
 }
 
-/// Request body for `POST /internal/v1/jobs/tick`.
+/// Optional request body for `POST /internal/v1/jobs/tick` and `POST /internal/v1/jobs/maintenance`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct InternalTickRequest {
-    /// Optional bounded batch size override.
+    /// Per-consumer batch size; defaults to 100 and caps at 1000.
+    #[schema(minimum = 1)]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_batch_size: Option<u32>,
 }
@@ -140,10 +144,10 @@ pub struct InternalTickRequest {
 /// Response body for `POST /internal/v1/jobs/tick` and `POST /internal/v1/jobs/maintenance`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct InternalJobResponse {
-    /// Number of due items processed during this invocation.
+    /// Number of items processed during this invocation, including maintenance when applicable.
     pub processed: u64,
-    /// Earliest future RFC 3339 wake deadline if pending scheduled work remains.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    /// Earliest UTC RFC 3339 wake deadline, including work due now; null when none remains.
+    #[schema(required = true, format = DateTime)]
     pub next_wake_at: Option<String>,
 }
 
@@ -208,9 +212,14 @@ mod openapi_paths {
         post,
         path = "/internal/v1/jobs/tick",
         tag = "internal",
-        request_body = InternalTickRequest,
+        request_body = Option<InternalTickRequest>,
+        security(("internal_bearer" = [])),
         responses(
-            (status = 200, description = "Due job tick completed", body = InternalJobResponse)
+            (status = 200, description = "Due job tick completed", body = InternalJobResponse,
+                headers(("X-OwlSpace-Next-Wake-At" = String, description = "Earliest UTC RFC 3339 deadline, when present"))),
+            (status = 400, description = "Invalid job request or batch size"),
+            (status = 401, description = "Missing or invalid private Bearer credential"),
+            (status = 503, description = "Core job execution failed; retry with backoff")
         )
     )]
     #[allow(dead_code)]
@@ -220,8 +229,14 @@ mod openapi_paths {
         post,
         path = "/internal/v1/jobs/maintenance",
         tag = "internal",
+        request_body = Option<InternalTickRequest>,
+        security(("internal_bearer" = [])),
         responses(
-            (status = 200, description = "Maintenance sweep completed", body = InternalJobResponse)
+            (status = 200, description = "Maintenance sweep completed", body = InternalJobResponse,
+                headers(("X-OwlSpace-Next-Wake-At" = String, description = "Earliest UTC RFC 3339 deadline, when present"))),
+            (status = 400, description = "Invalid job request or batch size"),
+            (status = 401, description = "Missing or invalid private Bearer credential"),
+            (status = 503, description = "Core job execution failed; retry with backoff")
         )
     )]
     #[allow(dead_code)]
@@ -305,6 +320,19 @@ pub fn webhook_openapi_json() -> serde_json::Value {
     openapi_json::<WebhookOpenApi>("webhook")
 }
 
+struct InternalBearerScheme;
+
+impl Modify for InternalBearerScheme {
+    fn modify(&self, openapi: &mut utoipa::openapi::OpenApi) {
+        if let Some(components) = &mut openapi.components {
+            components.add_security_scheme(
+                "internal_bearer",
+                SecurityScheme::Http(Http::new(HttpAuthScheme::Bearer)),
+            );
+        }
+    }
+}
+
 /// Internal Gateway/Core OpenAPI 3.1 contract consumed by the Cloudflare Worker adapter.
 #[derive(OpenApi)]
 #[openapi(
@@ -317,6 +345,7 @@ pub fn webhook_openapi_json() -> serde_json::Value {
         openapi_paths::internal_jobs_maintenance,
         openapi_paths::internal_ws_push,
     ),
+    modifiers(&InternalBearerScheme),
     components(schemas(
         BrowserWsHint,
         InternalTickRequest,
@@ -420,8 +449,29 @@ mod tests {
         let doc = internal_openapi_json();
         assert_eq!(doc["x-owlspace-plane"], "internal");
         let paths = doc["paths"].as_object().expect("paths object");
-        assert!(paths.contains_key("/internal/v1/jobs/tick"));
-        assert!(paths.contains_key("/internal/v1/jobs/maintenance"));
+        for path in ["/internal/v1/jobs/tick", "/internal/v1/jobs/maintenance"] {
+            let route = &paths[path]["post"];
+            assert_eq!(
+                route["security"],
+                serde_json::json!([{"internal_bearer": []}])
+            );
+            assert_ne!(route["requestBody"]["required"], true);
+            for status in ["200", "400", "401", "503"] {
+                assert!(route["responses"].get(status).is_some());
+            }
+        }
+        assert_eq!(
+            doc["components"]["securitySchemes"]["internal_bearer"]["scheme"],
+            "bearer"
+        );
+        assert_eq!(
+            serde_json::to_value(super::InternalJobResponse {
+                processed: 0,
+                next_wake_at: None
+            })
+            .unwrap(),
+            serde_json::json!({ "processed": 0, "next_wake_at": null })
+        );
         assert!(paths.contains_key("/internal/v1/ws/push"));
         assert!(paths.keys().all(|path| !path.starts_with("/api/browser/")));
     }

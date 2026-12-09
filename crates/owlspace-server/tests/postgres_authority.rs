@@ -843,42 +843,35 @@ async fn authority_hooks_and_quota_share_uncommitted_state_and_delete_remains_av
 }
 
 #[tokio::test]
-async fn upgrades_legacy_organization_and_preserves_workspace_and_invites() {
-    let Some((_container, url, pool)) = postgres().await else {
+async fn clean_schema_accepts_fixed_and_team_organizations_only() {
+    let Some((_container, _, pool)) = postgres().await else {
         return;
     };
-    let previous = CORE_MIGRATOR
-        .iter()
-        .take_while(|entry| entry.version <= 20_261_208_011_200);
-    Migrator::with_migrations(previous.cloned().collect::<Vec<_>>())
-        .run(&pool)
-        .await
-        .unwrap();
-    let svc = Authority::new(TenancyMode::MultiOrganization);
-    let owner = account(&pool).await;
-    let scope = team(&svc, &pool, owner).await;
-    sqlx::query(
-        "UPDATE organizations SET kind = 'personal', personal_owner_account_id = $2 WHERE id = $1",
+    migrated(&pool).await;
+    let fixed_owner = account(&pool).await;
+    let fixed = bootstrap(
+        &pool,
+        &Authority::new(TenancyMode::SingleOrganization),
+        fixed_owner,
     )
-    .bind(scope.organization_id)
-    .bind(owner)
-    .execute(&pool)
     .await
     .unwrap();
+    let team_owner = account(&pool).await;
+    let team = team(
+        &Authority::new(TenancyMode::MultiOrganization),
+        &pool,
+        team_owner,
+    )
+    .await;
 
-    migrations::apply(&SecretSource::Inline(SecretValue::new(url)))
+    let kinds: Vec<String> = sqlx::query_scalar("SELECT kind FROM organizations ORDER BY kind")
+        .fetch_all(&pool)
         .await
         .unwrap();
-    migrations::verify(&pool).await.unwrap();
-    let row: (String, Uuid) =
-        sqlx::query_as("SELECT kind, default_workspace_id FROM organizations WHERE id = $1")
-            .bind(scope.organization_id)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-    assert_eq!(row, ("team".into(), scope.workspace_id));
+    assert_eq!(kinds, ["fixed", "team"]);
+    assert_ne!(fixed.organization_id, team.organization_id);
     let invalid = sqlx::query("UPDATE organizations SET kind = 'personal' WHERE id = $1")
-        .bind(scope.organization_id)
+        .bind(team.organization_id)
         .execute(&pool)
         .await
         .unwrap_err();
@@ -887,26 +880,14 @@ async fn upgrades_legacy_organization_and_preserves_workspace_and_invites() {
             .as_database_error()
             .is_some_and(|e| e.constraint() == Some("organizations_kind_check"))
     );
-
-    let viewer = account(&pool).await;
-    let invite = invite(
-        InviteScope::Workspace(scope),
-        WorkspaceRole::Viewer,
-        "upgraded",
-        0,
-    );
-    let minted = mint(&svc, &pool, owner, invite).await.unwrap();
-    assert!(
-        redeem(&svc, &pool, viewer, &minted.token.unwrap())
-            .await
-            .unwrap()
-            .applied
-    );
-    assert!(
-        allow(&svc, &pool, viewer, scope, WorkspaceAction::Read)
-            .await
-            .is_ok()
-    );
+    let has_personal_owner: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT FROM information_schema.columns WHERE table_schema = 'public'
+                       AND table_name = 'organizations' AND column_name = 'personal_owner_account_id')",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(!has_personal_owner);
 }
 
 #[tokio::test]

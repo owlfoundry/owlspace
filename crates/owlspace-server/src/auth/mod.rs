@@ -174,19 +174,6 @@ impl AuthService {
     pub const fn authority(&self) -> &Authority {
         &self.authority
     }
-
-    /// Prune one bounded batch of expired human authentication records.
-    /// # Errors
-    /// Returns a redacted PostgreSQL failure.
-    pub async fn prune_expired(&self, tx: &mut Transaction<'_, Postgres>) -> Result<()> {
-        sqlx::raw_sql("DELETE FROM bff_sessions WHERE id IN (SELECT id FROM bff_sessions WHERE expires_at <= clock_timestamp() ORDER BY expires_at LIMIT 2000 FOR UPDATE SKIP LOCKED);
-            DELETE FROM bff_sessions WHERE id IN (SELECT id FROM bff_sessions WHERE refresh_deadline <= clock_timestamp() ORDER BY refresh_deadline LIMIT 2000 FOR UPDATE SKIP LOCKED);
-            DELETE FROM pat_exchange_codes WHERE id IN (SELECT id FROM pat_exchange_codes WHERE expires_at <= clock_timestamp() ORDER BY expires_at LIMIT 500 FOR UPDATE SKIP LOCKED);
-            DELETE FROM password_reset_tokens WHERE id IN (SELECT id FROM password_reset_tokens WHERE expires_at <= clock_timestamp() ORDER BY expires_at LIMIT 500 FOR UPDATE SKIP LOCKED);
-            DELETE FROM webhook_receipts WHERE (project_id, app_id, event_id) IN (SELECT project_id, app_id, event_id FROM webhook_receipts WHERE received_at <= clock_timestamp() - interval '7 days' ORDER BY received_at LIMIT 500 FOR UPDATE SKIP LOCKED);")
-            .execute(&mut **tx).await?;
-        Ok(())
-    }
 }
 
 async fn advisory(tx: &mut Transaction<'_, Postgres>, key: i64) -> Result<()> {

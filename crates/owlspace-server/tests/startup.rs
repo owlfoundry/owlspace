@@ -59,6 +59,43 @@ async fn core_and_all_require_a_runtime_database() {
 }
 
 #[test]
+fn external_scheduler_fails_closed_for_core_and_all() {
+    let binary = env!("CARGO_BIN_EXE_owlspace-server");
+    for mode in ["core", "all"] {
+        let output = Command::new(binary)
+            .env_clear()
+            .args(["--mode", mode, "--scheduler", "external"])
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        assert!(
+            String::from_utf8_lossy(&output.stdout)
+                .contains("OWLSPACE_INTERNAL_SHARED_SECRET is required")
+                || String::from_utf8_lossy(&output.stderr)
+                    .contains("OWLSPACE_INTERNAL_SHARED_SECRET is required")
+        );
+    }
+}
+
+#[test]
+fn external_scheduler_rejects_unusable_credentials_without_leaking_them() {
+    let output = Command::new(env!("CARGO_BIN_EXE_owlspace-server"))
+        .env_clear()
+        .env("OWLSPACE_INTERNAL_SHARED_SECRET", "canary,invalid")
+        .args(["--mode", "core", "--scheduler", "external"])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let logs = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(logs.contains("OWLSPACE_INTERNAL_SHARED_SECRET must be a valid Bearer token"));
+    assert!(!logs.contains("canary"));
+}
+
+#[test]
 fn credential_values_cannot_enter_cli_diagnostics() {
     let binary = env!("CARGO_BIN_EXE_owlspace-server");
     for args in ["--database-url=postgresql://canary", "--bind=canary"] {

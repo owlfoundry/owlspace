@@ -46,6 +46,8 @@ The native binary and container use the same order, from lowest to highest prece
 | ----------------------------- | -------------------------------------- | ------------------------------- | ---------------- |
 | `mode`                        | `OWLSPACE_MODE`                        | `--mode`                        | `all`            |
 | `scheduler`                   | `OWLSPACE_SCHEDULER`                   | `--scheduler`                   | `internal`       |
+| `maintenance_interval`        | `OWLSPACE_MAINTENANCE_INTERVAL`        | `--maintenance-interval`        | `6h`             |
+| `scheduler_max_wait`          | `OWLSPACE_SCHEDULER_MAX_WAIT`          | `--scheduler-max-wait`          | unset            |
 | `bind`                        | `OWLSPACE_BIND`                        | `--bind`                        | `127.0.0.1:8080` |
 | `migration_mode`              | `OWLSPACE_MIGRATION_MODE`              | `--migration-mode`              | `verify`         |
 | `auth_local_password_enabled` | `OWLSPACE_AUTH_LOCAL_PASSWORD_ENABLED` | `--auth-local-password-enabled` | `true`           |
@@ -56,14 +58,17 @@ At least one provider must be configured. Local signup requires local password a
 
 ### Secrets
 
-Database URLs have no CLI options. Use an inline secret or a UTF-8 file containing one value:
+Database URLs and the internal shared secret have no CLI options. Use an inline secret or a UTF-8 file containing one value:
 
 | Top-level TOML field       | Environment variable                | File environment variable                |
 | -------------------------- | ----------------------------------- | ---------------------------------------- |
 | `database_url`             | `OWLSPACE_DATABASE_URL`             | `OWLSPACE_DATABASE_URL_FILE`             |
 | `migration_database_url`   | `OWLSPACE_MIGRATION_DATABASE_URL`   | `OWLSPACE_MIGRATION_DATABASE_URL_FILE`   |
+| `internal_shared_secret`   | `OWLSPACE_INTERNAL_SHARED_SECRET`   | `OWLSPACE_INTERNAL_SHARED_SECRET_FILE`   |
 
 For TOML file sources, append `_file` to the field name. Relative secret paths resolve from the process working directory; prefer absolute container paths such as `/run/secrets/owlspace_database_url`. The loader removes one trailing LF or CRLF from a secret file. It rejects multiple sources for the same setting in one layer and only reads the winning file when the selected operation needs it.
+
+Core requires an internal shared secret in `external` scheduler mode. In `internal` mode, omit it to disable both private job routes. Use a random Bearer token (for example, hex or base64url) and keep `/internal/` off public ingress. Use `0`, `off`, or `disabled` to turn off the internal maintenance timer. Set a wait cap such as `30s` only when an internal scheduler needs to discover deadlines committed on another replica.
 
 `DATABASE_URL` remains an alias for `OWLSPACE_DATABASE_URL`. Set only one source per field in each layer.
 
