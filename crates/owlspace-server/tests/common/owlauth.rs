@@ -11,7 +11,10 @@ use axum::{
     routing::{get, post},
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as B64};
-use owlspace_server::{ServerBuilder, ServerConfig, config::OwlAuthConfig, migrations};
+use owlspace_server::{
+    NEXT_WAKE_AT_HEADER, ServerBuilder, ServerConfig, ServerMode, authority::WorkspaceScope,
+    config::OwlAuthConfig, migrations,
+};
 use ring::{
     hmac,
     signature::{Ed25519KeyPair, KeyPair as _},
@@ -19,6 +22,7 @@ use ring::{
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use time::{Duration, OffsetDateTime, format_description::well_known::Rfc3339};
+use tokio::sync::oneshot;
 use tower::ServiceExt;
 use uuid::Uuid;
 
@@ -34,6 +38,9 @@ const SERVER_KEY: &str = "test-only-server-key";
 const REFRESH: &str = "test-only-provider-refresh-token";
 const CURRENT: [u8; 32] = [37; 32];
 const PREVIOUS: [u8; 32] = [63; 32];
+
+const GATEWAY_SECRET: &str = "fixture-carrier-control";
+type RefreshGate = (oneshot::Sender<()>, oneshot::Receiver<()>);
 
 struct Provider {
     origin: String,
@@ -51,6 +58,8 @@ struct Provider {
     user_reads: AtomicUsize,
     exchanges: AtomicUsize,
     refreshes: AtomicUsize,
+    refresh_gate: Mutex<Option<RefreshGate>>,
+    kicked_epochs: Mutex<Vec<i64>>,
     introspections: AtomicUsize,
 }
 
@@ -98,6 +107,8 @@ async fn mock() -> (Arc<Provider>, tokio::task::JoinHandle<()>) {
         user_reads: AtomicUsize::new(0),
         exchanges: AtomicUsize::new(0),
         refreshes: AtomicUsize::new(0),
+        refresh_gate: Mutex::new(None),
+        kicked_epochs: Mutex::new(Vec::new()),
         introspections: AtomicUsize::new(0),
     });
     let runtime = |path| format!("/v1/projects/{PROJECT}/auth/{path}");
@@ -122,12 +133,22 @@ async fn mock() -> (Arc<Provider>, tokio::task::JoinHandle<()>) {
             Json(p.response(REFRESH))
         }))
         .route(&runtime("sessions/refresh"), post(|State(p):State<Arc<Provider>>, Json(input):Json<Value>| async move {
-            let count = p.refreshes.fetch_add(1,SeqCst);
+            p.refreshes.fetch_add(1,SeqCst);
             assert_eq!(input["application_id"],APP);
             assert_eq!(input["refresh_token"],REFRESH);
-            assert_eq!(count,0);
-            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            let gate = p.refresh_gate.lock().unwrap().take();
+            if let Some((started, release)) = gate {
+                started.send(()).unwrap();
+                let _ = release.await;
+            } else {
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            }
             Json(p.response("test-only-provider-rotated-token"))
+        }))
+        .route("/internal/v1/ws/kick", post(|State(p):State<Arc<Provider>>, headers: HeaderMap, Json(carrier):Json<Value>| async move {
+            assert_eq!(headers[header::AUTHORIZATION], format!("Bearer {GATEWAY_SECRET}"));
+            p.kicked_epochs.lock().unwrap().push(carrier["epoch"].as_i64().unwrap());
+            Json(json!({"delivered": 1}))
         }))
         .route(&runtime("users/me"), get(|State(p):State<Arc<Provider>>, headers:HeaderMap| async move {
             assert!(headers[header::AUTHORIZATION].to_str().unwrap().starts_with("Bearer ey"));
@@ -345,6 +366,179 @@ async fn first_multi_organization_login_creates_one_invitable_team() {
         .await
         .unwrap();
     assert_eq!(count, 1);
+    server.abort();
+}
+
+async fn reserve_browser_carrier(app: &Router, workspace_id: Uuid, browser: &Browser) -> Value {
+    expect(
+        app.clone()
+            .oneshot(
+                Request::post("/internal/v1/ws/auth")
+                    .header(header::AUTHORIZATION, format!("Bearer {GATEWAY_SECRET}"))
+                    .header(header::ORIGIN, ORIGIN)
+                    .header(header::COOKIE, &browser.cookie)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        json!({"kind": "browser", "workspace_id": workspace_id}).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap(),
+        S::OK,
+    )
+    .await
+}
+
+async fn open_browser_carrier(app: &Router, carrier: &Value) -> i64 {
+    expect(
+        app.clone()
+            .oneshot(
+                Request::post("/internal/v1/ws/event")
+                    .header(header::AUTHORIZATION, format!("Bearer {GATEWAY_SECRET}"))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        json!({"carrier": carrier, "event": {"type": "ws_open"}}).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap(),
+        S::NO_CONTENT,
+    )
+    .await;
+    carrier["epoch"].as_i64().unwrap()
+}
+
+async fn refresh_carrier_deadlines(
+    pool: &sqlx::PgPool,
+    epoch: i64,
+) -> (OffsetDateTime, OffsetDateTime, Option<OffsetDateTime>) {
+    sqlx::query_as(
+        "SELECT c.authority_expires_at, s.expires_at, s.refresh_deadline FROM ws_connections c
+        JOIN bff_sessions s ON s.id = c.bff_session_id WHERE c.connection_epoch = $1",
+    )
+    .bind(epoch)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "follow one carrier through refresh success and another through a lost refresh"
+)]
+async fn browser_carriers_follow_owlauth_refresh_deadlines() {
+    let Some((_pg, url, pool)) = common::postgres().await else {
+        return;
+    };
+    let db = secret(&url);
+    migrations::apply(&db).await.unwrap();
+    let (provider, server) = mock().await;
+    let cfg = ServerConfig {
+        mode: ServerMode::Core,
+        gateway_url: Some(provider.origin.clone()),
+        internal_shared_secret: Some(secret(GATEWAY_SECRET)),
+        ..config(&provider, db)
+    };
+    let built = ServerBuilder::multi_organization(cfg)
+        .build_server()
+        .await
+        .unwrap();
+    let (app, jobs) = (built.router, built.jobs.unwrap());
+    let (successful, _) = hosted_session(&app, &provider).await;
+    let (abandoned, _) = hosted_session(&app, &provider).await;
+    let (organization_id, workspace_id) =
+        sqlx::query_as("SELECT id, default_workspace_id FROM organizations")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let input = grant(
+        WorkspaceScope {
+            organization_id,
+            workspace_id,
+        },
+        "write",
+    );
+    let limit = std::time::Duration::from_secs(3);
+    let mut successful_epochs = None;
+    for (browser, should_complete) in [(successful, true), (abandoned, false)] {
+        let carrier = reserve_browser_carrier(&app, workspace_id, &browser).await;
+        let epoch = open_browser_carrier(&app, &carrier).await;
+        let (original, session_expiry, no_refresh) = refresh_carrier_deadlines(&pool, epoch).await;
+        assert_eq!((original, no_refresh), (session_expiry, None));
+        sqlx::query(
+            "UPDATE bff_sessions s SET provider_access_expires_at = clock_timestamp()
+            FROM ws_connections c WHERE c.connection_epoch = $1 AND s.id = c.bff_session_id",
+        )
+        .bind(epoch)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let (started_tx, started) = oneshot::channel();
+        let (release, release_rx) = oneshot::channel();
+        *provider.refresh_gate.lock().unwrap() = Some((started_tx, release_rx));
+        let (request_app, request_browser, payload) = (app.clone(), browser.clone(), input.clone());
+        let refresh = tokio::spawn(async move {
+            call(
+                &request_app,
+                Method::POST,
+                &format!("{BROWSER}/pats"),
+                payload,
+                Some(&request_browser),
+            )
+            .await
+        });
+        tokio::time::timeout(limit, started).await.unwrap().unwrap();
+        let (capped, long_expiry, deadline) = refresh_carrier_deadlines(&pool, epoch).await;
+        assert_eq!(Some(capped), deadline);
+        assert!(capped < long_expiry);
+
+        let mid_refresh = reserve_browser_carrier(&app, workspace_id, &browser).await;
+        let mid_epoch = open_browser_carrier(&app, &mid_refresh).await;
+        assert_eq!(refresh_carrier_deadlines(&pool, mid_epoch).await.0, capped);
+        if should_complete {
+            release.send(()).unwrap();
+            let reply = refresh.await.unwrap();
+            assert_eq!(
+                reply.headers()[NEXT_WAKE_AT_HEADER].to_str().unwrap(),
+                capped.format(&Rfc3339).unwrap()
+            );
+            expect(reply, S::CREATED).await;
+            for live in [epoch, mid_epoch] {
+                assert_eq!(
+                    refresh_carrier_deadlines(&pool, live).await,
+                    (original, original, None)
+                );
+            }
+            successful_epochs = Some([epoch, mid_epoch]);
+            continue;
+        }
+        // Simulate cancellation after Core committed the refresh claim, then advance
+        // the persisted deadlines together by 30 seconds without a wall-clock sleep.
+        refresh.abort();
+        assert!(refresh.await.unwrap_err().is_cancelled());
+        let _ = release.send(());
+        sqlx::query(
+            "WITH elapsed AS (
+            UPDATE bff_sessions s SET refresh_deadline = statement_timestamp() - interval '1 second'
+            FROM ws_connections c WHERE c.connection_epoch = $1 AND s.id = c.bff_session_id
+            RETURNING s.id, s.refresh_deadline
+        ) UPDATE ws_connections c SET authority_expires_at = elapsed.refresh_deadline
+            FROM elapsed WHERE c.bff_session_id = elapsed.id",
+        )
+        .bind(epoch)
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert_eq!(jobs.run_due_jobs(None).await.unwrap().processed, 4); // Two expirations and two kicks.
+        let mut kicks = provider.kicked_epochs.lock().unwrap().clone();
+        kicks.sort_unstable();
+        assert_eq!(kicks, [epoch, mid_epoch]);
+        assert_eq!(sqlx::query_scalar::<_, i64>("SELECT count(*) FROM ws_connections WHERE connection_epoch = ANY($1) AND kick_requested_at IS NULL")
+            .bind(successful_epochs.unwrap().as_slice()).fetch_one(&pool).await.unwrap(), 2);
+    }
     server.abort();
 }
 

@@ -25,6 +25,7 @@ use crate::{
         Authority, AuthorityError, HumanCaller, OrgRole, StepUp, lock_accounts, put_org_member,
     },
     config::{ConfigError, SecretSource, SecretValue, ServerConfig},
+    jobs::record_committed_wake,
 };
 
 pub(super) const CALLBACK: &str = "/api/browser/v1/auth/owlauth/callback";
@@ -642,13 +643,23 @@ impl AuthService {
             return Err(AuthError::ProviderUnavailable);
         }
         let claim = Uuid::new_v4();
-        sqlx::query("UPDATE bff_sessions SET refresh_claim = $3, refresh_deadline = clock_timestamp() + interval '30 seconds' WHERE id = $1 AND account_id = $2")
-            .bind(session.id)
-            .bind(session.account_id())
-            .bind(claim)
-            .execute(&mut *tx)
-            .await?;
+        let refresh_deadline: OffsetDateTime = sqlx::query_scalar(
+            "UPDATE bff_sessions
+            SET refresh_claim = $3, refresh_deadline = clock_timestamp() + interval '30 seconds'
+            WHERE id = $1 AND account_id = $2 RETURNING refresh_deadline",
+        )
+        .bind(session.id)
+        .bind(session.account_id())
+        .bind(claim)
+        .fetch_one(&mut *tx)
+        .await?;
+        let capped = sqlx::query("UPDATE ws_connections SET authority_expires_at = LEAST(authority_expires_at, $3)
+            WHERE account_id = $1 AND bff_session_id = $2 AND authority_expires_at > $3 AND kick_requested_at IS NULL")
+            .bind(session.account_id()).bind(session.id).bind(refresh_deadline).execute(&mut *tx).await?.rows_affected();
         tx.commit().await?;
+        if capped != 0 {
+            record_committed_wake(refresh_deadline);
+        }
         // A lost response can consume the upstream refresh token; never retry that generation.
         let result = provider.refresh(&old).await;
         let mut tx = self.begin().await?;
@@ -662,15 +673,30 @@ impl AuthService {
             error => {
                 revoke_sessions(&mut tx, session.account_id(), Some(session.id)).await?;
                 tx.commit().await?;
+                record_committed_wake(OffsetDateTime::now_utc());
                 return Err(error.err().unwrap_or(AuthError::Unauthorized));
             }
         };
         let envelope = provider.seal(session.id.as_bytes(), &rotated.tokens)?;
-        sqlx::query("UPDATE bff_sessions SET provider_tokens = $3, provider_access_expires_at = $4,
-            expires_at = LEAST(expires_at, $5), refresh_claim = NULL, refresh_deadline = NULL WHERE id = $1 AND account_id = $2")
-            .bind(session.id).bind(session.account_id()).bind(envelope).bind(rotated.access_expires).bind(rotated.session_expires)
-            .execute(&mut *tx).await?;
+        let expires_at: OffsetDateTime = sqlx::query_scalar(
+            "UPDATE bff_sessions SET provider_tokens = $3, provider_access_expires_at = $4,
+            expires_at = LEAST(expires_at, $5), refresh_claim = NULL, refresh_deadline = NULL
+            WHERE id = $1 AND account_id = $2 RETURNING expires_at",
+        )
+        .bind(session.id)
+        .bind(session.account_id())
+        .bind(envelope)
+        .bind(rotated.access_expires)
+        .bind(rotated.session_expires)
+        .fetch_one(&mut *tx)
+        .await?;
+        let changed = sqlx::query("UPDATE ws_connections SET authority_expires_at = $3
+            WHERE account_id = $1 AND bff_session_id = $2 AND authority_expires_at <> $3 AND kick_requested_at IS NULL")
+            .bind(session.account_id()).bind(session.id).bind(expires_at).execute(&mut *tx).await?.rows_affected();
         tx.commit().await?;
+        if changed != 0 {
+            record_committed_wake(expires_at);
+        }
         Ok(rotated.tokens)
     }
 

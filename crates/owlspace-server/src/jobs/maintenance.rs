@@ -15,6 +15,9 @@ pub(super) async fn prune(pool: &PgPool, batch_size: u32) -> Result<u64, sqlx::E
             SELECT id FROM bff_sessions
             WHERE refresh_deadline IS NOT NULL AND refresh_deadline <= (SELECT clock_timestamp())
             ORDER BY refresh_deadline ASC LIMIT $1 FOR UPDATE SKIP LOCKED
+        ), kicked AS (
+            UPDATE ws_connections c SET kick_requested_at = statement_timestamp(), kick_retry_at = statement_timestamp()
+            FROM expired WHERE c.bff_session_id = expired.id AND c.kick_requested_at IS NULL
         ) DELETE FROM bff_sessions s USING expired WHERE s.id = expired.id",
         "WITH expired AS (
             SELECT organization_id, id FROM enrollments WHERE expires_at <= (SELECT clock_timestamp())

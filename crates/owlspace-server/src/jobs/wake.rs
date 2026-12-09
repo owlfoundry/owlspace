@@ -1,4 +1,5 @@
 use std::{
+    cell::Cell,
     future::pending,
     sync::{Arc, Mutex},
     time::Duration,
@@ -36,6 +37,20 @@ pub fn record_next_wake_at(response: &mut Response, deadline: OffsetDateTime) {
 #[derive(Clone)]
 struct WakeHint(OffsetDateTime);
 
+tokio::task_local! {
+    static COMMITTED_WAKE: Cell<Option<OffsetDateTime>>;
+}
+
+// Nested authentication can commit a mutation before its caller constructs a response,
+// including on an error path. Record those deadlines only after the transaction commits.
+pub(crate) fn record_committed_wake(deadline: OffsetDateTime) {
+    let _ = COMMITTED_WAKE.try_with(|wake| {
+        wake.set(Some(
+            wake.get().map_or(deadline, |prior| prior.min(deadline)),
+        ));
+    });
+}
+
 pub(super) fn format_deadline(deadline: OffsetDateTime) -> Option<String> {
     deadline
         .checked_to_offset(UtcOffset::UTC)?
@@ -48,7 +63,15 @@ pub(crate) async fn publish_next_wake_at(
     request: Request,
     next: Next,
 ) -> Response {
-    let mut response = next.run(request).await;
+    let (mut response, committed) = COMMITTED_WAKE
+        .scope(Cell::new(None), async {
+            let response = next.run(request).await;
+            (response, COMMITTED_WAKE.with(Cell::get))
+        })
+        .await;
+    if let Some(deadline) = committed {
+        record_next_wake_at(&mut response, deadline);
+    }
     if let Some(WakeHint(deadline)) = response.extensions_mut().remove() {
         if let Some(value) = format_deadline(deadline) {
             let value = HeaderValue::from_str(&value).expect("RFC 3339 is ASCII");

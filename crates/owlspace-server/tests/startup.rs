@@ -60,21 +60,40 @@ async fn core_and_all_require_a_runtime_database() {
 
 #[test]
 fn external_scheduler_fails_closed_for_core_and_all() {
-    let binary = env!("CARGO_BIN_EXE_owlspace-server");
-    for mode in ["core", "all"] {
-        let output = Command::new(binary)
+    for (mode, expected) in [
+        ("core", "OWLSPACE_INTERNAL_SHARED_SECRET is required"),
+        ("all", "external scheduling requires --mode core"),
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_owlspace-server"))
             .env_clear()
             .args(["--mode", mode, "--scheduler", "external"])
             .output()
             .unwrap();
         assert!(!output.status.success());
         assert!(
-            String::from_utf8_lossy(&output.stdout)
-                .contains("OWLSPACE_INTERNAL_SHARED_SECRET is required")
-                || String::from_utf8_lossy(&output.stderr)
-                    .contains("OWLSPACE_INTERNAL_SHARED_SECRET is required")
+            String::from_utf8_lossy(&output.stdout).contains(expected)
+                || String::from_utf8_lossy(&output.stderr).contains(expected)
         );
     }
+}
+
+#[test]
+fn split_gateway_requires_a_private_callback_listener() {
+    let output = Command::new(env!("CARGO_BIN_EXE_owlspace-server"))
+        .env_clear()
+        .env("OWLSPACE_CORE_URL", "http://127.0.0.1:1")
+        .env("OWLSPACE_INTERNAL_SHARED_SECRET", "test-gateway-only")
+        .args(["--mode", "gateway", "--bind", "127.0.0.1:0"])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let logs = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(logs.contains("OWLSPACE_GATEWAY_INTERNAL_BIND is required"));
+    assert!(!logs.contains("owlspace-server listening"));
 }
 
 #[test]

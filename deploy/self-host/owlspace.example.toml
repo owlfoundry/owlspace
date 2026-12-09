@@ -10,9 +10,14 @@ migration_database_url = "postgresql://owlspace:change-me@postgres:5432/owlspace
 # database_url_file = "/run/secrets/owlspace_database_url"
 # migration_database_url_file = "/run/secrets/owlspace_migration_database_url"
 
-# Required when Core uses scheduler = "external". Setting it also enables the
-# private job routes in internal mode. Keep these routes off public ingress.
+# Use the same private secret on Gateway and Core when split, or when Core uses
+# the external scheduler. Keep Core and Gateway control routes off public ingress.
 # internal_shared_secret_file = "/run/secrets/owlspace_internal_shared_secret"
+
+# Trusted origins for split mode (also OWLSPACE_CORE_URL / OWLSPACE_GATEWAY_URL).
+# core_url = "http://core:8081"          # Gateway only
+# gateway_url = "http://gateway:8082"  # Core only
+# gateway_internal_bind = "0.0.0.0:8082"  # Gateway control listener
 
 [server]
 mode = "all"

@@ -1,6 +1,7 @@
 use argon2::{Argon2, PasswordHash, PasswordHasher, PasswordVerifier, password_hash::SaltString};
 use owlspace_types::auth::{LocalRegistration, PasswordChange, PasswordLogin, PasswordResetIssued};
 use sqlx::{PgConnection, Postgres, Transaction};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 use super::{
@@ -9,10 +10,11 @@ use super::{
 };
 use crate::{
     authority::{
-        Authority, AuthorityError, HumanCaller, OrgAction, OrgRole, StepUp, ensure_other_org_owner,
-        lock_accounts, org_role,
+        Authority, AuthorityError, HumanCaller, InviteScope, OrgAction, OrgRole, StepUp,
+        ensure_other_org_owner, lock_accounts, org_role,
     },
     config::{ConfigError, ServerConfig},
+    jobs::record_committed_wake,
 };
 
 const RESET_PREFIX: &str = "owls_reset_";
@@ -166,8 +168,11 @@ impl AuthService {
             .check("invite-accept", session.account_id(), 10)?;
         let mut tx = self.begin().await?;
         let caller = self.fence_session(&mut tx, session, None).await?;
-        self.authority.redeem_invite(&mut tx, caller, token).await?;
+        let result = self.authority.redeem_invite(&mut tx, caller, token).await?;
         tx.commit().await?;
+        if result.applied && matches!(result.scope, InviteScope::Workspace(_)) {
+            record_committed_wake(OffsetDateTime::now_utc());
+        }
         Ok(())
     }
 

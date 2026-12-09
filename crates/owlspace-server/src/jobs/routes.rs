@@ -15,12 +15,18 @@ use super::{DueJobRun, JobError, JobRunner, record_next_wake_at, wake::format_de
 use crate::config::SecretValue;
 
 pub(crate) fn job_routes(runner: JobRunner, secret: &SecretValue) -> Router {
+    private_routes(
+        Router::new()
+            .route("/internal/v1/jobs/tick", post(tick))
+            .route("/internal/v1/jobs/maintenance", post(maintenance))
+            .with_state(runner),
+        secret,
+    )
+}
+
+pub(crate) fn private_routes(router: Router, secret: &SecretValue) -> Router {
     let verifier: [u8; 32] = Sha256::digest(secret.expose()).into();
-    Router::new()
-        .route("/internal/v1/jobs/tick", post(tick))
-        .route("/internal/v1/jobs/maintenance", post(maintenance))
-        .route_layer(middleware::from_fn_with_state(verifier, require_secret))
-        .with_state(runner)
+    router.route_layer(middleware::from_fn_with_state(verifier, require_secret))
 }
 
 pub(crate) fn is_bearer_token(value: &str) -> bool {

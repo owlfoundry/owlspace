@@ -1,5 +1,6 @@
 //! Shared Core job execution for in-process and externally triggered sweeps.
 
+mod carriers;
 mod maintenance;
 mod routes;
 mod wake;
@@ -10,9 +11,13 @@ use sqlx::PgPool;
 use thiserror::Error;
 use time::{Duration, OffsetDateTime};
 
-pub(crate) use routes::{is_bearer_token, job_routes};
-pub(crate) use wake::publish_next_wake_at;
+use crate::authority::WorkspaceScope;
+pub(crate) use carriers::{GatewayClient, LOCAL_GATEWAY_URL};
+use owlspace_types::BrowserWsHint;
+
+pub(crate) use routes::{is_bearer_token, job_routes, private_routes};
 pub use wake::{NEXT_WAKE_AT_HEADER, Scheduler, WakeCoordinator, record_next_wake_at};
+pub(crate) use wake::{publish_next_wake_at, record_committed_wake};
 
 const DEFAULT_BATCH_SIZE: u32 = 100;
 const MAX_BATCH_SIZE: u32 = 1_000;
@@ -80,6 +85,7 @@ pub trait MaintenanceHook: Send + Sync + 'static {
 #[derive(Clone)]
 pub struct JobRunner {
     pool: PgPool,
+    carrier_gateway: Option<GatewayClient>,
     due_hooks: Arc<[Arc<dyn DueJobHook>]>,
     maintenance_hooks: Arc<[Arc<dyn MaintenanceHook>]>,
 }
@@ -87,13 +93,35 @@ pub struct JobRunner {
 impl JobRunner {
     pub(crate) fn new(
         pool: PgPool,
+        carrier_gateway: Option<GatewayClient>,
         due_hooks: Vec<Arc<dyn DueJobHook>>,
         maintenance_hooks: Vec<Arc<dyn MaintenanceHook>>,
     ) -> Self {
         Self {
             pool,
+            carrier_gateway,
             due_hooks: due_hooks.into(),
             maintenance_hooks: maintenance_hooks.into(),
+        }
+    }
+
+    /// Send best-effort invalidation hints after commit to already authorized recipients.
+    /// The calling feature selects recipient IDs with its own live ACL, including for private Channels.
+    /// Returns the number of Gateway routes that delivered to at least one socket.
+    ///
+    /// # Errors
+    /// Returns an error if the Core cannot read carrier routing records.
+    pub async fn push_browser_hint(
+        &self,
+        scope: WorkspaceScope,
+        member_ids: Vec<String>,
+        hint: BrowserWsHint,
+    ) -> Result<usize, JobError> {
+        match &self.carrier_gateway {
+            Some(gateway) => Ok(gateway
+                .invalidate(&self.pool, scope, member_ids, hint)
+                .await?),
+            None => Ok(0),
         }
     }
 
@@ -104,9 +132,11 @@ impl JobRunner {
     /// Rejects zero batch size or a failure in a Core due consumer.
     pub async fn run_due_jobs(&self, max_batch_size: Option<u32>) -> Result<DueJobRun, JobError> {
         let batch = batch_size(max_batch_size)?;
-        // M1 has no time-sensitive Core consumers. Merge future Core outcomes here, propagating
-        // Core failures to the caller so it can back off and retry the durable claims.
-        let mut outcome = DueJobOutcome::default();
+        let mut outcome = if let Some(gateway) = &self.carrier_gateway {
+            carriers::run(&self.pool, gateway, batch).await?
+        } else {
+            DueJobOutcome::default()
+        };
         for (hook_index, hook) in self.due_hooks.iter().enumerate() {
             match hook.run(&self.pool, batch).await {
                 Ok(result) => outcome.merge(result),

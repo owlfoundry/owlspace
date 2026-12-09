@@ -6,12 +6,18 @@ on:
     paths:
       - "deploy/cloudflare/worker/**"
       - "crates/owlspace-types/**"
+      - "crates/owlspace-server/**"
+      - "Cargo.lock"
+      - "Makefile"
       - ".github/workflows/worker.yml"
   push:
     branches: [main]
     paths:
       - "deploy/cloudflare/worker/**"
       - "crates/owlspace-types/**"
+      - "crates/owlspace-server/**"
+      - "Cargo.lock"
+      - "Makefile"
       - ".github/workflows/worker.yml"
   workflow_dispatch:
 
@@ -30,7 +36,7 @@ jobs:
     name: Check Cloudflare Worker adapter
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -50,3 +56,12 @@ jobs:
 
       - name: Check Worker adapter
         run: make worker-check
+
+      - name: Install Rust toolchain
+        run: rustup show active-toolchain
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Test the shared Gateway contract
+        run: make gateway-contract-test

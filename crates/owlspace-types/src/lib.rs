@@ -4,6 +4,8 @@ pub mod auth;
 mod auth_openapi;
 pub mod fleet;
 mod fleet_openapi;
+pub mod ws;
+pub use ws::{GatewayPushRequest, GatewayPushResponse};
 
 use auth_openapi::BrowserProofSchemes;
 use fleet_openapi::FleetBearerSchemes;
@@ -154,28 +156,10 @@ pub struct InternalJobResponse {
     pub next_wake_at: Option<String>,
 }
 
-/// Internal push request sent from Core to the Thin WS Gateway (`POST /internal/v1/ws/push`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
-pub struct GatewayPushRequest {
-    /// Target Workspace identifier.
-    pub workspace_id: String,
-    /// Target browser member identifiers to notify.
-    pub member_ids: Vec<String>,
-    /// Invalidation hint payload forwarded to matching browser sockets.
-    pub hint: BrowserWsHint,
-}
-
-/// Response body returned by the Thin WS Gateway for `POST /internal/v1/ws/push`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
-pub struct GatewayPushResponse {
-    /// Number of connected sockets that received the push frame.
-    pub delivered: u32,
-}
-
 mod openapi_paths {
     use super::{
-        CapabilitiesResponse, GatewayPushRequest, GatewayPushResponse, HealthResponse,
-        InternalJobResponse, InternalTickRequest, MachineCapabilitiesResponse,
+        CapabilitiesResponse, HealthResponse, InternalJobResponse, InternalTickRequest,
+        MachineCapabilitiesResponse,
     };
 
     #[utoipa::path(
@@ -244,18 +228,6 @@ mod openapi_paths {
     )]
     #[allow(dead_code)]
     fn internal_jobs_maintenance() {}
-
-    #[utoipa::path(
-        post,
-        path = "/internal/v1/ws/push",
-        tag = "internal",
-        request_body = GatewayPushRequest,
-        responses(
-            (status = 200, description = "Push frame processed", body = GatewayPushResponse)
-        )
-    )]
-    #[allow(dead_code)]
-    fn internal_ws_push() {}
 }
 
 /// Browser OpenAPI 3.1 contract consumed by the embedded PWA.
@@ -326,7 +298,6 @@ pub struct BrowserOpenApi;
         fleet_openapi::inspect_enrollment,
         fleet_openapi::redeem_enrollment,
         fleet_openapi::binding_snapshot,
-        fleet_openapi::binding_ack,
         fleet_openapi::publish_directories,
         fleet_openapi::agent_workspace_instructions,
     ),
@@ -379,7 +350,10 @@ impl Modify for InternalBearerScheme {
     paths(
         openapi_paths::internal_jobs_tick,
         openapi_paths::internal_jobs_maintenance,
-        openapi_paths::internal_ws_push,
+        ws::auth,
+        ws::event,
+        ws::push,
+        ws::kick,
     ),
     modifiers(&InternalBearerScheme),
     components(schemas(
@@ -388,6 +362,15 @@ impl Modify for InternalBearerScheme {
         InternalJobResponse,
         GatewayPushRequest,
         GatewayPushResponse,
+        ws::GatewayUnavailable,
+        ws::GatewayUnavailableReason,
+        ws::GatewayMachineFrame,
+        ws::CarrierKind,
+        ws::WsCarrier,
+        ws::WsAuthRequest,
+        ws::WsEventRequest,
+        ws::WsEvent,
+        ws::MachineWsFrame,
     ))
 )]
 pub struct InternalOpenApi;

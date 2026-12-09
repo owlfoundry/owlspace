@@ -34,6 +34,7 @@ struct MachineRow {
     name: String,
     installation_id: Uuid,
     credential_active: bool,
+    credential_version: i64,
 }
 
 impl MachineKindExt for MachineKind {
@@ -78,7 +79,7 @@ async fn lock_machine(db: &mut PgConnection, machine: Machine) -> Result<Machine
 
 async fn load_machine(db: &mut PgConnection, machine: Machine, lock: bool) -> Result<MachineRow> {
     macro_rules! lookup {
-        ($locking:literal) => { concat!("SELECT m.owner_account_id, m.kind, m.name, m.installation_id,
+        ($locking:literal) => { concat!("SELECT m.owner_account_id, m.kind, m.name, m.installation_id, m.credential_version,
             EXISTS (SELECT 1 FROM machine_credentials c
                WHERE (c.organization_id, c.machine_id, c.credential_version) = (m.organization_id, m.id, m.credential_version)
                  AND c.revoked_at IS NULL) AS credential_active
@@ -177,6 +178,73 @@ impl AuthService {
             .workspace(tx, caller, scope, WorkspaceAction::Write)
             .await?;
         Ok(())
+    }
+
+    pub(in crate::auth) async fn machine_ws_admit(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        workspace_id: Uuid,
+        bearer: &str,
+    ) -> Result<(Uuid, Uuid, i64)> {
+        let secret = Secret::parse(bearer, MACHINE_PREFIX)?;
+        let (machine, owner) = load_machine_credential(tx, &secret).await?;
+        let scope = WorkspaceScope {
+            organization_id: machine.organization_id,
+            workspace_id,
+        };
+        let version = self.lock_machine_carrier(tx, scope, machine, owner).await?;
+        load_machine_credential(tx, &secret).await?;
+        Ok((machine.organization_id, machine.id, version))
+    }
+
+    pub(in crate::auth) async fn recheck_machine_carrier(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        scope: WorkspaceScope,
+        machine_id: Uuid,
+        credential_version: i64,
+    ) -> Result<()> {
+        let machine = Machine {
+            organization_id: scope.organization_id,
+            id: machine_id,
+        };
+        let owner = load_machine(tx, machine, false).await?.owner_account_id;
+        let version = self.lock_machine_carrier(tx, scope, machine, owner).await?;
+        if version != credential_version {
+            return Err(AuthError::Unauthorized);
+        }
+        Ok(())
+    }
+
+    async fn lock_machine_carrier(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        scope: WorkspaceScope,
+        machine: Machine,
+        owner: Uuid,
+    ) -> Result<i64> {
+        lock_accounts(tx, &[owner]).await?;
+        self.check_machine_owner(tx, machine, owner).await?;
+        crate::authority::lock_workspace(tx, scope).await?;
+        let locked = lock_machine(tx, machine).await?;
+        if !locked.credential_active {
+            return Err(AuthError::Unauthorized);
+        }
+        let binding_is_live: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM workspace_machines b
+            JOIN workspaces w ON (w.organization_id, w.id) = (b.organization_id, b.workspace_id)
+            WHERE (b.organization_id, b.workspace_id, b.machine_id) = ($1, $2, $3)
+            AND b.detached_at IS NULL AND w.status <> 'deleted')",
+        )
+        .bind(scope.organization_id)
+        .bind(scope.workspace_id)
+        .bind(machine.id)
+        .fetch_one(&mut **tx)
+        .await?;
+        if !binding_is_live {
+            return Err(denied());
+        }
+        Ok(locked.credential_version)
     }
 
     // A Machine credential never enters the Workspace data/action admission paths.
