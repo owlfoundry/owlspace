@@ -134,7 +134,10 @@ impl AuthService {
         &self,
         secret: &crate::config::SecretValue,
         jobs: crate::jobs::JobRunner,
+        files: Option<&crate::files::SpaceFiles>,
     ) -> Router {
+        use super::files::{self as file_http, DownloadSigner, Surface};
+        let download_signer = DownloadSigner::new(secret);
         let mut browser = Router::new()
             .route("/auth/session", get(read_session).delete(logout))
             .route("/auth/invite", post(accept_invite))
@@ -150,9 +153,14 @@ impl AuthService {
             .route("/pats", post(mint_pat))
             .route("/pat-exchange-codes", post(mint_code))
             .merge(Self::browser_fleet_routes())
-            .merge(super::feed::routes());
-        let mut routes =
-            Self::machine_fleet_routes().route("/api/machine/v1/pat-exchange", post(exchange_pat));
+            .merge(super::feed::routes())
+            .merge(file_http::routes(Surface::Browser, files, &download_signer));
+        let mut routes = Self::machine_fleet_routes()
+            .route("/api/machine/v1/pat-exchange", post(exchange_pat))
+            .merge(file_http::routes(Surface::Machine, files, &download_signer));
+        if let Some(files) = files {
+            routes = routes.merge(file_http::local_downloads(files, download_signer));
+        }
         if self.local_enabled {
             browser = browser
                 .route("/setup", get(setup_available))

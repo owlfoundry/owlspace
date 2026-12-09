@@ -1,6 +1,7 @@
 //! Core human authentication; extracts browser proof and fences credential use in PostgreSQL.
 
 mod feed;
+mod files;
 mod fleet;
 mod http;
 mod local;

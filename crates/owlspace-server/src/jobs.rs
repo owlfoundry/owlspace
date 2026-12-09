@@ -11,7 +11,7 @@ use sqlx::PgPool;
 use thiserror::Error;
 use time::{Duration, OffsetDateTime};
 
-use crate::authority::WorkspaceScope;
+use crate::{authority::WorkspaceScope, files::SpaceFiles};
 pub(crate) use carriers::{GatewayClient, LOCAL_GATEWAY_URL};
 use owlspace_types::BrowserWsHint;
 
@@ -86,6 +86,7 @@ pub trait MaintenanceHook: Send + Sync + 'static {
 pub struct JobRunner {
     pool: PgPool,
     carrier_gateway: Option<GatewayClient>,
+    files: Option<SpaceFiles>,
     due_hooks: Arc<[Arc<dyn DueJobHook>]>,
     maintenance_hooks: Arc<[Arc<dyn MaintenanceHook>]>,
 }
@@ -100,9 +101,15 @@ impl JobRunner {
         Self {
             pool,
             carrier_gateway,
+            files: None,
             due_hooks: due_hooks.into(),
             maintenance_hooks: maintenance_hooks.into(),
         }
+    }
+
+    pub(crate) fn with_files(mut self, files: Option<SpaceFiles>) -> Self {
+        self.files = files;
+        self
     }
 
     /// Send best-effort invalidation hints after commit to already authorized recipients.
@@ -136,7 +143,8 @@ impl JobRunner {
         }
     }
 
-    /// Run one bounded batch per due consumer. Failing hooks contribute a retry deadline and
+    /// Run one bounded batch per due consumer. Payload GC shares one I/O deadline per pass.
+    /// Failing hooks contribute a retry deadline and
     /// do not stop other consumers. A limit above the maximum is capped.
     ///
     /// # Errors
@@ -148,6 +156,18 @@ impl JobRunner {
         } else {
             DueJobOutcome::default()
         };
+        if let Some(files) = &self.files {
+            match files.run_file_jobs(batch).await {
+                Ok(result) => outcome.merge(DueJobOutcome {
+                    processed: result.processed,
+                    next_wake_at: result.next_wake_at,
+                }),
+                Err(error) => {
+                    tracing::warn!(%error, "file job pass failed");
+                    outcome.arm_earlier(OffsetDateTime::now_utc() + RETRY_DELAY);
+                }
+            }
+        }
         for (hook_index, hook) in self.due_hooks.iter().enumerate() {
             match hook.run(&self.pool, batch).await {
                 Ok(result) => outcome.merge(result),
@@ -171,6 +191,9 @@ impl JobRunner {
     ) -> Result<DueJobRun, JobError> {
         let batch = batch_size(max_batch_size)?;
         let mut processed = maintenance::prune(&self.pool, batch).await?;
+        if let Some(files) = &self.files {
+            processed = processed.saturating_add(maintenance::files(files).await);
+        }
         for (hook_index, hook) in self.maintenance_hooks.iter().enumerate() {
             match hook.run(&self.pool, batch).await {
                 Ok(count) => processed = processed.saturating_add(count),

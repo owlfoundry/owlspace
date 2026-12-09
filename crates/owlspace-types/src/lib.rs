@@ -2,6 +2,8 @@
 
 pub mod auth;
 mod auth_openapi;
+pub mod files;
+mod files_openapi;
 pub mod fleet;
 mod fleet_openapi;
 pub mod ws;
@@ -488,7 +490,10 @@ mod openapi_paths {
         fleet_openapi::create_project,
         fleet_openapi::set_default_project,
         fleet_openapi::set_project_mapping,
+        files_openapi::get_organization_usage,
+        files_openapi::get_local_space_file_download,
     ),
+    nest((path = "/api/browser/v1/organizations/{org}/workspaces/{workspace}", api = files_openapi::browser::WorkspaceFiles)),
     modifiers(&BrowserProofSchemes),
     components(schemas(
         TenancyMode,
@@ -529,6 +534,7 @@ pub struct BrowserOpenApi;
         fleet_openapi::publish_directories,
         fleet_openapi::agent_workspace_instructions,
     ),
+    nest((path = "/api/machine/v1/organizations/{org}/workspaces/{workspace}", api = files_openapi::machine::WorkspaceFiles)),
     modifiers(&FleetBearerSchemes),
     components(schemas(
         TenancyMode,
@@ -696,6 +702,34 @@ mod tests {
         let mcp_fields = &schemas["MachineCapabilitiesResponse"]["allOf"][1];
         assert!(mcp_fields["properties"].get("mcp_url").is_some());
         assert!(mcp_fields.get("required").is_none());
+    }
+
+    #[test]
+    fn file_contract_keeps_cookieless_download_and_replay_in_their_own_surfaces() {
+        let browser = browser_openapi_json();
+        let browser_paths = &browser["paths"];
+        let browser_root = "/api/browser/v1/organizations/{org}/workspaces/{workspace}";
+        assert_eq!(
+            browser_paths["/downloads/{token}"]["get"]["security"],
+            serde_json::json!([{}])
+        );
+        assert!(browser_paths[format!("{browser_root}/space-files")]["get"]["responses"]["200"]
+            ["headers"].get("x-owlspace-replay-cursor").is_some());
+
+        let machine = machine_openapi_json();
+        let machine_paths = &machine["paths"];
+        let machine_root = "/api/machine/v1/organizations/{org}/workspaces/{workspace}";
+        let listing = &machine_paths[format!("{machine_root}/space-files")]["get"];
+        assert_eq!(
+            listing["security"],
+            serde_json::json!([{"scoped_pat": []}, {"agent_bearer": []}])
+        );
+        assert!(listing["responses"]["200"].get("headers").is_none());
+        assert!(
+            machine_paths
+                .get(format!("{machine_root}/events"))
+                .is_none()
+        );
     }
 
     #[test]

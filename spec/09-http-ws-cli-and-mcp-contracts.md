@@ -14,6 +14,28 @@ Read-only usage endpoints at Workspace and Organization scope return factual usa
 
 The Browser API, Machine API, and Remote MCP expose authorized Card moves, including opening and resolving [Blocking Gates](04-kanban-state-machine-and-handoffs.md#notifications-and-blocking-gates) under `CardWrite` and the current Card `revision`. The Browser and Machine APIs also expose authorized Card assignments, activity logs, comments, and schedule and event-trigger management. Personal Inbox and notification settings use the BFF, alongside account management, tenant administration, and credential issuance.
 
+## Space Files and storage usage
+
+The Browser and Machine API prefixes both expose the following routes under `/organizations/{org}/workspaces/{workspace}`. Browser writes and download issuance require the BFF mutation proof. Machine clients use an `all` Scoped PAT or a Workspace Agent Credential, subject to current file grants.
+
+| Method   | Relative route                                          | Result                                                             |
+| -------- | ------------------------------------------------------- | ------------------------------------------------------------------ |
+| `GET`    | `/space-files`                                          | Active paths, optionally filtered by `prefix` and paged by `after` |
+| `GET`    | `/space-files/by-path?path=…`                           | Path and current version; decode the query value once              |
+| `GET`    | `/space-files/{path_id}`                                | Path and current version, or tombstone revision                    |
+| `DELETE` | `/space-files/{path_id}?expected_revision=…`            | Tombstone the path and retire unpinned versions                    |
+| `GET`    | `/space-files/{path_id}/versions/{version_id}`          | Live immutable version metadata, including historical versions     |
+| `POST`   | `/space-files/{path_id}/versions/{version_id}/download` | Rate-limited issuance of a short-lived attachment GET URL          |
+| `POST`   | `/space-files/upload-intents`                           | Reserve quota and return a PUT target                              |
+| `PUT`    | `/space-files/upload-intents/{intent_id}/content`       | Stream verified bytes to local staging; local storage only         |
+| `POST`   | `/space-files/upload-intents/{intent_id}/publish`       | Publish the verified bytes as a new immutable version              |
+| `DELETE` | `/space-files/upload-intents/{intent_id}`               | Cancel the upload and release its reservation                      |
+| `GET`    | `/usage`                                                | Workspace storage totals and effective limits                      |
+
+Browser listings return `X-OwlSpace-Replay-Cursor` from the same snapshot, bound to `resource_kind=space_file`. Machine listings return the JSON projection. Paths in JSON are Workspace-relative, with literal percent characters. The [Space Files lifecycle](06-space-files-and-cli-access.md#publication-quotas-and-reads) defines quota reservations and publication fences. Deletion and cancellation remain available during an Organization write suspension, subject to current Workspace write authority.
+
+`GET /api/browser/v1/organizations/{org}/usage` requires a Browser session and `ReadUsage`. For local storage, `GET /downloads/{token}` authorizes the request solely through the signed, expiring GET capability and sends an attachment with `nosniff` and `no-store`. S3 transfers use operation-specific presigned URLs directly against the payload store.
+
 ## Agent wakeup and claim
 
 The wakeup envelope carries `wire_version`, `delivery_id`, `attempt_generation`, `workspace_id`, `machine_id`, `target_agent_id`, `purpose`, and `claim_by`. Include `card_id` and `board_id` when Card-bound, `board_id` for a Board anchor, and `run_id` for an automation run. An `attention` offer carries exactly one of `card_id` or `channel_id`; Channel offers (including DMs) carry `thread_epoch` with `channel_id` and omit Card and Board anchors. The carrier `connection_epoch` fences routing separately. For a local daemon, include the frozen Workspace project reference or greenfield mode, with enough authorized Machine mapping information to resolve it without fetching Card data. Use the [project routing rules](cli/project-workspaces.md#select-or-generate-a-project) before receipt. Keep Card content, Board titles, Channel message bodies, and DM participants out of the offer. Managed executors use the same logical route without a local project requirement. Refuse an incompatible envelope before receipt.

@@ -5,6 +5,7 @@ pub mod authority;
 mod carriers;
 pub mod config;
 pub mod events;
+pub mod files;
 mod gateway;
 pub mod inbox;
 pub mod jobs;
@@ -35,6 +36,7 @@ pub use migrations::{CORE_MIGRATION_LOCK_KEY, CORE_MIGRATOR, MigrationMode};
 use auth::{AuthService, OwnerSelector};
 use authority::Authority;
 use config::{ConfigError, INTERNAL_SHARED_SECRET, SecretValue};
+use files::SpaceFiles;
 use gateway::{CoreTarget, Sockets};
 use jobs::{
     DueJobHook, GatewayClient, JobRunner, MaintenanceHook, Scheduler, is_bearer_token, job_routes,
@@ -272,6 +274,7 @@ impl ServerBuilder {
             return Ok(BuiltServer {
                 router,
                 jobs: None,
+                files: None,
                 scheduler: None,
                 private_router,
                 private_bind: config.gateway_internal_bind,
@@ -279,6 +282,7 @@ impl ServerBuilder {
         }
         let (callback_url, callbacks) = core_callbacks(&config, secret.as_ref(), &sockets)?;
         let pool = core_pool(&config).await?;
+        let files = configured_files(&config, &pool, &self.authority).await?;
         let auth = AuthService::new(pool.clone(), self.authority, self.tenancy_mode, &config)?;
         auth.bootstrap_env(&config).await?;
         let jobs = JobRunner::new(
@@ -286,11 +290,12 @@ impl ServerBuilder {
             callbacks,
             self.due_hooks,
             self.maintenance_hooks,
-        );
+        )
+        .with_files(files.clone());
         let signing_secret = secret
             .clone()
             .unwrap_or_else(|| SecretValue::new(uuid::Uuid::new_v4().to_string()));
-        let mut core_api = auth.routes(&signing_secret, jobs.clone());
+        let mut core_api = auth.routes(&signing_secret, jobs.clone(), files.as_ref());
         for extension in self.extension_routes {
             core_api = core_api.merge(extension(auth.clone()));
         }
@@ -318,6 +323,7 @@ impl ServerBuilder {
         Ok(BuiltServer {
             router,
             jobs: Some(jobs),
+            files,
             scheduler,
             private_router: None,
             private_bind: config.gateway_internal_bind,
@@ -331,12 +337,29 @@ pub struct BuiltServer {
     pub router: Router,
     /// Shared Core job service (absent in Gateway mode).
     pub jobs: Option<JobRunner>,
+    /// Configured Core file service (absent in Gateway mode or without a payload backend).
+    pub files: Option<SpaceFiles>,
     /// Scheduler owned by this process (absent in external and Gateway modes).
     pub scheduler: Option<Scheduler>,
     /// Private Gateway callbacks; serve only on trusted ingress.
     pub private_router: Option<Router>,
     /// Configured bind for the private listener, if enabled.
     pub private_bind: Option<std::net::SocketAddr>,
+}
+
+async fn configured_files(
+    config: &ServerConfig,
+    pool: &PgPool,
+    authority: &Authority,
+) -> Result<Option<SpaceFiles>, ConfigError> {
+    let Some(storage) = config.storage.clone() else {
+        return Ok(None);
+    };
+    Ok(Some(SpaceFiles::new(
+        pool.clone(),
+        authority.clone(),
+        storage.open().await?,
+    )))
 }
 
 fn internal_secret(config: &ServerConfig) -> Result<Option<SecretValue>, ConfigError> {
