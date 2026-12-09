@@ -35,6 +35,7 @@ const IDLE_WINDOW: Duration = Duration::from_millis(70);
 
 fn config(url: String) -> ServerConfig {
     ServerConfig {
+        mode: ServerMode::Core,
         database_url: Some(secret(url)),
         maintenance_interval: None,
         ..ServerConfig::default()
@@ -136,7 +137,7 @@ async fn job_routes_are_private_and_external_owns_no_core_timers() {
     let gateway = ServerBuilder::single_organization(ServerConfig {
         mode: ServerMode::Gateway,
         scheduler: SchedulerMode::External,
-        internal_shared_secret: Some(SecretSource::File("/not-readable-for-gateway".into())),
+        database_url: Some(SecretSource::File("/not-readable-for-gateway".into())),
         ..ServerConfig::default()
     })
     .build_server()
@@ -145,6 +146,26 @@ async fn job_routes_are_private_and_external_owns_no_core_timers() {
     assert!(gateway.scheduler.is_none() && gateway.jobs.is_none());
     assert_eq!(
         call(&gateway.router, TICK, Some(SECRET), "").await.status(),
+        StatusCode::NOT_FOUND
+    );
+}
+
+#[tokio::test]
+async fn all_keeps_scheduling_in_process_and_blocks_public_ticks() {
+    let Some((_container, url, pool)) = postgres().await else {
+        return;
+    };
+    CORE_MIGRATOR.run(&pool).await.unwrap();
+    let all = ServerBuilder::single_organization(ServerConfig {
+        mode: ServerMode::All,
+        ..config(url)
+    })
+    .build_server()
+    .await
+    .unwrap();
+    assert!(all.scheduler.is_some() && all.private_router.is_none());
+    assert_eq!(
+        call(&all.router, TICK, Some(SECRET), "").await.status(),
         StatusCode::NOT_FOUND
     );
 }

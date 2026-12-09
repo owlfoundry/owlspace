@@ -39,6 +39,14 @@ pub(crate) async fn detach_binding(
     .rows_affected()
         != 0;
     if changed {
+        crate::carriers::kick_machine(
+            db,
+            scope.organization_id,
+            id,
+            Some(scope.workspace_id),
+            None,
+        )
+        .await?;
         let agents: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM agents
             WHERE (organization_id, workspace_id, machine_id) = ($1, $2, $3) AND removed_at IS NULL ORDER BY id")
             .bind(scope.organization_id).bind(scope.workspace_id).bind(id).fetch_all(&mut *db).await?;

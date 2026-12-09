@@ -7,7 +7,9 @@ use super::{
     Authority, AuthorityError, AuthorizedHuman, HumanCaller, InviteScope, OrgAction, OrgRole,
     Result, WorkspaceAction, WorkspaceRole, WorkspaceScope, active_account, check_seat,
     lock_accounts, lock_workspace,
-    membership::{org_role, put_org_member, put_workspace_member, workspace_member},
+    membership::{
+        kick_workspace_browser, org_role, put_org_member, put_workspace_member, workspace_member,
+    },
     records::{AuditOutcome, Idempotency, audit},
 };
 
@@ -238,6 +240,8 @@ impl Authority {
         let mut actor = AuthorizedHuman::organization(account, role);
         if let InviteScope::Workspace(scope) = scope {
             actor.principal_id = Some(put_workspace_member(tx, scope, account, invite.role).await?);
+            // A new local Member replaces the tagged account's routing identity.
+            kick_workspace_browser(tx, scope, account).await?;
         }
         audit(
             tx,

@@ -1,0 +1,355 @@
+use axum::{
+    Json, Router,
+    extract::State,
+    http::{HeaderMap, StatusCode, header},
+    response::{IntoResponse, Response},
+    routing::post,
+};
+use owlspace_types::ws::{
+    CarrierKind, MachineWsFrame, WsAuthRequest, WsCarrier, WsEvent, WsEventRequest,
+};
+use sqlx::{Postgres, Transaction};
+use time::OffsetDateTime;
+use uuid::Uuid;
+
+use super::{AuthError, AuthService, Result};
+use crate::{
+    authority::{
+        AuthorityError, HumanCaller, StepUp, WorkspaceAction, WorkspaceScope, lock_accounts,
+        lock_workspace,
+    },
+    carriers::{CarrierRow, kick_machine},
+    config::SecretValue,
+    jobs::private_routes,
+    record_next_wake_at,
+};
+
+#[derive(Clone)]
+struct CoreWs {
+    auth: AuthService,
+    gateway_url: Option<String>,
+}
+
+pub(crate) fn routes(
+    auth: AuthService,
+    secret: &SecretValue,
+    gateway_url: Option<String>,
+) -> Router {
+    private_routes(
+        Router::new()
+            .route("/internal/v1/ws/auth", post(reserve))
+            .route("/internal/v1/ws/event", post(event))
+            .with_state(CoreWs { auth, gateway_url }),
+        secret,
+    )
+}
+
+fn id(value: &str) -> Result<Uuid> {
+    Uuid::parse_str(value).map_err(|_| AuthError::Invalid)
+}
+
+async fn reserve(
+    State(ws): State<CoreWs>,
+    headers: HeaderMap,
+    Json(input): Json<WsAuthRequest>,
+) -> Result<Response> {
+    if ws.gateway_url.is_none() {
+        return Ok(StatusCode::SERVICE_UNAVAILABLE.into_response());
+    }
+    let (carrier, deadline) = match input {
+        WsAuthRequest::Browser { workspace_id } => ws.browser(&headers, id(&workspace_id)?).await?,
+        WsAuthRequest::Machine {
+            workspace_id,
+            generation,
+            token,
+        } => {
+            let generation = id(&generation)?;
+            if generation.is_nil() {
+                return Err(AuthError::Invalid);
+            }
+            ws.machine(id(&workspace_id)?, generation, &token).await?
+        }
+    };
+    let mut response = Json(carrier).into_response();
+    record_next_wake_at(&mut response, deadline);
+    Ok(response)
+}
+
+impl CoreWs {
+    async fn browser(
+        &self,
+        headers: &HeaderMap,
+        workspace: Uuid,
+    ) -> Result<(WsCarrier, OffsetDateTime)> {
+        let mut origins = headers.get_all(header::ORIGIN).iter();
+        if origins
+            .next()
+            .is_none_or(|origin| origin.as_bytes() != self.auth.origin.as_bytes())
+            || origins.next().is_some()
+        {
+            return Err(AuthError::BrowserProof);
+        }
+        let session = self.auth.authenticate(headers).await?;
+        let account = session.account_id();
+        let mut tx = self.auth.begin().await?;
+        self.auth.fence_session(&mut tx, &session, None).await?;
+        let organization_id = sqlx::query_scalar(
+            "SELECT w.organization_id FROM workspaces w
+            JOIN organization_members om ON om.organization_id = w.organization_id
+            WHERE w.id = $1 AND om.account_id = $2 AND om.active",
+        )
+        .bind(workspace)
+        .bind(account)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or(AuthorityError::Denied)?;
+        let scope = WorkspaceScope {
+            organization_id,
+            workspace_id: workspace,
+        };
+        lock_workspace(&mut tx, scope).await?;
+        let (recipient, expires_at) = self
+            .browser_authority(&mut tx, scope, account, session.id)
+            .await?;
+        let (epoch, deadline) = sqlx::query_as("INSERT INTO ws_connections
+            (organization_id, workspace_id, kind, principal_id, account_id, bff_session_id, gateway_url, authority_expires_at)
+            VALUES ($1, $2, 'browser', $3, $4, $5, $6, $7)
+            RETURNING connection_epoch, LEAST(pending_expires_at, authority_expires_at)")
+            .bind(scope.organization_id).bind(workspace).bind(&recipient).bind(account).bind(session.id)
+            .bind(&self.gateway_url).bind(expires_at).fetch_one(&mut *tx).await?;
+        tx.commit().await?;
+        Ok((
+            WsCarrier {
+                kind: CarrierKind::Browser,
+                workspace_id: workspace.to_string(),
+                principal_id: recipient,
+                machine_id: None,
+                epoch,
+            },
+            deadline,
+        ))
+    }
+
+    async fn browser_authority(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        scope: WorkspaceScope,
+        account: Uuid,
+        session: Uuid,
+    ) -> Result<(String, OffsetDateTime)> {
+        let expires_at = self
+            .auth
+            .check_carrier_session(tx, session, account)
+            .await?;
+        self.auth
+            .authority
+            .authorizer()
+            .workspace(
+                tx,
+                HumanCaller {
+                    account_id: account,
+                    step_up: StepUp::Absent,
+                },
+                scope,
+                WorkspaceAction::Read,
+            )
+            .await?;
+        let member: Option<Uuid> = sqlx::query_scalar(
+            "SELECT id FROM members
+            WHERE (organization_id, workspace_id, account_id) = ($1, $2, $3) AND active",
+        )
+        .bind(scope.organization_id)
+        .bind(scope.workspace_id)
+        .bind(account)
+        .fetch_optional(&mut **tx)
+        .await?;
+        Ok((
+            member.map_or_else(|| format!("account:{account}"), |member| member.to_string()),
+            expires_at,
+        ))
+    }
+
+    async fn machine(
+        &self,
+        workspace: Uuid,
+        generation: Uuid,
+        token: &str,
+    ) -> Result<(WsCarrier, OffsetDateTime)> {
+        let mut tx = self.auth.begin().await?;
+        let (organization, machine, version) = self
+            .auth
+            .machine_ws_admit(&mut tx, workspace, token)
+            .await?;
+        let id = machine.to_string();
+        let (epoch, deadline) = sqlx::query_as("INSERT INTO ws_connections
+            (organization_id, workspace_id, kind, principal_id, machine_id, credential_version, gateway_url, daemon_generation)
+            VALUES ($1, $2, 'machine', $3, $4, $5, $6, $7) RETURNING connection_epoch, pending_expires_at")
+            .bind(organization).bind(workspace).bind(&id).bind(machine).bind(version)
+            .bind(&self.gateway_url).bind(generation).fetch_one(&mut *tx).await?;
+        tx.commit().await?;
+        Ok((
+            WsCarrier {
+                kind: CarrierKind::Machine,
+                workspace_id: workspace.to_string(),
+                principal_id: id.clone(),
+                machine_id: Some(id),
+                epoch,
+            },
+            deadline,
+        ))
+    }
+
+    async fn accept(&self, input: WsEventRequest) -> Result<(StatusCode, Option<OffsetDateTime>)> {
+        let workspace = id(&input.carrier.workspace_id)?;
+        let mut tx = self.auth.begin().await?;
+        let Some(row) = self
+            .lookup(&mut tx, workspace, input.carrier.epoch, false)
+            .await?
+            .filter(|r| r.wire() == input.carrier)
+        else {
+            return Ok((
+                if input.event == WsEvent::WsClosed {
+                    StatusCode::NO_CONTENT
+                } else {
+                    StatusCode::GONE
+                },
+                None,
+            ));
+        };
+        if input.event == WsEvent::WsClosed {
+            sqlx::query("DELETE FROM ws_connections WHERE (organization_id, workspace_id, connection_epoch) = ($1, $2, $3)")
+                .bind(row.organization_id).bind(workspace).bind(row.connection_epoch).execute(&mut *tx).await?;
+            tx.commit().await?;
+            return Ok((StatusCode::NO_CONTENT, None));
+        }
+        let scope = WorkspaceScope {
+            organization_id: row.organization_id,
+            workspace_id: workspace,
+        };
+        self.recheck(&mut tx, scope, &row).await?;
+        let Some(row) = self
+            .lookup(&mut tx, workspace, row.connection_epoch, true)
+            .await?
+            .filter(|r| r.kick_requested_at.is_none())
+        else {
+            return Ok((StatusCode::GONE, None));
+        };
+        let mut wake = None;
+        match input.event {
+            WsEvent::WsOpen if row.state == "open" => (),
+            WsEvent::WsOpen => {
+                let now = OffsetDateTime::now_utc();
+                if row.pending_expires_at <= now {
+                    return Ok((StatusCode::GONE, None));
+                }
+                if let Some(machine) = row.machine_id {
+                    let newer: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM ws_connections
+                        WHERE (organization_id, workspace_id, machine_id) = ($1, $2, $3)
+                        AND state = 'open' AND kick_requested_at IS NULL AND connection_epoch > $4)")
+                        .bind(scope.organization_id).bind(workspace).bind(machine).bind(row.connection_epoch).fetch_one(&mut *tx).await?;
+                    if newer {
+                        return Ok((StatusCode::GONE, None));
+                    }
+                    let kicked = kick_machine(
+                        &mut tx,
+                        scope.organization_id,
+                        machine,
+                        Some(workspace),
+                        Some(row.connection_epoch),
+                    )
+                    .await?;
+                    let changed = sqlx::query("UPDATE machines SET binding_retry_at = statement_timestamp(), binding_lease_until = NULL
+                        WHERE (organization_id, id) = ($1, $2) AND binding_version > acked_binding_version")
+                        .bind(scope.organization_id).bind(machine).execute(&mut *tx).await?.rows_affected();
+                    if kicked != 0 || changed != 0 {
+                        wake = Some(now);
+                    }
+                }
+                sqlx::query("UPDATE ws_connections SET state = 'open' WHERE (organization_id, workspace_id, connection_epoch) = ($1, $2, $3)")
+                    .bind(scope.organization_id).bind(workspace).bind(row.connection_epoch).execute(&mut *tx).await?;
+            }
+            WsEvent::MachineFrame { frame } => {
+                let MachineWsFrame::BindingAck { binding_version } =
+                    serde_json::from_value(frame).map_err(|_| AuthError::Invalid)?;
+                let Some(machine) = row.machine_id.filter(|_| row.state == "open") else {
+                    return Ok((StatusCode::FORBIDDEN, None));
+                };
+                if binding_version < 0 {
+                    return Err(AuthError::Invalid);
+                }
+                let changed = sqlx::query("UPDATE machines SET acked_binding_version = GREATEST(acked_binding_version, $3),
+                    binding_retry_at = CASE WHEN binding_version = $3 THEN NULL ELSE binding_retry_at END,
+                    binding_lease_until = CASE WHEN binding_version = $3 THEN NULL ELSE binding_lease_until END
+                    WHERE (organization_id, id) = ($1, $2) AND $3 <= binding_version")
+                    .bind(scope.organization_id).bind(machine).bind(binding_version).execute(&mut *tx).await?.rows_affected();
+                if changed == 0 {
+                    return Ok((StatusCode::FORBIDDEN, None));
+                }
+            }
+            WsEvent::WsClosed => unreachable!("handled before checking live authority"),
+        }
+        tx.commit().await?;
+        Ok((StatusCode::NO_CONTENT, wake))
+    }
+
+    async fn lookup(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        workspace: Uuid,
+        epoch: i64,
+        lock: bool,
+    ) -> Result<Option<CarrierRow>> {
+        let mut query =
+            sqlx::QueryBuilder::new("SELECT * FROM ws_connections WHERE workspace_id = ");
+        query
+            .push_bind(workspace)
+            .push(" AND connection_epoch = ")
+            .push_bind(epoch)
+            .push(" AND gateway_url = ")
+            .push_bind(&self.gateway_url);
+        if lock {
+            query.push(" FOR UPDATE");
+        }
+        Ok(query.build_query_as().fetch_optional(&mut **tx).await?)
+    }
+
+    async fn recheck(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        scope: WorkspaceScope,
+        row: &CarrierRow,
+    ) -> Result<()> {
+        if let (Some(machine), Some(version)) = (row.machine_id, row.credential_version) {
+            return self
+                .auth
+                .recheck_machine_carrier(tx, scope, machine, version)
+                .await;
+        }
+        let (Some(account), Some(session)) = (row.account_id, row.bff_session_id) else {
+            return Err(AuthError::Unauthorized);
+        };
+        lock_accounts(tx, &[account]).await?;
+        lock_workspace(tx, scope).await?;
+        let (recipient, _) = self.browser_authority(tx, scope, account, session).await?;
+        if recipient != row.principal_id {
+            return Err(AuthorityError::Denied.into());
+        }
+        Ok(())
+    }
+}
+
+async fn event(State(ws): State<CoreWs>, Json(input): Json<WsEventRequest>) -> Response {
+    match ws.accept(input).await {
+        Ok((status, wake)) => {
+            let mut response = status.into_response();
+            if let Some(wake) = wake {
+                record_next_wake_at(&mut response, wake);
+            }
+            response
+        }
+        Err(AuthError::Unauthorized | AuthError::Authority(AuthorityError::Denied)) => {
+            StatusCode::GONE.into_response()
+        }
+        Err(error) => error.into_response(),
+    }
+}

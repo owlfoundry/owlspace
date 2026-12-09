@@ -2,7 +2,9 @@
 
 pub mod auth;
 pub mod authority;
+mod carriers;
 pub mod config;
+mod gateway;
 pub mod jobs;
 pub mod migrations;
 
@@ -30,9 +32,10 @@ pub use migrations::{CORE_MIGRATION_LOCK_KEY, CORE_MIGRATOR, MigrationMode};
 
 use auth::{AuthService, OwnerSelector};
 use authority::Authority;
-use config::{ConfigError, INTERNAL_SHARED_SECRET};
+use config::{ConfigError, INTERNAL_SHARED_SECRET, SecretValue};
+use gateway::{CoreTarget, Sockets};
 use jobs::{
-    DueJobHook, JobRunner, MaintenanceHook, Scheduler, is_bearer_token, job_routes,
+    DueJobHook, GatewayClient, JobRunner, MaintenanceHook, Scheduler, is_bearer_token, job_routes,
     publish_next_wake_at,
 };
 use migrations::{DATABASE_TIMEOUT, MigrationError};
@@ -232,64 +235,87 @@ impl ServerBuilder {
         let config = self.config;
         config.validate_scheduler()?;
         config.validate_auth(self.tenancy_mode)?;
-        let mut core_routes = Router::new();
-        let mut jobs = None;
-        let mut scheduler = None;
-        let db = if config.mode == ServerMode::Gateway {
-            None
-        } else {
-            let internal_secret = config
-                .internal_shared_secret
-                .as_ref()
-                .map(|source| source.resolve(INTERNAL_SHARED_SECRET))
-                .transpose()?;
-            if internal_secret
-                .as_ref()
-                .is_some_and(|secret| !is_bearer_token(secret.expose()))
-            {
-                return Err(ConfigError::InvalidBearerSecret(INTERNAL_SHARED_SECRET).into());
-            }
-            let pool = core_pool(&config).await?;
-            let auth = AuthService::new(pool.clone(), self.authority, self.tenancy_mode, &config)?;
-            auth.bootstrap_env(&config).await?;
-            core_routes = auth.routes();
-            for extension in self.extension_routes {
-                core_routes = core_routes.merge(extension(auth.clone()));
-            }
-            let runner = JobRunner::new(pool.clone(), self.due_hooks, self.maintenance_hooks);
-            if let Some(secret) = &internal_secret {
-                core_routes = core_routes.merge(job_routes(runner.clone(), secret));
-            }
-            if config.scheduler == SchedulerMode::Internal {
-                scheduler = Some(Scheduler::new(
-                    runner.clone(),
-                    config.scheduler_max_wait,
-                    config.maintenance_interval,
-                ));
-            }
-            jobs = Some(runner);
-            Some(pool)
-        };
-        let router = build_router(
-            AppState {
-                mode: config.mode,
-                deployment: DeploymentCapabilities {
-                    tenancy_mode: self.tenancy_mode,
-                    auth_local_password: config.auth_local_password_enabled,
-                    auth_owlauth: config.auth_owlauth_enabled,
-                    api_capabilities: self.capabilities.api_capabilities(),
-                },
-                db,
-                capabilities: self.capabilities,
-                readiness_checks: self.readiness_checks,
+        let sockets = Sockets::default();
+        let secret = internal_secret(&config)?;
+        let mut state = AppState {
+            mode: config.mode,
+            deployment: DeploymentCapabilities {
+                tenancy_mode: self.tenancy_mode,
+                auth_local_password: config.auth_local_password_enabled,
+                auth_owlauth: config.auth_owlauth_enabled,
+                api_capabilities: self.capabilities.api_capabilities(),
             },
-            core_routes,
-            scheduler.as_ref(),
+            db: None,
+            capabilities: self.capabilities,
+            readiness_checks: self.readiness_checks,
+        };
+        if config.mode == ServerMode::Gateway {
+            let remote_core = config
+                .core_url
+                .as_deref()
+                .map(|url| {
+                    if secret.is_none() {
+                        return Err(ConfigError::Missing(INTERNAL_SHARED_SECRET));
+                    }
+                    Ok(CoreTarget::Remote {
+                        client: gateway::http_client()?,
+                        origin: gateway::origin(url, "OWLSPACE_CORE_URL")?,
+                    })
+                })
+                .transpose()?;
+            let private_router = secret
+                .as_ref()
+                .map(|secret| gateway::internal_routes(sockets.clone(), secret));
+            let router = gateway::routes(probes(state), remote_core, secret, sockets);
+            return Ok(BuiltServer {
+                router,
+                jobs: None,
+                scheduler: None,
+                private_router,
+                private_bind: config.gateway_internal_bind,
+            });
+        }
+        let (callback_url, callbacks) = core_callbacks(&config, secret.as_ref(), &sockets)?;
+        let pool = core_pool(&config).await?;
+        let auth = AuthService::new(pool.clone(), self.authority, self.tenancy_mode, &config)?;
+        auth.bootstrap_env(&config).await?;
+        let mut core_api = auth.routes();
+        for extension in self.extension_routes {
+            core_api = core_api.merge(extension(auth.clone()));
+        }
+        let jobs = JobRunner::new(
+            pool.clone(),
+            callbacks,
+            self.due_hooks,
+            self.maintenance_hooks,
         );
+        if let Some(secret) = &secret {
+            core_api = core_api.merge(auth::ws::routes(auth, secret, callback_url));
+            if config.mode == ServerMode::Core {
+                core_api = core_api.merge(job_routes(jobs.clone(), secret));
+            }
+        }
+        let scheduler = (config.scheduler == SchedulerMode::Internal).then(|| {
+            Scheduler::new(
+                jobs.clone(),
+                config.scheduler_max_wait,
+                config.maintenance_interval,
+            )
+        });
+        state.db = Some(pool);
+        let router = if config.mode == ServerMode::All {
+            let base = probes(state.clone());
+            let core = build_router(state, core_api, scheduler.as_ref());
+            gateway::routes(base, Some(CoreTarget::Local(core)), secret, sockets)
+        } else {
+            build_router(state, core_api, scheduler.as_ref())
+        };
         Ok(BuiltServer {
             router,
-            jobs,
+            jobs: Some(jobs),
             scheduler,
+            private_router: None,
+            private_bind: config.gateway_internal_bind,
         })
     }
 }
@@ -302,6 +328,57 @@ pub struct BuiltServer {
     pub jobs: Option<JobRunner>,
     /// Scheduler owned by this process (absent in external and Gateway modes).
     pub scheduler: Option<Scheduler>,
+    /// Private Gateway callbacks; serve only on trusted ingress.
+    pub private_router: Option<Router>,
+    /// Configured bind for the private listener, if enabled.
+    pub private_bind: Option<std::net::SocketAddr>,
+}
+
+fn internal_secret(config: &ServerConfig) -> Result<Option<SecretValue>, ConfigError> {
+    let secret = config
+        .internal_shared_secret
+        .as_ref()
+        .map(|source| source.resolve(INTERNAL_SHARED_SECRET))
+        .transpose()?;
+    if secret
+        .as_ref()
+        .is_some_and(|secret| !is_bearer_token(secret.expose()))
+    {
+        return Err(ConfigError::InvalidBearerSecret(INTERNAL_SHARED_SECRET));
+    }
+    Ok(secret.or_else(|| {
+        (config.mode == ServerMode::All).then(|| SecretValue::new(uuid::Uuid::new_v4().to_string()))
+    }))
+}
+
+fn core_callbacks(
+    config: &ServerConfig,
+    secret: Option<&SecretValue>,
+    sockets: &Sockets,
+) -> Result<(Option<String>, Option<GatewayClient>), ConfigError> {
+    if config.mode == ServerMode::All {
+        return Ok((
+            Some(jobs::LOCAL_GATEWAY_URL.into()),
+            Some(GatewayClient::Local(sockets.clone())),
+        ));
+    }
+    let url = config
+        .gateway_url
+        .as_deref()
+        .map(|url| gateway::origin(url, "OWLSPACE_GATEWAY_URL").map(String::from))
+        .transpose()?;
+    if url.is_some() && secret.is_none() {
+        return Err(ConfigError::Missing(INTERNAL_SHARED_SECRET));
+    }
+    let client = secret
+        .map(|secret| -> Result<_, ConfigError> {
+            Ok(GatewayClient::Remote {
+                client: gateway::http_client()?,
+                secret: secret.clone(),
+            })
+        })
+        .transpose()?;
+    Ok((url, client))
 }
 
 async fn core_pool(config: &ServerConfig) -> Result<PgPool, MigrationError> {
@@ -341,23 +418,24 @@ impl AppState {
     }
 }
 
-fn build_router(state: AppState, core_routes: Router, scheduler: Option<&Scheduler>) -> Router {
-    let core = state.mode != ServerMode::Gateway;
-    let mut router = Router::new()
+fn probes(state: AppState) -> Router {
+    Router::new()
         .route("/healthz", get(healthz))
-        .route("/readyz", get(readyz));
-    if core {
-        router = router
-            .route("/api/browser/v1/capabilities", get(browser_capabilities))
-            .route("/api/machine/v1/capabilities", get(machine_capabilities));
-    }
-    let mut router = router.with_state(state).merge(core_routes);
-    if core {
-        router = router.layer(middleware::from_fn_with_state(
+        .route("/readyz", get(readyz))
+        .with_state(state)
+}
+
+fn build_router(state: AppState, core_routes: Router, scheduler: Option<&Scheduler>) -> Router {
+    let router = Router::new()
+        .route("/api/browser/v1/capabilities", get(browser_capabilities))
+        .route("/api/machine/v1/capabilities", get(machine_capabilities))
+        .with_state(state.clone())
+        .merge(probes(state))
+        .merge(core_routes)
+        .layer(middleware::from_fn_with_state(
             scheduler.map(Scheduler::wake_coordinator),
             publish_next_wake_at,
         ));
-    }
     router.layer(
         TraceLayer::new_for_http().make_span_with(|request: &Request| {
             // Login callback query strings and reset/invite paths can contain one-time secrets.

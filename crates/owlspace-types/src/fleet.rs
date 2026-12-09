@@ -207,10 +207,3 @@ pub struct MachineBindingSnapshot {
     pub binding_version: i64,
     pub bindings: Vec<MachineBinding>,
 }
-
-#[derive(Serialize, Deserialize, ToSchema)]
-#[serde(deny_unknown_fields)]
-pub struct MachineBindingAck {
-    #[schema(minimum = 0)]
-    pub binding_version: i64,
-}

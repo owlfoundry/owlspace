@@ -281,7 +281,7 @@ async fn logout(
     let mut headers = HeaderMap::new();
     set_cookie(&mut headers, COOKIE, "", 0)?;
     set_cookie(&mut headers, OWLAUTH_PENDING, "", 0)?;
-    Ok((StatusCode::NO_CONTENT, headers))
+    Ok(revocation_response((StatusCode::NO_CONTENT, headers)))
 }
 
 async fn owner_create(
@@ -310,7 +310,7 @@ async fn change_password(
     service.change_password(&session, input).await?;
     let mut headers = HeaderMap::new();
     set_cookie(&mut headers, COOKIE, "", 0)?;
-    Ok((StatusCode::NO_CONTENT, headers))
+    Ok(revocation_response((StatusCode::NO_CONTENT, headers)))
 }
 
 async fn issue_reset(
@@ -328,9 +328,9 @@ async fn disable(
     State(service): State<AuthService>,
     BrowserMutation(session): BrowserMutation,
     Path(account): Path<Uuid>,
-) -> Result<StatusCode> {
+) -> Result<Response> {
     service.owner_disable(&session, account).await?;
-    Ok(StatusCode::NO_CONTENT)
+    Ok(revocation_response(StatusCode::NO_CONTENT))
 }
 
 async fn complete_reset(
@@ -338,12 +338,12 @@ async fn complete_reset(
     _: ExactOrigin,
     source: Source,
     Json(input): Json<PasswordResetCompletion>,
-) -> Result<StatusCode> {
+) -> Result<Response> {
     service.limiter.check("reset-complete", source.0, 30)?;
     service
         .complete_reset(&input.token, input.new_password)
         .await?;
-    Ok(StatusCode::NO_CONTENT)
+    Ok(revocation_response(StatusCode::NO_CONTENT))
 }
 
 async fn mint_pat(
@@ -446,7 +446,13 @@ async fn webhook(
     State(service): State<AuthService>,
     headers: HeaderMap,
     body: Bytes,
-) -> Result<StatusCode> {
+) -> Result<Response> {
     service.accept_webhook(&headers, &body).await?;
-    Ok(StatusCode::NO_CONTENT)
+    Ok(revocation_response(StatusCode::NO_CONTENT))
+}
+
+fn revocation_response(value: impl IntoResponse) -> Response {
+    let mut response = value.into_response();
+    crate::record_next_wake_at(&mut response, time::OffsetDateTime::now_utc());
+    response
 }

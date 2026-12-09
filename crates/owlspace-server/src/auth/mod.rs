@@ -7,6 +7,7 @@ mod owlauth;
 mod pat;
 mod rate_limit;
 mod session;
+pub(crate) mod ws;
 
 use std::sync::Arc;
 

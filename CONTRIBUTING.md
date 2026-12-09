@@ -38,6 +38,8 @@ Install [Rust](https://rustup.rs/) (pinned by `rust-toolchain.toml`), Node.js 24
 | `make dev-up`           | Start local PostgreSQL 17 (`dev/compose.yml`; override `OWLSPACE_DEV_POSTGRES_PORT` per worktree). |
 | `make check`            | Run all local repository, workflow, script, Rust lint, contract, PWA, Worker, and site checks.     |
 
+Run `make gateway-contract-test` to exercise the Rust Gateway and local Wrangler against the same Core fixture.
+
 Stage new files before running the hooks so they see them. If a hook changes a file, review and stage the changes, then rerun the checks. Hooks check common file errors (including private keys) and run `cargo fmt --all` when a Rust file under `crates/` matches. `rumdl` formats Markdown and checks relative links and cross-file heading anchors across the repository.
 
 [Repository CI](.github/workflows/ci.yml) runs `make lint`, `make test-scripts`, and `make lint-workflows` for ready pull requests and pushes to `main`. [Rust Workspace](.github/workflows/rust.yml), [Embedded PWA](.github/workflows/web.yml), [Cloudflare Worker Adapter](.github/workflows/worker.yml), and [Site](.github/workflows/site.yml) run path-scoped checks for their respective surfaces, and [PR Title](.github/workflows/pr-title.yml) validates pull request titles against the Conventional Commit convention below on every pull request update. Check that changed Mermaid diagrams parse. Follow `.editorconfig` and `.rumdl.toml`, and preserve the license files verbatim.

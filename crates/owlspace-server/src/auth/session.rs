@@ -62,6 +62,8 @@ pub(super) struct SessionLive {
     pub(super) provider_tokens: Option<Vec<u8>>,
     pub(super) provider_access_expires_at: Option<OffsetDateTime>,
     pub(super) refresh_claim: Option<Uuid>,
+    expires_at: OffsetDateTime,
+    refresh_deadline: Option<OffsetDateTime>,
 }
 
 pub(super) struct NewSession {
@@ -100,12 +102,27 @@ impl AuthService {
         })
     }
 
+    pub(super) async fn check_carrier_session(
+        &self,
+        db: &mut PgConnection,
+        session: Uuid,
+        account: Uuid,
+    ) -> Result<OffsetDateTime> {
+        let row = self.session_row(db, session).await?;
+        if row.account_id != account || row.must_change_password {
+            return Err(AuthError::Unauthorized);
+        }
+        Ok(row
+            .expires_at
+            .min(row.refresh_deadline.unwrap_or(row.expires_at)))
+    }
+
     async fn session_row(&self, db: &mut PgConnection, id: Uuid) -> Result<SessionLive> {
         let row: SessionLive = sqlx::query_as("SELECT s.account_id, s.verifier, s.password_version,
             coalesce(c.must_change_password AND s.password_version IS NOT NULL, false) AS must_change_password,
             coalesce(s.password_confirmed_at > clock_timestamp() - interval '10 minutes', false) AS confirmed,
             s.owlauth_project_id, s.owlauth_app_id, s.owlauth_subject, s.provider_session_id, s.provider_tokens,
-            s.provider_access_expires_at, s.refresh_claim
+            s.provider_access_expires_at, s.refresh_claim, s.expires_at, s.refresh_deadline
             FROM bff_sessions s JOIN accounts a ON a.id = s.account_id AND a.status = 'active'
             LEFT JOIN local_credentials c ON c.account_id = s.account_id
             WHERE s.id = $1 AND s.revoked_at IS NULL AND s.expires_at > clock_timestamp()
@@ -255,18 +272,19 @@ pub(super) async fn revoke_sessions(
     sqlx::query("UPDATE bff_sessions SET revoked_at = clock_timestamp(), provider_tokens = NULL,
         provider_access_expires_at = NULL, refresh_claim = NULL, refresh_deadline = NULL WHERE account_id = $1 AND revoked_at IS NULL
         AND ($2::uuid IS NULL OR id = $2)")
-        .bind(account).bind(session).execute(db).await?;
+        .bind(account).bind(session).execute(&mut *db).await?;
+    crate::carriers::kick_browser(db, account, session, None, None).await?;
     Ok(())
 }
 
-// Caller holds the account row lock. Future credential families and socket kick
-// outbox entries join this transaction, before either disable adapter acknowledges.
+// The caller holds the account lock across credential revocation and carrier kick marking.
 pub(super) async fn disable_account(db: &mut PgConnection, account: Uuid) -> Result<()> {
     sqlx::query("UPDATE accounts SET status = 'disabled' WHERE id = $1")
         .bind(account)
         .execute(&mut *db)
         .await?;
     revoke_sessions(db, account, None).await?;
+    crate::carriers::kick_owned_machines(db, account, None).await?;
     sqlx::query("UPDATE personal_access_tokens SET revoked_at = clock_timestamp() WHERE account_id = $1 AND revoked_at IS NULL")
         .bind(account).execute(&mut *db).await?;
     sqlx::query("UPDATE pat_exchange_codes SET revoked_at = clock_timestamp() WHERE account_id = $1 AND revoked_at IS NULL AND consumed_at IS NULL")

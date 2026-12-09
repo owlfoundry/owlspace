@@ -1,0 +1,277 @@
+use std::{
+    collections::{BTreeSet, HashMap},
+    time::Duration,
+};
+
+use axum::http::StatusCode;
+use futures_util::{StreamExt as _, stream};
+use owlspace_types::{
+    BrowserWsHint,
+    ws::{
+        GatewayMachineFrame, GatewayPushRequest, GatewayUnavailable, GatewayUnavailableReason,
+        WsCarrier,
+    },
+};
+use sqlx::PgPool;
+use time::OffsetDateTime;
+use uuid::Uuid;
+
+use super::DueJobOutcome;
+use crate::{
+    authority::WorkspaceScope, carriers::CarrierRow, config::SecretValue, gateway::Sockets,
+};
+
+pub(crate) const LOCAL_GATEWAY_URL: &str = "in-process";
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
+const PARALLEL_ATTEMPTS: usize = 32;
+
+#[derive(Clone)]
+pub(crate) enum GatewayClient {
+    Local(Sockets),
+    Remote {
+        client: reqwest::Client,
+        secret: SecretValue,
+    },
+}
+
+#[derive(PartialEq, Eq)]
+enum Attempt {
+    Delivered,
+    Gone,
+    Retry,
+}
+
+impl GatewayClient {
+    async fn kick(&self, url: &str, carrier: &WsCarrier) -> Attempt {
+        match self {
+            Self::Local(sockets) => {
+                sockets.kick(carrier);
+                Attempt::Delivered
+            }
+            Self::Remote { .. } => self.send(url, "/internal/v1/ws/kick", carrier).await,
+        }
+    }
+
+    async fn push(&self, url: &str, body: GatewayPushRequest) -> Attempt {
+        match self {
+            Self::Local(sockets) => match sockets.push(body).await.0 {
+                StatusCode::OK => Attempt::Delivered,
+                StatusCode::GONE => Attempt::Gone,
+                _ => Attempt::Retry,
+            },
+            Self::Remote { .. } => self.send(url, "/internal/v1/ws/push", &body).await,
+        }
+    }
+
+    async fn send(&self, url: &str, path: &str, body: &impl serde::Serialize) -> Attempt {
+        let Self::Remote { client, secret } = self else {
+            unreachable!()
+        };
+        // A split Core has no way to address the sockets of the stopped All process.
+        if url == LOCAL_GATEWAY_URL {
+            return Attempt::Gone;
+        }
+        // This address is copied from trusted Core deployment configuration at reservation.
+        let request = client
+            .post(format!("{}{path}", url.trim_end_matches('/')))
+            .bearer_auth(secret.expose())
+            .timeout(REQUEST_TIMEOUT)
+            .json(body);
+        let result = async {
+            let response = request.send().await.ok()?;
+            match response.status() {
+                StatusCode::OK => Some(Attempt::Delivered),
+                StatusCode::GONE => {
+                    match response.json::<GatewayUnavailable>().await.ok()?.reason {
+                        GatewayUnavailableReason::NotConnected
+                        | GatewayUnavailableReason::EpochMismatch => Some(Attempt::Gone),
+                        GatewayUnavailableReason::PendingOpen => None,
+                    }
+                }
+                _ => None,
+            }
+        }
+        .await;
+        result.unwrap_or(Attempt::Retry)
+    }
+
+    pub(crate) async fn invalidate(
+        &self,
+        pool: &PgPool,
+        scope: WorkspaceScope,
+        member_ids: Vec<String>,
+        hint: BrowserWsHint,
+    ) -> Result<usize, sqlx::Error> {
+        if member_ids.is_empty() {
+            return Ok(0);
+        }
+        let carriers: Vec<(String, String, i64)> = sqlx::query_as("SELECT gateway_url, principal_id, connection_epoch FROM ws_connections
+            WHERE (organization_id, workspace_id) = ($1, $2) AND kind = 'browser' AND kick_requested_at IS NULL
+            AND authority_expires_at > statement_timestamp() AND principal_id = ANY($3) AND state = 'open'")
+            .bind(scope.organization_id).bind(scope.workspace_id).bind(&member_ids).fetch_all(pool).await?;
+        let mut routes = HashMap::<String, (BTreeSet<String>, Vec<i64>)>::new();
+        for (url, principal, epoch) in carriers {
+            let (members, epochs) = routes.entry(url).or_default();
+            members.insert(principal);
+            epochs.push(epoch);
+        }
+        Ok(stream::iter(routes)
+            .map(|(url, (members, epochs))| {
+                let push = GatewayPushRequest::Browser {
+                    workspace_id: scope.workspace_id.to_string(),
+                    member_ids: members.into_iter().collect(),
+                    epochs: Some(epochs),
+                    hint: hint.clone(),
+                };
+                async move { self.push(&url, push).await }
+            })
+            .buffer_unordered(PARALLEL_ATTEMPTS)
+            .filter(|result| std::future::ready(*result == Attempt::Delivered))
+            .count()
+            .await)
+    }
+}
+
+pub(super) async fn run(
+    pool: &PgPool,
+    gateway: &GatewayClient,
+    max: u32,
+) -> Result<DueJobOutcome, sqlx::Error> {
+    let batch = i64::from(max);
+    let promoted = sqlx::query("WITH expired AS (SELECT connection_epoch FROM ws_connections
+        WHERE kick_requested_at IS NULL AND ((state = 'pending' AND pending_expires_at <= statement_timestamp())
+            OR authority_expires_at <= statement_timestamp())
+        ORDER BY LEAST(CASE WHEN state = 'pending' THEN pending_expires_at END, authority_expires_at), connection_epoch
+        LIMIT $1 FOR UPDATE SKIP LOCKED)
+        UPDATE ws_connections c SET kick_requested_at = statement_timestamp(), kick_retry_at = statement_timestamp()
+        FROM expired WHERE c.connection_epoch = expired.connection_epoch").bind(batch).execute(pool).await?.rows_affected();
+    let kicks: Vec<CarrierRow> = sqlx::query_as("WITH due AS (SELECT connection_epoch FROM ws_connections
+        WHERE kick_requested_at IS NOT NULL AND COALESCE(kick_lease_until, kick_retry_at) <= statement_timestamp()
+        ORDER BY COALESCE(kick_lease_until, kick_retry_at), connection_epoch LIMIT $1 FOR UPDATE SKIP LOCKED)
+        UPDATE ws_connections c SET kick_lease_until = statement_timestamp() + interval '5 minutes'
+        FROM due WHERE c.connection_epoch = due.connection_epoch RETURNING c.*").bind(batch).fetch_all(pool).await?;
+    let mut processed = promoted + u64::try_from(kicks.len()).unwrap_or(0);
+    let attempts = stream::iter(kicks)
+        .map(|row| async move { settle_kick(pool, gateway, row).await })
+        .buffer_unordered(PARALLEL_ATTEMPTS);
+    finish(attempts).await?;
+
+    let bindings: Vec<BindingAttempt> = sqlx::query_as("WITH due AS (SELECT organization_id, id FROM machines
+        WHERE binding_version > acked_binding_version AND COALESCE(binding_lease_until, binding_retry_at) <= statement_timestamp()
+        ORDER BY COALESCE(binding_lease_until, binding_retry_at), organization_id, id LIMIT $1 FOR UPDATE SKIP LOCKED)
+        UPDATE machines m SET binding_lease_until = statement_timestamp() + interval '5 minutes'
+        FROM due WHERE (m.organization_id, m.id) = (due.organization_id, due.id)
+        RETURNING m.organization_id, m.id, m.binding_version, m.binding_lease_until").bind(batch).fetch_all(pool).await?;
+    processed += u64::try_from(bindings.len()).unwrap_or(0);
+    let attempts = stream::iter(bindings)
+        .map(|binding| async move { settle_binding(pool, gateway, binding).await })
+        .buffer_unordered(PARALLEL_ATTEMPTS);
+    finish(attempts).await?;
+
+    let next_wake_at = sqlx::query_scalar("SELECT min(deadline) FROM (
+        SELECT min(COALESCE(kick_lease_until, kick_retry_at)) AS deadline FROM ws_connections WHERE kick_requested_at IS NOT NULL
+        UNION ALL SELECT min(pending_expires_at) FROM ws_connections WHERE state = 'pending' AND kick_requested_at IS NULL
+        UNION ALL SELECT min(authority_expires_at) FROM ws_connections WHERE authority_expires_at IS NOT NULL AND kick_requested_at IS NULL
+        UNION ALL SELECT min(COALESCE(binding_lease_until, binding_retry_at)) FROM machines WHERE binding_version > acked_binding_version
+        ) deadlines").fetch_one(pool).await?;
+    Ok(DueJobOutcome {
+        processed,
+        next_wake_at,
+    })
+}
+
+async fn finish(
+    attempts: impl futures_util::Stream<Item = Result<(), sqlx::Error>>,
+) -> Result<(), sqlx::Error> {
+    // Complete all claimed attempts, even when one result cannot be persisted. Its lease
+    // becomes the recovery deadline; the caller will also arm a fallback on failure.
+    attempts
+        .fold(Ok(()), |outcome, result| async { outcome.and(result) })
+        .await
+}
+
+async fn settle_kick(
+    pool: &PgPool,
+    gateway: &GatewayClient,
+    row: CarrierRow,
+) -> Result<(), sqlx::Error> {
+    let result = gateway.kick(&row.gateway_url, &row.wire()).await;
+    if result == Attempt::Retry {
+        sqlx::query("UPDATE ws_connections SET kick_lease_until = NULL, kick_retry_at = statement_timestamp() + interval '30 seconds'
+            WHERE (organization_id, workspace_id, connection_epoch, kick_lease_until) = ($1, $2, $3, $4)")
+            .bind(row.organization_id).bind(row.workspace_id).bind(row.connection_epoch).bind(row.kick_lease_until).execute(pool).await?;
+    } else {
+        sqlx::query("DELETE FROM ws_connections WHERE (organization_id, workspace_id, connection_epoch, kick_lease_until) = ($1, $2, $3, $4)")
+            .bind(row.organization_id).bind(row.workspace_id).bind(row.connection_epoch).bind(row.kick_lease_until).execute(pool).await?;
+    }
+    Ok(())
+}
+
+#[derive(sqlx::FromRow)]
+struct BindingAttempt {
+    organization_id: Uuid,
+    id: Uuid,
+    binding_version: i64,
+    binding_lease_until: OffsetDateTime,
+}
+
+async fn settle_binding(
+    pool: &PgPool,
+    gateway: &GatewayClient,
+    binding: BindingAttempt,
+) -> Result<(), sqlx::Error> {
+    let carrier: Option<CarrierRow> = sqlx::query_as(
+        "SELECT c.* FROM ws_connections c JOIN machines m
+        ON (c.organization_id, c.machine_id) = (m.organization_id, m.id)
+        WHERE (m.organization_id, m.id, m.binding_lease_until) = ($1, $2, $3)
+        AND m.binding_version > m.acked_binding_version AND c.kind = 'machine' AND c.state = 'open'
+        AND c.credential_version = m.credential_version AND c.kick_requested_at IS NULL
+        ORDER BY c.connection_epoch DESC LIMIT 1",
+    )
+    .bind(binding.organization_id)
+    .bind(binding.id)
+    .bind(binding.binding_lease_until)
+    .fetch_optional(pool)
+    .await?;
+    if let Some(carrier) = carrier {
+        let result = gateway
+            .push(
+                &carrier.gateway_url,
+                GatewayPushRequest::Machine {
+                    workspace_id: carrier.workspace_id.to_string(),
+                    machine_id: binding.id.to_string(),
+                    epoch: carrier.connection_epoch,
+                    frame: serde_json::to_value(GatewayMachineFrame::BindingsChanged {
+                        binding_version: binding.binding_version,
+                    })
+                    .expect("binding frame serializes"),
+                },
+            )
+            .await;
+        if result == Attempt::Gone {
+            // A concurrent revocation owns its own kick; never delete it or a new epoch here.
+            sqlx::query("DELETE FROM ws_connections WHERE (organization_id, workspace_id, machine_id, connection_epoch) = ($1, $2, $3, $4)
+                AND kick_requested_at IS NULL")
+                .bind(carrier.organization_id).bind(carrier.workspace_id).bind(binding.id).bind(carrier.connection_epoch).execute(pool).await?;
+        }
+    }
+    // Release the lease and calculate retry together. Serialize with a simultaneous ws_open,
+    // binding mutation or ACK so new versions/carriers do not inherit an abandoned retry time.
+    let mut tx = pool.begin().await?;
+    sqlx::query("SELECT id FROM machines WHERE (organization_id, id) = ($1, $2) FOR UPDATE")
+        .bind(binding.organization_id)
+        .bind(binding.id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("UPDATE machines m SET binding_lease_until = NULL, binding_retry_at = CASE
+        WHEN binding_version <= acked_binding_version OR NOT EXISTS (SELECT 1 FROM ws_connections c
+            WHERE (c.organization_id, c.machine_id, c.credential_version) = (m.organization_id, m.id, m.credential_version)
+            AND c.kind = 'machine' AND c.state = 'open' AND c.kick_requested_at IS NULL) THEN NULL
+        WHEN binding_version > $4 THEN statement_timestamp()
+        ELSE statement_timestamp() + interval '30 seconds' END
+        WHERE (organization_id, id, binding_lease_until) = ($1, $2, $3)")
+        .bind(binding.organization_id).bind(binding.id).bind(binding.binding_lease_until).bind(binding.binding_version)
+        .execute(&mut *tx).await?;
+    tx.commit().await?;
+    Ok(())
+}
