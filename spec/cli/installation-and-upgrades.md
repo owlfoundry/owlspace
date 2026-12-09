@@ -1,6 +1,6 @@
 # Installation and upgrades
 
-Install one `owlspace` binary verified by SHA-256 from GitHub Releases and optionally run it as a per-user service. Upgrades replace that binary after draining work and migrate local state forward; profiles, project files, and the receipt ledger stay in place.
+Install one SHA-256 verified `owlspace` binary and optionally run it as a per-user service. Upgrades replace that binary after draining work and migrate local state forward; profiles, project files, and the receipt ledger stay in place.
 
 | Action  | What success means                                                                     |
 | ------- | -------------------------------------------------------------------------------------- |
@@ -10,7 +10,7 @@ Install one `owlspace` binary verified by SHA-256 from GitHub Releases and optio
 
 ## Installation and verification
 
-Standalone installers (`install.sh` for macOS/Linux and `install.ps1` for Windows) download the target release archive from GitHub Releases and verify its SHA-256 digest against `SHA256SUMS` (or `release-manifest.json`) before writing the binary. Re-running installation repairs owned installation pieces without replacing profiles or taking ownership of a package-manager install. Detect PATH shadowing and report the installed path and the executable the shell actually resolves.
+Standalone installers (`install.sh` for macOS/Linux and `install.ps1` for Windows) download the target release archive from GitHub Releases or the official CDN mirror and verify its SHA-256 digest against `SHA256SUMS` (or `release-manifest.json`) before writing the binary. Re-running installation repairs owned installation pieces without replacing profiles or taking ownership of a package-manager install. Detect PATH shadowing and report the installed path and the executable the shell actually resolves.
 
 Standalone installation registers and starts the [per-user service](profiles-and-daemon.md#daemon-and-local-control) by default without credentials; `--no-daemon` skips registration. On partial success, report a usable binary separately from service failure and give a retry or foreground command. Avoid writing broad service or credential permissions to make a headless environment appear ready.
 
@@ -22,11 +22,19 @@ If the bounded drain times out, report remaining invocations and leave the daemo
 
 ## Self-upgrade and migrations
 
-Standalone daemons support update checks and SHA-256 verified binary upgrades from GitHub Releases (`upgrade.mode = "auto" | "notify" | "off"`, checking roughly every six hours with jitter). `notify` reports available updates without modifying the binary; `off` disables background checks; `upgrade --check` reports available updates without applying them. Automatic upgrades require a strictly newer stable version on a standalone install. Replacing a package-manager installation requires explicit manual `--force`. The upgrader fetches public GitHub Release artifacts (`release-manifest.json`, `SHA256SUMS`, and the target archive) without sending deployment, profile, credential, or usage data.
+Daemons check for updates roughly every six hours with jitter. `upgrade.mode` defaults to `"auto"`; `"notify"` reports available updates without applying them, and `"off"` disables background checks. An unconfigured daemon with no profiles stays offline and skips update checks. `owlspace upgrade --check` reports available updates without applying them.
 
-Serialize replacement. Stage the candidate on the installation volume, verify its SHA-256 digest against the [GitHub Release manifest and `SHA256SUMS`](../10-pwa-ui-operations-and-tech-stack.md#cli-release-and-cross-platform-ci), and run candidate `--version` and `self-check` before draining and replacing the executable atomically on the same volume. A verification or drain failure leaves the existing binary untouched and usable.
+`upgrade.source = "auto" | "cdn" | "github"` defaults to `"auto"`. Local configuration takes precedence: an explicit HTTPS `upgrade.base_url` selects a private or air-gapped mirror; otherwise `"cdn"` pins `https://dl.owlspace.app/cli/` and `"github"` pins GitHub Releases. In `"auto"`, if any configured profile targets the official Cloud origin `https://owlspace.app` or the binary was installed via `https://dl.owlspace.app`, use the CDN first and fall back to GitHub Releases only if the CDN is unreachable. Otherwise use GitHub Releases exclusively, without contacting `owlspace.app` or `dl.owlspace.app`.
+
+The source's HTTPS origin is the trust anchor. Never accept an arbitrary download URL advertised by a remote server. Fetch the [release manifest, `SHA256SUMS`, and target archive](../10-pwa-ui-operations-and-tech-stack.md#cli-release-and-cross-platform-ci) without sending deployment, profile, credential, or usage data.
+
+Background `auto` applies only a strictly newer stable release on a standalone install running under the per-user service. Close admission and apply only with zero active invocations (`work`, `attention`, or `automation`); if busy, reopen admission and defer until idle. Treat background `auto` as `notify` for package-manager installs, foreground `owlspace daemon` runs, releases marked `breaking: true`, or when the installed version is older than the release's `min_auto_upgrade_from`. Record a failed target version locally and skip automatic retries of that version until a newer release appears or the operator retries with `owlspace upgrade`. Replacing a package-manager installation requires explicit manual `--force`.
+
+Serialize replacement. Stage the candidate on the installation volume, verify its SHA-256 digest against the manifest and `SHA256SUMS`, and run candidate `--version` and `self-check` before draining and replacing the executable atomically on the same volume. A verification or drain failure leaves the existing binary untouched and usable.
 
 Maintain forward-compatible schema and configuration migrations across upgrades: local CLI configuration, profiles, and the receipt/ledger database carry explicit schema versions and migrate forward cleanly on startup without losing profiles, credentials, or unresolved receipts. When restarting the service after replacement, verify compatible IPC, readable profiles and credentials, and ledger access; remote outage alone does not fail local verification. Without a service, verify the binary and local state without registering one.
+
+After local state migration on post-upgrade startup, run the non-destructive [`integrate sync` pass](runtime-adapters.md#managed-assets-and-drift) over tracked managed Skill and hook files. Refresh unmodified OwlSpace-owned files atomically, preserve user edits, and report `skill_drifted` in `status` and `doctor`. Path and permission failures are warnings; they neither block daemon startup nor roll back the binary.
 
 ## Removal
 
