@@ -3,7 +3,11 @@ import { test } from "node:test";
 import {
   initialScenario,
   scenarioAgent,
+  scenarioCardColumn,
   scenarioColumns,
+  scenarioInboxBadge,
+  scenarioInboxIds,
+  scenarioInboxItems,
   scenarioReducer,
   scenarioRuntime,
 } from "../src/components/workspace-demo.ts";
@@ -18,6 +22,7 @@ test("autoplay shows pickup, a human decision, and the research handoff", () => 
   assert.ok(scenarioColumns(pickup).active.includes("campaign"));
   const gate = scenarioReducer(pickup, { type: "tick" });
   assert.deepEqual(scenarioColumns(gate).blocked, ["campaign"]);
+  assert.equal(scenarioInboxBadge(gate).hasGate, true);
   const press = scenarioReducer(gate, { type: "tick" });
   assert.equal(press.pressing, true);
   assert.deepEqual(scenarioColumns(press).blocked, ["campaign"]);
@@ -85,4 +90,89 @@ test("runtime pods follow manual work, not the autoplay beat", () => {
   const settled = scenarioReducer(assigned, { type: "jump", step: 3 });
   assert.equal(scenarioRuntime(settled).scout.status, "ready");
   assert.equal(scenarioRuntime(settled).scribe.card, "outreach");
+});
+
+test("Inbox rows toggle independently, including the open Blocking Gate", () => {
+  const gate = scenarioReducer(initialScenario, { type: "jump", step: 2 });
+  const inbox = scenarioReducer(gate, { type: "navigate", view: "inbox" });
+  const mentionDone = scenarioReducer(inbox, {
+    type: "toggleInbox",
+    id: "channelMention",
+  });
+  const gateDone = scenarioReducer(mentionDone, {
+    type: "toggleInbox",
+    id: "gate",
+  });
+  assert.deepEqual(gateDone.doneInbox, ["channelMention", "gate"]);
+  assert.deepEqual(scenarioInboxIds(gateDone), ["dmReply", "update"]);
+  assert.equal(scenarioInboxBadge(gateDone).count, 2);
+  assert.equal(scenarioCardColumn(gateDone, "campaign"), "blocked");
+
+  const gateRestored = scenarioReducer(gateDone, {
+    type: "toggleInbox",
+    id: "gate",
+  });
+  assert.deepEqual(gateRestored.doneInbox, ["channelMention"]);
+  assert.deepEqual(scenarioInboxIds(gateRestored), [
+    "gate",
+    "dmReply",
+    "update",
+  ]);
+  assert.equal(scenarioInboxBadge(gateRestored).count, 3);
+  assert.equal(gateRestored.view, "inbox");
+
+  const approved = scenarioReducer(gateDone, { type: "approve" });
+  assert.ok(!scenarioInboxItems(approved).includes("gate"));
+  assert.equal(scenarioInboxBadge(approved).count, 2);
+  const reopened = scenarioReducer(approved, { type: "jump", step: 2 });
+  assert.ok(scenarioInboxIds(reopened).includes("gate"));
+});
+
+test("surface switching, inbox triage, and card deep links stay synchronized", () => {
+  const gate = scenarioReducer(initialScenario, { type: "jump", step: 2 });
+  const inInbox = scenarioReducer(gate, { type: "navigate", view: "inbox" });
+  assert.equal(inInbox.view, "inbox");
+  assert.equal(inInbox.playing, false);
+  assert.equal(scenarioInboxIds(inInbox).length, 4);
+  assert.equal(scenarioInboxBadge(inInbox).hasGate, true);
+
+  // Approving from Inbox resolves the Blocking Gate while keeping the user in Inbox.
+  const approvedInInbox = scenarioReducer(inInbox, { type: "approve" });
+  assert.equal(approvedInInbox.view, "inbox");
+  assert.equal(approvedInInbox.step, 3);
+  assert.equal(scenarioCardColumn(approvedInInbox, "campaign"), "active");
+  assert.equal(scenarioInboxBadge(approvedInInbox).hasGate, false);
+  assert.ok(!scenarioInboxItems(approvedInInbox).includes("gate"));
+
+  // Bulk restore clears all Done marks.
+  let cleared = approvedInInbox;
+  for (const id of scenarioInboxIds(approvedInInbox)) {
+    cleared = scenarioReducer(cleared, { type: "toggleInbox", id });
+  }
+  assert.equal(scenarioInboxIds(cleared).length, 0);
+  const restored = scenarioReducer(cleared, { type: "restoreInbox" });
+  assert.equal(scenarioInboxIds(restored).length, 3);
+
+  // Visiting #product clears its unread mention badge; clicking #21 jumps to Board.
+  assert.equal(restored.channelRead, false);
+  const inChannel = scenarioReducer(restored, {
+    type: "navigate",
+    view: "channel",
+  });
+  assert.equal(inChannel.channelRead, true);
+  assert.equal(inChannel.view, "channel");
+
+  const opened = scenarioReducer(inChannel, {
+    type: "openCard",
+    card: "campaign",
+  });
+  assert.equal(opened.view, "board");
+  assert.equal(opened.selected, "campaign");
+
+  // Resuming autoplay from DM returns cleanly to the Board.
+  const inDm = scenarioReducer(opened, { type: "navigate", view: "dm" });
+  assert.equal(inDm.view, "dm");
+  const resumed = scenarioReducer(inDm, { type: "resume" });
+  assert.equal(resumed.view, "board");
+  assert.equal(resumed.playing, true);
 });

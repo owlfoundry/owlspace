@@ -31,8 +31,11 @@ export const ko: SiteCopy = {
     board: "팀 보드",
     otherBoard: "사용자 조사",
     inbox: "받은편지함",
-    fleet: "기기",
-    files: "Space Files",
+    fleet: "기기 및 에이전트",
+    files: "파일",
+    channels: "채널",
+    dms: "Agent DM",
+    automation: "자동화",
     reset: "초기화",
     resetMessage: "데모를 초기화했습니다.",
     preview: {
@@ -55,6 +58,42 @@ export const ko: SiteCopy = {
         "Scribe가 초안을 맡습니다.",
         "Scribe가 마야의 결정을 기다립니다.",
         "승인 완료. 조사 결과로 주간 보고를 시작합니다.",
+      ],
+    },
+    inboxView: {
+      categories: {
+        action: "처리 필요",
+        mention: "멘션",
+        update: "업데이트",
+        system: "시스템",
+      },
+      markDone: "완료로 표시",
+      restore: "복원",
+      empty: "새 항목 없음",
+      items: {
+        actionReady: "사람의 결정 · #21 승인 필요",
+        updateWorking: "Agent 요약이 #24에 업데이트됨",
+        updateDone: "조사가 끝나 #24를 시작할 수 있습니다",
+        channelMention: "@Space가 #product에서 멘션함",
+        dmReply: "@Space가 #21에 대해 답장했습니다",
+      },
+    },
+    channelView: {
+      topic: "봄 캠페인 · 결정과 인수인계",
+      composerHint: "답장 쓰기…",
+      messages: [
+        "고객 사례를 중심으로 진행하죠.",
+        "#21을 수정해 다음 초안을 공유하겠습니다.",
+        "조사가 끝났어요. #24를 시작할 수 있습니다.",
+      ],
+    },
+    dmView: {
+      you: "나",
+      newContext: "새로운 맥락",
+      composerHint: "메시지 쓰기…",
+      messages: [
+        "#21이 결정을 기다리고 있습니다.",
+        "고객 사례 방향으로 승인합니다.",
       ],
     },
     runtimeDock: {
@@ -125,6 +164,18 @@ export const ko: SiteCopy = {
     assigned: "노라와 Scribe가 공동 담당",
     flowTriggered: "댓글로 Flow 실행",
     versionPinned: "카드에 버전 고정",
+    channels: {
+      label: "채널과 Agent DM",
+      title: "일 옆에 대화를 둡니다",
+      text: "채널 멘션은 담당을 바꾸지 않고 필요한 Agent를 깨웁니다.",
+      messages: ["#product에서 멘션", "@Space가 #21에 연결"],
+    },
+    inbox: {
+      label: "한눈에 읽는 받은편지함",
+      title: "앵커로 분류",
+      text: "처리 필요, 멘션, Agent 업데이트에서 카드나 스레드로 바로 이동합니다.",
+      items: ["#21 사람의 결정", "#product 멘션", "#24 Agent 업데이트"],
+    },
     schedule: "매주 금요일",
     automation: {
       label: "자동화",

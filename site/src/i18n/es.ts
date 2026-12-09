@@ -31,8 +31,11 @@ export const es: SiteCopy = {
     board: "Tablero del equipo",
     otherBoard: "Investigación",
     inbox: "Bandeja",
-    fleet: "Máquinas",
-    files: "Space Files",
+    fleet: "Máquinas y agentes",
+    files: "Archivos",
+    channels: "Canales",
+    dms: "DM de Agent",
+    automation: "Automatización",
     reset: "Reiniciar",
     resetMessage: "Demo reiniciada.",
     preview: {
@@ -55,6 +58,42 @@ export const es: SiteCopy = {
         "Scribe toma el encargo.",
         "Scribe espera la decisión de Maya.",
         "Aprobado. La investigación desbloquea el informe.",
+      ],
+    },
+    inboxView: {
+      categories: {
+        action: "Requiere acción",
+        mention: "Mención",
+        update: "Actualización",
+        system: "Sistema",
+      },
+      markDone: "Marcar como hecha",
+      restore: "Restaurar",
+      empty: "Nada nuevo",
+      items: {
+        actionReady: "Blocking Gate · decisión en #21",
+        updateWorking: "Resumen del agente listo para #24",
+        updateDone: "La investigación ha terminado; ya se puede empezar #24",
+        channelMention: "@Space te mencionó en #product",
+        dmReply: "@Space respondió sobre #21",
+      },
+    },
+    channelView: {
+      topic: "Campaña de primavera · decisiones y entregas",
+      composerHint: "Escribe una respuesta…",
+      messages: [
+        "Mantengamos la historia del cliente como hilo principal.",
+        "Revisaré #21 y compartiré la siguiente versión.",
+        "La investigación está lista; #24 puede empezar.",
+      ],
+    },
+    dmView: {
+      you: "Tú",
+      newContext: "Nuevo contexto",
+      composerHint: "Escribe un mensaje…",
+      messages: [
+        "#21 espera tu decisión.",
+        "Aprueba el enfoque de la historia del cliente.",
       ],
     },
     runtimeDock: {
@@ -139,6 +178,22 @@ export const es: SiteCopy = {
     assigned: "Nora y Scribe asumieron la tarea",
     flowTriggered: "Flujo activado desde un comentario",
     versionPinned: "Versión fijada en la tarjeta",
+    channels: {
+      label: "Canales y DM de Agent",
+      title: "La conversación junto al trabajo",
+      text: "Una mención despierta al Agent correcto sin cambiar la asignación.",
+      messages: ["Mención en #product", "@Space enlazó #21"],
+    },
+    inbox: {
+      label: "Una bandeja fácil de escanear",
+      title: "Clasifica por ancla",
+      text: "Las acciones, menciones y actualizaciones llevan directo a la tarjeta o al hilo.",
+      items: [
+        "Blocking Gate en #21",
+        "Mención desde #product",
+        "Actualización del Agent en #24",
+      ],
+    },
     schedule: "Cada viernes",
     automation: {
       label: "Automatización",

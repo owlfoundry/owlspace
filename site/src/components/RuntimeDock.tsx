@@ -24,10 +24,10 @@ const agents = {
 // either writing direction without fixing their order within a sentence.
 const identifiers = /({[a-z]+})/g;
 const tokens = {
-  "{campaign}": "MKT-21",
-  "{outreach}": "MKT-19",
-  "{research}": "RES-15",
-  "{report}": "OPS-24",
+  "{campaign}": "#21",
+  "{outreach}": "#19",
+  "{research}": "#15",
+  "{report}": "#24",
   "{notes}": "interview-notes.md v2",
 } as const;
 
@@ -43,7 +43,8 @@ export function RuntimeDock({
   onSelect: (_card: DemoCardKey) => void;
 }) {
   const runtime = scenarioRuntime(state);
-  const active = scenarioAgent(state, state.selected);
+  const active =
+    state.view === "board" ? scenarioAgent(state, state.selected) : undefined;
   return (
     <div
       className="runtime-dock"

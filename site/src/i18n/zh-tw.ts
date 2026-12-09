@@ -31,8 +31,11 @@ export const zhTw: SiteCopy = {
     board: "團隊看板",
     otherBoard: "使用者研究",
     inbox: "收件匣",
-    fleet: "裝置",
-    files: "Space Files",
+    fleet: "裝置與 Agent",
+    files: "檔案",
+    channels: "頻道",
+    dms: "Agent 私訊",
+    automation: "自動化",
     reset: "重設",
     resetMessage: "示範已重設。",
     preview: {
@@ -56,6 +59,39 @@ export const zhTw: SiteCopy = {
         "Scribe 等小晴做決定。",
         "提案已核准，研究完成，週報解鎖。",
       ],
+    },
+    inboxView: {
+      categories: {
+        action: "需要處理",
+        mention: "提及",
+        update: "更新",
+        system: "系統",
+      },
+      markDone: "標記完成",
+      restore: "還原",
+      empty: "沒有新事項",
+      items: {
+        actionReady: "待人工確認 · #21 等你決定",
+        updateWorking: "Agent 摘要已更新到 #24",
+        updateDone: "研究已完成，可以開始 #24",
+        channelMention: "@Space 在 #product 提到了你",
+        dmReply: "@Space 回覆了 #21 的進度",
+      },
+    },
+    channelView: {
+      topic: "春季活動 · 決策與交接",
+      composerHint: "寫下回覆…",
+      messages: [
+        "以客戶故事作為主軸。",
+        "我會修改 #21 並分享下一版。",
+        "研究已完成，#24 可以開始。",
+      ],
+    },
+    dmView: {
+      you: "你",
+      newContext: "新內容",
+      composerHint: "寫一則訊息…",
+      messages: ["#21 正等待你的決定。", "核准客戶故事這個方向。"],
     },
     runtimeDock: {
       label: "Agent 執行狀態",
@@ -125,6 +161,22 @@ export const zhTw: SiteCopy = {
     assigned: "諾拉和 Scribe 共同接手",
     flowTriggered: "留言已觸發 Flow",
     versionPinned: "已釘選附件版本",
+    channels: {
+      label: "頻道與 Agent 私訊",
+      title: "讓討論貼著工作走",
+      text: "頻道中的提及能喚醒正確的 Agent，同時不改變任務歸屬。",
+      messages: ["在 #product 中提及", "@Space 連結到 #21"],
+    },
+    inbox: {
+      label: "一眼看懂的收件匣",
+      title: "按錨點處理",
+      text: "需要處理、提及和 Agent 更新，都能直達任務卡或討論。",
+      items: [
+        "關於 #21 的待人工確認",
+        "來自 #product 的提及",
+        "關於 #24 的 Agent 更新",
+      ],
+    },
     schedule: "每週五",
     automation: {
       label: "自動化",

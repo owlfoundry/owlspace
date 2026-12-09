@@ -23,6 +23,9 @@ const iconPaths = {
   arrow: "M3.5 10h12m-4-4 4 4-4 4",
   shield: "M10 2.5 16 5v4c0 3.3-2.4 6.5-6 8-3.6-1.5-6-4.7-6-8V5z",
   terminal: "M3 4h14v12H3zm3 4 2 2-2 2m4 0h4",
+  hash: "M7.5 3.5 5.5 16.5m9-13-2 13M3.5 7.5h13m-14 5h13",
+  chat: "M3.5 5.5h13v8.5H8.5L5 16.5V14H3.5z",
+  check: "M4.5 10.5 8 14l7.5-8",
 } as const;
 
 export function DemoIcon({ name }: { name: keyof typeof iconPaths }) {

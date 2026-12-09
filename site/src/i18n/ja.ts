@@ -31,8 +31,11 @@ export const ja: SiteCopy = {
     board: "チームボード",
     otherBoard: "ユーザー調査",
     inbox: "受信箱",
-    fleet: "端末",
-    files: "Space Files",
+    fleet: "端末とエージェント",
+    files: "ファイル",
+    channels: "チャンネル",
+    dms: "Agent DM",
+    automation: "自動化",
     reset: "リセット",
     resetMessage: "デモをリセットしました。",
     preview: {
@@ -56,6 +59,39 @@ export const ja: SiteCopy = {
         "Scribeが真矢の判断を待つ。",
         "承認。調査が終わり、週報に着手可能。",
       ],
+    },
+    inboxView: {
+      categories: {
+        action: "要対応",
+        mention: "メンション",
+        update: "更新",
+        system: "システム",
+      },
+      markDone: "完了にする",
+      restore: "戻す",
+      empty: "新しい項目はありません",
+      items: {
+        actionReady: "判断待ち · #21 の決定が必要",
+        updateWorking: "Agentの要約を #24 に更新",
+        updateDone: "調査が完了し、#24 に着手できます",
+        channelMention: "#product の @Space からメンション",
+        dmReply: "@Space から #21 について返信がありました",
+      },
+    },
+    channelView: {
+      topic: "春のキャンペーン · 判断と引き継ぎ",
+      composerHint: "返信を書く…",
+      messages: [
+        "お客様の事例を軸に進めます。",
+        "#21 を修正して次の案を共有します。",
+        "調査が完了、#24 を開始できます。",
+      ],
+    },
+    dmView: {
+      you: "あなた",
+      newContext: "新しいコンテキスト",
+      composerHint: "メッセージを書く…",
+      messages: ["#21 は判断待ちです。", "お客様の事例案を承認します。"],
     },
     runtimeDock: {
       label: "エージェントの稼働状況",
@@ -128,6 +164,22 @@ export const ja: SiteCopy = {
     assigned: "ノラとScribeが共同で担当",
     flowTriggered: "コメントからフローを起動",
     versionPinned: "版をカードに固定",
+    channels: {
+      label: "チャンネルと Agent DM",
+      title: "仕事の隣に会話を置く",
+      text: "チャンネルのメンションで担当を変えずに正しい Agent を起こせます。",
+      messages: ["#product でメンション", "@Space が #21 にリンク"],
+    },
+    inbox: {
+      label: "見通しのよい受信箱",
+      title: "アンカーで整理",
+      text: "要対応、メンション、Agent の更新からカードやスレッドへ直接移動できます。",
+      items: [
+        "#21 の判断待ち",
+        "#product からのメンション",
+        "#24 の Agent 更新",
+      ],
+    },
     schedule: "毎週金曜",
     automation: {
       label: "自動化",

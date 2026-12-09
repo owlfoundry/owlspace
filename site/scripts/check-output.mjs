@@ -80,7 +80,13 @@ for (const code of LOCALES) {
       `${code}: header link for ${locale}`,
     );
   assert.match(html, /<bdi[^>]*dir="ltr"[^>]*>\s*@Space\s*<\/bdi>/, code);
-  assert.doesNotMatch(html, /@Scribe/, `${code}: unexpected mention handle`);
+  assert.match(html, /@Scribe/, `${code}: Agent DM handle`);
+  assert.ok(html.includes('id="story-campaign-card"'), `${code}: story Card`);
+  assert.equal(
+    [...html.matchAll(/href="#story-campaign-card"/g)].length,
+    2,
+    `${code}: both workflow examples link to Card #21`,
+  );
   const sitemapEntry = urls.find((url) =>
     url.includes(`<loc>${localeUrl(code)}</loc>`),
   );

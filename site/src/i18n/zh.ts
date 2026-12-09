@@ -32,8 +32,11 @@ export const zh: SiteCopy = {
     board: "团队看板",
     otherBoard: "用户调研",
     inbox: "收件箱",
-    fleet: "设备",
-    files: "Space Files",
+    fleet: "设备与 Agent",
+    files: "文件",
+    channels: "频道",
+    dms: "Agent 私信",
+    automation: "自动化",
     reset: "重置",
     resetMessage: "演示已重置。",
     preview: {
@@ -57,6 +60,39 @@ export const zh: SiteCopy = {
         "Scribe 等小满拍板。",
         "方案已获批，调研完成，周报解锁。",
       ],
+    },
+    inboxView: {
+      categories: {
+        action: "需要处理",
+        mention: "提及",
+        update: "更新",
+        system: "系统",
+      },
+      markDone: "标记完成",
+      restore: "恢复",
+      empty: "没有新事项",
+      items: {
+        actionReady: "人工决策 · #21 等你拍板",
+        updateWorking: "Agent 摘要已更新到 #24",
+        updateDone: "调研已完成，#24 可以开始",
+        channelMention: "@Space 在 #product 提到了你",
+        dmReply: "@Space 回复了 #21 的进展",
+      },
+    },
+    channelView: {
+      topic: "春季活动 · 决策与交接",
+      composerHint: "写下回复…",
+      messages: [
+        "以客户故事作为主线。",
+        "我会修改 #21 并分享下一版。",
+        "调研已完成，#24 可以开始。",
+      ],
+    },
+    dmView: {
+      you: "你",
+      newContext: "新上下文",
+      composerHint: "写一条消息…",
+      messages: ["#21 正等待你的决定。", "批准客户故事这个方向。"],
     },
     runtimeDock: {
       label: "Agent 运行状态",
@@ -126,6 +162,22 @@ export const zh: SiteCopy = {
     assigned: "诺拉和 Scribe 共同接手",
     flowTriggered: "评论已触发 Flow",
     versionPinned: "已固定附件版本",
+    channels: {
+      label: "频道和 Agent 私信",
+      title: "让讨论贴着工作走",
+      text: "频道中的提及可以唤醒正确的 Agent，同时不改变任务归属。",
+      messages: ["在 #product 中提及", "@Space 关联到 #21"],
+    },
+    inbox: {
+      label: "一眼看懂的收件箱",
+      title: "按锚点处理",
+      text: "需要处理、提及和 Agent 更新，都能直达卡片或讨论。",
+      items: [
+        "关于 #21 的人工决策",
+        "来自 #product 的提及",
+        "关于 #24 的 Agent 更新",
+      ],
+    },
     schedule: "每周五",
     automation: {
       label: "自动化",

@@ -31,8 +31,11 @@ export const en: SiteCopy = {
     board: "Team board",
     otherBoard: "Research",
     inbox: "Inbox",
-    fleet: "Fleet",
-    files: "Space Files",
+    fleet: "Fleet & Agents",
+    files: "Files",
+    channels: "Channels",
+    dms: "Agent DMs",
+    automation: "Automation",
     reset: "Reset",
     resetMessage: "Demo reset.",
     preview: {
@@ -55,6 +58,42 @@ export const en: SiteCopy = {
         "Scribe picks up the brief.",
         "Scribe needs Maya’s decision.",
         "Approved. Research unlocks the report.",
+      ],
+    },
+    inboxView: {
+      categories: {
+        action: "Needs action",
+        mention: "Mention",
+        update: "Update",
+        system: "System",
+      },
+      markDone: "Mark done",
+      restore: "Restore",
+      empty: "Nothing new",
+      items: {
+        actionReady: "Blocking Gate · #21 needs your call",
+        updateWorking: "Agent summary is ready for #24",
+        updateDone: "Research is ready; #24 can start now",
+        channelMention: "@Space mentioned you in #product",
+        dmReply: "@Space replied about #21",
+      },
+    },
+    channelView: {
+      topic: "Spring campaign · decisions and handoffs",
+      composerHint: "Write a reply…",
+      messages: [
+        "Keep the customer story as the lead.",
+        "I’ll revise #21 and share the next draft.",
+        "Research is ready; #24 can start now.",
+      ],
+    },
+    dmView: {
+      you: "You",
+      newContext: "New context",
+      composerHint: "Write a message…",
+      messages: [
+        "#21 is waiting on your decision.",
+        "Approve the customer-story direction.",
       ],
     },
     runtimeDock: {
@@ -134,6 +173,22 @@ export const en: SiteCopy = {
     assigned: "Nora and Scribe took ownership",
     flowTriggered: "Flow triggered from comment",
     versionPinned: "Version pinned to card",
+    channels: {
+      label: "Channels and Agent DMs",
+      title: "Keep the thread beside the work",
+      text: "A channel mention wakes the right Agent without moving ownership.",
+      messages: ["Mentioned in #product", "@Space linked to #21"],
+    },
+    inbox: {
+      label: "An Inbox that stays scannable",
+      title: "Triage by anchor",
+      text: "Needs action, mentions, and Agent updates point straight to the Card or thread.",
+      items: [
+        "Blocking Gate on #21",
+        "Mention from #product",
+        "Agent update on #24",
+      ],
+    },
     schedule: "Every Fri",
     automation: {
       label: "Automation",
