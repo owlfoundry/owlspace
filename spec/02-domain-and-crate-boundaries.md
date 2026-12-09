@@ -28,12 +28,12 @@ flowchart TD
     C --> D["Card"]
 ```
 
-| Domain             | Owns                                                                                                                         |
-| ------------------ | ---------------------------------------------------------------------------------------------------------------------------- |
-| Identity and fleet | Accounts, Organizations, org membership, both principal kinds, Groups, resource grants, Machine scheduling grants, and fleet |
-| Work               | Boards, Columns, instructions, Card revisions, dependencies, claims, gates, comments, and activity                           |
-| Delivery           | Event replay, schedules and event triggers with their runs, wakeup reservation, Loop Guard, and notification channels        |
-| Files              | Paths, versions, publication, storage accounting, and payload reclamation                                                    |
+| Domain             | Owns                                                                                                                                |
+| ------------------ | ----------------------------------------------------------------------------------------------------------------------------------- |
+| Identity and fleet | Accounts, Organizations, org membership, both principal kinds, Groups, resource grants, Machine scheduling grants, and fleet        |
+| Work               | Boards, Columns, instructions, Card revisions, dependencies, claims, gates, comments, following, and activity                       |
+| Delivery           | Event replay, schedules and event triggers with their runs, wakeup reservation, Loop Guard, the native Inbox, and outbound delivery |
+| Files              | Paths, versions, publication, storage accounting, and payload reclamation                                                           |
 
 One permission evaluator governs both Member and Agent principals, while Group-to-Machine dispatch and outbound resource permissions remain separate checks. The Core enforces both planes; the Gateway transports envelopes only. Workspace, Board, Column, Channel, Machine, and Agent records can carry Markdown `instructions` that guide coordination without granting authority or altering workflow semantics. [Schedules and event triggers](05-event-bus-wakeup-and-loop-guard.md#schedules-and-event-triggers) hand prompts or instructions to explicitly selected Agents.
 
@@ -45,7 +45,7 @@ A `dm` Channel is the canonical conversation between one human `dm_user_account_
 
 A DM owner can start a new context. A Channel manager can also reset a public or private Channel. Reset advances `thread_epoch` and inserts a divider in the existing timeline atomically. It preserves prior history and human read cursors. The [executor binding](07-daemon-and-agent-integrations.md#native-thread-bindings) uses the epoch to choose a fresh native thread.
 
-Messages have a stable position within the Channel. An edit updates the existing message; it does not advance the per-human unread cursor's ordering. The cursor advances monotonically to a message the caller has read. New messages beyond the cursor drive unread indicators, and structured human mentions in unread public or private Channel messages drive the `@` indicator. [Notification and wakeup rules](05-event-bus-wakeup-and-loop-guard.md#channel-and-dm-attention) operate on authorized message mutations.
+Messages have a stable position within the Channel. The human chat read cursor advances monotonically to a message the caller has read; edits retain the original position. New messages beyond the cursor drive sidebar unread indicators, with an `@` badge for human mentions in unread Channel messages. [Inbox attention state](05-event-bus-wakeup-and-loop-guard.md#native-inbox) is separate: it can surface a newly edited mention behind the chat cursor, and marking an Inbox notice Done leaves the chat cursor unchanged.
 
 Messages and Card comments can link to Cards in the same Workspace. [Structured Card links](04-kanban-state-machine-and-handoffs.md#structured-card-links) give discussion and Card views a common relationship with access checked at both endpoints.
 

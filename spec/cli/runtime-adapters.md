@@ -22,7 +22,7 @@ Use the registered Agent's own long-lived credential for authorized CLI or remot
 
 Unattended turns never wait for human input at the harness. Decline or cancel unsupported native tool-approval and question requests without fabricating an answer. If a harness waits for input, use the [owned stop contract](delivery-and-recovery.md#stop-and-fresh-rebuild).
 
-Use a focused Card comment when work can continue safely, or open a [Blocking Gate](../04-kanban-state-machine-and-handoffs.md#notifications-and-blocking-gates) and stop the turn when a decision or external intervention is needed. Handle later `@Agent` mentions under normal attention rules. For unanchored automation, send a non-blocking run notice and settle under its lease. An unanswered question is not success. Reconcile uncertain operation results before retrying.
+Use a Card comment for discussion, or open a [Blocking Gate](../04-kanban-state-machine-and-handoffs.md#notifications-and-blocking-gates) and stop the turn when a decision or intervention blocks Card work. Use an ordinary Channel or DM message for conversation. Use [`owlspace notify`](../09-http-ws-cli-and-mcp-contracts.md#agent-notify) for a concise Card or Automation Run summary; a run can flag `needs_attention` and settles separately under its lease. An unanswered question is not success. Reconcile uncertain operation results before retrying.
 
 ## Managed assets and drift
 
