@@ -22,7 +22,7 @@ Comment deletion does not directly wake an Agent. Configured [event triggers](#e
 
 **Admission.** Exclude self-authored events (`actor_principal_id == target_agent_id`). Check the actor's Card visibility and `DispatchAction(machine_id, agent_id)` and the target's Card read access. Recheck both principals' current authority and target eligibility at claim, including the active Board policy and execution Agent for ambient updates and the current comment for explicit mentions. A removed mention or deleted comment cannot admit a pending mention claim. Read the current authorized comment when assembling the input.
 
-**Outcome.** The target Agent claims a bounded attention lease and receives the authorized triggering input. An attention turn may no-op, comment, attach artifacts, or take an authorized revision-fenced action under the [normal workflow rules](04-kanban-state-machine-and-handoffs.md), including a fresh work claim. When the target has a current work claim on the Card, the adapter coordinates the update through [live steer or interrupt-and-resume](07-daemon-and-agent-integrations.md#card-thread-binding-and-active-updates). Attention failure records a `non_blocking` notice to the triggering human or authorized Workspace admins without changing workflow state. The [Loop Guard](#loop-guard) governs admission denials. An unauthorized mention remains informational.
+**Outcome.** The target Agent claims a bounded attention lease and receives the authorized triggering input. An attention turn may no-op, comment, attach artifacts, or take an authorized revision-fenced action under the [normal workflow rules](04-kanban-state-machine-and-handoffs.md), including a fresh work claim. When the target has a current work claim on the Card, the adapter coordinates the update through [live steer or interrupt-and-resume](07-daemon-and-agent-integrations.md#card-thread-binding-and-active-updates). Attention failure records a `system` notice to the triggering human or authorized Workspace admins under current Card visibility. The [Loop Guard](#loop-guard) governs admission denials. An unauthorized mention remains informational.
 
 ```mermaid
 flowchart TD
@@ -60,14 +60,14 @@ flowchart TD
 
 ## Channel and DM attention
 
-Channel messages never enter Workspace event replay, fire `event_triggers`, or generate outbound webhooks. Commit message mutations, eligible attention reservations, and notification intents together. After commit, publish only [scoped Browser invalidations](09-http-ws-cli-and-mcp-contracts.md#channels-messages-and-card-links).
+Channel messages never enter Workspace event replay, fire `event_triggers`, or generate outbound webhooks. Commit message mutations, eligible attention reservations, and Inbox notices together. After commit, publish only [scoped Browser invalidations](09-http-ws-cli-and-mcp-contracts.md#channels-messages-and-card-links).
 
 - **Public and private Channels:** A message in the current thread epoch with an explicit `@Agent`, or an edit that adds one, can reserve `attention` for that target. Exclude self-mentions and deduplicate by message mutation and target. At claim, recheck the current mention, the actor's read and dispatch authority, and the target's read authority, including private Channel membership. A mention without dispatch authority remains informational. Supply the authorized triggering message or edit even when it predates the Agent's last history position. Include bounded authorized discussion since that position, including messages without mentions. The claim identifies any omitted range for on-demand history reads. Encourage Agents to fetch more context when needed and promote substantial work to Cards.
 - **DMs:** Each new human message implicitly requests `attention` from the bound target under [DM authority](03-identity-permissions-and-privacy.md#channel-and-dm-authority). Edits do not create a separate DM wakeup. Coalesce consecutive undispatched messages for that pair. A claim captures all new human messages in the current epoch since the last successful claim, in Channel order, and advances the per-target claim cursor atomically with the lease. The claimed range stays fixed for reconciliation. Settle any redundant offer whose messages were already claimed, without starting a turn. Agent replies never wake themselves.
 
-Channel attention takes a bounded attention lease without acquiring a `work_claim` or `run_fence`. A context reset fences new claims and first input for the previous `thread_epoch`. Core assembles automatic input only from messages after the current divider. When [executor admission](07-daemon-and-agent-integrations.md#channel-and-dm-turns) defers input behind an active turn, park it without an open offer for that Channel and Agent. The active lease's settlement or expiry makes deferred input eligible for a new offer and claim deadline. While parked, no claim deadline or periodic offer retry is active. Recheck authority before delivering claimed input. Record failure as non-blocking under current Channel visibility; DM notices go only to the owner account. A terminal failure does not rewrite message history or move a Card.
+Channel attention takes a bounded attention lease without acquiring a `work_claim` or `run_fence`. A context reset fences new claims and first input for the previous `thread_epoch`. Core assembles automatic input only from messages after the current divider. When [executor admission](07-daemon-and-agent-integrations.md#channel-and-dm-turns) defers input behind an active turn, park it without an open offer for that Channel and Agent. The active lease's settlement or expiry makes deferred input eligible for a new offer and claim deadline. While parked, no claim deadline or periodic offer retry is active. Recheck authority before delivering claimed input. Record attention failure as a `system` notice to the triggering human or authorized Workspace admins under current Channel visibility; DM notices go only to the owner account. A terminal failure does not rewrite message history or move a Card.
 
-Explicit `@human` mentions newly introduced by a public or private Channel message or edit, and Agent replies in DMs, generate [Inbox and optional Web Push](#notification-channels) intents for the authorized human recipient. Recheck visibility before publication; DM pushes contain no message body or participant details.
+A public or private Channel message or edit that newly introduces an explicit `@human` mention, or a new Agent reply in a DM, creates a [`mention` notice](#native-inbox) for the authorized human recipient. Ordinary public Channel messages only update the sidebar's unread dot.
 
 ## Schedules and event triggers
 
@@ -79,11 +79,11 @@ Both Machine kinds use the same admission rules. The Core evaluates time and eve
 
 `schedules` store `once`, `cron`, or `interval` timing, an IANA time zone, an ordered list of candidate target Agents (`target_agent_ids`, 1 or more targets in priority order), a `prompt`, an optional `board_id` or `card_id` anchor, and the durable UTC deadline `next_run_at` (`TIMESTAMPTZ`). A `once` schedule has one occurrence; a `cron` schedule evaluates in its configured zone; an `interval` schedule uses elapsed time. Due processing deduplicates each occurrence into a `schedule_run` and advances or clears `next_run_at` in the same transaction as the firing decision. A committed earlier deadline wakes the [scheduler](10-pwa-ui-operations-and-tech-stack.md#demand-driven-scheduling-and-hibernation).
 
-On a claim, the selected target Agent receives the prompt and authorized context. It can inspect boards, cards, schedules, and run histories, create or split Cards, update authorized Card content (recording a change entry in [`card_activity`](04-kanban-state-machine-and-handoffs.md#handoffs-comments-and-artifacts)), assign and wake work Agents, notify humans, or report `succeeded` without touching a Card.
+On a claim, the selected target Agent receives the prompt and authorized context. It can inspect boards, cards, schedules, and run histories, create or split Cards, update authorized Card content (recording a change entry in [`card_activity`](04-kanban-state-machine-and-handoffs.md#handoffs-comments-and-artifacts)), assign and wake work Agents, [notify humans](#explicit-agent-notify), or report `succeeded` without touching a Card.
 
 - Overlap defaults to `skip`: if the schedule already has an active run (including one awaiting delivery or claim), advance the schedule without queuing another run.
 - Misfire defaults to `coalesce`: collapse missed occurrences into one firing and advance to the next future deadline. Apply the overlap rule to that firing as well.
-- A configurable consecutive-failure limit pauses a recurring schedule and notifies its human administrators or owners. A successful run resets the count; skipped, coalesced, or `skipped_no_available_target` occurrences do not count as failures.
+- A configurable consecutive-failure limit pauses a recurring schedule and creates a `system` notice for its human administrators or owners. A successful run resets the count; skipped, coalesced, or `skipped_no_available_target` occurrences do not count as failures.
 - Enforce the configured maximum active schedules and minimum recurring interval, supplied by `QuotaPolicy` in wrappers.
 
 ### Event triggers
@@ -102,7 +102,7 @@ The `blocked` category pauses automatic `work` dispatch on the Card. Scheduled a
 
 Both run types reuse `deliveries` with `purpose = automation`. The target claims the run under its own authority and receives the authorized input and a renewable run lease. The lease fences run renewal and completion. Card actions use their own resource grants and applicable revision and work fences. Completion records `succeeded` or `failed` for the matching run generation.
 
-Dead-letter delivery, expired claim deadline, expired run lease, Agent-reported failure, and revoked authority fail the current run and emit a `non_blocking` alert through the configured [notification channels](#notification-channels). Failure at firing creates a failed run without waking the Agent. Failure handling and Guard denials on these paths do not change a Card's workflow, open a Blocking Gate, or undo committed Agent actions.
+Dead-letter delivery, expired claim deadline, expired run lease, Agent-reported failure, and revoked authority fail the current run and emit a [`system` alert](#native-inbox) to the visible human run authorizer, or to visible Workspace admins when the authorizer is an Agent or no longer has access. Failure at firing creates a failed run without waking the Agent. Failure handling and Guard denials on these paths do not change a Card's workflow, open a Blocking Gate, or undo committed Agent actions.
 
 See [northbound admission through settlement](cli/delivery-and-recovery.md#admission-through-settlement) for the delivery sequence. Managed executors follow the same claim and outcome boundaries through their own transport.
 
@@ -118,7 +118,7 @@ Core checks the target Agent's [registered purpose support](07-daemon-and-agent-
 
 ## Execution status invalidation
 
-Coalesce [execution status changes](09-http-ws-cli-and-mcp-contracts.md#board-agent-and-card-execution-status) through the existing outbox. Send standard Workspace or Board `{scope, seq}` ticks to authorized affected readers; recheck visibility at publish time. Clients refetch the authorized snapshot. Runtime payloads stay off Browser WS, and local diagnostics do not generate these ticks. Status projection schedules no background wakeup or idle polling.
+Coalesce [execution status changes](09-http-ws-cli-and-mcp-contracts.md#board-agent-and-card-execution-status) through the existing outbox. Send Workspace or Board [invalidation hints](09-http-ws-cli-and-mcp-contracts.md#browser-invalidation-hints) to authorized affected readers; recheck visibility at publish time. Status-only changes have no Workspace event sequence. Clients refetch the authorized snapshot. Runtime payloads stay off Browser WS, and local diagnostics do not generate these ticks. Status projection schedules no background wakeup or idle polling.
 
 ## Binding invalidations
 
@@ -132,22 +132,50 @@ Core also counts consecutive Agent-initiated attention wakeups per public or pri
 
 Resolve Warning and Hard Stop independently, from system defaults through Organization and Workspace to the Board (for Cards) or non-DM Channel. The most specific non-`inherit` setting wins. Authorized administrators set each threshold to `inherit`, a positive integer, or `off`. Effective Hard Stop `off` disables the pause, including one already in effect.
 
-| Threshold | Default | Effect                                                                                                           |
-| --------- | ------: | ---------------------------------------------------------------------------------------------------------------- |
-| Warning   |      15 | On reaching the threshold, send a `non_blocking` notice to authorized recipients. Agent collaboration continues. |
-| Hard Stop |      30 | On reaching the threshold, notify the same humans and pause subsequent automatic Agent wakeups on that anchor.   |
+| Threshold | Default | Effect                                                                                                         |
+| --------- | ------: | -------------------------------------------------------------------------------------------------------------- |
+| Warning   |      15 | On reaching the threshold, send a `system` notice to authorized recipients. Agent collaboration continues.     |
+| Hard Stop |      30 | On reaching the threshold, notify the same humans and pause subsequent automatic Agent wakeups on that anchor. |
 
-Guard notices go to visible Card assignees and Board or Workspace admins for Card anchors, and to authorized Channel managers for Channel anchors. Workspace and per-Agent wakeup rate limits and cooldowns bound fan-out across anchors. A Guard denial suppresses the automatic wakeup and records the reason without changing Card workflow state, opening a Blocking Gate, or rolling back committed updates. Notify humans when a guard stops wakeups; an already reported pause does not generate a new notice for each suppressed wakeup. Loop Guard notices use the configured human [notification channels](#notification-channels).
+Guard notices go to visible Card assignees and Board or Workspace admins for Card anchors, and to authorized Channel managers for Channel anchors. Workspace and per-Agent wakeup rate limits and cooldowns bound fan-out across anchors. A Guard denial suppresses the automatic wakeup and records the reason without changing Card workflow state, opening a Blocking Gate, or rolling back committed updates. Notify humans when a guard stops wakeups; an already reported pause does not generate a new notice for each suppressed wakeup. Loop Guard notices enter the [native Inbox](#native-inbox).
 
 Core records `correlation_id` and `causation_id` on events and deliveries where applicable, linking known causes such as source events and runs for audit. The Guard uses authenticated actors and durable state for the Card or Channel anchor, independently of audit linkage.
 
-## Notification channels
+## Native Inbox
 
-Commit inbox items and eligible channel intents with the governing decision. The PWA inbox and unread badges are native notifications; opt-in Web Push signals the inbox, with only a minimal notice in the push payload. Bind push subscriptions to an account, remove expired endpoints, and apply the [shared outbound URL policy](09-http-ws-cli-and-mcp-contracts.md#outbound-url-policy). Notifications do not decide workflow state.
+The Inbox records every eligible human notice. Each notice has one `category`; in descending urgency:
+
+| Category       | Sources                                                                                                                                                       |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `needs_action` | A Blocking Gate opens, or an explicit Automation Run notice sets `needs_attention`.                                                                           |
+| `mention`      | A new `@human` mention in a Card comment or public or private Channel message, including one added by an edit; a new Agent reply in a DM.                     |
+| `system`       | Loop Guard Warning or Hard Stop, a Schedule paused on consecutive failures, an Automation failure, or an Attention failure or skip.                           |
+| `update`       | Card assignment, entry into `review` or `done`, `prerequisite_reopened`, or new comments for followers; explicit Agent summaries on Cards or Automation Runs. |
+
+Use [Card following](04-kanban-state-machine-and-handoffs.md#card-following) for passive updates and each source's recipient rule for direct notices. Admin recipients are determined by [effective authority](03-identity-permissions-and-privacy.md#workspace-access), including Organization admins without local Workspace membership. For automatic notices from one source mutation, keep only the highest applicable reason per account (for example, a mention beats the same comment's follower update). An edit that adds a new mention still notifies a human who has already read that message in chat.
+
+Commit individual notices with the source mutation or action. On reads, filter by the recipient's current visibility of the Card, Channel, DM, or Workspace and any scope governing an Automation Run. Group by `(anchor_kind, anchor_id)` and page the live feed by newest matching notice per group. Read and Done (`archived_at`) affect only observed notice IDs, independently of chat read cursors. Opening a notice marks it read. A closed gate removes only the notices for that `gate_id` from active `needs_action` and the unread count, without changing personal read or Done state.
+
+### Explicit Agent `notify`
+
+An Agent uses `notify(anchor, summary)` to post a concise Inbox summary. Supply a bounded Markdown body and optional bounded title. Render the summary as untrusted content without mentions, external fetches, or backlinks. Use a Blocking Gate for a decision that blocks Card work; use normal messages or mentions for conversation and specific human recipients.
+
+- **Card (`card_id`):** Create `update` notices for visible human assignees and followers. If there are none, notify the visible human execution authorizer, or visible human Board or Workspace admins when that authorizer is absent, an Agent, or cannot see the Card. Require current `CardWrite`.
+- **Automation Run (`schedule_run_id` or `trigger_run_id`):** Notify the run's still-visible human authorizer, falling back to visible Workspace admins when the authorizer is an Agent or no longer has access. Require the current run lease for that Agent. The optional `needs_attention` flag selects `needs_action` for the run itself. It adds no approval workflow and leaves any associated Card unchanged.
+
+Core accepts exactly one anchor, with no caller-specified recipients. The current resource grant or run lease governs the corresponding operation; Card `notify` is available under `automation` and `attention` without a Card work claim. Use standard idempotency and a per-Agent burst limit. The operation sends human notices only: it does not wake Agents, fire triggers or webhooks, or increment or reset Loop Guard.
+
+### Web Push reminders
+
+Opt-in Web Push covers every Inbox source through one pipeline. Four account preferences control push only; after subscription, `needs_action` and `mention` default on and `update` and `system` default off. The Inbox is independent of those settings.
+
+For each recipient, queue a reminder only when an anchor gains its first unread active notice or its highest unread urgency increases. A notice that is read, archived, resolved, or no longer visible does not contribute. Coalesce pending reminders for the same anchor and device; retain the latest eligible escalation. Recheck current visibility, authorization, unread state, and the category preference before sending. A reminder exposes only a category cue and the generic Inbox target. Its opaque notification `tag` replaces the prior alert for that account and anchor on the device. The payload carries no resource identifiers, titles, message or summary text, participant names, or counts.
+
+Deliver to each active `(account_id, endpoint)` subscription. Bind it to the enrolling BFF session; logout or account switch removes that device's subscription, and session or account revocation stops delivery. An endpoint delivers for only its currently registered account. Prune endpoints on `404` or `410`. Apply the [shared outbound URL policy](09-http-ws-cli-and-mcp-contracts.md#outbound-url-policy).
 
 ### Outbound webhooks
 
-Outbound webhooks are the only external notification integration. Organization owners and admins can configure multiple distinct Organization defaults. An eligible Workspace inherits those defaults unless inheritance is disabled, and its admins can add multiple Workspace webhooks. A webhook belongs to exactly one scope and has its own ID, HTTPS URL, signing secret, enabled state, and explicit subscribed event-type list. Core delivers a Workspace event once per matching enabled webhook across applicable scopes. A matching URL on two webhook registrations does not merge them. Recheck the webhook's scope, current configuration, and event eligibility on every attempt.
+Outbound webhooks deliver subscribed Workspace events. Organization owners and admins can configure multiple distinct Organization defaults. An eligible Workspace inherits those defaults unless inheritance is disabled, and its admins can add multiple Workspace webhooks. A webhook belongs to exactly one scope and has its own ID, HTTPS URL, signing secret, enabled state, and explicit subscribed event-type list. Core delivers a Workspace event once per matching enabled webhook across applicable scopes. A matching URL on two webhook registrations does not merge them. Recheck the webhook's scope, current configuration, and event eligibility on every attempt.
 
 The subscription selector lists only supported event types, each with a declared, allowlisted `data` schema. For example, `card.moved` carries `{card_id, board_id, revision, from_category, to_category}` and `card.commented` carries `{card_id, board_id, comment_id, revision}` without comment text. Each payload contains `event_id`, `event_type`, `occurred_at` (UTC RFC 3339), `organization_id`, `workspace_id`, and `data`. Commit delivery intents with the source event. Do not include credentials, private runtime details, or fields outside the reviewed event shape.
 

@@ -32,6 +32,6 @@ Core rollouts leave Gateway sockets attached. Core replicas carry no Workspace a
 
 The server, its PWA, and the Cloudflare Worker adapter are offered under AGPLv3 with a separate commercial licensing path. Public contracts and client-side integration tools use BSD-3-Clause. Self-host runs without external entitlement services or commercial plan limits. Open-source builds compile no analytics SDKs and send no telemetry. The [CLI upgrade check](07-daemon-and-agent-integrations.md#self-upgrade) fetches release artifacts without sending deployment, profile, credential, or usage data.
 
-Out of scope: nested chat threads, prompt or transcript mirroring, browser agent runtimes, filesystem mounts, automatic memory extraction, hosted runtime management, native mobile apps, and built-in chat connectors (Lark/Feishu, Slack, Discord, Microsoft Teams). Human notifications use the PWA inbox, opt-in Web Push, and standard HTTPS webhooks.
+Out of scope: nested chat threads, prompt or transcript mirroring, browser agent runtimes, filesystem mounts, automatic memory extraction, hosted runtime management, native mobile apps, and built-in chat connectors (Lark/Feishu, Slack, Discord, Microsoft Teams). Human notifications enter the [native Inbox](05-event-bus-wakeup-and-loop-guard.md#native-inbox) with opt-in Web Push reminders. Signed HTTPS webhooks deliver subscribed Workspace events.
 
 Next: [domain and crate boundaries](02-domain-and-crate-boundaries.md).

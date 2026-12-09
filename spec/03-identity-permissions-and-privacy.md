@@ -43,7 +43,7 @@ Organization owners and admins manage Workspace creation, archiving, deletion, a
 
 - **Zero seats, unlimited count:** Billable Organization seat checks (`QuotaPolicy`) count only active `organization_members` with `role IN ('owner', 'admin', 'member')`. Organization `viewer` memberships consume zero seats and have no seat cap.
 - **Role ceiling across layers:** An Organization `viewer` may only hold Workspace role `viewer` within that Organization and cannot enroll or own Organization Machines or register Agents. A direct Workspace `member` or `admin` assignment or a billable Workspace invite upgrades an Organization `viewer` to Organization `member` atomically under the seat limit. Demoting a billable role to Organization `viewer` atomically demotes their Workspace memberships to `viewer` and fences write-scoped credentials and Machine ownership.
-- **Strictly read-only ceiling:** An Organization `viewer`, or a Workspace `viewer` without Organization administrative authority, is hard-capped to read actions only (viewing authorized Workspaces, Boards, Columns, Cards, comments, activity, authorized public and private Channels, authorized file downloads, live Browser invalidation WS, and managing the viewer's own Channel and inbox read state and preferences). No fleet grant or delegated credential scope can grant a `viewer` write actions (including Card comments or Blocking Gate resolution), Machine dispatch authority, or administrative access.
+- **Strictly read-only ceiling:** An Organization `viewer`, or a Workspace `viewer` without Organization administrative authority, can read authorized resources and receive Browser invalidations. The narrow personal-state exception allows the viewer to manage their own Channel read cursor, Inbox read and Done state, Web Push preferences and subscriptions, and [Card follow state](04-kanban-state-machine-and-handoffs.md#card-following) with `CardRead`. No fleet grant or delegated credential scope can give a `viewer` resource writes (including Card comments or gate resolution), Machine dispatch authority, or administrative access.
 
 ### Role- and seat-bounded invite links
 
@@ -138,7 +138,7 @@ Creating, modifying, or enabling a schedule or event trigger requires `Automatio
 ## Privacy invariants
 
 - Never enumerate a person's Organizations, fleet, files, or Agents across Organizations, and never expose a Machine's bindings or Agents in one Workspace to callers outside that Workspace. A credential or Group in one Workspace grants nothing in another. Derive each Workspace response from current Workspace access, including Organization administrator authority and `default_access`.
-- An artifact link, instruction, or wakeup grants no resource access. Filter HTTP responses, history, automation inputs, and event payloads under current authority; invalidation WS frames carry only scope and sequence hints.
+- An artifact link, instruction, or wakeup grants no resource access. Filter HTTP responses, history, Inbox notices, automation inputs, and event payloads under current authority; Browser WS carries only [scoped invalidation hints](09-http-ws-cli-and-mcp-contracts.md#browser-invalidation-hints).
 - Outbound webhook payloads contain only allowlisted fields. Runtime tool secrets, chat credentials, and transcripts stay outside OwlSpace.
 
 Next: [Kanban state machine and handoffs](04-kanban-state-machine-and-handoffs.md).
