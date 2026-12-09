@@ -1,6 +1,8 @@
 #[path = "common/auth.rs"]
 mod browser;
 mod common;
+#[path = "common/fleet_gateway.rs"]
+mod gateway;
 
 use axum::{
     Router,
@@ -12,7 +14,7 @@ use browser::{
     BROWSER, Browser, PASSWORD, build, call, expect, login, registration, secret, session,
 };
 use owlspace_server::{
-    CORE_MIGRATOR, NEXT_WAKE_AT_HEADER, ServerConfig,
+    CORE_MIGRATOR, NEXT_WAKE_AT_HEADER, ServerConfig, ServerMode,
     auth::{AuthError, AuthService, ManagedAgentRegistration},
     authority::{
         Authority, AuthorityError, DefaultAccess, DispatchAction, GroupChange, HumanCaller,
@@ -41,8 +43,14 @@ struct Fixture {
 }
 
 async fn fixture(url: String, pool: &PgPool) -> Fixture {
+    fleet_fixture(url, pool, "http://127.0.0.1:9".into()).await
+}
+
+async fn fleet_fixture(url: String, pool: &PgPool, gateway_url: String) -> Fixture {
     CORE_MIGRATOR.run(pool).await.unwrap();
     let (app, auth) = build(ServerConfig {
+        mode: ServerMode::Core,
+        gateway_url: Some(gateway_url),
         database_url: Some(secret(url)),
         auth_local_signup_enabled: true,
         bootstrap_admin_email: Some("owner@example.test".into()),
@@ -122,6 +130,42 @@ async fn transport(
         .oneshot(request.body(body).unwrap())
         .await
         .unwrap()
+}
+
+async fn carrier_event(app: &Router, carrier: &Value, event: Value) -> Response {
+    transport(
+        app,
+        Method::POST,
+        "/internal/v1/ws/event",
+        json!({"carrier": carrier, "event": event}),
+        Some(MAINTENANCE_KEY),
+    )
+    .await
+}
+
+async fn reserve_machine(app: &Router, workspace_id: Uuid, token: &str) -> Value {
+    expect(transport(app, Method::POST, "/internal/v1/ws/auth", json!({
+        "kind": "machine", "workspace_id":workspace_id,"generation":Uuid::new_v4(),"token":token
+    }), Some(MAINTENANCE_KEY)).await, S::OK).await
+}
+
+async fn open_machine(app: &Router, workspace_id: Uuid, token: &str) -> Value {
+    let carrier = reserve_machine(app, workspace_id, token).await;
+    expect(
+        carrier_event(app, &carrier, json!({"type":"ws_open"})).await,
+        S::NO_CONTENT,
+    )
+    .await;
+    carrier
+}
+
+async fn acknowledge(app: &Router, carrier: &Value, version: Value) -> Response {
+    carrier_event(
+        app,
+        carrier,
+        json!({"type":"machine_frame","frame":{"type":"binding_ack","binding_version":version}}),
+    )
+    .await
 }
 
 async fn confirm(app: &Router, who: &Browser) {
@@ -408,7 +452,8 @@ async fn enrollment_is_single_use_and_recoverable_by_machine_id() {
         S::OK,
     )
     .await;
-    assert_eq!(report["processed"], 1);
+    // Maintenance prunes the enrollment and parks the binding retry until a carrier opens.
+    assert_eq!(report["processed"], 2);
     let rows: i64 =
         sqlx::query_scalar("SELECT count(*) FROM enrollment_workspaces WHERE enrollment_id = $1")
             .bind(expired_id)
@@ -1282,35 +1327,13 @@ async fn binding_changes_coalesce_and_project_paths_stay_machine_scoped() {
         sqlx::query_as::<_, (i64, i64, Option<OffsetDateTime>)>("SELECT binding_version, acked_binding_version, binding_retry_at FROM machines WHERE (organization_id, id) = ($1,$2)")
         .bind(f.scope.organization_id).bind(machine).fetch_one(&pool)
     };
+    let carrier = open_machine(&f.app, f.scope.workspace_id, &token).await;
     let original_deadline = state().await.unwrap().2.unwrap();
-    let ack_path = format!("{M}/bindings/ack");
-    for (version, status) in [(1, S::NO_CONTENT), (0, S::NO_CONTENT), (5, S::CONFLICT)] {
-        expect(
-            transport(
-                &f.app,
-                Method::POST,
-                &ack_path,
-                json!({"binding_version":version}),
-                Some(&token),
-            )
-            .await,
-            status,
-        )
-        .await;
+    for (version, status) in [(1, S::NO_CONTENT), (0, S::NO_CONTENT), (5, S::FORBIDDEN)] {
+        expect(acknowledge(&f.app, &carrier, json!(version)).await, status).await;
     }
     assert_eq!(state().await.unwrap(), (4, 1, Some(original_deadline)));
-    expect(
-        transport(
-            &f.app,
-            Method::POST,
-            &ack_path,
-            json!({"binding_version":4}),
-            Some(&token),
-        )
-        .await,
-        S::NO_CONTENT,
-    )
-    .await;
+    expect(acknowledge(&f.app, &carrier, json!(4)).await, S::NO_CONTENT).await;
     assert_eq!(state().await.unwrap(), (4, 4, None));
 
     let mut tx = pool.begin().await.unwrap();
@@ -1438,18 +1461,8 @@ async fn owner_losing_private_workspace_access_retires_the_binding_and_advances_
     let view = snapshot(&f, &token).await;
     assert_eq!(view["binding_version"], 1);
     assert_eq!(view["bindings"].as_array().unwrap().len(), 2);
-    expect(
-        transport(
-            &f.app,
-            Method::POST,
-            &format!("{M}/bindings/ack"),
-            json!({"binding_version":1}),
-            Some(&token),
-        )
-        .await,
-        S::NO_CONTENT,
-    )
-    .await;
+    let carrier = open_machine(&f.app, f.scope.workspace_id, &token).await;
+    expect(acknowledge(&f.app, &carrier, json!(1)).await, S::NO_CONTENT).await;
     membership(Some(WorkspaceRole::Viewer)).await;
     for endpoint in [&path, &agent_path, &format!("{agent_path}/credential")] {
         expect(
@@ -2035,26 +2048,26 @@ async fn fleet_reads_do_not_wait_for_row_locks_and_machine_writes_do_not_lock_th
         .fetch_one(&mut *org_lock)
         .await
         .unwrap();
-    for (method, route, body) in [
-        (
-            Method::POST,
-            "bindings/ack",
-            json!({"binding_version": version}),
-        ),
-        (
+    let acknowledged = timeout(window, async {
+        let carrier = open_machine(&f.app, scope.workspace_id, &token).await;
+        acknowledge(&f.app, &carrier, version).await
+    })
+    .await
+    .expect("carrier ACK does not wait for Organization lock");
+    expect(acknowledged, S::NO_CONTENT).await;
+    let response = timeout(
+        window,
+        transport(
+            &f.app,
             Method::PUT,
-            "project-directories",
+            &format!("{M}/project-directories"),
             json!({"directories":[{"name":"project","path":"/local/project"}]}),
+            Some(&token),
         ),
-    ] {
-        let response = timeout(
-            window,
-            transport(&f.app, method, &format!("{M}/{route}"), body, Some(&token)),
-        )
-        .await
-        .unwrap_or_else(|_| panic!("Machine write waited for the Organization lock: {route}"));
-        expect(response, S::NO_CONTENT).await;
-    }
+    )
+    .await
+    .expect("Machine directory update does not wait for Organization lock");
+    expect(response, S::NO_CONTENT).await;
     org_lock.rollback().await.unwrap();
     // Keep every row a read might have locked fenced on a separate connection.
     let mut locks = pool.begin().await.unwrap();

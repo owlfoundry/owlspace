@@ -78,7 +78,13 @@ impl AuthService {
                 AuditOutcome::Fleet(operation),
             )
             .await?;
-            Some(bump_bindings(&mut tx, machine).await?)
+            let binding_retry = bump_bindings(&mut tx, machine).await?;
+            Some(if should_attach {
+                binding_retry
+            } else {
+                // The inline carrier kick is due even if a binding retry was already backed off.
+                binding_retry.min(OffsetDateTime::now_utc())
+            })
         } else {
             None
         };
@@ -212,29 +218,6 @@ impl AuthService {
             binding_version,
             bindings,
         })
-    }
-
-    pub(super) async fn binding_ack(&self, bearer: &str, version: i64) -> Result<()> {
-        if version < 0 {
-            return Err(AuthError::Invalid);
-        }
-        let mut tx = self.begin().await?;
-        let machine = self.fence_machine_credential(&mut tx, bearer).await?;
-        let result = sqlx::query(
-            "UPDATE machines SET acked_binding_version = GREATEST(acked_binding_version, $3),
-            binding_retry_at = CASE WHEN binding_version = $3 THEN NULL ELSE binding_retry_at END
-            WHERE (organization_id, id) = ($1, $2) AND $3 <= binding_version",
-        )
-        .bind(machine.organization_id)
-        .bind(machine.id)
-        .bind(version)
-        .execute(&mut *tx)
-        .await?;
-        if result.rows_affected() == 0 {
-            return Err(AuthError::Conflict);
-        }
-        tx.commit().await?;
-        Ok(())
     }
 
     pub(super) async fn fleet_read(

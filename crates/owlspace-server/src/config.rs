@@ -348,8 +348,14 @@ pub struct ServerConfig {
     pub mode: ServerMode,
     /// Scheduler timer ownership mode.
     pub scheduler: SchedulerMode,
-    /// Private Core job-route credential; absent credentials leave the job routes unmounted.
+    /// Credential used for private scheduling and socket control.
     pub internal_shared_secret: Option<SecretSource>,
+    /// Core origin used by the standalone Gateway.
+    pub core_url: Option<String>,
+    /// Trusted private Gateway origin used by standalone Core for callbacks.
+    pub gateway_url: Option<String>,
+    /// Separate listener for Gateway control routes (or All-mode job routes).
+    pub gateway_internal_bind: Option<SocketAddr>,
     /// Period between maintenance sweeps; `None` disables the internal maintenance loop.
     pub maintenance_interval: Option<Duration>,
     /// Optional self-host cross-replica wait cap. `None` means no idle due-work polling.
@@ -386,6 +392,9 @@ impl Default for ServerConfig {
             mode: ServerMode::All,
             scheduler: SchedulerMode::Internal,
             internal_shared_secret: None,
+            core_url: None,
+            gateway_url: None,
+            gateway_internal_bind: None,
             maintenance_interval: Some(Duration::from_hours(6)),
             scheduler_max_wait: None,
             bind: SocketAddr::from((Ipv4Addr::LOCALHOST, 8080)),
@@ -423,6 +432,9 @@ pub struct OwlAuthConfig {
 #[serde(default, deny_unknown_fields)]
 struct FileConfig {
     public_origin: Option<String>,
+    core_url: Option<String>,
+    gateway_url: Option<String>,
+    gateway_internal_bind: Option<SocketAddr>,
     pwa_base_path: Option<String>,
     server: SettingsPatch,
     internal_shared_secret: Option<SecretValue>,
@@ -499,6 +511,9 @@ pub enum ConfigError {
     /// Enabled providers are incompatible with the deployment tenancy.
     #[error("{0}")]
     Auth(&'static str),
+    /// A combined Gateway/Core process owns its scheduler in-process.
+    #[error("external scheduling requires --mode core; --mode all uses the internal scheduler")]
+    ExternalSchedulerRequiresCore,
 }
 
 impl ServerConfig {
@@ -530,7 +545,6 @@ impl ServerConfig {
             file.internal_shared_secret,
             file.internal_shared_secret_file,
         )?);
-        config.validate_scheduler()?;
         config.database_url = secret_env(
             &env,
             "OWLSPACE_DATABASE_URL",
@@ -542,6 +556,12 @@ impl ServerConfig {
             file.database_url,
             file.database_url_file,
         )?);
+        config.core_url = env_text(&env, "OWLSPACE_CORE_URL")?.or(file.core_url);
+        config.gateway_url = env_text(&env, "OWLSPACE_GATEWAY_URL")?.or(file.gateway_url);
+        config.gateway_internal_bind =
+            parse_env(&env, "OWLSPACE_GATEWAY_INTERNAL_BIND", SocketAddr::from_str)?
+                .or(file.gateway_internal_bind);
+        config.validate_scheduler()?;
         config.public_origin = env_text(&env, "OWLSPACE_PUBLIC_ORIGIN")?
             .or(file.public_origin)
             .unwrap_or(config.public_origin);
@@ -624,11 +644,14 @@ impl ServerConfig {
     }
 
     pub(crate) fn validate_scheduler(&self) -> Result<(), ConfigError> {
-        if self.mode != ServerMode::Gateway
-            && self.scheduler == SchedulerMode::External
-            && self.internal_shared_secret.is_none()
-        {
-            return Err(ConfigError::Missing(INTERNAL_SHARED_SECRET));
+        if self.scheduler == SchedulerMode::External {
+            match self.mode {
+                ServerMode::All => return Err(ConfigError::ExternalSchedulerRequiresCore),
+                ServerMode::Core if self.internal_shared_secret.is_none() => {
+                    return Err(ConfigError::Missing(INTERNAL_SHARED_SECRET));
+                }
+                ServerMode::Core | ServerMode::Gateway => (),
+            }
         }
         Ok(())
     }
@@ -755,6 +778,8 @@ mod tests {
                 path,
                 "--mode",
                 "all",
+                "--scheduler",
+                "internal",
                 "--auth-local-password-enabled=false",
             ],
             &[
@@ -765,7 +790,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(config.mode, ServerMode::All);
-        assert_eq!(config.scheduler, SchedulerMode::External);
+        assert_eq!(config.scheduler, SchedulerMode::Internal);
         assert_eq!(config.bind, defaults.bind);
         assert!(!config.auth_local_password_enabled);
         assert!(config.auth_owlauth_enabled);
@@ -861,6 +886,20 @@ mod tests {
     }
 
     #[test]
+    fn all_rejects_external_scheduling_even_with_a_private_bind() {
+        assert!(matches!(
+            load(
+                &["--mode", "all", "--scheduler", "external"],
+                &[
+                    (INTERNAL_SHARED_SECRET, "test-canary"),
+                    ("OWLSPACE_GATEWAY_INTERNAL_BIND", "127.0.0.1:8082"),
+                ]
+            ),
+            Err(ConfigError::ExternalSchedulerRequiresCore)
+        ));
+    }
+
+    #[test]
     fn internal_secret_uses_the_winning_layer_without_resolving_losing_files() {
         let file = tempfile::NamedTempFile::new().unwrap();
         let secret_file = tempfile::NamedTempFile::new().unwrap();
@@ -868,7 +907,14 @@ mod tests {
         let path = file.path().to_str().unwrap();
         let file_path = secret_file.path().to_str().unwrap();
         fs::write(file.path(), "internal_shared_secret_file = '/never-opened'").unwrap();
-        let args = ["--config", path, "--scheduler", "external"];
+        let args = [
+            "--config",
+            path,
+            "--mode",
+            "core",
+            "--scheduler",
+            "external",
+        ];
         let config = load(
             &args,
             &[("OWLSPACE_INTERNAL_SHARED_SECRET_FILE", file_path)],

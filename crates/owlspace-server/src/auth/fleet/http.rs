@@ -7,8 +7,8 @@ use axum::{
 };
 use owlspace_types::fleet::{
     AgentRegistrationRequest, DefaultAgentSelection, DefaultProjectSelection, EnrollmentInspection,
-    EnrollmentRedemption, EnrollmentRequest, Instructions, MachineBindingAck, ProjectDirectories,
-    ProjectMapping, WorkspaceProjectName,
+    EnrollmentRedemption, EnrollmentRequest, Instructions, ProjectDirectories, ProjectMapping,
+    WorkspaceProjectName,
 };
 use serde::Deserialize;
 use time::OffsetDateTime;
@@ -140,7 +140,6 @@ impl AuthService {
                 post(redeem_enrollment),
             )
             .route("/api/machine/v1/bindings", get(bindings))
-            .route("/api/machine/v1/bindings/ack", post(ack_bindings))
             .route(
                 "/api/machine/v1/project-directories",
                 put(publish_directories).layer(DefaultBodyLimit::max(600 * 1024)),
@@ -225,9 +224,12 @@ async fn revoke_machine(
     State(service): State<AuthService>,
     BrowserMutation(session): BrowserMutation,
     Path(path): Path<OrgMachine>,
-) -> Result<StatusCode> {
+) -> Result<Response> {
     service.revoke_machine(&session, path.machine()).await?;
-    Ok(StatusCode::NO_CONTENT)
+    Ok(response(
+        StatusCode::NO_CONTENT,
+        Some(OffsetDateTime::now_utc()),
+    ))
 }
 
 async fn get_binding(
@@ -498,17 +500,6 @@ async fn bindings(
     headers: HeaderMap,
 ) -> Result<impl IntoResponse> {
     Ok(Json(service.binding_snapshot(bearer(&headers)?).await?))
-}
-
-async fn ack_bindings(
-    State(service): State<AuthService>,
-    headers: HeaderMap,
-    Json(input): Json<MachineBindingAck>,
-) -> Result<StatusCode> {
-    service
-        .binding_ack(bearer(&headers)?, input.binding_version)
-        .await?;
-    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn publish_directories(

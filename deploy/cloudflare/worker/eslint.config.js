@@ -14,22 +14,22 @@ export default [
         ecmaVersion: "latest",
         sourceType: "module",
       },
-      globals: {
-        fetch: "readonly",
-        Request: "readonly",
-        Response: "readonly",
-      },
     },
     rules: {
+      "no-undef": "off",
       "no-unused-vars": ["error", { argsIgnorePattern: "^_" }],
     },
   },
   {
-    files: ["scripts/**/*.mjs"],
+    files: ["scripts/**/*.mjs", "tests/**/*.mjs"],
     languageOptions: {
       globals: {
         console: "readonly",
         process: "readonly",
+        URL: "readonly",
+        Buffer: "readonly",
+        fetch: "readonly",
+        AbortSignal: "readonly",
       },
     },
   },

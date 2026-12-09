@@ -1,0 +1,740 @@
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { mkdtemp, rm } from "node:fs/promises";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
+import WebSocket from "ws";
+
+const secret = "gateway-contract-fixture-key";
+const bearer = `Bearer ${secret}`;
+const origin = "https://owlspace.test";
+const workspace = "workspace-one";
+const machineId = "machine-id";
+const memberId = "member-id";
+const taggedId = "account:admin-id";
+const browserPath = `/api/browser/v1/ws?workspace_id=${workspace}`;
+const machinePath = (generation) =>
+  `/api/machine/v1/ws?workspace_id=${workspace}&generation=${generation}`;
+const machineHeaders = { authorization: "Bearer machine-token" };
+const browserHeaders = (member, site = origin) => ({
+  origin: site,
+  cookie: `session=${member}`,
+});
+
+async function until(check, description) {
+  const deadline = Date.now() + 7_000;
+  while (Date.now() < deadline) {
+    const result = await check();
+    if (result) return result;
+    await delay(15);
+  }
+  assert.fail(`Timed out waiting for ${description}`);
+}
+
+async function listen(server) {
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  return server.address().port;
+}
+
+async function freePort() {
+  const server = createServer();
+  const port = await listen(server);
+  await new Promise((resolve) => server.close(resolve));
+  return port;
+}
+
+function hold() {
+  let release;
+  const waiting = new Promise((resolve) => {
+    release = resolve;
+  });
+  return { waiting, release };
+}
+
+async function coreFixture(t) {
+  const state = {
+    auth: [],
+    events: [],
+    requests: [],
+    epoch: 0,
+    holdOpen: null,
+    holdFrame: null,
+    holdTick: null,
+    holdSse: null,
+    ticks: 0,
+    sweeps: 0,
+  };
+  const respond = (res, status, data) => {
+    res.writeHead(status, { "content-type": "application/json" });
+    res.end(data === undefined ? null : JSON.stringify(data));
+  };
+  const server = createServer(async (req, res) => {
+    const url = new URL(req.url, "http://fixture");
+    const path = url.pathname;
+    if (path.startsWith("/internal/") && req.headers.authorization !== bearer)
+      return respond(res, 401);
+    if (path === "/internal/v1/ws/auth" || path === "/internal/v1/ws/event") {
+      const chunks = [];
+      for await (const chunk of req) chunks.push(chunk);
+      const body = JSON.parse(Buffer.concat(chunks));
+      if (path.endsWith("/auth")) {
+        state.auth.push(body.kind);
+        if (body.workspace_id !== workspace) return respond(res, 403);
+        let principal;
+        if (body.kind === "browser") {
+          if (req.headers.origin !== origin) return respond(res, 403);
+          principal = req.headers.cookie?.split("=")[1];
+          if (![memberId, taggedId].includes(principal))
+            return respond(res, 401);
+        } else {
+          if (body.token !== "machine-token") return respond(res, 401);
+          if (!body.generation) return respond(res, 403);
+          principal = machineId;
+        }
+        const carrier = {
+          kind: body.kind,
+          workspace_id: workspace,
+          principal_id: principal,
+          epoch: ++state.epoch,
+        };
+        if (body.kind === "machine") carrier.machine_id = machineId;
+        return respond(res, 200, carrier);
+      }
+      state.events.push(body);
+      if (body.event.type === "ws_open" && state.holdOpen) {
+        const gate = state.holdOpen;
+        state.holdOpen = null;
+        const status = await gate.waiting;
+        return respond(res, status ?? 204);
+      }
+      if (body.event.type === "machine_frame" && state.holdFrame) {
+        const gate = state.holdFrame;
+        state.holdFrame = null;
+        await gate.waiting;
+      }
+      return respond(res, 204);
+    }
+    if (
+      path === "/internal/v1/jobs/tick" ||
+      path === "/internal/v1/jobs/maintenance"
+    ) {
+      if (path.endsWith("/tick")) {
+        state.ticks++;
+        if (state.holdTick) await state.holdTick.waiting;
+      } else state.sweeps++;
+      return respond(res, 200, {
+        processed: 0,
+        next_wake_at: state.nextMaintenance ?? null,
+      });
+    }
+    if (path === "/healthz") return respond(res, 200, { status: "ok" });
+    state.requests.push({ path, headers: req.headers });
+    if (path === "/api/mcp/v1") {
+      const chunks = [];
+      for await (const chunk of req) chunks.push(chunk);
+      res.writeHead(200, {
+        "content-type": "text/event-stream",
+        "cache-control": "public, max-age=120",
+        "mcp-protocol-version": "2026-07-28",
+      });
+      res.write(`data: ${Buffer.concat(chunks).toString()}\n\n`);
+      await state.holdSse?.waiting;
+      return res.end("data: end\n\n");
+    }
+    if (path === "/api/failure") return respond(res, 503);
+    if (path === "/api/deadline")
+      res.setHeader("x-owlspace-next-wake-at", state.hint);
+    if (path === "/app/oauth/authorize") {
+      res.writeHead(302, { location: "/app/signin" });
+      return res.end();
+    }
+    if (path.startsWith("/.well-known/"))
+      res.setHeader("mcp-protocol-version", "2025-11-25");
+    return respond(res, 200, { path: req.url });
+  });
+  const port = await listen(server);
+  t.after(() => {
+    server.closeAllConnections();
+    server.close();
+  });
+  return { state, origin: `http://127.0.0.1:${port}` };
+}
+
+async function gateway(t, mode, core) {
+  const port = await freePort();
+  const address = `http://127.0.0.1:${port}`;
+  let privateAddress;
+  let child;
+  let output = "";
+  if (mode === "rust") {
+    const privatePort = await freePort();
+    privateAddress = `http://127.0.0.1:${privatePort}`;
+    assert.ok(
+      process.env.OWLSPACE_GATEWAY_BIN,
+      "run via make gateway-contract-test or set OWLSPACE_GATEWAY_BIN",
+    );
+    child = spawn(process.env.OWLSPACE_GATEWAY_BIN, ["--mode", "gateway"], {
+      env: {
+        ...process.env,
+        OWLSPACE_BIND: `127.0.0.1:${port}`,
+        OWLSPACE_CORE_URL: core.origin,
+        OWLSPACE_GATEWAY_INTERNAL_BIND: `127.0.0.1:${privatePort}`,
+        OWLSPACE_INTERNAL_SHARED_SECRET: secret,
+      },
+    });
+  } else {
+    const state = await mkdtemp(join(tmpdir(), "owlspace-wrangler-"));
+    privateAddress = `${address}/__fixture/private`;
+    child = spawn(
+      process.execPath,
+      [
+        "node_modules/wrangler/bin/wrangler.js",
+        "dev",
+        "--local",
+        "--config",
+        "tests/wrangler.jsonc",
+        "--port",
+        String(port),
+        "--ip",
+        "127.0.0.1",
+        "--test-scheduled",
+        "--persist-to",
+        state,
+        "--var",
+        `CORE_ORIGIN:${core.origin}`,
+        "--var",
+        `INTERNAL_SHARED_SECRET:${secret}`,
+      ],
+      { env: { ...process.env, WRANGLER_SEND_METRICS: "false" } },
+    );
+    t.after(async () => {
+      await stop(child);
+      await rm(state, { recursive: true, force: true });
+    });
+  }
+  if (mode === "rust") t.after(() => stop(child));
+  child.stdout.on("data", (chunk) => {
+    output += chunk;
+  });
+  child.stderr.on("data", (chunk) => {
+    output += chunk;
+  });
+  await until(async () => {
+    assert.equal(child.exitCode, null, output);
+    return fetch(`${address}/healthz`, { signal: AbortSignal.timeout(250) })
+      .then(async (res) => {
+        await res.body?.cancel();
+        return res.ok;
+      })
+      .catch(() => false);
+  }, `Gateway (${mode}) TCP readiness`);
+  return { address, privateAddress };
+}
+
+async function stop(child) {
+  if (child.exitCode !== null || child.signalCode !== null) return;
+  const stopped = once(child, "exit");
+  child.kill();
+  await stopped;
+}
+
+function dial(address, path, headers) {
+  return new WebSocket(address.replace(/^http/, "ws") + path, { headers });
+}
+
+async function rejectSocket(address, path, headers, status) {
+  const socket = dial(address, path, headers);
+  const [response] = await new Promise((resolve, reject) => {
+    socket.once("open", () => reject(new Error("unexpected upgrade")));
+    socket.once("error", reject);
+    socket.once("unexpected-response", (_request, reply) => {
+      reply.resume();
+      resolve([reply]);
+    });
+  });
+  assert.equal(response.statusCode, status);
+  socket.removeAllListeners("error");
+  socket.on("error", () => {});
+  socket.terminate();
+}
+
+async function connect(t, address, path, headers) {
+  const socket = dial(address, path, headers);
+  const inbox = [];
+  socket.on("message", (msg) => inbox.push(msg.toString()));
+  t.after(() => socket.terminate());
+  await once(socket, "open");
+  return { socket, inbox };
+}
+
+function command(address, action, input, authorization = bearer) {
+  return fetch(`${address}/internal/v1/ws/${action}`, {
+    method: "POST",
+    headers: { authorization, "content-type": "application/json" },
+    body: JSON.stringify(input),
+  });
+}
+
+function machinePush(carrier) {
+  return {
+    kind: "machine",
+    workspace_id: workspace,
+    machine_id: carrier.machine_id,
+    epoch: carrier.epoch,
+    frame: { type: "bindings_changed", binding_version: 7 },
+  };
+}
+
+async function result(response, status, body) {
+  assert.equal(response.status, status);
+  if (body !== undefined) assert.deepEqual(await response.json(), body);
+  else await response.body?.cancel();
+}
+
+async function newestOpen(core, kind) {
+  return until(
+    () =>
+      core.events.findLast(
+        (item) => item.event.type === "ws_open" && item.carrier.kind === kind,
+      )?.carrier,
+    `Core ${kind} open event`,
+  );
+}
+
+async function waitPush(privateAddress, input, count) {
+  await until(async () => {
+    const response = await command(privateAddress, "push", input);
+    if (response.status === 503) {
+      await response.body?.cancel();
+      return false;
+    }
+    await result(response, 200, { delivered: count });
+    return true;
+  }, "an open carrier");
+}
+
+for (const mode of ["rust", "wrangler"]) {
+  test(
+    `shared Gateway transport contract (${mode})`,
+    { timeout: 45_000 },
+    async (t) => {
+      const core = await coreFixture(t);
+      const { state } = core;
+      const { address, privateAddress } = await gateway(t, mode, core);
+      await result(await command(address, "push", {}, bearer), 404);
+      await result(
+        await command(privateAddress, "push", {}, "Bearer wrong"),
+        401,
+      );
+      await rejectSocket(
+        address,
+        browserPath,
+        browserHeaders(memberId, "https://other.test"),
+        403,
+      );
+      await rejectSocket(
+        address,
+        browserPath,
+        browserHeaders("unrecognized"),
+        401,
+      );
+      await rejectSocket(
+        address,
+        machinePath("first"),
+        { authorization: "Bearer wrong" },
+        401,
+      );
+      await rejectSocket(
+        address,
+        machinePath("first").replace(workspace, "other"),
+        machineHeaders,
+        403,
+      );
+
+      const pending = hold();
+      state.holdOpen = pending;
+      const first = await connect(
+        t,
+        address,
+        machinePath("first"),
+        machineHeaders,
+      );
+      const firstCarrier = await newestOpen(state, "machine");
+      await result(
+        await command(privateAddress, "push", machinePush(firstCarrier)),
+        503,
+        { reason: "pending_open" },
+      );
+      const firstFrame = hold();
+      state.holdFrame = firstFrame;
+      const ack = (binding_version) =>
+        JSON.stringify({ type: "binding_ack", binding_version });
+      const seenAck = (version) =>
+        state.events.find(
+          (item) => item.event.frame?.binding_version === version,
+        );
+      first.socket.send(ack(7));
+      await delay(50);
+      assert.equal(
+        seenAck(7),
+        undefined,
+        "hold frame until Core confirms open",
+      );
+      pending.release();
+      await waitPush(privateAddress, machinePush(firstCarrier), 1);
+      await until(() => first.inbox.length === 1, "first binding change");
+      assert.deepEqual(
+        JSON.parse(first.inbox.shift()),
+        machinePush(firstCarrier).frame,
+      );
+      const traffic = state.events.length;
+      first.socket.send("ping");
+      await until(() => first.inbox.shift() === "pong", "local text keepalive");
+      assert.equal(state.events.length, traffic);
+      const accepted = await until(() => seenAck(7), "forwarded pre-open ACK");
+      assert.deepEqual(accepted, {
+        carrier: firstCarrier,
+        event: {
+          type: "machine_frame",
+          frame: { type: "binding_ack", binding_version: 7 },
+        },
+      });
+      first.socket.send(ack(8));
+      first.socket.send(ack(9));
+      first.socket.send("ping");
+      await until(
+        () => first.inbox.shift() === "pong",
+        "ping during ACK burst",
+      );
+      firstFrame.release();
+      await until(
+        () => seenAck(8) && seenAck(9),
+        "both ACKs behind in-flight ACK",
+      );
+      assert.equal(first.socket.readyState, WebSocket.OPEN);
+
+      const reconnect = await connect(
+        t,
+        address,
+        machinePath("second"),
+        machineHeaders,
+      );
+      const secondCarrier = await until(() => {
+        const carrier = state.events.findLast(
+          (item) =>
+            item.event.type === "ws_open" && item.carrier.kind === "machine",
+        )?.carrier;
+        return carrier?.epoch > firstCarrier.epoch ? carrier : false;
+      }, "replacement carrier registration");
+      await waitPush(privateAddress, machinePush(secondCarrier), 1);
+      await result(
+        await command(privateAddress, "push", machinePush(firstCarrier)),
+        410,
+        { reason: "epoch_mismatch" },
+      );
+      const closed = once(first.socket, "close");
+      await result(await command(privateAddress, "kick", firstCarrier), 200, {
+        delivered: 1,
+      });
+      await closed;
+      await result(await command(privateAddress, "kick", firstCarrier), 200, {
+        delivered: 0,
+      });
+      assert.equal(reconnect.socket.readyState, WebSocket.OPEN);
+      await until(
+        () =>
+          state.events.some(
+            (item) =>
+              item.carrier.epoch === firstCarrier.epoch &&
+              item.event.type === "ws_closed",
+          ),
+        "recorded close",
+      );
+
+      const race = hold();
+      state.holdOpen = race;
+      const revoked = await connect(
+        t,
+        address,
+        machinePath("pending-revocation"),
+        machineHeaders,
+      );
+      const pendingCarrier = await until(() => {
+        const carrier = state.events.findLast(
+          (item) =>
+            item.event.type === "ws_open" && item.carrier.kind === "machine",
+        )?.carrier;
+        return carrier?.epoch > secondCarrier.epoch ? carrier : false;
+      }, "pending revocation registration");
+      await result(
+        await command(privateAddress, "push", machinePush(pendingCarrier)),
+        503,
+        { reason: "pending_open" },
+      );
+      const revokedClose = once(revoked.socket, "close");
+      await result(await command(privateAddress, "kick", pendingCarrier), 200, {
+        delivered: 1,
+      });
+      race.release(); // Even a winning Core response must not reinstall a socket the edge just kicked.
+      await revokedClose;
+      await result(
+        await command(privateAddress, "push", machinePush(pendingCarrier)),
+        410,
+        { reason: "epoch_mismatch" },
+      );
+      await waitPush(privateAddress, machinePush(secondCarrier), 1);
+
+      const browser = await connect(
+        t,
+        address,
+        browserPath,
+        browserHeaders(memberId),
+      );
+      const browserCarrier = await newestOpen(state, "browser");
+      const tagged = await connect(
+        t,
+        address,
+        browserPath,
+        browserHeaders(taggedId),
+      );
+      const taggedCarrier = await until(
+        () =>
+          state.events.find(
+            (item) =>
+              item.event.type === "ws_open" &&
+              item.carrier.principal_id === taggedId,
+          )?.carrier,
+        "tagged account registration",
+      );
+      const hint = { scope: "channel:private", seq: 42 };
+      await waitPush(
+        privateAddress,
+        {
+          kind: "browser",
+          workspace_id: workspace,
+          member_ids: [taggedId],
+          hint,
+        },
+        1,
+      );
+      await until(
+        () => tagged.inbox.length === 1,
+        "tagged account invalidation",
+      );
+      assert.deepEqual(JSON.parse(tagged.inbox.shift()), hint);
+      assert.deepEqual(browser.inbox, []);
+      browser.socket.send(
+        JSON.stringify({ type: "binding_ack", binding_version: 123 }),
+      );
+      browser.socket.send("ping");
+      await until(
+        () => browser.inbox.shift() === "pong",
+        "Browser local keepalive",
+      );
+      assert.equal(
+        state.events.filter((item) => item.event.type === "machine_frame")
+          .length,
+        3,
+      );
+      const taggedClosed = once(tagged.socket, "close");
+      await result(await command(privateAddress, "kick", taggedCarrier), 200, {
+        delivered: 1,
+      });
+      await taggedClosed;
+      assert.equal(browserCarrier.principal_id, memberId);
+      await waitPush(
+        privateAddress,
+        {
+          kind: "browser",
+          workspace_id: workspace,
+          member_ids: [memberId],
+          hint,
+        },
+        1,
+      );
+      await until(
+        () => browser.inbox.length === 1,
+        "local Member invalidation",
+      );
+      assert.deepEqual(JSON.parse(browser.inbox.shift()), hint);
+
+      const secondTab = await connect(
+        t,
+        address,
+        browserPath,
+        browserHeaders(memberId),
+      );
+      const secondTabCarrier = await until(
+        () =>
+          state.events.find(
+            (item) =>
+              item.event.type === "ws_open" &&
+              item.carrier.principal_id === memberId &&
+              item.carrier.epoch > browserCarrier.epoch,
+          )?.carrier,
+        "second local Member carrier",
+      );
+      const targeted = {
+        kind: "browser",
+        workspace_id: workspace,
+        member_ids: [memberId],
+        epochs: [secondTabCarrier.epoch],
+        hint,
+      };
+      await waitPush(privateAddress, targeted, 1);
+      await until(
+        () => secondTab.inbox.length > 0,
+        "epoch-scoped Member invalidation",
+      );
+      assert.deepEqual(JSON.parse(secondTab.inbox.shift()), hint);
+      browser.socket.send("ping");
+      await until(
+        () => browser.inbox.includes("pong"),
+        "excluded carrier still connected",
+      );
+      assert.deepEqual(browser.inbox, ["pong"]);
+      await result(
+        await command(privateAddress, "push", { ...targeted, epochs: [] }),
+        410,
+        { reason: "not_connected" },
+      );
+
+      for (const path of [
+        "/api/oauth/v1/token",
+        "/app/manifest.webmanifest",
+        "/extension/tokens?x=a%2Fb",
+      ]) {
+        await result(await fetch(`${address}${path}`), 200, { path });
+      }
+      const discovery = await fetch(
+        `${address}/.well-known/oauth-protected-resource/api/mcp/v1`,
+      );
+      assert.equal(discovery.headers.get("mcp-protocol-version"), "2025-11-25");
+      const consent = await fetch(`${address}/app/oauth/authorize`, {
+        redirect: "manual",
+      });
+      await result(consent, 302);
+      assert.equal(consent.headers.get("location"), "/app/signin");
+      await result(
+        await fetch(`${address}/x/%2e%2e/internal/v1/jobs/tick`),
+        404,
+      );
+
+      const streaming = hold();
+      state.holdSse = streaming;
+      try {
+        const response = await fetch(`${address}/api/mcp/v1`, {
+          method: "POST",
+          body: "first",
+          signal: AbortSignal.timeout(7_000),
+          headers: {
+            authorization: "Bearer mcp-user",
+            "MCP-Protocol-Version": "2026-07-28",
+            "Mcp-Method": "tools/call",
+            "Mcp-Name": "list",
+            "Mcp-Param-Workspace": "one",
+            "X-OwlSpace-Internal-Gateway": "untrusted",
+            "X-OwlSpace-Internal-Public-Host": "forged.example",
+            Forwarded: "host=forged.example",
+            "X-Forwarded-Host": "forged.example",
+            "X-OwlSpace-Next-Wake-At": "fake",
+          },
+        });
+        assert.equal(response.headers.get("content-type"), "text/event-stream");
+        assert.equal(
+          response.headers.get("cache-control"),
+          "private, no-store",
+        );
+        const reader = response.body.getReader();
+        assert.equal(
+          Buffer.from((await reader.read()).value).toString(),
+          "data: first\n\n",
+        );
+        const proxied = state.requests.findLast(
+          (req) => req.path === "/api/mcp/v1",
+        ).headers;
+        for (const [header, value] of Object.entries({
+          authorization: "Bearer mcp-user",
+          "mcp-protocol-version": "2026-07-28",
+          "mcp-method": "tools/call",
+          "mcp-name": "list",
+          "mcp-param-workspace": "one",
+        }))
+          assert.equal(proxied[header], value);
+        assert.equal(proxied["x-owlspace-internal-gateway"], undefined);
+        assert.equal(
+          proxied["x-owlspace-internal-public-host"],
+          new URL(address).host,
+        );
+        assert.equal(proxied.forwarded, undefined);
+        assert.equal(proxied["x-forwarded-host"], undefined);
+        assert.equal(proxied["x-owlspace-next-wake-at"], undefined);
+        streaming.release();
+        assert.equal(
+          Buffer.from((await reader.read()).value).toString(),
+          "data: end\n\n",
+        );
+        assert.equal((await reader.read()).done, true);
+      } finally {
+        streaming.release();
+      }
+
+      state.hint = new Date(Date.now() + 120_000).toISOString();
+      const mutation = await fetch(`${address}/api/deadline`, {
+        method: "POST",
+      });
+      assert.equal(mutation.headers.get("x-owlspace-next-wake-at"), null);
+      await result(mutation, 200);
+      if (mode === "wrangler") await schedulerContract(address, state);
+    },
+  );
+}
+
+async function schedulerContract(address, state) {
+  const alarm = async () => (await fetch(`${address}/__fixture/alarm`)).json();
+  const set = (at) =>
+    fetch(`${address}/__fixture/alarm?at=${at}`, { method: "POST" });
+  await until(
+    async () => (await alarm()) === Date.parse(state.hint),
+    "hint-driven alarm",
+  );
+  const beforeFallback = Date.now();
+  await result(await fetch(`${address}/api/failure`, { method: "POST" }), 503);
+  await until(async () => {
+    const deadline = await alarm();
+    return (
+      deadline >= beforeFallback + 29_000 && deadline <= Date.now() + 31_000
+    );
+  }, "5xx fallback alarm");
+  const tick = hold();
+  state.holdTick = tick;
+  try {
+    await result(await set(Date.now() + 50), 204);
+    await until(() => state.ticks === 1, "scheduled Core tick");
+    const earlier = Date.now() + 20_000;
+    await Promise.all([
+      set(earlier + 30_000),
+      set(earlier),
+      set(earlier + 60_000),
+    ]).then((responses) =>
+      Promise.all(responses.map((response) => result(response, 204))),
+    );
+    assert.equal(await alarm(), earlier);
+    tick.release();
+    // Maintenance supplies an observable RPC after the paused tick returned null.
+    state.nextMaintenance = new Date(earlier + 60_000).toISOString();
+    await result(
+      await fetch(`${address}/__scheduled?cron=0%20*/6%20*%20*%20*`),
+      200,
+    );
+    await until(() => state.sweeps === 1, "maintenance handoff");
+    assert.equal(await alarm(), earlier);
+  } finally {
+    tick.release();
+  }
+}

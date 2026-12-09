@@ -36,6 +36,54 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/internal/v1/ws/auth": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["auth"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/internal/v1/ws/event": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["event"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/internal/v1/ws/kick": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["kick"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/internal/v1/ws/push": {
         parameters: {
             query?: never;
@@ -45,7 +93,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        post: operations["internal_ws_push"];
+        post: operations["push"];
         delete?: never;
         options?: never;
         head?: never;
@@ -71,23 +119,50 @@ export interface components {
              */
             seq: number;
         };
-        /** @description Internal push request sent from Core to the Thin WS Gateway (`POST /internal/v1/ws/push`). */
+        /**
+         * @description Socket carrier kind.
+         * @enum {string}
+         */
+        CarrierKind: "browser" | "machine";
+        /** @description Core-to-Machine control frame. */
+        GatewayMachineFrame: {
+            /** Format: int64 */
+            binding_version: number;
+            /** @enum {string} */
+            type: "bindings_changed";
+        };
+        /** @description Targeted push to one Machine epoch or explicit Workspace Browser recipients. */
         GatewayPushRequest: {
-            /** @description Invalidation hint payload forwarded to matching browser sockets. */
+            /** @description When present, restrict delivery to the exact authorized carrier epochs. */
+            epochs?: number[] | null;
             hint: components["schemas"]["BrowserWsHint"];
-            /** @description Target browser member identifiers to notify. */
+            /** @enum {string} */
+            kind: "browser";
             member_ids: string[];
-            /** @description Target Workspace identifier. */
+            workspace_id: string;
+        } | {
+            /** Format: int64 */
+            epoch: number;
+            frame: unknown;
+            /** @enum {string} */
+            kind: "machine";
+            machine_id: string;
             workspace_id: string;
         };
-        /** @description Response body returned by the Thin WS Gateway for `POST /internal/v1/ws/push`. */
+        /** @description Number of matching sockets that accepted the frame or kick. */
         GatewayPushResponse: {
-            /**
-             * Format: int32
-             * @description Number of connected sockets that received the push frame.
-             */
+            /** Format: int32 */
             delivered: number;
         };
+        /** @description Structured Gateway response for a missing, stale, or pending carrier. */
+        GatewayUnavailable: {
+            reason: components["schemas"]["GatewayUnavailableReason"];
+        };
+        /**
+         * @description Reason an addressed carrier could not accept a push.
+         * @enum {string}
+         */
+        GatewayUnavailableReason: "not_connected" | "epoch_mismatch" | "pending_open";
         /** @description Response body for `POST /internal/v1/jobs/tick` and `POST /internal/v1/jobs/maintenance`. */
         InternalJobResponse: {
             /**
@@ -108,6 +183,52 @@ export interface components {
              * @description Per-consumer batch size; defaults to 100 and caps at 1000.
              */
             max_batch_size?: number | null;
+        };
+        /** @description Machine-to-Core control frames implemented by the fleet service. */
+        MachineWsFrame: {
+            /** Format: int64 */
+            binding_version: number;
+            /** @enum {string} */
+            type: "binding_ack";
+        };
+        /** @description Private carrier admission input. Forward the original Browser Cookie and Origin as headers. */
+        WsAuthRequest: {
+            /** @enum {string} */
+            kind: "browser";
+            workspace_id: string;
+        } | {
+            generation: string;
+            /** @enum {string} */
+            kind: "machine";
+            token: string;
+            workspace_id: string;
+        };
+        /** @description Credential-free socket attachment and epoch-scoped kick target. */
+        WsCarrier: {
+            /** Format: int64 */
+            epoch: number;
+            kind: components["schemas"]["CarrierKind"];
+            machine_id?: string | null;
+            /** @description Machine ID, local Member ID, or `account:{account_id}`. */
+            principal_id: string;
+            workspace_id: string;
+        };
+        /** @description Carrier event; Browser adapters send only lifecycle events. */
+        WsEvent: {
+            /** @enum {string} */
+            type: "ws_open";
+        } | {
+            /** @enum {string} */
+            type: "ws_closed";
+        } | {
+            frame: unknown;
+            /** @enum {string} */
+            type: "machine_frame";
+        };
+        /** @description Private lifecycle and inbound Machine traffic envelope. */
+        WsEventRequest: {
+            carrier: components["schemas"]["WsCarrier"];
+            event: components["schemas"]["WsEvent"];
         };
     };
     responses: never;
@@ -212,7 +333,133 @@ export interface operations {
             };
         };
     };
-    internal_ws_push: {
+    auth: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WsAuthRequest"];
+            };
+        };
+        responses: {
+            /** @description Pending carrier reserved */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WsCarrier"];
+                };
+            };
+            /** @description Invalid internal or client credentials */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Origin or Workspace denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Core unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    event: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WsEventRequest"];
+            };
+        };
+        responses: {
+            /** @description Event accepted */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Invalid internal credentials */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Event denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Carrier no longer authoritative */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Core unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    kick: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WsCarrier"];
+            };
+        };
+        responses: {
+            /** @description Carrier kicked or already closed */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GatewayPushResponse"];
+                };
+            };
+            /** @description Invalid internal credentials */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    push: {
         parameters: {
             query?: never;
             header?: never;
@@ -225,13 +472,38 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Push frame processed */
+            /** @description Frame delivered */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
                     "application/json": components["schemas"]["GatewayPushResponse"];
+                };
+            };
+            /** @description Invalid internal credentials */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Addressed carrier absent */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GatewayUnavailable"];
+                };
+            };
+            /** @description Carrier still opening; retry */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GatewayUnavailable"];
                 };
             };
         };

@@ -95,6 +95,11 @@ async fn main() -> ExitCode {
         }
     };
 
+    if app.private_router.is_some() && app.private_bind.is_none() {
+        error!("OWLSPACE_GATEWAY_INTERNAL_BIND is required for private Gateway callbacks");
+        return ExitCode::FAILURE;
+    }
+
     let listener = match TcpListener::bind(bind).await {
         Ok(listener) => listener,
         Err(err) => {
@@ -114,12 +119,37 @@ async fn main() -> ExitCode {
 }
 
 async fn serve(listener: TcpListener, app: BuiltServer) -> ExitCode {
+    let private = match (app.private_bind, app.private_router) {
+        (Some(address), Some(router)) => match TcpListener::bind(address).await {
+            Ok(listener) => Some((listener, router)),
+            Err(error) => {
+                error!(%address, %error, "failed to bind private listener");
+                return ExitCode::FAILURE;
+            }
+        },
+        (Some(_), None) => {
+            error!("private Gateway bind requires Gateway mode and a shared secret");
+            return ExitCode::FAILURE;
+        }
+        (None, _) => None,
+    };
     let (shutdown, scheduler_shutdown) = tokio::sync::watch::channel(());
+    let mut private_shutdown = shutdown.subscribe();
+    let private_serve = async move {
+        if let Some((listener, router)) = private {
+            axum::serve(listener, router)
+                .with_graceful_shutdown(async move {
+                    let _ = private_shutdown.changed().await;
+                })
+                .await?;
+        }
+        Ok::<_, std::io::Error>(())
+    };
     let signal_shutdown = shutdown.clone();
     let scheduler = app
         .scheduler
         .map(|scheduler| scheduler.spawn(scheduler_shutdown));
-    let serve = axum::serve(
+    let public_serve = axum::serve(
         listener,
         app.router
             .into_make_service_with_connect_info::<std::net::SocketAddr>(),
@@ -127,8 +157,8 @@ async fn serve(listener: TcpListener, app: BuiltServer) -> ExitCode {
     .with_graceful_shutdown(async move {
         shutdown_signal().await;
         let _ = signal_shutdown.send(());
-    })
-    .await;
+    });
+    let serve = tokio::try_join!(async { public_serve.await }, private_serve);
     drop(shutdown);
     let scheduler_result = match scheduler {
         Some(task) => task.await,

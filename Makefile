@@ -9,7 +9,7 @@ DEV_COMPOSE := docker compose --file dev/compose.yml
 	openapi contracts contracts-check \
 	rust-check rust-test test-pg deny docker-build \
 	web-install web-check web-build \
-	worker-install worker-check \
+	worker-install worker-check gateway-contract-test \
 	site-install site-dev site-check site-build \
 	dev-up dev-down dev-reset dev-status dev-psql \
 	check
@@ -101,6 +101,10 @@ worker-install: ## Install locked dependencies for the Cloudflare Worker adapter
 
 worker-check: ## Run lint, format, and type checks for the Cloudflare Worker adapter
 	$(PNPM) --dir deploy/cloudflare/worker run check
+
+gateway-contract-test: ## Run the shared Gateway contract against Rust and local Wrangler
+	cargo build --locked --package owlspace-server
+	OWLSPACE_GATEWAY_BIN="$(abspath $(or $(CARGO_TARGET_DIR),target))/debug/owlspace-server" $(PNPM) --dir deploy/cloudflare/worker test
 
 site-install: ## Install locked dependencies for the public site
 	$(PNPM) --dir site install --frozen-lockfile

@@ -1,6 +1,6 @@
 # Self-host OwlSpace
 
-These manifests run `ghcr.io/owlfoundry/owlspace` and PostgreSQL 17. Core serves human authentication and scoped credential APIs alongside health, readiness, and capability discovery. Gateway forwarding, Remote MCP, and the PWA authentication screens are not part of this deployment yet.
+These manifests run `ghcr.io/owlfoundry/owlspace` and PostgreSQL 17. Core serves human authentication and scoped credential APIs alongside health, readiness, and capability discovery. The Gateway owns Browser and Machine sockets and proxies HTTP to Core. Remote MCP and the PWA authentication screens are planned features.
 
 ## Image tags
 
@@ -127,15 +127,26 @@ Apply backward-compatible schema changes before replacing serving Core replicas.
 
 ## Split Gateway and Core
 
-For [compose.split.yaml](compose.split.yaml), create `owlspace-core.local.toml` from the example and set `mode = "core"` and `bind = "0.0.0.0:8081"`. Create `owlspace-gateway.local.toml` with:
+For [compose.split.yaml](compose.split.yaml), create `owlspace-core.local.toml` from the example. Point its top-level `gateway_url` at `http://gateway:8082` and set `mode = "core"` and `bind = "0.0.0.0:8081"` in `[server]`. Keep the existing PostgreSQL and public-origin settings.
+
+Create `owlspace-gateway.local.toml` with:
 
 ```toml
+core_url = "http://core:8081"
+gateway_internal_bind = "0.0.0.0:8082"
+
 [server]
 mode = "gateway"
 bind = "0.0.0.0:8080"
 ```
 
-Start the separate services with `docker compose -f compose.split.yaml up -d`. The Gateway never opens a database pool. At this stage capability discovery is served directly by Core or by `all` mode.
+Give Core and Gateway the same `internal_shared_secret` or `internal_shared_secret_file`. Use a fresh high-entropy secret and keep it out of version control. Port `8080` serves clients; `8081` and `8082` stay on the private Compose network. If you split them across hosts, use private network routing or TLS for both internal directions.
+
+Run `docker compose -f compose.split.yaml up -d`. The Gateway has no database settings. Keep it running during Core rollouts to retain sockets. See the [Gateway contract](../../spec/09-http-ws-cli-and-mcp-contracts.md#shared-gatewaycore-contract) for socket paths and routing semantics.
+
+`--mode all` joins the adapters in one process and runs the internal scheduler. Use `--mode core` for external scheduling. Stop the old Gateway before switching between All and split against the same database: clients will reconnect because All carriers live in the old process.
+
+When upgrading from a pre-Gateway Core, drain older Core replicas before enabling WebSocket traffic on the new schema. Older replicas do not mark socket kicks when revoking authority, and the new Core accepts binding ACKs only over the current Machine socket, replacing the legacy HTTP ACK.
 
 ## Backups
 

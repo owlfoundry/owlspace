@@ -4,9 +4,9 @@ use crate::{
     fleet::{
         AgentCredentialIssued, AgentRegistrationRequest, DefaultAgentSelection,
         DefaultProjectSelection, EnrollmentApproval, EnrollmentInspection, EnrollmentIssued,
-        EnrollmentRedemption, EnrollmentRequest, Instructions, MachineBindingAck,
-        MachineBindingSnapshot, MachineCredentialIssued, MachineRegistration, ProjectDirectories,
-        ProjectMapping, WorkspaceMachine, WorkspaceProject, WorkspaceProjectName,
+        EnrollmentRedemption, EnrollmentRequest, Instructions, MachineBindingSnapshot,
+        MachineCredentialIssued, MachineRegistration, ProjectDirectories, ProjectMapping,
+        WorkspaceMachine, WorkspaceProject, WorkspaceProjectName,
     },
 };
 use utoipa::{
@@ -114,9 +114,6 @@ json_endpoint!(inspect_enrollment, post "/api/machine/v1/enrollments/inspect", 2
 json_endpoint!(redeem_enrollment, post "/api/machine/v1/enrollments/redeem", 201 "One-time enrollment consumed and Machine Credential issued" => MachineCredentialIssued,
     request_body (content = EnrollmentRedemption));
 json_endpoint!(binding_snapshot, get "/api/machine/v1/bindings", 200 "Versioned authoritative Machine bindings" => MachineBindingSnapshot,
-    security(("machine_bearer" = [])));
-endpoint!(binding_ack, post "/api/machine/v1/bindings/ack", 204 "Applied version acknowledged",
-    request_body (content = MachineBindingAck),
     security(("machine_bearer" = [])));
 endpoint!(publish_directories, put "/api/machine/v1/project-directories", 204 "Machine directory list replaced",
     request_body (content = ProjectDirectories),

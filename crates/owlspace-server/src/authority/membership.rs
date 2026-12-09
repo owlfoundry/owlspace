@@ -118,6 +118,7 @@ impl Authority {
             AuditOutcome::OrganizationMemberRemoved
         };
         if narrowing {
+            crate::carriers::kick_browser(tx, account, None, Some(org), None).await?;
             super::fleet::detach_inaccessible(tx, org, None, Some(account)).await?;
         }
         audit(tx, InviteScope::Organization(org), actor, account, outcome).await
@@ -176,6 +177,9 @@ impl Authority {
                 AuditOutcome::OrganizationMemberSet(OrgRole::Member),
             )
             .await?;
+        }
+        if role != current_role {
+            kick_workspace_browser(tx, scope, account).await?;
         }
         let (target, outcome) = if let Some(role) = role {
             let principal = put_workspace_member(tx, scope, account, role).await?;
@@ -246,6 +250,9 @@ impl Authority {
             .bind(scope.organization_id).bind(scope.workspace_id).bind(state).execute(&mut **tx).await?;
         if changed.rows_affected() != 0 {
             if change == WorkspaceLifecycle::Delete {
+                sqlx::query("UPDATE ws_connections SET kick_requested_at = statement_timestamp(), kick_retry_at = statement_timestamp()
+                    WHERE (organization_id, workspace_id) = ($1, $2) AND kick_requested_at IS NULL")
+                    .bind(scope.organization_id).bind(scope.workspace_id).execute(&mut **tx).await?;
                 super::bump_workspace_bindings(tx, scope).await?;
             }
             audit(
@@ -284,6 +291,11 @@ impl Authority {
             .await?;
         if changed.rows_affected() != 0 {
             if default_access == DefaultAccess::None {
+                sqlx::query("UPDATE ws_connections c SET kick_requested_at = statement_timestamp(), kick_retry_at = statement_timestamp()
+                    FROM organization_members om WHERE (c.organization_id, c.account_id) = (om.organization_id, om.account_id)
+                    AND (c.organization_id, c.workspace_id) = ($1, $2) AND c.kind = 'browser' AND c.kick_requested_at IS NULL
+                    AND om.role NOT IN ('owner', 'admin') AND c.principal_id = 'account:' || c.account_id::text")
+                    .bind(scope.organization_id).bind(scope.workspace_id).execute(&mut **tx).await?;
                 super::fleet::detach_inaccessible(
                     tx,
                     scope.organization_id,
@@ -380,6 +392,22 @@ pub(crate) async fn put_org_member(
         "INSERT INTO organization_members (organization_id, account_id, role) VALUES ($1, $2, $3)
          ON CONFLICT (organization_id, account_id) DO UPDATE SET role = EXCLUDED.role, active = true",
     ).bind(org).bind(account).bind(role).execute(db).await?;
+    Ok(())
+}
+
+pub(super) async fn kick_workspace_browser(
+    db: &mut PgConnection,
+    scope: WorkspaceScope,
+    account: Uuid,
+) -> Result<()> {
+    crate::carriers::kick_browser(
+        db,
+        account,
+        None,
+        Some(scope.organization_id),
+        Some(scope.workspace_id),
+    )
+    .await?;
     Ok(())
 }
 

@@ -326,6 +326,8 @@ impl AuthService {
             .bind(machine.id)
             .execute(&mut *tx)
             .await?;
+            crate::carriers::kick_machine(&mut tx, machine.organization_id, machine.id, None, None)
+                .await?;
             audit(
                 &mut tx,
                 InviteScope::Organization(machine.organization_id),
