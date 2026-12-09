@@ -38,11 +38,11 @@ stateDiagram-v2
     }
 ```
 
-| Purpose      | Scope                                                             | Admission and lease                                                              | Terminal outcome                                                              |
-| ------------ | ----------------------------------------------------------------- | -------------------------------------------------------------------------------- | ----------------------------------------------------------------------------- |
-| `work`       | Eligible Card, selected Agent                                     | Work claim with renewable lease and `run_fence`                                  | Authorized workflow result, expiry, or supersession                           |
-| `attention`  | Bounded delta on a Card                                           | Separate renewable attention lease; active steer does not replace the work claim | Settle incorporation or independent attention result; failure is non-blocking |
-| `automation` | Schedule/trigger with authorized input and optional Board or Card | Renewable lease on the selected run                                              | Success, failure, or supersession; Core records firing-time skips             |
+| Purpose      | Scope                                                             | Admission and lease                                                            | Terminal outcome                                                              |
+| ------------ | ----------------------------------------------------------------- | ------------------------------------------------------------------------------ | ----------------------------------------------------------------------------- |
+| `work`       | Eligible Card, selected Agent                                     | Work claim with renewable lease and `run_fence`                                | Authorized workflow result, expiry, or supersession                           |
+| `attention`  | Authorized input on a Card or Channel (including a DM)            | Separate renewable attention lease; active Card steer preserves the work claim | Settle incorporation or independent attention result; failure is non-blocking |
+| `automation` | Schedule/trigger with authorized input and optional Board or Card | Renewable lease on the selected run                                            | Success, failure, or supersession; Core records firing-time skips             |
 
 ## Admission through settlement
 
@@ -120,6 +120,8 @@ Core closes attempts using `attempt_generation` and `claim_by`. After a restart,
 
 Active-work attention can use a bounded control path without taking another execution slot. Persist a separate attention receipt and verify the Card, Agent, frozen route, session, and active work fence after claim and before control. A replacement inherits the work slot only after verifying stop and both required fences. If the match changes, use independent-attention capacity under the current lease or settle without launching.
 
+For [Channel and DM turns](../07-daemon-and-agent-integrations.md#channel-and-dm-turns), the receipt ledger matches input to its Channel and thread epoch. Serialize admission for the Channel and Agent separately from the per-delivery receipt fence.
+
 ## Liveness and probes
 
 | Evidence                                                                  | Proves                                              | Does not prove                                            | First action                                                       |
@@ -154,4 +156,4 @@ Store unsent reports in a durable, secret-free `terminal_report_queue` associate
 
 Target the exact invocation in the owned runtime. Request a bounded graceful stop and escalate only within the verified owned POSIX process group or Windows Job Object if necessary. Verify non-start or native write quiescence, including owned children and background tools. Never kill by executable name or bare PID. An RPC ACK, lost relay, or leader exit with unknown children yields `stop_unknown` when related execution can continue. Keep uncertain-stop evidence on the invocation. Block replay or replacement of that invocation, not other eligible runs in the same project. Core fencing cannot undo external effects.
 
-An unusable or poisoned session rebuilds under the [thread binding rules](../07-daemon-and-agent-integrations.md#card-thread-binding-and-active-updates) from bounded authorized Card state. Verify the old invocation cannot still write, revalidate the directory and current Core authority, and use a fresh native thread. A generic resume command does not establish those prerequisites.
+An unusable or poisoned session rebuilds under the [thread binding rules](../07-daemon-and-agent-integrations.md#native-thread-bindings) from bounded authorized scope input. Verify the old invocation cannot still write, revalidate the directory and current Core authority, and use a fresh native thread. A generic resume command does not establish those prerequisites.

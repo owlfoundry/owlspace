@@ -1,6 +1,6 @@
 # 02. Domain and crate boundaries
 
-Every Workspace belongs to an immutable `Organization` (`organization_id NOT NULL`). Resolve the owning Workspace ID before authorizing any Workspace-scoped operation; resolve the Organization ID for administrative, Machine-ownership, and usage-rollup operations. An Organization owns Organization membership and enrolled Machine registrations (`machines`); a Workspace owns Workspace membership, explicit Machine bindings (`workspace_machines`), Agent registrations, Boards, Cards, files, schedules, event triggers, and events.
+Every Workspace belongs to an immutable `Organization` (`organization_id NOT NULL`). Resolve the owning Workspace ID before authorizing any Workspace-scoped operation; resolve the Organization ID for administrative, Machine-ownership, and usage-rollup operations. An Organization owns Organization membership and enrolled Machine registrations (`machines`); a Workspace owns Workspace membership, explicit Machine bindings (`workspace_machines`), Agent registrations, Boards, Cards, Channels, files, schedules, event triggers, and events.
 
 | Product scope     | Durable shape                                                                                                                                                                                                                        |
 | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -35,7 +35,19 @@ flowchart TD
 | Delivery           | Event replay, schedules and event triggers with their runs, wakeup reservation, Loop Guard, and notification channels        |
 | Files              | Paths, versions, publication, storage accounting, and payload reclamation                                                    |
 
-One permission evaluator governs both Member and Agent principals, while Group-to-Machine dispatch and outbound resource permissions remain separate checks. The Core enforces both planes; the Gateway transports envelopes only. Workspace, Board, Column, Machine, and Agent records can carry Markdown `instructions` that guide coordination without granting authority or altering workflow semantics. [Schedules and event triggers](05-event-bus-wakeup-and-loop-guard.md#schedules-and-event-triggers) hand prompts or instructions to explicitly selected Agents.
+One permission evaluator governs both Member and Agent principals, while Group-to-Machine dispatch and outbound resource permissions remain separate checks. The Core enforces both planes; the Gateway transports envelopes only. Workspace, Board, Column, Channel, Machine, and Agent records can carry Markdown `instructions` that guide coordination without granting authority or altering workflow semantics. [Schedules and event triggers](05-event-bus-wakeup-and-loop-guard.md#schedules-and-event-triggers) hand prompts or instructions to explicitly selected Agents.
+
+## Channels and Agent DMs
+
+A Channel is a flat, ordered message log in one Workspace. `public` Channels provide Workspace-wide discussion; `private` Channels limit participation through [Channel authority](03-identity-permissions-and-privacy.md#channel-and-dm-authority). Workspace creation atomically creates one built-in `#general` (`is_default = true`), which remains public and cannot be archived or deleted. Other public Channels can become private. Private Channels cannot become public in v1. Archived Channels retain readable history under current authority and reject posting.
+
+A `dm` Channel is the canonical conversation between one human `dm_user_account_id` and one Workspace Agent `dm_agent_id`. Create it lazily on the first authorized open or send. The Workspace and participants are immutable. Deleting the Agent, detaching its Machine, or revoking a governing grant preserves the timeline; participants with current read authority can read retained history when exchange is disabled.
+
+A DM owner can start a new context. A Channel manager can also reset a public or private Channel. Reset advances `thread_epoch` and inserts a divider in the existing timeline atomically. It preserves prior history and human read cursors. The [executor binding](07-daemon-and-agent-integrations.md#native-thread-bindings) uses the epoch to choose a fresh native thread.
+
+Messages have a stable position within the Channel. An edit updates the existing message; it does not advance the per-human unread cursor's ordering. The cursor advances monotonically to a message the caller has read. New messages beyond the cursor drive unread indicators, and structured human mentions in unread public or private Channel messages drive the `@` indicator. [Notification and wakeup rules](05-event-bus-wakeup-and-loop-guard.md#channel-and-dm-attention) operate on authorized message mutations.
+
+Messages and Card comments can link to Cards in the same Workspace. [Structured Card links](04-kanban-state-machine-and-handoffs.md#structured-card-links) give discussion and Card views a common relationship with access checked at both endpoints.
 
 ## Rust workspace and deployment adapter
 

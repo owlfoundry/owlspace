@@ -1,6 +1,6 @@
 # Local project workspaces
 
-The daemon reports local project directories for its Machine. The PWA uses that list to select projects on Workspaces, Boards, and Cards. A Machine without a matching directory can start work in a visible greenfield directory.
+The daemon reports local project directories for its Machine. The PWA uses that list to select projects on Workspaces, Boards, Cards, public and private Channels, and Agent DMs. A Machine without a matching directory can start work in a visible greenfield directory.
 
 ## Discover and report projects
 
@@ -10,11 +10,16 @@ A workspace-scoped project read exposes paths only for Machines the caller is au
 
 ## Select or generate a project
 
-Select **Card override → Board selection → Workspace default → greenfield**, using the first configured choice. On the target Machine use the explicitly mapped path, or the unique available directory with the matching project name. The PWA can set the mapping when an authorized user selects a directory and can disambiguate duplicate names by path. If the highest-priority project is missing, ambiguous, or unavailable on the target Machine, use greenfield. Do not switch to a different logical project from a lower-priority setting.
+Select the first configured choice for the anchor:
+
+- Card: **Card override → Board selection → Workspace default → greenfield**.
+- Channel or Agent DM: **Channel selection → Workspace default → greenfield**.
+
+On the target Machine use the explicitly mapped path, or the unique available directory with the matching project name. The PWA can set the mapping when an authorized user selects a directory and can disambiguate duplicate names by path. If the highest-priority project is missing, ambiguous, or unavailable on the target Machine, use greenfield. Do not switch to a different logical project from a lower-priority setting.
 
 ### Greenfield directories
 
-`greenfield_root` defaults to `~/opt/owlspace` on macOS/Linux and `%USERPROFILE%\opt\owlspace` on Windows. Work anchored to a Workspace, Board, or Card uses `<workspace-id>/` under that root. Unanchored automation uses `<workspace-id>/runs/<run-id>/`. Use portable immutable IDs as components; create directories as needed and leave local files in place when project settings change.
+`greenfield_root` defaults to `~/opt/owlspace` on macOS/Linux and `%USERPROFILE%\opt\owlspace` on Windows. Work or attention anchored to a Workspace, Board, Card, or Channel (including an Agent DM) uses `<workspace-id>/` under that root. Unanchored automation uses `<workspace-id>/runs/<run-id>/`. Use portable immutable IDs as components; create directories as needed and leave local files in place when project settings change.
 
 ## Run in the selected project
 
