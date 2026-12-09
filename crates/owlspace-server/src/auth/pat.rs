@@ -398,14 +398,7 @@ impl AuthService {
         scope: WorkspaceScope,
         action: WorkspaceAction,
     ) -> Result<AuthorizedHuman> {
-        let token_surface = if bearer.starts_with(ALL_PREFIX) {
-            PatSurface::All
-        } else if surface == PatRequestSurface::Mcp && bearer.starts_with(MCP_PREFIX) {
-            PatSurface::McpOnly
-        } else {
-            return Err(AuthError::Unauthorized);
-        };
-        let secret = Secret::parse(bearer, prefix(token_surface))?;
+        let (token_surface, secret) = pat_secret(bearer, surface)?;
         let admission = load_pat(
             tx,
             scope,
@@ -418,6 +411,7 @@ impl AuthService {
             WorkspaceAction::Read | WorkspaceAction::Discover => admission.authorize(action),
             WorkspaceAction::Write => {
                 lock_accounts(tx, &[admission.account_id]).await?;
+                self.authority.lock_org(tx, scope.organization_id).await?;
                 let quota = self
                     .authority
                     .check_write_access(tx, scope.organization_id)
@@ -440,6 +434,37 @@ impl AuthService {
             _ => Err(AuthorityError::Denied.into()),
         }
     }
+
+    pub(crate) async fn file_pat_identity(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        bearer: &str,
+        surface: PatRequestSurface,
+        scope: WorkspaceScope,
+        action: WorkspaceAction,
+    ) -> Result<AuthorizedHuman> {
+        let (token_surface, secret) = pat_secret(bearer, surface)?;
+        load_pat(
+            tx,
+            scope,
+            &secret,
+            token_surface,
+            self.authority.authorizer().single_organization(),
+        )
+        .await?
+        .authorize(action)
+    }
+}
+
+fn pat_secret(bearer: &str, surface: PatRequestSurface) -> Result<(PatSurface, Secret)> {
+    let token_surface = if bearer.starts_with(ALL_PREFIX) {
+        PatSurface::All
+    } else if surface == PatRequestSurface::Mcp && bearer.starts_with(MCP_PREFIX) {
+        PatSurface::McpOnly
+    } else {
+        return Err(AuthError::Unauthorized);
+    };
+    Ok((token_surface, Secret::parse(bearer, prefix(token_surface))?))
 }
 
 #[derive(sqlx::FromRow)]
@@ -457,7 +482,8 @@ struct PatAdmission {
 impl PatAdmission {
     fn authorize(self, action: WorkspaceAction) -> Result<AuthorizedHuman> {
         let scope = self.scope.ok_or(AuthorityError::Denied)?;
-        if action == WorkspaceAction::Write && scope != "write" {
+        if matches!(action, WorkspaceAction::Write | WorkspaceAction::FileWrite) && scope != "write"
+        {
             return Err(AuthorityError::Denied.into());
         }
         let workspace = WorkspaceAdmission {

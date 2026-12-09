@@ -153,7 +153,7 @@ impl AuthService {
     }
 }
 
-fn bearer(headers: &HeaderMap) -> Result<&str> {
+pub(in crate::auth) fn bearer(headers: &HeaderMap) -> Result<&str> {
     let mut headers = headers.get_all(header::AUTHORIZATION).iter();
     let (scheme, value) = headers
         .next()

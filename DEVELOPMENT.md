@@ -26,6 +26,12 @@ This guide sets engineering standards for the architecture in the [specification
 - Scope operational joins and mutations by Workspace, and Organization mutations by Organization. Preserve the [lock order and commit fences](spec/08-storage-and-migrations.md#transaction-fences). Commit state, event, and outbox rows together; confirm authority and attempt generation before applying external results.
 - Keep transactions short. Release connections and locks before awaiting external I/O, retry delays, or streams. For external work, claim and commit, perform the operation, then open a fresh fenced transaction to record the result. A WebSocket or streamed response must not retain an authentication connection.
 
+## Space Files payload store
+
+Core enables storage when `OWLSPACE_STORAGE_LOCAL_DIR` points to a persistent directory, or when `OWLSPACE_STORAGE_S3_ENDPOINT`, `OWLSPACE_STORAGE_S3_BUCKET`, `OWLSPACE_STORAGE_S3_ACCESS_KEY`, and `OWLSPACE_STORAGE_S3_SECRET_KEY` select a private, path-style bucket. `OWLSPACE_STORAGE_S3_REGION` defaults to `us-east-1`. Either credential can instead use its `_FILE` setting. The local directory is for a single Core instance and must support hard links.
+
+The S3 adapter requires signed SHA-256 PUT, `CopyObject` that preserves the checksum, and the exact SHA-256 checksum on the subsequent `HeadObject`. The Docker integration test verifies `versity/versitygw:v1.9.0`. A backend that cannot return this proof cannot publish a version. Disable object versioning in the dedicated bucket or configure lifecycle expiration of noncurrent versions. Core deletes objects by key; it does not purge individual object versions. Configure a bucket lifecycle rule to expire `stage-` keys after one day or later, without touching final keys. Core normally deletes staging keys after the upload URL expires; the rule also catches a PUT that finishes after Core's delete. Backends must bound server-side copy completion to less than 24 hours: Core repeats uncertain candidate deletion after one day because a client timeout does not cancel copy processing at the backend.
+
 ## Security, privacy, and transport boundaries
 
 - Treat human, Agent, and Machine credentials as separate authorities. Check Machine dispatch grants separately from principal data and action grants. Recheck current authority and scope at the owning operation; routing hints and artifact links grant no access.

@@ -156,6 +156,15 @@ pub trait QuotaPolicy: Send + Sync + 'static {
         Box::pin(std::future::ready(Ok(())))
     }
 
+    /// Resolve storage limits before taking Workspace locks.
+    fn file_limits<'a>(
+        &'a self,
+        _db: &'a mut PgConnection,
+        _org: Uuid,
+    ) -> AuthorityFuture<'a, crate::files::FileLimits> {
+        Box::pin(std::future::ready(Ok(crate::files::FileLimits::default())))
+    }
+
     /// Resolve limits before any Workspace authority lock is taken.
     fn limits<'a>(
         &'a self,
@@ -410,6 +419,14 @@ impl Authority {
         self.quota.check_write_access(db, org).await
     }
 
+    pub(crate) async fn file_limits(
+        &self,
+        db: &mut PgConnection,
+        org: Uuid,
+    ) -> Result<crate::files::FileLimits> {
+        self.quota.file_limits(db, org).await
+    }
+
     async fn write_limits(&self, db: &mut PgConnection, org: Uuid) -> Result<AuthorityLimits> {
         self.quota.check_write_access(db, org).await?;
         self.quota.limits(db, org).await
@@ -464,7 +481,9 @@ pub(crate) fn visible_workspace_resource(kind: &str, id: &str) -> String {
     format!(
         "(({kind} = 'workspace' AND {id} = $2) OR
         ({kind} = 'project' AND EXISTS (SELECT 1 FROM workspace_projects p
-         WHERE (p.organization_id, p.workspace_id, p.id) = ($1, $2, {id}))))"
+         WHERE (p.organization_id, p.workspace_id, p.id) = ($1, $2, {id}))) OR
+        ({kind} = 'space_file' AND EXISTS (SELECT 1 FROM space_paths f
+         WHERE (f.organization_id, f.workspace_id, f.path_id) = ($1, $2, {id}))))"
     )
 }
 
@@ -514,6 +533,11 @@ async fn create_workspace_rows(
     .bind(default_access)
     .execute(&mut *db)
     .await?;
+    sqlx::query("INSERT INTO workspace_usage (organization_id, workspace_id) VALUES ($1, $2)")
+        .bind(scope.organization_id)
+        .bind(scope.workspace_id)
+        .execute(&mut *db)
+        .await?;
     crate::events::ensure_head(db, scope).await?;
     sqlx::query("INSERT INTO groups (organization_id, workspace_id, id, name) VALUES ($1, $2, $3, 'default')")
         .bind(scope.organization_id).bind(scope.workspace_id).bind(Uuid::new_v4())

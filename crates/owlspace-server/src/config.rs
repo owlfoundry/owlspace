@@ -15,7 +15,93 @@ use owlspace_types::TenancyMode;
 use serde::Deserialize;
 use thiserror::Error;
 
-use crate::{MigrationMode, SchedulerMode, ServerMode};
+use crate::{MigrationMode, SchedulerMode, ServerMode, files::store::ObjectStore};
+
+const STORAGE_KEY: &str = "OWLSPACE_STORAGE_S3_ACCESS_KEY";
+const STORAGE_SECRET: &str = "OWLSPACE_STORAGE_S3_SECRET_KEY";
+
+/// Payload storage for Core. A standalone Gateway never opens this backend.
+#[derive(Clone, Debug)]
+pub enum PayloadStorage {
+    Local(PathBuf),
+    S3(S3Storage),
+}
+
+#[derive(Clone, Debug)]
+pub struct S3Storage {
+    pub endpoint: url::Url,
+    pub bucket: String,
+    pub region: String,
+    pub access_key: SecretSource,
+    pub secret_key: SecretSource,
+}
+
+impl PayloadStorage {
+    fn load(env: &impl Fn(&str) -> Option<OsString>) -> Result<Option<Self>, ConfigError> {
+        let local = env("OWLSPACE_STORAGE_LOCAL_DIR").map(PathBuf::from);
+        let endpoint = parse_env(env, "OWLSPACE_STORAGE_S3_ENDPOINT", url::Url::parse)?;
+        let bucket = env_text(env, "OWLSPACE_STORAGE_S3_BUCKET")?;
+        let region = env_text(env, "OWLSPACE_STORAGE_S3_REGION")?;
+        let access_key = secret_env(
+            env,
+            STORAGE_KEY,
+            &[STORAGE_KEY],
+            &["OWLSPACE_STORAGE_S3_ACCESS_KEY_FILE"],
+        )?;
+        let secret_key = secret_env(
+            env,
+            STORAGE_SECRET,
+            &[STORAGE_SECRET],
+            &["OWLSPACE_STORAGE_S3_SECRET_KEY_FILE"],
+        )?;
+        if endpoint.is_none()
+            && bucket.is_none()
+            && region.is_none()
+            && access_key.is_none()
+            && secret_key.is_none()
+        {
+            return Ok(local.map(Self::Local));
+        }
+        if local.is_some() {
+            return Err(ConfigError::ConflictingSources("OWLSPACE_STORAGE"));
+        }
+        let endpoint = endpoint.ok_or(ConfigError::Missing("OWLSPACE_STORAGE_S3_ENDPOINT"))?;
+        if !matches!(endpoint.scheme(), "http" | "https")
+            || !endpoint.username().is_empty()
+            || endpoint.password().is_some()
+            || endpoint.query().is_some()
+            || endpoint.fragment().is_some()
+        {
+            return Err(ConfigError::InvalidEnv("OWLSPACE_STORAGE_S3_ENDPOINT"));
+        }
+        Ok(Some(Self::S3(S3Storage {
+            endpoint,
+            bucket: bucket.ok_or(ConfigError::Missing("OWLSPACE_STORAGE_S3_BUCKET"))?,
+            region: region.unwrap_or_else(|| "us-east-1".to_owned()),
+            access_key: access_key.ok_or(ConfigError::Missing(STORAGE_KEY))?,
+            secret_key: secret_key.ok_or(ConfigError::Missing(STORAGE_SECRET))?,
+        })))
+    }
+
+    pub(crate) async fn open(self) -> Result<ObjectStore, ConfigError> {
+        match self {
+            Self::Local(root) => {
+                tokio::fs::create_dir_all(&root)
+                    .await
+                    .map_err(|_| ConfigError::PayloadStorage)?;
+                Ok(ObjectStore::Local(root))
+            }
+            Self::S3(s3) => ObjectStore::s3(
+                s3.endpoint,
+                s3.bucket,
+                s3.region,
+                s3.access_key.resolve(STORAGE_KEY)?.expose().to_owned(),
+                s3.secret_key.resolve(STORAGE_SECRET)?.expose().to_owned(),
+            )
+            .map_err(|_| ConfigError::PayloadStorage),
+        }
+    }
+}
 
 pub(crate) const INTERNAL_SHARED_SECRET: &str = "OWLSPACE_INTERNAL_SHARED_SECRET";
 
@@ -374,6 +460,8 @@ pub struct ServerConfig {
     pub public_origin: String,
     /// Mount path for first-run setup and human-facing links.
     pub pwa_base_path: String,
+    /// Optional Core payload store. Use persistent storage for durable file bytes.
+    pub storage: Option<PayloadStorage>,
     /// Optional first-boot local administrator login email.
     pub bootstrap_admin_email: Option<String>,
     /// Optional first-boot local administrator password authority.
@@ -404,6 +492,7 @@ impl Default for ServerConfig {
             auth_local_signup_enabled: false,
             public_origin: "http://localhost:8080".into(),
             pwa_base_path: "/".into(),
+            storage: None,
             bootstrap_admin_email: None,
             bootstrap_admin_password: None,
             owlauth: OwlAuthConfig::default(),
@@ -514,6 +603,9 @@ pub enum ConfigError {
     /// A combined Gateway/Core process owns its scheduler in-process.
     #[error("external scheduling requires --mode core; --mode all uses the internal scheduler")]
     ExternalSchedulerRequiresCore,
+    /// Configured storage could not be initialized.
+    #[error("could not initialize the configured payload store")]
+    PayloadStorage,
 }
 
 impl ServerConfig {
@@ -568,6 +660,9 @@ impl ServerConfig {
         config.pwa_base_path = env_text(&env, "OWLSPACE_PWA_BASE_PATH")?
             .or(file.pwa_base_path)
             .unwrap_or(config.pwa_base_path);
+        if config.mode != ServerMode::Gateway {
+            config.storage = PayloadStorage::load(&env)?;
+        }
         if config.mode != ServerMode::Gateway && config.auth_local_password_enabled {
             config.bootstrap_admin_email = env_text(&env, "OWLSPACE_BOOTSTRAP_ADMIN_EMAIL")?;
             config.bootstrap_admin_password = secret_env(

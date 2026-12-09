@@ -182,6 +182,15 @@ pub(super) async fn read<'a>(
     session: &VerifiedSession,
     scope: WorkspaceScope,
 ) -> Result<(Transaction<'a, Postgres>, WorkspaceAdmission)> {
+    read_action(service, session, scope, WorkspaceAction::Read).await
+}
+
+pub(super) async fn read_action<'a>(
+    service: &'a AuthService,
+    session: &VerifiedSession,
+    scope: WorkspaceScope,
+    action: WorkspaceAction,
+) -> Result<(Transaction<'a, Postgres>, WorkspaceAdmission)> {
     let mut tx = service.begin_read().await?;
     let caller = service.recheck_caller(&mut tx, session, None).await?;
     let admission = service
@@ -189,7 +198,7 @@ pub(super) async fn read<'a>(
         .authorizer()
         .workspace_admission(&mut tx, caller, scope)
         .await?;
-    admission.authorize(caller.account_id, WorkspaceAction::Read)?;
+    admission.authorize(caller.account_id, action)?;
     Ok((tx, admission))
 }
 

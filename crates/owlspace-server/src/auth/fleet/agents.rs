@@ -15,7 +15,7 @@ use crate::{
     },
 };
 
-pub(super) const AGENT_PREFIX: &str = "owls_agent_";
+pub(in crate::auth) const AGENT_PREFIX: &str = "owls_agent_";
 pub(super) const LOCAL_PURPOSES: &[DeliveryPurpose] = &[
     DeliveryPurpose::Work,
     DeliveryPurpose::Attention,
@@ -316,6 +316,38 @@ impl AuthService {
         };
         self.check_agent(tx, bearer, scope, action, required, None)
             .await
+    }
+
+    pub(crate) async fn file_agent_identity(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        bearer: &str,
+        scope: WorkspaceScope,
+        action: WorkspaceAction,
+    ) -> Result<AgentAuthority> {
+        let row = load_agent(tx, scope, &Secret::parse(bearer, AGENT_PREFIX)?).await?;
+        let required = match action {
+            WorkspaceAction::Read | WorkspaceAction::FileRead => AgentPermission::Read,
+            WorkspaceAction::FileWrite => AgentPermission::Write,
+            _ => return Err(denied()),
+        };
+        self.authority
+            .authorizer()
+            .agent_owner(tx, scope, row.owner_account_id, action)
+            .await?;
+        if !row
+            .permissions
+            .iter()
+            .any(|grant| grant == permission(required))
+        {
+            return Err(denied());
+        }
+        Ok(AgentAuthority {
+            agent_id: row.id,
+            principal_id: row.id,
+            machine_id: row.machine_id,
+            owner_account_id: row.owner_account_id,
+        })
     }
 
     /// Authorize Agent dispatch through both the Agent and its owner's current fleet grants.

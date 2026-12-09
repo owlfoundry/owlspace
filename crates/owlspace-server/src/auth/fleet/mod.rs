@@ -1,9 +1,9 @@
 //! Fleet operations share human session admission without sharing credential authority.
 
-mod agents;
+pub(super) mod agents;
 mod bindings;
 mod enrollment;
-mod http;
+pub(super) mod http;
 mod projects;
 
 use owlspace_types::fleet::MachineKind;

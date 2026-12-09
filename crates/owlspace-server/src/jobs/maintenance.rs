@@ -1,7 +1,17 @@
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use crate::{events, inbox};
+use crate::{events, files::SpaceFiles, inbox};
+
+pub(super) async fn files(files: &SpaceFiles) -> u64 {
+    match files.maintain_files().await {
+        Ok(processed) => processed,
+        Err(error) => {
+            tracing::warn!(%error, "file accounting maintenance failed");
+            0
+        }
+    }
+}
 
 // Each batch commits independently. These rows are already ineligible at the authentication
 // or replay boundary; pruning only releases storage and never takes authority locks.

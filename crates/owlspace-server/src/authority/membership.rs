@@ -256,6 +256,7 @@ impl Authority {
                     WHERE (organization_id, workspace_id) = ($1, $2) AND kick_requested_at IS NULL")
                     .bind(scope.organization_id).bind(scope.workspace_id).execute(&mut **tx).await?;
                 super::bump_workspace_bindings(tx, scope).await?;
+                crate::files::gc::retire_deleted_workspace(tx, scope).await?;
             }
             audit(
                 tx,

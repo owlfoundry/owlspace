@@ -201,7 +201,7 @@ impl AuthService {
         self.recheck_caller(tx, session, proof).await
     }
 
-    pub(super) async fn recheck_caller(
+    pub(crate) async fn recheck_caller(
         &self,
         db: &mut PgConnection,
         session: &VerifiedSession,

@@ -44,6 +44,8 @@ pub enum WorkspaceAction {
     Discover,
     Read,
     Write,
+    FileRead,
+    FileWrite,
     AutomationWrite,
     FleetCleanup,
     ManageMembers,
@@ -277,6 +279,7 @@ impl WorkspaceAdmission {
             && matches!(
                 action,
                 WorkspaceAction::Write
+                    | WorkspaceAction::FileWrite
                     | WorkspaceAction::AutomationWrite
                     | WorkspaceAction::MintInvite(_)
             )
@@ -299,9 +302,10 @@ impl WorkspaceAdmission {
                 effective
             };
             match action {
-                WorkspaceAction::Discover | WorkspaceAction::Read
+                WorkspaceAction::Discover | WorkspaceAction::Read | WorkspaceAction::FileRead
                     if effective >= DefaultAccess::Read => {}
                 WorkspaceAction::Write
+                | WorkspaceAction::FileWrite
                 | WorkspaceAction::AutomationWrite
                 | WorkspaceAction::FleetCleanup
                     if effective == DefaultAccess::Write => {}
