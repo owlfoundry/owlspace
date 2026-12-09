@@ -43,7 +43,7 @@ Organization owners and admins manage Workspace creation, archiving, deletion, a
 
 - **Zero seats, unlimited count:** Billable Organization seat checks (`QuotaPolicy`) count only active `organization_members` with `role IN ('owner', 'admin', 'member')`. Organization `viewer` memberships consume zero seats and have no seat cap.
 - **Role ceiling across layers:** An Organization `viewer` may only hold Workspace role `viewer` within that Organization and cannot enroll or own Organization Machines or register Agents. A direct Workspace `member` or `admin` assignment or a billable Workspace invite upgrades an Organization `viewer` to Organization `member` atomically under the seat limit. Demoting a billable role to Organization `viewer` atomically demotes their Workspace memberships to `viewer` and fences write-scoped credentials and Machine ownership.
-- **Strictly read-only ceiling:** An Organization `viewer`, or a Workspace `viewer` without Organization administrative authority, is hard-capped to read actions only (viewing authorized Workspaces, Boards, Columns, Cards, comments, activity, Space Files downloads, live Browser invalidation WS, and managing the viewer's own inbox read state/preferences). No fleet grant or delegated credential scope can grant a `viewer` write actions (including Card comments or Blocking Gate resolution), Machine dispatch authority, or administrative access.
+- **Strictly read-only ceiling:** An Organization `viewer`, or a Workspace `viewer` without Organization administrative authority, is hard-capped to read actions only (viewing authorized Workspaces, Boards, Columns, Cards, comments, activity, authorized public and private Channels, authorized file downloads, live Browser invalidation WS, and managing the viewer's own Channel and inbox read state and preferences). No fleet grant or delegated credential scope can grant a `viewer` write actions (including Card comments or Blocking Gate resolution), Machine dispatch authority, or administrative access.
 
 ### Role- and seat-bounded invite links
 
@@ -91,9 +91,25 @@ Store high-entropy Machine and Agent credentials as hashed verifiers with lookup
 
 Explicit revocation advances `credential_version`, fences old operations, and enqueues kicks for affected WS carriers. Detaching a Workspace removes dispatch authority and durably kicks its carrier. Local harnesses use the OS user's permissions; Core enforces RBAC and credential scope. Keep credentials out of URLs, logs, browser storage, and events.
 
+### Channel and DM authority
+
+Channels reuse `WorkspaceAction` and `DispatchAction`. Channel roles narrow participation within Workspace authority; they cannot bypass a Workspace grant, a `viewer` ceiling, or an Agent's owner ceiling.
+
+- **Public:** Any principal with Workspace read access can discover and read. Workspace writers can post under `all_members`; only managers can post under `managers_only`.
+- **Private:** A caller needs current Workspace read authority and explicit Channel membership, except that Workspace admins and Organization owners or admins can discover, read, and manage all public and private Channels without joining. Under `all_members`, authorized members and managers with Workspace write access can post. Under `managers_only`, only managers with Workspace write access can post. An invited `viewer` remains read-only.
+- **DM:** Only the bound human account above the `viewer` ceiling and the bound Agent can read, each under current Workspace read authority. Administrator roles and Machine ownership grant no DM access. DM exchange requires the human's active Workspace write authority and `DispatchAction` to a live, attached target with read authority. An Agent reply also requires the target's own write authority. The human can reset context while exchange is enabled. Loss of governing authority leaves retained history under current read rules.
+
+Workspace administrators set public and private Channel creation policies independently to `members_and_admins` (default) or `admins_only`. Eligible human Workspace writers can create under `members_and_admins`; `admins_only` requires Workspace management authority. A `viewer` cannot create, post, or open a DM. The human creator is a `manager`.
+
+Explicit `channel_members` roles are `manager` and `member`. A manager changes settings, topic, instructions, project, Loop Guard overrides, and `posting_policy`; manages human and Agent membership; archives the Channel; and can convert an eligible public Channel to private. Workspace admins and Organization owners or admins have manager authority on both kinds. A member can read, post under the current policy and Workspace authority, or leave. `posting_policy` defaults to `all_members`.
+
+An explicit Agent mention requires the actor's `DispatchAction(machine_id, agent_id)` and the target Agent's live read authority. For a private Channel, an authorized manager with that dispatch grant must explicitly add the Agent before it can read, download attachments, or be woken. Agents cannot self-join private Channels. Apply these checks equally to local and managed Agents, at admission and on subsequent use. On conversion to private, only explicit members and administrators retain access; recheck pending wakeups under the new policy.
+
+Apply current Channel authority to discovery, history, unread state, Card link projections, notifications, and Chat Files. A caller without authority receives no private Channel or DM identifiers or content.
+
 ### Local Machine project authority
 
-The Machine publishes its current list of local directories found by the daemon or added by the Owner. Return directory names and paths under the current Workspace and fleet read authority for that attached Machine. Workspace, Board, and Card configuration follows normal write authority and explicit per-Machine mappings require dispatch authority. Paths establish routing only; both permission planes remain in force. See [project directory reporting and mapping](09-http-ws-cli-and-mcp-contracts.md#local-project-directory-reporting-and-mapping).
+The Machine publishes its current list of local directories found by the daemon or added by the Owner. Return directory names and paths under the current Workspace and fleet read authority for that attached Machine. Workspace, Board, Card, and Channel configuration follows the owning resource's write authority and explicit per-Machine mappings require dispatch authority. Paths establish routing only; both permission planes remain in force. See [project directory reporting and mapping](09-http-ws-cli-and-mcp-contracts.md#local-project-directory-reporting-and-mapping).
 
 ## Scoped PATs and exchange codes
 

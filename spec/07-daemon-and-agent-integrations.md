@@ -33,9 +33,13 @@ The [upgrade contract](cli/installation-and-upgrades.md#self-upgrade-and-migrati
 
 Use the [runtime adapter contract](cli/runtime-adapters.md#protocol-tiers-and-evidence) for managed subprocess, app-server, ACP, PTY, and custom `exec` drivers. Both Machine kinds use Core delivery and claim fences; [local recovery](cli/delivery-and-recovery.md) owns the daemon receipt ledger and runtime reconciliation.
 
+## Native thread bindings
+
+Each executor owns its bindings and durable receipt ledger. Within its Machine and Organization it binds `(workspace_id, scope_id, agent_id)` to the selected adapter, exact native thread, and resolved project directory. `scope_id` is a typed Card or Channel ID. For Channels and DMs the full binding key is `(workspace_id, channel_id, agent_id, thread_epoch)`. Resume only a matching binding. Rebuild a missing or unusable binding, lost state, or changed adapter or project from currently authorized input. Harness-native compaction preserves continuity within a thread. Advancing the Channel's epoch starts a fresh native thread without deleting the timeline.
+
 ## Card thread binding and active updates
 
-Each executor owns its binding and durable receipt. Within its Machine and Organization it binds `(workspace_id, card_id, agent_id)` to the selected adapter, exact native thread, and resolved project directory. Check that binding before resume. A missing or unusable thread, changed adapter or project, or lost executor state starts a fresh thread from bounded, currently authorized Card state. Changing the workflow category alone does not require a new thread.
+Changing the Card's workflow category alone does not require a new thread.
 
 Verify stop before replaying uncertain input, reusing an unresolved session, or replacing an invocation under the same claim. A new work claim can use a fresh thread when the old one remains unresolved; the old claim is fenced by Core. Reconnect and Card reopen do not transfer the binding or renew a claim. A stateless executor assembles bounded current input for every invocation.
 
@@ -50,13 +54,19 @@ Record the attention delivery and its outcome separately from the work claim. If
 
 An independent attention turn completes its own lease with its outcome. Failure to incorporate settles only the attention lease; if an interrupted work invocation cannot be resumed, report its disposition separately under the current work fence and normal work failure rules. Unreachable executors leave remaining leases to Core expiry. An uncertain stop does not authorize a replacement invocation; a Core fence cannot undo external effects.
 
+## Channel and DM turns
+
+Use the [incremental Channel input](05-event-bus-wakeup-and-loop-guard.md#channel-and-dm-attention) assembled by Core. The native thread is private to its binding and its `scope_id`; a Channel intake or project mapping does not grant access to a different Channel, DM, or Card. Read further history only through authorized CLI or MCP operations. Serialize claim, launch, and first input submission or steering per `(workspace_id, channel_id, agent_id)`, including the interval before a new turn starts. Before first input, check the claimed epoch against current Channel state; settle a stale claim without launching or steering. An already active turn can finish after reset, but its thread never receives new-epoch input. Posts to that Channel from the turn carry its claimed epoch. Submit claimed DM ranges in Channel order. Different bindings can use independent runtime capacity.
+
+For a matching active Channel or DM turn, prefer verified live steer. Submit a stable input ID and complete the separate attention delivery only when the adapter confirms incorporation. If live steer is unavailable or the active turn uses a previous epoch, keep later input pending without claiming it until the active turn finishes, and coalesce compatible pending messages before dispatch. If an attempted steer confirms non-incorporation, allow the active turn to finish and retain the already claimed input for the next turn under its current lease. A Channel or DM wakeup never interrupts its active reply. Reconcile an uncertain offer before retry or launch, and apply the current claim and authority fences before first input. Settle expired or superseded leases without replaying uncertain effects.
+
 ## Runtime integration
 
 [Runtime adapters](cli/runtime-adapters.md) bind a runtime selected by the local operator to the authorized Agent. Capabilities determine how the executor supplies input and observes completion. The runtime retains its own tools, credentials, and approvals.
 
 ### Embedded thin Skill and managed files
 
-The binary embeds a canonical thin `SKILL.md` from `skills/`, describing OwlSpace coordination and pointing to installed help, authorized instructions, and user documentation. Agents read Workspace and Board `instructions` and Space Files directly. The [managed asset contract](cli/runtime-adapters.md#managed-assets-and-drift) governs Skill file copy, SHA-256 drift detection, sync, and uninstall.
+The binary embeds a canonical thin `SKILL.md` from `skills/`, describing OwlSpace coordination and pointing to installed help, authorized instructions, and user documentation. Agents read authorized Workspace, Board, and Channel `instructions` and Space Files directly. The [managed asset contract](cli/runtime-adapters.md#managed-assets-and-drift) governs Skill file copy, SHA-256 drift detection, sync, and uninstall.
 
 ### Per-agent hooks
 
