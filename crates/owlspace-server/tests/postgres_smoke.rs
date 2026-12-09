@@ -24,14 +24,14 @@ use owlspace_server::{
 use owlspace_types::{ApiCapability, DeploymentNotice, ExtensionSurface, SurfaceScope};
 use serde_json::{Value, json};
 use sqlx::{
-    ConnectOptions, Connection, PgConnection, PgPool, SqlStr,
+    AssertSqlSafe, ConnectOptions, Connection, PgConnection, PgPool, SqlStr,
     migrate::{Migration, MigrationType, Migrator},
     postgres::{PgConnectOptions, PgPoolOptions},
 };
 use tower::ServiceExt;
 
 mod common;
-use common::postgres;
+use common::postgres_empty;
 
 fn inline(url: &str) -> SecretSource {
     SecretSource::Inline(SecretValue::new(url.to_owned()))
@@ -39,11 +39,12 @@ fn inline(url: &str) -> SecretSource {
 
 #[tokio::test]
 async fn core_migrations_serialize_and_verify_read_only_against_postgresql_17() {
-    let Some((_container, url, admin)) = postgres().await else {
+    let Some((mut db, url, admin)) = postgres_empty().await else {
         return;
     };
     let direct = inline(&url);
-    let (reader, _) = read_only_pool(&url, &admin).await;
+    let role = db.new_reader_role();
+    let (reader, _) = read_only_pool(&url, &admin, &role).await;
     assert!(matches!(
         migrations::verify(&reader).await,
         Err(MigrationError::MissingHistory)
@@ -62,7 +63,8 @@ async fn core_migrations_serialize_and_verify_read_only_against_postgresql_17() 
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             let waiting: i64 = sqlx::query_scalar(
-                "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted",
+                "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted
+                  AND database = (SELECT oid FROM pg_database WHERE datname = current_database())",
             )
             .fetch_one(&admin)
             .await
@@ -81,12 +83,12 @@ async fn core_migrations_serialize_and_verify_read_only_against_postgresql_17() 
     one.unwrap();
     two.unwrap();
     assert_baseline(&admin).await;
-    assert_read_only_verify_policy(&admin, &reader).await;
+    assert_read_only_verify_policy(&admin, &reader, &role).await;
 }
 
 #[tokio::test]
 async fn appended_migration_preserves_core_history_for_rolling_verification() {
-    let Some((_container, url, admin)) = postgres().await else {
+    let Some((_db, url, admin)) = postgres_empty().await else {
         return;
     };
     migrations::apply(&inline(&url)).await.unwrap();
@@ -122,7 +124,7 @@ async fn appended_migration_preserves_core_history_for_rolling_verification() {
 
 #[tokio::test]
 async fn migrate_only_needs_only_the_direct_secret_and_exits() {
-    let Some((_container, url, admin)) = postgres().await else {
+    let Some((_db, url, admin)) = postgres_empty().await else {
         return;
     };
     let directory = tempfile::tempdir().unwrap();
@@ -158,10 +160,11 @@ async fn migrate_only_needs_only_the_direct_secret_and_exits() {
 
 #[tokio::test]
 async fn core_builder_verifies_schema_and_keeps_browser_extensions_out_of_machine_discovery() {
-    let Some((_container, url, admin)) = postgres().await else {
+    let Some((mut db, url, admin)) = postgres_empty().await else {
         return;
     };
-    let (_, runtime_url) = read_only_pool(&url, &admin).await;
+    let role = db.new_reader_role();
+    let (_, runtime_url) = read_only_pool(&url, &admin, &role).await;
     let mut config = ServerConfig {
         mode: ServerMode::Core,
         auth_local_password_enabled: false,
@@ -195,7 +198,7 @@ async fn core_builder_verifies_schema_and_keeps_browser_extensions_out_of_machin
     // Bootstrap a fresh database before granting the read-only role access to the history.
     // Then exercise apply startup against the same history and separate serving role.
     migrations::apply(&inline(&url)).await.unwrap();
-    grant_history(&admin).await;
+    grant_history(&admin, &role).await;
     let ready = Arc::new(AtomicBool::new(false));
     let app = ServerBuilder::multi_organization(config)
         .with_readiness_check(ExtensionReady(Arc::clone(&ready)))
@@ -284,13 +287,20 @@ fn baseline_version() -> i64 {
         .version
 }
 
-async fn read_only_pool(url: &str, admin: &PgPool) -> (PgPool, String) {
-    sqlx::raw_sql("CREATE ROLE owlspace_reader LOGIN PASSWORD 'reader'; ALTER ROLE owlspace_reader SET default_transaction_read_only = on; ALTER ROLE owlspace_reader SET bytea_output = escape")
-        .execute(admin).await.unwrap();
+async fn read_only_pool(url: &str, admin: &PgPool, role: &str) -> (PgPool, String) {
+    // The test database guard generates this identifier from a UUID.
+    sqlx::raw_sql(AssertSqlSafe(format!(
+        "CREATE ROLE {role} LOGIN PASSWORD 'reader';
+         ALTER ROLE {role} SET default_transaction_read_only = on;
+         ALTER ROLE {role} SET bytea_output = escape"
+    )))
+    .execute(admin)
+    .await
+    .unwrap();
     let options = url
         .parse::<PgConnectOptions>()
         .unwrap()
-        .username("owlspace_reader")
+        .username(role)
         .password("reader");
     let reader = PgPoolOptions::new()
         .max_connections(2)
@@ -300,15 +310,17 @@ async fn read_only_pool(url: &str, admin: &PgPool) -> (PgPool, String) {
     (reader, options.to_url_lossy().into())
 }
 
-async fn grant_history(admin: &PgPool) {
-    sqlx::query("GRANT SELECT ON _sqlx_migrations TO owlspace_reader")
-        .execute(admin)
-        .await
-        .unwrap();
+async fn grant_history(admin: &PgPool, role: &str) {
+    sqlx::raw_sql(AssertSqlSafe(format!(
+        "GRANT SELECT ON _sqlx_migrations TO {role}"
+    )))
+    .execute(admin)
+    .await
+    .unwrap();
 }
 
-async fn assert_read_only_verify_policy(admin: &PgPool, reader: &PgPool) {
-    grant_history(admin).await;
+async fn assert_read_only_verify_policy(admin: &PgPool, reader: &PgPool, role: &str) {
+    grant_history(admin, role).await;
     migrations::verify(reader)
         .await
         .expect("the runtime role can verify despite read-only PostgreSQL transactions");

@@ -10,6 +10,8 @@ on:
       - "rustfmt.toml"
       - "clippy.toml"
       - "deny.toml"
+      - "Makefile"
+      - "scripts/test-postgres.sh"
       - "crates/**"
       - "deploy/cloudflare/worker/**"
       - ".github/workflows/rust.yml"
@@ -22,6 +24,8 @@ on:
       - "rustfmt.toml"
       - "clippy.toml"
       - "deny.toml"
+      - "Makefile"
+      - "scripts/test-postgres.sh"
       - "crates/**"
       - "deploy/cloudflare/worker/**"
       - ".github/workflows/rust.yml"
@@ -29,7 +33,6 @@ on:
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
-  OWLSPACE_REQUIRE_DOCKER: "1"
 
 permissions:
   contents: read
@@ -44,6 +47,24 @@ jobs:
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    services:
+      postgres:
+        image: postgres:17-bookworm
+        env:
+          POSTGRES_USER: owlspace
+          POSTGRES_HOST_AUTH_METHOD: trust
+          # PG17 initdb -c writes these settings to postgresql.conf.
+          POSTGRES_INITDB_ARGS: >-
+            --no-sync -c fsync=off -c synchronous_commit=off -c full_page_writes=off
+            -c wal_level=minimal -c max_wal_senders=0 -c track_counts=off
+            -c autovacuum=off -c max_connections=300
+        ports:
+          - 127.0.0.1::5432
+        options: >-
+          --tmpfs /var/lib/postgresql/data
+          --health-cmd "pg_isready -h 127.0.0.1 -U owlspace -d postgres"
+          --health-interval 1s
+          --health-retries 15
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -55,11 +76,16 @@ jobs:
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: owlspace-ci-linux-amd64
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Check formatting and Clippy
         run: make rust-check
 
       - name: Run workspace and PostgreSQL 17 integration tests
+        env:
+          OWLSPACE_TEST_POSTGRES_URL: postgres://owlspace@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/postgres
         run: make test-pg
 
       - name: Set up Node.js for OpenAPI contract verification
@@ -67,8 +93,20 @@ jobs:
         with:
           node-version: "24"
 
-      - name: Install pnpm
-        run: npm install --global pnpm@11.20.0
+      # Both packages use the default pnpm store.
+      - name: Enable Corepack pnpm and locate its store
+        id: pnpm
+        working-directory: crates/owlspace-server/web
+        run: |
+          corepack enable pnpm
+          store=$(pnpm store path --silent)
+          printf 'store=%s\n' "$store" >> "$GITHUB_OUTPUT"
+
+      - name: Cache pnpm store
+        uses: actions/cache@v6
+        with:
+          path: ${{ steps.pnpm.outputs.store }}
+          key: pnpm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('crates/owlspace-server/web/pnpm-lock.yaml', 'deploy/cloudflare/worker/pnpm-lock.yaml') }}
 
       - name: Verify generated TypeScript contracts
         run: |

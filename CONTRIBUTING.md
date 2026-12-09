@@ -12,7 +12,7 @@ Report vulnerabilities privately using [SECURITY.md](SECURITY.md). Follow the [c
 
 ## Local validation
 
-Install [Rust](https://rustup.rs/) (pinned by `rust-toolchain.toml`), Node.js 24 with `pnpm@11.20.0`, [pre-commit](https://pre-commit.com/#install), and Docker. Run `make install` once to install Git hooks and fetch locked Rust and Node dependencies.
+Install [Rust](https://rustup.rs/) (pinned by `rust-toolchain.toml`), Node.js 24, [pre-commit](https://pre-commit.com/#install), and Docker. Run `corepack enable pnpm` to use the pnpm version pinned in each Node package's `package.json`. Run `make install` once to install Git hooks and fetch locked Rust and Node dependencies.
 
 | Command                 | Purpose                                                                                            |
 | ----------------------- | -------------------------------------------------------------------------------------------------- |
@@ -26,7 +26,7 @@ Install [Rust](https://rustup.rs/) (pinned by `rust-toolchain.toml`), Node.js 24
 | `make docker-build`     | Build the local `owlspace-server` Docker image and run the PostgreSQL 17 smoke test.               |
 | `make rust-check`       | Run `cargo fmt --check` and `cargo clippy --all-targets --all-features -D warnings`.               |
 | `make rust-test`        | Run Rust workspace unit and integration tests (Docker PostgreSQL optional).                        |
-| `make test-pg`          | Run Rust workspace tests with Docker PostgreSQL 17 required.                                       |
+| `make test-pg`          | Run Rust workspace tests against one required PostgreSQL 17 instance.                              |
 | `make contracts`        | Export OpenAPI 3.1 contracts and regenerate `web/` and `worker/` TypeScript types.                 |
 | `make contracts-check`  | Export OpenAPI 3.1 contracts and fail on TypeScript contract drift.                                |
 | `make deny`             | Run `cargo-deny` advisory, license, ban, and source checks (requires `cargo-deny`).                |
@@ -37,6 +37,8 @@ Install [Rust](https://rustup.rs/) (pinned by `rust-toolchain.toml`), Node.js 24
 | `make site-build`       | Build `site/` and dry-run validate the Cloudflare Worker bundle.                                   |
 | `make dev-up`           | Start local PostgreSQL 17 (`dev/compose.yml`; override `OWLSPACE_DEV_POSTGRES_PORT` per worktree). |
 | `make check`            | Run all local repository, workflow, script, Rust lint, contract, PWA, Worker, and site checks.     |
+
+`make test-pg` starts a disposable PostgreSQL 17 container unless `OWLSPACE_TEST_POSTGRES_URL` points to an existing test instance. Use a dedicated instance and a PostgreSQL superuser: the suite creates test databases, roles, and a shared `owlspace_template` database. Recreate the test instance when switching to a different set of migrations.
 
 Run `make gateway-contract-test` to exercise the Rust Gateway and local Wrangler against the same Core fixture.
 

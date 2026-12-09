@@ -14,7 +14,7 @@ use browser::{
     BROWSER, Browser, PASSWORD, build, call, expect, login, registration, secret, session,
 };
 use owlspace_server::{
-    CORE_MIGRATOR, NEXT_WAKE_AT_HEADER, ServerConfig, ServerMode,
+    NEXT_WAKE_AT_HEADER, ServerConfig, ServerMode,
     auth::{AuthError, AuthService, ManagedAgentRegistration},
     authority::{
         Authority, AuthorityError, DefaultAccess, DispatchAction, GroupChange, HumanCaller,
@@ -47,7 +47,6 @@ async fn fixture(url: String, pool: &PgPool) -> Fixture {
 }
 
 async fn fleet_fixture(url: String, pool: &PgPool, gateway_url: String) -> Fixture {
-    CORE_MIGRATOR.run(pool).await.unwrap();
     let (app, auth) = build(ServerConfig {
         mode: ServerMode::Core,
         gateway_url: Some(gateway_url),
@@ -258,7 +257,7 @@ async fn additional_workspace(f: &Fixture, name: &str, access: DefaultAccess) ->
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
 async fn enrollment_is_single_use_and_recoverable_by_machine_id() {
-    let Some((_pg, url, pool)) = common::postgres().await else {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
         return;
     };
     let f = fixture(url, &pool).await;
@@ -466,7 +465,7 @@ async fn enrollment_is_single_use_and_recoverable_by_machine_id() {
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
 async fn agents_are_scoped_and_old_credentials_stay_revoked() {
-    let Some((_pg, url, pool)) = common::postgres().await else {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
         return;
     };
     let f = fixture(url, &pool).await;
@@ -794,7 +793,7 @@ async fn admit_dispatch(
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
 async fn dispatch_grants_follow_live_policy_and_agent_authority_intersects_owner() {
-    let Some((_pg, url, pool)) = common::postgres().await else {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
         return;
     };
     let f = fixture(url, &pool).await;
@@ -1183,7 +1182,7 @@ async fn dispatch_grants_follow_live_policy_and_agent_authority_intersects_owner
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
 async fn binding_changes_coalesce_and_project_paths_stay_machine_scoped() {
-    let Some((_pg, url, pool)) = common::postgres().await else {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
         return;
     };
     let f = fixture(url, &pool).await;
@@ -1396,7 +1395,7 @@ async fn binding_changes_coalesce_and_project_paths_stay_machine_scoped() {
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
 async fn owner_losing_private_workspace_access_retires_the_binding_and_advances_version() {
-    let Some((_pg, url, pool)) = common::postgres().await else {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
         return;
     };
     let f = fixture(url, &pool).await;
@@ -1641,7 +1640,7 @@ async fn create_agent_group(f: &Fixture, scope: WorkspaceScope, agent: Uuid) -> 
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
 async fn open_workspace_org_member_can_use_fleet_without_a_local_member_row() {
-    let Some((_pg, url, pool)) = common::postgres().await else {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
         return;
     };
     let f = fixture(url, &pool).await;
@@ -1948,7 +1947,7 @@ async fn open_workspace_org_member_can_use_fleet_without_a_local_member_row() {
 
 #[tokio::test]
 async fn org_admin_can_use_agent_authority_in_a_private_workspace_without_local_membership() {
-    let Some((_pg, url, pool)) = common::postgres().await else {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
         return;
     };
     let f = fixture(url, &pool).await;
@@ -2014,7 +2013,7 @@ async fn fleet_reads_do_not_wait_for_row_locks_and_machine_writes_do_not_lock_th
     use std::time::Duration;
     use tokio::time::timeout;
 
-    let Some((_pg, url, pool)) = common::postgres().await else {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
         return;
     };
     let f = fixture(url, &pool).await;

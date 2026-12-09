@@ -13,7 +13,7 @@ use axum::{
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as B64};
 use owlspace_server::{
     NEXT_WAKE_AT_HEADER, ServerBuilder, ServerConfig, ServerMode, authority::WorkspaceScope,
-    config::OwlAuthConfig, migrations,
+    config::OwlAuthConfig,
 };
 use ring::{
     hmac,
@@ -330,11 +330,10 @@ fn config(provider: &Provider, db: owlspace_server::config::SecretSource) -> Ser
 
 #[tokio::test]
 async fn first_multi_organization_login_creates_one_invitable_team() {
-    let Some((_pg, url, pool)) = common::postgres().await else {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
         return;
     };
     let db = secret(&url);
-    migrations::apply(&db).await.unwrap();
     let (provider, server) = mock().await;
     let app = ServerBuilder::multi_organization(config(&provider, db))
         .build()
@@ -430,11 +429,10 @@ async fn refresh_carrier_deadlines(
     reason = "follow one carrier through refresh success and another through a lost refresh"
 )]
 async fn browser_carriers_follow_owlauth_refresh_deadlines() {
-    let Some((_pg, url, pool)) = common::postgres().await else {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
         return;
     };
     let db = secret(&url);
-    migrations::apply(&db).await.unwrap();
     let (provider, server) = mock().await;
     let cfg = ServerConfig {
         mode: ServerMode::Core,
@@ -548,11 +546,10 @@ async fn browser_carriers_follow_owlauth_refresh_deadlines() {
     reason = "follow one bound identity through login, refresh, webhook revocation and recovery"
 )]
 async fn jwks_handoff_live_step_up_fenced_refresh_webhooks_and_operator_recovery() {
-    let Some((_pg, url, pool)) = common::postgres().await else {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
         return;
     };
     let db = secret(&url);
-    migrations::apply(&db).await.unwrap();
     let (provider, server) = mock().await;
     let (app, _) = build(config(&provider, db)).await;
     let denied = crate::browser::request(

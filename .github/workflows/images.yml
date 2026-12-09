@@ -25,7 +25,7 @@ permissions:
 
 concurrency:
   group: dev-images-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 jobs:
   build-linux-binary:

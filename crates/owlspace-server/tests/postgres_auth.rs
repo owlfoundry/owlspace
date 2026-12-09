@@ -19,7 +19,6 @@ use owlspace_server::{
         WorkspaceAction, WorkspaceRole, WorkspaceScope,
     },
     config::SecretSource,
-    migrations,
 };
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -76,11 +75,10 @@ async fn password_confirmation(app: &Router, user: &Browser, password: &str) {
 
 #[tokio::test]
 async fn startup_bootstraps_from_password_file_and_never_reads_it_again() {
-    let Some((_pg, url, pool)) = common::postgres().await else {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
         return;
     };
     let db = secret(url);
-    migrations::apply(&db).await.unwrap();
     let file = tempfile::NamedTempFile::new().unwrap();
     std::fs::write(file.path(), format!("{PASSWORD}\n")).unwrap();
     let config = ServerConfig {
@@ -123,11 +121,10 @@ async fn startup_bootstraps_from_password_file_and_never_reads_it_again() {
     reason = "exercise a single local deployment through onboarding and recovery"
 )]
 async fn setup_invite_and_password_lifecycle() {
-    let Some((_pg, url, pool)) = common::postgres().await else {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
         return;
     };
     let db = secret(url);
-    migrations::apply(&db).await.unwrap();
     let (app, auth) = build(ServerConfig {
         database_url: Some(db),
         ..ServerConfig::default()
@@ -352,11 +349,10 @@ async fn pat_admission(
     reason = "follow one account and its issued credentials through their full lifecycle"
 )]
 async fn scoped_credentials_exchange_once_and_revoke_under_live_authority() {
-    let Some((_pg, url, pool)) = common::postgres().await else {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
         return;
     };
     let db = secret(url);
-    migrations::apply(&db).await.unwrap();
     let config = ServerConfig {
         database_url: Some(db),
         auth_local_signup_enabled: true,
@@ -821,11 +817,10 @@ async fn anonymous_writes_require_exact_origin_and_limit_only_the_trusted_peer()
     use std::net::SocketAddr;
     use tower::ServiceExt;
 
-    let Some((_pg, url, _pool)) = common::postgres().await else {
+    let Some((_db, url, _pool)) = common::postgres_migrated().await else {
         return;
     };
     let db = secret(url);
-    migrations::apply(&db).await.unwrap();
     let (app, _) = build(ServerConfig {
         database_url: Some(db),
         bootstrap_admin_email: Some("owner@example.test".into()),
@@ -886,11 +881,10 @@ async fn anonymous_writes_require_exact_origin_and_limit_only_the_trusted_peer()
 
 #[tokio::test]
 async fn expired_credentials_invite_and_idempotency_are_rejected_before_pruning() {
-    let Some((_pg, url, pool)) = common::postgres().await else {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
         return;
     };
     let db = secret(url);
-    migrations::apply(&db).await.unwrap();
     let (app, auth) = build(ServerConfig {
         database_url: Some(db),
         bootstrap_admin_email: Some("owner@example.test".into()),
