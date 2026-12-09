@@ -1,12 +1,8 @@
 #![allow(clippy::missing_panics_doc)]
 
-#[allow(dead_code)]
-#[path = "common/auth.rs"]
-mod browser;
-mod common;
-#[path = "common/files_http.rs"]
 mod files_http;
 
+use crate::common::{self, auth as browser};
 use axum::http::{Method, StatusCode};
 use owlspace_server::{
     ServerBuilder, ServerConfig,

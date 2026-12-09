@@ -1,9 +1,6 @@
-#[path = "common/auth.rs"]
-mod browser;
-mod common;
-#[path = "common/fleet_gateway.rs"]
 mod gateway;
 
+use crate::common::{self, auth as browser};
 use axum::{
     Router,
     body::Body,
