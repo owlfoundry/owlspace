@@ -67,15 +67,16 @@ pub(crate) async fn audit(
     actor: AuthorizedHuman,
     target: Uuid,
     outcome: AuditOutcome,
-) -> Result<()> {
+) -> Result<Uuid> {
+    let id = Uuid::new_v4();
     let (org, workspace) = scope.ids();
     let (operation, details) = outcome.record();
     sqlx::query(
         "INSERT INTO audit_events (id, organization_id, workspace_id, actor_account_id, actor_principal_id, operation, target_id, details)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
-    ).bind(Uuid::new_v4()).bind(org).bind(workspace).bind(actor.principal_id.is_none().then_some(actor.account_id)).bind(actor.principal_id).bind(operation).bind(target).bind(details)
+    ).bind(id).bind(org).bind(workspace).bind(actor.principal_id.is_none().then_some(actor.account_id)).bind(actor.principal_id).bind(operation).bind(target).bind(details)
         .execute(db).await?;
-    Ok(())
+    Ok(id)
 }
 
 /// The governing Organization or Workspace lock serializes lookup and insertion.

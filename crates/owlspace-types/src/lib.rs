@@ -14,6 +14,7 @@ use utoipa::{
     Modify, OpenApi, ToSchema,
     openapi::security::{Http, HttpAuthScheme, SecurityScheme},
 };
+use uuid::Uuid;
 
 /// Deployment tenancy mode advertised by capability discovery.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -133,8 +134,131 @@ pub struct MachineCapabilitiesResponse {
 pub struct BrowserWsHint {
     /// Workspace or board scope invalidated by the event.
     pub scope: String,
-    /// Monotonic workspace event sequence number.
+    /// Monotonic workspace event sequence number for public Workspace/Board scopes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub seq: Option<u64>,
+}
+
+/// A replayable, Workspace-authorized event.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct WorkspaceEvent {
     pub seq: u64,
+    pub event_id: Uuid,
+    pub event_type: String,
+    pub resource_kind: String,
+    pub resource_id: Uuid,
+    pub resource_revision: Option<i64>,
+    pub actor_kind: String,
+    pub actor_id: Option<Uuid>,
+    pub audit_event_id: Option<Uuid>,
+    pub correlation_id: Option<Uuid>,
+    pub causation_id: Option<Uuid>,
+    pub payload: serde_json::Value,
+    #[schema(format = DateTime)]
+    pub occurred_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct WorkspaceEventsResponse {
+    pub events: Vec<WorkspaceEvent>,
+    pub pruned_before_seq: u64,
+    pub last_seq: u64,
+    pub next_cursor: String,
+    pub snapshot_cursor: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum NotificationCategory {
+    NeedsAction,
+    Mention,
+    System,
+    Update,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct InboxNotice {
+    pub id: Uuid,
+    pub category: NotificationCategory,
+    pub reason: String,
+    pub anchor_kind: String,
+    pub anchor_id: Uuid,
+    pub source_kind: String,
+    pub source_id: Uuid,
+    pub gate_id: Option<Uuid>,
+    #[schema(format = DateTime)]
+    pub resolved_at: Option<String>,
+    pub title: Option<String>,
+    pub body: Option<String>,
+    #[schema(format = DateTime)]
+    pub created_at: String,
+    #[schema(format = DateTime)]
+    pub read_at: Option<String>,
+    #[schema(format = DateTime)]
+    pub archived_at: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct InboxGroup {
+    pub anchor_kind: String,
+    pub anchor_id: Uuid,
+    pub category: NotificationCategory,
+    pub done: bool,
+    pub notices: Vec<InboxNotice>,
+    pub has_more_notices: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct InboxResponse {
+    pub groups: Vec<InboxGroup>,
+    pub next_cursor: Option<String>,
+    pub unread_group_count: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct InboxNoticesResponse {
+    pub notices: Vec<InboxNotice>,
+    pub next_cursor: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NotificationIdsRequest {
+    #[schema(min_items = 1, max_items = 100)]
+    pub notification_ids: Vec<Uuid>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[allow(clippy::struct_excessive_bools)] // Independent Web Push category toggles.
+pub struct NotificationPreferences {
+    pub push_needs_action: bool,
+    pub push_mention: bool,
+    pub push_system: bool,
+    pub push_update: bool,
+}
+
+impl Default for NotificationPreferences {
+    fn default() -> Self {
+        Self {
+            push_needs_action: true,
+            push_mention: true,
+            push_system: false,
+            push_update: false,
+        }
+    }
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NotificationPreferencesPatch {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub push_needs_action: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub push_mention: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub push_system: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub push_update: Option<bool>,
 }
 
 /// Optional request body for `POST /internal/v1/jobs/tick` and `POST /internal/v1/jobs/maintenance`.
@@ -158,9 +282,100 @@ pub struct InternalJobResponse {
 
 mod openapi_paths {
     use super::{
-        CapabilitiesResponse, HealthResponse, InternalJobResponse, InternalTickRequest,
-        MachineCapabilitiesResponse,
+        CapabilitiesResponse, HealthResponse, InboxNoticesResponse, InboxResponse,
+        InternalJobResponse, InternalTickRequest, MachineCapabilitiesResponse,
+        NotificationCategory, NotificationIdsRequest, NotificationPreferences,
+        NotificationPreferencesPatch, WorkspaceEventsResponse, auth::AuthFailure,
     };
+    #[utoipa::path(
+        get,
+        path = "/api/browser/v1/organizations/{org}/workspaces/{workspace}/events",
+        tag = "browser",
+        params(("org" = Uuid, Path, description = "Organization"), ("workspace" = Uuid, Path, description = "Workspace"), ("cursor" = Option<String>, Query), ("since_seq" = Option<u64>, Query), ("limit" = Option<u32>, Query), ("resource_kind" = Option<String>, Query), ("event_type" = Option<String>, Query)),
+        security(("browser_session" = [])),
+        responses((status = 200, body = WorkspaceEventsResponse), (status = 400, body = AuthFailure), (status = 401, body = AuthFailure), (status = 403, body = AuthFailure), (status = 410, body = AuthFailure, description = "Replay cursor expired; read a fresh snapshot"))
+    )]
+    #[allow(dead_code)]
+    fn workspace_events() {}
+
+    #[utoipa::path(
+        get,
+        path = "/api/browser/v1/organizations/{org}/workspaces/{workspace}/inbox",
+        tag = "browser",
+        params(("org" = Uuid, Path), ("workspace" = Uuid, Path), ("cursor" = Option<String>, Query), ("done" = Option<bool>, Query), ("category" = Option<NotificationCategory>, Query), ("limit" = Option<u32>, Query)),
+        security(("browser_session" = [])),
+        responses((status = 200, body = InboxResponse), (status = 400, body = AuthFailure), (status = 401, body = AuthFailure), (status = 403, body = AuthFailure))
+    )]
+    #[allow(dead_code)]
+    fn inbox() {}
+
+    #[utoipa::path(
+        get,
+        path = "/api/browser/v1/organizations/{org}/workspaces/{workspace}/inbox/notices",
+        tag = "browser",
+        params(("org" = Uuid, Path), ("workspace" = Uuid, Path), ("anchor_kind" = String, Query), ("anchor_id" = Uuid, Query), ("cursor" = Option<String>, Query), ("done" = Option<bool>, Query), ("category" = Option<NotificationCategory>, Query), ("limit" = Option<u32>, Query)),
+        security(("browser_session" = [])),
+        responses((status = 200, body = InboxNoticesResponse), (status = 400, body = AuthFailure), (status = 401, body = AuthFailure), (status = 403, body = AuthFailure))
+    )]
+    #[allow(dead_code)]
+    fn inbox_notices() {}
+
+    #[utoipa::path(
+        post,
+        path = "/api/browser/v1/organizations/{org}/workspaces/{workspace}/inbox/read",
+        tag = "browser",
+        params(("org" = Uuid, Path), ("workspace" = Uuid, Path)),
+        security(("browser_session" = [], "origin" = [], "csrf" = [])),
+        request_body = NotificationIdsRequest,
+        responses((status = 204), (status = 400, body = AuthFailure), (status = 401, body = AuthFailure), (status = 403, body = AuthFailure))
+    )]
+    #[allow(dead_code)]
+    fn inbox_read() {}
+
+    #[utoipa::path(
+        post,
+        path = "/api/browser/v1/organizations/{org}/workspaces/{workspace}/inbox/done",
+        tag = "browser",
+        params(("org" = Uuid, Path), ("workspace" = Uuid, Path)),
+        security(("browser_session" = [], "origin" = [], "csrf" = [])),
+        request_body = NotificationIdsRequest,
+        responses((status = 204), (status = 400, body = AuthFailure), (status = 401, body = AuthFailure), (status = 403, body = AuthFailure))
+    )]
+    #[allow(dead_code)]
+    fn inbox_done() {}
+
+    #[utoipa::path(
+        post,
+        path = "/api/browser/v1/organizations/{org}/workspaces/{workspace}/inbox/reopen",
+        tag = "browser",
+        params(("org" = Uuid, Path), ("workspace" = Uuid, Path)),
+        security(("browser_session" = [], "origin" = [], "csrf" = [])),
+        request_body = NotificationIdsRequest,
+        responses((status = 204), (status = 400, body = AuthFailure), (status = 401, body = AuthFailure), (status = 403, body = AuthFailure))
+    )]
+    #[allow(dead_code)]
+    fn inbox_reopen() {}
+
+    #[utoipa::path(
+        get,
+        path = "/api/browser/v1/notification-preferences",
+        tag = "browser",
+        security(("browser_session" = [])),
+        responses((status = 200, body = NotificationPreferences), (status = 401), (status = 403))
+    )]
+    #[allow(dead_code)]
+    fn notification_preferences() {}
+
+    #[utoipa::path(
+        patch,
+        path = "/api/browser/v1/notification-preferences",
+        tag = "browser",
+        security(("browser_session" = [], "origin" = [], "csrf" = [])),
+        request_body = NotificationPreferencesPatch,
+        responses((status = 200, body = NotificationPreferences), (status = 401), (status = 403))
+    )]
+    #[allow(dead_code)]
+    fn update_notification_preferences() {}
 
     #[utoipa::path(
         get,
@@ -238,6 +453,9 @@ mod openapi_paths {
         description = "Same-origin Browser HTTP contract and WebSocket hint schemas for the OwlSpace PWA."
     ),
     paths(openapi_paths::healthz, openapi_paths::browser_capabilities,
+        openapi_paths::workspace_events, openapi_paths::inbox, openapi_paths::inbox_notices,
+        openapi_paths::inbox_read, openapi_paths::inbox_done, openapi_paths::inbox_reopen,
+        openapi_paths::notification_preferences, openapi_paths::update_notification_preferences,
         auth_openapi::setup, auth_openapi::setup_available, auth_openapi::setup_page_available,
         auth_openapi::local_login, auth_openapi::local_signup, auth_openapi::register_with_invite,
         auth_openapi::accept_invite, auth_openapi::read_session, auth_openapi::logout,
@@ -282,6 +500,16 @@ mod openapi_paths {
         DeploymentNotice,
         CapabilitiesResponse,
         BrowserWsHint,
+        WorkspaceEvent,
+        WorkspaceEventsResponse,
+        NotificationCategory,
+        InboxNotice,
+        InboxGroup,
+        InboxResponse,
+        InboxNoticesResponse,
+        NotificationIdsRequest,
+        NotificationPreferences,
+        NotificationPreferencesPatch,
     ))
 )]
 pub struct BrowserOpenApi;

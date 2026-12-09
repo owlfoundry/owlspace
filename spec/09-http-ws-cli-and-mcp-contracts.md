@@ -38,11 +38,25 @@ In the same authorized read snapshot, return distinct `linked_cards` summaries (
 
 After commit, send Browser WS invalidation ticks for public Channel changes to current Workspace readers. For private Channels, target only authorized `member_ids` (including authorized admins); for DMs, target only the DM human's authorized `member_ids`. Core selects recipients through the same read checks used by the HTTP API. The Gateway routes to matching Browser carriers. These [Browser invalidations](#browser-invalidation-hints) trigger an authorized refetch without carrying message content.
 
+## Workspace event replay
+
+`GET /api/browser/v1/organizations/{org}/workspaces/{workspace}/events` requires current Workspace read authority. Supply `cursor` or a nonnegative `since_seq` to read after that position; omitting both starts at the retained watermark. Optional `resource_kind` and `event_type` selectors match exact values after trimming whitespace. `limit` bounds the number of rows scanned, from 1 to 100 (default 50).
+
+A single read snapshot yields `pruned_before_seq`, `last_seq`, and visible `events` in sequence order. `next_cursor` advances through scanned rows even when filtering produces an empty page. `snapshot_cursor` starts after `last_seq` from the same read. An opaque signed cursor binds the account, Workspace, current authority, and selectors. An invalid cursor returns `400 invalid_cursor`; a position below `pruned_before_seq` returns `410 cursor_expired`, requiring a fresh authorized snapshot. Configure the same `OWLSPACE_INTERNAL_SHARED_SECRET` on all Core replicas to preserve cursors across requests and restarts.
+
+Resource snapshots issue their starting cursor in the same database snapshot as the resource projection. For example, `GET /projects` under the Workspace prefix returns `x-owlspace-replay-cursor` for replay with `resource_kind=project`. `POST /projects` appends an audit-linked `project.created` event in the creation transaction, with 30-day replay retention. Use the cursor from the resource response to resume; fetching the event log head separately can skip changes committed between reads.
+
 ## Inbox and personal notification settings
 
-The Browser API lists the signed-in account's [Inbox](05-event-bus-wakeup-and-loop-guard.md#native-inbox) as paginated anchor groups with category and Done filters, expandable notices, and an authorized unread count. Use a cursor over the live feed. Recheck resource visibility on every page, expansion, and count; revoked items disappear on the next read. Read and archive operations take concrete observed notice IDs, including for whole-group actions. They affect only the caller's visible rows and never advance a chat cursor or resolve a gate.
+Inbox routes use `/api/browser/v1/organizations/{org}/workspaces/{workspace}` and current Workspace read authority, including for [viewer personal state](03-identity-permissions-and-privacy.md#zero-seat-read-only-viewer-role).
 
-The Browser API returns the caller's Card follow state and lets the caller follow or unfollow with `CardRead`. The signed-in account manages its own push category preferences and device subscriptions under the normal BFF, Origin, and CSRF rules.
+- `GET /inbox` returns anchor groups, `next_cursor`, and `unread_group_count`. Select `category`, `done` (default false), `cursor`, or `limit` (1–100, default 50). Each group previews its five newest matching notices, sets `has_more_notices` when they do not fit, and uses the highest matching category even when its notice is outside the preview. The badge counts distinct visible active anchors with unread notices across all categories.
+- `GET /inbox/notices` expands one anchor selected by `anchor_kind` and `anchor_id`. It returns `notices` and `next_cursor` using the same category, Done, and limit options. Both feeds recheck current resource visibility on every page. Their signed cursors bind the account, Workspace, authority, and filters; a notice cursor also binds its anchor.
+- `POST /inbox/read`, `POST /inbox/done`, and `POST /inbox/reopen` take `notification_ids` (1–100 concrete observed IDs) and return `204`. They affect only the caller's currently visible rows. They leave chat cursors and gate outcomes unchanged.
+
+`GET /api/browser/v1/notification-preferences` and `PATCH /api/browser/v1/notification-preferences` use the caller's account session independently of Workspace membership. The four Web Push toggles are `push_needs_action`, `push_mention`, `push_system`, and `push_update`. PATCH preserves omitted values. Browser mutations require Origin and CSRF proof.
+
+The Browser API returns the caller's Card follow state and lets the caller follow or unfollow with `CardRead`. The signed-in account manages its own Web Push device subscriptions under the same BFF proof rules.
 
 ## Agent `notify`
 
@@ -127,7 +141,7 @@ One shared contract suite runs against Rust `--mode gateway` and local `wrangler
 
 `BrowserWsHint` carries `scope` and, for Workspace or Board invalidations backed by the public Workspace event log, `seq`. Private Channel, DM, and account-scoped hints such as `{ "scope": "inbox" }` omit `seq`; they neither send a placeholder nor allocate a public sequence. Public Channel messages also stay off Workspace event replay. Hints carry no record data and trigger authorized Browser API refetches.
 
-Core resolves `inbox` fanout strictly to the affected account's current authorized Browser carrier epochs in the Workspace. Private Channel and DM fanout uses the same [current resource checks](#channels-messages-and-card-links). The Gateway forwards only to the selected recipients and epochs; it grants no access. A missed hint is recovered by refetching on reconnect or focus.
+Core resolves `inbox` fanout strictly to the affected account's current authorized Browser carrier epochs in the Workspace. Private Channel and DM fanout uses the same [current resource checks](#channels-messages-and-card-links). The Gateway forwards only to the selected recipients and epochs; `inbox` pushes require an explicit epoch set. A missed hint is recovered by refetching on reconnect or focus.
 
 ## CLI
 

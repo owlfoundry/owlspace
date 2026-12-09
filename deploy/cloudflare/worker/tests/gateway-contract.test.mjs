@@ -511,7 +511,7 @@ for (const mode of ["rust", "wrangler"]) {
           )?.carrier,
         "tagged account registration",
       );
-      const hint = { scope: "channel:private", seq: 42 };
+      const hint = { scope: "workspace", seq: 42 };
       await waitPush(
         privateAddress,
         {
@@ -527,6 +527,40 @@ for (const mode of ["rust", "wrangler"]) {
         "tagged account invalidation",
       );
       assert.deepEqual(JSON.parse(tagged.inbox.shift()), hint);
+      assert.deepEqual(browser.inbox, []);
+      const inboxHint = {
+        kind: "browser",
+        workspace_id: workspace,
+        member_ids: [taggedId],
+        hint: { scope: "inbox" },
+      };
+      await result(await command(privateAddress, "push", inboxHint), 400);
+      await result(
+        await command(privateAddress, "push", {
+          ...inboxHint,
+          epochs: [browserCarrier.epoch],
+        }),
+        410,
+        { reason: "not_connected" },
+      );
+      await result(
+        await command(privateAddress, "push", {
+          ...inboxHint,
+          epochs: [taggedCarrier.epoch],
+          hint: { ...inboxHint.hint, seq: 42 },
+        }),
+        400,
+      );
+      await waitPush(
+        privateAddress,
+        { ...inboxHint, epochs: [taggedCarrier.epoch] },
+        1,
+      );
+      await until(
+        () => tagged.inbox.length === 1,
+        "private Inbox invalidation",
+      );
+      assert.deepEqual(JSON.parse(tagged.inbox.shift()), { scope: "inbox" });
       assert.deepEqual(browser.inbox, []);
       browser.socket.send(
         JSON.stringify({ type: "binding_ack", binding_version: 123 }),

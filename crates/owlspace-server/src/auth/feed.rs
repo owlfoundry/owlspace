@@ -1,0 +1,502 @@
+//! Browser adapters for the Workspace replay log and the native Inbox.
+
+use std::sync::Arc;
+
+use axum::{
+    Extension, Json, Router,
+    extract::{Path, Query, State},
+    http::StatusCode,
+    routing::{get, post},
+};
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+use owlspace_types::{
+    InboxNoticesResponse, InboxResponse, NotificationCategory, NotificationIdsRequest,
+    NotificationPreferences, NotificationPreferencesPatch, WorkspaceEventsResponse,
+};
+use ring::hmac;
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use sqlx::{Postgres, Transaction};
+use uuid::Uuid;
+
+use super::{AuthError, AuthService, BrowserMutation, Result, VerifiedSession};
+use crate::{
+    authority::{WorkspaceAction, WorkspaceAdmission, WorkspaceScope, lock_workspace},
+    config::SecretValue,
+    events, inbox,
+    jobs::JobRunner,
+};
+
+#[derive(Clone)]
+pub(super) struct Feed {
+    key: Arc<hmac::Key>,
+    jobs: JobRunner,
+}
+
+pub(super) fn routes() -> Router<AuthService> {
+    Router::new()
+        .route(
+            "/organizations/{org}/workspaces/{workspace}/events",
+            get(replay),
+        )
+        .route(
+            "/organizations/{org}/workspaces/{workspace}/inbox",
+            get(list_inbox),
+        )
+        .route(
+            "/organizations/{org}/workspaces/{workspace}/inbox/notices",
+            get(list_inbox_notices),
+        )
+        .route(
+            "/organizations/{org}/workspaces/{workspace}/inbox/read",
+            post(mark_read),
+        )
+        .route(
+            "/organizations/{org}/workspaces/{workspace}/inbox/done",
+            post(mark_done),
+        )
+        .route(
+            "/organizations/{org}/workspaces/{workspace}/inbox/reopen",
+            post(reopen),
+        )
+        .route(
+            "/notification-preferences",
+            get(preferences).patch(update_preferences),
+        )
+}
+
+// Bind the cursor with associated data instead of exposing identity or filter details in it.
+// JSON tuple ordering is fixed and length-delimited; selectors from one endpoint cannot cross over.
+fn binding(
+    scope: WorkspaceScope,
+    account_id: Uuid,
+    admission: WorkspaceAdmission,
+    purpose: &impl Serialize,
+) -> Result<Vec<u8>> {
+    serde_json::to_vec(&(
+        scope.organization_id,
+        scope.workspace_id,
+        account_id,
+        admission.principal_id,
+        admission.org_role,
+        admission.workspace_role,
+        admission.default_access,
+        admission.active,
+        purpose,
+    ))
+    .map_err(|_| AuthError::Internal)
+}
+
+impl Feed {
+    pub(super) fn new(secret: &SecretValue, jobs: JobRunner) -> Self {
+        // Derive an independent signing key from the Core's inter-service secret.
+        let root = hmac::Key::new(hmac::HMAC_SHA256, secret.expose().as_bytes());
+        let key = hmac::sign(&root, b"owlspace/browser-feed-cursors/v1");
+        Self {
+            key: Arc::new(hmac::Key::new(hmac::HMAC_SHA256, key.as_ref())),
+            jobs,
+        }
+    }
+
+    /// Issue a cursor in the same read transaction as the resource projection.
+    pub(super) async fn snapshot_cursor(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        scope: WorkspaceScope,
+        account: Uuid,
+        admission: WorkspaceAdmission,
+        resource_kind: &str,
+    ) -> Result<String> {
+        let (_, last_seq) = events::head(tx, scope).await?;
+        self.sign(
+            &binding(
+                scope,
+                account,
+                admission,
+                &("replay", Some(resource_kind), None::<&str>),
+            )?,
+            last_seq,
+        )
+    }
+
+    fn sign(&self, binding: &[u8], position: impl Serialize) -> Result<String> {
+        let mut bytes = serde_json::to_vec(&position).map_err(|_| AuthError::Internal)?;
+        let mut mac = hmac::Context::with_key(&self.key);
+        mac.update(binding);
+        mac.update(&bytes);
+        bytes.extend_from_slice(mac.sign().as_ref());
+        Ok(URL_SAFE_NO_PAD.encode(bytes))
+    }
+
+    fn finish_page<T>(
+        &self,
+        binding: &[u8],
+        mut rows: Vec<(T, inbox::Position)>,
+        limit: i64,
+    ) -> Result<(Vec<T>, Option<String>)> {
+        let next_cursor = if rows.len() == usize::try_from(limit + 1).expect("page is bounded") {
+            rows.pop();
+            rows.last()
+                .map(|(_, position)| self.sign(binding, position))
+                .transpose()?
+        } else {
+            None
+        };
+        Ok((rows.into_iter().map(|(row, _)| row).collect(), next_cursor))
+    }
+
+    fn verify<T: DeserializeOwned>(&self, binding: &[u8], cursor: &str) -> Result<T> {
+        if cursor.len() > 512 {
+            return Err(AuthError::InvalidCursor);
+        }
+        let bytes = URL_SAFE_NO_PAD
+            .decode(cursor)
+            .map_err(|_| AuthError::InvalidCursor)?;
+        let payload_len = bytes
+            .len()
+            .checked_sub(32)
+            .ok_or(AuthError::InvalidCursor)?;
+        let (payload, tag) = bytes.split_at(payload_len);
+        let message = [binding, payload].concat();
+        hmac::verify(&self.key, &message, tag).map_err(|_| AuthError::InvalidCursor)?;
+        serde_json::from_slice(payload).map_err(|_| AuthError::InvalidCursor)
+    }
+}
+
+#[derive(Deserialize)]
+struct FeedPath {
+    org: Uuid,
+    workspace: Uuid,
+}
+
+impl FeedPath {
+    const fn scope(self) -> WorkspaceScope {
+        WorkspaceScope {
+            organization_id: self.org,
+            workspace_id: self.workspace,
+        }
+    }
+}
+
+pub(super) async fn read<'a>(
+    service: &'a AuthService,
+    session: &VerifiedSession,
+    scope: WorkspaceScope,
+) -> Result<(Transaction<'a, Postgres>, WorkspaceAdmission)> {
+    let mut tx = service.begin_read().await?;
+    let caller = service.recheck_caller(&mut tx, session, None).await?;
+    let admission = service
+        .authority
+        .authorizer()
+        .workspace_admission(&mut tx, caller, scope)
+        .await?;
+    admission.authorize(caller.account_id, WorkspaceAction::Read)?;
+    Ok((tx, admission))
+}
+
+async fn mutate<'a>(
+    service: &'a AuthService,
+    session: &VerifiedSession,
+    scope: WorkspaceScope,
+) -> Result<Transaction<'a, Postgres>> {
+    let mut tx = service.begin().await?;
+    let caller = service.fence_session(&mut tx, session, None).await?;
+    lock_workspace(&mut tx, scope).await?;
+    // These operations change the caller's own state; Workspace Read is sufficient.
+    service
+        .authority
+        .authorizer()
+        .workspace(&mut tx, caller, scope, WorkspaceAction::Read)
+        .await?;
+    Ok(tx)
+}
+
+#[derive(Deserialize)]
+struct ReplayQuery {
+    cursor: Option<String>,
+    since_seq: Option<i64>,
+    resource_kind: Option<String>,
+    event_type: Option<String>,
+    limit: Option<u16>,
+}
+
+fn page_limit(limit: Option<u16>) -> Result<i64> {
+    match limit {
+        None => Ok(50),
+        Some(limit @ 1..=100) => Ok(i64::from(limit)),
+        _ => Err(AuthError::Invalid),
+    }
+}
+
+fn selector(value: Option<&str>) -> Result<Option<&str>> {
+    let value = value.map(str::trim);
+    if value.is_some_and(|value| value.is_empty() || value.len() > 128) {
+        return Err(AuthError::Invalid);
+    }
+    Ok(value)
+}
+
+async fn replay(
+    State(service): State<AuthService>,
+    Extension(feed): Extension<Feed>,
+    session: VerifiedSession,
+    Path(path): Path<FeedPath>,
+    Query(query): Query<ReplayQuery>,
+) -> Result<Json<WorkspaceEventsResponse>> {
+    let limit = page_limit(query.limit)?;
+    let kind = selector(query.resource_kind.as_deref())?;
+    let event_type = selector(query.event_type.as_deref())?;
+    let scope = path.scope();
+    let (mut tx, admission) = read(&service, &session, scope).await?;
+    let binding = binding(
+        scope,
+        session.account_id(),
+        admission,
+        &("replay", kind, event_type),
+    )?;
+    let (pruned_before, last) = events::head(&mut tx, scope).await?;
+    let after = match (query.cursor, query.since_seq) {
+        (Some(cursor), None) => feed.verify(&binding, &cursor)?,
+        (None, seq) => seq.unwrap_or(pruned_before),
+        _ => return Err(AuthError::Invalid),
+    };
+    if !(0..=last).contains(&after) {
+        return Err(AuthError::Invalid);
+    }
+    if after < pruned_before {
+        return Err(AuthError::CursorExpired);
+    }
+    let rows = events::scan(&mut tx, scope, after, limit).await?;
+    let next = rows.last().map_or(after, |row| row.seq);
+    let events = rows
+        .into_iter()
+        .filter_map(|row| row.project(kind, event_type))
+        .collect::<std::result::Result<Vec<_>, _>>()
+        .map_err(|_| AuthError::Internal)?;
+    tx.commit().await?;
+    Ok(Json(WorkspaceEventsResponse {
+        events,
+        pruned_before_seq: pruned_before.cast_unsigned(),
+        last_seq: last.cast_unsigned(),
+        next_cursor: feed.sign(&binding, next)?,
+        snapshot_cursor: feed.sign(&binding, last)?,
+    }))
+}
+
+#[derive(Deserialize)]
+struct InboxQuery {
+    category: Option<NotificationCategory>,
+    #[serde(default)]
+    done: bool,
+    cursor: Option<String>,
+    limit: Option<u16>,
+}
+
+async fn list_inbox(
+    State(service): State<AuthService>,
+    Extension(feed): Extension<Feed>,
+    session: VerifiedSession,
+    Path(path): Path<FeedPath>,
+    Query(query): Query<InboxQuery>,
+) -> Result<Json<InboxResponse>> {
+    let limit = page_limit(query.limit)?;
+    let scope = path.scope();
+    let (mut tx, admission) = read(&service, &session, scope).await?;
+    let binding = binding(
+        scope,
+        session.account_id(),
+        admission,
+        &("inbox", query.category, query.done),
+    )?;
+    let position = query
+        .cursor
+        .as_deref()
+        .map(|cursor| feed.verify(&binding, cursor))
+        .transpose()?;
+    let groups = inbox::groups(
+        &mut tx,
+        scope,
+        session.account_id(),
+        inbox::Filter {
+            category: query.category,
+            done: query.done,
+        },
+        position,
+        limit + 1,
+    )
+    .await?;
+    let (groups, next_cursor) = feed.finish_page(&binding, groups, limit)?;
+    let unread_group_count = inbox::unread_count(&mut tx, scope, session.account_id()).await?;
+    tx.commit().await?;
+    Ok(Json(InboxResponse {
+        groups,
+        next_cursor,
+        unread_group_count,
+    }))
+}
+
+#[derive(Deserialize)]
+struct InboxNoticesQuery {
+    anchor_kind: String,
+    anchor_id: Uuid,
+    category: Option<NotificationCategory>,
+    #[serde(default)]
+    done: bool,
+    cursor: Option<String>,
+    limit: Option<u16>,
+}
+
+async fn list_inbox_notices(
+    State(service): State<AuthService>,
+    Extension(feed): Extension<Feed>,
+    session: VerifiedSession,
+    Path(path): Path<FeedPath>,
+    Query(query): Query<InboxNoticesQuery>,
+) -> Result<Json<InboxNoticesResponse>> {
+    let limit = page_limit(query.limit)?;
+    let scope = path.scope();
+    let anchor = (
+        selector(Some(&query.anchor_kind))?.ok_or(AuthError::Invalid)?,
+        query.anchor_id,
+    );
+    let (mut tx, admission) = read(&service, &session, scope).await?;
+    let binding = binding(
+        scope,
+        session.account_id(),
+        admission,
+        &("inbox-notices", anchor, query.category, query.done),
+    )?;
+    let position = query
+        .cursor
+        .as_deref()
+        .map(|cursor| feed.verify(&binding, cursor))
+        .transpose()?;
+    let notices = inbox::notices(
+        &mut tx,
+        scope,
+        session.account_id(),
+        inbox::Filter {
+            category: query.category,
+            done: query.done,
+        },
+        anchor,
+        position,
+        limit + 1,
+    )
+    .await?;
+    let (notices, next_cursor) = feed.finish_page(&binding, notices, limit)?;
+    tx.commit().await?;
+    Ok(Json(InboxNoticesResponse {
+        notices,
+        next_cursor,
+    }))
+}
+
+#[derive(Clone, Copy)]
+enum InboxAction {
+    Read,
+    Done,
+    Reopen,
+}
+
+async fn update_inbox(
+    service: AuthService,
+    feed: Feed,
+    session: VerifiedSession,
+    scope: WorkspaceScope,
+    request: NotificationIdsRequest,
+    action: InboxAction,
+) -> Result<StatusCode> {
+    if !(1..=100).contains(&request.notification_ids.len()) {
+        return Err(AuthError::Invalid);
+    }
+    let account = session.account_id();
+    let mut tx = mutate(&service, &session, scope).await?;
+    let ids = inbox::visible_ids(&mut tx, scope, account, &request.notification_ids).await?;
+    let changed = match action {
+        InboxAction::Read => inbox::mark_read(&mut tx, scope, account, &ids).await?,
+        InboxAction::Done => inbox::mark_done(&mut tx, scope, account, &ids).await?,
+        InboxAction::Reopen => inbox::reopen(&mut tx, scope, account, &ids).await?,
+    };
+    tx.commit().await?;
+    if changed != 0 {
+        inbox::hint(&feed.jobs, scope, account).await;
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn mark_read(
+    State(service): State<AuthService>,
+    Extension(feed): Extension<Feed>,
+    BrowserMutation(session): BrowserMutation,
+    Path(path): Path<FeedPath>,
+    Json(request): Json<NotificationIdsRequest>,
+) -> Result<StatusCode> {
+    update_inbox(
+        service,
+        feed,
+        session,
+        path.scope(),
+        request,
+        InboxAction::Read,
+    )
+    .await
+}
+
+async fn mark_done(
+    State(service): State<AuthService>,
+    Extension(feed): Extension<Feed>,
+    BrowserMutation(session): BrowserMutation,
+    Path(path): Path<FeedPath>,
+    Json(request): Json<NotificationIdsRequest>,
+) -> Result<StatusCode> {
+    update_inbox(
+        service,
+        feed,
+        session,
+        path.scope(),
+        request,
+        InboxAction::Done,
+    )
+    .await
+}
+
+async fn reopen(
+    State(service): State<AuthService>,
+    Extension(feed): Extension<Feed>,
+    BrowserMutation(session): BrowserMutation,
+    Path(path): Path<FeedPath>,
+    Json(request): Json<NotificationIdsRequest>,
+) -> Result<StatusCode> {
+    update_inbox(
+        service,
+        feed,
+        session,
+        path.scope(),
+        request,
+        InboxAction::Reopen,
+    )
+    .await
+}
+
+async fn preferences(
+    State(service): State<AuthService>,
+    session: VerifiedSession,
+) -> Result<Json<NotificationPreferences>> {
+    let mut tx = service.begin_read().await?;
+    service.recheck_caller(&mut tx, &session, None).await?;
+    let preferences = inbox::preferences(&mut tx, session.account_id()).await?;
+    tx.commit().await?;
+    Ok(Json(preferences))
+}
+
+async fn update_preferences(
+    State(service): State<AuthService>,
+    BrowserMutation(session): BrowserMutation,
+    Json(changes): Json<NotificationPreferencesPatch>,
+) -> Result<Json<NotificationPreferences>> {
+    let mut tx = service.begin().await?;
+    service.fence_session(&mut tx, &session, None).await?;
+    let preferences = inbox::update_preferences(&mut tx, session.account_id(), changes).await?;
+    tx.commit().await?;
+    Ok(Json(preferences))
+}

@@ -438,7 +438,8 @@ pub(crate) async fn active_account(db: &mut PgConnection, account: Uuid) -> Resu
 }
 
 pub(crate) async fn lock_accounts(db: &mut PgConnection, accounts: &[Uuid]) -> Result<()> {
-    sqlx::query("SELECT id FROM accounts WHERE id = ANY($1) ORDER BY id FOR UPDATE")
+    // Serialize authority changes without blocking FK checks against the immutable account ID.
+    sqlx::query("SELECT id FROM accounts WHERE id = ANY($1) ORDER BY id FOR NO KEY UPDATE")
         .bind(accounts)
         .fetch_all(db)
         .await?;
@@ -455,6 +456,16 @@ pub(crate) async fn lock_workspace(db: &mut PgConnection, scope: WorkspaceScope)
     .await?
     .ok_or(AuthorityError::Denied)?;
     Ok(())
+}
+
+/// Resource predicate after Workspace Read admission. The supplied columns belong to the row
+/// being authorized. Downstream domain owners add their current resource ACLs here.
+pub(crate) fn visible_workspace_resource(kind: &str, id: &str) -> String {
+    format!(
+        "(({kind} = 'workspace' AND {id} = $2) OR
+        ({kind} = 'project' AND EXISTS (SELECT 1 FROM workspace_projects p
+         WHERE (p.organization_id, p.workspace_id, p.id) = ($1, $2, {id}))))"
+    )
 }
 
 async fn check_seat(db: &mut PgConnection, org: Uuid, limits: AuthorityLimits) -> Result<()> {
@@ -503,6 +514,7 @@ async fn create_workspace_rows(
     .bind(default_access)
     .execute(&mut *db)
     .await?;
+    crate::events::ensure_head(db, scope).await?;
     sqlx::query("INSERT INTO groups (organization_id, workspace_id, id, name) VALUES ($1, $2, $3, 'default')")
         .bind(scope.organization_id).bind(scope.workspace_id).bind(Uuid::new_v4())
         .execute(&mut *db).await?;

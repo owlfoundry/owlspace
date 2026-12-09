@@ -125,6 +125,17 @@ impl JobRunner {
         }
     }
 
+    pub(crate) async fn push_inbox_hint(
+        &self,
+        scope: WorkspaceScope,
+        account: uuid::Uuid,
+    ) -> Result<usize, JobError> {
+        match &self.carrier_gateway {
+            Some(gateway) => Ok(gateway.invalidate_inbox(&self.pool, scope, account).await?),
+            None => Ok(0),
+        }
+    }
+
     /// Run one bounded batch per due consumer. Failing hooks contribute a retry deadline and
     /// do not stop other consumers. A limit above the maximum is capped.
     ///

@@ -1,6 +1,8 @@
 use sqlx::PgPool;
 use uuid::Uuid;
 
+use crate::{events, inbox};
+
 // Each batch commits independently. These rows are already ineligible at the authentication
 // or replay boundary; pruning only releases storage and never takes authority locks.
 pub(super) async fn prune(pool: &PgPool, batch_size: u32) -> Result<u64, sqlx::Error> {
@@ -87,5 +89,7 @@ pub(super) async fn prune(pool: &PgPool, batch_size: u32) -> Result<u64, sqlx::E
         .rows_affected();
     }
     tx.commit().await?;
+    processed += events::prune(pool, batch_size).await?;
+    processed += inbox::prune(pool, batch_size).await?;
     Ok(processed)
 }
