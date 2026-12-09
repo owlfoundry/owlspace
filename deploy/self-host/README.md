@@ -146,8 +146,6 @@ Run `docker compose -f compose.split.yaml up -d`. The Gateway has no database se
 
 `--mode all` joins the adapters in one process and runs the internal scheduler. Use `--mode core` for external scheduling. Stop the old Gateway before switching between All and split against the same database: clients will reconnect because All carriers live in the old process.
 
-When upgrading from a pre-Gateway Core, drain older Core replicas before enabling WebSocket traffic on the new schema. Older replicas do not mark socket kicks when revoking authority, and the new Core accepts binding ACKs only over the current Machine socket, replacing the legacy HTTP ACK.
-
 ## Backups
 
 For the bundled database, keep the `owlspace_postgres_data` volume and back it up before upgrades. With the default database and user:

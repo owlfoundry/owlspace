@@ -137,7 +137,7 @@ When triggered:
 
 3. **crates.io Publication:** Publishes in dependency order (`owlspace-types` -> `owlspace-client` -> `owlspace-cli` -> `owlspace-server`) using crates.io Trusted Publishing (OIDC via `rust-lang/crates-io-auth-action@v1`) inside the protected `release` GitHub Environment (restricted to `release/v*` branches and `v*` tags), with zero long-lived registry secrets. Publication is checksum-idempotent on reruns.
 
-4. **Container Images (`ghcr.io/owlfoundry/owlspace`):** Packages the already-compiled native Linux `amd64` and `arm64` binaries into a non-root `debian:bookworm-slim` image with `tini` (zero Rust compilation under QEMU), smoke-tests against PostgreSQL 17, and pushes `<version>` (plus `latest` for stable releases; release candidates never advance `latest`). Pushes to `main` touching Rust or Docker inputs publish `ghcr.io/owlfoundry/owlspace:dev` via [Development Images](.github/workflows/images.yml).
+4. **Container Images (`ghcr.io/owlfoundry/owlspace`):** Packages the already-compiled native Linux `amd64` and `arm64` binaries into a non-root `debian:trixie-slim` image with `tini` (zero Rust compilation under QEMU), smoke-tests against PostgreSQL 17, and pushes `<version>` (plus `latest` for stable releases; release candidates never advance `latest`). Pushes to `main` touching Rust or Docker inputs publish `ghcr.io/owlfoundry/owlspace:dev` via [Development Images](.github/workflows/images.yml).
 
 5. **GitHub Release:** Publishes the immutable `v<version>` GitHub Release with release notes, cross-platform archives, OpenAPI JSON contracts, release-pinned self-host Compose manifests, and `SHA256SUMS`.
 
