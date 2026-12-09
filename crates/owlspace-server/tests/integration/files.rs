@@ -1,6 +1,7 @@
 #![allow(clippy::missing_panics_doc)]
 
 mod files_http;
+pub(super) mod versity;
 
 use crate::common::{self, auth as browser};
 use axum::http::{Method, StatusCode};
@@ -23,16 +24,11 @@ use owlspace_types::TenancyMode;
 use rusty_s3::S3Action as _;
 use sha2::{Digest, Sha256};
 use sqlx::{PgConnection, PgPool};
-use testcontainers::{
-    GenericImage, ImageExt,
-    core::{IntoContainerPort, WaitFor},
-    runners::AsyncRunner,
-};
 use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
 #[derive(Clone, Copy)]
-struct TestLimits(FileLimits);
+pub(super) struct TestLimits(pub(super) FileLimits);
 
 impl QuotaPolicy for TestLimits {
     fn limits<'a>(
@@ -224,8 +220,7 @@ fn path_groups_unicode_and_rejects_platform_aliases() {
     assert!(canonical_path(scope, &format!("space://{}/other", Uuid::new_v4())).is_err());
 }
 
-const S3_KEY: &str = "owlspace";
-const S3_SECRET: &str = "owlspace-test-secret";
+use versity::{S3_KEY, S3_SECRET, Versity};
 
 async fn stage_s3(
     client: &reqwest::Client,
@@ -259,6 +254,7 @@ async fn read_s3(client: &reqwest::Client, store: &ObjectStore, key: &str) -> re
             DownloadOptions {
                 ttl: std::time::Duration::from_secs(60),
                 content_disposition: "attachment",
+                preview: None,
             },
         )
         .unwrap()
@@ -275,25 +271,13 @@ async fn s3_space_files_and_verification_scenarios() {
         return;
     };
     let fixture = fixture(&pool, FileLimits::default()).await;
-    let server = GenericImage::new("versity/versitygw", "v1.9.0")
-        .with_exposed_port(7070.tcp())
-        .with_wait_for(WaitFor::message_on_stdout("Admin/S3 service listening on:"))
-        .with_env_var("ROOT_ACCESS_KEY", S3_KEY)
-        .with_env_var("ROOT_SECRET_KEY", S3_SECRET)
-        .with_cmd(["--port", ":7070", "posix", "/tmp"])
-        .start()
-        .await
-        .unwrap();
-    let endpoint: reqwest::Url = format!(
-        "http://{}:{}",
-        server.get_host().await.unwrap(),
-        server.get_host_port_ipv4(7070).await.unwrap()
-    )
-    .parse()
-    .unwrap();
-    let bucket = format!("files-{}", Uuid::new_v4());
+    let Versity {
+        server,
+        endpoint,
+        bucket,
+        client,
+    } = Versity::start().await;
     let region = "us-east-1";
-    let client = reqwest::Client::new();
     let bucket_api = rusty_s3::Bucket::new(
         endpoint.clone(),
         rusty_s3::UrlStyle::Path,
@@ -303,16 +287,6 @@ async fn s3_space_files_and_verification_scenarios() {
     .unwrap();
     let creds = rusty_s3::Credentials::new(S3_KEY, S3_SECRET);
     let sign_for = std::time::Duration::from_secs(30);
-    let created = client
-        .put(bucket_api.create_bucket(&creds).sign(sign_for))
-        .send()
-        .await
-        .unwrap();
-    assert!(
-        created.status().is_success(),
-        "bucket creation failed: {}",
-        created.text().await.unwrap()
-    );
     let store = ObjectStore::s3(
         endpoint.clone(),
         bucket.clone(),
@@ -934,7 +908,7 @@ struct Discussion;
 impl ChatOwner for Discussion {
     fn check_attach<'a>(
         &'a self,
-        db: &'a mut PgConnection,
+        db: &'a mut sqlx::Transaction<'_, sqlx::Postgres>,
         scope: WorkspaceScope,
         _actor: FileActor,
         operation: &'a str,
@@ -947,7 +921,7 @@ impl ChatOwner for Discussion {
             .bind(scope.organization_id)
             .bind(scope.workspace_id)
             .bind(operation)
-            .fetch_one(db)
+            .fetch_one(&mut **db)
             .await?;
             Ok(usize::try_from(count).unwrap())
         })
@@ -980,7 +954,7 @@ impl ChatOwner for Discussion {
     }
     fn attach<'a>(
         &'a self,
-        db: &'a mut PgConnection,
+        db: &'a mut sqlx::Transaction<'_, sqlx::Postgres>,
         scope: WorkspaceScope,
         _actor: FileActor,
         operation: &'a str,
@@ -991,7 +965,7 @@ impl ChatOwner for Discussion {
                 sqlx::query("INSERT INTO fixture_attachments (organization_id, workspace_id, owner_operation, attachment_id,
                     storage_key, size_bytes, sha256, content_type, created_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)")
                     .bind(scope.organization_id).bind(scope.workspace_id).bind(operation).bind(file.attachment_id).bind(&file.storage_key)
-                    .bind(file.size_bytes).bind(&file.sha256).bind(&file.content_type).bind(file.created_at).execute(&mut *db).await?;
+                    .bind(file.size_bytes).bind(&file.sha256).bind(&file.content_type).bind(file.created_at).execute(&mut **db).await?;
             }
             Ok(())
         })
@@ -1054,6 +1028,7 @@ async fn reserve_chat(
         .create_chat_upload_intent(
             fixture.caller(),
             fixture.scope,
+            &Discussion,
             owner,
             upload(
                 operation,
@@ -1160,7 +1135,13 @@ async fn chat_admission_expiry_fifo_and_cross_workspace_copy_share_transactional
     )
     .await;
     let pending = files
-        .create_chat_upload_intent(caller, scope, "over", upload("over", 0, &digest(b"")))
+        .create_chat_upload_intent(
+            caller,
+            scope,
+            &Discussion,
+            "over",
+            upload("over", 0, &digest(b"")),
+        )
         .await;
     assert!(matches!(
         pending,
@@ -1360,17 +1341,23 @@ async fn chat_rejects_batch_and_churn_limits_before_eviction_without_leaking_hid
             .await,
         Err(FileError::Quota {
             limit: "chat_admitted_bytes_per_window",
-            current: Some(4),
+            current: None,
             ..
         })
     ));
     assert!(matches!(
         churn
-            .create_chat_upload_intent(caller, scope, "issue", upload("issue", 0, &digest(b"")))
+            .create_chat_upload_intent(
+                caller,
+                scope,
+                &Discussion,
+                "issue",
+                upload("issue", 0, &digest(b""))
+            )
             .await,
         Err(FileError::Quota {
             limit: "chat_issuance_per_window",
-            current: Some(4),
+            current: None,
             ..
         })
     ));

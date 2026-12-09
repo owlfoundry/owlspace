@@ -356,6 +356,422 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/attachments/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_attachment"];
+        put?: never;
+        post?: never;
+        delete: operations["remove_attachment"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/attachments/{id}/download": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["download_attachment"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/attachments/{id}/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["preview_attachment"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/attachments/{id}/promote": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["promote_attachment"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/boards": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_boards"];
+        put?: never;
+        post: operations["create_board"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/boards/{board}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_board"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch: operations["update_board"];
+        trace?: never;
+    };
+    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/boards/{board}/cards": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_cards"];
+        put?: never;
+        post: operations["create_card"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/boards/{board}/columns": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_columns"];
+        put?: never;
+        post: operations["create_column"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/boards/{board}/columns/{column}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete: operations["retire_column"];
+        options?: never;
+        head?: never;
+        patch: operations["update_column"];
+        trace?: never;
+    };
+    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/cards/{card}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_card"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch: operations["update_card"];
+        trace?: never;
+    };
+    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/cards/{card}/activity": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_card_activity"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/cards/{card}/artifacts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_card_artifacts"];
+        put?: never;
+        post: operations["create_card_artifact"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/cards/{card}/artifacts/{artifact}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete: operations["remove_card_artifact"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/cards/{card}/assignees": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put: operations["replace_card_assignees"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/cards/{card}/blocking-gates": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["open_blocking_gate"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/cards/{card}/blocking-gates/{gate}/resolve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["resolve_blocking_gate"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/cards/{card}/claims": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["claim_card"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/cards/{card}/comments": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_card_comments"];
+        put?: never;
+        post: operations["create_card_comment"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/cards/{card}/comments/{comment}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete: operations["delete_card_comment"];
+        options?: never;
+        head?: never;
+        patch: operations["edit_card_comment"];
+        trace?: never;
+    };
+    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/cards/{card}/comments/{comment}/attachments": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_comment_attachments"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/cards/{card}/comments/upload-intents": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["create_comment_upload"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/cards/{card}/comments/upload-intents/{intent}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete: operations["cancel_comment_upload"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/cards/{card}/comments/upload-intents/{intent}/content": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put: operations["put_local_comment_upload"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/cards/{card}/dependencies/{prerequisite}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put: operations["add_card_dependency"];
+        post?: never;
+        delete: operations["remove_card_dependency"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/cards/{card}/follow": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_card_follow"];
+        put: operations["set_card_follow"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/cards/{card}/moves": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["move_card"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/browser/v1/organizations/{org}/workspaces/{workspace}/default-project": {
         parameters: {
             query?: never;
@@ -954,8 +1370,69 @@ export interface components {
             /** @description Stable capability identifier. */
             id: string;
         };
+        Artifact: {
+            /** Format: uuid */
+            id: string;
+            target: components["schemas"]["ArtifactTarget"];
+            title: string;
+        };
+        ArtifactMutation: {
+            /** Format: uuid */
+            artifact_id: string;
+            /** Format: int64 */
+            card_revision: number;
+        };
+        ArtifactTarget: {
+            /** @enum {string} */
+            kind: "space_file";
+            /** Format: uuid */
+            path_id: string;
+            /** Format: uuid */
+            version_id: string;
+        } | {
+            /** @enum {string} */
+            kind: "https";
+            url: string;
+        };
+        /** @enum {string} */
+        AssignedAgentAttention: "only_mention" | "all";
+        Attachment: {
+            available: boolean;
+            /** Format: int64 */
+            comment_revision: number;
+            content_type: string;
+            /** Format: date-time */
+            created_at: string;
+            filename: string;
+            /** Format: uuid */
+            id: string;
+            /** Format: int64 */
+            size_bytes: number;
+        };
         AuthFailure: {
             code: string;
+        };
+        BlockingGate: {
+            /** Format: uuid */
+            id: string;
+            reason: string;
+        };
+        Board: components["schemas"]["BoardFields"] & {
+            /** Format: uuid */
+            id: string;
+            /** Format: int64 */
+            revision: number;
+        };
+        BoardFields: {
+            assigned_agent_attention?: components["schemas"]["AssignedAgentAttention"];
+            instructions?: string;
+            /** Format: int32 */
+            loop_guard_hard_stop_override?: number | null;
+            /** Format: int32 */
+            loop_guard_warning_override?: number | null;
+            name: string;
+            /** Format: uuid */
+            project_id?: string | null;
         };
         BrowserSession: {
             /** Format: uuid */
@@ -984,6 +1461,193 @@ export interface components {
             notices?: components["schemas"]["DeploymentNotice"][] | null;
             /** @description Authorized extension surfaces for the current caller. */
             surfaces: components["schemas"]["ExtensionSurface"][];
+        };
+        Card: components["schemas"]["CardFields"] & {
+            /** Format: uuid */
+            board_id: string;
+            /** Format: int64 */
+            card_number: number;
+            category: components["schemas"]["ColumnCategory"];
+            /** Format: uuid */
+            column_id: string;
+            /** Format: int64 */
+            eligibility_generation: number;
+            /** Format: uuid */
+            execution_agent_id?: string | null;
+            /** Format: uuid */
+            id: string;
+            /** Format: int64 */
+            position: number;
+            /** Format: int64 */
+            revision: number;
+        };
+        CardActivity: {
+            /** Format: uuid */
+            actor_account_id?: string | null;
+            /** Format: uuid */
+            actor_principal_id?: string | null;
+            /** Format: int64 */
+            card_revision: number;
+            /** Format: date-time */
+            created_at: string;
+            /** Format: uuid */
+            event_id?: string | null;
+            /** Format: uuid */
+            id: string;
+            operation: string;
+            principal_kind: string;
+            /** Format: uuid */
+            schedule_run_id?: string | null;
+            summary: unknown;
+        };
+        CardClaim: {
+            card: components["schemas"]["CardMutation"];
+            /** Format: uuid */
+            run_fence: string;
+        };
+        CardFields: {
+            description?: string;
+            /** Format: uuid */
+            project_id?: string | null;
+            title: string;
+        };
+        CardFollow: {
+            state: components["schemas"]["FollowState"];
+        };
+        /** @enum {string} */
+        CardLinkSource: "explicit" | "body_ref";
+        CardLocation: components["schemas"]["ColumnRevisions"] & {
+            /** Format: uuid */
+            board_id: string;
+            /** Format: uuid */
+            column_id: string;
+        };
+        /** @description A Card snapshot when the writer can read it, otherwise only the write receipt. */
+        CardMutation: components["schemas"]["Card"] | components["schemas"]["CardWriteReceipt"];
+        CardRevision: {
+            /** Format: int64 */
+            expected_revision: number;
+            /** Format: uuid */
+            run_fence?: string | null;
+        };
+        CardSnapshot: components["schemas"]["Card"] & {
+            assignee_principal_ids: string[];
+            blocking_gate?: components["schemas"]["BlockingGate"] | null;
+            linked_comments: components["schemas"]["LinkedComment"][];
+            prerequisite_ids: string[];
+        };
+        CardWriteReceipt: {
+            /** Format: int64 */
+            card_number: number;
+            /** Format: uuid */
+            id: string;
+            /** Format: int64 */
+            revision: number;
+        };
+        ClaimCard: {
+            /**
+             * Format: uuid
+             * @description Human credentials select the claimant; an Agent claims for itself.
+             */
+            agent_id?: string | null;
+            /** Format: int64 */
+            expected_revision: number;
+        };
+        Column: {
+            /** Format: uuid */
+            board_id: string;
+            category: components["schemas"]["ColumnCategory"];
+            /** Format: uuid */
+            id: string;
+            instructions: string;
+            is_default_for_category: boolean;
+            name: string;
+            /** Format: int64 */
+            position: number;
+            /** Format: int64 */
+            revision: number;
+        };
+        /** @enum {string} */
+        ColumnCategory: "backlog" | "ready" | "active" | "review" | "blocked" | "done" | "cancelled";
+        ColumnFields: {
+            instructions?: string;
+            make_default?: boolean;
+            name: string;
+            /** Format: int64 */
+            position: number;
+        };
+        ColumnMigration: {
+            cards: components["schemas"]["ResourceRevision"][];
+            destination: components["schemas"]["ResourceRevision"];
+        };
+        ColumnMutation: {
+            /** Format: int64 */
+            board_revision: number;
+            /** Format: uuid */
+            column_id: string;
+        };
+        ColumnRevisions: {
+            /** Format: int64 */
+            expected_board_revision: number;
+            /** Format: int64 */
+            expected_column_revision: number;
+        };
+        Comment: {
+            /** Format: uuid */
+            author_account_id?: string | null;
+            /** Format: uuid */
+            author_principal_id?: string | null;
+            body: string;
+            /** Format: uuid */
+            card_id: string;
+            /** Format: date-time */
+            created_at: string;
+            /** Format: date-time */
+            deleted_at?: string | null;
+            /** Format: date-time */
+            edited_at?: string | null;
+            /** Format: uuid */
+            edited_by_account_id?: string | null;
+            /** Format: uuid */
+            edited_by_principal_id?: string | null;
+            /** Format: uuid */
+            id: string;
+            linked_cards: components["schemas"]["LinkedCard"][];
+            mentioned_account_ids: string[];
+            mentioned_agent_ids: string[];
+            /** Format: int64 */
+            revision: number;
+        };
+        CreateArtifact: {
+            /** Format: int64 */
+            expected_revision: number;
+            target: components["schemas"]["ArtifactTarget"];
+            title: string;
+        };
+        CreateCard: components["schemas"]["ColumnRevisions"] & components["schemas"]["CardFields"] & {
+            /** Format: uuid */
+            column_id: string;
+            /** Format: int64 */
+            position: number;
+        };
+        CreateColumn: components["schemas"]["ColumnFields"] & {
+            category: components["schemas"]["ColumnCategory"];
+            /** Format: int64 */
+            expected_board_revision: number;
+        };
+        CreateCommentUpload: {
+            /** Format: uuid */
+            comment_id?: string | null;
+            content_type: string;
+            /** Format: int64 */
+            declared_size_bytes: number;
+            /**
+             * Format: int64
+             * @description Card revision for a new comment; comment revision when `comment_id` is present.
+             */
+            expected_revision: number;
+            operation_id: string;
+            sha256: string;
         };
         CreateSpaceFileUpload: {
             content_type: string;
@@ -1058,6 +1722,22 @@ export interface components {
             surface: components["schemas"]["PatSurface"];
             workspaces: components["schemas"]["PatWorkspace"][];
         };
+        ExecutionSelection: {
+            /** @enum {string} */
+            kind: "keep";
+        } | {
+            /** Format: uuid */
+            agent_id: string;
+            /** @enum {string} */
+            kind: "select";
+        } | {
+            /** @enum {string} */
+            kind: "clear";
+        };
+        ExpectedRevision: {
+            /** Format: int64 */
+            expected_revision: number;
+        };
         /** @description Caller-scoped extension surface descriptor returned by Browser discovery. */
         ExtensionSurface: {
             /** @description Same-origin route path for the surface. */
@@ -1103,6 +1783,8 @@ export interface components {
             /** Format: int64 */
             space_files_reserved_bytes: number;
         };
+        /** @enum {string} */
+        FollowState: "following" | "unfollowed";
         /** @description Health or readiness probe response. */
         HealthResponse: {
             /** @description Active server mode (`gateway`, `core`, or `all`). */
@@ -1175,6 +1857,35 @@ export interface components {
             pat: components["schemas"]["PatMetadata"];
             token: string;
         };
+        KanbanAttachmentConflict: components["schemas"]["KanbanConflict"] | components["schemas"]["SpaceFileConflict"];
+        KanbanConflict: {
+            code: string;
+            /**
+             * Format: int64
+             * @description Present when the submitted revision is stale.
+             */
+            current_revision?: number | null;
+            message?: string | null;
+        };
+        LinkedCard: {
+            archived: boolean;
+            /** Format: uuid */
+            board_id: string;
+            /** Format: uuid */
+            card_id: string;
+            /** Format: int64 */
+            card_number: number;
+            column_category: components["schemas"]["ColumnCategory"];
+            sources: components["schemas"]["CardLinkSource"][];
+            title: string;
+        };
+        LinkedComment: {
+            /** Format: uuid */
+            card_id: string;
+            /** Format: uuid */
+            comment_id: string;
+            sources: components["schemas"]["CardLinkSource"][];
+        };
         LocalRegistration: {
             display_name: string;
             email: string;
@@ -1190,6 +1901,12 @@ export interface components {
             name: string;
             /** Format: uuid */
             organization_id: string;
+        };
+        MoveCard: components["schemas"]["CardRevision"] & {
+            from: components["schemas"]["CardLocation"];
+            /** Format: int64 */
+            position: number;
+            to: components["schemas"]["CardLocation"];
         };
         /** @enum {string} */
         NotificationCategory: "needs_action" | "mention" | "system" | "update";
@@ -1207,6 +1924,16 @@ export interface components {
             push_needs_action?: boolean | null;
             push_system?: boolean | null;
             push_update?: boolean | null;
+        };
+        OpenBlockingGate: {
+            /** Format: int64 */
+            expected_revision: number;
+            reason: string;
+        };
+        OpenedBlockingGate: {
+            card: components["schemas"]["CardMutation"];
+            /** Format: uuid */
+            gate_id: string;
         };
         OwlAuthLogin: {
             hosted_url: string;
@@ -1275,6 +2002,31 @@ export interface components {
         ProjectMapping: {
             /** @description A reported path on this Machine. Null removes an explicit mapping. */
             path?: string | null;
+        };
+        PromoteAttachment: {
+            /** Format: int64 */
+            expected_revision: number;
+            operation_id: string;
+            path: string;
+        };
+        ReplaceAssignees: components["schemas"]["CardRevision"] & {
+            execution: components["schemas"]["ExecutionSelection"];
+            principal_ids: string[];
+        };
+        ResolveBlockingGate: {
+            destination: components["schemas"]["ColumnCategory"];
+            /** Format: int64 */
+            expected_revision: number;
+            note?: string | null;
+        };
+        ResourceRevision: {
+            /** Format: uuid */
+            id: string;
+            /** Format: int64 */
+            revision: number;
+        };
+        RetireColumn: components["schemas"]["ColumnRevisions"] & {
+            migration?: components["schemas"]["ColumnMigration"] | null;
         };
         SpaceFileConflict: {
             /** @enum {string} */
@@ -1369,6 +2121,25 @@ export interface components {
          * @enum {string}
          */
         TenancyMode: "single_organization" | "multi_organization";
+        UpdateBoard: components["schemas"]["BoardFields"] & {
+            /** Format: int64 */
+            expected_revision: number;
+        };
+        UpdateCard: (components["schemas"]["CardRevision"] & components["schemas"]["CardFields"] & {
+            /** @enum {string} */
+            action: "update";
+        }) | {
+            /** @enum {string} */
+            action: "archive";
+            /** Format: int64 */
+            expected_revision: number;
+        } | {
+            /** @enum {string} */
+            action: "reopen";
+            /** Format: int64 */
+            expected_revision: number;
+        };
+        UpdateColumn: components["schemas"]["ColumnRevisions"] & components["schemas"]["ColumnFields"];
         /** @description A replayable, Workspace-authorized event. */
         WorkspaceEvent: {
             /** Format: uuid */
@@ -1419,6 +2190,23 @@ export interface components {
         };
         WorkspaceProjectName: {
             name: string;
+        };
+        WriteComment: {
+            body: string;
+            card_ids?: string[] | null;
+            card_numbers?: number[] | null;
+            /**
+             * Format: int64
+             * @description Card revision for create; comment revision for edit.
+             */
+            expected_revision: number;
+            /** @description File names keyed by upload intent ID. */
+            filenames?: {
+                [key: string]: string;
+            };
+            mentioned_account_ids?: string[];
+            mentioned_agent_ids?: string[];
+            upload_intent_ids?: string[];
         };
     };
     responses: never;
@@ -2191,6 +2979,1553 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["FileUsageResponse"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    get_attachment: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    /** @description Unfiltered, same-snapshot Browser replay cursor */
+                    "x-owlspace-replay-cursor"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Attachment"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    remove_attachment: {
+        parameters: {
+            query: {
+                expected_revision: number;
+            };
+            header?: never;
+            path: {
+                id: string;
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Attachment removed */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KanbanConflict"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    download_attachment: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SpaceFileDownload"];
+                };
+            };
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    preview_attachment: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SpaceFileDownload"];
+                };
+            };
+            /** @description Media type or backend does not support safe preview */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    promote_attachment: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PromoteAttachment"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SpaceFileVersion"];
+                };
+            };
+            /** @description Write conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KanbanAttachmentConflict"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    list_boards: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    /** @description Unfiltered, same-snapshot Browser replay cursor */
+                    "x-owlspace-replay-cursor"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Board"][];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    create_board: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BoardFields"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResourceRevision"];
+                };
+            };
+            /** @description Write conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KanbanConflict"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    get_board: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                board: string;
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    /** @description Unfiltered, same-snapshot Browser replay cursor */
+                    "x-owlspace-replay-cursor"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Board"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    update_board: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                board: string;
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateBoard"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResourceRevision"];
+                };
+            };
+            /** @description Write conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KanbanConflict"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    list_cards: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                board: string;
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    /** @description Unfiltered, same-snapshot Browser replay cursor */
+                    "x-owlspace-replay-cursor"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Card"][];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    create_card: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                board: string;
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateCard"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CardMutation"];
+                };
+            };
+            /** @description Write conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KanbanConflict"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    list_columns: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                board: string;
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    /** @description Unfiltered, same-snapshot Browser replay cursor */
+                    "x-owlspace-replay-cursor"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Column"][];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    create_column: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                board: string;
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateColumn"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ColumnMutation"];
+                };
+            };
+            /** @description Write conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KanbanConflict"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    retire_column: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                board: string;
+                column: string;
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RetireColumn"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ColumnMutation"];
+                };
+            };
+            /** @description Write conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KanbanConflict"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    update_column: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                board: string;
+                column: string;
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateColumn"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ColumnMutation"];
+                };
+            };
+            /** @description Write conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KanbanConflict"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    get_card: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Hyphenated Card UUID or positive decimal Card number */
+                card: string;
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    /** @description Unfiltered, same-snapshot Browser replay cursor */
+                    "x-owlspace-replay-cursor"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CardSnapshot"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    update_card: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                card: string;
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateCard"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CardMutation"];
+                };
+            };
+            /** @description Write conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KanbanConflict"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    list_card_activity: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                card: string;
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    /** @description Unfiltered, same-snapshot Browser replay cursor */
+                    "x-owlspace-replay-cursor"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CardActivity"][];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    list_card_artifacts: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                card: string;
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    /** @description Unfiltered, same-snapshot Browser replay cursor */
+                    "x-owlspace-replay-cursor"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Artifact"][];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    create_card_artifact: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                card: string;
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateArtifact"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ArtifactMutation"];
+                };
+            };
+            /** @description Write conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KanbanConflict"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    remove_card_artifact: {
+        parameters: {
+            query: {
+                expected_revision: number;
+            };
+            header?: never;
+            path: {
+                artifact: string;
+                card: string;
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ArtifactMutation"];
+                };
+            };
+            /** @description Revision or workflow fence conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KanbanConflict"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    replace_card_assignees: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                card: string;
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReplaceAssignees"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CardMutation"];
+                };
+            };
+            /** @description Write conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KanbanConflict"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    open_blocking_gate: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                card: string;
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OpenBlockingGate"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OpenedBlockingGate"];
+                };
+            };
+            /** @description Write conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KanbanConflict"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    resolve_blocking_gate: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                card: string;
+                gate: string;
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ResolveBlockingGate"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CardMutation"];
+                };
+            };
+            /** @description Write conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KanbanConflict"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    claim_card: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                card: string;
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ClaimCard"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CardClaim"];
+                };
+            };
+            /** @description Write conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KanbanConflict"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    list_card_comments: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                card: string;
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    /** @description Unfiltered, same-snapshot Browser replay cursor */
+                    "x-owlspace-replay-cursor"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Comment"][];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    create_card_comment: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+            };
+            path: {
+                card: string;
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WriteComment"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResourceRevision"];
+                };
+            };
+            /** @description Write conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KanbanAttachmentConflict"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    delete_card_comment: {
+        parameters: {
+            query: {
+                expected_revision: number;
+            };
+            header?: never;
+            path: {
+                card: string;
+                comment: string;
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Comment deleted */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KanbanConflict"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    edit_card_comment: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+            };
+            path: {
+                card: string;
+                comment: string;
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WriteComment"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResourceRevision"];
+                };
+            };
+            /** @description Write conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KanbanAttachmentConflict"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    list_comment_attachments: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                card: string;
+                comment: string;
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    /** @description Unfiltered, same-snapshot Browser replay cursor */
+                    "x-owlspace-replay-cursor"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Attachment"][];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    create_comment_upload: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+            };
+            path: {
+                card: string;
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateCommentUpload"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SpaceFileUploadIntent"];
+                };
+            };
+            /** @description Write conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KanbanAttachmentConflict"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    cancel_comment_upload: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                card: string;
+                intent: string;
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Upload cancelled */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SpaceFileConflict"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    put_local_comment_upload: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                card: string;
+                intent: string;
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/octet-stream": string;
+            };
+        };
+        responses: {
+            /** @description Verified bytes staged on local storage */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Intent not found or local storage disabled */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SpaceFileConflict"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    add_card_dependency: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                card: string;
+                org: string;
+                /** @description Hyphenated Card UUID or positive decimal Card number */
+                prerequisite: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ExpectedRevision"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CardMutation"];
+                };
+            };
+            /** @description Write conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KanbanConflict"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    remove_card_dependency: {
+        parameters: {
+            query: {
+                expected_revision: number;
+            };
+            header?: never;
+            path: {
+                card: string;
+                org: string;
+                prerequisite: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CardMutation"];
+                };
+            };
+            /** @description Revision or workflow fence conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KanbanConflict"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    get_card_follow: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                card: string;
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    /** @description Unfiltered, same-snapshot Browser replay cursor */
+                    "x-owlspace-replay-cursor"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CardFollow"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    set_card_follow: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                card: string;
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CardFollow"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CardFollow"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    move_card: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                card: string;
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MoveCard"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CardMutation"];
+                };
+            };
+            /** @description Write conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KanbanConflict"];
                 };
             };
             default: {

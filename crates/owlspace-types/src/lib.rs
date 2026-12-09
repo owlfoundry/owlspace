@@ -6,6 +6,8 @@ pub mod files;
 mod files_openapi;
 pub mod fleet;
 mod fleet_openapi;
+pub mod kanban;
+mod kanban_openapi;
 pub mod ws;
 pub use ws::{GatewayPushRequest, GatewayPushResponse};
 
@@ -493,7 +495,8 @@ mod openapi_paths {
         files_openapi::get_organization_usage,
         files_openapi::get_local_space_file_download,
     ),
-    nest((path = "/api/browser/v1/organizations/{org}/workspaces/{workspace}", api = files_openapi::browser::WorkspaceFiles)),
+    nest((path = "/api/browser/v1/organizations/{org}/workspaces/{workspace}", api = files_openapi::browser::WorkspaceFiles),
+        (path = "/api/browser/v1/organizations/{org}/workspaces/{workspace}", api = kanban_openapi::browser::WorkspaceKanban)),
     modifiers(&BrowserProofSchemes),
     components(schemas(
         TenancyMode,
@@ -534,7 +537,8 @@ pub struct BrowserOpenApi;
         fleet_openapi::publish_directories,
         fleet_openapi::agent_workspace_instructions,
     ),
-    nest((path = "/api/machine/v1/organizations/{org}/workspaces/{workspace}", api = files_openapi::machine::WorkspaceFiles)),
+    nest((path = "/api/machine/v1/organizations/{org}/workspaces/{workspace}", api = files_openapi::machine::WorkspaceFiles),
+        (path = "/api/machine/v1/organizations/{org}/workspaces/{workspace}", api = kanban_openapi::machine::WorkspaceKanban)),
     modifiers(&FleetBearerSchemes),
     components(schemas(
         TenancyMode,
@@ -730,6 +734,75 @@ mod tests {
                 .get(format!("{machine_root}/events"))
                 .is_none()
         );
+    }
+
+    #[test]
+    fn kanban_contract_separates_browser_and_agent_operations() {
+        let browser = browser_openapi_json();
+        let machine = machine_openapi_json();
+        let b = "/api/browser/v1/organizations/{org}/workspaces/{workspace}";
+        let m = "/api/machine/v1/organizations/{org}/workspaces/{workspace}";
+        let path = "/cards/{card}";
+        let browser_card = &browser["paths"][format!("{b}{path}")];
+        let machine_card = &machine["paths"][format!("{m}{path}")];
+        assert!(
+            browser_card["get"]["responses"]["200"]["headers"]
+                .get("x-owlspace-replay-cursor")
+                .is_some()
+        );
+        assert!(
+            machine_card["get"]["responses"]["200"]
+                .get("headers")
+                .is_none()
+        );
+        assert_eq!(
+            browser_card["patch"]["security"],
+            serde_json::json!([{"browser_session": [], "csrf": [], "origin": []}])
+        );
+        assert_eq!(
+            machine_card["patch"]["security"],
+            serde_json::json!([{"scoped_pat": []}, {"agent_bearer": []}])
+        );
+        let follow = &browser["paths"][format!("{b}{path}/follow")];
+        assert!(follow.get("put").is_some() && follow.get("delete").is_none());
+        assert!(machine["paths"].get(format!("{m}{path}/follow")).is_none());
+        assert!(browser["paths"].get(format!("{b}/notify")).is_none());
+        let notify = &machine["paths"][format!("{m}/notify")]["post"];
+        assert_eq!(
+            notify["security"],
+            serde_json::json!([{"agent_bearer": []}])
+        );
+        assert!(notify["responses"].get("429").is_some());
+    }
+
+    #[test]
+    fn kanban_attachment_write_conflicts_include_workflow_and_file_errors() {
+        for (surface, doc) in [
+            ("browser", browser_openapi_json()),
+            ("machine", machine_openapi_json()),
+        ] {
+            let prefix =
+                format!("/api/{surface}/v1/organizations/{{org}}/workspaces/{{workspace}}");
+            for (method, path) in [
+                ("post", "/cards/{card}/comments"),
+                ("patch", "/cards/{card}/comments/{comment}"),
+                ("post", "/cards/{card}/comments/upload-intents"),
+                ("post", "/attachments/{id}/promote"),
+            ] {
+                assert_eq!(
+                    doc["paths"][format!("{prefix}{path}")][method]["responses"]["409"]["content"]
+                        ["application/json"]["schema"]["$ref"],
+                    "#/components/schemas/KanbanAttachmentConflict"
+                );
+            }
+            assert_eq!(
+                doc["components"]["schemas"]["KanbanAttachmentConflict"]["anyOf"],
+                serde_json::json!([
+                    {"$ref":"#/components/schemas/KanbanConflict"},
+                    {"$ref":"#/components/schemas/SpaceFileConflict"},
+                ])
+            );
+        }
     }
 
     #[test]

@@ -1,0 +1,318 @@
+use std::collections::BTreeSet;
+
+use serde_json::{Value, json};
+use time::OffsetDateTime;
+use uuid::Uuid;
+
+use crate::{
+    authority::{AuthorityError, HumanCaller, StepUp, WorkspaceAction},
+    events::{self, WorkspaceEventInput},
+    inbox::{self, NotificationCategory, NotificationInput},
+};
+
+use super::{Card, Eligibility, KanbanError, Operation, Result, WorkflowChanges, WorkflowObserver};
+
+impl Operation<'_, '_> {
+    pub(super) fn event(
+        &mut self,
+        kind: &str,
+        id: Uuid,
+        revision: i64,
+        event: &str,
+        payload: Value,
+    ) -> Uuid {
+        let first = self.events.is_empty();
+        let event_id = if first { self.source } else { Uuid::new_v4() };
+        self.events.push(WorkspaceEventInput {
+            event_id,
+            event_type: event.into(),
+            resource_kind: kind.into(),
+            resource_id: id,
+            resource_revision: Some(revision),
+            actor_kind: self.actor.kind().into(),
+            actor_id: self.actor.principal.or(self.actor.account),
+            audit_event_id: None,
+            correlation_id: None,
+            causation_id: (!first).then_some(self.source),
+            payload,
+            occurred_at: OffsetDateTime::now_utc(),
+            expires_at: None,
+        });
+        event_id
+    }
+
+    pub(super) async fn activity(
+        &mut self,
+        card: &Card,
+        operation: &str,
+        summary: Value,
+    ) -> Result<Uuid> {
+        let mut payload =
+            json!({"card_id": card.id, "board_id": card.board_id, "revision": card.revision});
+        if let Some(location) = summary.get("location") {
+            payload["from_category"] = location["from"]["category"].clone();
+            payload["to_category"] = location["to"]["category"].clone();
+            payload["from_column_id"] = location["from"]["column_id"].clone();
+            payload["to_column_id"] = location["to"]["column_id"].clone();
+        }
+        if let Some(comment_id) = summary.get("comment_id") {
+            payload["comment_id"] = comment_id.clone();
+        }
+        if operation == "prerequisite_reopened" {
+            payload["prerequisite_id"] = summary["prerequisite_id"].clone();
+        }
+        if operation == "updated" {
+            payload["content_changed"] =
+                json!(summary.get("title").is_some() || summary.get("description").is_some());
+        }
+        let move_projection =
+            (operation != "moved" && summary.get("location").is_some()).then(|| payload.clone());
+        let event_operation = if operation == "comment_attachment_deleted" {
+            "comment_updated"
+        } else {
+            operation
+        };
+        let event = self.event(
+            "card",
+            card.id,
+            card.revision,
+            &format!("card.{event_operation}"),
+            payload,
+        );
+        if let Some(payload) = move_projection {
+            self.event("card", card.id, card.revision, "card.moved", payload);
+        }
+        sqlx::query(
+            "INSERT INTO card_activity
+            (organization_id, workspace_id, card_id, id, actor_account_id, actor_principal_id,
+             principal_kind, card_revision, operation, summary, event_id)
+            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)",
+        )
+        .bind(self.scope.organization_id)
+        .bind(self.scope.workspace_id)
+        .bind(card.id)
+        .bind(self.source)
+        .bind(self.actor.account)
+        .bind(self.actor.principal)
+        .bind(self.actor.kind())
+        .bind(card.revision)
+        .bind(operation)
+        .bind(summary)
+        .bind(event)
+        .execute(&mut **self.tx)
+        .await?;
+        Ok(event)
+    }
+
+    pub(super) async fn became_eligible(&mut self, card: &Card) -> Result<()> {
+        let any_assignee = card.execution_agent_id.is_some()
+            || sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS (
+            SELECT 1 FROM card_assignees WHERE (organization_id,workspace_id,card_id)=($1,$2,$3))",
+            )
+            .bind(self.scope.organization_id)
+            .bind(self.scope.workspace_id)
+            .bind(card.id)
+            .fetch_one(&mut **self.tx)
+            .await?;
+        let event = if any_assignee {
+            "card.eligible"
+        } else {
+            "card.ready_unassigned"
+        };
+        let event_id = self.event("card", card.id, card.revision, event,
+            json!({"card_id": card.id, "board_id": card.board_id, "eligibility_generation": card.eligibility_generation}));
+        self.eligible.push(Eligibility {
+            card_id: card.id,
+            generation: card.eligibility_generation,
+            execution_agent_id: card.execution_agent_id,
+            event_id,
+        });
+        Ok(())
+    }
+
+    pub(super) async fn subscribe(&mut self, card: Uuid, account: Uuid) -> Result<()> {
+        sqlx::query("INSERT INTO card_subscriptions (organization_id, workspace_id, card_id, account_id, state)
+            VALUES ($1,$2,$3,$4,'following') ON CONFLICT DO NOTHING")
+            .bind(self.scope.organization_id).bind(self.scope.workspace_id).bind(card).bind(account)
+            .execute(&mut **self.tx).await?;
+        Ok(())
+    }
+
+    fn notice(
+        &mut self,
+        card: Uuid,
+        recipient: Uuid,
+        reason: &str,
+        source_id: Uuid,
+        gate: Option<Uuid>,
+    ) {
+        self.notices.push(NotificationInput {
+            id: Uuid::new_v4(),
+            scope: self.scope,
+            recipient_account_id: recipient,
+            category: if gate.is_some() {
+                NotificationCategory::NeedsAction
+            } else {
+                NotificationCategory::Update
+            },
+            reason: reason.into(),
+            anchor_kind: "card".into(),
+            anchor_id: card,
+            source_kind: "card".into(),
+            source_id,
+            gate_id: gate,
+            title: None,
+            body: None,
+            created_at: None,
+        });
+    }
+
+    pub(super) async fn followers(
+        &mut self,
+        card: Uuid,
+        reason: &str,
+        source_id: Uuid,
+    ) -> Result<()> {
+        let followers: Vec<Uuid> = sqlx::query_scalar("SELECT account_id FROM card_subscriptions
+            WHERE (organization_id, workspace_id, card_id) = ($1,$2,$3) AND state = 'following' ORDER BY account_id")
+            .bind(self.scope.organization_id).bind(self.scope.workspace_id).bind(card).fetch_all(&mut **self.tx).await?;
+        for recipient in followers {
+            if self.permits(recipient, WorkspaceAction::Read).await? {
+                self.notice(card, recipient, reason, source_id, None);
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) async fn gate_notices(&mut self, card: Uuid, gate: Uuid) -> Result<()> {
+        let assignees: Vec<Uuid> = sqlx::query_scalar("SELECT m.account_id FROM card_assignees a
+            JOIN principals p ON (p.organization_id,p.workspace_id,p.id) = (a.organization_id,a.workspace_id,a.principal_id)
+            JOIN members m ON (m.organization_id,m.workspace_id,m.id) = (p.organization_id,p.workspace_id,p.member_id)
+            WHERE (a.organization_id,a.workspace_id,a.card_id) = ($1,$2,$3) ORDER BY m.account_id")
+            .bind(self.scope.organization_id).bind(self.scope.workspace_id).bind(card).fetch_all(&mut **self.tx).await?;
+        let mut recipients = BTreeSet::new();
+        let mut has_writer = false;
+        for account in assignees {
+            if self.permits(account, WorkspaceAction::Read).await? {
+                recipients.insert(account);
+                has_writer |= self.permits(account, WorkspaceAction::Write).await?;
+            }
+        }
+        if !has_writer {
+            for account in self.admins().await? {
+                recipients.insert(account);
+                has_writer = true;
+            }
+        }
+        if !has_writer {
+            return Err(KanbanError::Invalid(
+                "blocking gate has no authorized human resolver",
+            ));
+        }
+        for recipient in recipients {
+            self.notice(
+                card,
+                recipient,
+                "blocking_gate_opened",
+                self.source,
+                Some(gate),
+            );
+        }
+        Ok(())
+    }
+
+    pub(super) async fn admins(&mut self) -> Result<BTreeSet<Uuid>> {
+        let candidates: Vec<Uuid> = sqlx::query_scalar("SELECT account_id FROM organization_members
+            WHERE organization_id = $1 AND active AND role IN ('owner','admin') UNION
+            SELECT account_id FROM members WHERE (organization_id,workspace_id) = ($1,$2) AND active AND role = 'admin'
+            ORDER BY account_id")
+            .bind(self.scope.organization_id).bind(self.scope.workspace_id).fetch_all(&mut **self.tx).await?;
+        let mut admins = BTreeSet::new();
+        for account in candidates {
+            if self.permits(account, WorkspaceAction::ManagePolicy).await?
+                && self.permits(account, WorkspaceAction::Write).await?
+                && self.permits(account, WorkspaceAction::Read).await?
+            {
+                admins.insert(account);
+            }
+        }
+        Ok(admins)
+    }
+
+    pub(super) async fn permits(
+        &mut self,
+        account_id: Uuid,
+        action: WorkspaceAction,
+    ) -> Result<bool> {
+        match self
+            .authz
+            .workspace(
+                self.tx,
+                HumanCaller {
+                    account_id,
+                    step_up: StepUp::Absent,
+                },
+                self.scope,
+                action,
+            )
+            .await
+        {
+            Ok(_) => Ok(true),
+            Err(AuthorityError::Denied) => Ok(false),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    pub(super) async fn flush(
+        mut self,
+        observer: Option<&dyn WorkflowObserver>,
+    ) -> Result<BTreeSet<Uuid>> {
+        for row in std::mem::take(&mut self.relabeled_cards) {
+            self.activity(
+                &row.card,
+                "updated",
+                json!({"position": {
+                    "from": row.previous_position, "to": row.card.position,
+                }}),
+            )
+            .await?;
+        }
+        if let Some(observer) = observer.filter(|_| !self.events.is_empty()) {
+            observer
+                .before_commit(
+                    self.tx,
+                    WorkflowChanges {
+                        scope: self.scope,
+                        source_id: self.source,
+                        events: &self.events,
+                        eligible: &self.eligible,
+                        agent_mentions: &self.agent_mentions,
+                    },
+                )
+                .await?;
+        }
+        let mut recipients = BTreeSet::new();
+        for gate in std::mem::take(&mut self.resolved) {
+            let changed: Vec<Uuid> = sqlx::query_scalar("SELECT recipient_account_id FROM notifications
+                WHERE (organization_id, workspace_id, gate_id) = ($1,$2,$3) AND resolved_at IS NULL")
+                .bind(self.scope.organization_id).bind(self.scope.workspace_id).bind(gate).fetch_all(&mut **self.tx).await?;
+            inbox::resolve_gate(self.tx, self.scope, gate).await?;
+            for account in changed {
+                if self.permits(account, WorkspaceAction::Read).await? {
+                    recipients.insert(account);
+                }
+            }
+        }
+        recipients.extend(
+            self.notices
+                .iter()
+                .map(|notice| notice.recipient_account_id),
+        );
+        inbox::record_batch(self.tx, self.scope, self.notices).await?;
+        for event in self.events {
+            events::append(self.tx, self.scope, event).await?;
+        }
+        Ok(recipients)
+    }
+}

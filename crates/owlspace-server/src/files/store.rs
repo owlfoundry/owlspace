@@ -19,7 +19,7 @@ use tokio::{
 };
 use uuid::Uuid;
 
-const MAX_SIGNED_TTL: Duration = Duration::from_mins(15);
+pub(super) const MAX_SIGNED_TTL: Duration = Duration::from_mins(15);
 pub(super) const COPY_TIMEOUT: Duration = Duration::from_secs(30);
 pub(crate) const DOWNLOAD_TYPE: &str = "application/octet-stream";
 const CHECKSUM: &str = "x-amz-checksum-sha256";
@@ -61,6 +61,7 @@ pub enum ObjectStore {
 
 pub struct S3Store {
     bucket: Bucket,
+    host: Option<String>,
     credentials: Credentials,
     client: Client,
 }
@@ -85,6 +86,14 @@ pub enum DownloadTarget {
 pub struct DownloadOptions<'a> {
     pub ttl: Duration,
     pub content_disposition: &'a str,
+    pub preview: Option<Preview<'a>>,
+}
+
+/// An inline request can only be honored on a separate configured download origin.
+#[derive(Clone, Copy)]
+pub struct Preview<'a> {
+    pub app_origin: &'a Url,
+    pub content_type: &'a str,
 }
 
 #[derive(Debug)]
@@ -103,6 +112,7 @@ impl ObjectStore {
         key: String,
         secret: String,
     ) -> Result<Self, StoreError> {
+        let host = endpoint.host_str().map(str::to_owned);
         let bucket = Bucket::new(endpoint, UrlStyle::Path, bucket, region)
             .map_err(|_| StoreError::Configuration)?;
         let client = Client::builder()
@@ -111,6 +121,7 @@ impl ObjectStore {
             .build()?;
         Ok(Self::S3(Arc::new(S3Store {
             bucket,
+            host,
             credentials: Credentials::new(key, secret),
             client,
         })))
@@ -177,6 +188,12 @@ impl ObjectStore {
         })
     }
 
+    pub(crate) fn supports_preview(&self, app_origin: &Url, content_type: &str) -> bool {
+        inline_media(content_type)
+            && matches!(self, Self::S3(s3) if s3.host.as_deref().zip(app_origin.host_str())
+                .is_some_and(|(storage, app)| !storage.trim_end_matches('.').eq_ignore_ascii_case(app.trim_end_matches('.'))))
+    }
+
     /// Sign a short-lived GET after Core authorizes the current reference.
     pub fn issue_download(
         &self,
@@ -192,12 +209,20 @@ impl ObjectStore {
             },
             Self::S3(s3) => {
                 let mut action = s3.bucket.get_object(Some(&s3.credentials), key);
+                let (disposition, content_type) = options
+                    .preview
+                    .filter(|preview| {
+                        self.supports_preview(preview.app_origin, preview.content_type)
+                    })
+                    .map_or((options.content_disposition, DOWNLOAD_TYPE), |preview| {
+                        ("inline", preview.content_type)
+                    });
                 action
                     .query_mut()
-                    .insert("response-content-disposition", options.content_disposition);
+                    .insert("response-content-disposition", disposition);
                 action
                     .query_mut()
-                    .insert("response-content-type", DOWNLOAD_TYPE);
+                    .insert("response-content-type", content_type);
                 DownloadTarget::S3(action.sign(ttl))
             }
         })
@@ -230,6 +255,25 @@ impl ObjectStore {
             }
         }
     }
+}
+
+fn inline_media(content_type: &str) -> bool {
+    matches!(
+        content_type,
+        "image/png"
+            | "image/jpeg"
+            | "image/gif"
+            | "image/webp"
+            | "image/avif"
+            | "audio/mpeg"
+            | "audio/ogg"
+            | "audio/wav"
+            | "audio/webm"
+            | "audio/mp4"
+            | "video/mp4"
+            | "video/webm"
+            | "video/ogg"
+    )
 }
 
 pub(crate) async fn open_local(root: &Path, key: &str) -> Result<fs::File, StoreError> {

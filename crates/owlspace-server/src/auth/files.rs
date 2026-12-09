@@ -46,7 +46,7 @@ const BROWSER: &str = "/api/browser/v1";
 const MACHINE: &str = "/api/machine/v1";
 const WORKSPACE: &str = "/organizations/{org}/workspaces/{workspace}";
 const SPACE_FILE: &str = "space_file";
-const DOWNLOAD_TTL: Duration = Duration::from_secs(60);
+pub(super) const DOWNLOAD_TTL: Duration = Duration::from_secs(60);
 const PAGE_SIZE: u32 = 100;
 
 type Result<T> = std::result::Result<T, FileError>;
@@ -58,7 +58,7 @@ pub(super) enum Surface {
 }
 
 impl Surface {
-    const fn base(self) -> &'static str {
+    pub(super) const fn base(self) -> &'static str {
         match self {
             Self::Browser => BROWSER,
             Self::Machine => MACHINE,
@@ -120,13 +120,13 @@ pub(super) fn local_downloads(files: &SpaceFiles, signer: DownloadSigner) -> Rou
     }
 }
 
-enum Credential {
+pub(super) enum Credential {
     Browser(VerifiedSession),
     Machine(String),
 }
 
 impl Credential {
-    fn caller<'a>(&'a self, auth: &'a AuthService) -> FileCaller<'a> {
+    pub(super) fn caller<'a>(&'a self, auth: &'a AuthService) -> FileCaller<'a> {
         match self {
             Self::Browser(session) => FileCaller::Session(auth, session),
             Self::Machine(bearer) if bearer.starts_with(AGENT_PREFIX) => {
@@ -136,7 +136,7 @@ impl Credential {
         }
     }
 
-    const fn surface(&self) -> Surface {
+    pub(super) const fn surface(&self) -> Surface {
         match self {
             Self::Browser(_) => Surface::Browser,
             Self::Machine(_) => Surface::Machine,
@@ -237,7 +237,13 @@ async fn list(
         let (mut tx, admission) =
             feed::read_action(&auth, session, scope, WorkspaceAction::FileRead).await?;
         let cursor = feed
-            .snapshot_cursor(&mut tx, scope, session.account_id(), admission, SPACE_FILE)
+            .snapshot_cursor(
+                &mut tx,
+                scope,
+                session.account_id(),
+                admission,
+                Some(SPACE_FILE),
+            )
             .await?;
         (tx, Some(cursor))
     } else {
@@ -429,7 +435,13 @@ async fn upload_content(
 ) -> Result<StatusCode> {
     let stream = body.into_data_stream().map_err(io::Error::other);
     files
-        .stage_local_upload(cred.caller(&auth), path.scope(), path.intent()?, stream)
+        .stage_upload(
+            cred.caller(&auth),
+            path.scope(),
+            path.intent()?,
+            Some(files::UploadOwner::SpaceFile),
+            stream,
+        )
         .await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -466,11 +478,21 @@ async fn workspace_usage(
 ) -> Result<Json<FileUsageResponse>> {
     let scope = path.scope();
     let mut tx = auth.begin_read().await?;
-    cred.caller(&auth)
+    let (_, actor) = cred
+        .caller(&auth)
         .authorize(&auth.authority, &mut tx, scope, WorkspaceAction::Read)
         .await?;
-    let usage = files::workspace_usage(&mut tx, scope).await?;
+    let mut usage = files::workspace_usage(&mut tx, scope).await?;
     let limits = auth.authority.file_limits(&mut tx, path.org).await?;
+    (usage.chat_files_bytes, usage.chat_files_reserved_bytes) =
+        crate::kanban::attachments::visible_chat_usage(
+            &mut tx,
+            scope.organization_id,
+            Some(scope.workspace_id),
+            actor,
+            limits.chat_retention,
+        )
+        .await?;
     tx.commit().await?;
     Ok(Json(usage_dto(usage, limits)))
 }
@@ -486,8 +508,9 @@ async fn organization_usage(
         .authorizer()
         .organization(&mut tx, caller, org, OrgAction::ReadUsage)
         .await?;
-    let usage = files::organization_usage(&mut tx, org).await?;
     let limits = auth.authority.file_limits(&mut tx, org).await?;
+    let usage =
+        files::organization_usage(&mut tx, org, caller.account_id, limits.chat_retention).await?;
     tx.commit().await?;
     Ok(Json(usage_dto(usage, limits)))
 }
@@ -520,31 +543,20 @@ async fn download(
         DownloadOptions {
             ttl: DOWNLOAD_TTL,
             content_disposition: &disposition,
+            preview: None,
         },
     )?;
-    let (url, expires_at) = match target {
-        DownloadTarget::Local { storage_key, ttl } => {
-            let expires_at = OffsetDateTime::from_unix_timestamp((now + ttl).unix_timestamp())
-                .map_err(|_| AuthError::Internal)?;
-            let token = signer.issue(&DownloadClaims {
-                org: scope.organization_id,
-                workspace: scope.workspace_id,
-                version: version.version_id,
-                storage_key,
-                disposition,
-                exp: expires_at.unix_timestamp(),
-            })?;
-            (format!("/downloads/{token}"), expires_at)
-        }
-        DownloadTarget::S3(url) => (url.to_string(), now + DOWNLOAD_TTL),
-    };
-    Ok(Json(SpaceFileDownload {
-        url,
-        expires_at: timestamp(expires_at)?,
-    }))
+    Ok(Json(signer.response(
+        target,
+        scope,
+        version.version_id,
+        disposition,
+        now,
+        DOWNLOAD_TTL,
+    )?))
 }
 
-fn attachment(path: &str) -> String {
+pub(super) fn attachment(path: &str) -> String {
     let filename = path.rsplit('/').next().unwrap_or(path);
     let ascii: String = filename
         .chars()
@@ -580,6 +592,37 @@ impl DownloadSigner {
         let root = hmac::Key::new(hmac::HMAC_SHA256, secret.expose().as_bytes());
         let key = hmac::sign(&root, b"owlspace/file-download:v1:GET");
         Self(Arc::new(hmac::Key::new(hmac::HMAC_SHA256, key.as_ref())))
+    }
+
+    pub(super) fn response(
+        &self,
+        target: DownloadTarget,
+        scope: WorkspaceScope,
+        id: Uuid,
+        disposition: String,
+        now: OffsetDateTime,
+        ttl: Duration,
+    ) -> Result<SpaceFileDownload> {
+        let (url, expires_at) = match target {
+            DownloadTarget::Local { storage_key, ttl } => {
+                let expires_at = OffsetDateTime::from_unix_timestamp((now + ttl).unix_timestamp())
+                    .map_err(|_| AuthError::Internal)?;
+                let token = self.issue(&DownloadClaims {
+                    org: scope.organization_id,
+                    workspace: scope.workspace_id,
+                    version: id,
+                    storage_key,
+                    disposition,
+                    exp: expires_at.unix_timestamp(),
+                })?;
+                (format!("/downloads/{token}"), expires_at)
+            }
+            DownloadTarget::S3(url) => (url.to_string(), now + ttl),
+        };
+        Ok(SpaceFileDownload {
+            url,
+            expires_at: timestamp(expires_at)?,
+        })
     }
 
     fn issue(&self, claims: &DownloadClaims) -> super::Result<String> {
@@ -661,7 +704,7 @@ fn path_dto(path: SpacePath) -> SpaceFilePath {
     }
 }
 
-fn version_dto(version: SpaceVersion) -> SpaceFileVersion {
+pub(super) fn version_dto(version: SpaceVersion) -> SpaceFileVersion {
     SpaceFileVersion {
         path_id: version.path_id,
         version_id: version.version_id,
@@ -675,10 +718,8 @@ const fn usage_dto(usage: WorkspaceUsage, limits: FileLimits) -> FileUsageRespon
     FileUsageResponse {
         space_files_bytes: usage.space_files_bytes,
         space_files_reserved_bytes: usage.space_files_reserved_bytes,
-        // Chat Files owners will supply a caller-visible projection. Internal pool totals
-        // include private discussions and cannot be used by this HTTP response.
-        chat_files_bytes: 0,
-        chat_files_reserved_bytes: 0,
+        chat_files_bytes: usage.chat_files_bytes,
+        chat_files_reserved_bytes: usage.chat_files_reserved_bytes,
         limits: FileUsageLimits {
             space_files_workspace_bytes: limits.space_files_workspace_bytes,
             space_files_organization_bytes: limits.space_files_organization_bytes,
@@ -711,12 +752,7 @@ impl IntoResponse for FileError {
                 max,
                 current,
             } => SpaceFileConflict::QuotaExceeded {
-                scope: if limit == "space_files_organization_bytes" {
-                    "organization"
-                } else {
-                    "workspace"
-                }
-                .to_owned(),
+                scope: files::quota_scope(limit).to_owned(),
                 metric: limit.to_owned(),
                 current,
                 limit: max,

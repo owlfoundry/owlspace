@@ -13,7 +13,7 @@ use super::{
 
 const BLOB_PASS_BUDGET: std::time::Duration = std::time::Duration::from_secs(5);
 
-pub(super) async fn enqueue(
+pub(crate) async fn enqueue(
     db: &mut PgConnection,
     scope: WorkspaceScope,
     key: &str,
@@ -67,18 +67,22 @@ pub(crate) async fn retire_deleted_workspace(
     scope: WorkspaceScope,
 ) -> std::result::Result<(), sqlx::Error> {
     sqlx::query(
-        "WITH retired AS (
-        UPDATE space_file_versions SET deleted_at = statement_timestamp(),
-            retirement_requested_at = COALESCE(retirement_requested_at, statement_timestamp())
-        WHERE (organization_id, workspace_id) = ($1,$2) AND deleted_at IS NULL
-        RETURNING storage_key
-    ) INSERT INTO blob_gc_jobs (storage_key, organization_id, workspace_id, not_before)
-        SELECT storage_key, $1, $2, statement_timestamp() FROM retired
-        ON CONFLICT (storage_key) DO NOTHING",
+        "UPDATE workspace_usage SET space_files_bytes = 0, space_files_reserved_bytes = 0,
+            chat_files_bytes = 0, chat_files_reserved_bytes = 0
+        WHERE (organization_id, workspace_id) = ($1,$2)",
     )
     .bind(scope.organization_id)
     .bind(scope.workspace_id)
     .execute(&mut *db)
+    .await?;
+    let cancelled: Vec<(String, Option<String>, OffsetDateTime)> = sqlx::query_as(
+        "UPDATE upload_intents SET status = 'cancelled'
+        WHERE (organization_id, workspace_id) = ($1,$2) AND status IN ('pending','publishing')
+        RETURNING stage_key,candidate_key,expires_at",
+    )
+    .bind(scope.organization_id)
+    .bind(scope.workspace_id)
+    .fetch_all(&mut *db)
     .await?;
     sqlx::query(
         "UPDATE space_paths SET current_version_id = NULL, updated_at = statement_timestamp()
@@ -88,28 +92,40 @@ pub(crate) async fn retire_deleted_workspace(
     .bind(scope.workspace_id)
     .execute(&mut *db)
     .await?;
-    sqlx::query("WITH cancelled AS (
-        UPDATE upload_intents SET status = 'cancelled'
-        WHERE (organization_id, workspace_id) = ($1,$2) AND status IN ('pending','publishing')
-        RETURNING stage_key, candidate_key, expires_at
-    ), copies AS (
-        SELECT candidate_key, GREATEST(expires_at, statement_timestamp()) + make_interval(secs => $3) AS after_copy
-        FROM cancelled WHERE candidate_key IS NOT NULL
-    ) INSERT INTO blob_gc_jobs (storage_key, organization_id, workspace_id, not_before, recheck_at)
-        SELECT stage_key, $1, $2, expires_at, NULL FROM cancelled
-        UNION ALL SELECT candidate_key, $1, $2, after_copy, after_copy + interval '1 day' FROM copies
-        ON CONFLICT (storage_key) DO NOTHING")
-        .bind(scope.organization_id).bind(scope.workspace_id).bind(COPY_TIMEOUT.as_secs_f64())
-        .execute(&mut *db).await?;
-    sqlx::query(
-        "UPDATE workspace_usage SET space_files_bytes = 0, space_files_reserved_bytes = 0,
-            chat_files_bytes = 0, chat_files_reserved_bytes = 0
-        WHERE (organization_id, workspace_id) = ($1,$2)",
-    )
-    .bind(scope.organization_id)
-    .bind(scope.workspace_id)
-    .execute(db)
-    .await?;
+    let now: OffsetDateTime = sqlx::query_scalar("SELECT clock_timestamp()")
+        .fetch_one(&mut *db)
+        .await?;
+    let mut jobs: Vec<(String, OffsetDateTime, Option<OffsetDateTime>)> = sqlx::query_as(
+        "UPDATE space_file_versions SET deleted_at = $3, retirement_requested_at = COALESCE(retirement_requested_at,$3)
+        WHERE (organization_id, workspace_id) = ($1,$2) AND deleted_at IS NULL
+        RETURNING storage_key, GREATEST($3,read_pinned_until), NULL::timestamptz",
+    ).bind(scope.organization_id).bind(scope.workspace_id).bind(now).fetch_all(&mut *db).await?;
+    let attachments: Vec<String> = sqlx::query_scalar(
+        "UPDATE attachments SET deleted_at = $3
+        WHERE (organization_id,workspace_id) = ($1,$2) AND deleted_at IS NULL RETURNING storage_key",
+    ).bind(scope.organization_id).bind(scope.workspace_id).bind(now).fetch_all(&mut *db).await?;
+    jobs.extend(attachments.into_iter().map(|key| (key, now, None)));
+    for (stage, candidate, expires) in cancelled {
+        jobs.push((stage, expires, None));
+        if let Some(candidate) = candidate {
+            let after_copy =
+                expires.max(now) + Duration::try_from(COPY_TIMEOUT).expect("fixed COPY_TIMEOUT");
+            jobs.push((candidate, after_copy, Some(after_copy + Duration::days(1))));
+        }
+    }
+    let mut keys = Vec::with_capacity(jobs.len());
+    let mut deadlines = Vec::with_capacity(jobs.len());
+    let mut rechecks = Vec::with_capacity(jobs.len());
+    for (key, deadline, recheck) in jobs {
+        keys.push(key);
+        deadlines.push(deadline);
+        rechecks.push(recheck);
+    }
+    sqlx::query("INSERT INTO blob_gc_jobs (storage_key,organization_id,workspace_id,not_before,recheck_at)
+        SELECT key,$1,$2,deadline,recheck FROM unnest($3::text[],$4::timestamptz[],$5::timestamptz[]) AS jobs(key,deadline,recheck)
+        ORDER BY key ON CONFLICT (storage_key) DO NOTHING")
+        .bind(scope.organization_id).bind(scope.workspace_id).bind(keys).bind(deadlines).bind(rechecks)
+        .execute(db).await?;
     Ok(())
 }
 

@@ -1,6 +1,6 @@
 //! Temporary payload accounting shared by Card comments and Channel messages.
 
-use sqlx::PgConnection;
+use sqlx::{PgConnection, Postgres, Transaction};
 use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
@@ -12,7 +12,7 @@ use super::{
 };
 
 /// An attachment's durable payload metadata. Its owner determines visibility and mutability.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, sqlx::FromRow)]
 pub struct ChatFile {
     pub attachment_id: Uuid,
     pub storage_key: String,
@@ -25,12 +25,12 @@ pub struct ChatFile {
 
 /// Transaction-local owner side of publication. Implementations serialize reference changes
 /// under the Workspace fence, and must perform the owner write and attachment insert together.
-/// All implementations must use the supplied connection and perform no external I/O.
+/// All implementations must use the supplied transaction or connection and perform no external I/O.
 pub trait ChatOwner: Send + Sync {
     /// Check current owner mutation authority and return the existing attachment count.
     fn check_attach<'a>(
         &'a self,
-        db: &'a mut PgConnection,
+        tx: &'a mut Transaction<'_, Postgres>,
         scope: WorkspaceScope,
         actor: FileActor,
         owner_operation: &'a str,
@@ -53,12 +53,30 @@ pub trait ChatOwner: Send + Sync {
     /// Create or update the owner and associate all published attachments atomically.
     fn attach<'a>(
         &'a self,
-        db: &'a mut PgConnection,
+        tx: &'a mut Transaction<'_, Postgres>,
         scope: WorkspaceScope,
         actor: FileActor,
         owner_operation: &'a str,
         files: &'a [ChatFile],
     ) -> FileFuture<'a, ()>;
+    /// Populate the owner response for a committed retry before checking mutable revisions/intents.
+    fn replay<'a>(
+        &'a self,
+        _tx: &'a mut Transaction<'_, Postgres>,
+        _scope: WorkspaceScope,
+        _actor: FileActor,
+    ) -> FileFuture<'a, bool> {
+        Box::pin(std::future::ready(Ok(false)))
+    }
+    /// Flush owner projections after quota and blob GC writes and before the final commit.
+    fn finish<'a>(
+        &'a self,
+        _tx: &'a mut Transaction<'_, Postgres>,
+        _scope: WorkspaceScope,
+        _actor: FileActor,
+    ) -> FileFuture<'a, ()> {
+        Box::pin(std::future::ready(Ok(())))
+    }
     /// Return a live attachment only after checking current read access to its owner.
     fn readable<'a>(
         &'a self,
@@ -75,12 +93,17 @@ impl SpaceFiles {
         &self,
         caller: FileCaller<'_>,
         scope: WorkspaceScope,
+        owner: &dyn ChatOwner,
         owner_operation: &str,
         upload: Upload<'_>,
     ) -> Result<UploadIntent> {
         upload.validate()?;
         validate_operation(owner_operation)?;
         let (mut tx, actor, limits) = self.fenced(caller, scope, Access::Write).await?;
+        let existing = owner
+            .check_attach(&mut tx, scope, actor, owner_operation)
+            .await?;
+        check_count(limits, existing, 1)?;
         let usage = intents::usage(&mut tx, scope).await?;
         let now = intents::now(&mut tx).await?;
         let intent = if let Some(prior) =
@@ -155,7 +178,24 @@ impl SpaceFiles {
         scope: WorkspaceScope,
         id: Uuid,
     ) -> Result<()> {
-        self.cancel(caller, scope, id, Pool::ChatFiles).await
+        self.cancel(caller, scope, id, Pool::ChatFiles, None).await
+    }
+
+    pub(crate) async fn cancel_chat_upload_for_owner(
+        &self,
+        caller: FileCaller<'_>,
+        scope: WorkspaceScope,
+        id: Uuid,
+        operation_prefix: &str,
+    ) -> Result<()> {
+        self.cancel(
+            caller,
+            scope,
+            id,
+            Pool::ChatFiles,
+            Some(super::UploadOwner::Chat { operation_prefix }),
+        )
+        .await
     }
 
     /// Verify the batch outside SQL, then admit the files and the owner write on one transaction.
@@ -170,6 +210,9 @@ impl SpaceFiles {
     ) -> Result<Vec<ChatFile>> {
         validate_operation(owner_operation)?;
         let (mut tx, actor, limits) = self.fenced(caller, scope, Access::Write).await?;
+        if owner.replay(&mut tx, scope, actor).await? {
+            return Ok(Vec::new());
+        }
         validate_limits(limits)?;
         let existing = owner
             .check_attach(&mut tx, scope, actor, owner_operation)
@@ -221,6 +264,9 @@ impl SpaceFiles {
             blobs.push(self.copy_claim(scope, claim, &claim.stage_key).await?);
         }
         let (mut tx, actor, limits) = self.fenced(caller, scope, Access::Write).await?;
+        if owner.replay(&mut tx, scope, actor).await? {
+            return Ok(Vec::new());
+        }
         validate_limits(limits)?;
         let existing = owner.check_attach(&mut tx, scope, actor, operation).await?;
         let usage = intents::usage(&mut tx, scope).await?;
@@ -253,25 +299,17 @@ impl SpaceFiles {
             intents.push(current);
         }
         let mut available = owner.live(&mut tx, scope, actor).await?;
-        let hidden = available.iter().any(|file| !file.visible);
         let new_bytes = i64::try_from(new_bytes)
             .ok()
             .filter(|bytes| *bytes <= limits.chat_files_pool_bytes)
             .ok_or(FileError::Quota {
                 limit: "chat_files_pool_bytes",
                 max: limits.chat_files_pool_bytes,
-                current: (!hidden).then_some(usage.chat_files_bytes),
+                current: None,
             })?;
         check_admitted(&mut tx, scope, actor, limits, now, new_bytes).await?;
         available.sort_unstable_by_key(|file| (file.created_at, file.attachment_id));
-        let victims = eviction_plan(
-            available,
-            now,
-            limits,
-            usage.chat_files_bytes,
-            new_bytes,
-            hidden,
-        )?;
+        let victims = eviction_plan(available, now, limits, usage.chat_files_bytes, new_bytes)?;
         let mut ids: Vec<_> = victims.iter().map(|victim| victim.attachment_id).collect();
         ids.sort_unstable();
         if !ids.is_empty() {
@@ -290,9 +328,62 @@ impl SpaceFiles {
         for victim in victims {
             gc::enqueue(&mut tx, scope, &victim.storage_key, now).await?;
         }
+        owner.finish(&mut tx, scope, actor).await?;
         tx.commit().await?;
         crate::jobs::record_committed_wake(now);
         Ok(files)
+    }
+
+    /// Recheck owner visibility and sign a download bounded by remaining retention.
+    /// Local targets are attachment-only; the HTTP adapter creates its authorized stream URL.
+    pub async fn download_chat_file(
+        &self,
+        caller: FileCaller<'_>,
+        owner: &dyn ChatOwner,
+        source: ChatSource,
+        download: ChatDownload<'_>,
+    ) -> Result<(super::store::DownloadTarget, std::time::Duration)> {
+        let mut tx = self.begin_read().await?;
+        let (_, actor) = caller
+            .authorize(
+                &self.authority,
+                &mut tx,
+                source.scope,
+                super::WorkspaceAction::FileRead,
+            )
+            .await?;
+        let limits = self
+            .authority
+            .file_limits(&mut tx, source.scope.organization_id)
+            .await?;
+        let file = read_source(&mut tx, owner, actor, source, limits).await?;
+        let now = intents::now(&mut tx).await?;
+        let ttl = match limits.chat_retention {
+            Some(retention) => download.ttl.min(
+                std::time::Duration::try_from(file.created_at + retention - now)
+                    .map_err(|_| FileError::NotFound)?,
+            ),
+            None => download.ttl,
+        }
+        .min(super::store::MAX_SIGNED_TTL);
+        if ttl.as_secs() == 0 {
+            return Err(FileError::NotFound);
+        }
+        tx.commit().await?;
+        let target = self.store.issue_download(
+            &file.storage_key,
+            super::store::DownloadOptions {
+                ttl,
+                content_disposition: download.content_disposition,
+                preview: download
+                    .preview_app_origin
+                    .map(|app_origin| super::store::Preview {
+                        app_origin,
+                        content_type: &file.content_type,
+                    }),
+            },
+        )?;
+        Ok((target, ttl))
     }
 
     /// Copy an authorized attachment into a new Space File version. The source stays intact.
@@ -305,6 +396,31 @@ impl SpaceFiles {
         request: Promotion<'_>,
     ) -> Result<SpaceVersion> {
         let path = canonical_path(target, request.uri)?;
+        self.promote_chat_at(caller, owner, source, target, path, request)
+            .await
+    }
+
+    pub(crate) async fn promote_chat_relative(
+        &self,
+        caller: FileCaller<'_>,
+        owner: &dyn ChatOwner,
+        source: ChatSource,
+        request: Promotion<'_>,
+    ) -> Result<SpaceVersion> {
+        let path = super::canonical_relative_path(request.uri)?;
+        self.promote_chat_at(caller, owner, source, source.scope, path, request)
+            .await
+    }
+
+    async fn promote_chat_at(
+        &self,
+        caller: FileCaller<'_>,
+        owner: &dyn ChatOwner,
+        source: ChatSource,
+        target: WorkspaceScope,
+        path: String,
+        request: Promotion<'_>,
+    ) -> Result<SpaceVersion> {
         validate_operation(request.operation_id)?;
         let (mut tx, actor, limits) = self
             .fenced_with_source(caller, target, Access::Write, Some(source.scope))
@@ -374,6 +490,12 @@ pub struct ChatSource {
     pub attachment_id: Uuid,
 }
 
+pub struct ChatDownload<'a> {
+    pub ttl: std::time::Duration,
+    pub content_disposition: &'a str,
+    pub preview_app_origin: Option<&'a url::Url>,
+}
+
 #[derive(Clone, Copy)]
 pub struct Promotion<'a> {
     pub uri: &'a str,
@@ -434,12 +556,17 @@ fn validate_limits(limits: FileLimits) -> Result<()> {
 }
 
 fn check_count(limits: FileLimits, existing: usize, new: usize) -> Result<()> {
-    quota(
-        "chat_attachment_cap",
-        i64::try_from(limits.chat_attachment_cap).unwrap_or(i64::MAX),
-        i64::try_from(existing).unwrap_or(i64::MAX),
-        i64::try_from(new).unwrap_or(i64::MAX),
-    )
+    if existing
+        .checked_add(new)
+        .is_none_or(|total| total > limits.chat_attachment_cap)
+    {
+        return Err(FileError::Quota {
+            limit: "chat_attachment_cap",
+            max: i64::try_from(limits.chat_attachment_cap).unwrap_or(i64::MAX),
+            current: None,
+        });
+    }
+    Ok(())
 }
 
 async fn check_admitted(
@@ -473,7 +600,6 @@ fn eviction_plan(
     limits: FileLimits,
     mut used: i64,
     needed: i64,
-    hidden: bool,
 ) -> Result<Vec<ChatFile>> {
     let (mut victims, live): (Vec<_>, Vec<_>) = files
         .into_iter()
@@ -491,7 +617,7 @@ fn eviction_plan(
         return Err(FileError::Quota {
             limit: "chat_files_pool_bytes",
             max,
-            current: (!hidden).then_some(used),
+            current: None,
         });
     }
     Ok(victims)

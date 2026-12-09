@@ -483,7 +483,16 @@ pub(crate) fn visible_workspace_resource(kind: &str, id: &str) -> String {
         ({kind} = 'project' AND EXISTS (SELECT 1 FROM workspace_projects p
          WHERE (p.organization_id, p.workspace_id, p.id) = ($1, $2, {id}))) OR
         ({kind} = 'space_file' AND EXISTS (SELECT 1 FROM space_paths f
-         WHERE (f.organization_id, f.workspace_id, f.path_id) = ($1, $2, {id}))))"
+         WHERE (f.organization_id, f.workspace_id, f.path_id) = ($1, $2, {id}))) OR
+        ({kind} = 'board' AND EXISTS (SELECT 1 FROM boards b
+         WHERE (b.organization_id, b.workspace_id, b.id) = ($1, $2, {id}))) OR
+        ({kind} = 'card' AND EXISTS (SELECT 1 FROM cards c JOIN boards b
+         ON (b.organization_id, b.workspace_id, b.id) = (c.organization_id, c.workspace_id, c.board_id)
+         WHERE (c.organization_id, c.workspace_id, c.id) = ($1, $2, {id}))) OR
+        ({kind} = 'comment' AND EXISTS (SELECT 1 FROM card_comments m JOIN cards c
+         ON (c.organization_id, c.workspace_id, c.id) = (m.organization_id, m.workspace_id, m.card_id)
+         JOIN boards b ON (b.organization_id, b.workspace_id, b.id) = (c.organization_id, c.workspace_id, c.board_id)
+         WHERE (m.organization_id, m.workspace_id, m.id) = ($1, $2, {id}))))"
     )
 }
 
