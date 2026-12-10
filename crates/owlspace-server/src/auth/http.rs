@@ -154,10 +154,20 @@ impl AuthService {
             .route("/pat-exchange-codes", post(mint_code))
             .merge(Self::browser_fleet_routes())
             .merge(super::feed::routes())
+            .merge(super::kanban::routes(
+                Surface::Browser,
+                files,
+                &download_signer,
+            ))
             .merge(file_http::routes(Surface::Browser, files, &download_signer));
         let mut routes = Self::machine_fleet_routes()
             .route("/api/machine/v1/pat-exchange", post(exchange_pat))
-            .merge(file_http::routes(Surface::Machine, files, &download_signer));
+            .merge(file_http::routes(Surface::Machine, files, &download_signer))
+            .merge(super::kanban::routes(
+                Surface::Machine,
+                files,
+                &download_signer,
+            ));
         if let Some(files) = files {
             routes = routes.merge(file_http::local_downloads(files, download_signer));
         }
@@ -185,10 +195,8 @@ impl AuthService {
                 .route("/api/webhooks/owlauth/v1", post(webhook));
         }
         routes
-            .nest(
-                "/api/browser/v1",
-                browser.layer(Extension(super::feed::Feed::new(secret, jobs))),
-            )
+            .nest("/api/browser/v1", browser)
+            .layer(Extension(super::feed::Feed::new(secret, jobs)))
             .layer(DefaultBodyLimit::max(64 * 1024))
             .layer(middleware::from_fn(no_store))
             .with_state(self.clone())

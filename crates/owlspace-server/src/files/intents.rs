@@ -6,7 +6,7 @@ use super::{FileActor, FileError, Result, Upload, WorkspaceScope, WorkspaceUsage
 
 #[derive(Clone, Copy, PartialEq, Eq, sqlx::Type)]
 #[sqlx(type_name = "text", rename_all = "snake_case")]
-pub(super) enum Pool {
+pub(crate) enum Pool {
     SpaceFiles,
     ChatFiles,
 }
@@ -51,13 +51,13 @@ impl UploadRow {
     }
 }
 
-pub(super) async fn now(db: &mut PgConnection) -> Result<OffsetDateTime> {
+pub(crate) async fn now(db: &mut PgConnection) -> Result<OffsetDateTime> {
     Ok(sqlx::query_scalar("SELECT clock_timestamp()")
         .fetch_one(db)
         .await?)
 }
 
-pub(super) async fn usage(db: &mut PgConnection, scope: WorkspaceScope) -> Result<WorkspaceUsage> {
+pub(crate) async fn usage(db: &mut PgConnection, scope: WorkspaceScope) -> Result<WorkspaceUsage> {
     if let Some(row) = sqlx::query_as(
         "SELECT * FROM workspace_usage WHERE (organization_id, workspace_id) = ($1, $2) FOR UPDATE",
     )
@@ -137,7 +137,7 @@ pub(super) async fn insert(
     Ok(intent)
 }
 
-pub(super) async fn adjust(
+pub(crate) async fn adjust(
     db: &mut PgConnection,
     scope: WorkspaceScope,
     pool: Pool,

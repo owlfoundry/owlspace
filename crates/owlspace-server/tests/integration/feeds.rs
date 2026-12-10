@@ -97,7 +97,7 @@ async fn get(app: &Router, path: &str, browser: &Browser) -> Value {
     .await
 }
 
-async fn wait_for_lock(pool: &PgPool, query_prefix: &str) {
+pub(super) async fn wait_for_lock(pool: &PgPool, query_prefix: &str) {
     tokio::time::timeout(std::time::Duration::from_secs(3), async {
         loop {
             let blocked: bool = sqlx::query_scalar(
@@ -909,7 +909,37 @@ async fn gate_resolution_and_retention_preserve_unresolved_gates_without_marking
     let (app, jobs, scope, owner) = fixture(url, &pool).await;
     let path = format!("{}/inbox", base(scope));
     let mut tx = pool.begin().await.unwrap();
-    let gate1 = Uuid::new_v4();
+    let (gate1, gate2) = (Uuid::new_v4(), Uuid::new_v4());
+    let (board, column) = (Uuid::new_v4(), Uuid::new_v4());
+    sqlx::query(
+        "INSERT INTO boards (organization_id,workspace_id,id,name) VALUES ($1,$2,$3,'Gates')",
+    )
+    .bind(scope.organization_id)
+    .bind(scope.workspace_id)
+    .bind(board)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO columns (organization_id,workspace_id,board_id,id,name,category,position)
+        VALUES ($1,$2,$3,$4,'Blocked','blocked',0)",
+    )
+    .bind(scope.organization_id)
+    .bind(scope.workspace_id)
+    .bind(board)
+    .bind(column)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    for (number, gate) in (1_i64..).zip([gate1, gate2]) {
+        sqlx::query("WITH new_card AS (INSERT INTO cards
+            (organization_id,workspace_id,id,board_id,column_id,card_number,title,position)
+            VALUES ($1,$2,$3,$4,$5,$6,'Fixture',0) RETURNING id)
+            INSERT INTO blocking_gates (organization_id,workspace_id,card_id,id,opener_account_id,reason)
+            SELECT $1,$2,id,$7,$8,'Needs action' FROM new_card")
+            .bind(scope.organization_id).bind(scope.workspace_id).bind(Uuid::new_v4()).bind(board)
+            .bind(column).bind(number).bind(gate).bind(owner.id).execute(&mut *tx).await.unwrap();
+    }
     let first = NotificationInput {
         gate_id: Some(gate1),
         ..notice(scope, owner.id, Category::NeedsAction)
@@ -931,7 +961,7 @@ async fn gate_resolution_and_retention_preserve_unresolved_gates_without_marking
     let second = inbox::record(
         &mut tx,
         NotificationInput {
-            gate_id: Some(Uuid::new_v4()),
+            gate_id: Some(gate2),
             ..notice(scope, owner.id, Category::NeedsAction)
         },
     )

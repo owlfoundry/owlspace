@@ -4,5 +4,6 @@ mod common;
 mod feeds;
 mod files;
 mod fleet;
+mod kanban;
 mod scheduler;
 mod smoke;

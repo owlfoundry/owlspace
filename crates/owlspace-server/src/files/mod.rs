@@ -4,7 +4,7 @@
 
 pub mod chat;
 pub mod gc;
-mod intents;
+pub(crate) mod intents;
 pub mod store;
 
 use std::{borrow::Cow, future::Future, io, pin::Pin, sync::Arc};
@@ -103,7 +103,7 @@ pub enum FileActor {
 }
 
 impl FileActor {
-    const fn ids(self) -> (Option<Uuid>, Option<Uuid>) {
+    pub(crate) const fn ids(self) -> (Option<Uuid>, Option<Uuid>) {
         match self {
             Self::Account(id) => (Some(id), None),
             Self::Agent(id) => (None, Some(id)),
@@ -147,7 +147,7 @@ impl FileCaller<'_> {
                     .await?
             }
             Self::Agent(auth, bearer) => {
-                let agent = auth.file_agent_identity(tx, bearer, scope, action).await?;
+                let agent = auth.agent_identity(tx, bearer, scope, action).await?;
                 return Ok((agent.owner_account_id, FileActor::Agent(agent.principal_id)));
             }
         };
@@ -192,9 +192,6 @@ pub trait FileReferences: Send + Sync + 'static {
         Box::pin(std::future::ready(Ok(0)))
     }
 }
-
-struct NoReferences;
-impl FileReferences for NoReferences {}
 
 #[derive(Clone)]
 pub struct SpaceFiles {
@@ -306,6 +303,32 @@ pub struct UploadIntent {
 }
 
 #[derive(Clone, Copy)]
+pub(crate) enum UploadOwner<'a> {
+    SpaceFile,
+    Chat { operation_prefix: &'a str },
+}
+
+impl UploadOwner<'_> {
+    fn check(self, intent: &UploadRow) -> Result<()> {
+        let matches = match self {
+            Self::SpaceFile => intent.pool == Pool::SpaceFiles,
+            Self::Chat { operation_prefix } => {
+                intent.pool == Pool::ChatFiles
+                    && intent
+                        .owner_operation_id
+                        .as_deref()
+                        .is_some_and(|value| value.starts_with(operation_prefix))
+            }
+        };
+        if matches {
+            Ok(())
+        } else {
+            Err(FileError::NotFound)
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
 enum Access {
     Read,
     Write,
@@ -319,7 +342,7 @@ impl SpaceFiles {
             pool,
             authority,
             store,
-            references: Arc::new(NoReferences),
+            references: Arc::new(crate::kanban::attachments::References),
         }
     }
 
@@ -553,18 +576,31 @@ impl SpaceFiles {
     }
 
     /// Stage bytes without a SQL lock. Publication rechecks the durable intent independently.
-    pub(crate) async fn stage_local_upload(
+    pub async fn stage_local_upload(
         &self,
         caller: FileCaller<'_>,
         scope: WorkspaceScope,
         id: Uuid,
         body: impl Stream<Item = io::Result<impl AsRef<[u8]>>> + Unpin,
     ) -> Result<()> {
+        self.stage_upload(caller, scope, id, None, body).await
+    }
+
+    pub(crate) async fn stage_upload(
+        &self,
+        caller: FileCaller<'_>,
+        scope: WorkspaceScope,
+        id: Uuid,
+        owner: Option<UploadOwner<'_>>,
+        body: impl Stream<Item = io::Result<impl AsRef<[u8]>>> + Unpin,
+    ) -> Result<()> {
         let ObjectStore::Local(root) = &self.store else {
             return Err(FileError::NotFound);
         };
         let check_started = tokio::time::Instant::now();
-        let (intent, now) = self.local_upload_admission(caller, scope, id).await?;
+        let (intent, now) = self
+            .local_upload_admission(caller, scope, id, owner)
+            .await?;
         intent.check_live(now, "pending")?;
         let ttl = std::time::Duration::try_from(intent.expires_at - now)
             .map_err(|_| FileError::IntentUnavailable)?;
@@ -601,7 +637,9 @@ impl SpaceFiles {
 
         // If cancellation, expiry or Workspace deletion won, that transition owns stage GC.
         // A publisher may already have claimed or consumed our exact, immutable staging object.
-        let (live, now) = self.local_upload_admission(caller, scope, id).await?;
+        let (live, now) = self
+            .local_upload_admission(caller, scope, id, owner)
+            .await?;
         match live.status.as_str() {
             "completed" => Ok(()),
             "publishing" => live.check_live(now, "publishing"),
@@ -614,6 +652,7 @@ impl SpaceFiles {
         caller: FileCaller<'_>,
         scope: WorkspaceScope,
         id: Uuid,
+        owner: Option<UploadOwner<'_>>,
     ) -> Result<(UploadRow, OffsetDateTime)> {
         let mut tx = self.begin_read().await?;
         let (_, actor) = caller
@@ -623,7 +662,10 @@ impl SpaceFiles {
             .check_write_access(&mut tx, scope.organization_id)
             .await?;
         let intent = intents::get(&mut tx, scope, id).await?;
-        intent.check_owner(actor, Pool::SpaceFiles)?;
+        intent.check_owner(actor, intent.pool)?;
+        if let Some(owner) = owner {
+            owner.check(&intent)?;
+        }
         let now = intents::now(&mut tx).await?;
         tx.commit().await?;
         Ok((intent, now))
@@ -635,7 +677,7 @@ impl SpaceFiles {
         scope: WorkspaceScope,
         id: Uuid,
     ) -> Result<()> {
-        self.cancel(caller, scope, id, Pool::SpaceFiles).await
+        self.cancel(caller, scope, id, Pool::SpaceFiles, None).await
     }
 
     async fn cancel(
@@ -644,11 +686,15 @@ impl SpaceFiles {
         scope: WorkspaceScope,
         id: Uuid,
         pool: Pool,
+        owner: Option<UploadOwner<'_>>,
     ) -> Result<()> {
         let (mut tx, actor, _) = self.fenced(caller, scope, Access::Reclaim).await?;
         intents::usage(&mut tx, scope).await?;
         let intent = intents::locked(&mut tx, scope, id).await?;
         intent.check_owner(actor, pool)?;
+        if let Some(owner) = owner {
+            owner.check(&intent)?;
+        }
         if intent.active() {
             let now = intents::now(&mut tx).await?;
             intents::finish(&mut tx, scope, &intent, Outcome::Cancel, now).await?;
@@ -945,6 +991,31 @@ impl SpaceFiles {
         Ok(path)
     }
 
+    pub(crate) async fn retire_unpinned(
+        &self,
+        db: &mut PgConnection,
+        scope: WorkspaceScope,
+        version: VersionRef,
+    ) -> Result<Option<OffsetDateTime>> {
+        let row = sqlx::query_as(
+            "SELECT * FROM space_file_versions
+            WHERE (organization_id,workspace_id,path_id,version_id) = ($1,$2,$3,$4)
+              AND retirement_requested_at IS NOT NULL AND deleted_at IS NULL FOR UPDATE",
+        )
+        .bind(scope.organization_id)
+        .bind(scope.workspace_id)
+        .bind(version.path_id)
+        .bind(version.version_id)
+        .fetch_optional(&mut *db)
+        .await?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let now = intents::now(db).await?;
+        self.retire_versions(db, scope, vec![row], now).await?;
+        Ok(Some(now))
+    }
+
     async fn retire_versions(
         &self,
         db: &mut PgConnection,
@@ -1051,12 +1122,22 @@ async fn check_space_quota(
     Ok(())
 }
 
+pub(crate) fn quota_scope(metric: &str) -> &'static str {
+    match metric {
+        "space_files_organization_bytes"
+        | "chat_pending_per_actor"
+        | "chat_issuance_per_window"
+        | "chat_admitted_bytes_per_window" => "organization",
+        _ => "workspace",
+    }
+}
+
 fn quota(limit: &'static str, max: i64, current: i64, add: i64) -> Result<()> {
     if current.checked_add(add).is_none_or(|sum| sum > max) {
         return Err(FileError::Quota {
             limit,
             max,
-            current: (limit != "space_files_organization_bytes").then_some(current),
+            current: (quota_scope(limit) == "workspace").then_some(current),
         });
     }
     Ok(())
@@ -1117,13 +1198,36 @@ pub(crate) async fn workspace_usage(
     .unwrap_or_default())
 }
 
-pub(crate) async fn organization_usage(db: &mut PgConnection, org: Uuid) -> Result<WorkspaceUsage> {
-    Ok(sqlx::query_as(
-        "SELECT LEAST(COALESCE(SUM(space_files_bytes), 0), 9223372036854775807)::bigint AS space_files_bytes,
-            LEAST(COALESCE(SUM(space_files_reserved_bytes), 0), 9223372036854775807)::bigint AS space_files_reserved_bytes,
-            0::bigint AS chat_files_bytes, 0::bigint AS chat_files_reserved_bytes
+/// The caller holds Organization `ReadUsage`, which grants read access to all of its non-deleted Workspaces.
+pub(crate) async fn organization_usage(
+    db: &mut PgConnection,
+    org: Uuid,
+    account: Uuid,
+    retention: Option<Duration>,
+) -> Result<WorkspaceUsage> {
+    let (space_files_bytes, space_files_reserved_bytes) = sqlx::query_as(
+        "SELECT LEAST(COALESCE(SUM(space_files_bytes), 0), 9223372036854775807)::bigint,
+            LEAST(COALESCE(SUM(space_files_reserved_bytes), 0), 9223372036854775807)::bigint
          FROM workspace_usage WHERE organization_id = $1",
-    ).bind(org).fetch_one(db).await?)
+    )
+    .bind(org)
+    .fetch_one(&mut *db)
+    .await?;
+    let (chat_files_bytes, chat_files_reserved_bytes) =
+        crate::kanban::attachments::visible_chat_usage(
+            db,
+            org,
+            None,
+            FileActor::Account(account),
+            retention,
+        )
+        .await?;
+    Ok(WorkspaceUsage {
+        space_files_bytes,
+        space_files_reserved_bytes,
+        chat_files_bytes,
+        chat_files_reserved_bytes,
+    })
 }
 
 async fn find_path(

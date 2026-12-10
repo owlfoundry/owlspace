@@ -167,7 +167,13 @@ impl AuthService {
         .fetch_all(&mut *tx)
         .await?;
         let cursor = replay
-            .snapshot_cursor(&mut tx, scope, session.account_id(), admission, "project")
+            .snapshot_cursor(
+                &mut tx,
+                scope,
+                session.account_id(),
+                admission,
+                Some("project"),
+            )
             .await?;
         tx.commit().await?;
         Ok((

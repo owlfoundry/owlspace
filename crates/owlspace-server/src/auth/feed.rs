@@ -29,7 +29,7 @@ use crate::{
 #[derive(Clone)]
 pub(super) struct Feed {
     key: Arc<hmac::Key>,
-    jobs: JobRunner,
+    pub(super) jobs: JobRunner,
 }
 
 pub(super) fn routes() -> Router<AuthService> {
@@ -104,7 +104,7 @@ impl Feed {
         scope: WorkspaceScope,
         account: Uuid,
         admission: WorkspaceAdmission,
-        resource_kind: &str,
+        resource_kind: Option<&str>,
     ) -> Result<String> {
         let (_, last_seq) = events::head(tx, scope).await?;
         self.sign(
@@ -112,7 +112,7 @@ impl Feed {
                 scope,
                 account,
                 admission,
-                &("replay", Some(resource_kind), None::<&str>),
+                &("replay", resource_kind, None::<&str>),
             )?,
             last_seq,
         )

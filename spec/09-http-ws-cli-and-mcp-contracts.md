@@ -10,9 +10,32 @@
 
 `owlspace-types` owns Serde DTOs, versioned WS envelopes, and separate `utoipa` OpenAPI contracts for Browser, Machine, webhook ingress, and internal Gateway/Core HTTP. Generate the PWA client only from the Browser contract. Browser requests never send machine bearers; the Machine API does not accept a browser cookie. Use explicit Organization or Workspace scope, optimistic `revision`, stable idempotency keys, and authority-bound opaque replay cursors. Return a conflict for stale revisions; an idempotent retry cannot reproduce a one-time secret.
 
-Read-only usage endpoints at Workspace and Organization scope return factual usage and effective limits from `QuotaPolicy` (including `used`, `reserved`, `limit`, `max_file_size_bytes`, effective Chat Files capacity and retention, replay, run, and audit retention limits, schedule limits, event-trigger limits, and optional `manage_url`). Operations rejected by `QuotaPolicy` return a structured `quota_exceeded` error (`scope`, `metric`, `current`, `limit`, and optional `manage_url`), and Organization write suspensions return a structured `403 organization_suspended` error (while keeping reads, downloads, and deletions available) so the PWA and CLI present limits without hardcoded deployment-specific plan logic.
+Read-only usage endpoints at Workspace and Organization scope return factual usage and effective limits from `QuotaPolicy` (including `used`, `reserved`, `limit`, `max_file_size_bytes`, effective Chat Files capacity and retention, replay, run, and audit retention limits, schedule limits, event-trigger limits, and optional `manage_url`). Operations rejected by `QuotaPolicy` return a structured `quota_exceeded` error (`scope`, `metric`, `limit`, optional `current` when the total is visible, and optional `manage_url`), and Organization write suspensions return a structured `403 organization_suspended` error (while keeping reads, downloads, and deletions available) so the PWA and CLI present limits without hardcoded deployment-specific plan logic.
 
 The Browser API, Machine API, and Remote MCP expose authorized Card moves, including opening and resolving [Blocking Gates](04-kanban-state-machine-and-handoffs.md#notifications-and-blocking-gates) under `CardWrite` and the current Card `revision`. The Browser and Machine APIs also expose authorized Card assignments, activity logs, comments, and schedule and event-trigger management. Personal Inbox and notification settings use the BFF, alongside account management, tenant administration, and credential issuance.
+
+## Kanban
+
+Browser and Machine Kanban paths are relative to `/api/browser/v1/organizations/{org}/workspaces/{workspace}` and `/api/machine/v1/organizations/{org}/workspaces/{workspace}`, respectively. Browser mutations require the session cookie, exact Origin, and CSRF proof. Machine requests use a Scoped PAT or an Agent credential with the matching Workspace permission; Machine transport credentials do not authorize Kanban. Writes recheck live authority under the governing transaction locks.
+
+| Method            | Path                                                                          | Operation                                                                                                                                           |
+| ----------------- | ----------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET`, `POST`     | `/boards`                                                                     | List or create Boards.                                                                                                                              |
+| `GET`, `PATCH`    | `/boards/{board}`                                                             | Read a Board or update its settings at the expected revision.                                                                                       |
+| `GET`, `POST`     | `/boards/{board}/columns`                                                     | List ordered Columns or insert at an explicit position.                                                                                             |
+| `PATCH`, `DELETE` | `/boards/{board}/columns/{column}`                                            | Update or retire with Board and Column revisions; a retirement migration identifies the destination and affected Cards at their expected revisions. |
+| `GET`, `POST`     | `/boards/{board}/cards`                                                       | List or create Cards in Column order.                                                                                                               |
+| `GET`, `PATCH`    | `/cards/{card}`                                                               | Read the Card, assignees, prerequisites, and open Blocking Gate; update its fields or apply an archive or reopen action.                            |
+| `POST`            | `/cards/{card}/moves`, `/cards/{card}/claims`                                 | Move to the specified Board, Column, and position, or claim work and receive the run fence.                                                         |
+| `PUT`             | `/cards/{card}/assignees`                                                     | Replace the assignee set and keep, select, or clear the execution Agent.                                                                            |
+| `PUT`, `DELETE`   | `/cards/{card}/dependencies/{prerequisite}`                                   | Add or remove one prerequisite.                                                                                                                     |
+| `GET`, `POST`     | `/cards/{card}/artifacts`, `/cards/{card}/comments`                           | List or create artifacts or comments.                                                                                                               |
+| `DELETE`          | `/cards/{card}/artifacts/{artifact}`                                          | Remove an artifact at the expected Card revision.                                                                                                   |
+| `PATCH`, `DELETE` | `/cards/{card}/comments/{comment}`                                            | Edit or delete a comment at the expected comment revision.                                                                                          |
+| `GET`             | `/cards/{card}/activity`                                                      | Read append-only Card activity.                                                                                                                     |
+| `POST`            | `/cards/{card}/blocking-gates`, `/cards/{card}/blocking-gates/{gate}/resolve` | Open or resolve a Blocking Gate with `CardWrite` at the expected Card revision.                                                                     |
+
+`{card}` and `{prerequisite}` accept a hyphenated UUID or a positive decimal Workspace Card number. Board, Column, and Card metadata patches supply the editable fields and their expected revisions. Column mutations return the new Board revision; artifact mutations return the new Card revision. Card mutations return the updated Card if the writer holds `CardRead`, or a receipt with `id`, `card_number`, and `revision` otherwise. Claim and gate creation also return the operation's `run_fence` or `gate_id`. A stale revision returns `409` with `current_revision`. Card and Column operations follow the [workflow and revision rules](04-kanban-state-machine-and-handoffs.md). Browser reads return `x-owlspace-replay-cursor` from the same snapshot as their results; pass it to `/events` without resource or event filters for the subsequent changes, including comments and gates. Inbox hints follow the committed writes.
 
 ## Space Files and storage usage
 
@@ -34,7 +57,9 @@ The Browser and Machine API prefixes both expose the following routes under `/or
 
 Browser listings return `X-OwlSpace-Replay-Cursor` from the same snapshot, bound to `resource_kind=space_file`. Machine listings return the JSON projection. Paths in JSON are Workspace-relative, with literal percent characters. The [Space Files lifecycle](06-space-files-and-cli-access.md#publication-quotas-and-reads) defines quota reservations and publication fences. Deletion and cancellation remain available during an Organization write suspension, subject to current Workspace write authority.
 
-`GET /api/browser/v1/organizations/{org}/usage` requires a Browser session and `ReadUsage`. For local storage, `GET /downloads/{token}` authorizes the request solely through the signed, expiring GET capability and sends an attachment with `nosniff` and `no-store`. S3 transfers use operation-specific presigned URLs directly against the payload store.
+`GET /api/browser/v1/organizations/{org}/usage` requires a Browser session and `ReadUsage`. Chat usage includes available attachments in readable discussions and the caller's own live reservations across visible Workspaces. Organization-wide per-actor Chat quota errors omit `current`.
+
+For local storage, `GET /downloads/{token}` authorizes the request solely through the signed, expiring GET capability and sends an attachment with `nosniff` and `no-store`. S3 transfers use operation-specific presigned URLs directly against the payload store.
 
 ## Agent wakeup and claim
 
@@ -78,11 +103,13 @@ Inbox routes use `/api/browser/v1/organizations/{org}/workspaces/{workspace}` an
 
 `GET /api/browser/v1/notification-preferences` and `PATCH /api/browser/v1/notification-preferences` use the caller's account session independently of Workspace membership. The four Web Push toggles are `push_needs_action`, `push_mention`, `push_system`, and `push_update`. PATCH preserves omitted values. Browser mutations require Origin and CSRF proof.
 
-The Browser API returns the caller's Card follow state and lets the caller follow or unfollow with `CardRead`. The signed-in account manages its own Web Push device subscriptions under the same BFF proof rules.
+Browser-only `GET /cards/{card}/follow` and `PUT /cards/{card}/follow` return the caller's personal follow state. PUT takes `{"state": "following" | "unfollowed"}` and requires `CardRead`, including for viewers. The signed-in account manages its own Web Push device subscriptions under the same BFF proof rules.
 
 ## Agent `notify`
 
-The Machine API, CLI, and Remote MCP expose one Agent-credential operation, `notify(anchor, summary)`, through the same Core service used by managed executors. Supply exactly one of `card_id`, `schedule_run_id`, or `trigger_run_id`, a bounded Markdown body with an optional title, and a stable idempotency key. Only a run anchor accepts `needs_attention` and requires its current run lease. A Card anchor uses current `CardWrite`. See [authorization, routing, and side effects](05-event-bus-wakeup-and-loop-guard.md#explicit-agent-notify). Success confirms commit of the Inbox operation; push delivery settles separately.
+Machine `POST /notify` takes `{card_id, summary}` and an `Idempotency-Key` header. The Agent credential requires live `CardWrite`; `card_id` accepts a Card UUID or number. Success returns `200` and the operation `id`. The server returns `429` when the Agent exceeds its burst budget; an idempotent replay returns the original ID without consuming another slot.
+
+The [shared Agent notify contract](05-event-bus-wakeup-and-loop-guard.md#explicit-agent-notify) also defines run anchors and their lease requirements. Success confirms commit of the Inbox operation; push delivery settles separately.
 
 ## Loop Guard settings
 
@@ -90,7 +117,11 @@ Read and update Warning and Hard Stop at Organization, Workspace, and Board scop
 
 ## Chat File operations
 
-Expose bounded, visibility-filtered attachment listings and metadata by opaque ID. Caller-visible usage totals exclude hidden attachments and reservations. In `quota_exceeded` responses for Chat Files, omit `current` when it would expose a hidden count or byte total. Upload and finalize through the [shared file protocol](06-space-files-and-cli-access.md#chat-files); bind the intent to its owning discussion operation. Downloads and safe previews return short-lived authorized URLs (or the configured local download fallback). Expose manual removal and promotion to a Space Files path as separate authorized operations. An authorized request for a tombstone returns unavailable metadata and no download or preview URL; a caller without owner visibility receives no metadata.
+Comment attachments use the [shared Chat File protocol](06-space-files-and-cli-access.md#chat-files). `POST /cards/{card}/comments/upload-intents` reserves bytes for a specific comment create or edit. Use the same `Idempotency-Key` on the comment operation and its intents. The response supplies a presigned PUT target or a local path, `PUT /cards/{card}/comments/upload-intents/{intent}/content`. `DELETE /cards/{card}/comments/upload-intents/{intent}` cancels the caller's intent. Comment create or edit with `upload_intent_ids` finalizes the payloads and the comment atomically.
+
+`GET /cards/{card}/comments/{comment}/attachments` lists visible attachments. `GET /attachments/{id}` returns metadata, including availability; `DELETE /attachments/{id}` removes it at the expected comment revision. The opaque-ID routes use current owner visibility. An authorized tombstone reports unavailable; a caller without owner visibility receives no metadata. Usage excludes hidden attachments and reservations, and `quota_exceeded` omits `current` when it would disclose a hidden total.
+
+`POST /attachments/{id}/download` issues a short-lived attachment URL. Local storage serves it without cookies through `GET /downloads/{token}` with `Content-Disposition: attachment`, `nosniff`, and `no-store`. `POST /attachments/{id}/preview` issues an inline allowlisted raster, audio, or video URL on an isolated S3 origin. Both URLs are bounded by the remaining retention period and share the download issuance limit. `POST /attachments/{id}/promote` copies the attachment into a revision-fenced Workspace-relative Space Files path.
 
 ## Board Agent and Card execution status
 

@@ -4,6 +4,7 @@ mod feed;
 mod files;
 mod fleet;
 mod http;
+mod kanban;
 mod local;
 mod owlauth;
 mod pat;

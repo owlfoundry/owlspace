@@ -9,6 +9,7 @@ pub mod files;
 mod gateway;
 pub mod inbox;
 pub mod jobs;
+pub mod kanban;
 pub mod migrations;
 
 use std::{future::Future, pin::Pin, sync::Arc};

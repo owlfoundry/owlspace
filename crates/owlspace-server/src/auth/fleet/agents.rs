@@ -318,7 +318,9 @@ impl AuthService {
             .await
     }
 
-    pub(crate) async fn file_agent_identity(
+    // The caller owns mutation locks; use this to discover the owner before locking
+    // and to recheck the same credential under the Workspace lock.
+    pub(crate) async fn agent_identity(
         &self,
         tx: &mut Transaction<'_, Postgres>,
         bearer: &str,
@@ -328,7 +330,7 @@ impl AuthService {
         let row = load_agent(tx, scope, &Secret::parse(bearer, AGENT_PREFIX)?).await?;
         let required = match action {
             WorkspaceAction::Read | WorkspaceAction::FileRead => AgentPermission::Read,
-            WorkspaceAction::FileWrite => AgentPermission::Write,
+            WorkspaceAction::Write | WorkspaceAction::FileWrite => AgentPermission::Write,
             _ => return Err(denied()),
         };
         self.authority
