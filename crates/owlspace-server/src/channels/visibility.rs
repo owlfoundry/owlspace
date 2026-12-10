@@ -1,0 +1,145 @@
+use sqlx::{AssertSqlSafe, PgConnection};
+use uuid::Uuid;
+
+use crate::authority::{
+    Authorizer, WorkspaceAction, WorkspaceAdmission, WorkspaceScope, workspace_authority_sql,
+};
+
+#[derive(Clone, Copy)]
+pub(crate) struct Reader {
+    pub id: Uuid,
+    pub kind: &'static str,
+}
+
+impl Reader {
+    /// Construct only after admitting this caller for Workspace Read in the same snapshot.
+    pub(crate) fn human(id: Uuid, admission: WorkspaceAdmission) -> Self {
+        let kind = if admission.administrator() {
+            "admin"
+        } else if admission.viewer() {
+            "viewer"
+        } else {
+            "human"
+        };
+        Self { id, kind }
+    }
+
+    pub(super) const fn agent(id: Uuid) -> Self {
+        Self { id, kind: "agent" }
+    }
+
+    pub(super) fn is_admin(self) -> bool {
+        self.kind == "admin"
+    }
+
+    pub(super) fn account(self) -> Option<Uuid> {
+        (self.kind != "agent").then_some(self.id)
+    }
+
+    pub(super) fn participant(self) -> super::Participant {
+        self.account().map_or(
+            super::Participant::Agent(self.id),
+            super::Participant::Human,
+        )
+    }
+
+    pub(super) fn agent_id(self) -> Option<Uuid> {
+        (self.kind == "agent").then_some(self.id)
+    }
+}
+
+/// Channel ACL for already-admitted Workspace readers. SQL fragments are internal constants
+/// or bind references, never caller input. Use the same predicate for direct and derived reads.
+pub(crate) fn read_sql(channel: &str, id: &str, kind: &str) -> String {
+    format!(
+        "({channel}.kind = 'public'
+        OR ({channel}.kind = 'private' AND ({kind}::text = 'admin' OR EXISTS (
+            SELECT 1 FROM channel_members cm
+            WHERE (cm.organization_id, cm.workspace_id, cm.channel_id) =
+                  ({channel}.organization_id, {channel}.workspace_id, {channel}.id)
+            AND (({kind}::text = 'agent' AND cm.agent_id = {id}::uuid)
+                OR ({kind}::text <> 'agent' AND cm.account_id = {id}::uuid)))))
+        OR ({channel}.kind = 'dm' AND (
+            ({kind}::text IN ('admin', 'human') AND {channel}.dm_user_account_id = {id}::uuid)
+            OR ({kind}::text = 'agent' AND {channel}.dm_agent_id = {id}::uuid))))"
+    )
+}
+
+/// Apply central Workspace admission to candidate accounts, then the shared Channel ACL.
+/// Call on a read snapshot or within a mutation holding the Workspace authority lock.
+pub(crate) async fn visible_humans(
+    db: &mut PgConnection,
+    authorizer: Authorizer,
+    scope: WorkspaceScope,
+    channel: Uuid,
+    accounts: &[Uuid],
+) -> Result<Vec<Uuid>, sqlx::Error> {
+    #[derive(sqlx::FromRow)]
+    struct Admission {
+        id: Uuid,
+        #[sqlx(flatten)]
+        workspace: WorkspaceAdmission,
+    }
+    if accounts.is_empty() {
+        return Ok(Vec::new());
+    }
+    let rows: Vec<Admission> = sqlx::query_as(concat!(
+        "SELECT ids.id, facts.* FROM unnest($3::uuid[]) AS ids(id) CROSS JOIN LATERAL (",
+        workspace_authority_sql!("ids.id", "$4"),
+        ") facts"
+    ))
+    .bind(scope.organization_id)
+    .bind(scope.workspace_id)
+    .bind(accounts)
+    .bind(authorizer.single_organization())
+    .fetch_all(&mut *db)
+    .await?;
+    let (ids, kinds): (Vec<_>, Vec<_>) = rows
+        .into_iter()
+        .filter(|r| r.workspace.authorize(r.id, WorkspaceAction::Read).is_ok())
+        .map(|r| (r.id, Reader::human(r.id, r.workspace).kind))
+        .unzip();
+    let visible = read_sql("c", "reader.id", "reader.kind");
+    sqlx::query_scalar(AssertSqlSafe(format!(
+        "SELECT reader.id FROM channels c CROSS JOIN unnest($4::uuid[], $5::text[]) AS reader(id, kind)
+         WHERE (c.organization_id, c.workspace_id, c.id) = ($1, $2, $3) AND {visible}"
+    )))
+    .bind(scope.organization_id)
+    .bind(scope.workspace_id)
+    .bind(channel)
+    .bind(ids)
+    .bind(kinds)
+    .fetch_all(db)
+    .await
+}
+
+pub(super) async fn load(
+    db: &mut PgConnection,
+    scope: WorkspaceScope,
+    channel: Uuid,
+    reader: Reader,
+) -> super::Result<super::Channel> {
+    let predicate = read_sql("c", "$4", "$5");
+    sqlx::query_as(AssertSqlSafe(format!(
+        "SELECT c.* FROM channels c WHERE (c.organization_id, c.workspace_id, c.id) = ($1, $2, $3) AND {predicate}"
+    )))
+    .bind(scope.organization_id)
+    .bind(scope.workspace_id)
+    .bind(channel)
+    .bind(reader.id)
+    .bind(reader.kind)
+    .fetch_optional(db)
+    .await?
+    .ok_or(super::ChannelError::NotFound)
+}
+
+/// A write-only Agent can address a known public Channel without gaining read authority.
+pub(super) async fn public_write(
+    db: &mut PgConnection,
+    scope: WorkspaceScope,
+    channel: Uuid,
+) -> super::Result<super::Channel> {
+    sqlx::query_as("SELECT * FROM channels WHERE (organization_id, workspace_id, id) = ($1, $2, $3) AND kind = 'public'")
+        .bind(scope.organization_id).bind(scope.workspace_id).bind(channel).fetch_optional(db).await?
+        .ok_or(super::ChannelError::NotFound)
+}

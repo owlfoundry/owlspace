@@ -7,7 +7,8 @@ use std::{future::Future, pin::Pin, sync::Arc};
 
 pub use authorize::{AuthorizedHuman, Authorizer, DispatchAction, OrgAction, WorkspaceAction};
 pub(crate) use authorize::{
-    WorkspaceAdmission, dispatch_target_owner, group_machine_grant, workspace_authority_sql,
+    DispatchTarget, WorkspaceAdmission, dispatch_target_owner, group_machine_grant,
+    workspace_authority_sql,
 };
 pub(crate) use fleet::{
     bump_machine_bindings, bump_workspace_bindings, detach_binding, mark_agents_removed,
@@ -477,7 +478,13 @@ pub(crate) async fn lock_workspace(db: &mut PgConnection, scope: WorkspaceScope)
 
 /// Resource predicate after Workspace Read admission. The supplied columns belong to the row
 /// being authorized. Downstream domain owners add their current resource ACLs here.
-pub(crate) fn visible_workspace_resource(kind: &str, id: &str) -> String {
+pub(crate) fn visible_workspace_resource(
+    kind: &str,
+    id: &str,
+    caller_id: &str,
+    caller_kind: &str,
+) -> String {
+    let channel_read = crate::channels::read_sql("ch", caller_id, caller_kind);
     format!(
         "(({kind} = 'workspace' AND {id} = $2) OR
         ({kind} = 'project' AND EXISTS (SELECT 1 FROM workspace_projects p
@@ -492,7 +499,12 @@ pub(crate) fn visible_workspace_resource(kind: &str, id: &str) -> String {
         ({kind} = 'comment' AND EXISTS (SELECT 1 FROM card_comments m JOIN cards c
          ON (c.organization_id, c.workspace_id, c.id) = (m.organization_id, m.workspace_id, m.card_id)
          JOIN boards b ON (b.organization_id, b.workspace_id, b.id) = (c.organization_id, c.workspace_id, c.board_id)
-         WHERE (m.organization_id, m.workspace_id, m.id) = ($1, $2, {id}))))"
+         WHERE (m.organization_id, m.workspace_id, m.id) = ($1, $2, {id}))) OR
+        ({kind} = 'channel' AND EXISTS (SELECT 1 FROM channels ch
+         WHERE (ch.organization_id, ch.workspace_id, ch.id) = ($1, $2, {id}) AND {channel_read})) OR
+        ({kind} = 'channel_message' AND EXISTS (SELECT 1 FROM channel_messages m JOIN channels ch
+         ON (ch.organization_id, ch.workspace_id, ch.id) = (m.organization_id, m.workspace_id, m.channel_id)
+         WHERE (m.organization_id, m.workspace_id, m.id) = ($1, $2, {id}) AND {channel_read})))"
     )
 }
 
@@ -547,6 +559,7 @@ async fn create_workspace_rows(
         .bind(scope.workspace_id)
         .execute(&mut *db)
         .await?;
+    crate::channels::provision_general(db, scope).await?;
     crate::events::ensure_head(db, scope).await?;
     sqlx::query("INSERT INTO groups (organization_id, workspace_id, id, name) VALUES ($1, $2, $3, 'default')")
         .bind(scope.organization_id).bind(scope.workspace_id).bind(Uuid::new_v4())

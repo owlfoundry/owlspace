@@ -2,6 +2,8 @@
 
 pub mod auth;
 mod auth_openapi;
+pub mod channels;
+mod channels_openapi;
 pub mod files;
 mod files_openapi;
 pub mod fleet;
@@ -496,9 +498,11 @@ mod openapi_paths {
         files_openapi::get_local_space_file_download,
     ),
     nest((path = "/api/browser/v1/organizations/{org}/workspaces/{workspace}", api = files_openapi::browser::WorkspaceFiles),
-        (path = "/api/browser/v1/organizations/{org}/workspaces/{workspace}", api = kanban_openapi::browser::WorkspaceKanban)),
+        (path = "/api/browser/v1/organizations/{org}/workspaces/{workspace}", api = kanban_openapi::browser::WorkspaceKanban),
+        (path = "/api/browser/v1/organizations/{org}/workspaces/{workspace}", api = channels_openapi::browser::WorkspaceChannels)),
     modifiers(&BrowserProofSchemes),
     components(schemas(
+        channels::ChannelMemberKind,
         TenancyMode,
         HealthResponse,
         ApiCapability,
@@ -538,7 +542,8 @@ pub struct BrowserOpenApi;
         fleet_openapi::agent_workspace_instructions,
     ),
     nest((path = "/api/machine/v1/organizations/{org}/workspaces/{workspace}", api = files_openapi::machine::WorkspaceFiles),
-        (path = "/api/machine/v1/organizations/{org}/workspaces/{workspace}", api = kanban_openapi::machine::WorkspaceKanban)),
+        (path = "/api/machine/v1/organizations/{org}/workspaces/{workspace}", api = kanban_openapi::machine::WorkspaceKanban),
+        (path = "/api/machine/v1/organizations/{org}/workspaces/{workspace}", api = channels_openapi::machine::WorkspaceChannels)),
     modifiers(&FleetBearerSchemes),
     components(schemas(
         TenancyMode,
@@ -799,6 +804,58 @@ mod tests {
                 doc["components"]["schemas"]["KanbanAttachmentConflict"]["anyOf"],
                 serde_json::json!([
                     {"$ref":"#/components/schemas/KanbanConflict"},
+                    {"$ref":"#/components/schemas/SpaceFileConflict"},
+                ])
+            );
+        }
+    }
+
+    #[test]
+    fn channel_contract_separates_credentials_cursors_and_conflict_schemas() {
+        let browser = browser_openapi_json();
+        let machine = machine_openapi_json();
+        let b = "/api/browser/v1/organizations/{org}/workspaces/{workspace}";
+        let m = "/api/machine/v1/organizations/{org}/workspaces/{workspace}";
+        let timeline = "/channels/{channel}/messages";
+        let browser_timeline = &browser["paths"][format!("{b}{timeline}")];
+        let machine_timeline = &machine["paths"][format!("{m}{timeline}")];
+        assert!(
+            browser_timeline["get"]["responses"]["200"]["headers"]
+                .get("x-owlspace-replay-cursor")
+                .is_some()
+        );
+        assert!(
+            machine_timeline["get"]["responses"]["200"]
+                .get("headers")
+                .is_none()
+        );
+        assert_eq!(
+            browser_timeline["post"]["security"],
+            serde_json::json!([{"browser_session":[],"csrf":[],"origin":[]}])
+        );
+        assert_eq!(
+            machine_timeline["post"]["security"],
+            serde_json::json!([{"scoped_pat":[]},{"agent_bearer":[]}])
+        );
+        for route in [
+            "/agent-dms/{agent}",
+            "/channels/{channel}/read-cursor",
+            "/channel-creation-policy",
+        ] {
+            assert!(browser["paths"].get(format!("{b}{route}")).is_some());
+            assert!(machine["paths"].get(format!("{m}{route}")).is_none());
+        }
+        for (prefix, doc) in [(b, browser), (m, machine)] {
+            let upload = &doc["paths"][format!("{prefix}{timeline}/upload-intents")]["post"];
+            assert_eq!(
+                upload["responses"]["409"]["content"]["application/json"]["schema"]["$ref"],
+                "#/components/schemas/MessageWriteConflict"
+            );
+            assert_eq!(
+                doc["components"]["schemas"]["MessageWriteConflict"]["anyOf"],
+                serde_json::json!([
+                    {"$ref":"#/components/schemas/KanbanConflict"},
+                    {"$ref":"#/components/schemas/ThreadEpochConflict"},
                     {"$ref":"#/components/schemas/SpaceFileConflict"},
                 ])
             );

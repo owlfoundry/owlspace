@@ -361,9 +361,9 @@ async fn browser_sessions_reserve_local_or_tagged_recipients_and_kick_inline() {
     server.abort();
 }
 
-type ClientSocket = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
+pub(crate) type ClientSocket = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
 
-async fn connect_browser(url: &str, browser: &Browser) -> ClientSocket {
+pub(crate) async fn connect_browser(url: &str, browser: &Browser) -> ClientSocket {
     let mut request = url.into_client_request().unwrap();
     request
         .headers_mut()
@@ -374,7 +374,7 @@ async fn connect_browser(url: &str, browser: &Browser) -> ClientSocket {
     connect_async(request).await.unwrap().0
 }
 
-async fn next_frame(socket: &mut ClientSocket) -> Message {
+pub(crate) async fn next_frame(socket: &mut ClientSocket) -> Message {
     tokio::time::timeout(std::time::Duration::from_secs(3), socket.next())
         .await
         .unwrap()
@@ -382,7 +382,7 @@ async fn next_frame(socket: &mut ClientSocket) -> Message {
         .unwrap()
 }
 
-async fn assert_local_pong(socket: &mut ClientSocket) {
+pub(crate) async fn assert_local_pong(socket: &mut ClientSocket) {
     socket.send(Message::Text("ping".into())).await.unwrap();
     assert_eq!(next_frame(socket).await, Message::Text("pong".into()));
 }

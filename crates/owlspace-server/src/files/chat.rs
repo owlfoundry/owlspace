@@ -23,10 +23,39 @@ pub struct ChatFile {
     pub visible: bool,
 }
 
+#[derive(Debug, serde::Serialize)]
+pub struct AttachmentUpload {
+    pub intent_id: Uuid,
+    pub filename: String,
+}
+
+#[derive(Debug, sqlx::FromRow)]
+pub struct AttachmentInfo {
+    pub id: Uuid,
+    pub filename: String,
+    pub size_bytes: i64,
+    pub content_type: String,
+    pub created_at: OffsetDateTime,
+    pub available: bool,
+}
+
+pub(crate) fn valid_filename(filename: &str) -> bool {
+    !filename.trim().is_empty() && filename.len() <= 255 && !filename.chars().any(char::is_control)
+}
+
 /// Transaction-local owner side of publication. Implementations serialize reference changes
 /// under the Workspace fence, and must perform the owner write and attachment insert together.
 /// All implementations must use the supplied transaction or connection and perform no external I/O.
 pub trait ChatOwner: Send + Sync {
+    /// Discover all additional account IDs before acquiring the Organization or Workspace fence.
+    fn account_locks<'a>(
+        &'a self,
+        _db: &'a mut PgConnection,
+        _scope: WorkspaceScope,
+    ) -> FileFuture<'a, Vec<Uuid>> {
+        Box::pin(std::future::ready(Ok(Vec::new())))
+    }
+
     /// Check current owner mutation authority and return the existing attachment count.
     fn check_attach<'a>(
         &'a self,
@@ -40,8 +69,10 @@ pub trait ChatOwner: Send + Sync {
         &'a self,
         db: &'a mut PgConnection,
         scope: WorkspaceScope,
-        actor: FileActor,
-    ) -> FileFuture<'a, Vec<ChatFile>>;
+        _actor: FileActor,
+    ) -> FileFuture<'a, Vec<ChatFile>> {
+        Box::pin(crate::kanban::attachments::live(db, scope))
+    }
     /// Tombstone the selected attachment IDs, taking row locks in ID order.
     fn tombstone<'a>(
         &'a self,
@@ -49,7 +80,12 @@ pub trait ChatOwner: Send + Sync {
         scope: WorkspaceScope,
         ids: &'a [Uuid],
         at: OffsetDateTime,
-    ) -> FileFuture<'a, ()>;
+    ) -> FileFuture<'a, ()> {
+        Box::pin(async move {
+            crate::kanban::attachments::tombstone(db, scope, ids, at).await?;
+            Ok(())
+        })
+    }
     /// Create or update the owner and associate all published attachments atomically.
     fn attach<'a>(
         &'a self,
@@ -80,7 +116,7 @@ pub trait ChatOwner: Send + Sync {
     /// Return a live attachment only after checking current read access to its owner.
     fn readable<'a>(
         &'a self,
-        db: &'a mut PgConnection,
+        tx: &'a mut Transaction<'_, Postgres>,
         scope: WorkspaceScope,
         actor: FileActor,
         id: Uuid,
@@ -99,7 +135,9 @@ impl SpaceFiles {
     ) -> Result<UploadIntent> {
         upload.validate()?;
         validate_operation(owner_operation)?;
-        let (mut tx, actor, limits) = self.fenced(caller, scope, Access::Write).await?;
+        let (mut tx, actor, limits) = self
+            .fenced_with_source(caller, scope, Access::Write, None, Some(owner))
+            .await?;
         let existing = owner
             .check_attach(&mut tx, scope, actor, owner_operation)
             .await?;
@@ -209,7 +247,9 @@ impl SpaceFiles {
         ids: &[Uuid],
     ) -> Result<Vec<ChatFile>> {
         validate_operation(owner_operation)?;
-        let (mut tx, actor, limits) = self.fenced(caller, scope, Access::Write).await?;
+        let (mut tx, actor, limits) = self
+            .fenced_with_source(caller, scope, Access::Write, None, Some(owner))
+            .await?;
         if owner.replay(&mut tx, scope, actor).await? {
             return Ok(Vec::new());
         }
@@ -263,7 +303,9 @@ impl SpaceFiles {
         for claim in claims {
             blobs.push(self.copy_claim(scope, claim, &claim.stage_key).await?);
         }
-        let (mut tx, actor, limits) = self.fenced(caller, scope, Access::Write).await?;
+        let (mut tx, actor, limits) = self
+            .fenced_with_source(caller, scope, Access::Write, None, Some(owner))
+            .await?;
         if owner.replay(&mut tx, scope, actor).await? {
             return Ok(Vec::new());
         }
@@ -423,7 +465,7 @@ impl SpaceFiles {
     ) -> Result<SpaceVersion> {
         validate_operation(request.operation_id)?;
         let (mut tx, actor, limits) = self
-            .fenced_with_source(caller, target, Access::Write, Some(source.scope))
+            .fenced_with_source(caller, target, Access::Write, Some(source.scope), None)
             .await?;
         let file = read_source(&mut tx, owner, actor, source, limits).await?;
         let upload = Upload {
@@ -463,7 +505,7 @@ impl SpaceFiles {
         let result = async {
             let blob = self.copy_claim(target, &claim, &file.storage_key).await?;
             let (mut tx, actor, limits) = self
-                .fenced_with_source(caller, target, Access::Write, Some(source.scope))
+                .fenced_with_source(caller, target, Access::Write, Some(source.scope), None)
                 .await?;
             let live = read_source(&mut tx, owner, actor, source, limits).await?;
             if live.storage_key != file.storage_key {
@@ -504,7 +546,7 @@ pub struct Promotion<'a> {
 }
 
 async fn read_source(
-    db: &mut PgConnection,
+    db: &mut Transaction<'_, Postgres>,
     owner: &dyn ChatOwner,
     actor: FileActor,
     source: ChatSource,
@@ -521,7 +563,7 @@ async fn read_source(
     let fenced: bool =
         sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM blob_gc_jobs WHERE storage_key = $1)")
             .bind(&file.storage_key)
-            .fetch_one(db)
+            .fetch_one(&mut **db)
             .await?;
     if fenced {
         return Err(FileError::NotFound);

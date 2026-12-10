@@ -333,23 +333,8 @@ impl AuthService {
             WorkspaceAction::Write | WorkspaceAction::FileWrite => AgentPermission::Write,
             _ => return Err(denied()),
         };
-        self.authority
-            .authorizer()
-            .agent_owner(tx, scope, row.owner_account_id, action)
-            .await?;
-        if !row
-            .permissions
-            .iter()
-            .any(|grant| grant == permission(required))
-        {
-            return Err(denied());
-        }
-        Ok(AgentAuthority {
-            agent_id: row.id,
-            principal_id: row.id,
-            machine_id: row.machine_id,
-            owner_account_id: row.owner_account_id,
-        })
+        self.check_agent_grant(tx, scope, row, action, required)
+            .await
     }
 
     /// Authorize Agent dispatch through both the Agent and its owner's current fleet grants.
@@ -372,13 +357,47 @@ impl AuthService {
                 Some(action.machine_id),
             )
             .await?;
+        Ok(self
+            .agent_dispatch_target(tx, scope, agent, action)
+            .await?
+            .id)
+    }
+
+    /// Resolve a dispatch target for an Agent caller after its account and Workspace fences.
+    pub(crate) async fn dispatch_agent_target_locked(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        bearer: &str,
+        scope: WorkspaceScope,
+        action: DispatchAction,
+    ) -> Result<crate::authority::DispatchTarget> {
+        let row = load_agent(tx, scope, &Secret::parse(bearer, AGENT_PREFIX)?).await?;
+        let agent = self
+            .check_agent_grant(
+                tx,
+                scope,
+                row,
+                WorkspaceAction::Write,
+                AgentPermission::Dispatch,
+            )
+            .await?;
+        self.agent_dispatch_target(tx, scope, agent, action).await
+    }
+
+    async fn agent_dispatch_target(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        scope: WorkspaceScope,
+        agent: AgentAuthority,
+        action: DispatchAction,
+    ) -> Result<crate::authority::DispatchTarget> {
         let caller = HumanCaller {
             account_id: agent.owner_account_id,
             step_up: StepUp::Absent,
         };
         let authorizer = self.authority.authorizer();
         let target = authorizer
-            .dispatch_locked(tx, caller, scope, action)
+            .dispatch_target_locked(tx, caller, scope, action)
             .await?;
         authorizer
             .check_dispatch_group(tx, scope, Some(agent.principal_id), action.machine_id)
@@ -415,6 +434,21 @@ impl AuthService {
             row = load_agent(tx, scope, &secret).await?;
             quota
         };
+        let agent = self
+            .check_agent_grant(tx, scope, row, action, required)
+            .await?;
+        quota?;
+        Ok(agent)
+    }
+
+    async fn check_agent_grant(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        scope: WorkspaceScope,
+        row: AgentAdmission,
+        action: WorkspaceAction,
+        required: AgentPermission,
+    ) -> Result<AgentAuthority> {
         self.authority
             .authorizer()
             .agent_owner(tx, scope, row.owner_account_id, action)
@@ -426,7 +460,6 @@ impl AuthService {
         {
             return Err(denied());
         }
-        quota?;
         Ok(AgentAuthority {
             agent_id: row.id,
             principal_id: row.id,

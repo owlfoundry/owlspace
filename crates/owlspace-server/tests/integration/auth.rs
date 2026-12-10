@@ -12,8 +12,8 @@ use owlspace_server::{
     ServerConfig,
     auth::{AuthError, AuthService, PatRequestSurface},
     authority::{
-        AuthorityError, HumanCaller, InviteBounds, InviteMint, InviteScope, OrgRole, StepUp,
-        WorkspaceAction, WorkspaceRole, WorkspaceScope,
+        AuthorityError, DefaultAccess, HumanCaller, InviteBounds, InviteMint, InviteScope, OrgRole,
+        StepUp, WorkspaceAction, WorkspaceRole, WorkspaceScope,
     },
     config::SecretSource,
 };
@@ -473,16 +473,22 @@ async fn scoped_credentials_exchange_once_and_revoke_under_live_authority() {
         )
         .await
     );
-    let other = WorkspaceScope {
-        workspace_id: Uuid::new_v4(),
-        ..boundary
-    };
-    sqlx::query("INSERT INTO workspaces (organization_id, id, name) VALUES ($1, $2, 'Other')")
-        .bind(other.organization_id)
-        .bind(other.workspace_id)
-        .execute(&pool)
+    let mut tx = auth.begin().await.unwrap();
+    let other = auth
+        .authority()
+        .create_workspace(
+            &mut tx,
+            HumanCaller {
+                step_up: StepUp::Fresh,
+                ..actor
+            },
+            boundary.organization_id,
+            "Other",
+            DefaultAccess::Write,
+        )
         .await
         .unwrap();
+    tx.commit().await.unwrap();
     assert!(matches!(
         pat_admission(
             &auth,

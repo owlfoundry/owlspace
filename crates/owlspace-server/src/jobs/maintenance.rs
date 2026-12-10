@@ -3,6 +3,19 @@ use uuid::Uuid;
 
 use crate::{events, files::SpaceFiles, inbox};
 
+// Recover Workspaces created by older Core processes after the Channels migration.
+pub(super) async fn backfill_general(pool: &PgPool) -> Result<u64, sqlx::Error> {
+    Ok(sqlx::query(
+        "INSERT INTO channels (organization_id, workspace_id, id, kind, name, is_default, posting_policy)
+         SELECT organization_id, id, gen_random_uuid(), 'public', 'general', true, 'all_members'
+         FROM workspaces WHERE status <> 'deleted'
+         ON CONFLICT DO NOTHING",
+    )
+    .execute(pool)
+    .await?
+    .rows_affected())
+}
+
 pub(super) async fn files(files: &SpaceFiles) -> u64 {
     match files.maintain_files().await {
         Ok(processed) => processed,

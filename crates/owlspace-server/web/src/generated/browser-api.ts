@@ -356,6 +356,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/agent-dms/{agent}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put: operations["open_agent_dm"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/browser/v1/organizations/{org}/workspaces/{workspace}/attachments/{id}": {
         parameters: {
             query?: never;
@@ -766,6 +782,198 @@ export interface paths {
         get?: never;
         put?: never;
         post: operations["move_card"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/channel-creation-policy": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_channel_creation_policy"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch: operations["set_channel_creation_policy"];
+        trace?: never;
+    };
+    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/channels": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_channels"];
+        put?: never;
+        post: operations["create_channel"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/channels/{channel}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_channel"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch: operations["update_channel"];
+        trace?: never;
+    };
+    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/channels/{channel}/members/{kind}/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put: operations["set_channel_member"];
+        post?: never;
+        delete: operations["remove_channel_member"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/channels/{channel}/messages": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_channel_messages"];
+        put?: never;
+        post: operations["create_channel_message"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/channels/{channel}/messages/{message}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete: operations["delete_channel_message"];
+        options?: never;
+        head?: never;
+        patch: operations["edit_channel_message"];
+        trace?: never;
+    };
+    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/channels/{channel}/messages/{message}/attachments": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_message_attachments"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/channels/{channel}/messages/upload-intents": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["create_message_upload"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/channels/{channel}/messages/upload-intents/{intent}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete: operations["cancel_message_upload"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/channels/{channel}/messages/upload-intents/{intent}/content": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put: operations["put_local_message_upload"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/channels/{channel}/read-cursor": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put: operations["advance_channel_read_cursor"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/channels/{channel}/reset-thread": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["reset_channel_thread"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1396,10 +1604,8 @@ export interface components {
         };
         /** @enum {string} */
         AssignedAgentAttention: "only_mention" | "all";
-        Attachment: {
+        Attachment: components["schemas"]["AttachmentOwner"] & {
             available: boolean;
-            /** Format: int64 */
-            comment_revision: number;
             content_type: string;
             /** Format: date-time */
             created_at: string;
@@ -1409,8 +1615,28 @@ export interface components {
             /** Format: int64 */
             size_bytes: number;
         };
+        AttachmentOwner: {
+            /** Format: uuid */
+            card_id: string;
+            /** Format: uuid */
+            comment_id: string;
+            /** Format: int64 */
+            comment_revision: number;
+            /** @enum {string} */
+            owner_kind: "card_comment";
+        } | {
+            /** Format: uuid */
+            channel_id: string;
+            /** Format: uuid */
+            message_id: string;
+            /** Format: int64 */
+            message_revision: number;
+            /** @enum {string} */
+            owner_kind: "channel_message";
+        };
         AuthFailure: {
             code: string;
+            message?: string | null;
         };
         BlockingGate: {
             /** Format: uuid */
@@ -1534,7 +1760,9 @@ export interface components {
             assignee_principal_ids: string[];
             blocking_gate?: components["schemas"]["BlockingGate"] | null;
             linked_comments: components["schemas"]["LinkedComment"][];
+            linked_discussions: components["schemas"]["LinkedDiscussion"][];
             prerequisite_ids: string[];
+            source_channel_message?: components["schemas"]["ChannelMessageRef"] | null;
         };
         CardWriteReceipt: {
             /** Format: int64 */
@@ -1544,6 +1772,88 @@ export interface components {
             /** Format: int64 */
             revision: number;
         };
+        Channel: {
+            /** Format: date-time */
+            archived_at?: string | null;
+            /** Format: date-time */
+            created_at: string;
+            /** Format: uuid */
+            dm_agent_id?: string | null;
+            /** Format: uuid */
+            dm_user_account_id?: string | null;
+            /** Format: uuid */
+            id: string;
+            instructions: string;
+            is_default: boolean;
+            kind: components["schemas"]["ChannelKind"];
+            /** Format: int32 */
+            loop_guard_hard_stop_override?: number | null;
+            /** Format: int32 */
+            loop_guard_warning_override?: number | null;
+            name?: string | null;
+            posting_policy?: components["schemas"]["PostingPolicy"] | null;
+            /** Format: uuid */
+            project_id?: string | null;
+            /** Format: int64 */
+            revision: number;
+            /** Format: int64 */
+            thread_epoch: number;
+            topic: string;
+            /** Format: date-time */
+            updated_at: string;
+        };
+        ChannelCreationPolicy: {
+            private: components["schemas"]["CreationPolicy"];
+            public: components["schemas"]["CreationPolicy"];
+        };
+        ChannelFields: {
+            instructions?: string;
+            /** Format: int32 */
+            loop_guard_hard_stop_override?: number | null;
+            /** Format: int32 */
+            loop_guard_warning_override?: number | null;
+            name: string;
+            posting_policy?: components["schemas"]["PostingPolicy"];
+            /** Format: uuid */
+            project_id?: string | null;
+            topic?: string;
+        };
+        ChannelHistory: {
+            channel: components["schemas"]["Channel"];
+            messages: components["schemas"]["Message"][];
+        };
+        /** @enum {string} */
+        ChannelKind: "public" | "private" | "dm";
+        ChannelMember: {
+            /** Format: uuid */
+            account_id?: string | null;
+            /** Format: uuid */
+            agent_id?: string | null;
+            role: components["schemas"]["ChannelRole"];
+        };
+        /** @enum {string} */
+        ChannelMemberKind: "human" | "agent";
+        ChannelMessageRef: {
+            /** Format: uuid */
+            channel_id: string;
+            /** Format: uuid */
+            message_id: string;
+        };
+        ChannelReadCursor: {
+            /** Format: int64 */
+            last_read_message_seq: number;
+        };
+        /** @enum {string} */
+        ChannelRole: "manager" | "member";
+        ChannelSnapshot: components["schemas"]["Channel"] & {
+            members: components["schemas"]["ChannelMember"][];
+        };
+        ChannelSummary: components["schemas"]["Channel"] & {
+            has_unread: boolean;
+            has_unread_mention: boolean;
+        };
+        /** @enum {string} */
+        ChannelVisibility: "public" | "private";
         ClaimCard: {
             /**
              * Format: uuid
@@ -1629,6 +1939,13 @@ export interface components {
             column_id: string;
             /** Format: int64 */
             position: number;
+            /** Format: uuid */
+            source_channel_id?: string | null;
+            /** Format: uuid */
+            source_message_id?: string | null;
+        };
+        CreateChannel: components["schemas"]["ChannelFields"] & {
+            kind: components["schemas"]["ChannelVisibility"];
         };
         CreateColumn: components["schemas"]["ColumnFields"] & {
             category: components["schemas"]["ColumnCategory"];
@@ -1649,6 +1966,17 @@ export interface components {
             operation_id: string;
             sha256: string;
         };
+        CreateMessage: components["schemas"]["MessageFields"] & {
+            /** Format: int64 */
+            expected_thread_epoch: number;
+        };
+        CreateMessageUpload: components["schemas"]["MessageUploadTarget"] & {
+            content_type: string;
+            /** Format: int64 */
+            declared_size_bytes: number;
+            operation_id: string;
+            sha256: string;
+        };
         CreateSpaceFileUpload: {
             content_type: string;
             /** Format: int64 */
@@ -1664,6 +1992,8 @@ export interface components {
             /** @description Lowercase, hex-encoded SHA-256 of the exact payload. */
             sha256: string;
         };
+        /** @enum {string} */
+        CreationPolicy: "members_and_admins" | "admins_only";
         DefaultAgentSelection: {
             /** Format: uuid */
             default_agent_id?: string | null;
@@ -1697,6 +2027,10 @@ export interface components {
             notice_id: string;
             /** @description Severity of the banner. */
             severity: string;
+        };
+        EditMessage: components["schemas"]["MessageFields"] & {
+            /** Format: int64 */
+            expected_revision: number;
         };
         EnrollmentIssued: {
             code: string;
@@ -1737,6 +2071,10 @@ export interface components {
         ExpectedRevision: {
             /** Format: int64 */
             expected_revision: number;
+        };
+        ExpectedThreadEpoch: {
+            /** Format: int64 */
+            expected_thread_epoch: number;
         };
         /** @description Caller-scoped extension surface descriptor returned by Browser discovery. */
         ExtensionSurface: {
@@ -1886,6 +2224,11 @@ export interface components {
             comment_id: string;
             sources: components["schemas"]["CardLinkSource"][];
         };
+        LinkedDiscussion: components["schemas"]["ChannelMessageRef"] & {
+            channel_name?: string | null;
+            created_from_message: boolean;
+            snippet: string;
+        };
         LocalRegistration: {
             display_name: string;
             email: string;
@@ -1902,6 +2245,93 @@ export interface components {
             /** Format: uuid */
             organization_id: string;
         };
+        Message: {
+            /** Format: uuid */
+            author_account_id?: string | null;
+            /** Format: uuid */
+            author_principal_id?: string | null;
+            body: string;
+            /** Format: uuid */
+            channel_id: string;
+            /** Format: date-time */
+            created_at: string;
+            /** Format: date-time */
+            deleted_at?: string | null;
+            /** Format: date-time */
+            edited_at?: string | null;
+            /** Format: uuid */
+            edited_by_account_id?: string | null;
+            /** Format: uuid */
+            edited_by_principal_id?: string | null;
+            entry_kind: components["schemas"]["MessageEntryKind"];
+            /** Format: uuid */
+            id: string;
+            link_locations: components["schemas"]["MessageLinkLocation"][];
+            linked_cards: components["schemas"]["MessageLinkedCard"][];
+            mentioned_account_ids: string[];
+            mentioned_agent_ids: string[];
+            /** Format: int64 */
+            revision: number;
+            /** Format: int64 */
+            seq: number;
+            /** Format: int64 */
+            thread_epoch: number;
+        };
+        /** @enum {string} */
+        MessageEntryKind: "message" | "context_divider";
+        MessageFields: {
+            body?: string;
+            card_ids?: string[] | null;
+            card_numbers?: number[] | null;
+            /** @description File names keyed by upload intent ID. */
+            filenames?: {
+                [key: string]: string;
+            };
+            mentioned_account_ids?: string[];
+            mentioned_agent_ids?: string[];
+            upload_intent_ids?: string[];
+        };
+        MessageLinkedCard: {
+            archived: boolean;
+            /** Format: uuid */
+            board_id: string;
+            /** Format: uuid */
+            card_id: string;
+            /** Format: int64 */
+            card_number: number;
+            column_category: components["schemas"]["ColumnCategory"];
+            title: string;
+        };
+        MessageLinkLocation: {
+            /** Format: uuid */
+            card_id: string;
+            source: components["schemas"]["MessageLinkSource"];
+        };
+        /** @enum {string} */
+        MessageLinkSource: "explicit" | "body_ref" | "created_from_message";
+        MessageMutation: {
+            /** Format: uuid */
+            channel_id: string;
+            /** Format: uuid */
+            id: string;
+            message?: components["schemas"]["Message"] | null;
+            /** Format: int64 */
+            revision: number;
+        };
+        MessageUploadTarget: {
+            /** Format: int64 */
+            expected_thread_epoch: number;
+            /** @enum {string} */
+            target: "append";
+        } | {
+            /** Format: int64 */
+            expected_revision: number;
+            /** Format: uuid */
+            message_id: string;
+            /** @enum {string} */
+            target: "edit";
+        };
+        MessageWriteConflict: components["schemas"]["KanbanConflict"] | components["schemas"]["ThreadEpochConflict"] | components["schemas"]["SpaceFileConflict"];
         MoveCard: components["schemas"]["CardRevision"] & {
             from: components["schemas"]["CardLocation"];
             /** Format: int64 */
@@ -1992,6 +2422,8 @@ export interface components {
             /** Format: uuid */
             workspace_id: string;
         };
+        /** @enum {string} */
+        PostingPolicy: "all_members" | "managers_only";
         ProjectDirectories: {
             directories: components["schemas"]["ProjectDirectory"][];
         };
@@ -2027,6 +2459,9 @@ export interface components {
         };
         RetireColumn: components["schemas"]["ColumnRevisions"] & {
             migration?: components["schemas"]["ColumnMigration"] | null;
+        };
+        SetChannelMember: {
+            role: components["schemas"]["ChannelRole"];
         };
         SpaceFileConflict: {
             /** @enum {string} */
@@ -2121,6 +2556,11 @@ export interface components {
          * @enum {string}
          */
         TenancyMode: "single_organization" | "multi_organization";
+        ThreadEpochConflict: {
+            code: string;
+            /** Format: int64 */
+            current_thread_epoch: number;
+        };
         UpdateBoard: components["schemas"]["BoardFields"] & {
             /** Format: int64 */
             expected_revision: number;
@@ -2136,6 +2576,30 @@ export interface components {
         } | {
             /** @enum {string} */
             action: "reopen";
+            /** Format: int64 */
+            expected_revision: number;
+        };
+        UpdateChannel: (components["schemas"]["ChannelFields"] & {
+            /** Format: int64 */
+            expected_revision: number;
+        } & {
+            /** @enum {string} */
+            action: "update";
+        }) | {
+            /** @enum {string} */
+            action: "set_project";
+            /** Format: int64 */
+            expected_revision: number;
+            /** Format: uuid */
+            project_id?: string | null;
+        } | {
+            /** @enum {string} */
+            action: "make_private";
+            /** Format: int64 */
+            expected_revision: number;
+        } | {
+            /** @enum {string} */
+            action: "archive";
             /** Format: int64 */
             expected_revision: number;
         };
@@ -2991,6 +3455,37 @@ export interface operations {
             };
         };
     };
+    open_agent_dm: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                agent: string;
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Channel"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
     get_attachment: {
         parameters: {
             query?: never;
@@ -3051,7 +3546,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["KanbanConflict"];
+                    "application/json": components["schemas"]["KanbanAttachmentConflict"];
                 };
             };
             default: {
@@ -3083,6 +3578,14 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SpaceFileDownload"];
+                };
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SpaceFileConflict"];
                 };
             };
             429: {
@@ -3131,6 +3634,14 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SpaceFileConflict"];
                 };
             };
             429: {
@@ -4526,6 +5037,691 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["KanbanConflict"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    get_channel_creation_policy: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    /** @description Unfiltered, same-snapshot Browser replay cursor */
+                    "x-owlspace-replay-cursor"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChannelCreationPolicy"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    set_channel_creation_policy: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ChannelCreationPolicy"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChannelCreationPolicy"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    list_channels: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    /** @description Unfiltered, same-snapshot Browser replay cursor */
+                    "x-owlspace-replay-cursor"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChannelSummary"][];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    create_channel: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateChannel"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Channel"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    get_channel: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                channel: string;
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    /** @description Unfiltered, same-snapshot Browser replay cursor */
+                    "x-owlspace-replay-cursor"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChannelSnapshot"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    update_channel: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                channel: string;
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateChannel"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Channel"];
+                };
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KanbanConflict"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    set_channel_member: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                channel: string;
+                id: string;
+                kind: components["schemas"]["ChannelMemberKind"];
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SetChannelMember"];
+            };
+        };
+        responses: {
+            /** @description Membership saved */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    remove_channel_member: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                channel: string;
+                id: string;
+                kind: components["schemas"]["ChannelMemberKind"];
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Membership removed */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    list_channel_messages: {
+        parameters: {
+            query?: {
+                after_seq?: number;
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                channel: string;
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    /** @description Unfiltered, same-snapshot Browser replay cursor */
+                    "x-owlspace-replay-cursor"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChannelHistory"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    create_channel_message: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Deduplicates message writes; required when consuming upload intents */
+                "Idempotency-Key"?: string | null;
+            };
+            path: {
+                channel: string;
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateMessage"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MessageMutation"];
+                };
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MessageWriteConflict"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    delete_channel_message: {
+        parameters: {
+            query: {
+                expected_revision: number;
+            };
+            header?: never;
+            path: {
+                channel: string;
+                message: string;
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Message deleted */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KanbanConflict"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    edit_channel_message: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Deduplicates message writes; required when consuming upload intents */
+                "Idempotency-Key"?: string | null;
+            };
+            path: {
+                channel: string;
+                message: string;
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EditMessage"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MessageMutation"];
+                };
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MessageWriteConflict"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    list_message_attachments: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                channel: string;
+                message: string;
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    /** @description Unfiltered, same-snapshot Browser replay cursor */
+                    "x-owlspace-replay-cursor"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Attachment"][];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    create_message_upload: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+            };
+            path: {
+                channel: string;
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateMessageUpload"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SpaceFileUploadIntent"];
+                };
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MessageWriteConflict"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    cancel_message_upload: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                channel: string;
+                intent: string;
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Upload cancelled */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SpaceFileConflict"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    put_local_message_upload: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                channel: string;
+                intent: string;
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/octet-stream": string;
+            };
+        };
+        responses: {
+            /** @description Verified bytes staged on local storage */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SpaceFileConflict"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    advance_channel_read_cursor: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                channel: string;
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ChannelReadCursor"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChannelReadCursor"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    reset_channel_thread: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                channel: string;
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ExpectedThreadEpoch"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MessageMutation"];
+                };
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ThreadEpochConflict"];
                 };
             };
             default: {

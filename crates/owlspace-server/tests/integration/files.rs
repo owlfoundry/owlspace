@@ -972,7 +972,7 @@ impl ChatOwner for Discussion {
     }
     fn readable<'a>(
         &'a self,
-        db: &'a mut PgConnection,
+        db: &'a mut sqlx::Transaction<'_, sqlx::Postgres>,
         scope: WorkspaceScope,
         _actor: FileActor,
         id: Uuid,
@@ -980,7 +980,7 @@ impl ChatOwner for Discussion {
         Box::pin(async move {
             Ok(sqlx::query_as::<_, AttachmentRow>("SELECT * FROM fixture_attachments WHERE (organization_id, workspace_id, attachment_id) = ($1,$2,$3)
                 AND removed_at IS NULL AND visible")
-                .bind(scope.organization_id).bind(scope.workspace_id).bind(id).fetch_optional(db).await?.map(ChatFile::from))
+                .bind(scope.organization_id).bind(scope.workspace_id).bind(id).fetch_optional(&mut **db).await?.map(ChatFile::from))
         })
     }
 }

@@ -12,6 +12,8 @@ use sqlx::{AssertSqlSafe, PgConnection, Postgres, Transaction};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
+use crate::channels::Reader;
+
 use crate::authority::{
     AuthorityError, WorkspaceScope, lock_workspace, visible_workspace_resource,
 };
@@ -286,8 +288,8 @@ pub(crate) struct Filter {
     pub done: bool,
 }
 
-fn matching_sql() -> String {
-    let visible = visible_workspace_resource("n.anchor_kind", "n.anchor_id");
+fn matching_sql(caller_kind: &str) -> String {
+    let visible = visible_workspace_resource("n.anchor_kind", "n.anchor_id", "$3", caller_kind);
     format!("SELECT id, category, reason, anchor_kind, anchor_id, source_kind, source_id,
                     gate_id, resolved_at, title, body, created_at, read_at, archived_at
              FROM notifications n WHERE (organization_id, workspace_id, recipient_account_id) = ($1, $2, $3)
@@ -308,14 +310,14 @@ struct GroupRow {
 pub(crate) async fn groups(
     db: &mut PgConnection,
     scope: WorkspaceScope,
-    account: Uuid,
+    reader: Reader,
     filter: Filter,
     position: Option<Position>,
     limit: i64,
 ) -> Result<Vec<(InboxGroup, Position)>, sqlx::Error> {
     // Find group ordering and urgency across all matching rows, then read just the preview
     // for each selected anchor. Inlining the common predicate keeps the anchor index usable.
-    let matching = matching_sql();
+    let matching = matching_sql("$10");
     let sql = format!(
         "WITH matching AS NOT MATERIALIZED ({matching}), latest AS (
              SELECT DISTINCT ON (anchor_kind, anchor_id) anchor_kind, anchor_id,
@@ -341,13 +343,14 @@ pub(crate) async fn groups(
     let rows = sqlx::query_as::<_, GroupRow>(AssertSqlSafe(sql))
         .bind(scope.organization_id)
         .bind(scope.workspace_id)
-        .bind(account)
+        .bind(reader.id)
         .bind(filter.category.map(category_name))
         .bind(filter.done)
         .bind(position.map(|p| p.created_at))
         .bind(position.map(|p| p.id))
         .bind(limit)
         .bind(i64::try_from(PREVIEW_SIZE + 1).expect("preview is bounded"))
+        .bind(reader.kind)
         .fetch_all(db)
         .await?;
     Ok(rows
@@ -385,13 +388,13 @@ struct NoticeRow {
 pub(crate) async fn notices(
     db: &mut PgConnection,
     scope: WorkspaceScope,
-    account: Uuid,
+    reader: Reader,
     filter: Filter,
     anchor: (&str, Uuid),
     position: Option<Position>,
     limit: i64,
 ) -> Result<Vec<(InboxNotice, Position)>, sqlx::Error> {
-    let matching = matching_sql();
+    let matching = matching_sql("$11");
     let sql = format!(
         "SELECT n.id, n.created_at, to_jsonb(n) AS notice FROM ({matching}) n
          WHERE (anchor_kind, anchor_id) = ($6, $7)
@@ -401,7 +404,7 @@ pub(crate) async fn notices(
     let rows = sqlx::query_as::<_, NoticeRow>(AssertSqlSafe(sql))
         .bind(scope.organization_id)
         .bind(scope.workspace_id)
-        .bind(account)
+        .bind(reader.id)
         .bind(filter.category.map(category_name))
         .bind(filter.done)
         .bind(anchor.0)
@@ -409,6 +412,7 @@ pub(crate) async fn notices(
         .bind(position.map(|p| p.created_at))
         .bind(position.map(|p| p.id))
         .bind(limit)
+        .bind(reader.kind)
         .fetch_all(db)
         .await?;
     Ok(rows
@@ -428,9 +432,9 @@ pub(crate) async fn notices(
 pub(crate) async fn unread_count(
     db: &mut PgConnection,
     scope: WorkspaceScope,
-    account: Uuid,
+    reader: Reader,
 ) -> Result<u64, sqlx::Error> {
-    let visible = visible_workspace_resource("n.anchor_kind", "n.anchor_id");
+    let visible = visible_workspace_resource("n.anchor_kind", "n.anchor_id", "$3", "$4");
     let count: i64 = sqlx::query_scalar(AssertSqlSafe(format!(
         "SELECT count(DISTINCT (anchor_kind, anchor_id)) FROM notifications n
          WHERE (organization_id, workspace_id, recipient_account_id) = ($1, $2, $3)
@@ -438,7 +442,8 @@ pub(crate) async fn unread_count(
     )))
     .bind(scope.organization_id)
     .bind(scope.workspace_id)
-    .bind(account)
+    .bind(reader.id)
+    .bind(reader.kind)
     .fetch_one(db)
     .await?;
     Ok(count.cast_unsigned())
@@ -447,10 +452,10 @@ pub(crate) async fn unread_count(
 pub(crate) async fn visible_ids(
     db: &mut PgConnection,
     scope: WorkspaceScope,
-    account: Uuid,
+    reader: Reader,
     ids: &[Uuid],
 ) -> Result<Vec<Uuid>, sqlx::Error> {
-    let visible = visible_workspace_resource("n.anchor_kind", "n.anchor_id");
+    let visible = visible_workspace_resource("n.anchor_kind", "n.anchor_id", "$3", "$5");
     sqlx::query_scalar(AssertSqlSafe(format!(
         "SELECT id FROM notifications n
          WHERE (organization_id, workspace_id, recipient_account_id) = ($1, $2, $3)
@@ -458,8 +463,9 @@ pub(crate) async fn visible_ids(
     )))
     .bind(scope.organization_id)
     .bind(scope.workspace_id)
-    .bind(account)
+    .bind(reader.id)
     .bind(ids)
+    .bind(reader.kind)
     .fetch_all(db)
     .await
 }

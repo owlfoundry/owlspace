@@ -1,0 +1,374 @@
+use sqlx::{PgConnection, Postgres, Transaction};
+use uuid::Uuid;
+
+use crate::authority::{AuthorityError, WorkspaceAction, WorkspaceScope};
+
+use super::{
+    Caller, Channel, ChannelError, ChannelFields, Channels, Command, CreationPolicy, Kind,
+    Membership, Operation, Participant, Reader, Result, Role, human,
+};
+
+impl Channels<'_> {
+    /// Set independent public and private Channel creation policies.
+    ///
+    /// # Errors
+    /// Returns errors for denied Workspace management or database failures.
+    pub async fn set_creation_policies(
+        &self,
+        scope: WorkspaceScope,
+        caller: Caller<'_>,
+        public: CreationPolicy,
+        private: CreationPolicy,
+    ) -> Result<Option<Uuid>> {
+        let mut tx = self.auth.begin().await?;
+        self.lock_actor(
+            &mut tx,
+            scope,
+            caller,
+            WorkspaceAction::ManagePolicy,
+            (&[], &[]),
+            true,
+        )
+        .await?;
+        sqlx::query("UPDATE workspaces SET public_channel_creation_policy = $3, private_channel_creation_policy = $4
+            WHERE (organization_id, id) = ($1, $2)")
+            .bind(scope.organization_id).bind(scope.workspace_id).bind(public).bind(private).execute(&mut *tx).await?;
+        let general = sqlx::query_scalar("SELECT id FROM channels WHERE (organization_id, workspace_id) = ($1, $2) AND is_default")
+            .bind(scope.organization_id).bind(scope.workspace_id).fetch_optional(&mut *tx).await?;
+        tx.commit().await?;
+        Ok(general)
+    }
+}
+
+pub(crate) async fn creation_policies(
+    db: &mut PgConnection,
+    scope: WorkspaceScope,
+) -> Result<(CreationPolicy, CreationPolicy)> {
+    Ok(sqlx::query_as(
+        "SELECT public_channel_creation_policy, private_channel_creation_policy FROM workspaces
+         WHERE (organization_id, id) = ($1, $2)",
+    )
+    .bind(scope.organization_id)
+    .bind(scope.workspace_id)
+    .fetch_one(db)
+    .await?)
+}
+
+pub(super) async fn create(
+    tx: &mut PgConnection,
+    scope: WorkspaceScope,
+    actor: Reader,
+    kind: Kind,
+    fields: ChannelFields,
+) -> Result<Channel> {
+    let account = actor.account().ok_or(AuthorityError::Denied)?;
+    let policies = creation_policies(tx, scope).await?;
+    let policy = match kind {
+        Kind::Public => policies.0,
+        Kind::Private => policies.1,
+        Kind::Dm => return Err(ChannelError::Invalid("open a DM with its bound Agent")),
+    };
+    if policy == CreationPolicy::AdminsOnly && !actor.is_admin() {
+        return Err(AuthorityError::Denied.into());
+    }
+    validate_fields(tx, scope, &fields).await?;
+    let channel: Channel = sqlx::query_as("INSERT INTO channels
+        (organization_id, workspace_id, id, kind, name, topic, instructions, project_id, posting_policy,
+         loop_guard_warning_override, loop_guard_hard_stop_override)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING *")
+        .bind(scope.organization_id).bind(scope.workspace_id).bind(Uuid::new_v4()).bind(kind)
+        .bind(fields.name.trim()).bind(fields.topic).bind(fields.instructions).bind(fields.project_id)
+        .bind(fields.posting_policy).bind(fields.loop_guard_warning_override).bind(fields.loop_guard_hard_stop_override)
+        .fetch_one(&mut *tx).await?;
+    put_member(
+        tx,
+        scope,
+        channel.id,
+        Participant::Human(account),
+        Role::Manager,
+    )
+    .await?;
+    Ok(channel)
+}
+
+pub(super) async fn find_dm(
+    db: &mut PgConnection,
+    scope: WorkspaceScope,
+    account: Uuid,
+    agent: Uuid,
+) -> Result<Option<Channel>> {
+    Ok(sqlx::query_as("SELECT * FROM channels WHERE (organization_id, workspace_id, dm_user_account_id, dm_agent_id) = ($1, $2, $3, $4)")
+        .bind(scope.organization_id).bind(scope.workspace_id).bind(account).bind(agent).fetch_optional(db).await?)
+}
+
+pub(super) async fn create_dm(
+    db: &mut PgConnection,
+    scope: WorkspaceScope,
+    account: Uuid,
+    agent: Uuid,
+) -> Result<Channel> {
+    Ok(sqlx::query_as("INSERT INTO channels (organization_id, workspace_id, id, kind, dm_user_account_id, dm_agent_id)
+        VALUES ($1, $2, $3, 'dm', $4, $5) RETURNING *")
+        .bind(scope.organization_id).bind(scope.workspace_id).bind(Uuid::new_v4()).bind(account).bind(agent).fetch_one(db).await?)
+}
+
+pub(super) async fn dm_participants(
+    db: &mut PgConnection,
+    scope: WorkspaceScope,
+    channel: Uuid,
+) -> Result<(Vec<Uuid>, Vec<Uuid>)> {
+    let pair: Option<(Uuid, Uuid)> = sqlx::query_as(
+        "SELECT dm_user_account_id, dm_agent_id FROM channels
+        WHERE (organization_id, workspace_id, id) = ($1, $2, $3) AND kind = 'dm'",
+    )
+    .bind(scope.organization_id)
+    .bind(scope.workspace_id)
+    .bind(channel)
+    .fetch_optional(db)
+    .await?;
+    Ok(pair.map_or_else(
+        || (Vec::new(), Vec::new()),
+        |(account, agent)| (vec![account], vec![agent]),
+    ))
+}
+
+impl Operation<'_, '_> {
+    pub(super) async fn manage(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        channel: Channel,
+        command: Command,
+    ) -> Result<Channel> {
+        if channel.kind == Kind::Dm {
+            if let Command::SetProject {
+                expected_revision,
+                project_id,
+            } = command
+            {
+                if self.actor.account() != channel.dm_user_account_id {
+                    return Err(AuthorityError::Denied.into());
+                }
+                self.require_exchange(tx, &channel).await?;
+                return self
+                    .set_project(tx, &channel, expected_revision, project_id)
+                    .await;
+            }
+            return Err(AuthorityError::Denied.into());
+        }
+        let self_leave = matches!(&command, Command::RemoveMember(participant) if *participant == self.actor.participant());
+        if !self_leave && !self.manager(tx, &channel).await? {
+            return Err(AuthorityError::Denied.into());
+        }
+        let scope = self.scope;
+        match command {
+            Command::Settings {
+                expected_revision,
+                fields,
+            } => self.settings(tx, &channel, expected_revision, fields).await,
+            Command::SetProject {
+                expected_revision,
+                project_id,
+            } => {
+                self.set_project(tx, &channel, expected_revision, project_id)
+                    .await
+            }
+            Command::MakePrivate { expected_revision } => {
+                check_revision(expected_revision, channel.revision)?;
+                if channel.is_default || channel.kind != Kind::Public {
+                    return Err(ChannelError::Invalid(
+                        "only a non-default public Channel can become private",
+                    ));
+                }
+                Ok(sqlx::query_as("UPDATE channels SET kind = 'private', revision = revision + 1, updated_at = clock_timestamp()
+                    WHERE (organization_id, workspace_id, id) = ($1, $2, $3) RETURNING *")
+                    .bind(scope.organization_id).bind(scope.workspace_id).bind(channel.id).fetch_one(&mut **tx).await?)
+            }
+            Command::Archive { expected_revision } => {
+                check_revision(expected_revision, channel.revision)?;
+                if channel.is_default {
+                    return Err(ChannelError::Invalid("cannot archive #general"));
+                }
+                Ok(sqlx::query_as(
+                    "UPDATE channels SET archived_at = COALESCE(archived_at, clock_timestamp()),
+                    revision = revision + 1, updated_at = clock_timestamp()
+                    WHERE (organization_id, workspace_id, id) = ($1, $2, $3) RETURNING *",
+                )
+                .bind(scope.organization_id)
+                .bind(scope.workspace_id)
+                .bind(channel.id)
+                .fetch_one(&mut **tx)
+                .await?)
+            }
+            Command::SetMember { participant, role } => {
+                match participant {
+                    Participant::Human(account) => {
+                        self.auth
+                            .auth
+                            .authority()
+                            .authorizer()
+                            .workspace(tx, human(account), scope, WorkspaceAction::Read)
+                            .await?;
+                    }
+                    Participant::Agent(agent) => {
+                        // A private nonmember cannot reach this branch, including through its owner.
+                        self.auth
+                            .check_target(tx, scope, self.caller, self.actor, agent)
+                            .await?;
+                    }
+                }
+                put_member(tx, scope, channel.id, participant, role).await?;
+                Ok(channel)
+            }
+            Command::RemoveMember(participant) => {
+                let (account, agent) = participant_ids(participant);
+                sqlx::query("DELETE FROM channel_members WHERE (organization_id, workspace_id, channel_id) = ($1, $2, $3)
+                    AND (account_id = $4 OR agent_id = $5)")
+                    .bind(scope.organization_id).bind(scope.workspace_id).bind(channel.id).bind(account).bind(agent).execute(&mut **tx).await?;
+                Ok(channel)
+            }
+            _ => unreachable!("timeline command dispatched separately"),
+        }
+    }
+
+    async fn settings(
+        &self,
+        tx: &mut PgConnection,
+        channel: &Channel,
+        expected_revision: i64,
+        fields: ChannelFields,
+    ) -> Result<Channel> {
+        let scope = self.scope;
+        check_revision(expected_revision, channel.revision)?;
+        if channel.is_default && fields.name.trim() != "general" {
+            return Err(ChannelError::Invalid("cannot rename #general"));
+        }
+        validate_fields(tx, scope, &fields).await?;
+        Ok(sqlx::query_as("UPDATE channels SET name = $4, topic = $5, instructions = $6, project_id = $7,
+                    posting_policy = $8, loop_guard_warning_override = $9, loop_guard_hard_stop_override = $10,
+                    revision = revision + 1, updated_at = clock_timestamp()
+                    WHERE (organization_id, workspace_id, id) = ($1, $2, $3) RETURNING *")
+                    .bind(scope.organization_id).bind(scope.workspace_id).bind(channel.id).bind(fields.name.trim())
+                    .bind(fields.topic).bind(fields.instructions).bind(fields.project_id).bind(fields.posting_policy)
+                    .bind(fields.loop_guard_warning_override).bind(fields.loop_guard_hard_stop_override).fetch_one(tx).await?)
+    }
+
+    async fn set_project(
+        &self,
+        tx: &mut PgConnection,
+        channel: &Channel,
+        expected_revision: i64,
+        project: Option<Uuid>,
+    ) -> Result<Channel> {
+        check_revision(expected_revision, channel.revision)?;
+        validate_project(tx, self.scope, project).await?;
+        Ok(sqlx::query_as("UPDATE channels SET project_id = $4, revision = revision + 1, updated_at = clock_timestamp()
+            WHERE (organization_id, workspace_id, id) = ($1, $2, $3) RETURNING *")
+            .bind(self.scope.organization_id).bind(self.scope.workspace_id).bind(channel.id).bind(project).fetch_one(tx).await?)
+    }
+}
+
+pub(super) fn check_revision(expected: i64, current: i64) -> Result<()> {
+    if expected != current {
+        return Err(ChannelError::Revision { current });
+    }
+    Ok(())
+}
+
+async fn validate_fields(
+    db: &mut PgConnection,
+    scope: WorkspaceScope,
+    fields: &ChannelFields,
+) -> Result<()> {
+    if fields.name.trim().is_empty()
+        || fields.loop_guard_warning_override.is_some_and(|n| n < 0)
+        || fields.loop_guard_hard_stop_override.is_some_and(|n| n < 0)
+    {
+        return Err(ChannelError::Invalid("invalid Channel settings"));
+    }
+    validate_project(db, scope, fields.project_id).await
+}
+
+async fn validate_project(
+    db: &mut PgConnection,
+    scope: WorkspaceScope,
+    project: Option<Uuid>,
+) -> Result<()> {
+    if let Some(project) = project {
+        let exists: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM workspace_projects
+            WHERE (organization_id, workspace_id, id) = ($1, $2, $3))",
+        )
+        .bind(scope.organization_id)
+        .bind(scope.workspace_id)
+        .bind(project)
+        .fetch_one(db)
+        .await?;
+        if !exists {
+            return Err(ChannelError::Invalid("project outside this Workspace"));
+        }
+    }
+    Ok(())
+}
+
+const fn participant_ids(participant: Participant) -> (Option<Uuid>, Option<Uuid>) {
+    match participant {
+        Participant::Human(id) => (Some(id), None),
+        Participant::Agent(id) => (None, Some(id)),
+    }
+}
+
+async fn put_member(
+    db: &mut PgConnection,
+    scope: WorkspaceScope,
+    channel: Uuid,
+    participant: Participant,
+    role: Role,
+) -> Result<()> {
+    let (account, agent) = participant_ids(participant);
+    // Keep the two partial unique indexes explicit in the upsert inference.
+    let conflict = match participant {
+        Participant::Human(_) => {
+            "(organization_id, workspace_id, channel_id, account_id) WHERE account_id IS NOT NULL"
+        }
+        Participant::Agent(_) => {
+            "(organization_id, workspace_id, channel_id, agent_id) WHERE agent_id IS NOT NULL"
+        }
+    };
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "INSERT INTO channel_members
+        (organization_id, workspace_id, channel_id, account_id, agent_id, role)
+        VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT {conflict}
+        DO UPDATE SET role = EXCLUDED.role, updated_at = clock_timestamp()"
+    )))
+    .bind(scope.organization_id)
+    .bind(scope.workspace_id)
+    .bind(channel)
+    .bind(account)
+    .bind(agent)
+    .bind(role)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+pub(super) async fn member_role(
+    db: &mut PgConnection,
+    scope: WorkspaceScope,
+    channel: Uuid,
+    account: Option<Uuid>,
+    agent: Option<Uuid>,
+) -> Result<Option<Role>> {
+    Ok(sqlx::query_scalar("SELECT role FROM channel_members WHERE (organization_id, workspace_id, channel_id) = ($1, $2, $3)
+        AND (account_id = $4 OR agent_id = $5)")
+        .bind(scope.organization_id).bind(scope.workspace_id).bind(channel).bind(account).bind(agent).fetch_optional(db).await?)
+}
+
+pub(super) async fn members(
+    db: &mut PgConnection,
+    scope: WorkspaceScope,
+    channel: Uuid,
+) -> Result<Vec<Membership>> {
+    Ok(sqlx::query_as("SELECT account_id, agent_id, role FROM channel_members
+        WHERE (organization_id, workspace_id, channel_id) = ($1, $2, $3) ORDER BY account_id, agent_id")
+        .bind(scope.organization_id).bind(scope.workspace_id).bind(channel).fetch_all(db).await?)
+}

@@ -3,6 +3,7 @@
 pub mod auth;
 pub mod authority;
 mod carriers;
+pub mod channels;
 pub mod config;
 pub mod events;
 pub mod files;

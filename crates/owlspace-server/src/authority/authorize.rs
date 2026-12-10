@@ -9,7 +9,8 @@ use super::{
 
 // Both human and PAT admission use the same Workspace facts and evaluator.
 macro_rules! workspace_authority_sql {
-    ($account:literal, $fixed:literal) => {
+    ($account:literal, $fixed:literal) => { workspace_authority_sql!($account, $fixed, "$2") };
+    ($account:literal, $fixed:literal, $workspace:literal) => {
         concat!("SELECT p.id AS principal_id, CASE WHEN p.id IS NOT NULL THEN m.role END AS workspace_role, om.role AS org_role, w.status = 'active' AS active, w.default_access
              FROM workspaces w
              JOIN organizations o ON o.id = w.organization_id
@@ -17,7 +18,7 @@ macro_rules! workspace_authority_sql {
              JOIN accounts a ON a.id = om.account_id
              LEFT JOIN members m ON (m.organization_id, m.workspace_id, m.account_id) = (w.organization_id, w.id, a.id) AND m.active
              LEFT JOIN principals p ON (p.organization_id, p.workspace_id, p.member_id) = (m.organization_id, m.workspace_id, m.id) AND p.kind = 'member'
-             WHERE w.organization_id = $1 AND w.id = $2 AND w.status <> 'deleted'
+             WHERE w.organization_id = $1 AND w.id = ", $workspace, " AND w.status <> 'deleted'
                AND (o.kind = 'fixed') = ", $fixed, " AND om.active AND a.status = 'active'")
     };
 }
@@ -184,12 +185,25 @@ impl Authorizer {
         scope: WorkspaceScope,
         action: DispatchAction,
     ) -> Result<Uuid> {
+        Ok(self
+            .dispatch_target_locked(tx, caller, scope, action)
+            .await?
+            .id)
+    }
+
+    pub(crate) async fn dispatch_target_locked(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        caller: HumanCaller,
+        scope: WorkspaceScope,
+        action: DispatchAction,
+    ) -> Result<DispatchTarget> {
         let actor = self
             .workspace(tx, caller, scope, WorkspaceAction::Write)
             .await?;
         self.check_dispatch_group(tx, scope, actor.principal_id, action.machine_id)
             .await?;
-        let (agent_id, owner): (Uuid, Uuid) = sqlx::query_as("SELECT a.id, a.owner_account_id FROM workspace_machines b
+        let target: DispatchTarget = sqlx::query_as("SELECT a.id, a.owner_account_id, a.permissions FROM workspace_machines b
             JOIN agents a ON (a.organization_id, a.workspace_id, a.machine_id, a.id) =
                 (b.organization_id, b.workspace_id, b.machine_id, COALESCE($4, b.default_agent_id))
             WHERE (b.organization_id, b.workspace_id, b.machine_id) = ($1, $2, $3)
@@ -199,9 +213,9 @@ impl Authorizer {
                   AND c.revoked_at IS NULL)")
             .bind(scope.organization_id).bind(scope.workspace_id).bind(action.machine_id).bind(action.agent_id)
             .fetch_optional(&mut **tx).await?.ok_or(AuthorityError::Denied)?;
-        self.agent_owner(tx, scope, owner, WorkspaceAction::Write)
+        self.agent_owner(tx, scope, target.owner_account_id, WorkspaceAction::Write)
             .await?;
-        Ok(agent_id)
+        Ok(target)
     }
 
     // Agent authority is capped by the same live Workspace policy as its human owner.
@@ -253,6 +267,13 @@ impl Authorizer {
     }
 }
 
+#[derive(sqlx::FromRow)]
+pub(crate) struct DispatchTarget {
+    pub id: Uuid,
+    owner_account_id: Uuid,
+    pub permissions: Vec<String>,
+}
+
 #[derive(Clone, Copy, sqlx::FromRow)]
 pub(crate) struct WorkspaceAdmission {
     pub principal_id: Option<Uuid>,
@@ -263,6 +284,18 @@ pub(crate) struct WorkspaceAdmission {
 }
 
 impl WorkspaceAdmission {
+    pub(crate) fn administrator(self) -> bool {
+        self.org_role >= OrgRole::Admin
+            || (self.org_role != OrgRole::Viewer
+                && self.workspace_role == Some(WorkspaceRole::Admin))
+    }
+
+    pub(crate) fn viewer(self) -> bool {
+        !self.administrator()
+            && (self.org_role == OrgRole::Viewer
+                || self.workspace_role == Some(WorkspaceRole::Viewer))
+    }
+
     pub(crate) fn authorize(
         self,
         account_id: Uuid,
@@ -286,17 +319,14 @@ impl WorkspaceAdmission {
         {
             return Err(AuthorityError::Denied);
         }
-        let read_only = org_role == OrgRole::Viewer || role == Some(WorkspaceRole::Viewer);
-        let administrator =
-            org_role >= OrgRole::Admin || (!read_only && role == Some(WorkspaceRole::Admin));
-        if !administrator {
+        if !self.administrator() {
             let local = match role {
                 None => DefaultAccess::None,
                 Some(WorkspaceRole::Viewer) => DefaultAccess::Read,
                 Some(WorkspaceRole::Member | WorkspaceRole::Admin) => DefaultAccess::Write,
             };
             let effective = baseline.max(local);
-            let effective = if read_only {
+            let effective = if self.viewer() {
                 effective.min(DefaultAccess::Read)
             } else {
                 effective

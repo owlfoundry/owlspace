@@ -34,7 +34,7 @@ use crate::{
     config::SecretValue,
     files::{
         self, FileCaller, FileError, FileLimits, PathLookup, SpaceFiles, SpacePath, SpaceVersion,
-        Upload, VersionRef, WorkspaceUsage, canonical_relative_path,
+        Upload, UploadIntent, VersionRef, WorkspaceUsage, canonical_relative_path,
         store::{
             DOWNLOAD_TYPE, DownloadOptions, DownloadTarget, ObjectStore, StoreError, UploadTarget,
             open_local,
@@ -396,15 +396,26 @@ async fn create_upload(
             },
         )
         .await?;
-    let upload = match intent.target {
-        UploadTarget::Local => SpaceFileUploadTarget::Local {
-            url: format!(
-                "{}/organizations/{}/workspaces/{}/space-files/upload-intents/{}/content",
+    Ok((
+        StatusCode::CREATED,
+        Json(upload_intent_dto(intent, |id| {
+            format!(
+                "{}/organizations/{}/workspaces/{}/space-files/upload-intents/{id}/content",
                 cred.surface().base(),
                 path.org,
                 path.workspace,
-                intent.intent_id
-            ),
+            )
+        })?),
+    ))
+}
+
+pub(super) fn upload_intent_dto(
+    intent: UploadIntent,
+    local_url: impl FnOnce(Uuid) -> String,
+) -> Result<SpaceFileUploadIntent> {
+    let upload = match intent.target {
+        UploadTarget::Local => SpaceFileUploadTarget::Local {
+            url: local_url(intent.intent_id),
         },
         UploadTarget::S3 {
             url,
@@ -416,14 +427,11 @@ async fn create_upload(
             checksum_sha256,
         },
     };
-    Ok((
-        StatusCode::CREATED,
-        Json(SpaceFileUploadIntent {
-            intent_id: intent.intent_id,
-            expires_at: timestamp(intent.expires_at)?,
-            upload,
-        }),
-    ))
+    Ok(SpaceFileUploadIntent {
+        intent_id: intent.intent_id,
+        expires_at: timestamp(intent.expires_at)?,
+        upload,
+    })
 }
 
 async fn upload_content(
@@ -487,6 +495,7 @@ async fn workspace_usage(
     (usage.chat_files_bytes, usage.chat_files_reserved_bytes) =
         crate::kanban::attachments::visible_chat_usage(
             &mut tx,
+            auth.authority.authorizer(),
             scope.organization_id,
             Some(scope.workspace_id),
             actor,
@@ -509,8 +518,14 @@ async fn organization_usage(
         .organization(&mut tx, caller, org, OrgAction::ReadUsage)
         .await?;
     let limits = auth.authority.file_limits(&mut tx, org).await?;
-    let usage =
-        files::organization_usage(&mut tx, org, caller.account_id, limits.chat_retention).await?;
+    let usage = files::organization_usage(
+        &mut tx,
+        auth.authority.authorizer(),
+        org,
+        files::FileActor::Account(caller.account_id),
+        limits.chat_retention,
+    )
+    .await?;
     tx.commit().await?;
     Ok(Json(usage_dto(usage, limits)))
 }
@@ -747,6 +762,7 @@ impl IntoResponse for FileError {
             Self::Revision { current } => SpaceFileConflict::RevisionConflict {
                 current_revision: current,
             },
+            Self::ChatThreadEpoch { current } => return super::channels::epoch_conflict(current),
             Self::Quota {
                 limit,
                 max,

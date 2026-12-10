@@ -1,0 +1,936 @@
+//! Transactional Channel and Agent DM services. Channel history is separate from replay.
+
+use std::{future::Future, pin::Pin};
+
+use sqlx::{PgConnection, Postgres, Transaction};
+use time::OffsetDateTime;
+use uuid::Uuid;
+
+use crate::{
+    auth::{AuthError, AuthService, PatRequestSurface, VerifiedSession},
+    authority::{
+        AuthorityError, HumanCaller, StepUp, WorkspaceAction, WorkspaceScope, lock_accounts,
+        lock_workspace,
+    },
+    jobs::JobRunner,
+    kanban::comment_file_error,
+};
+
+mod access;
+mod attachments;
+pub(crate) mod links;
+pub(crate) mod management;
+mod timeline;
+mod visibility;
+
+pub use attachments::{MessageEdit, MessageTarget, MessageUpload};
+pub use links::{LinkLocation, LinkSource, LinkedCard, LinkedDiscussion};
+
+pub(crate) use visibility::{Reader, read_sql, visible_humans};
+
+#[derive(Debug, thiserror::Error)]
+pub enum ChannelError {
+    #[error(transparent)]
+    Authority(#[from] AuthorityError),
+    #[error(transparent)]
+    Credential(#[from] AuthError),
+    #[error("Channel resource not found")]
+    NotFound,
+    #[error("stale revision (current: {current})")]
+    Revision { current: i64 },
+    #[error("stale thread epoch (current: {current})")]
+    ThreadEpoch { current: i64 },
+    #[error("{0}")]
+    Invalid(&'static str),
+    #[error(transparent)]
+    File(#[from] crate::files::FileError),
+    #[error("Channel database operation failed")]
+    Database(#[from] sqlx::Error),
+}
+
+type Result<T> = std::result::Result<T, ChannelError>;
+
+#[derive(Clone, Copy)]
+pub enum Caller<'a> {
+    Human(HumanCaller),
+    Session(&'a VerifiedSession),
+    Agent(&'a str),
+    Pat(&'a str, PatRequestSurface),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, sqlx::Type)]
+#[sqlx(type_name = "text", rename_all = "snake_case")]
+pub enum Kind {
+    Public,
+    Private,
+    Dm,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, sqlx::Type)]
+#[sqlx(type_name = "text", rename_all = "snake_case")]
+pub enum CreationPolicy {
+    MembersAndAdmins,
+    AdminsOnly,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, sqlx::Type, Default)]
+#[sqlx(type_name = "text", rename_all = "snake_case")]
+pub enum PostingPolicy {
+    #[default]
+    AllMembers,
+    ManagersOnly,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, sqlx::Type)]
+#[sqlx(type_name = "text", rename_all = "snake_case")]
+pub enum Role {
+    Manager,
+    Member,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Participant {
+    Human(Uuid),
+    Agent(Uuid),
+}
+
+#[derive(Clone, Debug, sqlx::FromRow)]
+pub struct Channel {
+    pub id: Uuid,
+    pub kind: Kind,
+    pub name: Option<String>,
+    pub topic: String,
+    pub instructions: String,
+    pub project_id: Option<Uuid>,
+    pub is_default: bool,
+    pub posting_policy: Option<PostingPolicy>,
+    pub thread_epoch: i64,
+    pub revision: i64,
+    pub loop_guard_warning_override: Option<i32>,
+    pub loop_guard_hard_stop_override: Option<i32>,
+    pub dm_user_account_id: Option<Uuid>,
+    pub dm_agent_id: Option<Uuid>,
+    pub archived_at: Option<OffsetDateTime>,
+    pub created_at: OffsetDateTime,
+    pub updated_at: OffsetDateTime,
+}
+
+#[derive(Debug, sqlx::FromRow)]
+pub struct ChannelSummary {
+    #[sqlx(flatten)]
+    pub channel: Channel,
+    pub has_unread: bool,
+    pub has_unread_mention: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, sqlx::Type)]
+#[sqlx(type_name = "text", rename_all = "snake_case")]
+pub enum EntryKind {
+    Message,
+    ContextDivider,
+}
+
+#[derive(Debug, sqlx::FromRow)]
+pub struct Message {
+    pub id: Uuid,
+    pub channel_id: Uuid,
+    pub seq: i64,
+    pub entry_kind: EntryKind,
+    pub thread_epoch: i64,
+    pub author_account_id: Option<Uuid>,
+    pub author_principal_id: Option<Uuid>,
+    pub body: String,
+    pub mentioned_account_ids: Vec<Uuid>,
+    pub mentioned_agent_ids: Vec<Uuid>,
+    pub edited_by_account_id: Option<Uuid>,
+    pub edited_by_principal_id: Option<Uuid>,
+    pub revision: i64,
+    pub deleted_at: Option<OffsetDateTime>,
+    pub created_at: OffsetDateTime,
+    pub edited_at: Option<OffsetDateTime>,
+    #[sqlx(skip)]
+    pub linked_cards: Vec<LinkedCard>,
+    #[sqlx(skip)]
+    pub link_locations: Vec<LinkLocation>,
+}
+
+#[derive(Debug, Clone, Copy, sqlx::FromRow)]
+pub struct Membership {
+    pub account_id: Option<Uuid>,
+    pub agent_id: Option<Uuid>,
+    pub role: Role,
+}
+
+#[derive(Default)]
+pub struct ChannelFields {
+    pub name: String,
+    pub topic: String,
+    pub instructions: String,
+    pub project_id: Option<Uuid>,
+    pub posting_policy: PostingPolicy,
+    pub loop_guard_warning_override: Option<i32>,
+    pub loop_guard_hard_stop_override: Option<i32>,
+}
+
+#[derive(Clone, Default, serde::Serialize)]
+pub struct Content {
+    pub body: String,
+    pub mentioned_account_ids: Vec<Uuid>,
+    pub mentioned_agent_ids: Vec<Uuid>,
+    pub card_ids: Option<Vec<Uuid>>,
+    pub card_numbers: Option<Vec<i64>>,
+}
+
+pub enum Command {
+    Settings {
+        expected_revision: i64,
+        fields: ChannelFields,
+    },
+    SetProject {
+        expected_revision: i64,
+        project_id: Option<Uuid>,
+    },
+    MakePrivate {
+        expected_revision: i64,
+    },
+    Archive {
+        expected_revision: i64,
+    },
+    SetMember {
+        participant: Participant,
+        role: Role,
+    },
+    RemoveMember(Participant),
+    Append {
+        expected_thread_epoch: i64,
+        content: Content,
+    },
+    Edit {
+        message_id: Uuid,
+        expected_revision: i64,
+        content: Content,
+    },
+    Delete {
+        message_id: Uuid,
+        expected_revision: i64,
+    },
+    DeleteAttachment {
+        message_id: Uuid,
+        attachment_id: Uuid,
+        expected_revision: i64,
+    },
+    Reset {
+        expected_thread_epoch: i64,
+    },
+}
+
+impl Command {
+    fn message_input(&self) -> Option<(MessageTarget, &Content)> {
+        match self {
+            Self::Append {
+                expected_thread_epoch,
+                content,
+            } => Some((
+                MessageTarget::Append {
+                    expected_thread_epoch: *expected_thread_epoch,
+                },
+                content,
+            )),
+            Self::Edit {
+                message_id,
+                expected_revision,
+                content,
+            } => Some((
+                MessageTarget::Edit {
+                    message_id: *message_id,
+                    expected_revision: *expected_revision,
+                },
+                content,
+            )),
+            _ => None,
+        }
+    }
+
+    const fn is_delete(&self) -> bool {
+        matches!(self, Self::Delete { .. } | Self::DeleteAttachment { .. })
+    }
+
+    const fn allows_public_write_only(&self) -> bool {
+        self.is_delete() || matches!(self, Self::Append { .. } | Self::Edit { .. })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Change {
+    Channel,
+    Appended,
+    DmReply,
+    Edited,
+    Deleted,
+    Reset,
+}
+
+/// Inputs for future attention and Loop Guard effects; no synthetic replay event is produced.
+pub struct ChannelDelta<'a> {
+    pub scope: WorkspaceScope,
+    pub source_id: Uuid,
+    pub change: Change,
+    pub channel: &'a Channel,
+    pub message: Option<&'a Message>,
+    pub new_agent_mentions: &'a [Uuid],
+    pub actor: Participant,
+}
+
+/// Run attention projections on the mutation transaction, before Inbox writes and commit.
+/// Implementations must not perform network I/O.
+pub trait ChannelObserver: Send + Sync {
+    fn before_commit<'a>(
+        &'a self,
+        tx: &'a mut Transaction<'_, Postgres>,
+        delta: ChannelDelta<'a>,
+    ) -> Pin<Box<dyn Future<Output = Result<()>> + Send + 'a>>;
+}
+
+#[derive(Debug)]
+pub struct Committed {
+    pub channel_id: Uuid,
+    pub message_id: Option<Uuid>,
+    /// The revision of the affected message, or of the Channel for a settings operation.
+    pub revision: i64,
+    /// Write-only Agents get a receipt without Channel or message projections.
+    pub channel: Option<Channel>,
+    pub message: Option<Message>,
+    scope: WorkspaceScope,
+    changed: bool,
+    inbox: Vec<Uuid>,
+}
+
+impl Committed {
+    /// Best-effort, generic Browser hints. Resolve current recipients after commit.
+    pub async fn hint(&self, jobs: &JobRunner, auth: &AuthService) {
+        if self.changed
+            && let Err(error) = jobs
+                .push_channel_hints(auth, self.scope, self.channel_id, &self.inbox)
+                .await
+        {
+            tracing::warn!(%error, "could not publish Channel invalidation");
+        }
+    }
+}
+
+pub struct Channels<'a> {
+    auth: &'a AuthService,
+    observer: Option<&'a dyn ChannelObserver>,
+    link_scope: Option<crate::kanban::links::CardLinkScope<'a>>,
+}
+
+impl<'a> Channels<'a> {
+    #[must_use]
+    pub const fn new(auth: &'a AuthService) -> Self {
+        Self {
+            auth,
+            observer: None,
+            link_scope: None,
+        }
+    }
+
+    #[must_use]
+    pub const fn with_observer(mut self, observer: &'a dyn ChannelObserver) -> Self {
+        self.observer = Some(observer);
+        self
+    }
+
+    /// Supply the trusted canonical URL scope for this Workspace's message writes.
+    #[must_use]
+    pub const fn with_link_scope(mut self, scope: crate::kanban::links::CardLinkScope<'a>) -> Self {
+        self.link_scope = Some(scope);
+        self
+    }
+
+    /// Create a public or private Channel and commit its creator as manager.
+    ///
+    /// # Errors
+    /// Returns an authority, validation or database error.
+    pub async fn create(
+        &self,
+        scope: WorkspaceScope,
+        caller: Caller<'_>,
+        kind: Kind,
+        fields: ChannelFields,
+    ) -> Result<Committed> {
+        let mut tx = self.auth.begin().await?;
+        let actor = self
+            .lock_actor(
+                &mut tx,
+                scope,
+                caller,
+                WorkspaceAction::Write,
+                (&[], &[]),
+                true,
+            )
+            .await?;
+        let channel = management::create(&mut tx, scope, actor, kind, fields).await?;
+        self.commit(tx, scope, actor, Mutation::channel(channel), true)
+            .await
+    }
+
+    /// Open the caller's canonical Agent DM, creating it only with live exchange authority.
+    /// An existing DM remains openable for reading after exchange authority is lost.
+    ///
+    /// # Errors
+    /// Returns an authority or database error.
+    pub async fn open_dm(
+        &self,
+        scope: WorkspaceScope,
+        caller: Caller<'_>,
+        agent_id: Uuid,
+    ) -> Result<Committed> {
+        self.open_or_send_dm(scope, caller, agent_id, None).await
+    }
+
+    /// Send to the canonical DM, creating it atomically with the first message if needed.
+    ///
+    /// # Errors
+    /// Rejects denied exchange, stale epochs, invalid mentions, or database failures.
+    pub async fn send_dm(
+        &self,
+        scope: WorkspaceScope,
+        caller: Caller<'_>,
+        agent_id: Uuid,
+        expected_thread_epoch: i64,
+        content: Content,
+    ) -> Result<Committed> {
+        self.open_or_send_dm(
+            scope,
+            caller,
+            agent_id,
+            Some((expected_thread_epoch, content)),
+        )
+        .await
+    }
+
+    async fn open_or_send_dm(
+        &self,
+        scope: WorkspaceScope,
+        caller: Caller<'_>,
+        agent_id: Uuid,
+        send: Option<(i64, Content)>,
+    ) -> Result<Committed> {
+        let mut tx = self.auth.begin().await?;
+        let action = if send.is_some() {
+            WorkspaceAction::Write
+        } else {
+            WorkspaceAction::Read
+        };
+        let account = self
+            .human_caller(&mut tx, scope, caller, action)
+            .await?
+            .account_id;
+        let mut accounts = vec![account];
+        let mut agents = vec![agent_id];
+        if let Some((_, content)) = &send {
+            accounts.extend(&content.mentioned_account_ids);
+            agents.extend(&content.mentioned_agent_ids);
+        }
+        self.extend_target_accounts(&mut tx, scope, &agents, &mut accounts)
+            .await?;
+        lock_accounts(&mut tx, &accounts).await?;
+        let quota = self
+            .auth
+            .authority()
+            .check_write_access(&mut tx, scope.organization_id)
+            .await;
+        lock_workspace(&mut tx, scope).await?;
+        let actor = self.resolve(&mut tx, scope, caller, action).await?;
+        if actor.kind == "viewer" {
+            return Err(AuthorityError::Denied.into());
+        }
+        let channel =
+            if let Some(channel) = management::find_dm(&mut tx, scope, account, agent_id).await? {
+                if send.is_none() {
+                    tx.commit().await?;
+                    return Ok(Committed {
+                        channel_id: channel.id,
+                        message_id: None,
+                        revision: channel.revision,
+                        channel: Some(channel),
+                        message: None,
+                        scope,
+                        changed: false,
+                        inbox: Vec::new(),
+                    });
+                }
+                quota?;
+                channel
+            } else {
+                if send.is_none() {
+                    self.resolve(&mut tx, scope, caller, WorkspaceAction::Write)
+                        .await?;
+                }
+                quota?;
+                self.check_target(&mut tx, scope, caller, actor, agent_id)
+                    .await?;
+                management::create_dm(&mut tx, scope, account, agent_id).await?
+            };
+        let mutation = if let Some((epoch, content)) = send {
+            Operation {
+                scope,
+                auth: self,
+                caller,
+                actor,
+            }
+            .append(&mut tx, channel, epoch, content)
+            .await?
+        } else {
+            Mutation::channel(channel)
+        };
+        self.commit(tx, scope, actor, mutation, true).await
+    }
+
+    /// Apply a Channel command under the Workspace authority lock.
+    ///
+    /// # Errors
+    /// Rejects unauthorized, stale, or invalid mutations and propagates database errors.
+    pub async fn apply(
+        &self,
+        scope: WorkspaceScope,
+        caller: Caller<'_>,
+        channel_id: Uuid,
+        command: Command,
+    ) -> Result<Committed> {
+        self.apply_command(scope, caller, channel_id, command, None)
+            .await
+    }
+
+    pub(crate) async fn apply_command(
+        &self,
+        scope: WorkspaceScope,
+        caller: Caller<'_>,
+        channel_id: Uuid,
+        command: Command,
+        idempotency_key: Option<&str>,
+    ) -> Result<Committed> {
+        let mut tx = self.auth.begin().await?;
+        let (mut accounts, mut agents) =
+            management::dm_participants(&mut tx, scope, channel_id).await?;
+        match &command {
+            Command::SetMember {
+                participant: Participant::Human(id),
+                ..
+            } => accounts.push(*id),
+            Command::SetMember {
+                participant: Participant::Agent(id),
+                ..
+            } => agents.push(*id),
+            Command::Append { content, .. } | Command::Edit { content, .. } => {
+                accounts.extend(&content.mentioned_account_ids);
+                agents.extend(&content.mentioned_agent_ids);
+            }
+            _ => {}
+        }
+        let delete = command.is_delete();
+        let actor = self
+            .lock_actor(
+                &mut tx,
+                scope,
+                caller,
+                WorkspaceAction::Write,
+                (&accounts, &agents),
+                !delete,
+            )
+            .await?;
+        let (channel, can_read) = self
+            .mutation_channel(
+                &mut tx,
+                scope,
+                caller,
+                actor,
+                channel_id,
+                command.allows_public_write_only(),
+            )
+            .await?;
+        let leaves_private = channel.kind == Kind::Private
+            && !actor.is_admin()
+            && matches!(&command, Command::RemoveMember(participant) if *participant == actor.participant());
+        let op = Operation {
+            scope,
+            auth: self,
+            caller,
+            actor,
+        };
+        let request = if let Some(key) = idempotency_key {
+            let (target, content) = command.message_input().ok_or(ChannelError::Invalid(
+                "idempotency requires a message write",
+            ))?;
+            let request = attachments::message_request(
+                scope,
+                (actor.account(), actor.agent_id()),
+                key,
+                (channel_id, target, content, &[]),
+            )?;
+            if let Some(id) = request.replay(&mut tx).await.map_err(comment_file_error)? {
+                let committed = op
+                    .replayed_message(&mut tx, channel, can_read, id, target)
+                    .await?;
+                tx.commit().await?;
+                return Ok(committed);
+            }
+            Some(request)
+        } else {
+            None
+        };
+        let mutation = op.mutate(&mut tx, channel, command).await?;
+        if let (Some(request), Some(message)) = (request, &mutation.message) {
+            request
+                .record(&mut tx, message.id)
+                .await
+                .map_err(comment_file_error)?;
+        }
+        let committed = self
+            .commit(tx, scope, actor, mutation, can_read && !leaves_private)
+            .await?;
+        if delete {
+            crate::jobs::record_committed_wake(OffsetDateTime::now_utc());
+        }
+        Ok(committed)
+    }
+
+    /// Discover current Channels including retained archived history, with human unread state.
+    ///
+    /// # Errors
+    /// Rejects unauthorized callers or database failures.
+    pub async fn list(
+        &self,
+        scope: WorkspaceScope,
+        caller: Caller<'_>,
+    ) -> Result<Vec<ChannelSummary>> {
+        let mut tx = self.auth.begin_read().await?;
+        let channels = self.snapshot_list(&mut tx, scope, caller).await?;
+        tx.commit().await?;
+        Ok(channels)
+    }
+
+    pub(crate) async fn snapshot_list(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        scope: WorkspaceScope,
+        caller: Caller<'_>,
+    ) -> Result<Vec<ChannelSummary>> {
+        let actor = self
+            .resolve(tx, scope, caller, WorkspaceAction::Read)
+            .await?;
+        timeline::list(tx, scope, actor).await
+    }
+
+    pub(crate) async fn readable_channel(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        scope: WorkspaceScope,
+        caller: Caller<'_>,
+        channel_id: Uuid,
+    ) -> Result<Channel> {
+        let actor = self
+            .resolve(tx, scope, caller, WorkspaceAction::Read)
+            .await?;
+        visibility::load(tx, scope, channel_id, actor).await
+    }
+
+    pub(crate) async fn snapshot_channel(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        scope: WorkspaceScope,
+        caller: Caller<'_>,
+        channel_id: Uuid,
+    ) -> Result<(Channel, Vec<Membership>)> {
+        let channel = self.readable_channel(tx, scope, caller, channel_id).await?;
+        Ok((channel, management::members(tx, scope, channel_id).await?))
+    }
+
+    /// Read a bounded timeline page and its Channel metadata in one authorized snapshot.
+    ///
+    /// # Errors
+    /// Rejects unauthorized callers, invalid bounds, or database failures.
+    pub async fn history(
+        &self,
+        scope: WorkspaceScope,
+        caller: Caller<'_>,
+        channel_id: Uuid,
+        after_seq: i64,
+        limit: i64,
+    ) -> Result<(Channel, Vec<Message>)> {
+        let mut tx = self.auth.begin_read().await?;
+        let page = self
+            .snapshot_history(&mut tx, scope, caller, channel_id, after_seq, limit)
+            .await?;
+        tx.commit().await?;
+        Ok(page)
+    }
+
+    pub(crate) async fn snapshot_history(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        scope: WorkspaceScope,
+        caller: Caller<'_>,
+        channel_id: Uuid,
+        after_seq: i64,
+        limit: i64,
+    ) -> Result<(Channel, Vec<Message>)> {
+        if after_seq < 0 || !(1..=100).contains(&limit) {
+            return Err(ChannelError::Invalid("invalid timeline page"));
+        }
+        let actor = self
+            .resolve(tx, scope, caller, WorkspaceAction::Read)
+            .await?;
+        let channel = visibility::load(tx, scope, channel_id, actor).await?;
+        let mut rows = timeline::history(tx, scope, channel_id, after_seq, limit).await?;
+        links::hydrate(tx, scope, channel_id, &mut rows).await?;
+        Ok((channel, rows))
+    }
+
+    /// List explicit memberships for a readable Channel. DMs have no explicit members.
+    ///
+    /// # Errors
+    /// Rejects unauthorized callers or database failures.
+    pub async fn members(
+        &self,
+        scope: WorkspaceScope,
+        caller: Caller<'_>,
+        channel_id: Uuid,
+    ) -> Result<Vec<Membership>> {
+        let mut tx = self.auth.begin_read().await?;
+        let (_, rows) = self
+            .snapshot_channel(&mut tx, scope, caller, channel_id)
+            .await?;
+        tx.commit().await?;
+        Ok(rows)
+    }
+
+    /// Advance the human caller's own read state to a visible real timeline message.
+    ///
+    /// # Errors
+    /// Rejects unauthorized callers, nonexistent messages, context dividers, and database failures.
+    pub async fn mark_read(
+        &self,
+        scope: WorkspaceScope,
+        caller: Caller<'_>,
+        channel_id: Uuid,
+        message_id: Uuid,
+    ) -> Result<i64> {
+        self.advance_read_cursor(
+            scope,
+            caller,
+            channel_id,
+            timeline::ReadPosition::Message(message_id),
+        )
+        .await
+        .map(|(position, _)| position)
+    }
+
+    pub(crate) async fn mark_read_seq(
+        &self,
+        scope: WorkspaceScope,
+        caller: Caller<'_>,
+        channel_id: Uuid,
+        message_seq: i64,
+    ) -> Result<(i64, Option<Uuid>)> {
+        if message_seq <= 0 {
+            return Err(ChannelError::Invalid(
+                "last_read_message_seq must be positive",
+            ));
+        }
+        self.advance_read_cursor(
+            scope,
+            caller,
+            channel_id,
+            timeline::ReadPosition::Sequence(message_seq),
+        )
+        .await
+    }
+
+    async fn advance_read_cursor(
+        &self,
+        scope: WorkspaceScope,
+        caller: Caller<'_>,
+        channel_id: Uuid,
+        until: timeline::ReadPosition,
+    ) -> Result<(i64, Option<Uuid>)> {
+        let mut tx = self.auth.begin().await?;
+        let actor = self
+            .lock_actor(
+                &mut tx,
+                scope,
+                caller,
+                WorkspaceAction::Read,
+                (&[], &[]),
+                false,
+            )
+            .await?;
+        let account = actor.account().ok_or(AuthorityError::Denied)?;
+        visibility::load(&mut tx, scope, channel_id, actor).await?;
+        let (position, advanced) =
+            timeline::mark_read(&mut tx, scope, channel_id, until, account).await?;
+        tx.commit().await?;
+        Ok((position, advanced.then_some(account)))
+    }
+
+    async fn commit(
+        &self,
+        mut tx: Transaction<'_, Postgres>,
+        scope: WorkspaceScope,
+        actor: Reader,
+        mutation: Mutation,
+        can_read: bool,
+    ) -> Result<Committed> {
+        let result = self
+            .project(&mut tx, scope, actor, mutation, can_read)
+            .await?;
+        tx.commit().await?;
+        Ok(result)
+    }
+
+    async fn project(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        scope: WorkspaceScope,
+        actor: Reader,
+        mut mutation: Mutation,
+        can_read: bool,
+    ) -> Result<Committed> {
+        if can_read && let Some(message) = &mut mutation.message {
+            links::hydrate(
+                tx,
+                scope,
+                mutation.channel.id,
+                std::slice::from_mut(message),
+            )
+            .await?;
+        }
+        let source_id = Uuid::new_v4();
+        if let Some(observer) = self.observer {
+            observer
+                .before_commit(
+                    tx,
+                    ChannelDelta {
+                        scope,
+                        source_id,
+                        change: mutation.change,
+                        channel: &mutation.channel,
+                        message: mutation.message.as_ref(),
+                        new_agent_mentions: &mutation.new_agent_mentions,
+                        actor: actor.participant(),
+                    },
+                )
+                .await?;
+        }
+        mutation.record_notices(tx, scope, source_id).await?;
+        Ok(Committed {
+            channel_id: mutation.channel.id,
+            message_id: mutation.message.as_ref().map(|m| m.id),
+            revision: mutation
+                .message
+                .as_ref()
+                .map_or(mutation.channel.revision, |m| m.revision),
+            channel: can_read.then_some(mutation.channel),
+            message: mutation.message.filter(|_| can_read),
+            scope,
+            changed: true,
+            inbox: mutation.inbox,
+        })
+    }
+}
+
+struct Operation<'op, 'auth> {
+    scope: WorkspaceScope,
+    auth: &'op Channels<'auth>,
+    caller: Caller<'op>,
+    actor: Reader,
+}
+
+impl Operation<'_, '_> {
+    async fn mutate(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        channel: Channel,
+        command: Command,
+    ) -> Result<Mutation> {
+        Ok(match command {
+            Command::Append {
+                expected_thread_epoch,
+                content,
+            } => {
+                self.append(tx, channel, expected_thread_epoch, content)
+                    .await?
+            }
+            Command::Edit {
+                message_id,
+                expected_revision,
+                content,
+            } => {
+                self.edit(tx, channel, message_id, expected_revision, content)
+                    .await?
+            }
+            Command::Delete {
+                message_id,
+                expected_revision,
+            } => {
+                self.delete(tx, channel, message_id, expected_revision, None)
+                    .await?
+            }
+            Command::DeleteAttachment {
+                message_id,
+                attachment_id,
+                expected_revision,
+            } => {
+                self.delete(
+                    tx,
+                    channel,
+                    message_id,
+                    expected_revision,
+                    Some(attachment_id),
+                )
+                .await?
+            }
+            Command::Reset {
+                expected_thread_epoch,
+            } => self.reset(tx, channel, expected_thread_epoch).await?,
+            other => Mutation::channel(self.manage(tx, channel, other).await?),
+        })
+    }
+}
+
+struct Mutation {
+    channel: Channel,
+    message: Option<Message>,
+    change: Change,
+    new_agent_mentions: Vec<Uuid>,
+    inbox: Vec<Uuid>,
+}
+
+impl Mutation {
+    fn channel(channel: Channel) -> Self {
+        Self {
+            channel,
+            message: None,
+            change: Change::Channel,
+            new_agent_mentions: Vec::new(),
+            inbox: Vec::new(),
+        }
+    }
+}
+
+const fn human(account_id: Uuid) -> HumanCaller {
+    HumanCaller {
+        account_id,
+        step_up: StepUp::Absent,
+    }
+}
+
+pub(crate) async fn provision_general(
+    db: &mut PgConnection,
+    scope: WorkspaceScope,
+) -> std::result::Result<(), sqlx::Error> {
+    sqlx::query("INSERT INTO channels (organization_id, workspace_id, id, kind, name, is_default, posting_policy)
+        VALUES ($1, $2, $3, 'public', 'general', true, 'all_members')")
+        .bind(scope.organization_id).bind(scope.workspace_id).bind(Uuid::new_v4()).execute(db).await?;
+    Ok(())
+}

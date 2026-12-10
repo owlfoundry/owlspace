@@ -1,5 +1,6 @@
 mod auth;
 mod authority;
+mod channels;
 mod common;
 mod feeds;
 mod files;

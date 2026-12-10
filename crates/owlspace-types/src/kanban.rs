@@ -152,6 +152,9 @@ pub struct CardSnapshot {
     pub prerequisite_ids: Vec<Uuid>,
     pub blocking_gate: Option<BlockingGate>,
     pub linked_comments: Vec<LinkedComment>,
+    pub linked_discussions: Vec<crate::channels::LinkedDiscussion>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_channel_message: Option<crate::channels::ChannelMessageRef>,
 }
 
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
@@ -166,6 +169,8 @@ pub struct CreateCard {
     #[serde(flatten)]
     pub revisions: ColumnRevisions,
     pub position: i64,
+    pub source_channel_id: Option<Uuid>,
+    pub source_message_id: Option<Uuid>,
     #[serde(flatten)]
     pub fields: CardFields,
 }
@@ -390,7 +395,23 @@ pub struct Attachment {
     #[schema(format = DateTime)]
     pub created_at: String,
     pub available: bool,
-    pub comment_revision: i64,
+    #[serde(flatten)]
+    pub owner: AttachmentOwner,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+#[serde(tag = "owner_kind", rename_all = "snake_case")]
+pub enum AttachmentOwner {
+    CardComment {
+        card_id: Uuid,
+        comment_id: Uuid,
+        comment_revision: i64,
+    },
+    ChannelMessage {
+        channel_id: Uuid,
+        message_id: Uuid,
+        message_revision: i64,
+    },
 }
 
 #[derive(Debug, Serialize, Deserialize, ToSchema)]

@@ -14,8 +14,7 @@ use crate::{
     files::{
         FileActor, FileCaller, FileError, FileFuture, SpaceFiles, Upload, UploadIntent,
         chat::{ChatDownload, ChatFile, ChatOwner, ChatSource, Promotion},
-        gc,
-        intents::{self, Pool},
+        intents,
         store::DownloadTarget,
     },
     inbox::{NotificationCategory, NotificationInput},
@@ -57,11 +56,9 @@ pub struct CommentContent {
     pub explicit: Option<CommentLinks>,
 }
 
-#[derive(Debug, Serialize)]
-pub struct CommentAttachment {
-    pub intent_id: Uuid,
-    pub filename: String,
-}
+pub use crate::files::chat::{
+    AttachmentInfo as CommentAttachmentInfo, AttachmentUpload as CommentAttachment,
+};
 
 pub struct CommentEdit<'a> {
     pub target: CommentTarget,
@@ -92,16 +89,6 @@ pub struct Comment {
     pub created_at: OffsetDateTime,
     pub edited_at: Option<OffsetDateTime>,
     pub deleted_at: Option<OffsetDateTime>,
-}
-
-#[derive(Debug, sqlx::FromRow)]
-pub struct CommentAttachmentInfo {
-    pub id: Uuid,
-    pub filename: String,
-    pub size_bytes: i64,
-    pub content_type: String,
-    pub created_at: OffsetDateTime,
-    pub available: bool,
 }
 
 #[derive(Debug, sqlx::FromRow)]
@@ -267,10 +254,9 @@ impl Kanban<'_> {
         if row.deleted_at.is_some() {
             return Ok(());
         }
-        let attachments: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM attachments
-            WHERE (organization_id,workspace_id,comment_id) = ($1,$2,$3) AND deleted_at IS NULL AND ($4::uuid IS NULL OR id = $4)")
-            .bind(scope.organization_id).bind(scope.workspace_id).bind(comment.id).bind(attachment)
-            .fetch_all(&mut **op.tx).await?;
+        let attachments = attachments::AttachmentOwner::Comment(comment.id)
+            .live_ids(op.tx, scope, attachment)
+            .await?;
         if attachment.is_some() && attachments.is_empty() {
             return Ok(());
         }
@@ -298,22 +284,7 @@ impl Kanban<'_> {
                 json!({"comment_id": comment.id, "attachments_removed": attachments.len()}),
             )
         };
-        if !attachments.is_empty() {
-            intents::usage(op.tx, scope).await?;
-            let mut files = attachments::tombstone(op.tx, scope, &attachments, now).await?;
-            intents::adjust(
-                op.tx,
-                scope,
-                Pool::ChatFiles,
-                -files.iter().map(|file| file.size_bytes).sum::<i64>(),
-                0,
-            )
-            .await?;
-            files.sort_unstable_by(|a, b| a.storage_key.cmp(&b.storage_key));
-            for file in files {
-                gc::enqueue(op.tx, scope, &file.storage_key, now).await?;
-            }
-        }
+        attachments::remove(op.tx, scope, &attachments, now).await?;
         op.activity(&card, kind, summary).await?;
         op.flush(self.observer).await?;
         tx.commit().await?;
@@ -522,11 +493,11 @@ fn validate_edit(edit: &CommentEdit<'_>) -> Result<()> {
     {
         return Err(KanbanError::Invalid("invalid comment body"));
     }
-    if edit.attachments.iter().any(|file| {
-        file.filename.trim().is_empty()
-            || file.filename.len() > 255
-            || file.filename.chars().any(char::is_control)
-    }) {
+    if edit
+        .attachments
+        .iter()
+        .any(|file| !crate::files::chat::valid_filename(&file.filename))
+    {
         return Err(KanbanError::Invalid("invalid attachment filename"));
     }
     Ok(())
@@ -754,31 +725,11 @@ impl Operation<'_, '_> {
         refs: BTreeSet<CardReference>,
     ) -> Result<()> {
         let scope = self.scope;
-        let mut ids = Vec::new();
-        let mut numbers = Vec::new();
-        for reference in refs {
-            match reference {
-                CardReference::Id(id) => ids.push(id),
-                CardReference::Number(number) => numbers.push(number),
-            }
-        }
+        let targets = super::resolve_discussion_cards(self.tx, scope, refs, source == "explicit")
+            .await?
+            .ok_or(KanbanError::NotFound)?;
         sqlx::query("DELETE FROM card_comment_card_links WHERE (organization_id,workspace_id,card_id,comment_id,source) = ($1,$2,$3,$4,$5)")
             .bind(scope.organization_id).bind(scope.workspace_id).bind(card).bind(comment).bind(source).execute(&mut **self.tx).await?;
-        let targets: Vec<(Uuid, i64)> = sqlx::query_as("SELECT c.id,c.card_number FROM cards c
-            JOIN boards b ON (b.organization_id,b.workspace_id,b.id) = (c.organization_id,c.workspace_id,c.board_id)
-            JOIN columns col ON (col.organization_id,col.workspace_id,col.board_id,col.id) = (c.organization_id,c.workspace_id,c.board_id,c.column_id)
-            WHERE (c.organization_id,c.workspace_id) = ($1,$2) AND (c.id = ANY($3) OR c.card_number = ANY($4))
-            AND c.archived_at IS NULL AND b.archived_at IS NULL AND col.archived_at IS NULL")
-            .bind(scope.organization_id).bind(scope.workspace_id).bind(&ids).bind(&numbers).fetch_all(&mut **self.tx).await?;
-        if source == "explicit"
-            && (ids.iter().any(|id| !targets.iter().any(|row| row.0 == *id))
-                || numbers
-                    .iter()
-                    .any(|num| !targets.iter().any(|row| row.1 == *num)))
-        {
-            return Err(KanbanError::NotFound);
-        }
-        let targets: Vec<_> = targets.into_iter().map(|row| row.0).collect();
         sqlx::query("INSERT INTO card_comment_card_links (organization_id,workspace_id,card_id,comment_id,target_card_id,source)
             SELECT $1,$2,$3,$4,target,$5 FROM unnest($6::uuid[]) AS target")
             .bind(scope.organization_id).bind(scope.workspace_id).bind(card).bind(comment).bind(source).bind(targets)
@@ -923,32 +874,9 @@ impl ChatOwner for Owner<'_> {
             else {
                 return Ok(0);
             };
-            let count: i64 = sqlx::query_scalar("SELECT count(*) FROM attachments
-                WHERE (organization_id,workspace_id,comment_id) = ($1,$2,$3) AND deleted_at IS NULL")
-                .bind(scope.organization_id).bind(scope.workspace_id).bind(prior.id).fetch_one(&mut **op.tx).await?;
-            Ok(usize::try_from(count).unwrap_or(usize::MAX))
-        })
-    }
-
-    fn live<'a>(
-        &'a self,
-        db: &'a mut PgConnection,
-        scope: WorkspaceScope,
-        _actor: FileActor,
-    ) -> FileFuture<'a, Vec<ChatFile>> {
-        Box::pin(attachments::live(db, scope, None))
-    }
-
-    fn tombstone<'a>(
-        &'a self,
-        db: &'a mut PgConnection,
-        scope: WorkspaceScope,
-        ids: &'a [Uuid],
-        at: OffsetDateTime,
-    ) -> FileFuture<'a, ()> {
-        Box::pin(async move {
-            attachments::tombstone(db, scope, ids, at).await?;
-            Ok(())
+            attachments::AttachmentOwner::Comment(prior.id)
+                .count(op.tx, scope)
+                .await
         })
     }
 
@@ -984,11 +912,9 @@ impl ChatOwner for Owner<'_> {
                 return Err(FileError::Invalid("unexpected comment attachment batch"));
             }
             for (file, input) in files.iter().zip(&edit.attachments) {
-                sqlx::query("INSERT INTO attachments (organization_id,workspace_id,id,comment_id,storage_key,size_bytes,sha256,content_type,filename,created_at)
-                    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)")
-                    .bind(scope.organization_id).bind(scope.workspace_id).bind(file.attachment_id).bind(prepared.id)
-                    .bind(&file.storage_key).bind(file.size_bytes).bind(&file.sha256).bind(&file.content_type).bind(&input.filename)
-                    .bind(file.created_at).execute(&mut **op.tx).await?;
+                attachments::AttachmentOwner::Comment(prepared.id)
+                    .insert(op.tx, scope, file, &input.filename)
+                    .await?;
             }
             comment_request(scope, actor, edit)
                 .map_err(file_error)?
@@ -1061,21 +987,22 @@ impl ChatOwner for Owner<'_> {
 
     fn readable<'a>(
         &'a self,
-        db: &'a mut PgConnection,
+        tx: &'a mut Transaction<'_, Postgres>,
         scope: WorkspaceScope,
         _actor: FileActor,
         id: Uuid,
     ) -> FileFuture<'a, Option<ChatFile>> {
         Box::pin(async move {
-            Ok(attachments::live(db, scope, Some(id))
-                .await?
-                .into_iter()
-                .find(|file| file.visible))
+            self.kanban
+                .resolve_actor(tx, scope, self.caller, WorkspaceAction::Read)
+                .await
+                .map_err(file_error)?;
+            attachments::read_comment(tx, scope, id).await
         })
     }
 }
 
-fn file_error(error: KanbanError) -> FileError {
+pub(crate) fn file_error(error: KanbanError) -> FileError {
     match error {
         KanbanError::Authority(AuthorityError::IdempotencyConflict) => FileError::OperationConflict,
         KanbanError::Authority(error) => FileError::Authority(error),

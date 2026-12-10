@@ -9,9 +9,7 @@ use axum::{
     routing::{delete, get, post, put},
 };
 use futures_util::TryStreamExt as _;
-use owlspace_types::files::{
-    SpaceFileDownload, SpaceFileUploadIntent, SpaceFileUploadTarget, SpaceFileVersion,
-};
+use owlspace_types::files::{SpaceFileDownload, SpaceFileUploadIntent, SpaceFileVersion};
 use sqlx::PgConnection;
 use time::OffsetDateTime;
 use url::Url;
@@ -23,11 +21,12 @@ use super::{
     write::{revision, revision_dto},
 };
 use crate::{
-    auth::{AuthError, AuthService, files as file_http},
+    auth::{AuthError, AuthService, channels as channel_http, files as file_http},
+    channels::{ChannelError, Channels, Command},
     files::{
         SpaceFiles, Upload, UploadOwner,
         chat::{ChatDownload, ChatSource, Promotion},
-        store::{ObjectStore, UploadTarget},
+        store::ObjectStore,
     },
     kanban::{
         self, CommentAttachment, CommentContent, CommentEdit, CommentLinks, CommentTarget,
@@ -131,6 +130,7 @@ async fn write_comment(
                 },
                 link_scope: CardLinkScope {
                     origin: &origin,
+                    base_path: ctx.auth.base_path.trim_end_matches('/'),
                     organization: org,
                     workspace: &workspace,
                 },
@@ -178,33 +178,16 @@ async fn create_upload(
             },
         )
         .await?;
-    let upload = match intent.target {
-        UploadTarget::Local => SpaceFileUploadTarget::Local {
-            url: format!(
-                "{}/organizations/{}/workspaces/{}/cards/{card}/comments/upload-intents/{}/content",
+    Ok((
+        StatusCode::CREATED,
+        Json(file_http::upload_intent_dto(intent, |id| {
+            format!(
+                "{}/organizations/{}/workspaces/{}/cards/{card}/comments/upload-intents/{id}/content",
                 ctx.credential.surface().base(),
                 ctx.path.org,
                 ctx.path.workspace,
-                intent.intent_id
-            ),
-        },
-        UploadTarget::S3 {
-            url,
-            content_length,
-            checksum_sha256,
-        } => SpaceFileUploadTarget::S3 {
-            url: url.to_string(),
-            content_length,
-            checksum_sha256,
-        },
-    };
-    Ok((
-        StatusCode::CREATED,
-        Json(SpaceFileUploadIntent {
-            intent_id: intent.intent_id,
-            expires_at: timestamp(intent.expires_at)?,
-            upload,
-        }),
+            )
+        })?),
     ))
 }
 
@@ -264,7 +247,11 @@ async fn list(ctx: Context) -> Result<Response> {
                 content_type: file.content_type,
                 created_at: timestamp(file.created_at)?,
                 available: file.available,
-                comment_revision,
+                owner: dto::AttachmentOwner::CardComment {
+                    card_id: card,
+                    comment_id: comment,
+                    comment_revision,
+                },
             })
         })
         .collect::<Result<Vec<_>>>()?;
@@ -274,7 +261,7 @@ async fn list(ctx: Context) -> Result<Response> {
 async fn details(ctx: Context) -> Result<Response> {
     let id = required_id(ctx.path.id)?;
     let (mut tx, cursor) = ctx.read(WorkspaceAction::FileRead).await?;
-    let meta = metadata(&ctx.auth, &mut tx, ctx.scope, id).await?;
+    let meta = readable_metadata(&ctx, &mut tx, id).await?;
     snapshot(tx, cursor, meta.dto(id)?).await
 }
 
@@ -291,17 +278,45 @@ async fn remove(ctx: Context, Query(body): Query<dto::ExpectedRevision>) -> Resu
         .await?;
     let meta = metadata(&ctx.auth, &mut tx, ctx.scope, id).await?;
     tx.commit().await?;
-    // The attachment-to-comment association is immutable. The final transaction rechecks
-    // current visibility, comment ownership and its revision under the Workspace lock.
-    Kanban::new(&ctx.auth)
-        .delete_comment_attachment(
-            ctx.scope,
-            ctx.caller(),
-            meta.card_id,
-            revision(meta.comment_id, body.expected_revision),
-            id,
-        )
-        .await?;
+    // Ownership is immutable; the selected domain operation rechecks live authority
+    // and the owner's revision under the governing locks.
+    match meta.owner()? {
+        dto::AttachmentOwner::CardComment {
+            card_id,
+            comment_id,
+            ..
+        } => {
+            Kanban::new(&ctx.auth)
+                .delete_comment_attachment(
+                    ctx.scope,
+                    ctx.caller(),
+                    card_id,
+                    revision(comment_id, body.expected_revision),
+                    id,
+                )
+                .await?;
+        }
+        dto::AttachmentOwner::ChannelMessage {
+            channel_id,
+            message_id,
+            ..
+        } => {
+            let committed = Channels::new(&ctx.auth)
+                .apply(
+                    ctx.scope,
+                    channel_http::caller(&ctx.credential),
+                    channel_id,
+                    Command::DeleteAttachment {
+                        message_id,
+                        attachment_id: id,
+                        expected_revision: body.expected_revision,
+                    },
+                )
+                .await
+                .map_err(channel_error)?;
+            committed.hint(&ctx.feed.jobs, &ctx.auth).await;
+        }
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -338,7 +353,7 @@ async fn download_url(
             WorkspaceAction::FileRead,
         )
         .await?;
-    let meta = metadata(&ctx.auth, &mut tx, ctx.scope, id).await?;
+    let meta = readable_metadata(ctx, &mut tx, id).await?;
     if !meta.available {
         return Err(KanbanError::NotFound);
     }
@@ -353,21 +368,31 @@ async fn download_url(
     ctx.auth.limiter.check("file_download", account, 120)?;
     let disposition = file_http::attachment(&meta.filename);
     let now = OffsetDateTime::now_utc();
-    let (target, ttl) = Kanban::new(&ctx.auth)
-        .download_comment_attachment(
-            files,
-            ctx.caller(),
-            ChatSource {
-                scope: ctx.scope,
-                attachment_id: id,
-            },
-            ChatDownload {
-                ttl: file_http::DOWNLOAD_TTL,
-                content_disposition: &disposition,
-                preview_app_origin: preview,
-            },
-        )
-        .await?;
+    let source = ChatSource {
+        scope: ctx.scope,
+        attachment_id: id,
+    };
+    let request = ChatDownload {
+        ttl: file_http::DOWNLOAD_TTL,
+        content_disposition: &disposition,
+        preview_app_origin: preview,
+    };
+    let (target, ttl) = match meta.owner()? {
+        dto::AttachmentOwner::CardComment { .. } => {
+            Kanban::new(&ctx.auth)
+                .download_comment_attachment(files, ctx.caller(), source, request)
+                .await?
+        }
+        dto::AttachmentOwner::ChannelMessage { .. } => Channels::new(&ctx.auth)
+            .download_message_attachment(
+                files,
+                channel_http::caller(&ctx.credential),
+                source,
+                request,
+            )
+            .await
+            .map_err(channel_error)?,
+    };
     Ok(Json(signer.response(
         target,
         ctx.scope,
@@ -387,18 +412,36 @@ async fn promote(
         scope: ctx.scope,
         attachment_id: required_id(ctx.path.id)?,
     };
-    let version = Kanban::new(&ctx.auth)
-        .promote_comment_attachment_relative(
-            &files,
-            ctx.caller(),
-            source,
-            Promotion {
-                uri: &body.path,
-                expected_revision: body.expected_revision,
-                operation_id: &body.operation_id,
-            },
-        )
-        .await?;
+    let mut tx = ctx.read(WorkspaceAction::FileRead).await?.0;
+    let owner = readable_metadata(&ctx, &mut tx, source.attachment_id)
+        .await?
+        .owner()?;
+    tx.commit().await?;
+    let request = Promotion {
+        uri: &body.path,
+        expected_revision: body.expected_revision,
+        operation_id: &body.operation_id,
+    };
+    let version = match owner {
+        dto::AttachmentOwner::CardComment { .. } => {
+            Kanban::new(&ctx.auth)
+                .promote_comment_attachment_relative(&files, ctx.caller(), source, request)
+                .await?
+        }
+        dto::AttachmentOwner::ChannelMessage { channel_id, .. } => {
+            let version = Channels::new(&ctx.auth)
+                .promote_message_attachment_relative(
+                    &files,
+                    channel_http::caller(&ctx.credential),
+                    source,
+                    request,
+                )
+                .await
+                .map_err(channel_error)?;
+            channel_http::hint(&ctx.feed, &ctx.auth, ctx.scope, channel_id).await;
+            version
+        }
+    };
     Ok(Json(file_http::version_dto(version)))
 }
 
@@ -433,9 +476,11 @@ async fn cutoff(
 
 #[derive(sqlx::FromRow)]
 struct Metadata {
-    card_id: Uuid,
-    comment_id: Uuid,
-    comment_revision: i64,
+    card_id: Option<Uuid>,
+    comment_id: Option<Uuid>,
+    channel_id: Option<Uuid>,
+    message_id: Option<Uuid>,
+    owner_revision: i64,
     filename: String,
     size_bytes: i64,
     content_type: String,
@@ -444,7 +489,33 @@ struct Metadata {
 }
 
 impl Metadata {
+    fn owner(&self) -> Result<dto::AttachmentOwner> {
+        match (
+            self.card_id,
+            self.comment_id,
+            self.channel_id,
+            self.message_id,
+        ) {
+            (Some(card_id), Some(comment_id), None, None) => {
+                Ok(dto::AttachmentOwner::CardComment {
+                    card_id,
+                    comment_id,
+                    comment_revision: self.owner_revision,
+                })
+            }
+            (None, None, Some(channel_id), Some(message_id)) => {
+                Ok(dto::AttachmentOwner::ChannelMessage {
+                    channel_id,
+                    message_id,
+                    message_revision: self.owner_revision,
+                })
+            }
+            _ => Err(AuthError::Internal.into()),
+        }
+    }
+
     fn dto(self, id: Uuid) -> Result<dto::Attachment> {
+        let owner = self.owner()?;
         Ok(dto::Attachment {
             id,
             filename: self.filename,
@@ -452,9 +523,29 @@ impl Metadata {
             content_type: self.content_type,
             created_at: timestamp(self.created_at)?,
             available: self.available,
-            comment_revision: self.comment_revision,
+            owner,
         })
     }
+}
+
+async fn readable_metadata(
+    ctx: &Context,
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    id: Uuid,
+) -> Result<Metadata> {
+    let row = metadata(&ctx.auth, tx, ctx.scope, id).await?;
+    if let Some(channel) = row.channel_id {
+        Channels::new(&ctx.auth)
+            .readable_channel(
+                tx,
+                ctx.scope,
+                channel_http::caller(&ctx.credential),
+                channel,
+            )
+            .await
+            .map_err(channel_error)?;
+    }
+    Ok(row)
 }
 
 async fn metadata(
@@ -473,13 +564,35 @@ async fn metadata_row(
     id: Uuid,
     cutoff: Option<OffsetDateTime>,
 ) -> Result<Metadata> {
-    sqlx::query_as("SELECT cc.card_id,a.comment_id,cc.revision AS comment_revision,a.filename,a.size_bytes,a.content_type,a.created_at,
+    sqlx::query_as("SELECT cc.card_id,a.comment_id,NULL::uuid AS channel_id,NULL::uuid AS message_id,
+            cc.revision AS owner_revision,a.filename,a.size_bytes,a.content_type,a.created_at,
             (a.deleted_at IS NULL AND cc.deleted_at IS NULL AND ($4::timestamptz IS NULL OR a.created_at > $4)) AS available
         FROM attachments a
         JOIN card_comments cc ON (cc.organization_id,cc.workspace_id,cc.id)=(a.organization_id,a.workspace_id,a.comment_id)
         JOIN cards c ON (c.organization_id,c.workspace_id,c.id)=(cc.organization_id,cc.workspace_id,cc.card_id)
         JOIN boards b ON (b.organization_id,b.workspace_id,b.id)=(c.organization_id,c.workspace_id,c.board_id)
         JOIN columns col ON (col.organization_id,col.workspace_id,col.board_id,col.id)=(c.organization_id,c.workspace_id,c.board_id,c.column_id)
-        WHERE (a.organization_id,a.workspace_id,a.id)=($1,$2,$3) AND c.archived_at IS NULL AND b.archived_at IS NULL AND col.archived_at IS NULL")
+        WHERE (a.organization_id,a.workspace_id,a.id)=($1,$2,$3) AND c.archived_at IS NULL AND b.archived_at IS NULL AND col.archived_at IS NULL
+        UNION ALL
+        SELECT NULL,NULL,m.channel_id,a.message_id,m.revision,a.filename,a.size_bytes,a.content_type,a.created_at,
+            (a.deleted_at IS NULL AND m.deleted_at IS NULL AND ($4::timestamptz IS NULL OR a.created_at > $4))
+        FROM attachments a
+        JOIN channel_messages m ON (m.organization_id,m.workspace_id,m.id)=(a.organization_id,a.workspace_id,a.message_id)
+        WHERE (a.organization_id,a.workspace_id,a.id)=($1,$2,$3)")
         .bind(scope.organization_id).bind(scope.workspace_id).bind(id).bind(cutoff).fetch_optional(db).await?.ok_or(KanbanError::NotFound)
+}
+
+fn channel_error(error: ChannelError) -> KanbanError {
+    match error {
+        ChannelError::Authority(error) => error.into(),
+        ChannelError::Credential(error) => error.into(),
+        ChannelError::File(error) => error.into(),
+        ChannelError::Database(error) => error.into(),
+        ChannelError::Invalid(message) => KanbanError::Invalid(message),
+        ChannelError::NotFound => KanbanError::NotFound,
+        ChannelError::Revision { current } => KanbanError::Revision { current },
+        ChannelError::ThreadEpoch { current } => {
+            crate::files::FileError::ChatThreadEpoch { current }.into()
+        }
+    }
 }

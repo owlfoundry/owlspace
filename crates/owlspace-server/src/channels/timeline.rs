@@ -1,0 +1,415 @@
+use sqlx::{AssertSqlSafe, PgConnection, Postgres, Transaction};
+use uuid::Uuid;
+
+use crate::authority::{AuthorityError, WorkspaceScope};
+
+use crate::inbox::{self, NotificationCategory, NotificationInput};
+
+use super::{
+    Change, Channel, ChannelError, ChannelSummary, Content, EntryKind, Kind, Message, Mutation,
+    Operation, Reader, Result, links, management, read_sql, visible_humans,
+};
+
+impl Operation<'_, '_> {
+    pub(super) async fn append(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        channel: Channel,
+        expected_epoch: i64,
+        mut content: Content,
+    ) -> Result<Mutation> {
+        self.require_post(tx, &channel).await?;
+        check_epoch(expected_epoch, channel.thread_epoch)?;
+        self.check_content(tx, &channel, &mut content).await?;
+        let message = self
+            .insert(tx, &channel, EntryKind::Message, &content)
+            .await?;
+        self.store_links(tx, &message, &content).await?;
+        let dm_reply = channel.kind == Kind::Dm && self.actor.agent_id().is_some();
+        let inbox = if dm_reply {
+            channel.dm_user_account_id.into_iter().collect()
+        } else if channel.kind == Kind::Dm {
+            Vec::new()
+        } else {
+            message.mentioned_account_ids.clone()
+        };
+        let new_agent_mentions = if channel.kind == Kind::Dm {
+            Vec::new() // A human DM append already targets the bound Agent implicitly.
+        } else {
+            self.new_agent_mentions(&message, &[])
+        };
+        Ok(Mutation {
+            channel,
+            message: Some(message),
+            change: if dm_reply {
+                Change::DmReply
+            } else {
+                Change::Appended
+            },
+            new_agent_mentions,
+            inbox,
+        })
+    }
+
+    pub(super) async fn edit(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        channel: Channel,
+        id: Uuid,
+        expected_revision: i64,
+        mut content: Content,
+    ) -> Result<Mutation> {
+        self.require_post(tx, &channel).await?;
+        let prior = self.editable(tx, channel.id, id).await?;
+        if !self.is_author(&prior) {
+            return Err(AuthorityError::Denied.into());
+        }
+        management::check_revision(expected_revision, prior.revision)?;
+        self.check_content(tx, &channel, &mut content).await?;
+        let message = sqlx::query_as("UPDATE channel_messages SET body = $5, mentioned_account_ids = $6, mentioned_agent_ids = $7,
+            edited_by_account_id = $8, edited_by_principal_id = $9, edited_at = clock_timestamp(), revision = revision + 1
+            WHERE (organization_id, workspace_id, channel_id, id) = ($1, $2, $3, $4) RETURNING *")
+            .bind(self.scope.organization_id).bind(self.scope.workspace_id).bind(channel.id).bind(id).bind(&content.body)
+            .bind(&content.mentioned_account_ids).bind(&content.mentioned_agent_ids).bind(self.actor.account()).bind(self.actor.agent_id())
+            .fetch_one(&mut **tx).await?;
+        self.store_links(tx, &message, &content).await?;
+        let inbox = if channel.kind == Kind::Dm {
+            Vec::new()
+        } else {
+            added(&content.mentioned_account_ids, &prior.mentioned_account_ids).collect()
+        };
+        let new_agent_mentions =
+            if channel.kind == Kind::Dm || prior.thread_epoch != channel.thread_epoch {
+                Vec::new()
+            } else {
+                self.new_agent_mentions(&message, &prior.mentioned_agent_ids)
+            };
+        Ok(Mutation {
+            channel,
+            message: Some(message),
+            change: Change::Edited,
+            new_agent_mentions,
+            inbox,
+        })
+    }
+
+    pub(super) async fn delete(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        channel: Channel,
+        id: Uuid,
+        expected_revision: i64,
+        attachment: Option<Uuid>,
+    ) -> Result<Mutation> {
+        let prior = self.editable(tx, channel.id, id).await?;
+        if !self.manager(tx, &channel).await? {
+            if !self.is_author(&prior) {
+                return Err(AuthorityError::Denied.into());
+            }
+            self.require_post(tx, &channel).await?;
+        }
+        management::check_revision(expected_revision, prior.revision)?;
+        let ids = crate::kanban::attachments::AttachmentOwner::Message(id)
+            .live_ids(tx, self.scope, attachment)
+            .await?;
+        if attachment.is_some() && ids.is_empty() {
+            return Err(ChannelError::NotFound);
+        }
+        let now = crate::files::intents::now(tx).await?;
+        let message = sqlx::query_as("UPDATE channel_messages SET body = CASE WHEN $8 THEN '' ELSE body END,
+            mentioned_account_ids = CASE WHEN $8 THEN '{}' ELSE mentioned_account_ids END,
+            mentioned_agent_ids = CASE WHEN $8 THEN '{}' ELSE mentioned_agent_ids END,
+            deleted_at = CASE WHEN $8 THEN $7 ELSE NULL END, edited_by_account_id = $5, edited_by_principal_id = $6,
+            edited_at = $7, revision = revision + 1
+            WHERE (organization_id, workspace_id, channel_id, id) = ($1, $2, $3, $4) RETURNING *")
+            .bind(self.scope.organization_id).bind(self.scope.workspace_id).bind(channel.id).bind(id)
+            .bind(self.actor.account()).bind(self.actor.agent_id()).bind(now).bind(attachment.is_none())
+            .fetch_one(&mut **tx).await?;
+        crate::kanban::attachments::remove(tx, self.scope, &ids, now).await?;
+        Ok(Mutation {
+            channel,
+            message: Some(message),
+            change: if attachment.is_some() {
+                Change::Edited
+            } else {
+                Change::Deleted
+            },
+            new_agent_mentions: Vec::new(),
+            inbox: Vec::new(),
+        })
+    }
+
+    pub(super) async fn reset(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        channel: Channel,
+        expected_epoch: i64,
+    ) -> Result<Mutation> {
+        if channel.kind == Kind::Dm {
+            if self.actor.account() != channel.dm_user_account_id {
+                return Err(AuthorityError::Denied.into());
+            }
+            self.require_exchange(tx, &channel).await?;
+        } else if !self.manager(tx, &channel).await? {
+            return Err(AuthorityError::Denied.into());
+        }
+        if channel.archived_at.is_some() {
+            return Err(ChannelError::Invalid("archived Channel"));
+        }
+        check_epoch(expected_epoch, channel.thread_epoch)?;
+        let channel = sqlx::query_as("UPDATE channels SET thread_epoch = thread_epoch + 1, revision = revision + 1,
+            updated_at = clock_timestamp() WHERE (organization_id, workspace_id, id) = ($1, $2, $3) RETURNING *")
+            .bind(self.scope.organization_id).bind(self.scope.workspace_id).bind(channel.id).fetch_one(&mut **tx).await?;
+        let message = self
+            .insert(tx, &channel, EntryKind::ContextDivider, &Content::default())
+            .await?;
+        Ok(Mutation {
+            channel,
+            message: Some(message),
+            change: Change::Reset,
+            new_agent_mentions: Vec::new(),
+            inbox: Vec::new(),
+        })
+    }
+
+    async fn store_links(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        message: &Message,
+        content: &Content,
+    ) -> Result<()> {
+        let can_read = match self
+            .auth
+            .resolve(
+                tx,
+                self.scope,
+                self.caller,
+                crate::authority::WorkspaceAction::Read,
+            )
+            .await
+        {
+            Ok(_) => true,
+            Err(
+                ChannelError::Authority(AuthorityError::Denied)
+                | ChannelError::Credential(crate::auth::AuthError::Authority(AuthorityError::Denied)),
+            ) => false,
+            Err(error) => return Err(error),
+        };
+        links::store(
+            tx,
+            self.scope,
+            message,
+            content,
+            self.auth.link_scope,
+            can_read,
+        )
+        .await
+    }
+
+    async fn check_content(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        channel: &Channel,
+        content: &mut Content,
+    ) -> Result<()> {
+        content.mentioned_account_ids.sort_unstable();
+        content.mentioned_account_ids.dedup();
+        content.mentioned_agent_ids.sort_unstable();
+        content.mentioned_agent_ids.dedup();
+        let visible = visible_humans(
+            tx,
+            self.auth.auth.authority().authorizer(),
+            self.scope,
+            channel.id,
+            &content.mentioned_account_ids,
+        )
+        .await?;
+        if visible.len() != content.mentioned_account_ids.len() {
+            return Err(ChannelError::Invalid(
+                "human mention target cannot read this Channel",
+            ));
+        }
+        for agent in &content.mentioned_agent_ids {
+            if channel.kind == Kind::Private
+                && management::member_role(tx, self.scope, channel.id, None, Some(*agent))
+                    .await?
+                    .is_none()
+                || channel.kind == Kind::Dm && channel.dm_agent_id != Some(*agent)
+            {
+                return Err(AuthorityError::Denied.into());
+            }
+            self.auth
+                .check_target(tx, self.scope, self.caller, self.actor, *agent)
+                .await?;
+        }
+        Ok(())
+    }
+
+    fn new_agent_mentions(&self, message: &Message, previous: &[Uuid]) -> Vec<Uuid> {
+        added(&message.mentioned_agent_ids, previous)
+            .filter(|id| self.actor.agent_id() != Some(*id))
+            .collect()
+    }
+
+    pub(super) fn is_author(&self, message: &Message) -> bool {
+        (message.author_account_id, message.author_principal_id)
+            == (self.actor.account(), self.actor.agent_id())
+    }
+
+    pub(super) async fn editable(
+        &self,
+        db: &mut PgConnection,
+        channel: Uuid,
+        message: Uuid,
+    ) -> Result<Message> {
+        sqlx::query_as("SELECT * FROM channel_messages WHERE (organization_id, workspace_id, channel_id, id) = ($1, $2, $3, $4)
+            AND entry_kind = 'message' AND deleted_at IS NULL")
+            .bind(self.scope.organization_id).bind(self.scope.workspace_id).bind(channel).bind(message)
+            .fetch_optional(db).await?.ok_or(ChannelError::NotFound)
+    }
+
+    async fn insert(
+        &self,
+        db: &mut PgConnection,
+        channel: &Channel,
+        kind: EntryKind,
+        content: &Content,
+    ) -> Result<Message> {
+        // The Workspace lock also serializes sequence assignment, including context dividers.
+        Ok(sqlx::query_as("INSERT INTO channel_messages (organization_id, workspace_id, channel_id, id, seq,
+            entry_kind, thread_epoch, author_account_id, author_principal_id, body, mentioned_account_ids, mentioned_agent_ids)
+            SELECT $1, $2, $3, $4, COALESCE(MAX(seq), 0) + 1, $5, $6, $7, $8, $9, $10, $11
+            FROM channel_messages WHERE (organization_id, workspace_id, channel_id) = ($1, $2, $3) RETURNING *")
+            .bind(self.scope.organization_id).bind(self.scope.workspace_id).bind(channel.id).bind(Uuid::new_v4())
+            .bind(kind).bind(channel.thread_epoch).bind(self.actor.account()).bind(self.actor.agent_id()).bind(&content.body)
+            .bind(&content.mentioned_account_ids).bind(&content.mentioned_agent_ids).fetch_one(db).await?)
+    }
+}
+
+impl Mutation {
+    pub(super) async fn record_notices(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        scope: WorkspaceScope,
+        source_id: Uuid,
+    ) -> Result<()> {
+        if self.inbox.is_empty() {
+            return Ok(());
+        }
+        inbox::record_batch(
+            tx,
+            scope,
+            self.inbox.iter().map(|recipient| NotificationInput {
+                id: Uuid::new_v4(),
+                scope,
+                recipient_account_id: *recipient,
+                category: NotificationCategory::Mention,
+                reason: if self.change == Change::DmReply {
+                    "dm_reply"
+                } else {
+                    "channel_mention"
+                }
+                .into(),
+                anchor_kind: "channel".into(),
+                anchor_id: self.channel.id,
+                source_kind: "channel_message".into(),
+                source_id,
+                gate_id: None,
+                title: None,
+                body: None,
+                created_at: None,
+            }),
+        )
+        .await?;
+        Ok(())
+    }
+}
+
+pub(super) fn check_epoch(expected: i64, current: i64) -> Result<()> {
+    if expected != current {
+        return Err(ChannelError::ThreadEpoch { current });
+    }
+    Ok(())
+}
+
+fn added<'a>(current: &'a [Uuid], previous: &'a [Uuid]) -> impl Iterator<Item = Uuid> + 'a {
+    current.iter().copied().filter(|id| !previous.contains(id))
+}
+
+pub(super) async fn list(
+    db: &mut PgConnection,
+    scope: WorkspaceScope,
+    reader: Reader,
+) -> Result<Vec<ChannelSummary>> {
+    let predicate = read_sql("c", "$3", "$4");
+    Ok(sqlx::query_as(AssertSqlSafe(format!("SELECT c.*,
+        EXISTS (SELECT 1 FROM channel_messages m WHERE (m.organization_id, m.workspace_id, m.channel_id) =
+            (c.organization_id, c.workspace_id, c.id) AND $4::text <> 'agent' AND m.seq > COALESCE(r.position_seq, 0)
+            AND m.entry_kind = 'message' AND m.deleted_at IS NULL) AS has_unread,
+        EXISTS (SELECT 1 FROM channel_messages m WHERE (m.organization_id, m.workspace_id, m.channel_id) =
+            (c.organization_id, c.workspace_id, c.id) AND $4::text <> 'agent' AND m.seq > COALESCE(r.position_seq, 0)
+            AND m.entry_kind = 'message' AND m.deleted_at IS NULL AND $3 = ANY(m.mentioned_account_ids)) AS has_unread_mention
+        FROM channels c LEFT JOIN channel_read_cursors r ON (r.organization_id, r.workspace_id, r.channel_id) =
+            (c.organization_id, c.workspace_id, c.id) AND $4::text <> 'agent' AND r.account_id = $3
+        WHERE (c.organization_id, c.workspace_id) = ($1, $2) AND {predicate}
+        ORDER BY c.is_default DESC, c.created_at, c.id")))
+        .bind(scope.organization_id).bind(scope.workspace_id).bind(reader.id).bind(reader.kind).fetch_all(db).await?)
+}
+
+pub(super) async fn history(
+    db: &mut PgConnection,
+    scope: WorkspaceScope,
+    channel: Uuid,
+    after_seq: i64,
+    limit: i64,
+) -> Result<Vec<Message>> {
+    Ok(sqlx::query_as("SELECT * FROM channel_messages
+        WHERE (organization_id, workspace_id, channel_id) = ($1, $2, $3) AND seq > $4 ORDER BY seq LIMIT $5")
+        .bind(scope.organization_id).bind(scope.workspace_id).bind(channel).bind(after_seq).bind(limit).fetch_all(db).await?)
+}
+
+pub(super) enum ReadPosition {
+    Message(Uuid),
+    Sequence(i64),
+}
+
+pub(super) async fn mark_read(
+    db: &mut PgConnection,
+    scope: WorkspaceScope,
+    channel: Uuid,
+    position: ReadPosition,
+    account: Uuid,
+) -> Result<(i64, bool)> {
+    let (id, seq) = match position {
+        ReadPosition::Message(id) => (Some(id), None),
+        ReadPosition::Sequence(seq) => (None, Some(seq)),
+    };
+    let advanced = sqlx::query_scalar("INSERT INTO channel_read_cursors (organization_id, workspace_id, channel_id, account_id, position_seq)
+        SELECT $1, $2, $3, $5, seq FROM channel_messages
+        WHERE (organization_id, workspace_id, channel_id) = ($1, $2, $3) AND (id = $4 OR seq = $6) AND entry_kind = 'message'
+        ON CONFLICT (organization_id, workspace_id, channel_id, account_id) WHERE account_id IS NOT NULL
+        DO UPDATE SET position_seq = EXCLUDED.position_seq, updated_at = clock_timestamp()
+        WHERE channel_read_cursors.position_seq < EXCLUDED.position_seq RETURNING position_seq")
+        .bind(scope.organization_id).bind(scope.workspace_id).bind(channel).bind(id).bind(account).bind(seq)
+        .fetch_optional(&mut *db).await?;
+    if let Some(seq) = advanced {
+        return Ok((seq, true));
+    }
+    // The upsert skipped a prior cursor or the requested message did not exist.
+    let current = sqlx::query_scalar(
+        "SELECT c.position_seq FROM channel_read_cursors c
+        JOIN channel_messages m USING (organization_id, workspace_id, channel_id)
+        WHERE (c.organization_id, c.workspace_id, c.channel_id, c.account_id) = ($1, $2, $3, $5)
+          AND (m.id = $4 OR m.seq = $6) AND m.entry_kind = 'message'",
+    )
+    .bind(scope.organization_id)
+    .bind(scope.workspace_id)
+    .bind(channel)
+    .bind(id)
+    .bind(account)
+    .bind(seq)
+    .fetch_optional(db)
+    .await?
+    .ok_or(ChannelError::NotFound)?;
+    Ok((current, false))
+}

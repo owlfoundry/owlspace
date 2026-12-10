@@ -5,6 +5,8 @@ use sqlx::{AssertSqlSafe, PgConnection, Postgres, Transaction};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use uuid::Uuid;
 
+use crate::channels::Reader;
+
 use crate::authority::{
     AuthorityError, WorkspaceScope, lock_workspace, visible_workspace_resource,
 };
@@ -167,8 +169,9 @@ pub(crate) async fn scan(
     scope: WorkspaceScope,
     after: i64,
     limit: i64,
+    reader: Reader,
 ) -> Result<Vec<EventRow>, sqlx::Error> {
-    let visible = visible_workspace_resource("e.resource_kind", "e.resource_id");
+    let visible = visible_workspace_resource("e.resource_kind", "e.resource_id", "$5", "$6");
     let sql = format!(
         "SELECT seq, event_id, event_type, resource_kind, resource_id, resource_revision, actor_kind,
                 actor_id, audit_event_id, correlation_id, causation_id, payload, occurred_at, {visible} AS visible
@@ -181,6 +184,8 @@ pub(crate) async fn scan(
         .bind(scope.workspace_id)
         .bind(after)
         .bind(limit)
+        .bind(reader.id)
+        .bind(reader.kind)
         .fetch_all(db)
         .await
 }

@@ -36,6 +36,8 @@ pub struct NewCard {
     pub location: Location,
     pub position: i64,
     pub fields: CardFields,
+    pub source_channel_id: Option<Uuid>,
+    pub source_message_id: Option<Uuid>,
 }
 
 pub struct CardChange {
@@ -104,7 +106,10 @@ impl Operation<'_, '_> {
             location,
             position,
             fields,
+            source_channel_id,
+            source_message_id,
         } = new;
+        let source = source_channel_id.zip(source_message_id);
         check_title(&fields.title)?;
         self.project(fields.project_id).await?;
         self.lock_resources(&[location.board.id], &[]).await?;
@@ -127,6 +132,17 @@ impl Operation<'_, '_> {
             .bind(self.scope.organization_id).bind(self.scope.workspace_id).bind(id).bind(column.board_id).bind(column.id)
             .bind(fields.project_id).bind(number).bind(fields.title.trim()).bind(&fields.description).bind(position)
             .execute(&mut **self.tx).await?;
+        if let Some((channel, message)) = source {
+            crate::channels::links::insert(
+                self.tx,
+                self.scope,
+                channel,
+                message,
+                &[id],
+                crate::channels::LinkSource::CreatedFromMessage,
+            )
+            .await?;
+        }
         self.bump_column(column.board_id, column.id).await?;
         let card = self.card(id).await?;
         if let Some(account) = self.actor.human {
@@ -400,6 +416,40 @@ pub(super) async fn find_card_for_write(
     .ok_or(KanbanError::NotFound)
 }
 
+/// Resolve a discussion's reference batch after the caller has passed `CardRead`.
+/// An explicit set is all-or-nothing; in Markdown, unresolved references remain plain text.
+pub(crate) async fn resolve_discussion_cards(
+    db: &mut sqlx::PgConnection,
+    scope: crate::authority::WorkspaceScope,
+    refs: std::collections::BTreeSet<CardReference>,
+    require_all: bool,
+) -> std::result::Result<Option<Vec<Uuid>>, sqlx::Error> {
+    if refs.is_empty() {
+        return Ok(Some(Vec::new()));
+    }
+    let mut ids = Vec::new();
+    let mut numbers = Vec::new();
+    for reference in refs {
+        match reference {
+            CardReference::Id(id) => ids.push(id),
+            CardReference::Number(number) => numbers.push(number),
+        }
+    }
+    let targets: Vec<(Uuid, i64)> = sqlx::query_as(AssertSqlSafe(format!(
+        "SELECT c.id,c.card_number FROM cards c {CARD_JOINS}
+         WHERE (c.organization_id,c.workspace_id) = ($1,$2) AND (c.id = ANY($3) OR c.card_number = ANY($4)) AND {LIVE_CARD}"
+    ))).bind(scope.organization_id).bind(scope.workspace_id).bind(&ids).bind(&numbers).fetch_all(db).await?;
+    if require_all
+        && (ids.iter().any(|id| !targets.iter().any(|row| row.0 == *id))
+            || numbers
+                .iter()
+                .any(|num| !targets.iter().any(|row| row.1 == *num)))
+    {
+        return Ok(None);
+    }
+    Ok(Some(targets.into_iter().map(|row| row.0).collect()))
+}
+
 pub(crate) async fn board_cards(
     db: &mut sqlx::PgConnection,
     scope: crate::authority::WorkspaceScope,
@@ -415,9 +465,13 @@ pub(crate) async fn board_cards(
     .await?)
 }
 
-const CARD_SELECT: &str = "SELECT c.id,c.board_id,c.column_id,c.project_id,k.category,c.card_number,c.title,c.description,
+macro_rules! card_joins {
+    () => { "JOIN columns k ON (k.organization_id,k.workspace_id,k.board_id,k.id) = (c.organization_id,c.workspace_id,c.board_id,c.column_id)
+    JOIN boards b ON (b.organization_id,b.workspace_id,b.id) = (c.organization_id,c.workspace_id,c.board_id)" };
+}
+pub(crate) const CARD_JOINS: &str = card_joins!();
+const CARD_SELECT: &str = concat!("SELECT c.id,c.board_id,c.column_id,c.project_id,k.category,c.card_number,c.title,c.description,
     c.position,c.revision,c.eligibility_generation,c.execution_agent_id,c.execution_authorizer_account_id,c.execution_authorizer_principal_id
-    FROM cards c JOIN columns k ON (k.organization_id,k.workspace_id,k.board_id,k.id) = (c.organization_id,c.workspace_id,c.board_id,c.column_id)
-    JOIN boards b ON (b.organization_id,b.workspace_id,b.id) = (c.organization_id,c.workspace_id,c.board_id)
-    WHERE (c.organization_id,c.workspace_id)=($1,$2)";
-const LIVE_CARD: &str = "b.archived_at IS NULL AND c.archived_at IS NULL AND k.archived_at IS NULL";
+    FROM cards c ", card_joins!(), " WHERE (c.organization_id,c.workspace_id)=($1,$2)");
+pub(crate) const LIVE_CARD: &str =
+    "b.archived_at IS NULL AND c.archived_at IS NULL AND k.archived_at IS NULL";

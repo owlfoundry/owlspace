@@ -1,4 +1,4 @@
-mod gateway;
+pub(super) mod gateway;
 
 use crate::common::{self, auth as browser};
 use axum::{

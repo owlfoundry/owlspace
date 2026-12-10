@@ -3,7 +3,7 @@
 use axum::{
     Extension, Json, Router,
     extract::{FromRequestParts, Path},
-    http::{HeaderMap, HeaderValue, StatusCode, request::Parts},
+    http::{HeaderMap, StatusCode, request::Parts},
     response::{IntoResponse, Response},
     routing::{get, patch, post, put},
 };
@@ -25,11 +25,10 @@ use crate::{
 };
 
 mod attachments;
-mod read;
+pub(super) mod read;
 mod write;
 
 const WORKSPACE: &str = "/organizations/{org}/workspaces/{workspace}";
-const REPLAY_CURSOR: &str = "x-owlspace-replay-cursor";
 
 type Result<T> = std::result::Result<T, KanbanError>;
 
@@ -240,20 +239,12 @@ fn parse_card_id(value: &str) -> Result<CardReference> {
     Err(KanbanError::Invalid("invalid Card identifier"))
 }
 
-async fn snapshot<T: Serialize>(
+pub(super) async fn snapshot<T: Serialize>(
     tx: Transaction<'_, Postgres>,
     cursor: Option<String>,
     body: T,
 ) -> Result<Response> {
-    tx.commit().await?;
-    let mut response = Json(body).into_response();
-    if let Some(cursor) = cursor {
-        response.headers_mut().insert(
-            REPLAY_CURSOR,
-            HeaderValue::from_str(&cursor).map_err(|_| AuthError::Internal)?,
-        );
-    }
-    Ok(response)
+    Ok(feed::snapshot(tx, cursor, body).await?)
 }
 
 fn idempotency_key(headers: &HeaderMap) -> Result<&str> {
@@ -296,6 +287,7 @@ impl IntoResponse for KanbanError {
                         "stale_gate"
                     }
                     .into(),
+                    message: None,
                 }),
             )
                 .into_response(),
