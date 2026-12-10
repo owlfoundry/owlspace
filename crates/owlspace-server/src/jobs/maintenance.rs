@@ -1,7 +1,101 @@
-use sqlx::PgPool;
+use sqlx::{AssertSqlSafe, PgPool};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
-use crate::{events, files::SpaceFiles, inbox};
+use crate::{
+    auth::ISOLATION,
+    authority::{Authority, AuthorityError, WorkspaceScope},
+    events,
+    files::SpaceFiles,
+    inbox,
+    kanban::{
+        ARCHIVE_WORKSPACE_JOIN, CARD_JOINS, KanbanError, auto_archive_card, auto_archive_predicate,
+    },
+};
+
+use super::JobError;
+
+#[derive(Clone, Copy, sqlx::FromRow)]
+struct ArchiveCandidate {
+    completed_at: OffsetDateTime,
+    organization_id: Uuid,
+    workspace_id: Uuid,
+    id: Uuid,
+}
+
+pub(super) async fn archive_terminal(
+    pool: &PgPool,
+    authority: &Authority,
+    batch_size: u32,
+) -> Result<u64, JobError> {
+    let predicate = auto_archive_predicate();
+    let candidates = format!("SELECT c.completed_at,c.organization_id,c.workspace_id,c.id
+        FROM cards c {CARD_JOINS} {ARCHIVE_WORKSPACE_JOIN}
+        WHERE {predicate} AND c.completed_at <= (SELECT clock_timestamp()) - interval '24 hours'
+          AND NOT(c.organization_id=ANY($1)) AND NOT(c.workspace_id=ANY($2))
+          AND ($3::timestamptz IS NULL OR (c.completed_at,c.organization_id,c.workspace_id,c.id)>($3,$4,$5,$6))
+        ORDER BY c.completed_at,c.organization_id,c.workspace_id,c.id LIMIT 1");
+    let mut cursor: Option<ArchiveCandidate> = None;
+    let mut skipped_organizations = Vec::<Uuid>::new();
+    let mut busy = Vec::<Uuid>::new();
+    let mut archived = 0;
+    while archived < u64::from(batch_size) {
+        let mut tx = pool.begin_with(ISOLATION).await?;
+        let candidate: Option<ArchiveCandidate> =
+            sqlx::query_as(AssertSqlSafe(candidates.as_str()))
+                .bind(&skipped_organizations)
+                .bind(&busy)
+                .bind(cursor.map(|c| c.completed_at))
+                .bind(cursor.map(|c| c.organization_id))
+                .bind(cursor.map(|c| c.workspace_id))
+                .bind(cursor.map(|c| c.id))
+                .fetch_optional(&mut *tx)
+                .await?;
+        let Some(candidate) = candidate else { break };
+        cursor = Some(candidate);
+        let scope = WorkspaceScope {
+            organization_id: candidate.organization_id,
+            workspace_id: candidate.workspace_id,
+        };
+        // Serialize admission with suspension without waiting on a busy Organization.
+        let locked = sqlx::query_scalar::<_, i32>(
+            "SELECT 1 FROM organizations WHERE id = $1 FOR SHARE SKIP LOCKED",
+        )
+        .bind(scope.organization_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if locked.is_none() {
+            skipped_organizations.push(scope.organization_id);
+            tx.rollback().await?;
+            continue;
+        }
+        match authority
+            .check_write_access(&mut tx, scope.organization_id)
+            .await
+        {
+            Ok(()) => (),
+            Err(AuthorityError::OrganizationSuspended) => {
+                skipped_organizations.push(scope.organization_id);
+                tx.rollback().await?;
+                continue;
+            }
+            Err(error) => return Err(KanbanError::from(error).into()),
+        }
+        let locked = sqlx::query_scalar::<_, Uuid>("SELECT w.id FROM workspaces w
+            WHERE (w.organization_id,w.id)=($1,$2) AND w.status='active' FOR UPDATE OF w SKIP LOCKED")
+            .bind(scope.organization_id).bind(scope.workspace_id).fetch_optional(&mut *tx).await?;
+        if locked.is_none() {
+            busy.push(scope.workspace_id);
+            tx.rollback().await?;
+            continue;
+        }
+        let changed =
+            auto_archive_card(&mut tx, scope, candidate.id, authority.authorizer()).await?;
+        tx.commit().await?;
+        archived += u64::from(changed);
+    }
+    Ok(archived)
+}
 
 // Recover Workspaces created by older Core processes after the Channels migration.
 pub(super) async fn backfill_general(pool: &PgPool) -> Result<u64, sqlx::Error> {

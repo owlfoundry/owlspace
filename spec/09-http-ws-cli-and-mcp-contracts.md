@@ -24,7 +24,8 @@ Browser and Machine Kanban paths are relative to `/api/browser/v1/organizations/
 | `GET`, `PATCH`    | `/boards/{board}`                                                             | Read a Board or update its settings at the expected revision.                                                                                       |
 | `GET`, `POST`     | `/boards/{board}/columns`                                                     | List ordered Columns or insert at an explicit position.                                                                                             |
 | `PATCH`, `DELETE` | `/boards/{board}/columns/{column}`                                            | Update or retire with Board and Column revisions; a retirement migration identifies the destination and affected Cards at their expected revisions. |
-| `GET`, `POST`     | `/boards/{board}/cards`                                                       | List or create Cards in Column order.                                                                                                               |
+| `GET`, `POST`     | `/boards/{board}/cards`                                                       | List or create Board Cards.                                                                                                                         |
+| `GET`             | `/cards`                                                                      | List Workspace Cards.                                                                                                                               |
 | `GET`, `PATCH`    | `/cards/{card}`                                                               | Read the Card, assignees, prerequisites, and open Blocking Gate; update its fields or apply an archive or reopen action.                            |
 | `POST`            | `/cards/{card}/moves`, `/cards/{card}/claims`                                 | Move to the specified Board, Column, and position, or claim work and receive the run fence.                                                         |
 | `PUT`             | `/cards/{card}/assignees`                                                     | Replace the assignee set and keep, select, or clear the execution Agent.                                                                            |
@@ -36,6 +37,41 @@ Browser and Machine Kanban paths are relative to `/api/browser/v1/organizations/
 | `POST`            | `/cards/{card}/blocking-gates`, `/cards/{card}/blocking-gates/{gate}/resolve` | Open or resolve a Blocking Gate with `CardWrite` at the expected Card revision.                                                                     |
 
 `{card}` and `{prerequisite}` accept a hyphenated UUID or a positive decimal Workspace Card number. Board, Column, and Card metadata patches supply the editable fields and their expected revisions. Column mutations return the new Board revision; artifact mutations return the new Card revision. Card mutations return the updated Card if the writer holds `CardRead`, or a receipt with `id`, `card_number`, and `revision` otherwise. Claim and gate creation also return the operation's `run_fence` or `gate_id`. A stale revision returns `409` with `current_revision`. Card and Column operations follow the [workflow and revision rules](04-kanban-state-machine-and-handoffs.md). Browser reads return `x-owlspace-replay-cursor` from the same snapshot as their results; pass it to `/events` without resource or event filters for the subsequent changes, including comments and gates. Inbox hints follow the committed writes.
+
+Card creation accepts `priority`, `parent_card_id`, `milestone_id`, and `label_ids`, including when `source_channel_id` and `source_message_id` are supplied. The `action: update` patch preserves omitted fields, clears nullable references with `null`, and replaces `label_ids` as a set (`[]` clears it). Card projections include those fields and `completed_at`, `archived_at`, `updated_at`, `sub_cards_total`, and `sub_cards_done`. Use `GET /cards/{card}?include_archived=true` to inspect an archived Card; Card metadata and workflow writes require a live Card.
+
+### Card lists and Saved Views
+
+Bare `GET /boards/{board}/cards` returns live Cards in Column position, Column ID, Card position, and Card ID order. Bare `GET /cards` returns the same projection with Board ID as its first sort key. Neither applies a terminal age limit.
+
+Supply `view_id=default` to resolve the exact Workspace or Board default, or `view_id=<uuid>` to execute a Saved View. A Workspace view on the Board route is scoped to that Board. A Board view on the Workspace route scopes to its anchor; a different Board on the Board route returns `404`. A view the caller cannot read also returns `404`. Browser list reads return an unfiltered `x-owlspace-replay-cursor` from the same repeatable-read, read-only snapshot as view resolution and Cards. Machine list reads return no cursor.
+
+A list request can instead supply inline view parameters. Combining `view_id` with any inline parameter returns `400`. Encode `categories`, `priorities`, `label_ids`, `milestone_ids`, and `assignee_ids` as one comma-separated value per list (`form`, `explode: false`). Other filter parameters are `milestone_mode`, `assignee_mode`, `has_open_gate`, `dependency_state`, `include_archived`, and `completed_within_days`. Display parameters are `layout`, `group_by`, `sort_by`, and `sub_cards_mode`. [Saved View semantics](04-kanban-state-machine-and-handoffs.md#saved-views) are the same for stored and inline definitions.
+
+### Catalogue, Saved View, and policy operations
+
+| Method            | Path                                    | Surface          | Operation                                                                                  |
+| ----------------- | --------------------------------------- | ---------------- | ------------------------------------------------------------------------------------------ |
+| `GET`, `POST`     | `/milestones`                           | Browser, Machine | List or create Milestones.                                                                 |
+| `GET`             | `/milestones/{id}`                      | Browser, Machine | Read a Milestone, including an archived definition.                                        |
+| `PATCH`, `DELETE` | `/milestones/{id}?expected_revision=…`  | Browser, Machine | Edit or archive a Milestone.                                                               |
+| `GET`, `POST`     | `/labels`                               | Browser, Machine | List or create Labels.                                                                     |
+| `GET`             | `/labels/{id}`                          | Browser, Machine | Read a Label, including an archived definition.                                            |
+| `PATCH`, `DELETE` | `/labels/{id}?expected_revision=…`      | Browser, Machine | Edit or archive a Label.                                                                   |
+| `GET`, `POST`     | `/saved-views`                          | Browser, Machine | List visible views or create a view with `visibility`, `board_id`, and `definition`.       |
+| `GET`, `PATCH`    | `/saved-views/{id}`                     | Browser, Machine | Read a visible view or edit its `name` and `definition` at the body's `expected_revision`. |
+| `DELETE`          | `/saved-views/{id}?expected_revision=…` | Browser, Machine | Delete a view and clear all defaults pointing to it.                                       |
+| `GET`             | `/saved-view-defaults`                  | Browser, Machine | Read the effective default at the optional `board_id` anchor.                              |
+| `PUT`, `DELETE`   | `/saved-view-defaults/personal`         | Browser          | Set or clear the caller's personal default at the optional `board_id` anchor.              |
+| `PUT`, `DELETE`   | `/saved-view-defaults/workspace`        | Browser          | Set or clear the Workspace default at the optional `board_id` anchor.                      |
+| `GET`             | `/auto-archive-policy`                  | Browser, Machine | Read the Workspace policy under `Read`.                                                    |
+| `PUT`             | `/auto-archive-policy`                  | Browser          | Replace `days` under `ManagePolicy`, comparing `expected_days`.                            |
+
+Milestone and Label reads require Workspace `Read`; creation, editing, and archiving require `Write`. A writer without `Read` receives exactly `{id, revision}` for Milestone, Label, and Saved View writes. Personal Saved View mutations require the owning Browser session and `Read`. Machine Agents cannot discover or execute personal views. Workspace `Write` permits shared view creation and editing, and deletion by the original creator. Deleting another creator's shared view requires a Browser session with `ManagePolicy`.
+
+An omitted `board_id` query parameter selects the Workspace anchor. A personal default can reference the caller's personal view or a shared view at exactly that anchor; a Workspace default requires a shared view and `ManagePolicy`. `PUT` supplies `view_id` and can compare the current stored default with `expected_view_id` (a UUID or `null` for no stored default). `DELETE` can compare the current stored default via the `expected_view_id` query parameter. Successful default writes return `204`. Conflicts return `409` and the `current_view_id`. Shared view and Workspace default changes emit a Workspace replay invalidation with payload `{kind, id, anchor, revision}`. Personal views and defaults emit no Workspace replay.
+
+The Workspace policy uses `days: null` to disable terminal auto-archive. `POST /boards` and `PATCH /boards/{board}` accept `auto_archive_completed_days_override`: `null` inherits, `0` disables, and a positive value sets the Board threshold. Setting the override requires `ManagePolicy` and an omitted override on PATCH preserves the stored value. Replay can identify a system archive; callers cannot select the `system` actor.
 
 ## Space Files and storage usage
 

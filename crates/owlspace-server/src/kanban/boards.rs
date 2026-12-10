@@ -21,6 +21,8 @@ pub struct BoardFields {
     pub attention: AssignedAgentAttention,
     pub loop_guard_warning: Option<i32>,
     pub loop_guard_hard_stop: Option<i32>,
+    /// Omitted preserves the override on update; explicit null inherits.
+    pub auto_archive_completed_days_override: Option<Option<i32>>,
 }
 
 pub struct BoardChange {
@@ -71,13 +73,17 @@ impl Operation<'_, '_> {
         let id = Uuid::new_v4();
         self.project(fields.project_id).await?;
         check_board(&fields)?;
-        if fields.loop_guard_warning.is_some() || fields.loop_guard_hard_stop.is_some() {
+        let auto_archive = fields.auto_archive_completed_days_override.flatten();
+        if fields.loop_guard_warning.is_some()
+            || fields.loop_guard_hard_stop.is_some()
+            || auto_archive.is_some()
+        {
             self.require_policy_admin().await?;
         }
         sqlx::query(
             "INSERT INTO boards (organization_id,workspace_id,id,project_id,name,instructions,
-            assigned_agent_attention,loop_guard_warning_override,loop_guard_hard_stop_override)
-            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)",
+            assigned_agent_attention,loop_guard_warning_override,loop_guard_hard_stop_override,auto_archive_completed_days_override)
+            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",
         )
         .bind(self.scope.organization_id)
         .bind(self.scope.workspace_id)
@@ -88,6 +94,7 @@ impl Operation<'_, '_> {
         .bind(fields.attention)
         .bind(fields.loop_guard_warning)
         .bind(fields.loop_guard_hard_stop)
+        .bind(auto_archive)
         .execute(&mut **self.tx)
         .await?;
         for (position, (category, name)) in (0_i64..).zip([
@@ -121,8 +128,8 @@ impl Operation<'_, '_> {
         self.lock_resources(&[board.id], &[]).await?;
         self.board_revision(board).await?;
         check_board(&fields)?;
-        let overrides: (Option<i32>, Option<i32>) = sqlx::query_as(
-            "SELECT loop_guard_warning_override,loop_guard_hard_stop_override
+        let (warning, hard_stop, previous): (Option<i32>, Option<i32>, Option<i32>) = sqlx::query_as(
+            "SELECT loop_guard_warning_override,loop_guard_hard_stop_override,auto_archive_completed_days_override
             FROM boards WHERE (organization_id,workspace_id,id)=($1,$2,$3)",
         )
         .bind(self.scope.organization_id)
@@ -130,20 +137,29 @@ impl Operation<'_, '_> {
         .bind(board.id)
         .fetch_one(&mut **self.tx)
         .await?;
-        if overrides != (fields.loop_guard_warning, fields.loop_guard_hard_stop) {
+        let auto_archive = fields
+            .auto_archive_completed_days_override
+            .unwrap_or(previous);
+        if (warning, hard_stop, previous)
+            != (
+                fields.loop_guard_warning,
+                fields.loop_guard_hard_stop,
+                auto_archive,
+            )
+        {
             self.require_policy_admin().await?;
         }
         let revision = sqlx::query_scalar("UPDATE boards SET project_id=$4,name=$5,instructions=$6,
             assigned_agent_attention=$7,loop_guard_warning_override=$8,loop_guard_hard_stop_override=$9,
-            revision=revision+1,updated_at=clock_timestamp() WHERE (organization_id,workspace_id,id)=($1,$2,$3) RETURNING revision")
+            auto_archive_completed_days_override=$10,revision=revision+1,updated_at=clock_timestamp() WHERE (organization_id,workspace_id,id)=($1,$2,$3) RETURNING revision")
             .bind(self.scope.organization_id).bind(self.scope.workspace_id).bind(board.id).bind(fields.project_id)
             .bind(fields.name.trim()).bind(&fields.instructions).bind(fields.attention)
-            .bind(fields.loop_guard_warning).bind(fields.loop_guard_hard_stop).fetch_one(&mut **self.tx).await?;
+            .bind(fields.loop_guard_warning).bind(fields.loop_guard_hard_stop).bind(auto_archive).fetch_one(&mut **self.tx).await?;
         self.event("board", board.id, revision, "board.updated", json!({}));
         Ok((board.id, revision))
     }
 
-    async fn require_policy_admin(&mut self) -> Result<()> {
+    pub(super) async fn require_policy_admin(&mut self) -> Result<()> {
         let account_id = self.actor.human.ok_or(AuthorityError::Denied)?;
         self.authz
             .workspace(
@@ -444,6 +460,15 @@ fn check_board(fields: &BoardFields) -> Result<()> {
     {
         return Err(KanbanError::Invalid(
             "Loop Guard overrides must be nonnegative",
+        ));
+    }
+    if fields
+        .auto_archive_completed_days_override
+        .flatten()
+        .is_some_and(|days| days < 0)
+    {
+        return Err(KanbanError::Invalid(
+            "Board auto-archive override must be nonnegative",
         ));
     }
     Ok(())

@@ -1,5 +1,7 @@
 mod attachments_http;
 mod http;
+mod organization;
+mod views_http;
 
 use std::{
     collections::BTreeSet,
@@ -25,13 +27,14 @@ use owlspace_server::{
         chat::{ChatDownload, ChatSource},
         store::{DownloadOptions, DownloadTarget, ObjectStore, Preview},
     },
+    jobs::JobRunner,
     kanban::{
         AgentMention, ArtifactChange, ArtifactTarget, AssignedAgentAttention, Assignment,
-        BoardChange, BoardFields, Caller, Card, CardAction, CardChange, CardFields, Category,
-        ColumnChange, ColumnFields, Command, CommentAttachment, CommentContent, CommentEdit,
-        CommentLinks, CommentTarget, CommentUpload, Committed, Follow, Kanban, KanbanError,
-        Location, NewCard, Notify, NotifyLimit, Retirement, Revision, Selection, WorkflowChanges,
-        WorkflowObserver, links::CardLinkScope,
+        BoardChange, BoardFields, Caller, Card, CardAction, CardChange, CardFields,
+        CardOrganization, Category, ColumnChange, ColumnFields, Command, CommentAttachment,
+        CommentContent, CommentEdit, CommentLinks, CommentTarget, CommentUpload, Committed, Follow,
+        Kanban, KanbanError, Location, NewCard, Notify, NotifyLimit, Retirement, Revision,
+        Selection, WorkflowChanges, WorkflowObserver, links::CardLinkScope,
     },
 };
 use owlspace_types::fleet::{
@@ -48,8 +51,10 @@ use crate::common::{
     auth::{BROWSER, PASSWORD, call, expect, login, secret},
 };
 
+#[derive(Clone)]
 struct Fixture {
     app: Router,
+    jobs: JobRunner,
     pool: PgPool,
     auth: AuthService,
     scope: WorkspaceScope,
@@ -109,6 +114,7 @@ async fn server_fixture_with_limits(
     (
         Fixture {
             app: built.router,
+            jobs: built.jobs.unwrap(),
             pool,
             auth: auth.get().unwrap().clone(),
             scope: WorkspaceScope {
@@ -245,6 +251,7 @@ impl Fixture {
         self.apply(
             caller,
             Command::CreateCard(NewCard {
+                organization: CardOrganization::default(),
                 source_channel_id: None,
                 source_message_id: None,
                 location,
@@ -425,6 +432,7 @@ async fn board_columns_and_card_numbers_are_revision_fenced() {
         Err(KanbanError::Revision { current: 2 })
     ));
     let stale_create = NewCard {
+        organization: CardOrganization::default(),
         source_channel_id: None,
         source_message_id: None,
         location: from,
@@ -660,11 +668,14 @@ async fn concurrent_work_claims_require_work_purpose_and_fence_every_exit() {
     assert_eq!(f.live_fence(card.id).await, None);
     let (reclaimed, new_fence) = f.claim(&review, winning).await;
     let mutate = || {
-        CardAction::Update(CardFields {
-            title: "Run progress".into(),
-            description: String::new(),
-            project_id: None,
-        })
+        CardAction::Update(
+            CardFields {
+                title: "Run progress".into(),
+                description: String::new(),
+                project_id: None,
+            }
+            .into(),
+        )
     };
     assert!(matches!(
         f.apply(
@@ -965,11 +976,14 @@ async fn blocking_gate_colleagues_and_read_only_assignees_get_distinct_authority
         .action(
             human(admin),
             &c,
-            CardAction::Update(CardFields {
-                title: "Waiting for decision".into(),
-                description: "Colleagues can still edit".into(),
-                project_id: None,
-            }),
+            CardAction::Update(
+                CardFields {
+                    title: "Waiting for decision".into(),
+                    description: "Colleagues can still edit".into(),
+                    project_id: None,
+                }
+                .into(),
+            ),
         )
         .await
         .unwrap()

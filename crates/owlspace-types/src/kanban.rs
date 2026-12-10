@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use uuid::Uuid;
 
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, ToSchema)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ColumnCategory {
     Backlog,
@@ -34,6 +34,13 @@ pub struct BoardFields {
     pub assigned_agent_attention: AssignedAgentAttention,
     pub loop_guard_warning_override: Option<i32>,
     pub loop_guard_hard_stop_override: Option<i32>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schema(value_type = Option<i32>, minimum = 0)]
+    pub auto_archive_completed_days_override: Option<Option<i32>>,
 }
 
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
@@ -140,6 +147,20 @@ pub struct Card {
     pub revision: i64,
     pub eligibility_generation: i64,
     pub execution_agent_id: Option<Uuid>,
+    pub priority: Priority,
+    #[schema(required = true)]
+    pub parent_card_id: Option<Uuid>,
+    #[schema(required = true)]
+    pub milestone_id: Option<Uuid>,
+    pub label_ids: Vec<Uuid>,
+    #[schema(required = true, format = DateTime)]
+    pub completed_at: Option<String>,
+    #[schema(required = true, format = DateTime)]
+    pub archived_at: Option<String>,
+    #[schema(format = DateTime)]
+    pub updated_at: String,
+    pub sub_cards_total: i64,
+    pub sub_cards_done: i64,
     #[serde(flatten)]
     pub fields: CardFields,
 }
@@ -171,6 +192,12 @@ pub struct CreateCard {
     pub position: i64,
     pub source_channel_id: Option<Uuid>,
     pub source_message_id: Option<Uuid>,
+    #[serde(default)]
+    pub priority: Priority,
+    pub parent_card_id: Option<Uuid>,
+    pub milestone_id: Option<Uuid>,
+    #[serde(default)]
+    pub label_ids: Vec<Uuid>,
     #[serde(flatten)]
     pub fields: CardFields,
 }
@@ -188,7 +215,7 @@ pub enum UpdateCard {
         #[serde(flatten)]
         revision: CardRevision,
         #[serde(flatten)]
-        fields: CardFields,
+        fields: CardPatch,
     },
     Archive {
         expected_revision: i64,
@@ -478,4 +505,291 @@ pub struct KanbanConflict {
     /// Present when the submitted revision is stale.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub current_revision: Option<i64>,
+}
+
+// Nullable patches distinguish omission, explicit null, and a value.
+#[allow(clippy::option_option)]
+fn present<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(deserializer).map(Some)
+}
+
+fn optional_value<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    T::deserialize(deserializer).map(Some)
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct CardPatch {
+    #[serde(
+        default,
+        deserialize_with = "optional_value",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schema(nullable = false)]
+    pub title: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "optional_value",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schema(nullable = false)]
+    pub description: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schema(value_type = Option<Uuid>)]
+    pub project_id: Option<Option<Uuid>>,
+    #[serde(
+        default,
+        deserialize_with = "optional_value",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schema(nullable = false)]
+    pub priority: Option<Priority>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schema(value_type = Option<Uuid>)]
+    pub parent_card_id: Option<Option<Uuid>>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schema(value_type = Option<Uuid>)]
+    pub milestone_id: Option<Option<Uuid>>,
+    #[serde(
+        default,
+        deserialize_with = "optional_value",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schema(nullable = false)]
+    pub label_ids: Option<Vec<Uuid>>,
+}
+
+macro_rules! kanban_enum {
+    ($name:ident, $default:ident $(, $other:ident)*) => {
+        #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+        #[serde(rename_all = "snake_case")]
+        pub enum $name {
+            #[default]
+            $default,
+            $($other),*
+        }
+    };
+}
+
+kanban_enum!(Priority, None, Low, Medium, High, Urgent);
+kanban_enum!(MilestoneStatus, Planned, Active, Completed, Cancelled);
+kanban_enum!(SavedViewVisibility, Shared, Personal);
+kanban_enum!(MilestoneMode, Any, None, Ids, Active);
+kanban_enum!(AssigneeMode, Any, None, Ids, Me);
+kanban_enum!(DependencyState, Any, Blocked, Clear);
+kanban_enum!(ViewLayout, Board, List);
+kanban_enum!(
+    ViewGroup, Column, None, Board, Category, Priority, Milestone
+);
+kanban_enum!(ViewSort, Position, Priority, UpdatedAt, CardNumber);
+kanban_enum!(SubCardsMode, Flat, HideSubCards, CollapseUnderParent);
+kanban_enum!(SavedViewDefaultSource, Builtin, Workspace, Personal);
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MilestoneFields {
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub status: MilestoneStatus,
+    #[schema(format = Date)]
+    pub target_date: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct Milestone {
+    pub id: Uuid,
+    #[serde(flatten)]
+    pub fields: MilestoneFields,
+    #[schema(required = true, format = DateTime)]
+    pub completed_at: Option<String>,
+    #[schema(required = true, format = DateTime)]
+    pub archived_at: Option<String>,
+    pub revision: i64,
+    #[schema(format = DateTime)]
+    pub created_at: String,
+    #[schema(format = DateTime)]
+    pub updated_at: String,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LabelFields {
+    pub name: String,
+    pub color: String,
+    #[serde(default)]
+    pub description: String,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct Label {
+    pub id: Uuid,
+    #[serde(flatten)]
+    pub fields: LabelFields,
+    #[schema(required = true, format = DateTime)]
+    pub archived_at: Option<String>,
+    pub revision: i64,
+    #[schema(format = DateTime)]
+    pub created_at: String,
+    #[schema(format = DateTime)]
+    pub updated_at: String,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+#[serde(untagged)]
+pub enum DefinitionMutation<T> {
+    Definition(T),
+    Receipt(DefinitionReceipt),
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DefinitionReceipt {
+    pub id: Uuid,
+    pub revision: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SavedViewDefinition {
+    pub filters: SavedViewFilters,
+    pub display: SavedViewDisplay,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct SavedViewFilters {
+    pub categories: Option<Vec<ColumnCategory>>,
+    pub priorities: Option<Vec<Priority>>,
+    pub label_ids: Option<Vec<Uuid>>,
+    pub milestone_mode: MilestoneMode,
+    pub milestone_ids: Vec<Uuid>,
+    pub assignee_mode: AssigneeMode,
+    pub assignee_ids: Vec<Uuid>,
+    pub has_open_gate: Option<bool>,
+    pub dependency_state: DependencyState,
+    pub include_archived: bool,
+    #[schema(minimum = 1)]
+    pub completed_within_days: Option<i32>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct SavedViewDisplay {
+    pub layout: ViewLayout,
+    pub group_by: ViewGroup,
+    pub sort_by: ViewSort,
+    pub sub_cards_mode: SubCardsMode,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CreateSavedView {
+    pub name: String,
+    pub board_id: Option<Uuid>,
+    #[serde(default)]
+    pub visibility: SavedViewVisibility,
+    pub definition: SavedViewDefinition,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct UpdateSavedView {
+    pub name: String,
+    pub definition: SavedViewDefinition,
+    pub expected_revision: i64,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct SavedView {
+    pub id: Uuid,
+    #[schema(required = true)]
+    pub board_id: Option<Uuid>,
+    pub name: String,
+    #[schema(required = true)]
+    pub owner_account_id: Option<Uuid>,
+    #[schema(required = true)]
+    pub created_by_account_id: Option<Uuid>,
+    #[schema(required = true)]
+    pub created_by_agent_id: Option<Uuid>,
+    pub definition: SavedViewDefinition,
+    pub revision: i64,
+    #[schema(format = DateTime)]
+    pub created_at: String,
+    #[schema(format = DateTime)]
+    pub updated_at: String,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct SavedViewDefault {
+    #[schema(required = true)]
+    pub board_id: Option<Uuid>,
+    pub source: SavedViewDefaultSource,
+    #[schema(required = true)]
+    pub view_id: Option<Uuid>,
+    pub definition: SavedViewDefinition,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SetSavedViewDefault {
+    pub view_id: Uuid,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schema(value_type = Option<Uuid>)]
+    pub expected_view_id: Option<Option<Uuid>>,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct SavedViewDefaultConflict {
+    pub code: String,
+    #[schema(required = true)]
+    pub current_view_id: Option<Uuid>,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct AutoArchivePolicy {
+    #[schema(required = true, minimum = 1)]
+    pub days: Option<i32>,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SetAutoArchivePolicy {
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    #[schema(required = true, minimum = 1)]
+    pub days: Option<i32>,
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    #[schema(required = true, minimum = 1)]
+    pub expected_days: Option<i32>,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct AutoArchivePolicyConflict {
+    pub code: String,
+    #[schema(required = true)]
+    pub current_days: Option<i32>,
 }

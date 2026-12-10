@@ -52,7 +52,10 @@ const mode = parseMode(process.argv.slice(2));
 const raw = await readFile(inputPath, "utf8");
 validateBrowserDocument(JSON.parse(raw));
 
-const ast = await openapiTS(pathToFileURL(inputPath), { alphabetize: true });
+const ast = await openapiTS(pathToFileURL(inputPath), {
+  alphabetize: true,
+  defaultNonNullable: false,
+});
 const generated = `/**\n * Generated from target/openapi/browser.json by openapi-typescript.\n * Do not edit by hand — run \`make contracts\`.\n */\n\n${astToString(ast).replaceAll("\r\n", "\n").trimStart()}`;
 
 const current = await readFile(outputPath, "utf8").catch(() => "");

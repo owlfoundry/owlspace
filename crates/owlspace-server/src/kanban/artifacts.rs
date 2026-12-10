@@ -10,7 +10,8 @@ use crate::{
 };
 
 use super::{
-    Caller, Kanban, KanbanError, Result, Revision, cards::find_card_for_write, links::CardReference,
+    Caller, Kanban, KanbanError, Result, Revision, cards::find_card_with_archived,
+    links::CardReference,
 };
 
 #[derive(Debug)]
@@ -70,7 +71,7 @@ impl Kanban<'_> {
         let actor = self
             .authorize_write(&mut tx, scope, caller, None, !removing)
             .await?;
-        let mut row = find_card_for_write(&mut tx, scope, card, removing).await?;
+        let mut row = find_card_with_archived(&mut tx, scope, card, removing).await?;
         Revision {
             id: row.id,
             expected: expected_revision,

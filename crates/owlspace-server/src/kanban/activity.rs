@@ -17,7 +17,7 @@ impl Operation<'_, '_> {
         &mut self,
         kind: &str,
         id: Uuid,
-        revision: i64,
+        revision: impl Into<Option<i64>>,
         event: &str,
         payload: Value,
     ) -> Uuid {
@@ -28,7 +28,7 @@ impl Operation<'_, '_> {
             event_type: event.into(),
             resource_kind: kind.into(),
             resource_id: id,
-            resource_revision: Some(revision),
+            resource_revision: revision.into(),
             actor_kind: self.actor.kind().into(),
             actor_id: self.actor.principal.or(self.actor.account),
             audit_event_id: None,
@@ -64,6 +64,13 @@ impl Operation<'_, '_> {
         if operation == "updated" {
             payload["content_changed"] =
                 json!(summary.get("title").is_some() || summary.get("description").is_some());
+            if let Some(parent) = summary.get("parent_card_id") {
+                payload["parent_card_id"] = parent.clone();
+            }
+        } else if let Some(parent) = card.parent_card_id
+            && (matches!(operation, "created" | "archived") || summary.get("location").is_some())
+        {
+            payload["parent_card_id"] = json!(parent);
         }
         let move_projection =
             (operation != "moved" && summary.get("location").is_some()).then(|| payload.clone());

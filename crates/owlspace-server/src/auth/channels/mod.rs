@@ -24,7 +24,7 @@ use crate::{
 };
 
 mod attachments;
-mod extract;
+use super::extract;
 mod read;
 mod write;
 

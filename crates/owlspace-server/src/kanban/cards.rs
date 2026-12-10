@@ -1,10 +1,15 @@
+use std::collections::BTreeSet;
+
 use serde_json::{Value, json};
 use sqlx::AssertSqlSafe;
+use time::OffsetDateTime;
 use uuid::Uuid;
 
+use crate::authority::{Authorizer, WorkspaceScope};
+
 use super::{
-    Category, KanbanError, Location, Operation, Result, Revision, boards::Column,
-    links::CardReference,
+    Actor, Category, KanbanError, Location, Operation, Result, Revision, boards::Column,
+    links::CardReference, workflow::LIVE_DEPENDENTS,
 };
 
 #[derive(Clone, Debug, sqlx::FromRow)]
@@ -23,6 +28,69 @@ pub struct Card {
     pub execution_agent_id: Option<Uuid>,
     pub execution_authorizer_account_id: Option<Uuid>,
     pub execution_authorizer_principal_id: Option<Uuid>,
+    pub priority: Priority,
+    pub parent_card_id: Option<Uuid>,
+    pub milestone_id: Option<Uuid>,
+    pub label_ids: Vec<Uuid>,
+    pub completed_at: Option<OffsetDateTime>,
+    pub archived_at: Option<OffsetDateTime>,
+    pub updated_at: OffsetDateTime,
+    pub sub_cards_total: i64,
+    pub sub_cards_done: i64,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, sqlx::Type)]
+#[serde(rename_all = "snake_case")]
+#[sqlx(type_name = "text", rename_all = "snake_case")]
+pub enum Priority {
+    #[default]
+    None,
+    Low,
+    Medium,
+    High,
+    Urgent,
+}
+
+impl Priority {
+    pub(super) const fn name(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+            Self::Urgent => "urgent",
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct CardOrganization {
+    pub priority: Priority,
+    pub parent_card_id: Option<Uuid>,
+    pub milestone_id: Option<Uuid>,
+    pub label_ids: Vec<Uuid>,
+}
+
+#[derive(Debug, Default)]
+pub struct CardUpdate {
+    pub title: Option<String>,
+    pub description: Option<String>,
+    pub project_id: Option<Option<Uuid>>,
+    pub priority: Option<Priority>,
+    pub parent_card_id: Option<Option<Uuid>>,
+    pub milestone_id: Option<Option<Uuid>>,
+    pub label_ids: Option<Vec<Uuid>>,
+}
+
+impl From<CardFields> for CardUpdate {
+    fn from(fields: CardFields) -> Self {
+        Self {
+            title: Some(fields.title),
+            description: Some(fields.description),
+            project_id: Some(fields.project_id),
+            ..Self::default()
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -36,6 +104,7 @@ pub struct NewCard {
     pub location: Location,
     pub position: i64,
     pub fields: CardFields,
+    pub organization: CardOrganization,
     pub source_channel_id: Option<Uuid>,
     pub source_message_id: Option<Uuid>,
 }
@@ -49,7 +118,7 @@ pub struct CardChange {
 }
 
 pub enum CardAction {
-    Update(CardFields),
+    Update(CardUpdate),
     Move {
         from: Location,
         to: Location,
@@ -100,12 +169,43 @@ pub(super) struct RelabeledCard {
     pub(super) previous_position: i64,
 }
 
+enum ArchiveReason {
+    Manual,
+    Auto {
+        completed_at: OffsetDateTime,
+        threshold_days: i32,
+    },
+}
+
+// The counts cover direct, non-archived children across all Boards, independent of filters.
+macro_rules! card_relationships {
+    () => {
+        "ARRAY(SELECT l.label_id FROM card_labels l
+            WHERE (l.organization_id,l.workspace_id,l.card_id)=(c.organization_id,c.workspace_id,c.id)
+            ORDER BY l.label_id) AS label_ids, counts.sub_cards_total, counts.sub_cards_done"
+    };
+}
+macro_rules! child_counts {
+    () => {
+        "CROSS JOIN LATERAL (
+            SELECT count(*) AS sub_cards_total,
+                   count(*) FILTER (WHERE child_column.category IN ('done','cancelled')) AS sub_cards_done
+            FROM cards child JOIN columns child_column
+              ON (child_column.organization_id,child_column.workspace_id,child_column.board_id,child_column.id)
+               = (child.organization_id,child.workspace_id,child.board_id,child.column_id)
+            WHERE (child.organization_id,child.workspace_id,child.parent_card_id)=(c.organization_id,c.workspace_id,c.id)
+              AND child.archived_at IS NULL
+        ) counts"
+    };
+}
+
 impl Operation<'_, '_> {
     pub(super) async fn create_card(&mut self, new: NewCard) -> Result<Card> {
         let NewCard {
             location,
             position,
             fields,
+            organization,
             source_channel_id,
             source_message_id,
         } = new;
@@ -118,6 +218,13 @@ impl Operation<'_, '_> {
         if column.category != Category::Backlog {
             return Err(KanbanError::Invalid("new Cards start in backlog"));
         }
+        let id = Uuid::new_v4();
+        self.validate_parent(id, organization.parent_card_id)
+            .await?;
+        self.validate_milestone(organization.milestone_id).await?;
+        let labels = organization.label_ids.into_iter().collect::<BTreeSet<_>>();
+        let labels: Vec<_> = labels.into_iter().collect();
+        self.validate_labels(&labels).await?;
         let number: i64 = sqlx::query_scalar(
             "UPDATE workspaces SET last_card_number=last_card_number+1
             WHERE (organization_id,id)=($1,$2) RETURNING last_card_number",
@@ -126,12 +233,13 @@ impl Operation<'_, '_> {
         .bind(self.scope.workspace_id)
         .fetch_one(&mut **self.tx)
         .await?;
-        let id = Uuid::new_v4();
-        sqlx::query("INSERT INTO cards (organization_id,workspace_id,id,board_id,column_id,project_id,card_number,title,description,position)
-            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)")
+        sqlx::query("INSERT INTO cards (organization_id,workspace_id,id,board_id,column_id,project_id,card_number,title,description,position,
+            priority,parent_card_id,milestone_id) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)")
             .bind(self.scope.organization_id).bind(self.scope.workspace_id).bind(id).bind(column.board_id).bind(column.id)
             .bind(fields.project_id).bind(number).bind(fields.title.trim()).bind(&fields.description).bind(position)
+            .bind(organization.priority).bind(organization.parent_card_id).bind(organization.milestone_id)
             .execute(&mut **self.tx).await?;
+        self.change_labels(id, &labels, &[]).await?;
         if let Some((channel, message)) = source {
             crate::channels::links::insert(
                 self.tx,
@@ -189,7 +297,7 @@ impl Operation<'_, '_> {
             CardAction::Move { from, to, position } => {
                 self.move_card(&mut card, from, to, position).await?;
             }
-            CardAction::Archive => self.archive_card(&mut card).await?,
+            CardAction::Archive => self.archive_card(&mut card, ArchiveReason::Manual).await?,
             CardAction::Reopen => self.reopen_card(&mut card).await?,
             CardAction::Assign(assignment) => self.assign_card(&mut card, assignment).await?,
             CardAction::ReplaceAssignees {
@@ -229,29 +337,154 @@ impl Operation<'_, '_> {
         Ok((card, claim, gate))
     }
 
-    async fn update_card(&mut self, card: &mut Card, fields: CardFields) -> Result<()> {
-        check_title(&fields.title)?;
-        self.project(fields.project_id).await?;
-        let mut fields_changed = serde_json::Map::new();
-        if card.title != fields.title.trim() {
-            fields_changed.insert("title".into(), json!({"changed": true}));
-            card.title = fields.title.trim().into();
+    async fn update_card(&mut self, card: &mut Card, fields: CardUpdate) -> Result<()> {
+        let mut diff = serde_json::Map::new();
+        if let Some(title) = fields.title {
+            check_title(&title)?;
+            if card.title != title.trim() {
+                diff.insert("title".into(), json!({"changed": true}));
+                card.title = title.trim().into();
+            }
         }
-        if card.description != fields.description {
-            fields_changed.insert("description".into(), json!({"changed": true}));
-            card.description = fields.description;
+        if let Some(description) = fields
+            .description
+            .filter(|value| *value != card.description)
+        {
+            diff.insert("description".into(), json!({"changed": true}));
+            card.description = description;
         }
-        if card.project_id != fields.project_id {
-            fields_changed.insert(
+        if let Some(project) = fields.project_id.filter(|value| *value != card.project_id) {
+            self.project(project).await?;
+            diff.insert(
                 "project_id".into(),
-                json!({"from": card.project_id, "to": fields.project_id}),
+                json!({"from": card.project_id, "to": project}),
             );
-            card.project_id = fields.project_id;
+            card.project_id = project;
         }
-        if !fields_changed.is_empty() {
+        if let Some(priority) = fields.priority.filter(|value| *value != card.priority) {
+            diff.insert(
+                "priority".into(),
+                json!({"from": card.priority, "to": priority}),
+            );
+            card.priority = priority;
+        }
+        if let Some(parent) = fields
+            .parent_card_id
+            .filter(|value| *value != card.parent_card_id)
+        {
+            self.validate_parent(card.id, parent).await?;
+            diff.insert(
+                "parent_card_id".into(),
+                json!({"from": card.parent_card_id, "to": parent}),
+            );
+            card.parent_card_id = parent;
+        }
+        if let Some(milestone) = fields
+            .milestone_id
+            .filter(|value| *value != card.milestone_id)
+        {
+            self.validate_milestone(milestone).await?;
+            diff.insert(
+                "milestone_id".into(),
+                json!({"from": card.milestone_id, "to": milestone}),
+            );
+            card.milestone_id = milestone;
+        }
+        if let Some(labels) = fields.label_ids {
+            let wanted: BTreeSet<_> = labels.into_iter().collect();
+            let current: BTreeSet<_> = card.label_ids.iter().copied().collect();
+            if wanted != current {
+                let added: Vec<_> = wanted.difference(&current).copied().collect();
+                let removed: Vec<_> = current.difference(&wanted).copied().collect();
+                self.validate_labels(&added).await?;
+                self.change_labels(card.id, &added, &removed).await?;
+                diff.insert(
+                    "label_ids".into(),
+                    json!({"added": added, "removed": removed}),
+                );
+                card.label_ids = wanted.into_iter().collect();
+            }
+        }
+        if !diff.is_empty() {
             self.save_card(card, false).await?;
-            self.activity(card, "updated", Value::Object(fields_changed))
-                .await?;
+            self.activity(card, "updated", Value::Object(diff)).await?;
+        }
+        Ok(())
+    }
+
+    // The Workspace lock serializes hierarchy changes. Only the first link has to be
+    // live: an archived ancestor still participates in cycle detection.
+    async fn validate_parent(&mut self, card: Uuid, parent: Option<Uuid>) -> Result<()> {
+        let Some(parent) = parent else { return Ok(()) };
+        if card == parent {
+            return Err(KanbanError::Invalid("a Card cannot be its own parent"));
+        }
+        let (found, cycle): (bool, bool) = sqlx::query_as(AssertSqlSafe(format!(
+            "WITH RECURSIVE ancestors AS (
+                SELECT c.id, c.parent_card_id FROM cards c {CARD_JOINS}
+                WHERE (c.organization_id,c.workspace_id,c.id)=($1,$2,$3) AND {LIVE_CARD}
+                UNION
+                SELECT c.id,c.parent_card_id FROM ancestors a JOIN cards c
+                ON (c.organization_id,c.workspace_id,c.id)=($1,$2,a.parent_card_id)
+             ) SELECT EXISTS (SELECT 1 FROM ancestors), EXISTS (SELECT 1 FROM ancestors WHERE id=$4)"
+        )))
+        .bind(self.scope.organization_id).bind(self.scope.workspace_id).bind(parent).bind(card)
+        .fetch_one(&mut **self.tx).await?;
+        if !found {
+            return Err(KanbanError::NotFound);
+        }
+        if cycle {
+            return Err(KanbanError::Invalid("Card parent would create a cycle"));
+        }
+        Ok(())
+    }
+
+    async fn validate_milestone(&mut self, milestone: Option<Uuid>) -> Result<()> {
+        if let Some(id) = milestone {
+            sqlx::query_scalar::<_, Uuid>(
+                "SELECT id FROM milestones
+                WHERE (organization_id,workspace_id,id)=($1,$2,$3) AND archived_at IS NULL",
+            )
+            .bind(self.scope.organization_id)
+            .bind(self.scope.workspace_id)
+            .bind(id)
+            .fetch_optional(&mut **self.tx)
+            .await?
+            .ok_or(KanbanError::NotFound)?;
+        }
+        Ok(())
+    }
+
+    async fn validate_labels(&mut self, added: &[Uuid]) -> Result<()> {
+        if !added.is_empty() {
+            let available: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM labels
+                WHERE (organization_id,workspace_id)=($1,$2) AND id=ANY($3) AND archived_at IS NULL")
+                .bind(self.scope.organization_id).bind(self.scope.workspace_id).bind(added)
+                .fetch_all(&mut **self.tx).await?;
+            if available.len() != added.len() {
+                return Err(KanbanError::NotFound);
+            }
+        }
+        Ok(())
+    }
+
+    async fn change_labels(&mut self, card: Uuid, added: &[Uuid], removed: &[Uuid]) -> Result<()> {
+        if !removed.is_empty() {
+            sqlx::query("DELETE FROM card_labels WHERE (organization_id,workspace_id,card_id)=($1,$2,$3) AND label_id=ANY($4)")
+                .bind(self.scope.organization_id).bind(self.scope.workspace_id).bind(card).bind(removed)
+                .execute(&mut **self.tx).await?;
+        }
+        if !added.is_empty() {
+            sqlx::query(
+                "INSERT INTO card_labels (organization_id,workspace_id,card_id,label_id)
+                SELECT $1,$2,$3,id FROM unnest($4::uuid[]) AS ids(id)",
+            )
+            .bind(self.scope.organization_id)
+            .bind(self.scope.workspace_id)
+            .bind(card)
+            .bind(added)
+            .execute(&mut **self.tx)
+            .await?;
         }
         Ok(())
     }
@@ -286,17 +519,26 @@ impl Operation<'_, '_> {
         self.move_workflow(card, target, position).await
     }
 
-    async fn archive_card(&mut self, card: &mut Card) -> Result<()> {
+    async fn archive_card(&mut self, card: &mut Card, reason: ArchiveReason) -> Result<()> {
         if self.has_live_dependents(card.id).await? {
             return Err(KanbanError::Invalid(
                 "Card remains a prerequisite of non-terminal work",
             ));
         }
-        card.revision = sqlx::query_scalar("UPDATE cards SET archived_at=clock_timestamp(),updated_at=clock_timestamp(),revision=revision+1
-            WHERE (organization_id,workspace_id,id)=($1,$2,$3) RETURNING revision")
+        (card.revision, card.archived_at, card.updated_at) = sqlx::query_as("UPDATE cards SET archived_at=clock_timestamp(),updated_at=clock_timestamp(),revision=revision+1
+            WHERE (organization_id,workspace_id,id)=($1,$2,$3) RETURNING revision, archived_at, updated_at")
             .bind(self.scope.organization_id).bind(self.scope.workspace_id).bind(card.id).fetch_one(&mut **self.tx).await?;
         self.bump_column(card.board_id, card.column_id).await?;
-        let mut summary = json!({"archived": true});
+        let mut summary = match reason {
+            ArchiveReason::Manual => json!({"archived": true}),
+            ArchiveReason::Auto {
+                completed_at,
+                threshold_days,
+            } => {
+                json!({"archived": true, "reason": "auto_archive", "completed_at": completed_at.format(&time::format_description::well_known::Rfc3339)
+                    .map_err(|_| KanbanError::Invalid("invalid completion timestamp"))?, "threshold_days": threshold_days})
+            }
+        };
         if card.category == Category::Active {
             summary["closed_claim_id"] = json!(self.close_claim(card.id, "card_archived").await?);
         }
@@ -312,15 +554,17 @@ impl Operation<'_, '_> {
     }
 
     pub(super) async fn save_card(&mut self, card: &mut Card, rotate: bool) -> Result<()> {
-        (card.revision, card.eligibility_generation) = sqlx::query_as("UPDATE cards
+        (card.revision, card.eligibility_generation, card.updated_at) = sqlx::query_as("UPDATE cards
             SET board_id=$4,column_id=$5,project_id=$6,title=$7,description=$8,position=$9,execution_agent_id=$10,
                 execution_authorizer_account_id=$11,execution_authorizer_principal_id=$12,
-                revision=revision+1,eligibility_generation=eligibility_generation+$13,updated_at=clock_timestamp()
-            WHERE (organization_id,workspace_id,id)=($1,$2,$3) RETURNING revision, eligibility_generation")
+                revision=revision+1,eligibility_generation=eligibility_generation+$13,updated_at=clock_timestamp(),
+                priority=$14,parent_card_id=$15,milestone_id=$16,completed_at=$17
+            WHERE (organization_id,workspace_id,id)=($1,$2,$3) RETURNING revision, eligibility_generation, updated_at")
             .bind(self.scope.organization_id).bind(self.scope.workspace_id).bind(card.id)
             .bind(card.board_id).bind(card.column_id).bind(card.project_id).bind(&card.title).bind(&card.description).bind(card.position)
             .bind(card.execution_agent_id).bind(card.execution_authorizer_account_id).bind(card.execution_authorizer_principal_id)
-            .bind(i64::from(rotate)).fetch_one(&mut **self.tx).await?;
+            .bind(i64::from(rotate)).bind(card.priority).bind(card.parent_card_id).bind(card.milestone_id)
+            .bind(card.completed_at).fetch_one(&mut **self.tx).await?;
         Ok(())
     }
 
@@ -333,7 +577,7 @@ impl Operation<'_, '_> {
             return Ok(next);
         }
         // The Workspace lock serializes the relabeling with other moves and appends.
-        let relabeled: Vec<RelabeledCard> = sqlx::query_as("WITH ranked AS (
+        let relabeled: Vec<RelabeledCard> = sqlx::query_as(concat!("WITH ranked AS (
             SELECT id, position AS previous_position, row_number() OVER (ORDER BY position,id) AS position FROM cards
             WHERE (organization_id,workspace_id,board_id,column_id)=($1,$2,$3,$4) AND archived_at IS NULL
         ), changed AS (
@@ -341,7 +585,7 @@ impl Operation<'_, '_> {
             FROM ranked r WHERE (c.organization_id,c.workspace_id,c.id)=($1,$2,r.id)
               AND c.position<>r.position
             RETURNING c.*, r.previous_position, $5::text AS category
-        ) SELECT * FROM changed ORDER BY position")
+        ) SELECT c.*, ", card_relationships!(), " FROM changed c ", child_counts!(), " ORDER BY position"))
             .bind(self.scope.organization_id).bind(self.scope.workspace_id).bind(target.board_id).bind(target.id)
             .bind(target.category).fetch_all(&mut **self.tx).await?;
         // The saturated last Card is always relabeled. Publish its and the other repairs after the primary event.
@@ -368,6 +612,15 @@ impl Operation<'_, '_> {
         card.column_id = target.id;
         card.category = target.category;
         card.position = position;
+        if !from.2.terminal() && target.category.terminal() && card.completed_at.is_none() {
+            card.completed_at = Some(
+                sqlx::query_scalar("SELECT clock_timestamp()")
+                    .fetch_one(&mut **self.tx)
+                    .await?,
+            );
+        } else if from.2.terminal() && target.category == Category::Backlog {
+            card.completed_at = None;
+        }
         self.save_card(card, rotate).await?;
         self.bump_column(from.0, from.1).await?;
         if (from.0, from.1) != (target.board_id, target.id) {
@@ -378,6 +631,47 @@ impl Operation<'_, '_> {
             "to": {"board_id": target.board_id, "column_id": target.id, "category": target.category.name(), "position": position}}),
         )
     }
+}
+
+pub(crate) fn auto_archive_predicate() -> String {
+    format!("w.status='active' AND {LIVE_CARD} AND k.category IN ('done','cancelled')
+        AND c.completed_at IS NOT NULL AND {ARCHIVE_THRESHOLD}>0
+        AND (SELECT clock_timestamp()) - c.completed_at >= make_interval(days => {ARCHIVE_THRESHOLD})
+        AND NOT {LIVE_DEPENDENTS}")
+}
+
+pub(crate) const ARCHIVE_THRESHOLD: &str =
+    "COALESCE(b.auto_archive_completed_days_override,w.auto_archive_completed_days)";
+pub(crate) const ARCHIVE_WORKSPACE_JOIN: &str =
+    "JOIN workspaces w ON (w.organization_id,w.id)=(c.organization_id,c.workspace_id)";
+
+// Called only after maintenance has admitted the Organization and locked the Workspace.
+pub(crate) async fn auto_archive_card(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    scope: WorkspaceScope,
+    id: Uuid,
+    authorizer: Authorizer,
+) -> Result<bool> {
+    let mut op = Operation::new(tx, scope, Actor::SYSTEM, authorizer);
+    op.lock_resources(&[], &[id]).await?;
+    let eligible = auto_archive_predicate();
+    let Some((completed_at, threshold_days)) = sqlx::query_as(AssertSqlSafe(format!(
+        "SELECT c.completed_at,{ARCHIVE_THRESHOLD} FROM cards c {CARD_JOINS} {ARCHIVE_WORKSPACE_JOIN}
+         WHERE (c.organization_id,c.workspace_id,c.id)=($1,$2,$3) AND {eligible}"
+    )))
+        .bind(scope.organization_id).bind(scope.workspace_id).bind(id).fetch_optional(&mut **op.tx).await?
+    else { return Ok(false) };
+    let mut card = op.card(id).await?;
+    op.archive_card(
+        &mut card,
+        ArchiveReason::Auto {
+            completed_at,
+            threshold_days,
+        },
+    )
+    .await?;
+    op.flush(None).await?;
+    Ok(true)
 }
 
 fn check_title(title: &str) -> Result<()> {
@@ -392,10 +686,10 @@ pub(crate) async fn find_card(
     scope: crate::authority::WorkspaceScope,
     reference: CardReference,
 ) -> Result<Card> {
-    find_card_for_write(db, scope, reference, false).await
+    find_card_with_archived(db, scope, reference, false).await
 }
 
-pub(super) async fn find_card_for_write(
+pub(crate) async fn find_card_with_archived(
     db: &mut sqlx::PgConnection,
     scope: crate::authority::WorkspaceScope,
     reference: CardReference,
@@ -450,28 +744,21 @@ pub(crate) async fn resolve_discussion_cards(
     Ok(Some(targets.into_iter().map(|row| row.0).collect()))
 }
 
-pub(crate) async fn board_cards(
-    db: &mut sqlx::PgConnection,
-    scope: crate::authority::WorkspaceScope,
-    board: Uuid,
-) -> Result<Vec<Card>> {
-    Ok(sqlx::query_as(AssertSqlSafe(format!(
-        "{CARD_SELECT} AND {LIVE_CARD} AND c.board_id = $3 ORDER BY k.position,k.id,c.position,c.id"
-    )))
-    .bind(scope.organization_id)
-    .bind(scope.workspace_id)
-    .bind(board)
-    .fetch_all(db)
-    .await?)
-}
-
 macro_rules! card_joins {
     () => { "JOIN columns k ON (k.organization_id,k.workspace_id,k.board_id,k.id) = (c.organization_id,c.workspace_id,c.board_id,c.column_id)
     JOIN boards b ON (b.organization_id,b.workspace_id,b.id) = (c.organization_id,c.workspace_id,c.board_id)" };
 }
 pub(crate) const CARD_JOINS: &str = card_joins!();
-const CARD_SELECT: &str = concat!("SELECT c.id,c.board_id,c.column_id,c.project_id,k.category,c.card_number,c.title,c.description,
-    c.position,c.revision,c.eligibility_generation,c.execution_agent_id,c.execution_authorizer_account_id,c.execution_authorizer_principal_id
-    FROM cards c ", card_joins!(), " WHERE (c.organization_id,c.workspace_id)=($1,$2)");
+macro_rules! card_projection {
+    () => { concat!("SELECT c.id,c.board_id,c.column_id,c.project_id,k.category,c.card_number,c.title,c.description,
+        c.position,c.revision,c.eligibility_generation,c.execution_agent_id,c.execution_authorizer_account_id,c.execution_authorizer_principal_id,
+        c.priority,c.parent_card_id,c.milestone_id,c.completed_at,c.archived_at,c.updated_at, ", card_relationships!(),
+        " FROM cards c ", card_joins!(), " ", child_counts!()) };
+}
+pub(super) const CARD_PROJECTION: &str = card_projection!();
+const CARD_SELECT: &str = concat!(
+    card_projection!(),
+    " WHERE (c.organization_id,c.workspace_id)=($1,$2)"
+);
 pub(crate) const LIVE_CARD: &str =
     "b.archived_at IS NULL AND c.archived_at IS NULL AND k.archived_at IS NULL";

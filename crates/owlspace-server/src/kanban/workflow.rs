@@ -512,20 +512,15 @@ impl Operation<'_, '_> {
     }
 
     async fn prerequisites_met(&mut self, card: Uuid, except: Option<Uuid>) -> Result<bool> {
-        Ok(sqlx::query_scalar("SELECT NOT EXISTS (SELECT 1 FROM card_dependencies d
-            JOIN cards c ON (c.organization_id,c.workspace_id,c.id)=(d.organization_id,d.workspace_id,d.prerequisite_id)
-            JOIN columns k ON (k.organization_id,k.workspace_id,k.board_id,k.id)=(c.organization_id,c.workspace_id,c.board_id,c.column_id)
-            WHERE (d.organization_id,d.workspace_id,d.card_id)=($1,$2,$3) AND d.prerequisite_id IS DISTINCT FROM $4
-            AND (c.archived_at IS NOT NULL OR k.category NOT IN ('done','cancelled')))")
+        Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT NOT EXISTS ({UNSATISFIED_PREREQUISITES}
+            AND (d.organization_id,d.workspace_id,d.card_id)=($1,$2,$3) AND d.prerequisite_id IS DISTINCT FROM $4)")))
             .bind(self.scope.organization_id).bind(self.scope.workspace_id).bind(card).bind(except).fetch_one(&mut **self.tx).await?)
     }
 
     pub(super) async fn has_live_dependents(&mut self, card: Uuid) -> Result<bool> {
-        Ok(sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM card_dependencies d
-            JOIN cards c ON (c.organization_id,c.workspace_id,c.id)=(d.organization_id,d.workspace_id,d.card_id)
-            JOIN columns k ON (k.organization_id,k.workspace_id,k.board_id,k.id)=(c.organization_id,c.workspace_id,c.board_id,c.column_id)
-            WHERE (d.organization_id,d.workspace_id,d.prerequisite_id)=($1,$2,$3) AND c.archived_at IS NULL
-            AND k.category NOT IN ('done','cancelled'))")
+        Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT EXISTS (SELECT 1 FROM cards c WHERE (c.organization_id,c.workspace_id,c.id)=($1,$2,$3) AND {LIVE_DEPENDENTS})"
+        )))
             .bind(self.scope.organization_id).bind(self.scope.workspace_id).bind(card).fetch_one(&mut **self.tx).await?)
     }
 
@@ -536,6 +531,20 @@ impl Operation<'_, '_> {
             .bind(self.scope.organization_id).bind(self.scope.workspace_id).bind(card).fetch_all(&mut **self.tx).await?)
     }
 }
+
+pub(super) const UNSATISFIED_PREREQUISITES: &str = "SELECT 1 FROM card_dependencies d
+    JOIN cards prerequisite ON (prerequisite.organization_id,prerequisite.workspace_id,prerequisite.id)=(d.organization_id,d.workspace_id,d.prerequisite_id)
+    JOIN columns pk ON (pk.organization_id,pk.workspace_id,pk.board_id,pk.id)=(prerequisite.organization_id,prerequisite.workspace_id,prerequisite.board_id,prerequisite.column_id)
+    WHERE (prerequisite.archived_at IS NOT NULL OR pk.category NOT IN ('done','cancelled'))";
+
+pub(super) const LIVE_DEPENDENTS: &str = "EXISTS (
+    SELECT 1 FROM card_dependencies d
+    JOIN cards child ON (child.organization_id,child.workspace_id,child.id)=(d.organization_id,d.workspace_id,d.card_id)
+    JOIN columns col ON (col.organization_id,col.workspace_id,col.board_id,col.id)
+        =(child.organization_id,child.workspace_id,child.board_id,child.column_id)
+    WHERE (d.organization_id,d.workspace_id,d.prerequisite_id)=(c.organization_id,c.workspace_id,c.id)
+      AND child.archived_at IS NULL AND col.category NOT IN ('done','cancelled')
+)";
 
 const fn ordinary_transition(from: Category, to: Category) -> bool {
     use Category::{Active, Backlog, Blocked, Cancelled, Done, Ready, Review};

@@ -4,6 +4,12 @@ PostgreSQL holds an append-only event log per Workspace. Allocate `seq` under th
 
 Replay reads after an opaque principal- and scope-bound cursor in sequence order, under current visibility. Return the scanned-through cursor even when no row was visible. Snapshots and starting cursors share a database snapshot; `cursor_expired` or an authority change requires a fresh authorized snapshot. Browser WS ticks carry view-invalidation hints only; clients recover from missed signals through reconnect, focus, and explicit refresh.
 
+## Card organization replay
+
+Card metadata changes append one `card.updated` event with the Card revision. Reparenting includes `parent_card_id: {from, to}` so clients can invalidate both parents' projections across Boards. Child creation, movement, and archival supply the parent ID when applicable. Priority, hierarchy, Milestone, and Label changes alone do not affect eligibility or ambient Card attention.
+
+Milestone and Label changes publish Workspace-anchored invalidations (`resource_kind = workspace`, `resource_id = workspace_id`) with `{kind, id, revision}`. Consumers refetch definitions under current Workspace read authority. Auto-archive emits `card.archived` with `actor_kind = system` and a null `actor_id`; `system` is an internal actor.
+
 ## Direct deterministic dispatch
 
 Subject to [Loop Guard](#loop-guard) admission, the Core reserves one direct `work` delivery for the selected [execution Agent](04-kanban-state-machine-and-handoffs.md#assignment-and-work-ownership) when a Card becomes eligible in `ready`, when it selects an execution Agent while eligible, or on authorized explicit dispatch. An explicit dispatch selects its target, adding the Agent to the assignees if needed under current assignment authority, and records the caller as authorizer. Reservation and claim check the current eligibility generation, dependencies, the recorded authorizer's Card and dispatch grants, and the target's work grants. Claiming the reservation atomically moves `ready -> active` and creates the `work_claim` and `run_fence`.
