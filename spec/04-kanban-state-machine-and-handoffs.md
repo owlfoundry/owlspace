@@ -42,6 +42,30 @@ The diagram shows category transitions; same-category moves support custom Colum
 
 Follow-up work after `done` normally uses a new linked Card. Reopening `done` or `cancelled` returns the Card to `backlog`; moving it to `ready` is a separate decision. Moving either `ready` or `review` to `active` requires a fresh work claim, the current Card `revision`, and satisfied dependencies. Authorized humans and Agents may claim; to request dispatch from `review`, move the Card to `ready` instead.
 
+## Card organization
+
+Priority is `none` (default), `low`, `medium`, `high`, or `urgent`. A Card may reference one parent (`parent_card_id`) across Boards within its Workspace. Attaching a parent requires a live Card. Under the Workspace lock, reject self-parenting and cycles by traversing the full ancestor chain, including archived ancestors. Archiving a parent preserves its children, their links, and their revisions. Hierarchy is organizational; only the dependency graph gates downstream work.
+
+`sub_cards_total` counts non-archived direct children across Boards, independent of query filters. `sub_cards_done` counts the subset in `done` or `cancelled`. Creating, reparenting, moving, or archiving a child can change these projections without writing the parent.
+
+A Card can reference one Workspace Milestone and any set of Workspace Labels. Milestones carry a name, description, optional target date, and status (`planned`, `active`, `completed`, or `cancelled`). Entering `completed` records completion time; remaining completed preserves it, and leaving clears it. Archival is independent of status. Labels carry a name, description, and six-digit hex color. Label names are case-insensitively unique per Workspace, including archived Labels.
+
+Archiving a Milestone or Label preserves existing Card attachments and prevents new ones. Card writes can keep or explicitly remove archived attachments. Priority, parent, Milestone, and Label edits alone neither rotate work eligibility nor wake an Agent. An effective metadata edit advances the Card revision and records one activity entry and replay event; a no-op changes neither.
+
+## Saved Views
+
+A Saved View stores typed Card filters and display settings in a Workspace; it may be anchored to one Board. A personal view is owned by a readable human account, including a Viewer. A shared view is readable by Workspace readers and editable by Workspace writers. Each anchor (the Workspace or one Board) resolves a personal default first, then its shared default, then the built-in view. Setting the shared default or deleting another creator's shared view requires Workspace policy authority.
+
+Categories and priorities match any supplied value; Labels match any supplied attachment. Milestone modes select any, no Milestone, explicit IDs, or a non-archived active Milestone. Assignee modes select any, no assignee, explicit IDs, or the current principal (`me`). A human without a local principal has no `me` matches; for an Agent, `me` is the Agent itself. Each `ids` mode requires a non-empty list of corresponding IDs, and other modes reject those IDs. A dependency is blocked if any prerequisite is unsatisfied by workflow rules. Terminal completion age restricts only `done` and `cancelled`.
+
+Display selects Board or list layout and groups by none, Board, Column, category, priority, or Milestone. Sort by ascending position or Card number, or descending priority or update time; Card ID breaks ties. Hiding sub-cards selects only roots. Collapsing retains all matching Cards: the client nests visible children under visible parents and displays other matching children at the root. The built-in view uses a Board layout grouped by Column and sorted by position, excludes archived Cards, includes terminal Cards completed within 14 days, and collapses sub-cards.
+
+## Terminal auto-archive
+
+A Card records `completed_at` on entering `done` or `cancelled`, including cancellation through a Blocking Gate, and clears it on reopen to `backlog`. Same-category moves and metadata edits preserve it. The Workspace sets a positive age in days or disables auto-archive. Each Board inherits, disables it, or uses a positive override.
+
+[Maintenance](08-storage-and-migrations.md#recovery-and-retention) archives only live terminal Cards that meet the effective age and have no non-archived, non-terminal dependent. `backlog` never auto-archives. The archive preserves completion time, hierarchy, and attachments. It advances the Card and Column revisions and records `archived` activity with the internal `system` actor, reason `auto_archive`, completion time, and effective threshold.
+
 ## Assignment and work ownership
 
 A Card can have multiple human and Agent assignees. A Card may designate one Agent assignee as its execution Agent (`execution_agent_id`), with a recorded `execution_authorizer_id`. Assignment alone creates no claim. When an explicit add introduces the sole Agent assignee and no execution Agent is set, the add selects that Agent. Otherwise, select or clear the execution Agent explicitly; removing the selected Agent clears the selection unless the same operation selects a replacement.

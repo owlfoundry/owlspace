@@ -6,8 +6,8 @@ use axum::{
 use url::Url;
 
 use super::{
-    Context, Result, Uuid, WorkspaceAction, dto, idempotency_key, parse_card_id, read::card_dto,
-    required_id,
+    ApiJson, Context, Result, Uuid, WorkspaceAction, dto, idempotency_key, parse_card_id,
+    read::card_dto, required_id,
 };
 use crate::{
     auth::AuthError,
@@ -20,7 +20,7 @@ use crate::{
 
 pub(super) async fn create_board(
     ctx: Context,
-    Json(body): Json<dto::BoardFields>,
+    ApiJson(body): ApiJson<dto::BoardFields>,
 ) -> Result<(StatusCode, Json<dto::ResourceRevision>)> {
     let committed = ctx.apply(Command::CreateBoard(board_fields(body))).await?;
     Ok((StatusCode::CREATED, revision_dto(&committed)))
@@ -28,7 +28,7 @@ pub(super) async fn create_board(
 
 pub(super) async fn update_board(
     ctx: Context,
-    Json(body): Json<dto::UpdateBoard>,
+    ApiJson(body): ApiJson<dto::UpdateBoard>,
 ) -> Result<Json<dto::ResourceRevision>> {
     let board = revision(required_id(ctx.path.board)?, body.expected_revision);
     let committed = ctx
@@ -101,7 +101,7 @@ pub(super) async fn retire_column(
 
 pub(super) async fn create_card(
     ctx: Context,
-    Json(body): Json<dto::CreateCard>,
+    ApiJson(body): ApiJson<dto::CreateCard>,
 ) -> Result<(StatusCode, Json<dto::CardMutation>)> {
     let location = location(
         required_id(ctx.path.board)?,
@@ -115,6 +115,12 @@ pub(super) async fn create_card(
             location,
             position: body.position,
             fields: card_fields(body.fields),
+            organization: kanban::CardOrganization {
+                priority: body.priority.into(),
+                parent_card_id: body.parent_card_id,
+                milestone_id: body.milestone_id,
+                label_ids: body.label_ids,
+            },
         }))
         .await?;
     if let Some(channel) = body.source_channel_id {
@@ -125,12 +131,21 @@ pub(super) async fn create_card(
 
 pub(super) async fn update_card(
     ctx: Context,
-    Json(body): Json<dto::UpdateCard>,
+    ApiJson(body): ApiJson<dto::UpdateCard>,
 ) -> Result<Json<dto::CardMutation>> {
     let (action, revision) = match body {
-        dto::UpdateCard::Update { revision, fields } => {
-            (CardAction::Update(card_fields(fields)), revision)
-        }
+        dto::UpdateCard::Update { revision, fields } => (
+            CardAction::Update(kanban::CardUpdate {
+                title: fields.title,
+                description: fields.description,
+                project_id: fields.project_id,
+                priority: fields.priority.map(Into::into),
+                parent_card_id: fields.parent_card_id,
+                milestone_id: fields.milestone_id,
+                label_ids: fields.label_ids,
+            }),
+            revision,
+        ),
         dto::UpdateCard::Archive { expected_revision } => {
             (CardAction::Archive, unfenced(expected_revision))
         }
@@ -431,7 +446,7 @@ pub(super) fn revision_dto(committed: &Committed) -> Json<dto::ResourceRevision>
 
 fn committed_card(committed: Committed) -> Result<dto::CardMutation> {
     if let Some(card) = committed.card {
-        return Ok(dto::CardMutation::Card(Box::new(card_dto(card))));
+        return Ok(dto::CardMutation::Card(Box::new(card_dto(card)?)));
     }
     Ok(dto::CardMutation::Receipt(dto::CardWriteReceipt {
         id: committed.id,
@@ -465,6 +480,7 @@ fn board_fields(body: dto::BoardFields) -> kanban::BoardFields {
         },
         loop_guard_warning: body.loop_guard_warning_override,
         loop_guard_hard_stop: body.loop_guard_hard_stop_override,
+        auto_archive_completed_days_override: body.auto_archive_completed_days_override,
     }
 }
 

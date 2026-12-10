@@ -5,7 +5,9 @@ use sqlx::PgConnection;
 use time::OffsetDateTime;
 
 use super::{
-    Context, Credential, Result, Uuid, WorkspaceAction, WorkspaceScope, dto, required_id, snapshot,
+    ApiQuery, Context, Credential, Result, Uuid, WorkspaceAction, WorkspaceScope, dto, required_id,
+    snapshot,
+    views::{CardDetailQuery, CardQuery},
 };
 use crate::{
     auth::AuthError,
@@ -26,7 +28,7 @@ async fn board_rows(
     board: Option<Uuid>,
 ) -> Result<Vec<dto::Board>> {
     let rows = sqlx::query_as("SELECT id,revision,name,project_id,instructions,assigned_agent_attention,
-        loop_guard_warning_override,loop_guard_hard_stop_override FROM boards
+        loop_guard_warning_override,loop_guard_hard_stop_override,auto_archive_completed_days_override FROM boards
         WHERE (organization_id,workspace_id)=($1,$2) AND archived_at IS NULL AND ($3::uuid IS NULL OR id=$3)
         ORDER BY created_at,id")
         .bind(scope.organization_id).bind(scope.workspace_id).bind(board).fetch_all(db).await?;
@@ -42,6 +44,7 @@ async fn board_rows(
                 attention,
                 loop_guard_warning_override,
                 loop_guard_hard_stop_override,
+                auto_archive_completed_days_override,
             )| dto::Board {
                 id,
                 revision,
@@ -57,6 +60,9 @@ async fn board_rows(
                     },
                     loop_guard_warning_override,
                     loop_guard_hard_stop_override,
+                    auto_archive_completed_days_override: Some(
+                        auto_archive_completed_days_override,
+                    ),
                 },
             },
         )
@@ -78,26 +84,10 @@ pub(super) async fn board(ctx: Context) -> Result<Response> {
     snapshot(tx, cursor, board).await
 }
 
-async fn require_board(db: &mut PgConnection, scope: WorkspaceScope, board: Uuid) -> Result<()> {
-    let found: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM boards WHERE
-        (organization_id,workspace_id,id)=($1,$2,$3) AND archived_at IS NULL)",
-    )
-    .bind(scope.organization_id)
-    .bind(scope.workspace_id)
-    .bind(board)
-    .fetch_one(db)
-    .await?;
-    if !found {
-        return Err(KanbanError::NotFound);
-    }
-    Ok(())
-}
-
 pub(super) async fn columns(ctx: Context) -> Result<Response> {
     let board = required_id(ctx.path.board)?;
     let (mut tx, cursor) = ctx.read(WorkspaceAction::Read).await?;
-    require_board(&mut tx, ctx.scope, board).await?;
+    kanban::views::require_board(&mut tx, ctx.scope, board).await?;
     let rows = sqlx::query_as("SELECT id,revision,category,name,instructions,position,is_default_for_category FROM columns
         WHERE (organization_id,workspace_id,board_id)=($1,$2,$3) AND archived_at IS NULL ORDER BY position,id")
         .bind(ctx.scope.organization_id).bind(ctx.scope.workspace_id).bind(board).fetch_all(&mut *tx).await?;
@@ -121,21 +111,30 @@ pub(super) async fn columns(ctx: Context) -> Result<Response> {
     snapshot(tx, cursor, columns).await
 }
 
-pub(super) async fn cards(ctx: Context) -> Result<Response> {
-    let board = required_id(ctx.path.board)?;
+pub(super) async fn cards(ctx: Context, ApiQuery(query): ApiQuery<CardQuery>) -> Result<Response> {
+    let query = query.parse()?;
     let (mut tx, cursor) = ctx.read(WorkspaceAction::Read).await?;
-    require_board(&mut tx, ctx.scope, board).await?;
-    let cards: Vec<_> = kanban::board_cards(&mut tx, ctx.scope, board)
+    let cards = kanban::Kanban::new(&ctx.auth)
+        .query_cards(&mut tx, ctx.scope, ctx.caller(), ctx.path.board, query)
         .await?
         .into_iter()
         .map(card_dto)
-        .collect();
+        .collect::<Result<Vec<_>>>()?;
     snapshot(tx, cursor, cards).await
 }
 
-pub(super) async fn card(ctx: Context) -> Result<Response> {
+pub(super) async fn card(
+    ctx: Context,
+    ApiQuery(query): ApiQuery<CardDetailQuery>,
+) -> Result<Response> {
     let (mut tx, cursor) = ctx.read(WorkspaceAction::Read).await?;
-    let row = kanban::find_card(&mut tx, ctx.scope, ctx.card_ref()?).await?;
+    let row = kanban::find_card_with_archived(
+        &mut tx,
+        ctx.scope,
+        ctx.card_ref()?,
+        query.include_archived,
+    )
+    .await?;
     let assignee_principal_ids = sqlx::query_scalar(
         "SELECT principal_id FROM card_assignees WHERE
         (organization_id,workspace_id,card_id)=($1,$2,$3) ORDER BY principal_id",
@@ -205,7 +204,7 @@ pub(super) async fn card(ctx: Context) -> Result<Response> {
         tx,
         cursor,
         dto::CardSnapshot {
-            card: card_dto(row),
+            card: card_dto(row)?,
             assignee_principal_ids,
             prerequisite_ids,
             blocking_gate: gate.map(|(id, reason)| dto::BlockingGate { id, reason }),
@@ -376,8 +375,8 @@ pub(in crate::auth) fn timestamp(at: OffsetDateTime) -> Result<String> {
     Ok(crate::auth::feed::timestamp(at)?)
 }
 
-pub(super) fn card_dto(card: kanban::Card) -> dto::Card {
-    dto::Card {
+pub(super) fn card_dto(card: kanban::Card) -> Result<dto::Card> {
+    Ok(dto::Card {
         id: card.id,
         card_number: card.card_number,
         board_id: card.board_id,
@@ -387,12 +386,21 @@ pub(super) fn card_dto(card: kanban::Card) -> dto::Card {
         revision: card.revision,
         eligibility_generation: card.eligibility_generation,
         execution_agent_id: card.execution_agent_id,
+        priority: card.priority.into(),
+        parent_card_id: card.parent_card_id,
+        milestone_id: card.milestone_id,
+        label_ids: card.label_ids,
+        completed_at: card.completed_at.map(timestamp).transpose()?,
+        archived_at: card.archived_at.map(timestamp).transpose()?,
+        updated_at: timestamp(card.updated_at)?,
+        sub_cards_total: card.sub_cards_total,
+        sub_cards_done: card.sub_cards_done,
         fields: dto::CardFields {
             title: card.title,
             description: card.description,
             project_id: card.project_id,
         },
-    }
+    })
 }
 
 pub(in crate::auth) const fn category_dto(category: kanban::Category) -> dto::ColumnCategory {

@@ -781,6 +781,59 @@ mod tests {
     }
 
     #[test]
+    fn saved_views_contract_uses_csv_lists_and_browser_only_policy_writes() {
+        for (surface, doc) in [
+            ("browser", browser_openapi_json()),
+            ("machine", machine_openapi_json()),
+        ] {
+            let browser = surface == "browser";
+            let prefix =
+                format!("/api/{surface}/v1/organizations/{{org}}/workspaces/{{workspace}}");
+            for path in ["/cards", "/boards/{board}/cards"] {
+                let get = &doc["paths"][format!("{prefix}{path}")]["get"];
+                let params = get["parameters"].as_array().unwrap();
+                for list in [
+                    "categories",
+                    "priorities",
+                    "label_ids",
+                    "milestone_ids",
+                    "assignee_ids",
+                ] {
+                    let param = params.iter().find(|p| p["name"] == list).unwrap();
+                    assert_eq!(param["in"], "query");
+                    assert_eq!(param["style"], "form");
+                    assert_eq!(param["explode"], false);
+                }
+                assert_eq!(
+                    get["responses"]["200"]["headers"]
+                        .get("x-owlspace-replay-cursor")
+                        .is_some(),
+                    browser
+                );
+            }
+            for owner in ["personal", "workspace"] {
+                let path = doc["paths"].get(format!("{prefix}/saved-view-defaults/{owner}"));
+                assert_eq!(path.is_some(), browser);
+                if let Some(path) = path {
+                    assert!(path.get("put").is_some() && path.get("delete").is_some());
+                }
+            }
+            let policy = &doc["paths"][format!("{prefix}/auto-archive-policy")];
+            assert!(policy.get("get").is_some());
+            assert_eq!(policy.get("put").is_some(), browser);
+            let schemas = &doc["components"]["schemas"];
+            for name in [
+                "SavedViewDefinition",
+                "SavedViewFilters",
+                "SavedViewDisplay",
+                "DefinitionReceipt",
+            ] {
+                assert_eq!(schemas[name]["additionalProperties"], false);
+            }
+        }
+    }
+
+    #[test]
     fn kanban_attachment_write_conflicts_include_workflow_and_file_errors() {
         for (surface, doc) in [
             ("browser", browser_openapi_json()),

@@ -1,6 +1,6 @@
 # 02. Domain and crate boundaries
 
-Every Workspace belongs to an immutable `Organization` (`organization_id NOT NULL`). Resolve the owning Workspace ID before authorizing any Workspace-scoped operation; resolve the Organization ID for administrative, Machine-ownership, and usage-rollup operations. An Organization owns Organization membership and enrolled Machine registrations (`machines`); a Workspace owns Workspace membership, explicit Machine bindings (`workspace_machines`), Agent registrations, Boards, Cards, Channels, files, schedules, event triggers, and events.
+Every Workspace belongs to an immutable `Organization` (`organization_id NOT NULL`). Resolve the owning Workspace ID before authorizing any Workspace-scoped operation; resolve the Organization ID for administrative, Machine-ownership, and usage-rollup operations. An Organization owns Organization membership and enrolled Machine registrations (`machines`); a Workspace owns Workspace membership, explicit Machine bindings (`workspace_machines`), Agent registrations, Boards, Cards, Milestones, Labels, Saved Views, Channels, files, schedules, event triggers, and events.
 
 | Product scope     | Durable shape                                                                                                                                                                                                                        |
 | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -28,14 +28,16 @@ flowchart TD
     C --> D["Card"]
 ```
 
-| Domain             | Owns                                                                                                                                |
-| ------------------ | ----------------------------------------------------------------------------------------------------------------------------------- |
-| Identity and fleet | Accounts, Organizations, org membership, both principal kinds, Groups, resource grants, Machine scheduling grants, and fleet        |
-| Work               | Boards, Columns, instructions, Card revisions, dependencies, claims, gates, comments, following, and activity                       |
-| Delivery           | Event replay, schedules and event triggers with their runs, wakeup reservation, Loop Guard, the native Inbox, and outbound delivery |
-| Files              | Paths, versions, publication, storage accounting, and payload reclamation                                                           |
+| Domain             | Owns                                                                                                                                     |
+| ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| Identity and fleet | Accounts, Organizations, org membership, both principal kinds, Groups, resource grants, Machine scheduling grants, and fleet             |
+| Work               | Boards, Columns, instructions, Cards and dependencies, Milestones, Labels, Saved Views, claims, gates, comments, following, and activity |
+| Delivery           | Event replay, schedules and event triggers with their runs, wakeup reservation, Loop Guard, the native Inbox, and outbound delivery      |
+| Files              | Paths, versions, publication, storage accounting, and payload reclamation                                                                |
 
 One permission evaluator governs both Member and Agent principals, while Group-to-Machine dispatch and outbound resource permissions remain separate checks. The Core enforces both planes; the Gateway transports envelopes only. Workspace, Board, Column, Channel, Machine, and Agent records can carry Markdown `instructions` that guide coordination without granting authority or altering workflow semantics. [Schedules and event triggers](05-event-bus-wakeup-and-loop-guard.md#schedules-and-event-triggers) hand prompts or instructions to explicitly selected Agents.
+
+[Card organization](04-kanban-state-machine-and-handoffs.md#card-organization) relates work across Boards within a Workspace. Saved Views select and present that work under current Workspace authority. An account can own a personal Saved View without owning a local Member identity. Local projects remain Machine-directory routing metadata.
 
 ## Channels and Agent DMs
 

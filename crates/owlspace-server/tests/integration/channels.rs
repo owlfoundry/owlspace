@@ -1329,6 +1329,7 @@ impl Fixture {
                 self.scope,
                 kanban::Caller::Human(human(account)),
                 kanban::Command::CreateCard(NewCard {
+                    organization: kanban::CardOrganization::default(),
                     location: Location {
                         board: revision(board, board_revision),
                         column: revision(column, column_revision),

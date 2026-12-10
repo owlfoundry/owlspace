@@ -11,7 +11,12 @@ use sqlx::PgPool;
 use thiserror::Error;
 use time::{Duration, OffsetDateTime};
 
-use crate::{auth::AuthService, authority::WorkspaceScope, files::SpaceFiles};
+use crate::{
+    auth::AuthService,
+    authority::{Authority, WorkspaceScope},
+    files::SpaceFiles,
+    kanban::KanbanError,
+};
 pub(crate) use carriers::{GatewayClient, LOCAL_GATEWAY_URL};
 use owlspace_types::BrowserWsHint;
 
@@ -60,6 +65,9 @@ pub enum JobError {
     /// Core or hook storage failed.
     #[error("job database operation failed")]
     Database(#[from] sqlx::Error),
+    /// Terminal Card auto-archive failed.
+    #[error("terminal Card auto-archive failed")]
+    AutoArchive(#[from] KanbanError),
     /// The hook could not complete work for a non-database reason.
     #[error("job hook failed")]
     HookFailed,
@@ -85,6 +93,7 @@ pub trait MaintenanceHook: Send + Sync + 'static {
 #[derive(Clone)]
 pub struct JobRunner {
     pool: PgPool,
+    authority: Authority,
     carrier_gateway: Option<GatewayClient>,
     files: Option<SpaceFiles>,
     due_hooks: Arc<[Arc<dyn DueJobHook>]>,
@@ -94,12 +103,14 @@ pub struct JobRunner {
 impl JobRunner {
     pub(crate) fn new(
         pool: PgPool,
+        authority: Authority,
         carrier_gateway: Option<GatewayClient>,
         due_hooks: Vec<Arc<dyn DueJobHook>>,
         maintenance_hooks: Vec<Arc<dyn MaintenanceHook>>,
     ) -> Self {
         Self {
             pool,
+            authority,
             carrier_gateway,
             files: None,
             due_hooks: due_hooks.into(),
@@ -226,6 +237,9 @@ impl JobRunner {
         let batch = batch_size(max_batch_size)?;
         let mut processed = maintenance::backfill_general(&self.pool).await?;
         processed = processed.saturating_add(maintenance::prune(&self.pool, batch).await?);
+        processed = processed.saturating_add(
+            maintenance::archive_terminal(&self.pool, &self.authority, batch).await?,
+        );
         if let Some(files) = &self.files {
             processed = processed.saturating_add(maintenance::files(files).await);
         }

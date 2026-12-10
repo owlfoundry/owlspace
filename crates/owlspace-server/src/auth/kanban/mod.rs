@@ -14,6 +14,7 @@ use uuid::Uuid;
 
 use super::{
     AuthError, AuthService,
+    extract::{ApiJson, ApiQuery, invalid_request},
     feed::{self, Feed},
     files::{Credential, DownloadSigner, Surface},
     fleet::agents::AGENT_PREFIX,
@@ -25,7 +26,9 @@ use crate::{
 };
 
 mod attachments;
+mod organization;
 pub(super) mod read;
+mod views;
 mod write;
 
 const WORKSPACE: &str = "/organizations/{org}/workspaces/{workspace}";
@@ -55,7 +58,10 @@ pub(super) fn routes(
             "/boards/{board}/cards",
             get(read::cards).post(write::create_card),
         )
+        .route("/cards", get(read::cards))
         .route("/cards/{card}", get(read::card).patch(write::update_card))
+        .merge(organization::routes(surface))
+        .merge(views::routes(surface))
         .route("/cards/{card}/moves", post(write::move_card))
         .route("/cards/{card}/claims", post(write::claim_card))
         .route("/cards/{card}/assignees", put(write::replace_assignees))
@@ -138,7 +144,7 @@ impl FromRequestParts<AuthService> for Context {
             .map_err(IntoResponse::into_response)?;
         let Path(path) = Path::<RoutePath>::from_request_parts(parts, auth)
             .await
-            .map_err(IntoResponse::into_response)?;
+            .map_err(|error| invalid_request(error.status(), error.body_text()))?;
         let scope = WorkspaceScope {
             organization_id: path.org,
             workspace_id: path.workspace,
@@ -276,6 +282,27 @@ impl IntoResponse for KanbanError {
                     message: Some(self.to_string()),
                     current_revision: Some(current),
                 }),
+            )
+                .into_response(),
+            Self::PolicyConflict { current } => (
+                StatusCode::CONFLICT,
+                Json(dto::AutoArchivePolicyConflict {
+                    code: "stale_auto_archive_policy".into(),
+                    current_days: current,
+                }),
+            )
+                .into_response(),
+            Self::ViewDefaultConflict { current } => (
+                StatusCode::CONFLICT,
+                Json(dto::SavedViewDefaultConflict {
+                    code: "stale_saved_view_default".into(),
+                    current_view_id: current,
+                }),
+            )
+                .into_response(),
+            Self::LabelNameTaken => (
+                StatusCode::CONFLICT,
+                Json(serde_json::json!({"code": "label_name_taken"})),
             )
                 .into_response(),
             Self::RunFence | Self::GateFence => (

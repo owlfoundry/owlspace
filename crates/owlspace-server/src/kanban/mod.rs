@@ -23,6 +23,8 @@ mod boards;
 mod cards;
 mod comments;
 pub mod links;
+pub(crate) mod organization;
+pub(crate) mod views;
 mod workflow;
 
 pub(crate) use artifacts::artifact_rows;
@@ -32,8 +34,14 @@ pub use attention::{Follow, Notify, NotifyLimit, NotifyResult};
 pub use boards::{
     AssignedAgentAttention, BoardChange, BoardFields, ColumnChange, ColumnFields, Retirement,
 };
-pub use cards::{Assignment, Card, CardAction, CardChange, CardFields, NewCard, Selection};
-pub(crate) use cards::{CARD_JOINS, LIVE_CARD, board_cards, find_card, resolve_discussion_cards};
+pub(crate) use cards::{
+    ARCHIVE_WORKSPACE_JOIN, CARD_JOINS, LIVE_CARD, auto_archive_card, auto_archive_predicate,
+    find_card, find_card_with_archived, resolve_discussion_cards,
+};
+pub use cards::{
+    Assignment, Card, CardAction, CardChange, CardFields, CardOrganization, CardUpdate, NewCard,
+    Priority, Selection,
+};
 pub use comments::{
     AgentMention, Comment, CommentAttachment, CommentAttachmentInfo, CommentContent, CommentEdit,
     CommentLink, CommentLinks, CommentTarget, CommentUpload,
@@ -41,6 +49,10 @@ pub use comments::{
 pub(crate) use comments::{
     attachment_rows, comment_link_rows, comment_rows, comment_upload_prefix,
     file_error as comment_file_error,
+};
+pub use organization::{
+    DefinitionChange, DefinitionMutation, Label, LabelFields, Milestone, MilestoneFields,
+    MilestoneStatus, MutationReceipt,
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -53,6 +65,12 @@ pub enum KanbanError {
     NotFound,
     #[error("stale revision (current: {current})")]
     Revision { current: i64 },
+    #[error("auto-archive policy has changed")]
+    PolicyConflict { current: Option<i32> },
+    #[error("saved view default has changed")]
+    ViewDefaultConflict { current: Option<Uuid> },
+    #[error("label name already exists")]
+    LabelNameTaken,
     #[error("stale or mismatched work fence")]
     RunFence,
     #[error("stale or mismatched blocking gate")]
@@ -94,7 +112,7 @@ impl Category {
         matches!(self, Self::Done | Self::Cancelled)
     }
 
-    const fn name(self) -> &'static str {
+    pub(crate) const fn name(self) -> &'static str {
         match self {
             Self::Backlog => "backlog",
             Self::Ready => "ready",
@@ -106,6 +124,25 @@ impl Category {
         }
     }
 }
+
+macro_rules! dto_enum {
+    ($wire:ident, $domain:ident: $($variant:ident),+ $(,)?) => {
+        impl From<owlspace_types::kanban::$wire> for $domain {
+            fn from(value: owlspace_types::kanban::$wire) -> Self {
+                match value { $(owlspace_types::kanban::$wire::$variant => Self::$variant),+ }
+            }
+        }
+        impl From<$domain> for owlspace_types::kanban::$wire {
+            fn from(value: $domain) -> Self {
+                match value { $($domain::$variant => Self::$variant),+ }
+            }
+        }
+    };
+}
+
+dto_enum!(ColumnCategory, Category: Backlog, Ready, Active, Review, Blocked, Done, Cancelled);
+dto_enum!(Priority, Priority: None, Low, Medium, High, Urgent);
+dto_enum!(MilestoneStatus, MilestoneStatus: Planned, Active, Completed, Cancelled);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 pub struct Revision {
@@ -278,21 +315,8 @@ impl<'a> Kanban<'a> {
         let actor = self
             .authorize_mutation(&mut tx, scope, caller, Some(&command))
             .await?;
-        let card_read = if matches!(command, Command::CreateCard(_) | Command::Card(_)) {
-            match self
-                .resolve_actor(&mut tx, scope, caller, WorkspaceAction::Read)
-                .await
-            {
-                Ok(_) => true,
-                Err(
-                    KanbanError::Authority(AuthorityError::Denied)
-                    | KanbanError::Credential(AuthError::Authority(AuthorityError::Denied)),
-                ) => false,
-                Err(err) => return Err(err),
-            }
-        } else {
-            false
-        };
+        let card_read = matches!(command, Command::CreateCard(_) | Command::Card(_))
+            && self.can_read(&mut tx, scope, caller).await?;
         if let Command::CreateCard(new) = &command {
             match (new.source_channel_id, new.source_message_id) {
                 (None, None) => (),
@@ -370,8 +394,26 @@ impl<'a> Kanban<'a> {
         command: Option<&Command>,
         check_org_write: bool,
     ) -> Result<Actor> {
-        let authority = self.auth.authority();
-        let action = WorkspaceAction::Write;
+        self.authorize_locked(
+            tx,
+            scope,
+            caller,
+            WorkspaceAction::Write,
+            command,
+            check_org_write,
+        )
+        .await
+    }
+
+    async fn authorize_locked(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        scope: WorkspaceScope,
+        caller: Caller<'_>,
+        action: WorkspaceAction,
+        command: Option<&Command>,
+        check_org_write: bool,
+    ) -> Result<Actor> {
         let owner = match caller {
             Caller::Human(human) => human.account_id,
             Caller::Session(session) => session.account_id(),
@@ -409,7 +451,9 @@ impl<'a> Kanban<'a> {
         };
         lock_accounts(tx, &accounts).await?;
         let admission = if check_org_write {
-            authority
+            self.resolve_actor(tx, scope, caller, action).await?;
+            self.auth
+                .authority()
                 .check_write_access(tx, scope.organization_id)
                 .await
         } else {
@@ -422,6 +466,25 @@ impl<'a> Kanban<'a> {
             return Err(KanbanError::NotFound);
         }
         Ok(actor)
+    }
+
+    async fn can_read(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        scope: WorkspaceScope,
+        caller: Caller<'_>,
+    ) -> Result<bool> {
+        match self
+            .resolve_actor(tx, scope, caller, WorkspaceAction::Read)
+            .await
+        {
+            Ok(_) => Ok(true),
+            Err(
+                KanbanError::Authority(AuthorityError::Denied)
+                | KanbanError::Credential(AuthError::Authority(AuthorityError::Denied)),
+            ) => Ok(false),
+            Err(err) => Err(err),
+        }
     }
 
     async fn resolve_actor(
@@ -447,6 +510,7 @@ impl<'a> Kanban<'a> {
             Caller::Agent(bearer) => {
                 let agent = self.auth.agent_identity(tx, bearer, scope, action).await?;
                 Actor {
+                    kind: ActorKind::Agent,
                     account: None,
                     principal: Some(agent.principal_id),
                     human: None,
@@ -477,11 +541,22 @@ impl<'a> Kanban<'a> {
         scope: WorkspaceScope,
         actor: Actor,
     ) -> Operation<'op, 'tx> {
-        Operation {
+        Operation::new(tx, scope, actor, self.auth.authority().authorizer())
+    }
+}
+
+impl<'op, 'tx> Operation<'op, 'tx> {
+    fn new(
+        tx: &'op mut Transaction<'tx, Postgres>,
+        scope: WorkspaceScope,
+        actor: Actor,
+        authz: crate::authority::Authorizer,
+    ) -> Self {
+        Self {
             tx,
             scope,
             actor,
-            authz: self.auth.authority().authorizer(),
+            authz,
             source: Uuid::new_v4(),
             events: Vec::new(),
             notices: Vec::new(),
@@ -494,15 +569,31 @@ impl<'a> Kanban<'a> {
 }
 
 #[derive(Clone, Copy)]
+enum ActorKind {
+    Member,
+    Agent,
+    System,
+}
+
+#[derive(Clone, Copy)]
 struct Actor {
+    kind: ActorKind,
     account: Option<Uuid>,
     principal: Option<Uuid>,
     human: Option<Uuid>,
 }
 
 impl Actor {
+    const SYSTEM: Self = Self {
+        kind: ActorKind::System,
+        account: None,
+        principal: None,
+        human: None,
+    };
+
     const fn from_human(human: crate::authority::AuthorizedHuman) -> Self {
         Self {
+            kind: ActorKind::Member,
             account: if human.principal_id.is_none() {
                 Some(human.account_id)
             } else {
@@ -514,15 +605,16 @@ impl Actor {
     }
 
     const fn kind(self) -> &'static str {
-        if self.human.is_some() {
-            "member"
-        } else {
-            "agent"
+        match self.kind {
+            ActorKind::Member => "member",
+            ActorKind::Agent => "agent",
+            ActorKind::System => "system",
         }
     }
 
     fn agent(self) -> Option<Uuid> {
-        self.principal.filter(|_| self.human.is_none())
+        self.principal
+            .filter(|_| matches!(self.kind, ActorKind::Agent))
     }
 }
 

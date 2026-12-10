@@ -693,11 +693,45 @@ async fn card_creation_and_snapshots_filter_discussion_provenance() {
             .unwrap();
         json!({"column_id":backlog["id"], "expected_board_revision":1, "expected_column_revision":backlog["revision"], "position":0, "title":"From message"})
     };
+    let parent = f
+        .send(
+            owner_auth,
+            Method::POST,
+            &cards,
+            payload(
+                &f.send(owner_auth, Method::GET, &columns, Value::Null, S::OK)
+                    .await,
+            ),
+            S::CREATED,
+        )
+        .await;
+    let milestone = f
+        .send(
+            owner_auth,
+            Method::POST,
+            &format!("{b}/milestones"),
+            json!({"name":"Goals"}),
+            S::CREATED,
+        )
+        .await;
+    let label = f
+        .send(
+            owner_auth,
+            Method::POST,
+            &format!("{b}/labels"),
+            json!({"name":"Discussion", "color":"#0000ca"}),
+            S::CREATED,
+        )
+        .await;
     let mut card_body = payload(
         &f.send(owner_auth, Method::GET, &columns, Value::Null, S::OK)
             .await,
     );
     card_body["source_channel_id"] = json!(private);
+    card_body["parent_card_id"] = parent["id"].clone();
+    card_body["milestone_id"] = milestone["id"].clone();
+    card_body["label_ids"] = json!([label["id"]]);
+    card_body["priority"] = json!("high");
     f.send(
         owner_auth,
         Method::POST,
@@ -727,6 +761,10 @@ async fn card_creation_and_snapshots_filter_discussion_provenance() {
         present["source_channel_message"],
         json!({"channel_id":private,"message_id":message})
     );
+    assert_eq!(present["parent_card_id"], parent["id"]);
+    assert_eq!(present["milestone_id"], milestone["id"]);
+    assert_eq!(present["label_ids"], json!([label["id"]]));
+    assert_eq!(present["priority"], "high");
     assert_eq!(
         present["linked_discussions"][0]["channel_name"],
         "Secret planning"

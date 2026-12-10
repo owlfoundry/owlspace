@@ -436,6 +436,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/auto-archive-policy": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_auto_archive_policy"];
+        put: operations["set_auto_archive_policy"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/browser/v1/organizations/{org}/workspaces/{workspace}/boards": {
         parameters: {
             query?: never;
@@ -514,6 +530,22 @@ export interface paths {
         options?: never;
         head?: never;
         patch: operations["update_column"];
+        trace?: never;
+    };
+    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/cards": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_workspace_cards"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/api/browser/v1/organizations/{org}/workspaces/{workspace}/cards/{card}": {
@@ -1124,6 +1156,38 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/labels": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_labels"];
+        put?: never;
+        post: operations["create_label"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/labels/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_label"];
+        put?: never;
+        post?: never;
+        delete: operations["archive_label"];
+        options?: never;
+        head?: never;
+        patch: operations["update_label"];
+        trace?: never;
+    };
     "/api/browser/v1/organizations/{org}/workspaces/{workspace}/machines/{machine}": {
         parameters: {
             query?: never;
@@ -1252,6 +1316,38 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/milestones": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_milestones"];
+        put?: never;
+        post: operations["create_milestone"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/milestones/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_milestone"];
+        put?: never;
+        post?: never;
+        delete: operations["archive_milestone"];
+        options?: never;
+        head?: never;
+        patch: operations["update_milestone"];
+        trace?: never;
+    };
     "/api/browser/v1/organizations/{org}/workspaces/{workspace}/projects": {
         parameters: {
             query?: never;
@@ -1282,6 +1378,86 @@ export interface paths {
         options?: never;
         head?: never;
         patch?: never;
+        trace?: never;
+    };
+    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/saved-view-defaults": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_saved_view_default"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/saved-view-defaults/personal": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put: operations["set_personal_saved_view_default"];
+        post?: never;
+        delete: operations["clear_personal_saved_view_default"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/saved-view-defaults/workspace": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put: operations["set_workspace_saved_view_default"];
+        post?: never;
+        delete: operations["clear_workspace_saved_view_default"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/saved-views": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_saved_views"];
+        put?: never;
+        post: operations["create_saved_view"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/saved-views/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_saved_view"];
+        put?: never;
+        post?: never;
+        delete: operations["delete_saved_view"];
+        options?: never;
+        head?: never;
+        patch: operations["update_saved_view"];
         trace?: never;
     };
     "/api/browser/v1/organizations/{org}/workspaces/{workspace}/space-files": {
@@ -1604,6 +1780,8 @@ export interface components {
         };
         /** @enum {string} */
         AssignedAgentAttention: "only_mention" | "all";
+        /** @enum {string} */
+        AssigneeMode: "any" | "none" | "ids" | "me";
         Attachment: components["schemas"]["AttachmentOwner"] & {
             available: boolean;
             content_type: string;
@@ -1638,6 +1816,15 @@ export interface components {
             code: string;
             message?: string | null;
         };
+        AutoArchivePolicy: {
+            /** Format: int32 */
+            days: number | null;
+        };
+        AutoArchivePolicyConflict: {
+            code: string;
+            /** Format: int32 */
+            current_days: number | null;
+        };
         BlockingGate: {
             /** Format: uuid */
             id: string;
@@ -1651,6 +1838,8 @@ export interface components {
         };
         BoardFields: {
             assigned_agent_attention?: components["schemas"]["AssignedAgentAttention"];
+            /** Format: int32 */
+            auto_archive_completed_days_override?: number | null;
             instructions?: string;
             /** Format: int32 */
             loop_guard_hard_stop_override?: number | null;
@@ -1689,6 +1878,8 @@ export interface components {
             surfaces: components["schemas"]["ExtensionSurface"][];
         };
         Card: components["schemas"]["CardFields"] & {
+            /** Format: date-time */
+            archived_at: string | null;
             /** Format: uuid */
             board_id: string;
             /** Format: int64 */
@@ -1696,16 +1887,30 @@ export interface components {
             category: components["schemas"]["ColumnCategory"];
             /** Format: uuid */
             column_id: string;
+            /** Format: date-time */
+            completed_at: string | null;
             /** Format: int64 */
             eligibility_generation: number;
             /** Format: uuid */
             execution_agent_id?: string | null;
             /** Format: uuid */
             id: string;
+            label_ids: string[];
+            /** Format: uuid */
+            milestone_id: string | null;
+            /** Format: uuid */
+            parent_card_id: string | null;
             /** Format: int64 */
             position: number;
+            priority: components["schemas"]["Priority"];
             /** Format: int64 */
             revision: number;
+            /** Format: int64 */
+            sub_cards_done: number;
+            /** Format: int64 */
+            sub_cards_total: number;
+            /** Format: date-time */
+            updated_at: string;
         };
         CardActivity: {
             /** Format: uuid */
@@ -1750,6 +1955,18 @@ export interface components {
         };
         /** @description A Card snapshot when the writer can read it, otherwise only the write receipt. */
         CardMutation: components["schemas"]["Card"] | components["schemas"]["CardWriteReceipt"];
+        CardPatch: {
+            description?: string;
+            label_ids?: string[];
+            /** Format: uuid */
+            milestone_id?: string | null;
+            /** Format: uuid */
+            parent_card_id?: string | null;
+            priority?: components["schemas"]["Priority"];
+            /** Format: uuid */
+            project_id?: string | null;
+            title?: string;
+        };
         CardRevision: {
             /** Format: int64 */
             expected_revision: number;
@@ -1937,8 +2154,14 @@ export interface components {
         CreateCard: components["schemas"]["ColumnRevisions"] & components["schemas"]["CardFields"] & {
             /** Format: uuid */
             column_id: string;
+            label_ids?: string[];
+            /** Format: uuid */
+            milestone_id?: string | null;
+            /** Format: uuid */
+            parent_card_id?: string | null;
             /** Format: int64 */
             position: number;
+            priority?: components["schemas"]["Priority"];
             /** Format: uuid */
             source_channel_id?: string | null;
             /** Format: uuid */
@@ -1977,6 +2200,13 @@ export interface components {
             operation_id: string;
             sha256: string;
         };
+        CreateSavedView: {
+            /** Format: uuid */
+            board_id?: string | null;
+            definition: components["schemas"]["SavedViewDefinition"];
+            name: string;
+            visibility?: components["schemas"]["SavedViewVisibility"];
+        };
         CreateSpaceFileUpload: {
             content_type: string;
             /** Format: int64 */
@@ -2002,8 +2232,62 @@ export interface components {
             /** Format: uuid */
             default_project_id?: string | null;
         };
+        DefinitionMutation_Label: (components["schemas"]["LabelFields"] & {
+            /** Format: date-time */
+            archived_at: string | null;
+            /** Format: date-time */
+            created_at: string;
+            /** Format: uuid */
+            id: string;
+            /** Format: int64 */
+            revision: number;
+            /** Format: date-time */
+            updated_at: string;
+        }) | components["schemas"]["DefinitionReceipt"];
+        DefinitionMutation_Milestone: (components["schemas"]["MilestoneFields"] & {
+            /** Format: date-time */
+            archived_at: string | null;
+            /** Format: date-time */
+            completed_at: string | null;
+            /** Format: date-time */
+            created_at: string;
+            /** Format: uuid */
+            id: string;
+            /** Format: int64 */
+            revision: number;
+            /** Format: date-time */
+            updated_at: string;
+        }) | components["schemas"]["DefinitionReceipt"];
+        DefinitionMutation_SavedView: {
+            /** Format: uuid */
+            board_id: string | null;
+            /** Format: date-time */
+            created_at: string;
+            /** Format: uuid */
+            created_by_account_id: string | null;
+            /** Format: uuid */
+            created_by_agent_id: string | null;
+            definition: components["schemas"]["SavedViewDefinition"];
+            /** Format: uuid */
+            id: string;
+            name: string;
+            /** Format: uuid */
+            owner_account_id: string | null;
+            /** Format: int64 */
+            revision: number;
+            /** Format: date-time */
+            updated_at: string;
+        } | components["schemas"]["DefinitionReceipt"];
+        DefinitionReceipt: {
+            /** Format: uuid */
+            id: string;
+            /** Format: int64 */
+            revision: number;
+        };
         /** @enum {string} */
         DeliveryPurpose: "work" | "attention" | "automation";
+        /** @enum {string} */
+        DependencyState: "any" | "blocked" | "clear";
         /** @description Neutral fields shared by Browser and Machine capability discovery. */
         DeploymentCapabilities: {
             /** @description Neutral API extensions enabled by this deployment. */
@@ -2205,6 +2489,23 @@ export interface components {
             current_revision?: number | null;
             message?: string | null;
         };
+        Label: components["schemas"]["LabelFields"] & {
+            /** Format: date-time */
+            archived_at: string | null;
+            /** Format: date-time */
+            created_at: string;
+            /** Format: uuid */
+            id: string;
+            /** Format: int64 */
+            revision: number;
+            /** Format: date-time */
+            updated_at: string;
+        };
+        LabelFields: {
+            color: string;
+            description?: string;
+            name: string;
+        };
         LinkedCard: {
             archived: boolean;
             /** Format: uuid */
@@ -2332,6 +2633,31 @@ export interface components {
             target: "edit";
         };
         MessageWriteConflict: components["schemas"]["KanbanConflict"] | components["schemas"]["ThreadEpochConflict"] | components["schemas"]["SpaceFileConflict"];
+        Milestone: components["schemas"]["MilestoneFields"] & {
+            /** Format: date-time */
+            archived_at: string | null;
+            /** Format: date-time */
+            completed_at: string | null;
+            /** Format: date-time */
+            created_at: string;
+            /** Format: uuid */
+            id: string;
+            /** Format: int64 */
+            revision: number;
+            /** Format: date-time */
+            updated_at: string;
+        };
+        MilestoneFields: {
+            description?: string;
+            name: string;
+            status?: components["schemas"]["MilestoneStatus"];
+            /** Format: date */
+            target_date?: string | null;
+        };
+        /** @enum {string} */
+        MilestoneMode: "any" | "none" | "ids" | "active";
+        /** @enum {string} */
+        MilestoneStatus: "planned" | "active" | "completed" | "cancelled";
         MoveCard: components["schemas"]["CardRevision"] & {
             from: components["schemas"]["CardLocation"];
             /** Format: int64 */
@@ -2410,7 +2736,7 @@ export interface components {
             /** Format: uuid */
             organization_id: string;
             /** @default mcp_only */
-            surface: components["schemas"]["PatSurface"];
+            surface?: components["schemas"]["PatSurface"];
             workspaces: components["schemas"]["PatWorkspace"][];
         };
         /** @enum {string} */
@@ -2424,6 +2750,8 @@ export interface components {
         };
         /** @enum {string} */
         PostingPolicy: "all_members" | "managers_only";
+        /** @enum {string} */
+        Priority: "none" | "low" | "medium" | "high" | "urgent";
         ProjectDirectories: {
             directories: components["schemas"]["ProjectDirectory"][];
         };
@@ -2460,8 +2788,98 @@ export interface components {
         RetireColumn: components["schemas"]["ColumnRevisions"] & {
             migration?: components["schemas"]["ColumnMigration"] | null;
         };
+        SavedView: {
+            /** Format: uuid */
+            board_id: string | null;
+            /** Format: date-time */
+            created_at: string;
+            /** Format: uuid */
+            created_by_account_id: string | null;
+            /** Format: uuid */
+            created_by_agent_id: string | null;
+            definition: components["schemas"]["SavedViewDefinition"];
+            /** Format: uuid */
+            id: string;
+            name: string;
+            /** Format: uuid */
+            owner_account_id: string | null;
+            /** Format: int64 */
+            revision: number;
+            /** Format: date-time */
+            updated_at: string;
+        };
+        SavedViewDefault: {
+            /** Format: uuid */
+            board_id: string | null;
+            definition: components["schemas"]["SavedViewDefinition"];
+            source: components["schemas"]["SavedViewDefaultSource"];
+            /** Format: uuid */
+            view_id: string | null;
+        };
+        SavedViewDefaultConflict: {
+            code: string;
+            /** Format: uuid */
+            current_view_id: string | null;
+        };
+        /** @enum {string} */
+        SavedViewDefaultSource: "builtin" | "workspace" | "personal";
+        SavedViewDefinition: {
+            display: components["schemas"]["SavedViewDisplay"];
+            filters: components["schemas"]["SavedViewFilters"];
+        };
+        SavedViewDisplay: {
+            /** @default column */
+            group_by?: components["schemas"]["ViewGroup"];
+            /** @default board */
+            layout?: components["schemas"]["ViewLayout"];
+            /** @default position */
+            sort_by?: components["schemas"]["ViewSort"];
+            /** @default flat */
+            sub_cards_mode?: components["schemas"]["SubCardsMode"];
+        };
+        SavedViewFilters: {
+            /** @default [] */
+            assignee_ids?: string[];
+            /** @default any */
+            assignee_mode?: components["schemas"]["AssigneeMode"];
+            /** @default null */
+            categories?: components["schemas"]["ColumnCategory"][] | null;
+            /**
+             * Format: int32
+             * @default null
+             */
+            completed_within_days?: number | null;
+            /** @default any */
+            dependency_state?: components["schemas"]["DependencyState"];
+            /** @default null */
+            has_open_gate?: boolean | null;
+            /** @default false */
+            include_archived?: boolean;
+            /** @default null */
+            label_ids?: string[] | null;
+            /** @default [] */
+            milestone_ids?: string[];
+            /** @default any */
+            milestone_mode?: components["schemas"]["MilestoneMode"];
+            /** @default null */
+            priorities?: components["schemas"]["Priority"][] | null;
+        };
+        /** @enum {string} */
+        SavedViewVisibility: "shared" | "personal";
+        SetAutoArchivePolicy: {
+            /** Format: int32 */
+            days: number | null;
+            /** Format: int32 */
+            expected_days: number | null;
+        };
         SetChannelMember: {
             role: components["schemas"]["ChannelRole"];
+        };
+        SetSavedViewDefault: {
+            /** Format: uuid */
+            expected_view_id?: string | null;
+            /** Format: uuid */
+            view_id: string;
         };
         SpaceFileConflict: {
             /** @enum {string} */
@@ -2546,6 +2964,8 @@ export interface components {
             /** Format: uuid */
             version_id: string;
         };
+        /** @enum {string} */
+        SubCardsMode: "flat" | "hide_sub_cards" | "collapse_under_parent";
         /**
          * @description Scope of an extension UI surface.
          * @enum {string}
@@ -2565,7 +2985,7 @@ export interface components {
             /** Format: int64 */
             expected_revision: number;
         };
-        UpdateCard: (components["schemas"]["CardRevision"] & components["schemas"]["CardFields"] & {
+        UpdateCard: (components["schemas"]["CardRevision"] & components["schemas"]["CardPatch"] & {
             /** @enum {string} */
             action: "update";
         }) | {
@@ -2604,6 +3024,18 @@ export interface components {
             expected_revision: number;
         };
         UpdateColumn: components["schemas"]["ColumnRevisions"] & components["schemas"]["ColumnFields"];
+        UpdateSavedView: {
+            definition: components["schemas"]["SavedViewDefinition"];
+            /** Format: int64 */
+            expected_revision: number;
+            name: string;
+        };
+        /** @enum {string} */
+        ViewGroup: "column" | "none" | "board" | "category" | "priority" | "milestone";
+        /** @enum {string} */
+        ViewLayout: "board" | "list";
+        /** @enum {string} */
+        ViewSort: "position" | "priority" | "updated_at" | "card_number";
         /** @description A replayable, Workspace-authorized event. */
         WorkspaceEvent: {
             /** Format: uuid */
@@ -3706,6 +4138,81 @@ export interface operations {
             };
         };
     };
+    get_auto_archive_policy: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    /** @description Unfiltered, same-snapshot Browser replay cursor */
+                    "x-owlspace-replay-cursor"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AutoArchivePolicy"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    set_auto_archive_policy: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SetAutoArchivePolicy"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AutoArchivePolicy"];
+                };
+            };
+            /** @description Write conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AutoArchivePolicyConflict"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
     list_boards: {
         parameters: {
             query?: never;
@@ -3860,7 +4367,25 @@ export interface operations {
     };
     list_cards: {
         parameters: {
-            query?: never;
+            query?: {
+                assignee_ids?: string[];
+                assignee_mode?: components["schemas"]["AssigneeMode"];
+                categories?: components["schemas"]["ColumnCategory"][];
+                completed_within_days?: number;
+                dependency_state?: components["schemas"]["DependencyState"];
+                group_by?: components["schemas"]["ViewGroup"];
+                has_open_gate?: boolean;
+                include_archived?: boolean;
+                label_ids?: string[];
+                layout?: components["schemas"]["ViewLayout"];
+                milestone_ids?: string[];
+                milestone_mode?: components["schemas"]["MilestoneMode"];
+                priorities?: components["schemas"]["Priority"][];
+                sort_by?: components["schemas"]["ViewSort"];
+                sub_cards_mode?: components["schemas"]["SubCardsMode"];
+                /** @description default or a Saved View UUID; mutually exclusive with inline parameters */
+                view_id?: string;
+            };
             header?: never;
             path: {
                 board: string;
@@ -4102,9 +4627,61 @@ export interface operations {
             };
         };
     };
+    list_workspace_cards: {
+        parameters: {
+            query?: {
+                assignee_ids?: string[];
+                assignee_mode?: components["schemas"]["AssigneeMode"];
+                categories?: components["schemas"]["ColumnCategory"][];
+                completed_within_days?: number;
+                dependency_state?: components["schemas"]["DependencyState"];
+                group_by?: components["schemas"]["ViewGroup"];
+                has_open_gate?: boolean;
+                include_archived?: boolean;
+                label_ids?: string[];
+                layout?: components["schemas"]["ViewLayout"];
+                milestone_ids?: string[];
+                milestone_mode?: components["schemas"]["MilestoneMode"];
+                priorities?: components["schemas"]["Priority"][];
+                sort_by?: components["schemas"]["ViewSort"];
+                sub_cards_mode?: components["schemas"]["SubCardsMode"];
+                /** @description default or a Saved View UUID; mutually exclusive with inline parameters */
+                view_id?: string;
+            };
+            header?: never;
+            path: {
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    /** @description Unfiltered, same-snapshot Browser replay cursor */
+                    "x-owlspace-replay-cursor"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Card"][];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
     get_card: {
         parameters: {
-            query?: never;
+            query?: {
+                include_archived?: boolean;
+            };
             header?: never;
             path: {
                 /** @description Hyphenated Card UUID or positive decimal Card number */
@@ -6219,6 +6796,202 @@ export interface operations {
             };
         };
     };
+    list_labels: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    /** @description Unfiltered, same-snapshot Browser replay cursor */
+                    "x-owlspace-replay-cursor"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Label"][];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    create_label: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LabelFields"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DefinitionMutation_Label"];
+                };
+            };
+            /** @description Write conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KanbanConflict"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    get_label: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    /** @description Unfiltered, same-snapshot Browser replay cursor */
+                    "x-owlspace-replay-cursor"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Label"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    archive_label: {
+        parameters: {
+            query: {
+                expected_revision: number;
+            };
+            header?: never;
+            path: {
+                id: string;
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DefinitionMutation_Label"];
+                };
+            };
+            /** @description Revision or workflow fence conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KanbanConflict"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    update_label: {
+        parameters: {
+            query: {
+                expected_revision: number;
+            };
+            header?: never;
+            path: {
+                id: string;
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LabelFields"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DefinitionMutation_Label"];
+                };
+            };
+            /** @description Write conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KanbanConflict"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
     get_binding: {
         parameters: {
             query?: never;
@@ -6681,6 +7454,202 @@ export interface operations {
             };
         };
     };
+    list_milestones: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    /** @description Unfiltered, same-snapshot Browser replay cursor */
+                    "x-owlspace-replay-cursor"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Milestone"][];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    create_milestone: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MilestoneFields"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DefinitionMutation_Milestone"];
+                };
+            };
+            /** @description Write conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KanbanConflict"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    get_milestone: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    /** @description Unfiltered, same-snapshot Browser replay cursor */
+                    "x-owlspace-replay-cursor"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Milestone"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    archive_milestone: {
+        parameters: {
+            query: {
+                expected_revision: number;
+            };
+            header?: never;
+            path: {
+                id: string;
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DefinitionMutation_Milestone"];
+                };
+            };
+            /** @description Revision or workflow fence conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KanbanConflict"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    update_milestone: {
+        parameters: {
+            query: {
+                expected_revision: number;
+            };
+            header?: never;
+            path: {
+                id: string;
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MilestoneFields"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DefinitionMutation_Milestone"];
+                };
+            };
+            /** @description Write conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KanbanConflict"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
     list_workspace_projects: {
         parameters: {
             query?: never;
@@ -6781,6 +7750,400 @@ export interface operations {
                 content?: never;
             };
             /** @description Authentication or action failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    get_saved_view_default: {
+        parameters: {
+            query?: {
+                board_id?: string;
+            };
+            header?: never;
+            path: {
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    /** @description Unfiltered, same-snapshot Browser replay cursor */
+                    "x-owlspace-replay-cursor"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SavedViewDefault"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    set_personal_saved_view_default: {
+        parameters: {
+            query?: {
+                board_id?: string;
+            };
+            header?: never;
+            path: {
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SetSavedViewDefault"];
+            };
+        };
+        responses: {
+            /** @description Default set */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SavedViewDefaultConflict"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    clear_personal_saved_view_default: {
+        parameters: {
+            query?: {
+                board_id?: string;
+                expected_view_id?: string;
+            };
+            header?: never;
+            path: {
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Default cleared */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SavedViewDefaultConflict"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    set_workspace_saved_view_default: {
+        parameters: {
+            query?: {
+                board_id?: string;
+            };
+            header?: never;
+            path: {
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SetSavedViewDefault"];
+            };
+        };
+        responses: {
+            /** @description Default set */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SavedViewDefaultConflict"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    clear_workspace_saved_view_default: {
+        parameters: {
+            query?: {
+                board_id?: string;
+                expected_view_id?: string;
+            };
+            header?: never;
+            path: {
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Default cleared */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SavedViewDefaultConflict"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    list_saved_views: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    /** @description Unfiltered, same-snapshot Browser replay cursor */
+                    "x-owlspace-replay-cursor"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SavedView"][];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    create_saved_view: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateSavedView"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DefinitionMutation_SavedView"];
+                };
+            };
+            /** @description Write conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KanbanConflict"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    get_saved_view: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    /** @description Unfiltered, same-snapshot Browser replay cursor */
+                    "x-owlspace-replay-cursor"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SavedView"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    delete_saved_view: {
+        parameters: {
+            query: {
+                expected_revision: number;
+            };
+            header?: never;
+            path: {
+                id: string;
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DefinitionMutation_SavedView"];
+                };
+            };
+            /** @description Revision or workflow fence conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KanbanConflict"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    update_saved_view: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateSavedView"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DefinitionMutation_SavedView"];
+                };
+            };
+            /** @description Write conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KanbanConflict"];
+                };
+            };
             default: {
                 headers: {
                     [name: string]: unknown;

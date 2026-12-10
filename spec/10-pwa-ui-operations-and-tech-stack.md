@@ -46,6 +46,12 @@ Show authorized Machine directories by project name and local path. Offer a proj
 
 Show one-time Machine enrollment and direct Agent registration under the selected attached Machine. Reveal each issued Agent Credential once for provisioning; never persist it in browser storage. Explain that local harnesses run as the OS user. The fleet view allows authorized operators to revoke Machine or Agent credentials.
 
+### Card organization and Saved Views
+
+Show priority, Milestone, Labels, and sub-card progress on Cards. Let authorized writers set a parent across Boards, attach active Milestones and Labels, and remove archived attachments. Preserve access to filtered children when their parent is outside the current presentation. Refetch parent projections using the [Card organization replay](05-event-bus-wakeup-and-loop-guard.md#card-organization-replay) even if the parent's revision is unchanged.
+
+Apply the [effective Saved View](04-kanban-state-machine-and-handoffs.md#saved-views) at each Board or Workspace anchor. Make the personal and shared scopes explicit in the selector and default controls. Show the Workspace terminal auto-archive interval and each Board's inherited or effective override to Workspace readers. Offer policy editing to callers with `ManagePolicy`. Review long-idle `backlog` through a view; it is not eligible for terminal auto-archive.
+
 ### Board Agent and Card execution indicators
 
 Show the Card workflow Column independently from its [Agent task execution status](09-http-ws-cli-and-mcp-contracts.md#board-agent-and-card-execution-status). Display simple Agent presence (`online`, `busy`, `offline`, `unknown`) and the latest task state when available, including an unknown observation if execution can no longer be established. A stalled or disconnected Agent does not disable otherwise authorized Card movements. A normal move out of `active` fences the claim and does not certify that the old process stopped.

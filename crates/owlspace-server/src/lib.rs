@@ -289,6 +289,7 @@ impl ServerBuilder {
         auth.bootstrap_env(&config).await?;
         let jobs = JobRunner::new(
             pool.clone(),
+            auth.authority().clone(),
             callbacks,
             self.due_hooks,
             self.maintenance_hooks,

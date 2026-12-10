@@ -43,7 +43,7 @@ impl Fixture {
         self.pat(browser, "write").await
     }
 
-    async fn pat(&self, browser: &Browser, scope: &str) -> String {
+    pub(super) async fn pat(&self, browser: &Browser, scope: &str) -> String {
         expect(
             call(
                 &self.app,
@@ -75,7 +75,7 @@ impl Fixture {
         body["token"].as_str().unwrap().to_owned()
     }
 
-    async fn viewer(&self) -> (Browser, Uuid, Uuid) {
+    pub(super) async fn viewer(&self) -> (Browser, Uuid, Uuid) {
         let (browser, info) = session(
             call(
                 &self.app,
@@ -229,7 +229,7 @@ async fn moves(
     }), S::OK).await
 }
 
-async fn snapshot(f: &Fixture, browser: &Browser, path: &str) -> (String, Value) {
+pub(super) async fn snapshot(f: &Fixture, browser: &Browser, path: &str) -> (String, Value) {
     let response = json_request(
         &f.app,
         Credential::Browser(browser),
@@ -296,6 +296,21 @@ async fn board_card_and_replay_http_round_trip() {
         S::UNAUTHORIZED,
     )
     .await;
+    for (method, path, body) in [
+        (
+            Method::GET,
+            format!("{m}/cards?view_id=default"),
+            Value::Null,
+        ),
+        (Method::GET, format!("{m}/saved-view-defaults"), Value::Null),
+        (
+            Method::POST,
+            format!("{m}/saved-views"),
+            json!({"name":"No", "definition":{"filters":{},"display":{}}}),
+        ),
+    ] {
+        send(&f.app, transport, method, &path, body, S::UNAUTHORIZED).await;
+    }
     let csrf_invalid = Browser {
         cookie: browser.cookie.clone(),
         csrf: "invalid".into(),
@@ -879,6 +894,62 @@ async fn http_kanban_writes_recheck_browser_session_and_pat_after_account_lock()
 }
 
 #[tokio::test]
+async fn http_saved_view_writes_recheck_browser_session_and_pat_after_account_lock() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let f = fixture(url, pool).await;
+    let browser = f.owner_browser().await;
+    let pat = f.write_pat(&browser).await;
+    let b = format!("{}/saved-views", f.root(BROWSER));
+    let m = format!("{}/saved-views", f.root(MACHINE));
+    for (auth, uri, update) in [
+        (
+            Credential::Browser(&browser),
+            b,
+            "UPDATE bff_sessions SET revoked_at=clock_timestamp() WHERE account_id=$1",
+        ),
+        (
+            Credential::Bearer(&pat),
+            m,
+            "UPDATE personal_access_tokens SET revoked_at=clock_timestamp() WHERE account_id=$1",
+        ),
+    ] {
+        let mut held = f.pool.begin().await.unwrap();
+        sqlx::query("SELECT id FROM accounts WHERE id=$1 FOR UPDATE")
+            .bind(f.owner)
+            .execute(&mut *held)
+            .await
+            .unwrap();
+        let app = f.app.clone();
+        let call = json_request(
+            &app,
+            auth,
+            Method::POST,
+            &uri,
+            json!({"name":"Stale","definition":{"filters":{},"display":{}}}),
+            None,
+        );
+        let revoke = async {
+            wait_for_lock(&f.pool, "SELECT id FROM accounts WHERE id = ANY($1)").await;
+            sqlx::query(sqlx::AssertSqlSafe(update))
+                .bind(f.owner)
+                .execute(&mut *held)
+                .await
+                .unwrap();
+            held.commit().await.unwrap();
+        };
+        let (response, ()) = tokio::join!(call, revoke);
+        expect(response, S::UNAUTHORIZED).await;
+    }
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM saved_views")
+        .fetch_one(&f.pool)
+        .await
+        .unwrap();
+    assert_eq!(count, 0);
+}
+
+#[tokio::test]
 async fn write_only_agent_gets_only_the_card_write_receipt() {
     let Some((_db, url, pool)) = common::postgres_migrated().await else {
         return;
@@ -1168,17 +1239,25 @@ async fn browser_kanban_writes_hide_suspension_from_an_outsider() {
     .unwrap();
     let owner = f.owner_browser().await;
     f.suspend().await;
-    let path = format!("{}/boards", f.root(BROWSER));
+    let root = f.root(BROWSER);
     for (browser, code) in [(&outsider, "forbidden"), (&owner, "organization_suspended")] {
-        let error = send(
-            &f.app,
-            Credential::Browser(browser),
-            Method::POST,
-            &path,
-            json!({"name":"Blocked"}),
-            S::FORBIDDEN,
-        )
-        .await;
-        assert_eq!(error["code"], code);
+        for (path, body) in [
+            ("boards", json!({"name":"Blocked"})),
+            (
+                "saved-views",
+                json!({"name":"Blocked","definition":{"filters":{},"display":{}}}),
+            ),
+        ] {
+            let error = send(
+                &f.app,
+                Credential::Browser(browser),
+                Method::POST,
+                &format!("{root}/{path}"),
+                body,
+                S::FORBIDDEN,
+            )
+            .await;
+            assert_eq!(error["code"], code);
+        }
     }
 }
