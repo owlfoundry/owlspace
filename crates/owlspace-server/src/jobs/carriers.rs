@@ -39,10 +39,11 @@ pub(crate) enum GatewayClient {
 }
 
 #[derive(PartialEq, Eq)]
-enum Attempt {
+pub(crate) enum Attempt {
     Delivered,
     Gone,
     Retry,
+    Permanent,
 }
 
 impl GatewayClient {
@@ -56,7 +57,7 @@ impl GatewayClient {
         }
     }
 
-    async fn push(&self, url: &str, body: GatewayPushRequest) -> Attempt {
+    pub(crate) async fn push(&self, url: &str, body: GatewayPushRequest) -> Attempt {
         match self {
             Self::Local(sockets) => match sockets.push(body).await.0 {
                 StatusCode::OK => Attempt::Delivered,
@@ -176,7 +177,7 @@ impl GatewayClient {
         Ok(())
     }
 
-    async fn send_browser(
+    pub(crate) async fn send_browser(
         &self,
         scope: WorkspaceScope,
         carriers: Vec<(String, String, i64)>,
@@ -314,10 +315,9 @@ async fn settle_binding(
                     workspace_id: carrier.workspace_id.to_string(),
                     machine_id: binding.id.to_string(),
                     epoch: carrier.connection_epoch,
-                    frame: serde_json::to_value(GatewayMachineFrame::BindingsChanged {
+                    frame: GatewayMachineFrame::BindingsChanged {
                         binding_version: binding.binding_version,
-                    })
-                    .expect("binding frame serializes"),
+                    },
                 },
             )
             .await;

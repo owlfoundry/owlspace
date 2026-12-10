@@ -36,6 +36,24 @@ pub(super) async fn create(
     Ok((StatusCode::CREATED, channel_result(committed)?))
 }
 
+pub(super) async fn resume_guard(
+    ctx: Context,
+    headers: HeaderMap,
+) -> std::result::Result<StatusCode, crate::dispatch::PolicyError> {
+    use crate::auth::dispatch::{human_caller, resume_key};
+    crate::dispatch::DispatchPolicies::new(&ctx.auth)
+        .resume_channel_guard(
+            human_caller(&ctx.credential)?,
+            ctx.scope,
+            ctx.path
+                .channel
+                .ok_or(crate::dispatch::PolicyError::NotFound)?,
+            &resume_key(&headers)?,
+        )
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 pub(super) async fn update(
     ctx: Context,
     ApiJson(body): ApiJson<dto::UpdateChannel>,
@@ -281,9 +299,14 @@ async fn write_message(
 }
 
 fn channel_result(committed: Committed) -> Result<Json<dto::Channel>> {
-    Ok(Json(channel_dto(
-        committed.channel.ok_or(AuthError::Internal)?,
-    )?))
+    let mut channel = channel_dto(committed.channel.ok_or(AuthError::Internal)?)?;
+    channel.effective_loop_guard = committed.effective_loop_guard.map(|policy| {
+        crate::auth::dispatch::effective_guard(
+            policy,
+            owlspace_types::dispatch::LoopGuardSource::Channel,
+        )
+    });
+    Ok(Json(channel))
 }
 
 fn message_result(committed: Committed) -> Result<Json<dto::MessageMutation>> {

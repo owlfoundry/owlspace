@@ -12,8 +12,8 @@ import WebSocket from "ws";
 const secret = "gateway-contract-fixture-key";
 const bearer = `Bearer ${secret}`;
 const origin = "https://owlspace.test";
-const workspace = "workspace-one";
-const machineId = "machine-id";
+const workspace = "57000000-0000-4000-8000-000000000008";
+const machineId = "57000000-0000-4000-8000-000000000009";
 const memberId = "member-id";
 const taggedId = "account:admin-id";
 const browserPath = `/api/browser/v1/ws?workspace_id=${workspace}`;
@@ -266,10 +266,14 @@ async function rejectSocket(address, path, headers, status) {
 async function connect(t, address, path, headers) {
   const socket = dial(address, path, headers);
   const inbox = [];
+  let upgrade;
+  socket.once("upgrade", (response) => {
+    upgrade = response;
+  });
   socket.on("message", (msg) => inbox.push(msg.toString()));
   t.after(() => socket.terminate());
   await once(socket, "open");
-  return { socket, inbox };
+  return { socket, inbox, upgrade };
 }
 
 function command(address, action, input, authorization = bearer) {
@@ -365,6 +369,11 @@ for (const mode of ["rust", "wrangler"]) {
         machineHeaders,
       );
       const firstCarrier = await newestOpen(state, "machine");
+      assert.equal(first.upgrade.statusCode, 101);
+      assert.equal(
+        first.upgrade.headers["x-owlspace-carrier-epoch"],
+        String(firstCarrier.epoch),
+      );
       await result(
         await command(privateAddress, "push", machinePush(firstCarrier)),
         503,
@@ -418,6 +427,96 @@ for (const mode of ["rust", "wrangler"]) {
       );
       assert.equal(first.socket.readyState, WebSocket.OPEN);
 
+      for (const [purpose, anchors, response] of [
+        [
+          "work",
+          {
+            card_id: "57000000-0000-4000-8000-000000000001",
+            board_id: "57000000-0000-4000-8000-000000000002",
+          },
+          { type: "receipt" },
+        ],
+        [
+          "attention",
+          {
+            channel_id: "57000000-0000-4000-8000-000000000003",
+            thread_epoch: 2,
+          },
+          { type: "not_accepted", reason: "capacity" },
+        ],
+        [
+          "attention",
+          {
+            channel_id: "57000000-0000-4000-8000-000000000004",
+            thread_epoch: 3,
+          },
+          {
+            type: "not_accepted",
+            reason: "deferred",
+            blocker_delivery_id: "57000000-0000-4000-8000-000000000005",
+            blocker_claim_generation: "57000000-0000-4000-8000-000000000006",
+          },
+        ],
+      ]) {
+        const frame = {
+          type: "wakeup",
+          wire_version: 1,
+          delivery_id: "57000000-0000-4000-8000-000000000007",
+          attempt_generation: 4,
+          workspace_id: firstCarrier.workspace_id,
+          machine_id: firstCarrier.machine_id,
+          target_agent_id: "57000000-0000-4000-8000-000000000010",
+          purpose,
+          claim_by: "2027-01-01T00:00:00Z",
+          route: { mode: "greenfield" },
+          ...anchors,
+        };
+        await result(
+          await command(privateAddress, "push", {
+            ...machinePush(firstCarrier),
+            frame,
+          }),
+          200,
+          { delivered: 1 },
+        );
+        assert.deepEqual(
+          JSON.parse(await until(() => first.inbox.shift(), "wakeup offer")),
+          frame,
+        );
+        const inbound = {
+          ...response,
+          delivery_id: frame.delivery_id,
+          attempt_generation: frame.attempt_generation,
+        };
+        const before = state.events.length;
+        if (inbound.type === "receipt") {
+          first.socket.send(
+            JSON.stringify({ type: "not_accepted", reason: "capacity" }),
+          );
+          first.socket.send(
+            JSON.stringify({
+              ...inbound,
+              type: "not_accepted",
+              reason: "deferred",
+            }),
+          );
+        }
+        first.socket.send(
+          JSON.stringify(
+            inbound.type === "receipt"
+              ? { ...inbound, unknown: "must stay at the gateway" }
+              : inbound,
+          ),
+        );
+        assert.deepEqual(
+          await until(() => state.events[before], `forwarded ${inbound.type}`),
+          {
+            carrier: firstCarrier,
+            event: { type: "machine_frame", frame: inbound },
+          },
+        );
+      }
+
       const reconnect = await connect(
         t,
         address,
@@ -431,6 +530,12 @@ for (const mode of ["rust", "wrangler"]) {
         )?.carrier;
         return carrier?.epoch > firstCarrier.epoch ? carrier : false;
       }, "replacement carrier registration");
+      assert.equal(secondCarrier.epoch, firstCarrier.epoch + 1);
+      assert.equal(reconnect.upgrade.statusCode, 101);
+      assert.equal(
+        reconnect.upgrade.headers["x-owlspace-carrier-epoch"],
+        String(secondCarrier.epoch),
+      );
       await waitPush(privateAddress, machinePush(secondCarrier), 1);
       await result(
         await command(privateAddress, "push", machinePush(firstCarrier)),
@@ -562,6 +667,10 @@ for (const mode of ["rust", "wrangler"]) {
       );
       assert.deepEqual(JSON.parse(tagged.inbox.shift()), { scope: "inbox" });
       assert.deepEqual(browser.inbox, []);
+      const machineEventCount = () =>
+        state.events.filter((item) => item.event.type === "machine_frame")
+          .length;
+      const beforeBrowserFrame = machineEventCount();
       browser.socket.send(
         JSON.stringify({ type: "binding_ack", binding_version: 123 }),
       );
@@ -570,11 +679,7 @@ for (const mode of ["rust", "wrangler"]) {
         () => browser.inbox.shift() === "pong",
         "Browser local keepalive",
       );
-      assert.equal(
-        state.events.filter((item) => item.event.type === "machine_frame")
-          .length,
-        3,
-      );
+      assert.equal(machineEventCount(), beforeBrowserFrame);
       const taggedClosed = once(tagged.socket, "close");
       await result(await command(privateAddress, "kick", taggedCarrier), 200, {
         delivered: 1,

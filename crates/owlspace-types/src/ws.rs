@@ -1,14 +1,19 @@
 //! WebSocket transport DTOs shared by the Core and both Gateways.
 
 use serde::{Deserialize, Serialize};
+use time::OffsetDateTime;
 use utoipa::ToSchema;
+use uuid::Uuid;
 
-use crate::BrowserWsHint;
+use crate::{BrowserWsHint, fleet::DeliveryPurpose};
 
 /// Public socket upgrade route for the Browser adapter.
 pub const BROWSER_WS_PATH: &str = "/api/browser/v1/ws";
 /// Public socket upgrade route for the Machine adapter.
 pub const MACHINE_WS_PATH: &str = "/api/machine/v1/ws";
+
+/// Machine upgrade response header naming the assigned carrier epoch.
+pub const MACHINE_CARRIER_EPOCH_HEADER: &str = "x-owlspace-carrier-epoch";
 
 /// Private carrier admission input. Forward the original Browser Cookie and Origin as headers.
 #[derive(Serialize, Deserialize, ToSchema)]
@@ -57,14 +62,38 @@ pub struct WsEventRequest {
 pub enum WsEvent {
     WsOpen,
     WsClosed,
-    MachineFrame { frame: serde_json::Value },
+    MachineFrame { frame: MachineWsFrame },
 }
 
-/// Machine-to-Core control frames implemented by the fleet service.
+/// Machine-to-Core control frames carried by the authenticated socket.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum MachineWsFrame {
-    BindingAck { binding_version: i64 },
+    BindingAck {
+        binding_version: i64,
+    },
+    Receipt {
+        delivery_id: Uuid,
+        attempt_generation: i64,
+    },
+    NotAccepted {
+        delivery_id: Uuid,
+        attempt_generation: i64,
+        reason: WakeupRefusalReason,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        blocker_delivery_id: Option<Uuid>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        blocker_claim_generation: Option<Uuid>,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum WakeupRefusalReason {
+    Capacity,
+    Draining,
+    Incompatible,
+    Deferred,
 }
 
 /// Core-to-Machine control frame.
@@ -72,6 +101,43 @@ pub enum MachineWsFrame {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum GatewayMachineFrame {
     BindingsChanged { binding_version: i64 },
+    Wakeup(Box<WakeupOffer>),
+}
+
+/// Credential-free admission envelope. Authorized input is fetched after claim.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct WakeupOffer {
+    pub wire_version: u32,
+    pub delivery_id: Uuid,
+    pub attempt_generation: i64,
+    pub workspace_id: Uuid,
+    pub machine_id: Uuid,
+    pub target_agent_id: Uuid,
+    pub purpose: DeliveryPurpose,
+    #[serde(with = "time::serde::rfc3339")]
+    pub claim_by: OffsetDateTime,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub card_id: Option<Uuid>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub board_id: Option<Uuid>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub channel_id: Option<Uuid>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thread_epoch: Option<i64>,
+    pub route: WakeupRoute,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(tag = "mode", rename_all = "snake_case")]
+pub enum WakeupRoute {
+    Managed,
+    Greenfield,
+    Project {
+        project_id: Uuid,
+        name: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        mapping: Option<String>,
+    },
 }
 
 /// Targeted push to one Machine epoch or explicit Workspace Browser recipients.
@@ -90,7 +156,7 @@ pub enum GatewayPushRequest {
         workspace_id: String,
         machine_id: String,
         epoch: i64,
-        frame: serde_json::Value,
+        frame: GatewayMachineFrame,
     },
 }
 
@@ -114,6 +180,15 @@ pub enum GatewayUnavailableReason {
 pub struct GatewayUnavailable {
     pub reason: GatewayUnavailableReason,
 }
+
+#[utoipa::path(get, path = "/api/machine/v1/ws", tag = "fleet",
+    params(("workspace_id" = Uuid, Query), ("generation" = Uuid, Query)), security(("machine_bearer" = [])),
+    responses((status = 101, description = "Machine socket with the assigned carrier epoch",
+        headers(("X-OwlSpace-Carrier-Epoch" = i64, description = "Use this epoch for delivery requests on this carrier"))),
+        (status = 401, description = "Invalid Machine transport credential"),
+        (status = 403, description = "Workspace carrier denied")))]
+#[allow(dead_code)]
+pub(crate) fn machine_socket() {}
 
 #[utoipa::path(post, path = "/internal/v1/ws/auth", tag = "internal",
     request_body = WsAuthRequest, security(("internal_bearer" = [])),

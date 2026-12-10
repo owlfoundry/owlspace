@@ -2,6 +2,7 @@ mod auth;
 mod authority;
 mod channels;
 mod common;
+mod dispatch;
 mod feeds;
 mod files;
 mod fleet;

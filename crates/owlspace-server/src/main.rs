@@ -146,6 +146,9 @@ async fn serve(listener: TcpListener, app: BuiltServer) -> ExitCode {
         Ok::<_, std::io::Error>(())
     };
     let signal_shutdown = shutdown.clone();
+    let drain = app
+        .drain_worker
+        .map(|worker| worker.spawn(shutdown.subscribe()));
     let scheduler = app
         .scheduler
         .map(|scheduler| scheduler.spawn(scheduler_shutdown));
@@ -164,12 +167,16 @@ async fn serve(listener: TcpListener, app: BuiltServer) -> ExitCode {
         Some(task) => task.await,
         None => Ok(()),
     };
+    let drain_result = match drain {
+        Some(task) => task.await,
+        None => Ok(()),
+    };
     if let Err(err) = serve {
         error!(error = %err, "server exited with error");
         return ExitCode::FAILURE;
     }
 
-    if let Err(err) = scheduler_result {
+    if let Err(err) = scheduler_result.and(drain_result) {
         error!(error = %err, "Core scheduler task failed");
         return ExitCode::FAILURE;
     }

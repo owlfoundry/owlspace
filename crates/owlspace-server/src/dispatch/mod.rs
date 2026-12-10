@@ -1,0 +1,538 @@
+//! Durable admission for work and attention. Transport drains committed reservations separately.
+
+mod drain;
+mod guard;
+mod input;
+mod lifecycle;
+mod managed;
+mod status;
+mod store;
+pub use drain::DrainWorker;
+pub(crate) use drain::run;
+pub use input::{CardInput, ChannelInput, ChannelMessage, DeliveryInput, SourceInput};
+pub use lifecycle::{
+    AttemptFence, AttentionBlocker, CarrierFence, Claim, ClaimFence, Completion, CompletionOutcome,
+    DeliveryError, Dispatch, HeldClaim, Reconciliation, Refusal, TransportDisposition,
+};
+pub use managed::*;
+pub use status::{AgentPresence, TaskObservation, TaskStatus};
+pub(crate) use status::{binding_presence, card_tasks};
+mod observe;
+mod policy;
+mod route;
+pub(crate) use route::{RouteChange, supersede_routes};
+
+pub(crate) use guard::policy as effective_guard;
+pub use guard::{
+    EffectiveGuard, GuardOverrides, RateLimit, RatePolicy, Threshold, ThresholdSource,
+};
+pub use policy::{DispatchPolicies, PolicyError};
+
+use sqlx::{PgConnection, Postgres, Transaction};
+use time::OffsetDateTime;
+use uuid::Uuid;
+
+use crate::{
+    authority::{
+        AuthorityError, Authorizer, DispatchAction, HumanCaller, StepUp, WorkspaceAction,
+        WorkspaceScope,
+    },
+    inbox::NotificationInput,
+};
+
+pub(crate) static PRODUCTION: DispatchObserver = DispatchObserver::new(RatePolicy::DEFAULT);
+
+#[derive(Default)]
+pub struct ObserverEffects {
+    pub notices: Vec<NotificationInput>,
+    pub next_wake_at: Option<OffsetDateTime>,
+}
+
+impl ObserverEffects {
+    pub(crate) fn committed(wake: Option<OffsetDateTime>) {
+        if let Some(wake) = wake {
+            crate::jobs::record_committed_wake(wake);
+        }
+    }
+
+    fn wake(&mut self, time: OffsetDateTime) {
+        self.next_wake_at = Some(self.next_wake_at.map_or(time, |prior| prior.min(time)));
+    }
+}
+
+pub struct DispatchObserver {
+    rates: RatePolicy,
+}
+
+impl DispatchObserver {
+    #[must_use]
+    pub const fn new(rates: RatePolicy) -> Self {
+        Self { rates }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum Initiator {
+    Human {
+        account: Uuid,
+        principal: Option<Uuid>,
+    },
+    Agent(Uuid),
+    System,
+}
+
+impl Initiator {
+    fn fields(self) -> (&'static str, Option<Uuid>, Option<Uuid>) {
+        match self {
+            Self::Human { account, principal } => {
+                ("member", principal.is_none().then_some(account), principal)
+            }
+            Self::Agent(principal) => ("agent", None, Some(principal)),
+            Self::System => ("system", None, None),
+        }
+    }
+
+    fn authority(self) -> Identity {
+        let (_, account, principal) = self.fields();
+        Identity { account, principal }
+    }
+
+    fn agent(self) -> Option<Uuid> {
+        match self {
+            Self::Agent(id) => Some(id),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Identity {
+    account: Option<Uuid>,
+    principal: Option<Uuid>,
+}
+
+#[derive(Clone, Copy)]
+enum Anchor {
+    Card {
+        id: Uuid,
+        board: Uuid,
+        generation: Option<i64>,
+    },
+    Channel {
+        id: Uuid,
+        epoch: i64,
+    },
+}
+
+impl Anchor {
+    const fn ids(self) -> (Option<Uuid>, Option<Uuid>, Option<Uuid>) {
+        match self {
+            Self::Card { id, board, .. } => (Some(id), Some(board), None),
+            Self::Channel { id, .. } => (None, None, Some(id)),
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Input {
+    Work,
+    Mention,
+    Ambient,
+    Dm,
+}
+
+impl Input {
+    const fn purpose(self) -> &'static str {
+        if matches!(self, Self::Work) {
+            "work"
+        } else {
+            "attention"
+        }
+    }
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Work => "work",
+            Self::Mention => "explicit_mention",
+            Self::Ambient => "ambient",
+            Self::Dm => "dm",
+        }
+    }
+}
+
+#[derive(sqlx::FromRow)]
+struct Agent {
+    machine_id: Uuid,
+    owner_account_id: Uuid,
+    permissions: Vec<String>,
+    delivery_purposes: Vec<String>,
+    managed: bool,
+}
+
+impl Agent {
+    fn has(&self, permission: &str) -> bool {
+        self.permissions.iter().any(|p| p == permission)
+    }
+
+    async fn load(
+        tx: &mut Transaction<'_, Postgres>,
+        scope: WorkspaceScope,
+        id: Uuid,
+    ) -> Result<Option<Self>, sqlx::Error> {
+        sqlx::query_as("SELECT a.machine_id, a.owner_account_id, a.permissions, a.delivery_purposes,
+            m.kind='managed_service' AS managed FROM agents a
+            JOIN workspace_machines b ON (b.organization_id,b.workspace_id,b.machine_id)=(a.organization_id,a.workspace_id,a.machine_id)
+            JOIN machines m ON (m.organization_id,m.id)=(a.organization_id,a.machine_id)
+            WHERE (a.organization_id,a.workspace_id,a.id)=($1,$2,$3) AND a.removed_at IS NULL AND b.detached_at IS NULL
+            AND EXISTS (SELECT 1 FROM agent_credentials c WHERE
+                (c.organization_id,c.workspace_id,c.agent_id,c.credential_version)=(a.organization_id,a.workspace_id,a.id,a.credential_version)
+                AND c.revoked_at IS NULL)")
+            .bind(scope.organization_id).bind(scope.workspace_id).bind(id).fetch_optional(&mut **tx).await
+    }
+}
+
+struct Reservation {
+    anchor: Anchor,
+    input: Input,
+    target: Uuid,
+    source_kind: &'static str,
+    source_id: Uuid,
+    source_revision: Option<i64>,
+    latest_id: Option<Uuid>,
+    latest_seq: Option<i64>,
+    actor: Initiator,
+    authorizer: Identity,
+    correlation: Uuid,
+    causation: Option<Uuid>,
+    project: Option<Uuid>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReservationResult {
+    Reserved(Uuid),
+    Existing(Uuid),
+    Suppressed,
+}
+
+impl DispatchObserver {
+    async fn reserve(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        authz: Authorizer,
+        scope: WorkspaceScope,
+        input: Reservation,
+        effects: &mut ObserverEffects,
+    ) -> Result<ReservationResult, AuthorityError> {
+        let target = match authorize_reservation(
+            tx,
+            authz,
+            scope,
+            input.authorizer,
+            input.target,
+            input.input.purpose(),
+        )
+        .await
+        {
+            Ok(target) => target,
+            Err(AuthorityError::Denied) => return Ok(ReservationResult::Suppressed),
+            Err(error) => return Err(error),
+        };
+        let (card, generation) = match input.anchor {
+            Anchor::Card { id, generation, .. } => (Some(id), generation),
+            Anchor::Channel { .. } => (None, None),
+        };
+        let same_source = sqlx::query_scalar("SELECT id FROM deliveries WHERE (organization_id,workspace_id,purpose,source_kind,source_id,target_agent_id)
+            =($1,$2,$3,$4,$5,$6) AND source_revision IS NOT DISTINCT FROM $7")
+            .bind(scope.organization_id).bind(scope.workspace_id).bind(input.input.purpose()).bind(input.source_kind)
+            .bind(input.source_id).bind(input.target).bind(input.source_revision).fetch_optional(&mut **tx).await?;
+        if let Some(id) = same_source {
+            return Ok(ReservationResult::Existing(id));
+        }
+        if input.input == Input::Work {
+            let live = sqlx::query_scalar("SELECT id FROM deliveries WHERE (organization_id,workspace_id,card_id,eligibility_generation)=($1,$2,$3,$4)
+                AND purpose='work' AND state IN ('pending','offered','receipted','claimed')")
+                .bind(scope.organization_id).bind(scope.workspace_id).bind(card).bind(generation).fetch_optional(&mut **tx).await?;
+            if let Some(id) = live {
+                return Ok(ReservationResult::Existing(id));
+            }
+        }
+        let (policy, counter) = if input.actor.agent().is_some() && input.input != Input::Dm {
+            let (policy, counter) = guard::prepare(tx, scope, input.anchor).await?;
+            (Some(policy), counter)
+        } else {
+            (None, None)
+        };
+        if matches!(input.input, Input::Ambient | Input::Dm)
+            && let Some(id) = coalesce(tx, scope, &input).await?
+        {
+            return Ok(ReservationResult::Existing(id));
+        }
+        if counter.as_ref().is_some_and(guard::Counter::paused) {
+            return Ok(ReservationResult::Suppressed);
+        }
+        let now: OffsetDateTime = sqlx::query_scalar("SELECT clock_timestamp()")
+            .fetch_one(&mut **tx)
+            .await?;
+        if let Some((reason, source)) =
+            guard::rate_denial(tx, scope, input.target, now, self.rates).await?
+        {
+            guard::notice(tx, authz, scope, input.anchor, reason, source, effects).await?;
+            return Ok(ReservationResult::Suppressed);
+        }
+        let (route, project) = if target.managed {
+            ("managed", None)
+        } else {
+            let route =
+                route::project_for_machine(tx, scope, target.machine_id, input.project).await?;
+            (
+                if route.is_some() {
+                    "project"
+                } else {
+                    "greenfield"
+                },
+                route,
+            )
+        };
+        let id = insert_reservation(tx, scope, &input, &target, (route, project), now).await?;
+        if let (Some(policy), Some(counter)) = (policy, counter) {
+            for (emit, reason) in counter.admit(tx, scope, policy).await? {
+                if emit {
+                    guard::notice(tx, authz, scope, input.anchor, reason, id, effects).await?;
+                }
+            }
+        }
+        effects.wake(now);
+        Ok(ReservationResult::Reserved(id))
+    }
+}
+
+async fn coalesce(
+    tx: &mut Transaction<'_, Postgres>,
+    scope: WorkspaceScope,
+    input: &Reservation,
+) -> Result<Option<Uuid>, sqlx::Error> {
+    let (card, _, channel) = input.anchor.ids();
+    let epoch = match input.anchor {
+        Anchor::Channel { epoch, .. } => Some(epoch),
+        Anchor::Card { .. } => None,
+    };
+    let (kind, actor_account, actor_principal) = input.actor.fields();
+    // Only the newest input and its authority can change. The first reservation's
+    // dedup identity, frozen route, and admission time remain stable.
+    sqlx::query_scalar("UPDATE deliveries SET latest_input_id=$7,latest_input_seq=$8,
+                actor_kind=$10,actor_account_id=$11,actor_principal_id=$12,
+                authorizer_account_id=$13,authorizer_principal_id=$14,correlation_id=$15,causation_id=$16,updated_at=clock_timestamp()
+                WHERE (organization_id,workspace_id,target_agent_id,input_kind)=($1,$2,$3,$4)
+                  AND state='pending' AND attempt_generation=0
+                  AND (card_id=$5 OR (channel_id=$6 AND thread_epoch=$9)) RETURNING id")
+                .bind(scope.organization_id).bind(scope.workspace_id).bind(input.target).bind(input.input.name())
+                .bind(card).bind(channel).bind(input.latest_id).bind(input.latest_seq).bind(epoch)
+                .bind(kind).bind(actor_account).bind(actor_principal).bind(input.authorizer.account).bind(input.authorizer.principal)
+                .bind(input.correlation).bind(input.causation).fetch_optional(&mut **tx).await
+}
+
+async fn insert_reservation(
+    tx: &mut Transaction<'_, Postgres>,
+    scope: WorkspaceScope,
+    input: &Reservation,
+    target: &Agent,
+    (route, project): (&str, Option<Uuid>),
+    now: OffsetDateTime,
+) -> Result<Uuid, sqlx::Error> {
+    let (card, board, channel) = input.anchor.ids();
+    let (generation, epoch) = match input.anchor {
+        Anchor::Card { generation, .. } => (generation, None),
+        Anchor::Channel { epoch, .. } => (None, Some(epoch)),
+    };
+    let (kind, actor_account, actor_principal) = input.actor.fields();
+    let id = Uuid::new_v4();
+    sqlx::query("INSERT INTO deliveries (organization_id, workspace_id, id, machine_id, target_agent_id, purpose,
+            input_kind, source_kind, source_id, source_revision, latest_input_id, latest_input_seq, actor_kind, actor_account_id,
+            actor_principal_id, authorizer_account_id, authorizer_principal_id, correlation_id, causation_id,
+            card_id, board_id, eligibility_generation, channel_id, thread_epoch, route_mode, project_id, state, retry_at, reserved_at, updated_at)
+            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,'pending',$27,$27,$27)")
+            .bind(scope.organization_id).bind(scope.workspace_id).bind(id).bind(target.machine_id).bind(input.target)
+            .bind(input.input.purpose()).bind(input.input.name()).bind(input.source_kind).bind(input.source_id).bind(input.source_revision)
+            .bind(input.latest_id).bind(input.latest_seq).bind(kind).bind(actor_account).bind(actor_principal)
+            .bind(input.authorizer.account).bind(input.authorizer.principal).bind(input.correlation).bind(input.causation)
+            .bind(card).bind(board).bind(generation).bind(channel).bind(epoch).bind(route).bind(project).bind(now)
+            .execute(&mut **tx).await?;
+    Ok(id)
+}
+
+pub(crate) async fn require_work_target(
+    tx: &mut Transaction<'_, Postgres>,
+    authz: Authorizer,
+    scope: WorkspaceScope,
+    initiator: Initiator,
+    agent: Uuid,
+) -> Result<(), AuthorityError> {
+    authorize_reservation(tx, authz, scope, initiator.authority(), agent, "work").await?;
+    Ok(())
+}
+
+async fn authorize_reservation(
+    tx: &mut Transaction<'_, Postgres>,
+    authz: Authorizer,
+    scope: WorkspaceScope,
+    identity: Identity,
+    agent: Uuid,
+    purpose: &str,
+) -> Result<Agent, AuthorityError> {
+    let target = Agent::load(tx, scope, agent)
+        .await?
+        .ok_or(AuthorityError::Denied)?;
+    if !target.has("read")
+        || (purpose == "work" && !target.has("write"))
+        || !target.delivery_purposes.iter().any(|p| p == purpose)
+    {
+        return Err(AuthorityError::Denied);
+    }
+    authz
+        .agent_owner(tx, scope, target.owner_account_id, WorkspaceAction::Read)
+        .await?;
+    authorized_dispatch(tx, authz, scope, identity, &target, agent).await?;
+    Ok(target)
+}
+
+fn human(account_id: Uuid) -> HumanCaller {
+    HumanCaller {
+        account_id,
+        step_up: StepUp::Absent,
+    }
+}
+
+async fn authorized_dispatch(
+    tx: &mut Transaction<'_, Postgres>,
+    authz: Authorizer,
+    scope: WorkspaceScope,
+    identity: Identity,
+    target: &Agent,
+    agent: Uuid,
+) -> Result<(), AuthorityError> {
+    let account = if let Some(account) = identity.account {
+        account
+    } else if let Some(principal) = identity.principal {
+        if let Some(actor) = Agent::load(tx, scope, principal).await? {
+            if !actor.has("dispatch") || !actor.has("write") || !actor.has("read") {
+                return Err(AuthorityError::Denied);
+            }
+            authz
+                .check_dispatch_group(tx, scope, Some(principal), target.machine_id)
+                .await?;
+            actor.owner_account_id
+        } else {
+            sqlx::query_scalar("SELECT m.account_id FROM principals p JOIN members m
+                ON (m.organization_id,m.workspace_id,m.id)=(p.organization_id,p.workspace_id,p.member_id)
+                WHERE (p.organization_id,p.workspace_id,p.id)=($1,$2,$3) AND m.active")
+                .bind(scope.organization_id).bind(scope.workspace_id).bind(principal).fetch_optional(&mut **tx).await?
+                .ok_or(AuthorityError::Denied)?
+        }
+    } else {
+        return Err(AuthorityError::Denied);
+    };
+    authz
+        .workspace(tx, human(account), scope, WorkspaceAction::Read)
+        .await?;
+    authz
+        .dispatch_locked(
+            tx,
+            human(account),
+            scope,
+            DispatchAction {
+                machine_id: target.machine_id,
+                agent_id: Some(agent),
+            },
+        )
+        .await?;
+    Ok(())
+}
+
+pub(crate) async fn supersede_revoked(
+    db: &mut PgConnection,
+    scope: WorkspaceScope,
+    agents: &[Uuid],
+) -> Result<(), sqlx::Error> {
+    sqlx::query("UPDATE deliveries SET state='superseded',reason='agent_revoked',retry_at=NULL,claim_by=NULL,
+        attempt_lease_until=NULL,lease_until=NULL,task_status='superseded',task_observed_at=clock_timestamp(),
+        status_dirty_generation=status_dirty_generation+(card_id IS NOT NULL)::int,status_dirty_at=clock_timestamp(),updated_at=clock_timestamp()
+        WHERE (organization_id,workspace_id)=($1,$2) AND (target_agent_id=ANY($3) OR authorizer_principal_id=ANY($3))
+        AND state IN ('pending','offered','receipted','claimed','parked')")
+        .bind(scope.organization_id).bind(scope.workspace_id).bind(agents).execute(&mut *db).await?;
+    unpark(db, scope).await?;
+    Ok(())
+}
+
+/// Recheck affected live reservations under the same Workspace fence as a policy revocation.
+/// Match by account or Machine when the governing change has a narrower footprint.
+pub(crate) async fn supersede_unauthorized(
+    tx: &mut Transaction<'_, Postgres>,
+    authz: Authorizer,
+    scope: WorkspaceScope,
+    account: Option<Uuid>,
+    machine: Option<Uuid>,
+) -> Result<(), AuthorityError> {
+    #[derive(sqlx::FromRow)]
+    struct Admission {
+        id: Uuid,
+        target_agent_id: Uuid,
+        authorizer_account_id: Option<Uuid>,
+        authorizer_principal_id: Option<Uuid>,
+        purpose: String,
+    }
+    let candidates: Vec<Admission> = sqlx::query_as("SELECT d.id,d.target_agent_id,d.authorizer_account_id,d.authorizer_principal_id,d.purpose
+        FROM deliveries d JOIN agents a ON (a.organization_id,a.workspace_id,a.id)=(d.organization_id,d.workspace_id,d.target_agent_id)
+        LEFT JOIN agents actor ON (actor.organization_id,actor.workspace_id,actor.id)=(d.organization_id,d.workspace_id,d.authorizer_principal_id)
+        LEFT JOIN principals p ON (p.organization_id,p.workspace_id,p.id)=(d.organization_id,d.workspace_id,d.authorizer_principal_id)
+        LEFT JOIN members m ON (m.organization_id,m.workspace_id,m.id)=(p.organization_id,p.workspace_id,p.member_id)
+        WHERE (d.organization_id,d.workspace_id)=($1,$2) AND d.state IN ('pending','offered','receipted','claimed','parked')
+        AND ($3::uuid IS NULL OR $3 IN (a.owner_account_id,actor.owner_account_id,m.account_id,d.authorizer_account_id))
+        AND ($4::uuid IS NULL OR d.machine_id=$4)")
+        .bind(scope.organization_id).bind(scope.workspace_id).bind(account).bind(machine).fetch_all(&mut **tx).await?;
+    let mut revoked = Vec::new();
+    for d in candidates {
+        let identity = Identity {
+            account: d.authorizer_account_id,
+            principal: d.authorizer_principal_id,
+        };
+        match authorize_reservation(tx, authz, scope, identity, d.target_agent_id, &d.purpose).await
+        {
+            Ok(_) => (),
+            Err(AuthorityError::Denied) => revoked.push(d.id),
+            Err(error) => return Err(error),
+        }
+    }
+    if !revoked.is_empty() {
+        sqlx::query("UPDATE deliveries SET state='superseded',reason='dispatch_revoked',retry_at=NULL,claim_by=NULL,
+            attempt_lease_until=NULL,lease_until=NULL,task_status='superseded',task_observed_at=clock_timestamp(),
+        status_dirty_generation=status_dirty_generation+(card_id IS NOT NULL)::int,status_dirty_at=clock_timestamp(),updated_at=clock_timestamp()
+            WHERE (organization_id,workspace_id)=($1,$2) AND id=ANY($3)")
+            .bind(scope.organization_id).bind(scope.workspace_id).bind(revoked).execute(&mut **tx).await?;
+        unpark(tx, scope).await?;
+    }
+    Ok(())
+}
+
+// Called under the Workspace fence after transitions that can close an attention
+// lease. A superseded dependent is excluded even when its old blocker just settled.
+async fn unpark(db: &mut PgConnection, scope: WorkspaceScope) -> Result<(), sqlx::Error> {
+    sqlx::query("UPDATE deliveries p SET state='pending',retry_at=clock_timestamp(),first_offered_at=NULL,
+        parked_blocker_delivery_id=NULL,parked_blocker_claim_generation=NULL,updated_at=clock_timestamp()
+        FROM deliveries b WHERE (p.organization_id,p.workspace_id) = ($1,$2) AND p.state='parked'
+        AND (b.organization_id,b.workspace_id,b.id)=(p.organization_id,p.workspace_id,p.parked_blocker_delivery_id)
+        AND (b.state<>'claimed' OR b.claim_generation IS DISTINCT FROM p.parked_blocker_claim_generation)")
+        .bind(scope.organization_id).bind(scope.workspace_id).execute(db).await?;
+    Ok(())
+}
+
+// A reopened carrier is new execution evidence. Wake only deliveries that can
+// use it, leaving acknowledged, claimed, and parked work undisturbed.
+pub(crate) async fn wake_carrier(
+    db: &mut PgConnection,
+    scope: WorkspaceScope,
+    machine: Uuid,
+) -> Result<bool, sqlx::Error> {
+    Ok(sqlx::query("UPDATE deliveries SET retry_at=clock_timestamp()
+        WHERE (organization_id,workspace_id,machine_id)=($1,$2,$3) AND state IN ('pending','offered')
+        AND attempt_lease_until IS NULL")
+        .bind(scope.organization_id).bind(scope.workspace_id).bind(machine).execute(db).await?.rows_affected()>0)
+}

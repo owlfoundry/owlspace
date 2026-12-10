@@ -30,11 +30,20 @@ pub(super) async fn channel(ctx: Context) -> Result<Response> {
         .service()
         .snapshot_channel(&mut tx, ctx.scope, ctx.caller(), ctx.channel()?)
         .await?;
+    let mut channel = channel_dto(channel)?;
+    if !matches!(channel.kind, dto::ChannelKind::Dm) {
+        let policy =
+            crate::dispatch::effective_guard(&mut tx, ctx.scope, None, Some(channel.id)).await?;
+        channel.effective_loop_guard = Some(crate::auth::dispatch::effective_guard(
+            policy,
+            owlspace_types::dispatch::LoopGuardSource::Channel,
+        ));
+    }
     Ok(feed::snapshot(
         tx,
         cursor,
         dto::ChannelSnapshot {
-            channel: channel_dto(channel)?,
+            channel,
             members: members.into_iter().map(member_dto).collect(),
         },
     )
@@ -112,6 +121,7 @@ pub(super) fn channel_dto(channel: Channel) -> Result<dto::Channel> {
         }),
         thread_epoch: channel.thread_epoch,
         revision: channel.revision,
+        effective_loop_guard: None,
         loop_guard_warning_override: channel.loop_guard_warning_override,
         loop_guard_hard_stop_override: channel.loop_guard_hard_stop_override,
         dm_user_account_id: channel.dm_user_account_id,
@@ -140,7 +150,7 @@ const fn policy_dto(policy: channels::CreationPolicy) -> dto::CreationPolicy {
     }
 }
 
-pub(super) fn message_dto(message: Message) -> Result<dto::Message> {
+pub(in crate::auth) fn message_dto(message: Message) -> Result<dto::Message> {
     Ok(dto::Message {
         id: message.id,
         channel_id: message.channel_id,

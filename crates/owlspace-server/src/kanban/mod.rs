@@ -3,7 +3,7 @@
 
 use std::{collections::BTreeSet, future::Future, pin::Pin};
 
-use sqlx::{Postgres, Transaction};
+use sqlx::{Acquire, PgConnection, Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::{
@@ -11,6 +11,7 @@ use crate::{
     authority::{
         AuthorityError, HumanCaller, WorkspaceAction, WorkspaceScope, lock_accounts, lock_workspace,
     },
+    dispatch::{Initiator, ObserverEffects},
     events::WorkspaceEventInput,
     jobs::JobRunner,
 };
@@ -22,10 +23,14 @@ mod attention;
 mod boards;
 mod cards;
 mod comments;
+mod dispatch;
+pub use dispatch::DispatchReceipt;
+pub(crate) use dispatch::{claim_delivery_work, fail_delivery_work, refresh_delivery_work};
 pub mod links;
 pub(crate) mod organization;
 pub(crate) mod views;
 mod workflow;
+pub(crate) use workflow::UNSATISFIED_PREREQUISITES;
 
 pub(crate) use artifacts::artifact_rows;
 pub use artifacts::{Artifact, ArtifactChange, ArtifactTarget};
@@ -93,6 +98,12 @@ pub enum Caller<'a> {
     Agent(&'a str),
     Session(&'a VerifiedSession),
     Pat(&'a str),
+}
+
+impl From<HumanCaller> for Caller<'_> {
+    fn from(human: HumanCaller) -> Self {
+        Self::Human(human)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, sqlx::Type)]
@@ -178,11 +189,13 @@ pub struct Committed {
     pub id: Uuid,
     pub revision: i64,
     pub card: Option<Card>,
+    pub(crate) effective_loop_guard: Option<crate::dispatch::EffectiveGuard>,
     pub card_number: Option<i64>,
     pub run_fence: Option<Uuid>,
     pub gate_id: Option<Uuid>,
     pub source_id: Uuid,
     pub hint_recipients: BTreeSet<Uuid>,
+    pub next_wake_at: Option<time::OffsetDateTime>,
     scope: WorkspaceScope,
 }
 
@@ -210,6 +223,12 @@ pub struct WorkflowChanges<'a> {
     pub events: &'a [WorkspaceEventInput],
     pub eligible: &'a [Eligibility],
     pub agent_mentions: &'a [AgentMention],
+    pub actor: Initiator,
+    pub authorizer: crate::authority::Authorizer,
+    pub direct_card: Option<Uuid>,
+    /// Latest source object and event ID for substantive feedback.
+    pub substantive_input: Option<(Uuid, Uuid)>,
+    pub card_project_changed: bool,
 }
 
 /// Optional in-transaction owner of future dispatch effects. Implementations must
@@ -219,7 +238,7 @@ pub trait WorkflowObserver: Send + Sync {
         &'a self,
         tx: &'a mut Transaction<'_, Postgres>,
         changes: WorkflowChanges<'a>,
-    ) -> Pin<Box<dyn Future<Output = Result<()>> + Send + 'a>>;
+    ) -> Pin<Box<dyn Future<Output = Result<ObserverEffects>> + Send + 'a>>;
 }
 
 #[derive(Debug)]
@@ -232,6 +251,7 @@ pub struct CardDetail {
 pub struct Kanban<'a> {
     auth: &'a AuthService,
     observer: Option<&'a dyn WorkflowObserver>,
+    dispatch: &'a crate::dispatch::DispatchObserver,
 }
 
 impl<'a> Kanban<'a> {
@@ -239,12 +259,21 @@ impl<'a> Kanban<'a> {
     pub const fn new(auth: &'a AuthService) -> Self {
         Self {
             auth,
-            observer: None,
+            observer: Some(&crate::dispatch::PRODUCTION),
+            dispatch: &crate::dispatch::PRODUCTION,
         }
     }
 
     #[must_use]
     pub const fn with_observer(mut self, observer: &'a dyn WorkflowObserver) -> Self {
+        self.observer = Some(observer);
+        self
+    }
+
+    /// Inject a dispatch policy for both automatic and explicit Card admission.
+    #[must_use]
+    pub const fn with_dispatch(mut self, observer: &'a crate::dispatch::DispatchObserver) -> Self {
+        self.dispatch = observer;
         self.observer = Some(observer);
         self
     }
@@ -312,8 +341,12 @@ impl<'a> Kanban<'a> {
         command: Command,
     ) -> Result<Committed> {
         let mut tx = self.auth.begin().await?;
+        let targets = match &command {
+            Command::Card(change) => Some(DispatchAccounts::for_change(change)),
+            _ => None,
+        };
         let actor = self
-            .authorize_mutation(&mut tx, scope, caller, Some(&command))
+            .authorize_mutation(&mut tx, scope, caller, targets.as_ref())
             .await?;
         let card_read = matches!(command, Command::CreateCard(_) | Command::Card(_))
             && self.can_read(&mut tx, scope, caller).await?;
@@ -337,6 +370,7 @@ impl<'a> Kanban<'a> {
                 }
             }
         }
+        let board_policy = matches!(command, Command::Board(_));
         let mut op = self.operation(&mut tx, scope, actor);
         let (id, revision, card, run_fence, gate_id) = match command {
             Command::CreateBoard(fields) => {
@@ -360,18 +394,27 @@ impl<'a> Kanban<'a> {
                 (card.id, card.revision, Some(card), run_fence, gate_id)
             }
         };
+        op.direct_card = card.as_ref().map(|card| card.id);
         let source_id = op.source;
-        let hint_recipients = op.flush(self.observer).await?;
+        let (hint_recipients, next_wake_at) = op.flush(self.observer).await?;
+        let effective_loop_guard = if board_policy {
+            Some(crate::dispatch::effective_guard(&mut tx, scope, Some(id), None).await?)
+        } else {
+            None
+        };
         tx.commit().await?;
+        ObserverEffects::committed(next_wake_at);
         Ok(Committed {
             id,
             revision,
             card_number: card.as_ref().map(|card| card.card_number),
             card: card.filter(|_| card_read),
+            effective_loop_guard,
             run_fence,
             gate_id,
             source_id,
             hint_recipients,
+            next_wake_at,
             scope,
         })
     }
@@ -381,9 +424,9 @@ impl<'a> Kanban<'a> {
         tx: &mut Transaction<'_, Postgres>,
         scope: WorkspaceScope,
         caller: Caller<'_>,
-        command: Option<&Command>,
+        targets: Option<&DispatchAccounts>,
     ) -> Result<Actor> {
-        self.authorize_write(tx, scope, caller, command, true).await
+        self.authorize_write(tx, scope, caller, targets, true).await
     }
 
     async fn authorize_write(
@@ -391,7 +434,7 @@ impl<'a> Kanban<'a> {
         tx: &mut Transaction<'_, Postgres>,
         scope: WorkspaceScope,
         caller: Caller<'_>,
-        command: Option<&Command>,
+        targets: Option<&DispatchAccounts>,
         check_org_write: bool,
     ) -> Result<Actor> {
         self.authorize_locked(
@@ -399,7 +442,7 @@ impl<'a> Kanban<'a> {
             scope,
             caller,
             WorkspaceAction::Write,
-            command,
+            targets,
             check_org_write,
         )
         .await
@@ -411,7 +454,7 @@ impl<'a> Kanban<'a> {
         scope: WorkspaceScope,
         caller: Caller<'_>,
         action: WorkspaceAction,
-        command: Option<&Command>,
+        targets: Option<&DispatchAccounts>,
         check_org_write: bool,
     ) -> Result<Actor> {
         let owner = match caller {
@@ -430,41 +473,43 @@ impl<'a> Kanban<'a> {
                     .owner_account_id
             }
         };
-        let mut accounts = vec![owner];
-        // Target ownership is immutable. Discover it only to sort account locks;
-        // report a missing target after the human's Workspace authorization.
-        let missing_claimant = if let (
-            Caller::Human(_) | Caller::Session(_) | Caller::Pat(_),
-            Some(Command::Card(CardChange {
-                action: CardAction::Claim { agent_id: Some(id) },
-                ..
-            })),
-        ) = (caller, command)
-        {
-            let target_owner: Option<Uuid> = sqlx::query_scalar(
-                "SELECT owner_account_id FROM agents WHERE (organization_id, workspace_id, id) = ($1,$2,$3)",
-            ).bind(scope.organization_id).bind(scope.workspace_id).bind(id).fetch_optional(&mut **tx).await?;
-            accounts.extend(target_owner);
-            target_owner.is_none()
-        } else {
-            false
+        let admission = loop {
+            let mut locks = tx.begin().await?;
+            let mut accounts = match targets {
+                Some(targets) => targets.owners(&mut locks, scope).await?,
+                None => Vec::new(),
+            };
+            accounts.push(owner);
+            lock_accounts(&mut locks, &accounts).await?;
+            let admission = if check_org_write {
+                self.resolve_actor(&mut locks, scope, caller, action)
+                    .await?;
+                self.auth
+                    .authority()
+                    .check_write_access(&mut locks, scope.organization_id)
+                    .await
+            } else {
+                Ok(())
+            };
+            lock_workspace(&mut locks, scope).await?;
+            // Retry the lock phase if another Workspace writer changed the selected
+            // target or the downstream set since preflight. A savepoint rollback
+            // releases the account and Workspace locks acquired on this attempt.
+            if let Some(targets) = targets
+                && targets
+                    .owners(&mut locks, scope)
+                    .await?
+                    .iter()
+                    .any(|id| !accounts.contains(id))
+            {
+                locks.rollback().await?;
+                continue;
+            }
+            locks.commit().await?;
+            break admission;
         };
-        lock_accounts(tx, &accounts).await?;
-        let admission = if check_org_write {
-            self.resolve_actor(tx, scope, caller, action).await?;
-            self.auth
-                .authority()
-                .check_write_access(tx, scope.organization_id)
-                .await
-        } else {
-            Ok(())
-        };
-        lock_workspace(tx, scope).await?;
         let actor = self.resolve_actor(tx, scope, caller, action).await?;
         admission?;
-        if missing_claimant {
-            return Err(KanbanError::NotFound);
-        }
         Ok(actor)
     }
 
@@ -564,6 +609,9 @@ impl<'op, 'tx> Operation<'op, 'tx> {
             eligible: Vec::new(),
             agent_mentions: Vec::new(),
             relabeled_cards: Vec::new(),
+            direct_card: None,
+            substantive_input: None,
+            card_project_changed: false,
         }
     }
 }
@@ -612,6 +660,16 @@ impl Actor {
         }
     }
 
+    const fn initiator(self) -> Initiator {
+        match (self.human, self.principal, self.kind) {
+            (Some(account), principal, ActorKind::Member) => {
+                Initiator::Human { account, principal }
+            }
+            (_, Some(id), ActorKind::Agent) => Initiator::Agent(id),
+            _ => Initiator::System,
+        }
+    }
+
     fn agent(self) -> Option<Uuid> {
         self.principal
             .filter(|_| matches!(self.kind, ActorKind::Agent))
@@ -630,4 +688,71 @@ struct Operation<'a, 'tx> {
     eligible: Vec<Eligibility>,
     agent_mentions: Vec<AgentMention>,
     relabeled_cards: Vec<cards::RelabeledCard>,
+    direct_card: Option<Uuid>,
+    substantive_input: Option<(Uuid, Uuid)>,
+    card_project_changed: bool,
+}
+
+struct DispatchAccounts {
+    card: links::CardReference,
+    agents: Vec<Uuid>,
+    downstream: bool,
+}
+
+impl DispatchAccounts {
+    fn direct(card: links::CardReference, agents: impl IntoIterator<Item = Uuid>) -> Self {
+        Self {
+            card,
+            agents: agents.into_iter().collect(),
+            downstream: false,
+        }
+    }
+
+    fn for_change(change: &CardChange) -> Self {
+        let mut result = Self::direct(links::CardReference::Id(change.card.id), []);
+        match &change.action {
+            CardAction::Claim { agent_id } => result.agents.extend(*agent_id),
+            CardAction::Assign(assignment) => {
+                result.agents.extend(&assignment.add);
+                if let Selection::Select(agent) = assignment.execution {
+                    result.agents.push(agent);
+                }
+            }
+            CardAction::ReplaceAssignees {
+                principal_ids,
+                execution,
+            } => {
+                result.agents.extend(principal_ids);
+                if let Selection::Select(agent) = execution {
+                    result.agents.push(*agent);
+                }
+            }
+            CardAction::Move { .. } | CardAction::Reopen | CardAction::ResolveGate { .. } => {
+                result.downstream = true;
+            }
+            _ => (),
+        }
+        result
+    }
+
+    async fn owners(
+        &self,
+        db: &mut PgConnection,
+        scope: WorkspaceScope,
+    ) -> std::result::Result<Vec<Uuid>, sqlx::Error> {
+        let (id, number) = self.card.lookup();
+        sqlx::query_scalar("WITH direct AS (SELECT id FROM cards WHERE (organization_id,workspace_id)=($1,$2)
+              AND (id=$3 OR card_number=$4)),
+            affected AS (SELECT id FROM direct UNION ALL SELECT d.card_id FROM card_dependencies d JOIN direct p ON p.id=d.prerequisite_id
+              WHERE (d.organization_id,d.workspace_id)=($1,$2) AND $6),
+            selected AS (SELECT c.execution_agent_id AS target, c.execution_authorizer_account_id AS account,
+              c.execution_authorizer_principal_id AS principal FROM cards c JOIN affected a ON a.id=c.id
+              WHERE (c.organization_id,c.workspace_id)=($1,$2))
+            SELECT a.owner_account_id FROM agents a WHERE (a.organization_id,a.workspace_id)=($1,$2)
+              AND (a.id=ANY($5) OR a.id IN (SELECT target FROM selected) OR a.id IN (SELECT principal FROM selected))
+            UNION SELECT account FROM selected WHERE account IS NOT NULL
+            UNION SELECT m.account_id FROM selected s JOIN principals p ON (p.organization_id,p.workspace_id,p.id)=($1,$2,s.principal)
+              JOIN members m ON (m.organization_id,m.workspace_id,m.id)=($1,$2,p.member_id)")
+            .bind(scope.organization_id).bind(scope.workspace_id).bind(id).bind(number).bind(&self.agents).bind(self.downstream).fetch_all(db).await
+    }
 }

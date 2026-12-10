@@ -128,7 +128,7 @@ macro_rules! workspace_paths {
         read!(list_boards, "/boards", (), [dto::Board]);
         write_route!(create_board, post "/boards", (), 201, dto::ResourceRevision, request_body (content = dto::BoardFields));
         read!(get_board, "/boards/{board}", (("board" = Uuid, Path)), dto::Board);
-        write_route!(update_board, patch "/boards/{board}", (("board" = Uuid, Path)), 200, dto::ResourceRevision, request_body (content = dto::UpdateBoard));
+        write_route!(update_board, patch "/boards/{board}", (("board" = Uuid, Path)), 200, dto::BoardMutation, request_body (content = dto::UpdateBoard));
         read!(list_columns, "/boards/{board}/columns", (("board" = Uuid, Path)), [dto::Column]);
         write_route!(create_column, post "/boards/{board}/columns", (("board" = Uuid, Path)), 201, dto::ColumnMutation, request_body (content = dto::CreateColumn));
         write_route!(update_column, patch "/boards/{board}/columns/{column}", (("board" = Uuid, Path), ("column" = Uuid, Path)), 200, dto::ColumnMutation, request_body (content = dto::UpdateColumn));

@@ -109,6 +109,7 @@ pub struct CommentLink {
 pub struct AgentMention {
     pub card_id: Uuid,
     pub comment_id: Uuid,
+    pub comment_revision: i64,
     pub agent_id: Uuid,
     pub event_id: Uuid,
 }
@@ -136,15 +137,25 @@ impl Kanban<'_> {
             files
                 .publish_chat_uploads(self.file_caller(caller), scope, &adapter, &operation, &ids)
                 .await?;
-            return adapter
+            let committed = adapter
                 .result
                 .into_inner()
                 .map_err(|_| KanbanError::Invalid("comment publication failed"))?
-                .ok_or(KanbanError::Invalid("missing comment publication result"));
+                .ok_or(KanbanError::Invalid("missing comment publication result"))?;
+            crate::dispatch::ObserverEffects::committed(committed.next_wake_at);
+            return Ok(committed);
         }
         let mut tx = self.auth.begin().await?;
         let actor = self
-            .authorize_mutation(&mut tx, scope, caller, None)
+            .authorize_mutation(
+                &mut tx,
+                scope,
+                caller,
+                Some(&super::DispatchAccounts::direct(
+                    CardReference::Id(edit.target.card_id()),
+                    edit.content.mentioned_agent_ids.iter().copied(),
+                )),
+            )
             .await?;
         let mut op = self.operation(&mut tx, scope, actor);
         let card = op.card(edit.target.card_id()).await?;
@@ -155,9 +166,10 @@ impl Kanban<'_> {
         let previous = op.check_comment_target(&card, edit.target).await?;
         let can_link = self.can_link(op.tx, scope, caller).await?;
         let prepared = op.store_comment(&card, previous, &edit, can_link).await?;
-        request.record(op.tx, op.source).await?;
         let committed = op.project_comment(self.observer, card, prepared).await?;
+        request.record(&mut tx, committed.source_id).await?;
         tx.commit().await?;
+        crate::dispatch::ObserverEffects::committed(committed.next_wake_at);
         Ok(committed)
     }
 
@@ -246,7 +258,16 @@ impl Kanban<'_> {
     ) -> Result<()> {
         let mut tx = self.auth.begin().await?;
         let actor = self
-            .authorize_write(&mut tx, scope, caller, None, false)
+            .authorize_write(
+                &mut tx,
+                scope,
+                caller,
+                Some(&super::DispatchAccounts::direct(
+                    CardReference::Id(card_id),
+                    [],
+                )),
+                false,
+            )
             .await?;
         let mut op = self.operation(&mut tx, scope, actor);
         let card = op.card(card_id).await?;
@@ -286,8 +307,9 @@ impl Kanban<'_> {
         };
         attachments::remove(op.tx, scope, &attachments, now).await?;
         op.activity(&card, kind, summary).await?;
-        op.flush(self.observer).await?;
+        let (_, next_wake_at) = op.flush(self.observer).await?;
         tx.commit().await?;
+        crate::dispatch::ObserverEffects::committed(next_wake_at);
         if !attachments.is_empty() {
             crate::jobs::record_committed_wake(now);
         }
@@ -544,6 +566,7 @@ fn committed(
     hint_recipients: BTreeSet<Uuid>,
 ) -> Committed {
     Committed {
+        effective_loop_guard: None,
         id,
         revision,
         card: None,
@@ -552,6 +575,7 @@ fn committed(
         gate_id: None,
         source_id,
         hint_recipients,
+        next_wake_at: None,
         scope,
     }
 }
@@ -757,6 +781,7 @@ impl Operation<'_, '_> {
                 .map(|agent_id| AgentMention {
                     card_id: card.id,
                     comment_id: prepared.id,
+                    comment_revision: prepared.revision,
                     agent_id,
                     event_id,
                 }),
@@ -786,14 +811,10 @@ impl Operation<'_, '_> {
         }
         let scope = self.scope;
         let source = self.source;
-        let hints = self.flush(observer).await?;
-        Ok(committed(
-            scope,
-            prepared.id,
-            prepared.revision,
-            source,
-            hints,
-        ))
+        let (hints, next_wake_at) = self.flush(observer).await?;
+        let mut result = committed(scope, prepared.id, prepared.revision, source, hints);
+        result.next_wake_at = next_wake_at;
+        Ok(result)
     }
 }
 
@@ -853,6 +874,25 @@ impl<'a> Owner<'a> {
 }
 
 impl ChatOwner for Owner<'_> {
+    fn account_locks<'a>(
+        &'a self,
+        db: &'a mut sqlx::PgConnection,
+        scope: WorkspaceScope,
+    ) -> FileFuture<'a, Vec<Uuid>> {
+        Box::pin(async move {
+            let Some(target) = self.mutation else {
+                return Ok(Vec::new());
+            };
+            let targets = super::DispatchAccounts::direct(
+                CardReference::Id(target.card_id()),
+                self.edit
+                    .iter()
+                    .flat_map(|edit| edit.content.mentioned_agent_ids.iter().copied()),
+            );
+            Ok(targets.owners(db, scope).await?)
+        })
+    }
+
     fn check_attach<'a>(
         &'a self,
         tx: &'a mut Transaction<'_, Postgres>,

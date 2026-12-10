@@ -84,6 +84,8 @@ pub struct Channel {
     pub revision: i64,
     pub loop_guard_warning_override: Option<i32>,
     pub loop_guard_hard_stop_override: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effective_loop_guard: Option<crate::dispatch::EffectiveLoopGuard>,
     pub dm_user_account_id: Option<Uuid>,
     pub dm_agent_id: Option<Uuid>,
     #[schema(format = DateTime)]

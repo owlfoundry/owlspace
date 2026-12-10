@@ -22,7 +22,7 @@ pub enum LinkSource {
     CreatedFromMessage,
 }
 
-#[derive(Debug, sqlx::FromRow)]
+#[derive(Clone, Debug, sqlx::FromRow)]
 pub struct LinkedCard {
     pub card_id: Uuid,
     pub card_number: i64,
@@ -32,7 +32,7 @@ pub struct LinkedCard {
     pub archived: bool,
 }
 
-#[derive(Debug, sqlx::FromRow)]
+#[derive(Clone, Debug, sqlx::FromRow)]
 pub struct LinkLocation {
     pub card_id: Uuid,
     pub source: LinkSource,
@@ -138,7 +138,7 @@ pub(crate) async fn insert(
     Ok(())
 }
 
-pub(super) async fn hydrate(
+pub(crate) async fn hydrate(
     db: &mut PgConnection,
     scope: WorkspaceScope,
     channel: Uuid,

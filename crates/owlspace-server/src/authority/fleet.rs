@@ -69,7 +69,8 @@ pub(crate) async fn revoke_agents(
         WHERE (organization_id, workspace_id) = ($1, $2) AND agent_id = ANY($3) AND revoked_at IS NULL RETURNING agent_id)
         UPDATE agents SET credential_version = credential_version + 1
         WHERE (organization_id, workspace_id) = ($1, $2) AND id IN (SELECT agent_id FROM revoked)")
-        .bind(scope.organization_id).bind(scope.workspace_id).bind(ids).execute(db).await?;
+        .bind(scope.organization_id).bind(scope.workspace_id).bind(ids).execute(&mut *db).await?;
+    crate::dispatch::supersede_revoked(db, scope, ids).await?;
     Ok(())
 }
 
@@ -114,14 +115,15 @@ pub(super) async fn lock_member_workspaces(
     db: &mut PgConnection,
     org: Uuid,
     account: Uuid,
-) -> Result<()> {
-    sqlx::query("SELECT w.id FROM workspaces w WHERE w.organization_id = $1 AND (
+) -> Result<Vec<Uuid>> {
+    Ok(sqlx::query_scalar("SELECT w.id FROM workspaces w WHERE w.organization_id = $1 AND (
         EXISTS (SELECT 1 FROM members m WHERE (m.organization_id, m.workspace_id, m.account_id) = (w.organization_id, w.id, $2) AND m.active)
         OR EXISTS (SELECT 1 FROM workspace_machines b JOIN machines m ON (m.organization_id, m.id) = (b.organization_id, b.machine_id)
             WHERE (b.organization_id, b.workspace_id, m.owner_account_id) = (w.organization_id, w.id, $2) AND b.detached_at IS NULL)
+        OR EXISTS (SELECT 1 FROM deliveries d WHERE (d.organization_id,d.workspace_id,d.authorizer_account_id)=(w.organization_id,w.id,$2)
+            AND d.state IN ('pending','offered','receipted','claimed','parked'))
         ) ORDER BY w.id FOR UPDATE")
-        .bind(org).bind(account).fetch_all(db).await?;
-    Ok(())
+        .bind(org).bind(account).fetch_all(db).await?)
 }
 
 // A Machine credential lives at Organization scope. When the owner loses Workspace

@@ -12,6 +12,7 @@ use crate::{
         AuthorityError, HumanCaller, StepUp, WorkspaceAction, WorkspaceScope, lock_accounts,
         lock_workspace,
     },
+    dispatch::ObserverEffects,
     jobs::JobRunner,
     kanban::comment_file_error,
 };
@@ -130,7 +131,7 @@ pub enum EntryKind {
     ContextDivider,
 }
 
-#[derive(Debug, sqlx::FromRow)]
+#[derive(Clone, Debug, sqlx::FromRow)]
 pub struct Message {
     pub id: Uuid,
     pub channel_id: Uuid,
@@ -225,6 +226,16 @@ pub enum Command {
 }
 
 impl Command {
+    fn returns_settings(&self) -> bool {
+        matches!(
+            self,
+            Command::Settings { .. }
+                | Command::SetProject { .. }
+                | Command::MakePrivate { .. }
+                | Command::Archive { .. }
+        )
+    }
+
     fn message_input(&self) -> Option<(MessageTarget, &Content)> {
         match self {
             Self::Append {
@@ -279,6 +290,8 @@ pub struct ChannelDelta<'a> {
     pub message: Option<&'a Message>,
     pub new_agent_mentions: &'a [Uuid],
     pub actor: Participant,
+    pub authorizer: crate::authority::Authorizer,
+    pub can_read: bool,
 }
 
 /// Run attention projections on the mutation transaction, before Inbox writes and commit.
@@ -288,7 +301,7 @@ pub trait ChannelObserver: Send + Sync {
         &'a self,
         tx: &'a mut Transaction<'_, Postgres>,
         delta: ChannelDelta<'a>,
-    ) -> Pin<Box<dyn Future<Output = Result<()>> + Send + 'a>>;
+    ) -> Pin<Box<dyn Future<Output = Result<ObserverEffects>> + Send + 'a>>;
 }
 
 #[derive(Debug)]
@@ -299,13 +312,29 @@ pub struct Committed {
     pub revision: i64,
     /// Write-only Agents get a receipt without Channel or message projections.
     pub channel: Option<Channel>,
+    pub(crate) effective_loop_guard: Option<crate::dispatch::EffectiveGuard>,
     pub message: Option<Message>,
     scope: WorkspaceScope,
     changed: bool,
     inbox: Vec<Uuid>,
+    pub next_wake_at: Option<time::OffsetDateTime>,
 }
 
 impl Committed {
+    async fn project_guard(&mut self, tx: &mut Transaction<'_, Postgres>) -> Result<()> {
+        if self
+            .channel
+            .as_ref()
+            .is_some_and(|channel| channel.kind != Kind::Dm)
+        {
+            self.effective_loop_guard = Some(
+                crate::dispatch::effective_guard(tx, self.scope, None, Some(self.channel_id))
+                    .await?,
+            );
+        }
+        Ok(())
+    }
+
     /// Best-effort, generic Browser hints. Resolve current recipients after commit.
     pub async fn hint(&self, jobs: &JobRunner, auth: &AuthService) {
         if self.changed
@@ -329,7 +358,7 @@ impl<'a> Channels<'a> {
     pub const fn new(auth: &'a AuthService) -> Self {
         Self {
             auth,
-            observer: None,
+            observer: Some(&crate::dispatch::PRODUCTION),
             link_scope: None,
         }
     }
@@ -454,10 +483,12 @@ impl<'a> Channels<'a> {
                         message_id: None,
                         revision: channel.revision,
                         channel: Some(channel),
+                        effective_loop_guard: None,
                         message: None,
                         scope,
                         changed: false,
                         inbox: Vec::new(),
+                        next_wake_at: None,
                     });
                 }
                 quota?;
@@ -579,16 +610,22 @@ impl<'a> Channels<'a> {
         } else {
             None
         };
+        let project_policy = command.returns_settings();
         let mutation = op.mutate(&mut tx, channel, command).await?;
-        if let (Some(request), Some(message)) = (request, &mutation.message) {
+        let mut committed = self
+            .project(&mut tx, scope, actor, mutation, can_read && !leaves_private)
+            .await?;
+        if project_policy {
+            committed.project_guard(&mut tx).await?;
+        }
+        if let (Some(request), Some(message)) = (request, committed.message_id) {
             request
-                .record(&mut tx, message.id)
+                .record(&mut tx, message)
                 .await
                 .map_err(comment_file_error)?;
         }
-        let committed = self
-            .commit(tx, scope, actor, mutation, can_read && !leaves_private)
-            .await?;
+        tx.commit().await?;
+        ObserverEffects::committed(committed.next_wake_at);
         if delete {
             crate::jobs::record_committed_wake(OffsetDateTime::now_utc());
         }
@@ -785,6 +822,7 @@ impl<'a> Channels<'a> {
             .project(&mut tx, scope, actor, mutation, can_read)
             .await?;
         tx.commit().await?;
+        ObserverEffects::committed(result.next_wake_at);
         Ok(result)
     }
 
@@ -806,7 +844,7 @@ impl<'a> Channels<'a> {
             .await?;
         }
         let source_id = Uuid::new_v4();
-        if let Some(observer) = self.observer {
+        let mut effects = if let Some(observer) = self.observer {
             observer
                 .before_commit(
                     tx,
@@ -818,11 +856,23 @@ impl<'a> Channels<'a> {
                         message: mutation.message.as_ref(),
                         new_agent_mentions: &mutation.new_agent_mentions,
                         actor: actor.participant(),
+                        authorizer: self.auth.authority().authorizer(),
+                        can_read,
                     },
                 )
-                .await?;
-        }
-        mutation.record_notices(tx, scope, source_id).await?;
+                .await?
+        } else {
+            ObserverEffects::default()
+        };
+        effects.notices.extend(mutation.notices(scope, source_id));
+        mutation.inbox = effects
+            .notices
+            .iter()
+            .map(|notice| notice.recipient_account_id)
+            .collect();
+        mutation.inbox.sort_unstable();
+        mutation.inbox.dedup();
+        crate::inbox::record_batch(tx, scope, effects.notices).await?;
         Ok(Committed {
             channel_id: mutation.channel.id,
             message_id: mutation.message.as_ref().map(|m| m.id),
@@ -831,10 +881,12 @@ impl<'a> Channels<'a> {
                 .as_ref()
                 .map_or(mutation.channel.revision, |m| m.revision),
             channel: can_read.then_some(mutation.channel),
+            effective_loop_guard: None,
             message: mutation.message.filter(|_| can_read),
             scope,
             changed: true,
             inbox: mutation.inbox,
+            next_wake_at: effects.next_wake_at,
         })
     }
 }

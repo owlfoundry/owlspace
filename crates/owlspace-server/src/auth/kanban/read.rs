@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use axum::response::Response;
 use sqlx::PgConnection;
@@ -10,7 +10,11 @@ use super::{
     views::{CardDetailQuery, CardQuery},
 };
 use crate::{
-    auth::AuthError,
+    auth::{
+        AuthError,
+        dispatch::{effective_guard, task_dto},
+    },
+    dispatch,
     kanban::{self, KanbanError, links::CardReference},
 };
 
@@ -48,6 +52,7 @@ async fn board_rows(
             )| dto::Board {
                 id,
                 revision,
+                effective_loop_guard: None,
                 fields: dto::BoardFields {
                     name,
                     project_id,
@@ -77,10 +82,15 @@ pub(super) async fn boards(ctx: Context) -> Result<Response> {
 
 pub(super) async fn board(ctx: Context) -> Result<Response> {
     let (mut tx, cursor) = ctx.read(WorkspaceAction::Read).await?;
-    let board = board_rows(&mut tx, ctx.scope, Some(required_id(ctx.path.board)?))
+    let mut board = board_rows(&mut tx, ctx.scope, Some(required_id(ctx.path.board)?))
         .await?
         .pop()
         .ok_or(KanbanError::NotFound)?;
+    let policy = dispatch::effective_guard(&mut tx, ctx.scope, Some(board.id), None).await?;
+    board.effective_loop_guard = Some(effective_guard(
+        policy,
+        owlspace_types::dispatch::LoopGuardSource::Board,
+    ));
     snapshot(tx, cursor, board).await
 }
 
@@ -114,11 +124,21 @@ pub(super) async fn columns(ctx: Context) -> Result<Response> {
 pub(super) async fn cards(ctx: Context, ApiQuery(query): ApiQuery<CardQuery>) -> Result<Response> {
     let query = query.parse()?;
     let (mut tx, cursor) = ctx.read(WorkspaceAction::Read).await?;
-    let cards = kanban::Kanban::new(&ctx.auth)
+    let rows = kanban::Kanban::new(&ctx.auth)
         .query_cards(&mut tx, ctx.scope, ctx.caller(), ctx.path.board, query)
+        .await?;
+    let ids: Vec<_> = rows.iter().map(|card| card.id).collect();
+    let mut tasks: HashMap<_, _> = dispatch::card_tasks(&mut tx, ctx.scope, &ids)
         .await?
         .into_iter()
-        .map(card_dto)
+        .collect();
+    let cards = rows
+        .into_iter()
+        .map(|row| {
+            let mut card = card_dto(row)?;
+            card.task_status = tasks.remove(&card.id).map(task_dto);
+            Ok(card)
+        })
         .collect::<Result<Vec<_>>>()?;
     snapshot(tx, cursor, cards).await
 }
@@ -154,7 +174,7 @@ pub(super) async fn card(
     .fetch_all(&mut *tx)
     .await?;
     let gate = sqlx::query_as(
-        "SELECT id,reason FROM blocking_gates WHERE
+        "SELECT id,reason,system_opened FROM blocking_gates WHERE
         (organization_id,workspace_id,card_id)=($1,$2,$3) AND resolved_at IS NULL",
     )
     .bind(ctx.scope.organization_id)
@@ -200,14 +220,23 @@ pub(super) async fn card(
             channel_id: link.message.channel_id,
             message_id: link.message.message_id,
         });
+    let mut card = card_dto(row)?;
+    card.task_status = dispatch::card_tasks(&mut tx, ctx.scope, &[card.id])
+        .await?
+        .pop()
+        .map(|(_, task)| task_dto(task));
     snapshot(
         tx,
         cursor,
         dto::CardSnapshot {
-            card: card_dto(row)?,
+            card,
             assignee_principal_ids,
             prerequisite_ids,
-            blocking_gate: gate.map(|(id, reason)| dto::BlockingGate { id, reason }),
+            blocking_gate: gate.map(|(id, reason, system_opened)| dto::BlockingGate {
+                id,
+                reason,
+                system_opened,
+            }),
             linked_comments: linked.into_values().collect(),
             linked_discussions,
             source_channel_message,
@@ -379,6 +408,7 @@ pub(super) fn card_dto(card: kanban::Card) -> Result<dto::Card> {
     Ok(dto::Card {
         id: card.id,
         card_number: card.card_number,
+        task_status: None,
         board_id: card.board_id,
         column_id: card.column_id,
         category: category_dto(card.category),

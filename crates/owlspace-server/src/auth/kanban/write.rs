@@ -18,6 +18,39 @@ use crate::{
     },
 };
 
+pub(super) async fn dispatch_card(
+    ctx: Context,
+    headers: HeaderMap,
+    ApiJson(body): ApiJson<owlspace_types::dispatch::DispatchCard>,
+) -> Result<Json<owlspace_types::dispatch::DispatchCardReceipt>> {
+    let id = ctx.resolve(ctx.card_ref()?, WorkspaceAction::Read).await?;
+    let receipt = Kanban::new(&ctx.auth)
+        .dispatch_card(
+            ctx.scope,
+            ctx.caller(),
+            revision(id, body.expected_revision),
+            body.target_agent_id,
+            idempotency_key(&headers)?,
+        )
+        .await?;
+    Ok(Json(owlspace_types::dispatch::DispatchCardReceipt {
+        delivery_id: receipt.delivery_id,
+    }))
+}
+
+pub(super) async fn resume_guard(
+    ctx: Context,
+    headers: HeaderMap,
+) -> std::result::Result<StatusCode, crate::dispatch::PolicyError> {
+    use crate::auth::dispatch::{human_caller, resume_key};
+    let caller = human_caller(&ctx.credential)?;
+    let id = ctx.resolve(ctx.card_ref()?, WorkspaceAction::Read).await?;
+    crate::dispatch::DispatchPolicies::new(&ctx.auth)
+        .resume_card_guard(caller, ctx.scope, id, &resume_key(&headers)?)
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 pub(super) async fn create_board(
     ctx: Context,
     ApiJson(body): ApiJson<dto::BoardFields>,
@@ -29,7 +62,7 @@ pub(super) async fn create_board(
 pub(super) async fn update_board(
     ctx: Context,
     ApiJson(body): ApiJson<dto::UpdateBoard>,
-) -> Result<Json<dto::ResourceRevision>> {
+) -> Result<Json<dto::BoardMutation>> {
     let board = revision(required_id(ctx.path.board)?, body.expected_revision);
     let committed = ctx
         .apply(Command::Board(kanban::BoardChange {
@@ -37,7 +70,14 @@ pub(super) async fn update_board(
             fields: board_fields(body.fields),
         }))
         .await?;
-    Ok(revision_dto(&committed))
+    let policy = committed.effective_loop_guard.ok_or(AuthError::Internal)?;
+    Ok(Json(dto::BoardMutation {
+        revision: revision_dto(&committed).0,
+        effective_loop_guard: crate::auth::dispatch::effective_guard(
+            policy,
+            owlspace_types::dispatch::LoopGuardSource::Board,
+        ),
+    }))
 }
 
 pub(super) async fn create_column(

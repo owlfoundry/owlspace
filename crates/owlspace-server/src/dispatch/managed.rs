@@ -1,0 +1,175 @@
+use std::{future::Future, pin::Pin};
+
+use uuid::Uuid;
+
+use crate::authority::WorkspaceScope;
+
+use super::{
+    AttemptFence, Claim, ClaimFence, Completion, CompletionOutcome, DeliveryInput, Dispatch,
+    HeldClaim, Reconciliation, Refusal, TransportDisposition,
+    lifecycle::{Executor, Result},
+};
+
+pub type ExecutorFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Availability {
+    Available,
+    Unavailable(UnavailableReason),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UnavailableReason {
+    Offline,
+    Capacity,
+    Draining,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeliveryTransport {
+    Delivered,
+    Retry,
+    PermanentFailure,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct ExecutionTarget {
+    pub workspace: WorkspaceScope,
+    pub machine_id: Uuid,
+    pub agent_id: Uuid,
+}
+
+pub use owlspace_types::ws::{WakeupOffer as Offer, WakeupRoute as OfferRoute};
+
+/// Optional delivery transport for managed Machines. Core owns admission and leases.
+pub trait ManagedAgentExecutor: Send + Sync + 'static {
+    fn handles_machine(&self, workspace: WorkspaceScope, machine_id: Uuid) -> bool;
+    fn check_availability(&self, target: ExecutionTarget) -> ExecutorFuture<'_, Availability>;
+    fn deliver(&self, offer: Offer, claim: ManagedClaim) -> ExecutorFuture<'_, DeliveryTransport>;
+}
+
+/// A capability scoped to one managed target and one attempt; it cannot claim a successor.
+#[derive(Clone)]
+pub struct ManagedClaim {
+    pub(super) dispatch: Dispatch,
+    pub(super) attempt: AttemptFence,
+    pub(super) target: ExecutionTarget,
+}
+
+impl Dispatch {
+    /// Recover the capability for a persisted managed offer after restarting Core.
+    /// Operations still check the target and the corresponding durable fences.
+    #[must_use]
+    pub fn managed_claim(
+        &self,
+        target: ExecutionTarget,
+        attempt: AttemptFence,
+    ) -> Option<ManagedClaim> {
+        if target.workspace != attempt.workspace
+            || !self
+                .managed
+                .as_ref()?
+                .handles_machine(target.workspace, target.machine_id)
+        {
+            return None;
+        }
+        Some(ManagedClaim {
+            dispatch: self.clone(),
+            attempt,
+            target,
+        })
+    }
+}
+
+impl ManagedClaim {
+    fn caller(&self) -> Executor<'static> {
+        Executor::Managed {
+            agent: self.target.agent_id,
+            machine: self.target.machine_id,
+        }
+    }
+    fn fence(&self, generation: Uuid) -> ClaimFence {
+        ClaimFence {
+            attempt: self.attempt,
+            claim_generation: generation,
+            carrier_epoch: None,
+        }
+    }
+
+    /// Record durable acceptance of this attempt.
+    /// # Errors
+    /// Returns a stale attempt, live authority, or persistence error.
+    pub async fn receipt(&self) -> Result<TransportDisposition> {
+        self.dispatch
+            .managed_transport(self.caller(), self.attempt, None)
+            .await
+    }
+
+    /// Refuse or defer this attempt before local acceptance.
+    /// # Errors
+    /// Returns a stale attempt, live authority, or persistence error.
+    pub async fn not_accepted(&self, refusal: Refusal) -> Result<TransportDisposition> {
+        self.dispatch
+            .managed_transport(self.caller(), self.attempt, Some(refusal))
+            .await
+    }
+
+    /// # Errors
+    /// Returns a stale attempt, live authority, or persistence error.
+    pub async fn claim(&self) -> Result<Claim> {
+        self.dispatch
+            .claim_as(self.caller(), self.attempt, None, None)
+            .await
+    }
+
+    /// # Errors
+    /// Returns an authority or persistence error.
+    pub async fn reconcile(&self) -> Result<Reconciliation> {
+        self.dispatch
+            .reconcile_as(self.caller(), self.attempt)
+            .await
+    }
+
+    /// # Errors
+    /// Returns a stale claim, live authority, or persistence error.
+    pub async fn renew(&self, generation: Uuid, running: bool) -> Result<HeldClaim> {
+        self.dispatch
+            .observe(self.caller(), self.fence(generation), true, running)
+            .await
+    }
+
+    /// # Errors
+    /// Returns a stale claim, live authority, or persistence error.
+    pub async fn report(&self, generation: Uuid) -> Result<()> {
+        self.dispatch
+            .observe(self.caller(), self.fence(generation), false, true)
+            .await
+            .map(|_| ())
+    }
+
+    /// # Errors
+    /// Returns a stale claim, live authority, replay conflict, or persistence error.
+    pub async fn complete(
+        &self,
+        generation: Uuid,
+        operation: Uuid,
+        outcome: CompletionOutcome,
+    ) -> Result<Completion> {
+        self.dispatch
+            .complete_as(self.caller(), self.fence(generation), operation, outcome)
+            .await
+    }
+
+    /// # Errors
+    /// Returns a stale claim, invalid page, live authority, or persistence error.
+    pub async fn read_delivery_input(
+        &self,
+        generation: Uuid,
+        after: Option<i64>,
+        limit: i64,
+    ) -> Result<DeliveryInput> {
+        self.dispatch
+            .read_held_input(self.caller(), self.fence(generation), after, limit)
+            .await
+    }
+}

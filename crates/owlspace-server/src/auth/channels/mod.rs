@@ -25,7 +25,7 @@ use crate::{
 
 mod attachments;
 use super::extract;
-mod read;
+pub(super) mod read;
 mod write;
 
 const WORKSPACE: &str = "/organizations/{org}/workspaces/{workspace}";
@@ -36,6 +36,10 @@ pub(super) fn routes(surface: Surface, files: Option<&SpaceFiles>) -> Router<Aut
     let mut routes = Router::new()
         .route("/channels", get(read::list))
         .route("/channels/{channel}", get(read::channel))
+        .route(
+            "/channels/{channel}/loop-guard/resume",
+            post(write::resume_guard),
+        )
         .route(
             "/channels/{channel}/messages",
             get(read::history).post(write::append),

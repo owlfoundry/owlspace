@@ -1,6 +1,7 @@
 //! Core human authentication; extracts browser proof and fences credential use in PostgreSQL.
 
 mod channels;
+mod dispatch;
 mod extract;
 mod feed;
 mod files;
@@ -34,6 +35,8 @@ use uuid::Uuid;
 use crate::{
     authority::{Authority, AuthorityError},
     config::{ConfigError, ServerConfig},
+    dispatch::ManagedAgentExecutor,
+    jobs::WakeCoordinator,
 };
 
 pub use fleet::{AgentAuthority, ManagedAgentRegistration};
@@ -138,6 +141,8 @@ pub struct AuthService {
     password_workers: Arc<Semaphore>,
     limiter: Arc<rate_limit::Limiter>,
     owlauth: Option<Arc<owlauth::OwlAuth>>,
+    pub(crate) managed_executor: Option<Arc<dyn ManagedAgentExecutor>>,
+    pub(crate) dispatch_wake: WakeCoordinator,
 }
 
 impl AuthService {
@@ -171,6 +176,11 @@ impl AuthService {
             signup_enabled: config.auth_local_signup_enabled,
             password_workers: Arc::new(Semaphore::new(4)),
             limiter: Arc::default(),
+            managed_executor: None,
+            dispatch_wake: match config.scheduler {
+                crate::SchedulerMode::Internal => WakeCoordinator::default(),
+                crate::SchedulerMode::External => WakeCoordinator::immediate_only(),
+            },
             owlauth: config
                 .auth_owlauth_enabled
                 .then(|| owlauth::OwlAuth::new(config))

@@ -69,7 +69,13 @@ impl Kanban<'_> {
         let mut tx = self.auth.begin().await?;
         let removing = matches!(change, ArtifactChange::Remove(_));
         let actor = self
-            .authorize_write(&mut tx, scope, caller, None, !removing)
+            .authorize_write(
+                &mut tx,
+                scope,
+                caller,
+                Some(&super::DispatchAccounts::direct(card, [])),
+                !removing,
+            )
             .await?;
         let mut row = find_card_with_archived(&mut tx, scope, card, removing).await?;
         Revision {
@@ -136,12 +142,14 @@ impl Kanban<'_> {
         op.activity(&row, operation, json!({"artifact_id": artifact}))
             .await?;
         let source_id = op.source;
-        let hint_recipients = op.flush(self.observer).await?;
+        let (hint_recipients, next_wake_at) = op.flush(self.observer).await?;
         tx.commit().await?;
+        crate::dispatch::ObserverEffects::committed(next_wake_at);
         if let Some(at) = wake {
             crate::jobs::record_committed_wake(at);
         }
         Ok(super::Committed {
+            effective_loop_guard: None,
             id: artifact,
             revision: row.revision,
             card: None,
@@ -150,6 +158,7 @@ impl Kanban<'_> {
             gate_id: None,
             source_id,
             hint_recipients,
+            next_wake_at,
             scope,
         })
     }

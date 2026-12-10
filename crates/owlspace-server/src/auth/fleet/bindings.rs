@@ -174,6 +174,16 @@ impl AuthService {
             sqlx::query("DELETE FROM group_machines WHERE (organization_id, workspace_id, group_id, machine_id) = ($1, $2, $3, $4)")
         }.bind(scope.organization_id).bind(scope.workspace_id).bind(group).bind(machine).execute(&mut *tx).await?.rows_affected() != 0;
         if changed {
+            if !grant {
+                crate::dispatch::supersede_unauthorized(
+                    &mut tx,
+                    self.authority.authorizer(),
+                    scope,
+                    None,
+                    Some(machine),
+                )
+                .await?;
+            }
             let operation = if grant {
                 "group.machine.grant"
             } else {
@@ -257,6 +267,7 @@ impl AuthService {
         session: &VerifiedSession,
         scope: WorkspaceScope,
         id: Uuid,
+        agent: Option<Uuid>,
     ) -> Result<WorkspaceMachine> {
         let mut tx = self.begin_read().await?;
         self.fleet_read(&mut tx, session, scope, id).await?;
@@ -274,21 +285,66 @@ impl AuthService {
             Err(AuthorityError::Denied) => false,
             Err(error) => return Err(error.into()),
         };
-        let agents = sqlx::query_as::<_, (Uuid, String, Json<Vec<owlspace_types::fleet::DeliveryPurpose>>, bool)>(
+        let rows = sqlx::query_as::<_, (Uuid, String, Json<Vec<owlspace_types::fleet::DeliveryPurpose>>, bool)>(
             "SELECT a.id, a.name, to_jsonb(a.delivery_purposes), EXISTS
                     (SELECT 1 FROM agent_credentials c WHERE (c.organization_id, c.workspace_id, c.agent_id, c.credential_version) =
                      (a.organization_id, a.workspace_id, a.id, a.credential_version) AND c.revoked_at IS NULL) AS credential_active
              FROM agents a
-             WHERE (a.organization_id, a.workspace_id, a.machine_id) = ($1, $2, $3) AND a.removed_at IS NULL ORDER BY a.id")
-            .bind(scope.organization_id).bind(scope.workspace_id).bind(id).fetch_all(&mut *tx).await?
-            .into_iter().map(|(agent_id, name, Json(delivery_purposes), credential_active)| AgentRegistration {
-                agent_id, name, delivery_purposes, presence: if owner_can_write && credential_active { AgentPresence::Unknown } else { AgentPresence::Offline },
-            }).collect();
+             WHERE (a.organization_id, a.workspace_id, a.machine_id) = ($1, $2, $3) AND a.removed_at IS NULL AND ($4::uuid IS NULL OR a.id = $4) ORDER BY a.id")
+            .bind(scope.organization_id).bind(scope.workspace_id).bind(id).bind(agent).fetch_all(&mut *tx).await?;
+        let kind = MachineKind::from_text(&kind)?;
+        let caller = self.recheck_caller(&mut tx, session, None).await?;
+        let admission = self
+            .authority
+            .authorizer()
+            .workspace_admission(&mut tx, caller, scope)
+            .await?;
+        let reader = crate::channels::Reader::human(caller.account_id, admission);
+        let active = rows
+            .iter()
+            .filter_map(|(id, _, _, credential)| (owner_can_write && *credential).then_some(*id))
+            .collect::<Vec<_>>();
+        let presence = crate::dispatch::binding_presence(
+            &mut tx,
+            scope,
+            reader,
+            id,
+            kind == MachineKind::ManagedService,
+            &active,
+        )
+        .await
+        .map_err(|error| match error {
+            crate::dispatch::DeliveryError::Database(error) => AuthError::from(error),
+            _ => AuthError::Internal,
+        })?;
         tx.commit().await?;
+        let presence = presence
+            .resolve(
+                self.managed_executor.as_deref(),
+                scope,
+                id,
+                kind == MachineKind::ManagedService,
+                &active,
+            )
+            .await;
+        let agents = rows
+            .into_iter()
+            .map(
+                |(agent_id, name, Json(delivery_purposes), _)| AgentRegistration {
+                    agent_id,
+                    name,
+                    delivery_purposes,
+                    presence: presence
+                        .get(&agent_id)
+                        .copied()
+                        .unwrap_or(AgentPresence::Offline),
+                },
+            )
+            .collect();
         Ok(WorkspaceMachine {
             machine_id: id,
             name,
-            kind: MachineKind::from_text(&kind)?,
+            kind,
             default_agent_id,
             agents,
         })

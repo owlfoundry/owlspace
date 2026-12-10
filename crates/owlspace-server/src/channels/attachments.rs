@@ -86,11 +86,13 @@ impl Channels<'_> {
         files
             .publish_chat_uploads(self.file_caller(caller), scope, &owner, &operation, &ids)
             .await?;
-        owner
+        let committed = owner
             .result
             .into_inner()
             .map_err(|_| ChannelError::Invalid("message publication failed"))?
-            .ok_or(ChannelError::Invalid("missing message publication result"))
+            .ok_or(ChannelError::Invalid("missing message publication result"))?;
+        crate::dispatch::ObserverEffects::committed(committed.next_wake_at);
+        Ok(committed)
     }
 
     pub async fn create_message_upload_intent(
@@ -585,6 +587,7 @@ impl Operation<'_, '_> {
             links::hydrate(tx, self.scope, channel.id, std::slice::from_mut(row)).await?;
         }
         Ok(Committed {
+            effective_loop_guard: None,
             channel_id: channel.id,
             message_id: Some(id),
             revision,
@@ -593,6 +596,7 @@ impl Operation<'_, '_> {
             scope: self.scope,
             changed: false,
             inbox: Vec::new(),
+            next_wake_at: None,
         })
     }
 }
