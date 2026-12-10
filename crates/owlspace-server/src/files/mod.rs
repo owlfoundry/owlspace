@@ -40,6 +40,8 @@ pub enum FileError {
     NotFound,
     #[error("file revision conflict (current revision: {current})")]
     Revision { current: i64 },
+    #[error("stale thread epoch (current: {current})")]
+    ChatThreadEpoch { current: i64 },
     #[error("upload intent cannot be used")]
     IntentUnavailable,
     #[error("upload operation already used with different inputs")]
@@ -377,7 +379,8 @@ impl SpaceFiles {
         scope: WorkspaceScope,
         access: Access,
     ) -> Result<(Tx, FileActor, FileLimits)> {
-        self.fenced_with_source(caller, scope, access, None).await
+        self.fenced_with_source(caller, scope, access, None, None)
+            .await
     }
 
     // Resolve account lock IDs on the same transaction, then recheck all credentials and
@@ -388,6 +391,7 @@ impl SpaceFiles {
         scope: WorkspaceScope,
         access: Access,
         source: Option<WorkspaceScope>,
+        chat_owner: Option<&dyn chat::ChatOwner>,
     ) -> Result<(Tx, FileActor, FileLimits)> {
         if source.is_some_and(|s| s.organization_id != scope.organization_id) {
             return Err(AuthorityError::Denied.into());
@@ -409,7 +413,11 @@ impl SpaceFiles {
         } else {
             account
         };
-        lock_accounts(&mut tx, &[account, source_account]).await?;
+        let mut accounts = vec![account, source_account];
+        if let Some(owner) = chat_owner {
+            accounts.extend(owner.account_locks(&mut tx, scope).await?);
+        }
+        lock_accounts(&mut tx, &accounts).await?;
         let (admission, limits) = match access {
             Access::Read => (Ok(()), FileLimits::default()),
             Access::Write | Access::Reclaim => {
@@ -654,13 +662,7 @@ impl SpaceFiles {
         id: Uuid,
         owner: Option<UploadOwner<'_>>,
     ) -> Result<(UploadRow, OffsetDateTime)> {
-        let mut tx = self.begin_read().await?;
-        let (_, actor) = caller
-            .authorize(&self.authority, &mut tx, scope, WorkspaceAction::FileWrite)
-            .await?;
-        self.authority
-            .check_write_access(&mut tx, scope.organization_id)
-            .await?;
+        let (mut tx, actor, _) = self.fenced(caller, scope, Access::Write).await?;
         let intent = intents::get(&mut tx, scope, id).await?;
         intent.check_owner(actor, intent.pool)?;
         if let Some(owner) = owner {
@@ -1201,8 +1203,9 @@ pub(crate) async fn workspace_usage(
 /// The caller holds Organization `ReadUsage`, which grants read access to all of its non-deleted Workspaces.
 pub(crate) async fn organization_usage(
     db: &mut PgConnection,
+    authorizer: crate::authority::Authorizer,
     org: Uuid,
-    account: Uuid,
+    actor: FileActor,
     retention: Option<Duration>,
 ) -> Result<WorkspaceUsage> {
     let (space_files_bytes, space_files_reserved_bytes) = sqlx::query_as(
@@ -1214,14 +1217,8 @@ pub(crate) async fn organization_usage(
     .fetch_one(&mut *db)
     .await?;
     let (chat_files_bytes, chat_files_reserved_bytes) =
-        crate::kanban::attachments::visible_chat_usage(
-            db,
-            org,
-            None,
-            FileActor::Account(account),
-            retention,
-        )
-        .await?;
+        crate::kanban::attachments::visible_chat_usage(db, authorizer, org, None, actor, retention)
+            .await?;
     Ok(WorkspaceUsage {
         space_files_bytes,
         space_files_reserved_bytes,

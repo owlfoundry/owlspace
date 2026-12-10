@@ -25,6 +25,8 @@ impl CardReference {
 #[derive(Clone, Copy)]
 pub struct CardLinkScope<'a> {
     pub origin: &'a Url,
+    /// Normalized PWA prefix, without a trailing slash (empty for the root).
+    pub base_path: &'a str,
     pub organization: Option<&'a str>,
     pub workspace: &'a str,
 }
@@ -93,9 +95,13 @@ impl CardLinkScope<'_> {
         {
             return None;
         }
-        let mut path = url.path_segments()?;
+        let mut path = url
+            .path()
+            .strip_prefix(self.base_path)?
+            .strip_prefix('/')?
+            .split('/');
         if let Some(org) = self.organization
-            && (path.next()? != "app" || path.next()? != org)
+            && path.next()? != org
         {
             return None;
         }
@@ -130,10 +136,12 @@ mod tests {
         let origin = Url::parse("https://space.example").unwrap();
         let hosted = CardLinkScope {
             origin: &origin,
+            base_path: "/app",
             organization: Some("team"),
             workspace: "work",
         };
         let local = CardLinkScope {
+            base_path: "",
             organization: None,
             ..hosted
         };
@@ -152,6 +160,25 @@ mod tests {
         assert_eq!(
             scan_card_references(&text, local),
             BTreeSet::from([CardReference::Number(1), CardReference::Number(6)])
+        );
+    }
+
+    #[test]
+    fn canonical_urls_require_the_configured_pwa_prefix() {
+        let origin = Url::parse("https://space.example").unwrap();
+        let scope = CardLinkScope {
+            origin: &origin,
+            base_path: "/team",
+            organization: None,
+            workspace: "work",
+        };
+        let text = "[valid](/team/work/cards/by-number/1) \
+                    https://space.example/team/work/cards/by-number/2 \
+                    [missing](/work/cards/by-number/3) \
+                    [different](/teams/work/cards/by-number/4)";
+        assert_eq!(
+            scan_card_references(text, scope),
+            BTreeSet::from([CardReference::Number(1), CardReference::Number(2),])
         );
     }
 }

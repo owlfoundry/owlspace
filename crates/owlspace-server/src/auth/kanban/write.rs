@@ -110,11 +110,16 @@ pub(super) async fn create_card(
     );
     let committed = ctx
         .apply(Command::CreateCard(kanban::NewCard {
+            source_channel_id: body.source_channel_id,
+            source_message_id: body.source_message_id,
             location,
             position: body.position,
             fields: card_fields(body.fields),
         }))
         .await?;
+    if let Some(channel) = body.source_channel_id {
+        crate::auth::channels::hint(&ctx.feed, &ctx.auth, ctx.scope, channel).await;
+    }
     Ok((StatusCode::CREATED, Json(committed_card(committed)?)))
 }
 

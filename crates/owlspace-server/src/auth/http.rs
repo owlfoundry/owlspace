@@ -154,6 +154,7 @@ impl AuthService {
             .route("/pat-exchange-codes", post(mint_code))
             .merge(Self::browser_fleet_routes())
             .merge(super::feed::routes())
+            .merge(super::channels::routes(Surface::Browser, files))
             .merge(super::kanban::routes(
                 Surface::Browser,
                 files,
@@ -163,6 +164,7 @@ impl AuthService {
         let mut routes = Self::machine_fleet_routes()
             .route("/api/machine/v1/pat-exchange", post(exchange_pat))
             .merge(file_http::routes(Surface::Machine, files, &download_signer))
+            .merge(super::channels::routes(Surface::Machine, files))
             .merge(super::kanban::routes(
                 Surface::Machine,
                 files,

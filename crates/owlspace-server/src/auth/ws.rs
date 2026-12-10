@@ -353,3 +353,61 @@ async fn event(State(ws): State<CoreWs>, Json(input): Json<WsEventRequest>) -> R
         Err(error) => error.into_response(),
     }
 }
+
+#[derive(sqlx::FromRow)]
+pub(crate) struct BrowserChannelCarrier {
+    pub account_id: Uuid,
+    pub principal_id: String,
+    pub gateway_url: String,
+    pub connection_epoch: i64,
+    bff_session_id: Uuid,
+}
+
+impl AuthService {
+    /// Re-admit current Browser sessions and Channel visibility in one post-commit snapshot.
+    pub(crate) async fn channel_carriers(
+        &self,
+        scope: WorkspaceScope,
+        channel: Uuid,
+    ) -> Result<Vec<BrowserChannelCarrier>> {
+        let mut tx = self.begin_read().await?;
+        let candidates: Vec<BrowserChannelCarrier> = sqlx::query_as(
+            "SELECT account_id, principal_id, gateway_url,
+            connection_epoch, bff_session_id FROM ws_connections
+            WHERE (organization_id, workspace_id) = ($1, $2) AND kind = 'browser' AND state = 'open'
+            AND kick_requested_at IS NULL AND authority_expires_at > statement_timestamp()",
+        )
+        .bind(scope.organization_id)
+        .bind(scope.workspace_id)
+        .fetch_all(&mut *tx)
+        .await?;
+        let accounts: std::collections::BTreeSet<_> =
+            candidates.iter().map(|row| row.account_id).collect();
+        let visible: std::collections::HashSet<_> = crate::channels::visible_humans(
+            &mut tx,
+            self.authority.authorizer(),
+            scope,
+            channel,
+            &accounts.into_iter().collect::<Vec<_>>(),
+        )
+        .await?
+        .into_iter()
+        .collect();
+        let mut carriers = Vec::new();
+        for candidate in candidates {
+            if !visible.contains(&candidate.account_id) {
+                continue;
+            }
+            match self
+                .check_carrier_session(&mut tx, candidate.bff_session_id, candidate.account_id)
+                .await
+            {
+                Ok(_) => carriers.push(candidate),
+                Err(AuthError::Unauthorized) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        tx.commit().await?;
+        Ok(carriers)
+    }
+}

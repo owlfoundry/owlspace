@@ -1,0 +1,374 @@
+use axum::{body::to_bytes, http::StatusCode as S};
+use owlspace_server::config::S3Storage;
+use owlspace_types::files::{SpaceFileUploadIntent, SpaceFileUploadTarget};
+use sha2::{Digest as _, Sha256};
+
+use super::{
+    http::{Credential, MACHINE, json_request, raw_request, uid},
+    *,
+};
+use crate::files::versity::{S3_KEY, S3_SECRET, Versity};
+
+pub(super) async fn intent(
+    f: &Fixture,
+    auth: Credential<'_>,
+    messages: &str,
+    key: &str,
+    media: (&str, &[u8]),
+) -> SpaceFileUploadIntent {
+    let (content_type, bytes) = media;
+    let result = expect(json_request(&f.app, auth, Method::POST, &format!("{messages}/upload-intents"), json!({
+        "target":"append","expected_thread_epoch":1,"operation_id":key,"content_type":content_type,
+        "declared_size_bytes":bytes.len(),"sha256":hex::encode(Sha256::digest(bytes)),
+    }), Some(key)).await, S::CREATED).await;
+    serde_json::from_value(result).unwrap()
+}
+
+async fn publish(
+    f: &Fixture,
+    auth: Credential<'_>,
+    messages: &str,
+    key: &str,
+    intent: Uuid,
+) -> Value {
+    let body = json!({"expected_thread_epoch":1,"body":"With a file","upload_intent_ids":[intent],"filenames":{intent.to_string():"evidence.png"}});
+    expect(
+        json_request(&f.app, auth, Method::POST, messages, body, Some(key)).await,
+        S::CREATED,
+    )
+    .await
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn local_message_attachment_download_promotion_and_suspension_preserve_dm_privacy() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let f = server_fixture(
+        url,
+        pool,
+        None,
+        Some(PayloadStorage::Local(dir.path().into())),
+        FileLimits::default(),
+        "/",
+    )
+    .await;
+    let owner = f.owner_browser().await;
+    let own = Credential::Browser(&owner);
+    let (_, admin) = f.person("admin@example.test", "admin").await;
+    let admin = Credential::Browser(&admin);
+    let (_, agent) = f
+        .agent(vec![AgentPermission::Read, AgentPermission::Write])
+        .await;
+    let dm = uid(&f.dm(&owner, agent.agent_id).await["id"]);
+    let b = f.root(BROWSER);
+    let messages = format!("{b}/channels/{dm}/messages");
+    let bytes = b"Private attachment bytes";
+    let uploaded = intent(&f, own, &messages, "first", ("text/plain", bytes)).await;
+    let SpaceFileUploadTarget::Local { url } = uploaded.upload else {
+        panic!("expected local upload");
+    };
+    let bad_channel = url.replace(&dm.to_string(), &Uuid::new_v4().to_string());
+    for (path, status) in [
+        (bad_channel.as_str(), S::NOT_FOUND),
+        (url.as_str(), S::NO_CONTENT),
+    ] {
+        expect(
+            raw_request(
+                &f.app,
+                own,
+                Method::PUT,
+                path,
+                Body::from(bytes.as_slice()),
+                Some("application/octet-stream"),
+                None,
+            )
+            .await,
+            status,
+        )
+        .await;
+    }
+    let written = publish(&f, own, &messages, "first", uploaded.intent_id).await;
+    let retried = publish(&f, own, &messages, "first", uploaded.intent_id).await;
+    assert_eq!(written["id"], retried["id"]);
+    let message = uid(&written["id"]);
+    let listing = format!("{messages}/{message}/attachments");
+    let response = json_request(&f.app, own, Method::GET, &listing, Value::Null, None).await;
+    assert!(response.headers().contains_key("x-owlspace-replay-cursor"));
+    let attached = expect(response, S::OK).await;
+    let id = uid(&attached[0]["id"]);
+    let attachment = format!("{b}/attachments/{id}");
+    assert_eq!(attached[0]["owner_kind"], "channel_message");
+    assert_eq!(attached[0]["channel_id"], json!(dm));
+    assert_eq!(attached[0]["message_id"], json!(message));
+    assert_eq!(attached[0]["message_revision"], 1);
+    assert!(attached[0].get("comment_id").is_none());
+    assert_eq!(
+        f.send(own, Method::GET, &attachment, Value::Null, S::OK)
+            .await,
+        attached[0]
+    );
+    for path in [&attachment, &listing] {
+        f.send(admin, Method::GET, path, Value::Null, S::NOT_FOUND)
+            .await;
+    }
+    for action in ["download", "preview", "promote"] {
+        let body = if action == "promote" {
+            json!({"path":"leak","expected_revision":0,"operation_id":"denied"})
+        } else {
+            Value::Null
+        };
+        f.send(
+            admin,
+            Method::POST,
+            &format!("{attachment}/{action}"),
+            body,
+            S::NOT_FOUND,
+        )
+        .await;
+    }
+    let org = format!("{BROWSER}/organizations/{}/usage", f.scope.organization_id);
+    for usage in [format!("{b}/usage"), org] {
+        assert_eq!(
+            f.send(admin, Method::GET, &usage, Value::Null, S::OK).await["chat_files_bytes"],
+            0
+        );
+        assert_eq!(
+            f.send(own, Method::GET, &usage, Value::Null, S::OK).await["chat_files_bytes"],
+            bytes.len()
+        );
+    }
+    let signed = f
+        .send(
+            own,
+            Method::POST,
+            &format!("{attachment}/download"),
+            Value::Null,
+            S::OK,
+        )
+        .await;
+    let response = json_request(
+        &f.app,
+        Credential::None,
+        Method::GET,
+        signed["url"].as_str().unwrap(),
+        Value::Null,
+        None,
+    )
+    .await;
+    assert_eq!(response.status(), S::OK);
+    assert_eq!(
+        response.headers()[header::CONTENT_TYPE],
+        "application/octet-stream"
+    );
+    assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+    assert_eq!(
+        response.headers()[header::X_CONTENT_TYPE_OPTIONS],
+        "nosniff"
+    );
+    assert_eq!(
+        to_bytes(response.into_body(), 1024).await.unwrap().as_ref(),
+        bytes
+    );
+    f.send(
+        own,
+        Method::POST,
+        &format!("{attachment}/preview"),
+        Value::Null,
+        S::BAD_REQUEST,
+    )
+    .await;
+    f.send(
+        own,
+        Method::POST,
+        &format!("{attachment}/promote"),
+        json!({"path":"evidence/local.txt","expected_revision":0,"operation_id":"promote"}),
+        S::OK,
+    )
+    .await;
+    let reservation = intent(&f, own, &messages, "cancel", ("text/plain", bytes)).await;
+    f.suspend().await;
+    f.send(
+        own,
+        Method::DELETE,
+        &format!("{messages}/upload-intents/{}", reservation.intent_id),
+        Value::Null,
+        S::NO_CONTENT,
+    )
+    .await;
+    f.send(
+        admin,
+        Method::DELETE,
+        &format!("{attachment}?expected_revision=1"),
+        Value::Null,
+        S::NOT_FOUND,
+    )
+    .await;
+    let stale = f
+        .send(
+            own,
+            Method::DELETE,
+            &format!("{attachment}?expected_revision=2"),
+            Value::Null,
+            S::CONFLICT,
+        )
+        .await;
+    assert_eq!(stale["current_revision"], 1);
+    f.send(
+        own,
+        Method::DELETE,
+        &format!("{attachment}?expected_revision=1"),
+        Value::Null,
+        S::NO_CONTENT,
+    )
+    .await;
+    let tombstones = f.send(own, Method::GET, &listing, Value::Null, S::OK).await;
+    assert_eq!(tombstones[0]["id"], json!(id));
+    assert_eq!(tombstones[0]["available"], false);
+    assert_eq!(tombstones[0]["message_revision"], 2);
+    f.send(
+        own,
+        Method::POST,
+        &format!("{attachment}/download"),
+        Value::Null,
+        S::NOT_FOUND,
+    )
+    .await;
+    let usage = f
+        .send(own, Method::GET, &format!("{b}/usage"), Value::Null, S::OK)
+        .await;
+    assert_eq!(usage["chat_files_bytes"], 0);
+    assert_eq!(usage["chat_files_reserved_bytes"], 0);
+    assert_eq!(usage["space_files_bytes"], bytes.len());
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn versity_s3_message_attachment_upload_download_preview_and_promotion() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let Versity {
+        server,
+        mut endpoint,
+        bucket,
+        client,
+    } = Versity::start().await;
+    if endpoint.host_str() == Some("localhost") {
+        endpoint.set_host(Some("127.0.0.1")).unwrap();
+    }
+    let storage = PayloadStorage::S3(S3Storage {
+        endpoint: endpoint.clone(),
+        bucket,
+        region: "us-east-1".into(),
+        access_key: secret(S3_KEY),
+        secret_key: secret(S3_SECRET),
+    });
+    let f = server_fixture(url, pool, None, Some(storage), FileLimits::default(), "/").await;
+    let owner = f.owner_browser().await;
+    let (_, agent) = f
+        .agent(vec![AgentPermission::Read, AgentPermission::Write])
+        .await;
+    let dm = uid(&f.dm(&owner, agent.agent_id).await["id"]);
+    let agent = Credential::Bearer(&agent.credential);
+    let m = f.root(MACHINE);
+    let messages = format!("{m}/channels/{dm}/messages");
+    let media = "image/png";
+    let bytes = b"\x89PNG\r\n\x1a\nchannel";
+    let intent = intent(&f, agent, &messages, "s3-file", (media, bytes)).await;
+    let SpaceFileUploadTarget::S3 {
+        url,
+        content_length,
+        checksum_sha256,
+    } = intent.upload
+    else {
+        panic!("expected signed S3 PUT");
+    };
+    client
+        .put(url)
+        .header("content-length", content_length)
+        .header("x-amz-checksum-sha256", checksum_sha256)
+        .body(bytes.as_slice())
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let message = uid(&publish(&f, agent, &messages, "s3-file", intent.intent_id).await["id"]);
+    let attached = f
+        .send(
+            agent,
+            Method::GET,
+            &format!("{messages}/{message}/attachments"),
+            Value::Null,
+            S::OK,
+        )
+        .await;
+    let attachment = format!("{m}/attachments/{}", uid(&attached[0]["id"]));
+    for (action, disposition, ty) in [
+        ("download", "attachment;", "application/octet-stream"),
+        ("preview", "inline", media),
+    ] {
+        let result = f
+            .send(
+                agent,
+                Method::POST,
+                &format!("{attachment}/{action}"),
+                Value::Null,
+                S::OK,
+            )
+            .await;
+        let url = url::Url::parse(result["url"].as_str().unwrap()).unwrap();
+        assert_eq!(url.origin(), endpoint.origin());
+        assert_ne!(
+            url.host_str(),
+            url::Url::parse(crate::common::auth::ORIGIN)
+                .unwrap()
+                .host_str()
+        );
+        assert!(
+            url.query_pairs()
+                .any(|(k, v)| k == "response-content-disposition" && v.starts_with(disposition))
+        );
+        assert!(
+            url.query_pairs()
+                .any(|(k, v)| k == "response-content-type" && v == ty)
+        );
+        assert_eq!(
+            client
+                .get(url)
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap()
+                .bytes()
+                .await
+                .unwrap()
+                .as_ref(),
+            bytes
+        );
+    }
+    f.send(
+        agent,
+        Method::POST,
+        &format!("{attachment}/promote"),
+        json!({"path":"evidence/s3.png","expected_revision":0,"operation_id":"s3-promote"}),
+        S::OK,
+    )
+    .await;
+    assert_eq!(
+        f.send(
+            agent,
+            Method::GET,
+            &format!("{m}/usage"),
+            Value::Null,
+            S::OK
+        )
+        .await["space_files_bytes"],
+        bytes.len()
+    );
+    server.rm().await.unwrap();
+}

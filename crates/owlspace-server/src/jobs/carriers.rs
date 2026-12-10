@@ -18,7 +18,11 @@ use uuid::Uuid;
 
 use super::DueJobOutcome;
 use crate::{
-    authority::WorkspaceScope, carriers::CarrierRow, config::SecretValue, gateway::Sockets,
+    auth::{AuthError, AuthService},
+    authority::WorkspaceScope,
+    carriers::CarrierRow,
+    config::SecretValue,
+    gateway::Sockets,
 };
 
 pub(crate) const LOCAL_GATEWAY_URL: &str = "in-process";
@@ -112,11 +116,12 @@ impl GatewayClient {
         Ok(self.send_browser(scope, carriers, hint).await)
     }
 
-    pub(crate) async fn invalidate_inbox(
+    pub(crate) async fn invalidate_account(
         &self,
         pool: &PgPool,
         scope: WorkspaceScope,
         account: Uuid,
+        hint: BrowserWsHint,
     ) -> Result<usize, sqlx::Error> {
         let carriers = sqlx::query_as(
             "SELECT c.gateway_url, c.principal_id, c.connection_epoch FROM ws_connections c
@@ -131,16 +136,44 @@ impl GatewayClient {
         .bind(account)
         .fetch_all(pool)
         .await?;
-        Ok(self
-            .send_browser(
-                scope,
-                carriers,
-                BrowserWsHint {
-                    scope: "inbox".into(),
-                    seq: None,
-                },
-            )
-            .await)
+        Ok(self.send_browser(scope, carriers, hint).await)
+    }
+
+    pub(crate) async fn invalidate_channel(
+        &self,
+        auth: &AuthService,
+        scope: WorkspaceScope,
+        channel: Uuid,
+        inbox: &[Uuid],
+    ) -> Result<(), AuthError> {
+        let mut channel_routes = Vec::new();
+        let mut inbox_routes = Vec::new();
+        for row in auth.channel_carriers(scope, channel).await? {
+            let route = (row.gateway_url, row.principal_id, row.connection_epoch);
+            if inbox.contains(&row.account_id) {
+                inbox_routes.push(route.clone());
+            }
+            channel_routes.push(route);
+        }
+        self.send_browser(
+            scope,
+            channel_routes,
+            BrowserWsHint {
+                scope: "channels".into(),
+                seq: None,
+            },
+        )
+        .await;
+        self.send_browser(
+            scope,
+            inbox_routes,
+            BrowserWsHint {
+                scope: "inbox".into(),
+                seq: None,
+            },
+        )
+        .await;
+        Ok(())
     }
 
     async fn send_browser(

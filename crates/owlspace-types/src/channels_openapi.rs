@@ -1,0 +1,164 @@
+use utoipa::{
+    PartialSchema, ToSchema,
+    openapi::{
+        Ref, RefOr,
+        schema::{AnyOfBuilder, Schema},
+    },
+};
+
+use crate::{auth::AuthFailure, channels as dto, files::SpaceFileConflict, kanban::KanbanConflict};
+
+struct MessageWriteConflict;
+
+impl PartialSchema for MessageWriteConflict {
+    fn schema() -> RefOr<Schema> {
+        AnyOfBuilder::new()
+            .item(Ref::from_schema_name(KanbanConflict::name()))
+            .item(Ref::from_schema_name(dto::ThreadEpochConflict::name()))
+            .item(Ref::from_schema_name(SpaceFileConflict::name()))
+            .into()
+    }
+}
+
+impl ToSchema for MessageWriteConflict {
+    fn schemas(schemas: &mut Vec<(String, RefOr<Schema>)>) {
+        schemas.extend([
+            (KanbanConflict::name().into(), KanbanConflict::schema()),
+            (
+                dto::ThreadEpochConflict::name().into(),
+                dto::ThreadEpochConflict::schema(),
+            ),
+            (
+                SpaceFileConflict::name().into(),
+                SpaceFileConflict::schema(),
+            ),
+        ]);
+        SpaceFileConflict::schemas(schemas);
+    }
+}
+
+#[derive(ToSchema)]
+#[schema(value_type = String, format = Binary)]
+#[allow(dead_code)]
+struct Payload(Vec<u8>);
+
+macro_rules! endpoint {
+    ($name:ident, $method:ident $path:literal, $proof:tt, ($($param:tt),*), $responses:tt $(, $key:ident $value:tt)*) => {
+        #[utoipa::path(
+            $method, path = $path, operation_id = stringify!($name), tag = "Channels",
+            security $proof, params(("org" = Uuid, Path), ("workspace" = Uuid, Path) $(, $param)*),
+            responses $responses, $($key $value,)*
+        )]
+        #[allow(dead_code)]
+        fn $name() {}
+    };
+}
+
+macro_rules! routes {
+    ([$($read:tt)*], [$($write:tt)*] $(, [$($extra:ident),+], [$($cursor:tt)*])?) => {
+        use utoipa::OpenApi;
+        use super::{AuthFailure, KanbanConflict, MessageWriteConflict, Payload, SpaceFileConflict, dto};
+        use crate::{files::SpaceFileUploadIntent, kanban::Attachment};
+
+        macro_rules! read {
+            ($name:ident, $path:literal, $params:tt, $body:ty) => {
+                endpoint!($name, get $path, ($($read)*), $params,
+                    ((status = 200, body = $body $(, headers($($cursor)*))?), (status = "default", body = AuthFailure)));
+            };
+        }
+        macro_rules! write {
+            ($name:ident, $method:ident $path:literal, $params:tt, $status:literal, $body:ty, $request:ty, $conflict:ty) => {
+                endpoint!($name, $method $path, ($($write)*), $params,
+                    ((status = $status, body = $body), (status = 409, body = $conflict), (status = "default", body = AuthFailure)),
+                    request_body (content = $request));
+            };
+        }
+
+        read!(list_channels, "/channels", (), [dto::ChannelSummary]);
+        read!(get_channel, "/channels/{channel}", (("channel" = Uuid, Path)), dto::ChannelSnapshot);
+        read!(list_channel_messages, "/channels/{channel}/messages", (("channel" = Uuid, Path),
+            ("after_seq" = Option<i64>, Query, minimum = 0), ("limit" = Option<i64>, Query, minimum = 1, maximum = 100)), dto::ChannelHistory);
+        write!(create_channel_message, post "/channels/{channel}/messages", (("channel" = Uuid, Path),
+            ("Idempotency-Key" = Option<String>, Header, description = "Deduplicates message writes; required when consuming upload intents")), 201, dto::MessageMutation, dto::CreateMessage, MessageWriteConflict);
+        write!(edit_channel_message, patch "/channels/{channel}/messages/{message}", (("channel" = Uuid, Path), ("message" = Uuid, Path),
+            ("Idempotency-Key" = Option<String>, Header, description = "Deduplicates message writes; required when consuming upload intents")), 200, dto::MessageMutation, dto::EditMessage, MessageWriteConflict);
+        endpoint!(delete_channel_message, delete "/channels/{channel}/messages/{message}", ($($write)*),
+            (("channel" = Uuid, Path), ("message" = Uuid, Path), ("expected_revision" = i64, Query)),
+            ((status = 204, description = "Message deleted"), (status = 409, body = KanbanConflict), (status = "default", body = AuthFailure)));
+        write!(create_message_upload, post "/channels/{channel}/messages/upload-intents", (("channel" = Uuid, Path), ("Idempotency-Key" = String, Header)),
+            201, SpaceFileUploadIntent, dto::CreateMessageUpload, MessageWriteConflict);
+        endpoint!(put_local_message_upload, put "/channels/{channel}/messages/upload-intents/{intent}/content", ($($write)*),
+            (("channel" = Uuid, Path), ("intent" = Uuid, Path)),
+            ((status = 204, description = "Verified bytes staged on local storage"), (status = 409, body = SpaceFileConflict), (status = "default", body = AuthFailure)),
+            request_body (content = inline(Payload), content_type = "application/octet-stream"));
+        endpoint!(cancel_message_upload, delete "/channels/{channel}/messages/upload-intents/{intent}", ($($write)*),
+            (("channel" = Uuid, Path), ("intent" = Uuid, Path)),
+            ((status = 204, description = "Upload cancelled"), (status = 409, body = SpaceFileConflict), (status = "default", body = AuthFailure)));
+        read!(list_message_attachments, "/channels/{channel}/messages/{message}/attachments", (("channel" = Uuid, Path), ("message" = Uuid, Path)), [Attachment]);
+
+        #[derive(OpenApi)]
+        #[openapi(paths(list_channels, get_channel, list_channel_messages, create_channel_message, edit_channel_message, delete_channel_message,
+            create_message_upload, put_local_message_upload, cancel_message_upload, list_message_attachments $(, $($extra),+)?) )]
+        pub(crate) struct WorkspaceChannels;
+    };
+}
+
+pub(crate) mod browser {
+    use super::dto::ThreadEpochConflict;
+
+    routes!(
+        [("browser_session" = [])],
+        [("browser_session" = [], "csrf" = [], "origin" = [])],
+        [
+            create_channel,
+            update_channel,
+            set_channel_member,
+            remove_channel_member,
+            advance_channel_read_cursor,
+            reset_channel_thread,
+            open_agent_dm,
+            get_channel_creation_policy,
+            set_channel_creation_policy
+        ],
+        [(
+            "x-owlspace-replay-cursor" = String,
+            description = "Unfiltered, same-snapshot Browser replay cursor"
+        )]
+    );
+
+    macro_rules! browser_write {
+        ($name:ident, $method:ident $path:literal, $params:tt, $responses:tt $(, request_body $body:tt)?) => {
+            endpoint!($name, $method $path, (("browser_session" = [], "csrf" = [], "origin" = [])), $params, $responses $(, request_body $body)?);
+        };
+    }
+
+    browser_write!(create_channel, post "/channels", (),
+        ((status = 201, body = dto::Channel), (status = "default", body = AuthFailure)), request_body (content = dto::CreateChannel));
+    browser_write!(update_channel, patch "/channels/{channel}", (("channel" = Uuid, Path)),
+        ((status = 200, body = dto::Channel), (status = 409, body = KanbanConflict), (status = "default", body = AuthFailure)), request_body (content = dto::UpdateChannel));
+    browser_write!(set_channel_member, put "/channels/{channel}/members/{kind}/{id}", (("channel" = Uuid, Path), ("kind" = dto::ChannelMemberKind, Path), ("id" = Uuid, Path)),
+        ((status = 204, description = "Membership saved"), (status = "default", body = AuthFailure)), request_body (content = dto::SetChannelMember));
+    browser_write!(remove_channel_member, delete "/channels/{channel}/members/{kind}/{id}", (("channel" = Uuid, Path), ("kind" = dto::ChannelMemberKind, Path), ("id" = Uuid, Path)),
+        ((status = 204, description = "Membership removed"), (status = "default", body = AuthFailure)));
+    browser_write!(advance_channel_read_cursor, put "/channels/{channel}/read-cursor", (("channel" = Uuid, Path)),
+        ((status = 200, body = dto::ChannelReadCursor), (status = "default", body = AuthFailure)), request_body (content = dto::ChannelReadCursor));
+    browser_write!(reset_channel_thread, post "/channels/{channel}/reset-thread", (("channel" = Uuid, Path)),
+        ((status = 200, body = dto::MessageMutation), (status = 409, body = ThreadEpochConflict), (status = "default", body = AuthFailure)), request_body (content = dto::ExpectedThreadEpoch));
+    browser_write!(open_agent_dm, put "/agent-dms/{agent}", (("agent" = Uuid, Path)),
+        ((status = 200, body = dto::Channel), (status = "default", body = AuthFailure)));
+    read!(
+        get_channel_creation_policy,
+        "/channel-creation-policy",
+        (),
+        dto::ChannelCreationPolicy
+    );
+    browser_write!(set_channel_creation_policy, patch "/channel-creation-policy", (),
+        ((status = 200, body = dto::ChannelCreationPolicy), (status = "default", body = AuthFailure)), request_body (content = dto::ChannelCreationPolicy));
+}
+
+pub(crate) mod machine {
+    routes!(
+        [("scoped_pat" = []), ("agent_bearer" = [])],
+        [("scoped_pat" = []), ("agent_bearer" = [])]
+    );
+}

@@ -5,7 +5,8 @@ use std::sync::Arc;
 use axum::{
     Extension, Json, Router,
     extract::{Path, Query, State},
-    http::StatusCode,
+    http::{HeaderValue, StatusCode},
+    response::{IntoResponse, Response},
     routing::{get, post},
 };
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -21,6 +22,7 @@ use uuid::Uuid;
 use super::{AuthError, AuthService, BrowserMutation, Result, VerifiedSession};
 use crate::{
     authority::{WorkspaceAction, WorkspaceAdmission, WorkspaceScope, lock_workspace},
+    channels::Reader,
     config::SecretValue,
     events, inbox,
     jobs::JobRunner,
@@ -185,6 +187,27 @@ pub(super) async fn read<'a>(
     read_action(service, session, scope, WorkspaceAction::Read).await
 }
 
+pub(super) async fn snapshot<T: Serialize>(
+    tx: Transaction<'_, Postgres>,
+    cursor: Option<String>,
+    body: T,
+) -> Result<Response> {
+    tx.commit().await?;
+    let mut response = Json(body).into_response();
+    if let Some(cursor) = cursor {
+        response.headers_mut().insert(
+            "x-owlspace-replay-cursor",
+            HeaderValue::from_str(&cursor).map_err(|_| AuthError::Internal)?,
+        );
+    }
+    Ok(response)
+}
+
+pub(super) fn timestamp(at: time::OffsetDateTime) -> Result<String> {
+    at.format(&time::format_description::well_known::Rfc3339)
+        .map_err(|_| AuthError::Internal)
+}
+
 pub(super) async fn read_action<'a>(
     service: &'a AuthService,
     session: &VerifiedSession,
@@ -206,17 +229,18 @@ async fn mutate<'a>(
     service: &'a AuthService,
     session: &VerifiedSession,
     scope: WorkspaceScope,
-) -> Result<Transaction<'a, Postgres>> {
+) -> Result<(Transaction<'a, Postgres>, Reader)> {
     let mut tx = service.begin().await?;
     let caller = service.fence_session(&mut tx, session, None).await?;
     lock_workspace(&mut tx, scope).await?;
     // These operations change the caller's own state; Workspace Read is sufficient.
-    service
+    let admission = service
         .authority
         .authorizer()
-        .workspace(&mut tx, caller, scope, WorkspaceAction::Read)
+        .workspace_admission(&mut tx, caller, scope)
         .await?;
-    Ok(tx)
+    admission.authorize(caller.account_id, WorkspaceAction::Read)?;
+    Ok((tx, Reader::human(caller.account_id, admission)))
 }
 
 #[derive(Deserialize)]
@@ -274,7 +298,14 @@ async fn replay(
     if after < pruned_before {
         return Err(AuthError::CursorExpired);
     }
-    let rows = events::scan(&mut tx, scope, after, limit).await?;
+    let rows = events::scan(
+        &mut tx,
+        scope,
+        after,
+        limit,
+        Reader::human(session.account_id(), admission),
+    )
+    .await?;
     let next = rows.last().map_or(after, |row| row.seq);
     let events = rows
         .into_iter()
@@ -321,10 +352,11 @@ async fn list_inbox(
         .as_deref()
         .map(|cursor| feed.verify(&binding, cursor))
         .transpose()?;
+    let reader = Reader::human(session.account_id(), admission);
     let groups = inbox::groups(
         &mut tx,
         scope,
-        session.account_id(),
+        reader,
         inbox::Filter {
             category: query.category,
             done: query.done,
@@ -334,7 +366,7 @@ async fn list_inbox(
     )
     .await?;
     let (groups, next_cursor) = feed.finish_page(&binding, groups, limit)?;
-    let unread_group_count = inbox::unread_count(&mut tx, scope, session.account_id()).await?;
+    let unread_group_count = inbox::unread_count(&mut tx, scope, reader).await?;
     tx.commit().await?;
     Ok(Json(InboxResponse {
         groups,
@@ -382,7 +414,7 @@ async fn list_inbox_notices(
     let notices = inbox::notices(
         &mut tx,
         scope,
-        session.account_id(),
+        Reader::human(session.account_id(), admission),
         inbox::Filter {
             category: query.category,
             done: query.done,
@@ -419,8 +451,8 @@ async fn update_inbox(
         return Err(AuthError::Invalid);
     }
     let account = session.account_id();
-    let mut tx = mutate(&service, &session, scope).await?;
-    let ids = inbox::visible_ids(&mut tx, scope, account, &request.notification_ids).await?;
+    let (mut tx, reader) = mutate(&service, &session, scope).await?;
+    let ids = inbox::visible_ids(&mut tx, scope, reader, &request.notification_ids).await?;
     let changed = match action {
         InboxAction::Read => inbox::mark_read(&mut tx, scope, account, &ids).await?,
         InboxAction::Done => inbox::mark_done(&mut tx, scope, account, &ids).await?,

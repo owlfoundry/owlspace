@@ -122,12 +122,12 @@ macro_rules! workspace_paths {
         read!(list_comment_attachments, "/cards/{card}/comments/{comment}/attachments", (("card" = String, Path), ("comment" = Uuid, Path)), [dto::Attachment]);
         read!(get_attachment, "/attachments/{id}", (("id" = Uuid, Path)), dto::Attachment);
         endpoint!(remove_attachment, delete "/attachments/{id}", ($($write)*), (("id" = Uuid, Path), ("expected_revision" = i64, Query)),
-            ((status = 204, description = "Attachment removed"), (status = 409, body = dto::KanbanConflict), (status = "default", body = AuthFailure)));
+            ((status = 204, description = "Attachment removed"), (status = 409, body = KanbanAttachmentConflict), (status = "default", body = AuthFailure)));
         endpoint!(download_attachment, post "/attachments/{id}/download", ($($write)*), (("id" = Uuid, Path)),
-            ((status = 200, body = SpaceFileDownload), (status = 429, body = AuthFailure), (status = "default", body = AuthFailure)));
+            ((status = 200, body = SpaceFileDownload), (status = 409, body = SpaceFileConflict), (status = 429, body = AuthFailure), (status = "default", body = AuthFailure)));
         endpoint!(preview_attachment, post "/attachments/{id}/preview", ($($write)*), (("id" = Uuid, Path)),
             ((status = 200, body = SpaceFileDownload), (status = 400, description = "Media type or backend does not support safe preview", body = AuthFailure),
-                (status = 429, body = AuthFailure), (status = "default", body = AuthFailure)));
+                (status = 409, body = SpaceFileConflict), (status = 429, body = AuthFailure), (status = "default", body = AuthFailure)));
         write!(promote_attachment, post "/attachments/{id}/promote", (("id" = Uuid, Path)), 200, SpaceFileVersion, request_body (content = dto::PromoteAttachment), conflict KanbanAttachmentConflict);
 
         #[derive(OpenApi)]

@@ -61,6 +61,12 @@ Browser listings return `X-OwlSpace-Replay-Cursor` from the same snapshot, bound
 
 For local storage, `GET /downloads/{token}` authorizes the request solely through the signed, expiring GET capability and sends an attachment with `nosniff` and `no-store`. S3 transfers use operation-specific presigned URLs directly against the payload store.
 
+### Discussion attachments
+
+`GET` and `DELETE /attachments/{id}` and `POST /attachments/{id}/{download|preview|promote}` serve both Card comment and Channel message attachments under the same Workspace prefixes. The `owner_kind` discriminant selects `card_id`, `comment_id`, and `comment_revision` or `channel_id`, `message_id`, and `message_revision`. Metadata follows owner visibility. Deleted, expired, or evicted bytes yield `available: false`; unavailable payloads cannot be downloaded, previewed, or promoted.
+
+Download and preview share the issuance rate limit. Local downloads use the cookieless capability route; inline preview requires eligible media on an S3 hostname isolated from the application. Promotion additionally requires write authority for the destination Workspace-relative Space File. Delete checks owner authority and `expected_revision` even when the Organization is write-suspended.
+
 ## Agent wakeup and claim
 
 The wakeup envelope carries `wire_version`, `delivery_id`, `attempt_generation`, `workspace_id`, `machine_id`, `target_agent_id`, `purpose`, and `claim_by`. Include `card_id` and `board_id` when Card-bound, `board_id` for a Board anchor, and `run_id` for an automation run. An `attention` offer carries exactly one of `card_id` or `channel_id`; Channel offers (including DMs) carry `thread_epoch` with `channel_id` and omit Card and Board anchors. The carrier `connection_epoch` fences routing separately. For a local daemon, include the frozen Workspace project reference or greenfield mode, with enough authorized Machine mapping information to resolve it without fetching Card data. Use the [project routing rules](cli/project-workspaces.md#select-or-generate-a-project) before receipt. Keep Card content, Board titles, Channel message bodies, and DM participants out of the offer. Managed executors use the same logical route without a local project requirement. Refuse an incompatible envelope before receipt.
@@ -75,7 +81,28 @@ Agent requests authenticate with the Agent Credential and supply the expected `r
 
 ## Channels, messages, and Card links
 
-Browser and authenticated CLI/MCP callers can discover Channels, read history, post, and submit revision-checked edits under current authority. The Browser API exposes Channel creation and settings, membership and posting policy management, opening a canonical Agent DM, advancing the caller's read cursor, and resetting context under the [Channel and DM authority rules](03-identity-permissions-and-privacy.md#channel-and-dm-authority). Message creation supplies the expected `thread_epoch`; a stale epoch returns a conflict. Tools running a Channel turn use its claimed epoch when posting back to that Channel and do not retry a stale reply under the new epoch.
+Channel and Agent DM routes use the [Browser and Machine Workspace prefixes](#kanban). Browser writes require session, exact Origin, and CSRF proof. Machine requests use an `all` Scoped PAT or an Agent Credential; a Machine transport credential grants no discussion access. Core rechecks write authority under the governing transaction locks.
+
+| Plane   | Method            | Relative route                                                 | Operation                                                                       |
+| ------- | ----------------- | -------------------------------------------------------------- | ------------------------------------------------------------------------------- |
+| Both    | `GET`             | `/channels`, `/channels/{channel}`                             | Discover readable Channels and DMs; read a Channel with explicit membership.    |
+| Both    | `GET`, `POST`     | `/channels/{channel}/messages`                                 | Read in sequence order (`after_seq`, `limit`); post at `expected_thread_epoch`. |
+| Both    | `PATCH`, `DELETE` | `/channels/{channel}/messages/{message}`                       | Author edit or authorized soft-delete at the expected message revision.         |
+| Both    | `POST`            | `/channels/{channel}/messages/upload-intents`                  | Reserve a Chat File PUT for a post or edit, bound to its fence and key.         |
+| Both    | `PUT`             | `/channels/{channel}/messages/upload-intents/{intent}/content` | Stage verified bytes when using local storage.                                  |
+| Both    | `DELETE`          | `/channels/{channel}/messages/upload-intents/{intent}`         | Release the caller's reservation.                                               |
+| Both    | `GET`             | `/channels/{channel}/messages/{message}/attachments`           | List attachment metadata, including unavailable entries.                        |
+| Browser | `POST`            | `/channels`                                                    | Create a public or private Channel.                                             |
+| Browser | `PATCH`           | `/channels/{channel}`                                          | Update settings, set the project, make private, or archive at a revision.       |
+| Browser | `PUT`, `DELETE`   | `/channels/{channel}/members/{kind}/{id}`                      | Set explicit human or Agent membership, or remove it.                           |
+| Browser | `PUT`             | `/channels/{channel}/read-cursor`                              | Advance the human's `last_read_message_seq`, including for viewers.             |
+| Browser | `POST`            | `/channels/{channel}/reset-thread`                             | Advance `thread_epoch` and append a New context divider.                        |
+| Browser | `PUT`             | `/agent-dms/{agent}`                                           | Idempotently open the caller's canonical DM.                                    |
+| Browser | `GET`, `PATCH`    | `/channel-creation-policy`                                     | Read or set the independent `public` and `private` policies.                    |
+
+The [Channel and DM authority](03-identity-permissions-and-privacy.md#channel-and-dm-authority) governs all projections and mutations. A DM owner can change its project while exchange remains enabled. An epoch mismatch yields `409 stale_thread_epoch` with `current_thread_epoch`. Tools replying to a Channel turn use its claimed epoch; a stale reply cannot retry at the new epoch. An `Idempotency-Key` on create or edit replays the result for the same actor, Workspace, and request; a different request with that key returns `409`. Attachment writes supply the key used for the upload intents.
+
+The Browser reads return an unfiltered `x-owlspace-replay-cursor` in the same repeatable-read snapshot as the response. Machine reads omit the header. Channel messages never enter Workspace replay.
 
 Accept structured human and Agent mention IDs on messages. On message and Card comment create/edit, accept explicit `card_ids` and `card_numbers` and merge them with [Markdown references](04-kanban-state-machine-and-handoffs.md#structured-card-links). Supplying either explicit list replaces the explicit set using the supplied values; omitting both preserves that set. Explicit references must resolve to Cards readable to the actor in the same Workspace.
 
@@ -83,7 +110,7 @@ Accept `source_channel_id` and `source_message_id` together on Card creation. Au
 
 In the same authorized read snapshot, return distinct `linked_cards` summaries (`card_id`, `card_number`, `title`, `column_category`, `board_id`, `archived`) on messages and Card comments. Expose visible reference locations and provenance for inline and explicit-link rendering. Hidden Cards yield no descriptor. Card lookups by immutable ID or Workspace `card_number` resolve through the same authorization rules.
 
-After commit, send Browser WS invalidation ticks for public Channel changes to current Workspace readers. For private Channels, target only authorized `member_ids` (including authorized admins); for DMs, target only the DM human's authorized `member_ids`. Core selects recipients through the same read checks used by the HTTP API. The Gateway routes to matching Browser carriers. These [Browser invalidations](#browser-invalidation-hints) trigger an authorized refetch without carrying message content.
+After commit, Core selects current authorized Browser carriers using Channel read rules. Public updates reach Workspace readers, private updates reach authorized members and administrators, and DM updates reach only the bound human. The Gateway routes generic `channels` hints with no Channel ID, message ID, or content. Inbox recipients receive an Inbox hint after their notices commit. A hint triggers an authorized refetch.
 
 ## Workspace event replay
 

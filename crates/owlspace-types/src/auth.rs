@@ -174,6 +174,8 @@ pub struct PatExchange {
 #[derive(Serialize, Deserialize, ToSchema)]
 pub struct AuthFailure {
     pub code: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, ToSchema)]

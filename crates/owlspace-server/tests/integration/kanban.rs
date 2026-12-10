@@ -245,6 +245,8 @@ impl Fixture {
         self.apply(
             caller,
             Command::CreateCard(NewCard {
+                source_channel_id: None,
+                source_message_id: None,
                 location,
                 position: 0,
                 fields: CardFields {
@@ -423,6 +425,8 @@ async fn board_columns_and_card_numbers_are_revision_fenced() {
         Err(KanbanError::Revision { current: 2 })
     ));
     let stale_create = NewCard {
+        source_channel_id: None,
+        source_message_id: None,
         location: from,
         position: 0,
         fields: CardFields {
@@ -1240,6 +1244,7 @@ impl WorkflowObserver for CommentObserver {
 fn link_scope(origin: &Url) -> CardLinkScope<'_> {
     CardLinkScope {
         origin,
+        base_path: "",
         organization: None,
         workspace: "work",
     }

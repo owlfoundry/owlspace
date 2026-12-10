@@ -233,7 +233,7 @@ impl super::Operation<'_, '_> {
     }
 }
 
-pub(super) struct Idempotency<'a> {
+pub(crate) struct Idempotency<'a> {
     scope: WorkspaceScope,
     account: Option<Uuid>,
     principal: Option<Uuid>,
@@ -250,6 +250,16 @@ impl<'a> Idempotency<'a> {
         key: &'a str,
         request: &impl serde::Serialize,
     ) -> Result<Self> {
+        Self::new_for_ids(scope, (actor.human, actor.agent()), operation, key, request)
+    }
+
+    pub(crate) fn new_for_ids(
+        scope: WorkspaceScope,
+        (account, principal): (Option<Uuid>, Option<Uuid>),
+        operation: &'static str,
+        key: &'a str,
+        request: &impl serde::Serialize,
+    ) -> Result<Self> {
         use sha2::{Digest as _, Sha256};
         if !(1..=255).contains(&key.len()) {
             return Err(KanbanError::Invalid("invalid idempotency key length"));
@@ -258,15 +268,15 @@ impl<'a> Idempotency<'a> {
             .map_err(|_| KanbanError::Invalid("invalid idempotency input"))?;
         Ok(Self {
             scope,
-            account: actor.human,
-            principal: actor.agent(),
+            account,
+            principal,
             operation,
             key,
             hash: Sha256::digest(bytes).into(),
         })
     }
 
-    pub(super) async fn replay(&self, db: &mut PgConnection) -> Result<Option<Uuid>> {
+    pub(crate) async fn replay(&self, db: &mut PgConnection) -> Result<Option<Uuid>> {
         let prior: Option<(Uuid, Vec<u8>)> = sqlx::query_as("SELECT result_id, request_hash FROM idempotency_records
             WHERE (organization_id,workspace_id,operation,key) = ($1,$2,$3,$4)
             AND actor_account_id IS NOT DISTINCT FROM $5 AND actor_principal_id IS NOT DISTINCT FROM $6
@@ -280,7 +290,7 @@ impl<'a> Idempotency<'a> {
         }
     }
 
-    pub(super) async fn record(&self, db: &mut PgConnection, id: Uuid) -> Result<()> {
+    pub(crate) async fn record(&self, db: &mut PgConnection, id: Uuid) -> Result<()> {
         sqlx::query("INSERT INTO idempotency_records (organization_id,workspace_id,actor_account_id,actor_principal_id,operation,key,request_hash,result_id,expires_at)
             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,clock_timestamp() + interval '24 hours')
             ON CONFLICT (organization_id,workspace_id,actor_account_id,actor_principal_id,operation,key)

@@ -177,6 +177,30 @@ pub(super) async fn card(ctx: Context) -> Result<Response> {
                 .push(link_source(&link.source)?);
         }
     }
+    let reader = kanban::Kanban::new(&ctx.auth)
+        .discussion_reader(&mut tx, ctx.scope, ctx.caller())
+        .await?;
+    let linked_discussions: Vec<_> =
+        crate::channels::links::discussions(&mut tx, ctx.scope, row.id, reader)
+            .await?
+            .into_iter()
+            .map(|link| owlspace_types::channels::LinkedDiscussion {
+                message: owlspace_types::channels::ChannelMessageRef {
+                    channel_id: link.channel_id,
+                    message_id: link.message_id,
+                },
+                channel_name: link.channel_name,
+                snippet: link.snippet,
+                created_from_message: link.created_from_message,
+            })
+            .collect();
+    let source_channel_message = linked_discussions
+        .iter()
+        .find(|link| link.created_from_message)
+        .map(|link| owlspace_types::channels::ChannelMessageRef {
+            channel_id: link.message.channel_id,
+            message_id: link.message.message_id,
+        });
     snapshot(
         tx,
         cursor,
@@ -186,6 +210,8 @@ pub(super) async fn card(ctx: Context) -> Result<Response> {
             prerequisite_ids,
             blocking_gate: gate.map(|(id, reason)| dto::BlockingGate { id, reason }),
             linked_comments: linked.into_values().collect(),
+            linked_discussions,
+            source_channel_message,
         },
     )
     .await
@@ -346,10 +372,8 @@ pub(super) async fn follow(ctx: Context) -> Result<Response> {
     snapshot(tx, cursor, dto::CardFollow { state }).await
 }
 
-pub(super) fn timestamp(at: OffsetDateTime) -> Result<String> {
-    Ok(at
-        .format(&time::format_description::well_known::Rfc3339)
-        .map_err(|_| AuthError::Internal)?)
+pub(in crate::auth) fn timestamp(at: OffsetDateTime) -> Result<String> {
+    Ok(crate::auth::feed::timestamp(at)?)
 }
 
 pub(super) fn card_dto(card: kanban::Card) -> dto::Card {
@@ -371,7 +395,7 @@ pub(super) fn card_dto(card: kanban::Card) -> dto::Card {
     }
 }
 
-const fn category_dto(category: kanban::Category) -> dto::ColumnCategory {
+pub(in crate::auth) const fn category_dto(category: kanban::Category) -> dto::ColumnCategory {
     match category {
         kanban::Category::Backlog => dto::ColumnCategory::Backlog,
         kanban::Category::Ready => dto::ColumnCategory::Ready,

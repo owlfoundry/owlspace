@@ -11,7 +11,7 @@ use sqlx::PgPool;
 use thiserror::Error;
 use time::{Duration, OffsetDateTime};
 
-use crate::{authority::WorkspaceScope, files::SpaceFiles};
+use crate::{auth::AuthService, authority::WorkspaceScope, files::SpaceFiles};
 pub(crate) use carriers::{GatewayClient, LOCAL_GATEWAY_URL};
 use owlspace_types::BrowserWsHint;
 
@@ -137,10 +137,44 @@ impl JobRunner {
         scope: WorkspaceScope,
         account: uuid::Uuid,
     ) -> Result<usize, JobError> {
+        self.push_account_hint(scope, account, "inbox").await
+    }
+
+    pub(crate) async fn push_account_hint(
+        &self,
+        scope: WorkspaceScope,
+        account: uuid::Uuid,
+        topic: &str,
+    ) -> Result<usize, JobError> {
         match &self.carrier_gateway {
-            Some(gateway) => Ok(gateway.invalidate_inbox(&self.pool, scope, account).await?),
+            Some(gateway) => Ok(gateway
+                .invalidate_account(
+                    &self.pool,
+                    scope,
+                    account,
+                    BrowserWsHint {
+                        scope: topic.into(),
+                        seq: None,
+                    },
+                )
+                .await?),
             None => Ok(0),
         }
+    }
+
+    pub(crate) async fn push_channel_hints(
+        &self,
+        auth: &AuthService,
+        scope: WorkspaceScope,
+        channel: uuid::Uuid,
+        inbox: &[uuid::Uuid],
+    ) -> Result<(), crate::auth::AuthError> {
+        if let Some(gateway) = &self.carrier_gateway {
+            gateway
+                .invalidate_channel(auth, scope, channel, inbox)
+                .await?;
+        }
+        Ok(())
     }
 
     /// Run one bounded batch per due consumer. Payload GC shares one I/O deadline per pass.
@@ -190,7 +224,8 @@ impl JobRunner {
         max_batch_size: Option<u32>,
     ) -> Result<DueJobRun, JobError> {
         let batch = batch_size(max_batch_size)?;
-        let mut processed = maintenance::prune(&self.pool, batch).await?;
+        let mut processed = maintenance::backfill_general(&self.pool).await?;
+        processed = processed.saturating_add(maintenance::prune(&self.pool, batch).await?);
         if let Some(files) = &self.files {
             processed = processed.saturating_add(maintenance::files(files).await);
         }

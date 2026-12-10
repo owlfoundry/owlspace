@@ -27,18 +27,20 @@ mod workflow;
 
 pub(crate) use artifacts::artifact_rows;
 pub use artifacts::{Artifact, ArtifactChange, ArtifactTarget};
+pub(crate) use attention::Idempotency;
 pub use attention::{Follow, Notify, NotifyLimit, NotifyResult};
 pub use boards::{
     AssignedAgentAttention, BoardChange, BoardFields, ColumnChange, ColumnFields, Retirement,
 };
 pub use cards::{Assignment, Card, CardAction, CardChange, CardFields, NewCard, Selection};
-pub(crate) use cards::{board_cards, find_card};
+pub(crate) use cards::{CARD_JOINS, LIVE_CARD, board_cards, find_card, resolve_discussion_cards};
 pub use comments::{
     AgentMention, Comment, CommentAttachment, CommentAttachmentInfo, CommentContent, CommentEdit,
     CommentLink, CommentLinks, CommentTarget, CommentUpload,
 };
 pub(crate) use comments::{
     attachment_rows, comment_link_rows, comment_rows, comment_upload_prefix,
+    file_error as comment_file_error,
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -183,6 +185,13 @@ pub trait WorkflowObserver: Send + Sync {
     ) -> Pin<Box<dyn Future<Output = Result<()>> + Send + 'a>>;
 }
 
+#[derive(Debug)]
+pub struct CardDetail {
+    pub card: Card,
+    pub linked_discussions: Vec<crate::channels::LinkedDiscussion>,
+    pub source_channel_message: Option<(Uuid, Uuid)>,
+}
+
 pub struct Kanban<'a> {
     auth: &'a AuthService,
     observer: Option<&'a dyn WorkflowObserver>,
@@ -201,6 +210,57 @@ impl<'a> Kanban<'a> {
     pub const fn with_observer(mut self, observer: &'a dyn WorkflowObserver) -> Self {
         self.observer = Some(observer);
         self
+    }
+
+    /// Read a Card and its currently visible Channel discussions in one snapshot.
+    ///
+    /// # Errors
+    /// Returns an authority, not-found, or database error.
+    pub async fn get_card(
+        &self,
+        scope: WorkspaceScope,
+        caller: Caller<'_>,
+        reference: links::CardReference,
+    ) -> Result<CardDetail> {
+        let mut tx = self.auth.begin_read().await?;
+        let reader = self.discussion_reader(&mut tx, scope, caller).await?;
+        let card = find_card(&mut tx, scope, reference).await?;
+        let linked_discussions =
+            crate::channels::links::discussions(&mut tx, scope, card.id, reader).await?;
+        let source_channel_message = linked_discussions
+            .iter()
+            .find(|d| d.created_from_message)
+            .map(|d| (d.channel_id, d.message_id));
+        tx.commit().await?;
+        Ok(CardDetail {
+            card,
+            linked_discussions,
+            source_channel_message,
+        })
+    }
+
+    pub(crate) async fn discussion_reader(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        scope: WorkspaceScope,
+        caller: Caller<'_>,
+    ) -> Result<crate::channels::Reader> {
+        use crate::channels::{Caller as ChannelCaller, ChannelError, Channels};
+        let caller = match caller {
+            Caller::Human(human) => ChannelCaller::Human(human),
+            Caller::Session(session) => ChannelCaller::Session(session),
+            Caller::Pat(bearer) => ChannelCaller::Pat(bearer, PatRequestSurface::Machine),
+            Caller::Agent(bearer) => ChannelCaller::Agent(bearer),
+        };
+        Channels::new(self.auth)
+            .resolve(tx, scope, caller, WorkspaceAction::Read)
+            .await
+            .map_err(|error| match error {
+                ChannelError::Authority(error) => error.into(),
+                ChannelError::Credential(error) => error.into(),
+                ChannelError::Database(error) => error.into(),
+                _ => KanbanError::NotFound,
+            })
     }
 
     /// Apply one revision-fenced workflow operation and commit its durable projections.
@@ -233,6 +293,26 @@ impl<'a> Kanban<'a> {
         } else {
             false
         };
+        if let Command::CreateCard(new) = &command {
+            match (new.source_channel_id, new.source_message_id) {
+                (None, None) => (),
+                (Some(channel), Some(message)) => {
+                    let reader = self.discussion_reader(&mut tx, scope, caller).await?;
+                    if !crate::channels::links::readable_source(
+                        &mut tx, scope, channel, message, reader,
+                    )
+                    .await?
+                    {
+                        return Err(KanbanError::NotFound);
+                    }
+                }
+                _ => {
+                    return Err(KanbanError::Invalid(
+                        "source Channel and message must be supplied together",
+                    ));
+                }
+            }
+        }
         let mut op = self.operation(&mut tx, scope, actor);
         let (id, revision, card, run_fence, gate_id) = match command {
             Command::CreateBoard(fields) => {

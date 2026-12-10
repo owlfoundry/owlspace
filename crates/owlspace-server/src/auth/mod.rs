@@ -1,5 +1,6 @@
 //! Core human authentication; extracts browser proof and fences credential use in PostgreSQL.
 
+mod channels;
 mod feed;
 mod files;
 mod fleet;
@@ -113,7 +114,10 @@ impl IntoResponse for AuthError {
         (
             status,
             [(header::CACHE_CONTROL, "no-store")],
-            Json(AuthFailure { code: code.into() }),
+            Json(AuthFailure {
+                code: code.into(),
+                message: None,
+            }),
         )
             .into_response()
     }
