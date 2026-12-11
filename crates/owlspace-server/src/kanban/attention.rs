@@ -154,7 +154,7 @@ impl Kanban<'_> {
         let recipients = op.notify_recipients(&card).await?;
         let id = op.source;
         request.record(op.tx, id).await?;
-        inbox::record_batch(
+        let batch = inbox::record_batch(
             op.tx,
             scope,
             recipients.iter().map(|recipient| NotificationInput {
@@ -175,6 +175,10 @@ impl Kanban<'_> {
         )
         .await?;
         tx.commit().await?;
+        if let Some(wake) = batch.next_wake_at {
+            crate::jobs::record_committed_wake(wake);
+            self.auth.dispatch_wake.arm_earlier(wake);
+        }
         Ok(NotifyResult {
             id,
             hint_recipients: recipients,

@@ -328,7 +328,7 @@ pub(super) async fn settle(
     d: &store::Delivery,
     state: &str,
     reason: &str,
-) -> super::lifecycle::Result<std::collections::BTreeSet<Uuid>> {
+) -> super::lifecycle::Result<crate::kanban::DeliveryEffects> {
     use crate::{
         automation::Revision,
         inbox::{self, NotificationCategory, NotificationInput},
@@ -366,7 +366,7 @@ pub(super) async fn settle(
         None
     };
     if !failed {
-        return Ok(std::collections::BTreeSet::new());
+        return Ok(crate::kanban::DeliveryEffects::default());
     }
     let mut recipients = recipients(auth, tx, s, d).await?;
     let notice = |account, (anchor_kind, anchor_id): (&str, Uuid), source: &str, reason: &str| {
@@ -411,6 +411,6 @@ pub(super) async fn settle(
             recipients.extend(admins);
         }
     }
-    inbox::record_batch(tx, s, notices).await?;
-    Ok(recipients.into_iter().collect())
+    let batch = inbox::record_batch(tx, s, notices).await?;
+    Ok((recipients.into_iter().collect(), batch.next_wake_at))
 }

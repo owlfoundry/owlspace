@@ -160,6 +160,27 @@ impl Authorizer {
             .ok_or(AuthorityError::Denied)
     }
 
+    /// Admission for a durable reminder in an already scoped Workspace transaction.
+    /// A source mutation has admitted the Workspace; a background worker supplies deployment tenancy.
+    pub(crate) async fn notification_admission(
+        db: &mut PgConnection,
+        account: Uuid,
+        scope: WorkspaceScope,
+        deployment: Option<Self>,
+    ) -> Result<WorkspaceAdmission> {
+        sqlx::query_as(workspace_authority_sql!(
+            "$3",
+            "COALESCE($4, (o.kind = 'fixed'))"
+        ))
+        .bind(scope.organization_id)
+        .bind(scope.workspace_id)
+        .bind(account)
+        .bind(deployment.map(|auth| auth.tenancy == TenancyMode::SingleOrganization))
+        .fetch_optional(db)
+        .await?
+        .ok_or(AuthorityError::Denied)
+    }
+
     /// Lock the caller, target owner, and Workspace, then resolve an authorized dispatch target.
     /// Delivery and claim also check the selected Agent's purpose and operation fences.
     /// # Errors

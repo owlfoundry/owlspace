@@ -902,8 +902,9 @@ async fn commit_notices(
         .collect();
     recipients.sort_unstable();
     recipients.dedup();
-    inbox::record_batch(&mut tx, scope, notices).await?;
+    let batch = inbox::record_batch(&mut tx, scope, notices).await?;
     tx.commit().await?;
+    crate::dispatch::ObserverEffects::committed(batch.next_wake_at);
     for recipient in recipients {
         inbox::hint(jobs, scope, recipient).await;
     }

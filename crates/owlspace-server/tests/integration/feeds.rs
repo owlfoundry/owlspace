@@ -531,7 +531,8 @@ async fn inbox_groups_visible_current_rows_and_fences_concrete_personal_changes(
     assert_eq!(
         inbox::record_batch(&mut tx, scope, [seed, system, mention])
             .await
-            .unwrap(),
+            .unwrap()
+            .ids,
         vec![first]
     );
     let update_seed = NotificationInput {

@@ -19,6 +19,13 @@ migration_database_url = "postgresql://owlspace:change-me@postgres:5432/owlspace
 # gateway_url = "http://gateway:8082"  # Core only
 # gateway_internal_bind = "0.0.0.0:8082"  # Gateway control listener
 
+# Optional outbound notifications use the Core process environment:
+# OWLSPACE_WEB_PUSH_VAPID_PUBLIC_KEY, OWLSPACE_WEB_PUSH_VAPID_SUBJECT, and
+# OWLSPACE_WEB_PUSH_VAPID_PRIVATE_KEY or OWLSPACE_WEB_PUSH_VAPID_PRIVATE_KEY_FILE.
+# Set OWLSPACE_WEBHOOK_ENCRYPTION_KEY or OWLSPACE_WEBHOOK_ENCRYPTION_KEY_FILE
+# to enable outbound webhook provisioning. Use persistent, independent keys.
+# See the self-host README for encoding requirements and rollout order.
+
 [server]
 mode = "all"
 scheduler = "internal"

@@ -12,7 +12,7 @@ Report vulnerabilities privately using [SECURITY.md](SECURITY.md). Follow the [c
 
 ## Local validation
 
-Install [Rust](https://rustup.rs/) (pinned by `rust-toolchain.toml`), Node.js 24, [pre-commit](https://pre-commit.com/#install), and Docker. Run `corepack enable pnpm` to use the pnpm version pinned in each Node package's `package.json`. Run `make install` once to install Git hooks and fetch locked Rust and Node dependencies.
+Install [Rust](https://rustup.rs/) (pinned by `rust-toolchain.toml`), Node.js 24, [pre-commit](https://pre-commit.com/#install), and Docker. The Web Push and signed webhook interop tests use the OpenSSL CLI to issue ephemeral TLS certificates. Run `corepack enable pnpm` to use the pnpm version pinned in each Node package's `package.json`. Run `make install` once to install Git hooks and fetch locked Rust and Node dependencies.
 
 | Command                 | Purpose                                                                                            |
 | ----------------------- | -------------------------------------------------------------------------------------------------- |

@@ -530,7 +530,7 @@ pub(super) async fn attention_failure(
     d: &Delivery,
     anchor: &AnchorState,
     reason: &str,
-) -> Result<()> {
+) -> Result<crate::kanban::DeliveryEffects> {
     use crate::inbox::{NotificationCategory, NotificationInput, record_batch};
     let s = key.scope;
     let actor: Option<Uuid> = sqlx::query_scalar(
@@ -574,8 +574,9 @@ pub(super) async fn attention_failure(
             Err(error) => return Err(error.into()),
         }
     }
-    let notices: Vec<_> = recipients
-        .into_iter()
+    let notices = recipients
+        .iter()
+        .copied()
         .map(|recipient_account_id| NotificationInput {
             id: Uuid::new_v4(),
             scope: s,
@@ -595,8 +596,7 @@ pub(super) async fn attention_failure(
             title: None,
             body: None,
             created_at: None,
-        })
-        .collect();
-    record_batch(tx, s, notices).await?;
-    Ok(())
+        });
+    let batch = record_batch(tx, s, notices).await?;
+    Ok((recipients.into_iter().collect(), batch.next_wake_at))
 }

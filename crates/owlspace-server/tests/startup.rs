@@ -17,7 +17,9 @@ async fn gateway_skips_database_and_migrations_even_with_unusable_settings() {
         mode: ServerMode::Gateway,
         migration_mode: MigrationMode::Apply,
         database_url: Some(missing.clone()),
-        migration_database_url: Some(missing),
+        migration_database_url: Some(missing.clone()),
+        web_push_vapid_private_key: Some(missing.clone()),
+        webhook_encryption_key: Some(missing),
         ..ServerConfig::default()
     })
     .build()
@@ -55,6 +57,66 @@ async fn core_and_all_require_a_runtime_database() {
                 owlspace_server::config::ConfigError::Missing("OWLSPACE_DATABASE_URL")
             ))
         ));
+    }
+}
+
+#[test]
+fn notification_configuration_fails_before_connecting_to_postgres() {
+    let public =
+        "BP4z9KsN6nGRTbVYI_c7VJSPQTBtkgcy27mlmlMoZIIgDll6e3vCYLocInmYWAmS6TlzAC8wEqKK6PBru3jl7A8";
+    let key = "yfWPiYE-n46HLnH0KqZOF1fJJU3MYrct3AELtAQ-oRw";
+    let partial = [("OWLSPACE_WEB_PUSH_VAPID_PUBLIC_KEY", public)];
+    let mismatched = [
+        partial[0],
+        (
+            "OWLSPACE_WEB_PUSH_VAPID_PRIVATE_KEY",
+            "q1dXpw3UpT5VOmu_cf_v6ih07Aems3njxI-JWgLcM94",
+        ),
+        (
+            "OWLSPACE_WEB_PUSH_VAPID_SUBJECT",
+            "mailto:push@example.test",
+        ),
+    ];
+    let invalid_subject = [
+        partial[0],
+        ("OWLSPACE_WEB_PUSH_VAPID_PRIVATE_KEY", key),
+        ("OWLSPACE_WEB_PUSH_VAPID_SUBJECT", "https:///"),
+    ];
+    let invalid_webhook = [("OWLSPACE_WEBHOOK_ENCRYPTION_KEY", "redaction-canary")];
+    for (env, diagnostic) in [
+        (
+            partial.as_slice(),
+            "VAPID public key, private key and subject must be set together",
+        ),
+        (
+            mismatched.as_slice(),
+            "invalid VAPID P-256 key pair or contact URI",
+        ),
+        (
+            invalid_subject.as_slice(),
+            "invalid VAPID P-256 key pair or contact URI",
+        ),
+        (
+            invalid_webhook.as_slice(),
+            "invalid environment setting OWLSPACE_WEBHOOK_ENCRYPTION_KEY",
+        ),
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_owlspace-server"))
+            .args(["--mode", "core"])
+            .env_clear()
+            .envs(env.iter().copied())
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        let logs = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(logs.contains(diagnostic), "{logs}");
+        assert!(!logs.contains("OWLSPACE_DATABASE_URL"));
+        assert!(!logs.contains("redaction-canary"));
+        assert!(!logs.contains(key));
     }
 }
 

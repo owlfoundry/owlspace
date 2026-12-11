@@ -212,7 +212,29 @@ Inbox routes use `/api/browser/v1/organizations/{org}/workspaces/{workspace}` an
 
 `GET /api/browser/v1/notification-preferences` and `PATCH /api/browser/v1/notification-preferences` use the caller's account session independently of Workspace membership. The four Web Push toggles are `push_needs_action`, `push_mention`, `push_system`, and `push_update`. `appear_offline` controls the account’s visibility in Workspace presence and defaults to `false`. PATCH preserves omitted values. Browser mutations require Origin and CSRF proof.
 
-Browser-only `GET /cards/{card}/follow` and `PUT /cards/{card}/follow` return the caller's personal follow state. PUT takes `{"state": "following" | "unfollowed"}` and requires `CardRead`, including for viewers. The signed-in account manages its own Web Push device subscriptions under the same BFF proof rules.
+Browser-only `GET /cards/{card}/follow` and `PUT /cards/{card}/follow` return the caller's personal follow state. PUT takes `{"state": "following" | "unfollowed"}` and requires `CardRead`, including for viewers.
+
+Browser capabilities include `web_push_vapid_public_key` when Core enables Web Push. The signed-in account, including a viewer, manages its own device subscriptions through `/api/browser/v1/push-subscriptions`:
+
+- `GET` lists the current session's subscriptions as `{subscriptions: [{id}]}`.
+- `PUT` takes `{endpoint, keys: {p256dh, auth}}` and returns `200 {id}`. Identical endpoint, account, session, and keys preserve the ID. Changing the binding generates a fresh ID. When Web Push is disabled, PUT returns `404`. If a concurrent sign-in replaces the verified session cookie after this request was admitted, PUT returns `409`.
+- `DELETE {id}` returns `204` and removes only the matching subscription on the caller's account and session.
+
+Writes require Origin and CSRF proof. Responses omit the endpoint and subscription keys.
+
+### Outbound webhook management
+
+The Browser API exposes `/webhooks` under both `/api/browser/v1/organizations/{org}` (Organization owner or admin) and `/api/browser/v1/organizations/{org}/workspaces/{workspace}` (Workspace `ManagePolicy`). Reads require a Browser session; writes also require exact Origin and CSRF. The Organization routes manage only its default registrations. The Workspace routes manage only registrations owned by that Workspace. Inherited default IDs and URLs are not disclosed by Workspace routes.
+
+- `GET /webhooks` returns scoped `webhooks` and the supported `event_types`.
+- `POST /webhooks` accepts `{url, signing_secret, enabled, event_types}` and returns `201` with the registration. Supply a 32-byte key as unpadded base64url. Event types must be nonempty, unique, and drawn from the [catalog](05-event-bus-wakeup-and-loop-guard.md#outbound-webhooks); Core stores them in sorted order.
+- `GET /webhooks/{webhook}` returns a single registration. `PATCH` at the same path accepts `{expected_revision, enabled?, event_types?, signing_secret?}`. The URL is immutable; change the destination by creating a new registration. Responses omit signing secrets.
+- `DELETE /webhooks/{webhook}?expected_revision=…` removes the registration and its history and returns `204`. A stale revision returns `409`.
+- `GET /webhooks/{webhook}/deliveries` returns `{deliveries, next_cursor}` in `(created_at, id)` descending order. `limit` accepts 1–100 and defaults to 50. Core checks current authority on every page and binds the signed cursor to the caller, scope, registration, and grant. Entries expose `id`, `event_id`, `event_type`, `state`, `attempt_count`, `last_http_status`, `outcome_code`, `created_at`, and `finished_at`. History omits keys, request payloads, and receiver response bodies.
+
+The Workspace `GET /webhook-inheritance` returns `{inherit_org_webhooks}`; `PUT` sets it with `{expected, inherit_org_webhooks}` and returns `409` if the current value differs from `expected`. Inheritance is on by default.
+
+Requests that lack scope authority receive `403`; an authorized request for a registration outside that scope receives `404`. Organization write suspension blocks provisioning, updates, and inheritance changes after authorization and resource lookup. It permits reads and deletion. Provisioning and signing-key rotation require the deployment encryption key and return `503 webhooks_unconfigured` when it is unset.
 
 ## Channel Agent activity
 

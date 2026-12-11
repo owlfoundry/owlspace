@@ -916,7 +916,11 @@ impl<'a> Channels<'a> {
             .collect();
         mutation.inbox.sort_unstable();
         mutation.inbox.dedup();
-        crate::inbox::record_batch(tx, scope, effects.notices).await?;
+        let recorded =
+            crate::inbox::record_batch(tx, scope, std::mem::take(&mut effects.notices)).await?;
+        if let Some(wake) = recorded.next_wake_at {
+            effects.wake(wake);
+        }
         Ok(Committed {
             channel_id: mutation.channel.id,
             message_id: mutation.message.as_ref().map(|m| m.id),

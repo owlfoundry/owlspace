@@ -17,6 +17,7 @@ pub struct VerifiedSession {
     pub(super) id: Uuid,
     account_id: Uuid,
     verifier: [u8; 32],
+    pub(super) push_enrollment_generation: i64,
     csrf: String,
     pub(super) must_change_password: bool,
 }
@@ -52,6 +53,7 @@ pub struct StepUpProof {
 pub(super) struct SessionLive {
     account_id: Uuid,
     verifier: Vec<u8>,
+    pub(super) push_enrollment_generation: i64,
     pub(super) password_version: Option<i64>,
     pub(super) must_change_password: bool,
     pub(super) confirmed: bool,
@@ -97,12 +99,13 @@ impl AuthService {
             id: secret.id,
             account_id: row.account_id,
             verifier,
+            push_enrollment_generation: row.push_enrollment_generation,
             csrf: csrf_token(&secret.entropy),
             must_change_password: row.must_change_password,
         })
     }
 
-    pub(super) async fn check_carrier_session(
+    pub(crate) async fn check_carrier_session(
         &self,
         db: &mut PgConnection,
         session: Uuid,
@@ -118,7 +121,7 @@ impl AuthService {
     }
 
     async fn session_row(&self, db: &mut PgConnection, id: Uuid) -> Result<SessionLive> {
-        let row: SessionLive = sqlx::query_as("SELECT s.account_id, s.verifier, s.password_version,
+        let row: SessionLive = sqlx::query_as("SELECT s.account_id, s.verifier, s.password_version, s.push_enrollment_generation,
             coalesce(c.must_change_password AND s.password_version IS NOT NULL, false) AS must_change_password,
             coalesce(s.password_confirmed_at > clock_timestamp() - interval '10 minutes', false) AS confirmed,
             s.owlauth_project_id, s.owlauth_app_id, s.owlauth_subject, s.provider_session_id, s.provider_tokens,
@@ -254,6 +257,17 @@ impl AuthService {
         Ok(caller)
     }
 
+    pub(super) async fn replaced_session(
+        &self,
+        headers: &HeaderMap,
+    ) -> Result<Option<PriorSession>> {
+        match self.authenticate(headers).await {
+            Ok(prior) => Ok(Some((prior.account_id, prior.id))),
+            Err(AuthError::Unauthorized) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
     pub(super) async fn logout(&self, session: &VerifiedSession) -> Result<()> {
         let mut tx = self.begin().await?;
         lock_accounts(&mut tx, &[session.account_id]).await?;
@@ -262,6 +276,28 @@ impl AuthService {
         changes.commit(tx).await?;
         Ok(())
     }
+}
+
+pub(super) type PriorSession = (Uuid, Uuid);
+
+/// Stop reminders bound to a replaced cookie and fence PUTs admitted under its old generation.
+/// The sign-in transaction holds the prior account lock; the old session stays valid elsewhere.
+pub(super) async fn clear_replaced_push(
+    db: &mut PgConnection,
+    prior: Option<PriorSession>,
+) -> Result<()> {
+    if let Some((account, session)) = prior {
+        sqlx::query(
+            "UPDATE bff_sessions SET push_enrollment_generation = push_enrollment_generation + 1
+             WHERE (account_id, id) = ($1, $2)",
+        )
+        .bind(account)
+        .bind(session)
+        .execute(&mut *db)
+        .await?;
+        crate::notifications::push::remove_session(db, account, Some(session)).await?;
+    }
+    Ok(())
 }
 
 pub(super) async fn revoke_sessions(
@@ -274,6 +310,7 @@ pub(super) async fn revoke_sessions(
         provider_access_expires_at = NULL, refresh_claim = NULL, refresh_deadline = NULL WHERE account_id = $1 AND revoked_at IS NULL
         AND ($2::uuid IS NULL OR id = $2)")
         .bind(account).bind(session).execute(&mut *db).await?;
+    crate::notifications::push::remove_session(db, account, session).await?;
     Ok(changes)
 }
 

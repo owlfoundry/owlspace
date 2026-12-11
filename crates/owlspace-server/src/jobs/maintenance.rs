@@ -156,6 +156,7 @@ async fn prune_sessions(
             }
             let transition =
                 crate::carriers::kick_browser(&mut tx, account, Some(session), None, None).await?;
+            crate::notifications::push::remove_session(&mut tx, account, Some(session)).await?;
             sqlx::query("DELETE FROM bff_sessions WHERE (id, account_id) = ($1, $2)")
                 .bind(session)
                 .bind(account)
@@ -451,4 +452,16 @@ async fn prune_terminal_run(
     .rows_affected();
     tx.commit().await?;
     Ok(count)
+}
+
+pub(super) async fn prune_notification_deliveries(
+    pool: &PgPool,
+    batch_size: u32,
+) -> sqlx::Result<u64> {
+    let deleted = sqlx::query("WITH expired AS (
+        SELECT id FROM notification_deliveries WHERE finished_at <= statement_timestamp() - interval '30 days'
+        ORDER BY finished_at, id LIMIT $1 FOR UPDATE SKIP LOCKED
+    ) DELETE FROM notification_deliveries d USING expired e WHERE d.id = e.id")
+        .bind(i64::from(batch_size)).execute(pool).await?;
+    Ok(deleted.rows_affected())
 }

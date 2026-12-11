@@ -13,6 +13,7 @@ use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use owlspace_types::{
     HumanPresence, InboxNoticesResponse, InboxResponse, NotificationCategory,
     NotificationIdsRequest, NotificationPreferences, NotificationPreferencesPatch,
+    PushSubscriptionReceipt, PushSubscriptionRequest, PushSubscriptionsResponse,
     WorkspaceEventsResponse, WorkspaceHuman, WorkspaceHumanRoster,
 };
 use ring::hmac;
@@ -22,11 +23,14 @@ use uuid::Uuid;
 
 use super::{AuthError, AuthService, BrowserMutation, Result, VerifiedSession};
 use crate::{
-    authority::{WorkspaceAction, WorkspaceAdmission, WorkspaceScope, lock_workspace},
+    authority::{
+        WorkspaceAction, WorkspaceAdmission, WorkspaceScope, lock_accounts, lock_workspace,
+    },
     channels::Reader,
     config::SecretValue,
     events, inbox,
     jobs::JobRunner,
+    notifications::push,
     presence,
 };
 
@@ -69,6 +73,12 @@ pub(super) fn routes() -> Router<AuthService> {
         .route(
             "/notification-preferences",
             get(preferences).patch(update_preferences),
+        )
+        .route(
+            "/push-subscriptions",
+            get(push_subscriptions)
+                .put(put_push_subscription)
+                .delete(delete_push_subscription),
         )
 }
 
@@ -126,7 +136,7 @@ impl Feed {
         )
     }
 
-    fn sign(&self, binding: &[u8], position: impl Serialize) -> Result<String> {
+    pub(super) fn sign(&self, binding: &[u8], position: impl Serialize) -> Result<String> {
         let mut bytes = serde_json::to_vec(&position).map_err(|_| AuthError::Internal)?;
         let mut mac = hmac::Context::with_key(&self.key);
         mac.update(binding);
@@ -152,7 +162,7 @@ impl Feed {
         Ok((rows.into_iter().map(|(row, _)| row).collect(), next_cursor))
     }
 
-    fn verify<T: DeserializeOwned>(&self, binding: &[u8], cursor: &str) -> Result<T> {
+    pub(super) fn verify<T: DeserializeOwned>(&self, binding: &[u8], cursor: &str) -> Result<T> {
         if cursor.len() > 512 {
             return Err(AuthError::InvalidCursor);
         }
@@ -609,4 +619,76 @@ async fn update_preferences(
     let preferences = inbox::update_preferences(&mut tx, account, changes).await?;
     before.changes(&mut tx).await?.commit(tx).await?;
     Ok(Json(preferences))
+}
+
+async fn push_subscriptions(
+    State(service): State<AuthService>,
+    session: VerifiedSession,
+) -> Result<Json<PushSubscriptionsResponse>> {
+    let mut tx = service.begin_read().await?;
+    service.recheck_caller(&mut tx, &session, None).await?;
+    let ids = sqlx::query_scalar(
+        "SELECT id FROM push_subscriptions WHERE account_id = $1 AND session_id = $2 ORDER BY id",
+    )
+    .bind(session.account_id())
+    .bind(session.id)
+    .fetch_all(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(Json(PushSubscriptionsResponse {
+        subscriptions: ids
+            .into_iter()
+            .map(|id| PushSubscriptionReceipt { id })
+            .collect(),
+    }))
+}
+
+pub(crate) async fn put_push_subscription(
+    State(service): State<AuthService>,
+    BrowserMutation(session): BrowserMutation,
+    Json(request): Json<PushSubscriptionRequest>,
+) -> Result<Json<PushSubscriptionReceipt>> {
+    if !service.web_push_enabled {
+        return Err(AuthError::NotFound);
+    }
+    let input = push::SubscriptionInput::parse(&request)?;
+    let account = session.account_id();
+    for _ in 0..4 {
+        let mut tx = service.begin().await?;
+        let observed = push::endpoint_owner(&mut tx, &input.endpoint).await?;
+        lock_accounts(&mut tx, &[account, observed.unwrap_or(account)]).await?;
+        let live = service.check_session(&mut tx, &session, false).await?;
+        if live.push_enrollment_generation != session.push_enrollment_generation {
+            return Err(AuthError::Conflict);
+        }
+        push::lock_endpoint(&mut tx, &input.endpoint).await?;
+        let current = push::endpoint_owner(&mut tx, &input.endpoint).await?;
+        if current.is_some_and(|owner| owner != account && Some(owner) != observed) {
+            tx.rollback().await?;
+            continue;
+        }
+        let id = push::replace(&mut tx, account, session.id, &input).await?;
+        tx.commit().await?;
+        return Ok(Json(PushSubscriptionReceipt { id }));
+    }
+    Err(AuthError::Conflict)
+}
+
+async fn delete_push_subscription(
+    State(service): State<AuthService>,
+    BrowserMutation(session): BrowserMutation,
+    Json(receipt): Json<PushSubscriptionReceipt>,
+) -> Result<StatusCode> {
+    let mut tx = service.begin().await?;
+    service.fence_session(&mut tx, &session, None).await?;
+    sqlx::query(
+        "DELETE FROM push_subscriptions WHERE account_id = $1 AND session_id = $2 AND id = $3",
+    )
+    .bind(session.account_id())
+    .bind(session.id)
+    .bind(receipt.id)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(StatusCode::NO_CONTENT)
 }

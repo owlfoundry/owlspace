@@ -14,6 +14,8 @@ pub mod inbox;
 pub mod jobs;
 pub mod kanban;
 pub mod migrations;
+mod notifications;
+mod outbound;
 mod presence;
 
 use std::{future::Future, pin::Pin, sync::Arc};
@@ -131,6 +133,10 @@ pub struct ServerBuilder {
     authority: Authority,
     managed_executor: Option<Arc<dyn dispatch::ManagedAgentExecutor>>,
     extension_routes: Vec<Box<dyn FnOnce(AuthService) -> Router + Send>>,
+    #[cfg(test)]
+    test_outbound_client: Option<outbound::OutboundHttpClient>,
+    #[cfg(test)]
+    test_webhook_clock: Option<Arc<std::sync::atomic::AtomicI64>>,
 }
 
 impl ServerBuilder {
@@ -162,6 +168,10 @@ impl ServerBuilder {
             authority,
             managed_executor: None,
             extension_routes: Vec::new(),
+            #[cfg(test)]
+            test_outbound_client: None,
+            #[cfg(test)]
+            test_webhook_clock: None,
         }
     }
 
@@ -272,42 +282,34 @@ impl ServerBuilder {
                 api_capabilities: self.capabilities.api_capabilities(),
             },
             db: None,
+            web_push_vapid_public_key: None,
+            webhook_key: None,
             capabilities: self.capabilities,
             readiness_checks: self.readiness_checks,
         };
         if config.mode == ServerMode::Gateway {
-            let remote_core = config
-                .core_url
-                .as_deref()
-                .map(|url| {
-                    if secret.is_none() {
-                        return Err(ConfigError::Missing(INTERNAL_SHARED_SECRET));
-                    }
-                    Ok(CoreTarget::Remote {
-                        client: gateway::http_client()?,
-                        origin: gateway::origin(url, "OWLSPACE_CORE_URL")?,
-                    })
-                })
-                .transpose()?;
-            let private_router = secret
-                .as_ref()
-                .map(|secret| gateway::internal_routes(sockets.clone(), secret));
-            let router = gateway::routes(probes(state), remote_core, secret, sockets);
-            return Ok(BuiltServer {
-                router,
-                jobs: None,
-                files: None,
-                scheduler: None,
-                drain_worker: None,
-                private_router,
-                private_bind: config.gateway_internal_bind,
-            });
+            return build_gateway(&config, state, secret, sockets);
         }
+        let notifications = notifications::Runners::configure(
+            &config,
+            #[cfg(test)]
+            self.test_outbound_client,
+            #[cfg(test)]
+            self.test_webhook_clock,
+        )?;
+        state.webhook_key = notifications
+            .webhook
+            .as_ref()
+            .map(|runner| runner.key.clone());
+        state.web_push_vapid_public_key = notifications.vapid_public_key;
         let (callback_url, callbacks) = core_callbacks(&config, secret.as_ref(), &sockets)?;
         let pool = core_pool(&config).await?;
+        notifications::verify_webhook_setup(&pool, state.webhook_key.as_deref()).await?;
         let files = configured_files(&config, &pool, &self.authority).await?;
         let mut auth = AuthService::new(pool.clone(), self.authority, self.tenancy_mode, &config)?;
         auth.managed_executor = self.managed_executor;
+        auth.web_push_enabled = notifications.push.is_some();
+        auth.webhook_key = state.webhook_key.clone();
         auth.carrier_gateway = callbacks.clone();
         auth.bootstrap_env(&config).await?;
         let jobs = JobRunner::new(
@@ -317,7 +319,8 @@ impl ServerBuilder {
             self.due_hooks,
             self.maintenance_hooks,
         )
-        .with_files(files.clone());
+        .with_files(files.clone())
+        .with_notifications(notifications.push, notifications.webhook);
         let signing_secret = secret
             .clone()
             .unwrap_or_else(|| SecretValue::new(uuid::Uuid::new_v4().to_string()));
@@ -356,6 +359,40 @@ impl ServerBuilder {
             private_bind: config.gateway_internal_bind,
         })
     }
+}
+
+fn build_gateway(
+    config: &ServerConfig,
+    state: AppState,
+    secret: Option<SecretValue>,
+    sockets: Sockets,
+) -> Result<BuiltServer, MigrationError> {
+    let remote_core = config
+        .core_url
+        .as_deref()
+        .map(|url| {
+            if secret.is_none() {
+                return Err(ConfigError::Missing(INTERNAL_SHARED_SECRET));
+            }
+            Ok(CoreTarget::Remote {
+                client: gateway::http_client()?,
+                origin: gateway::origin(url, "OWLSPACE_CORE_URL")?,
+            })
+        })
+        .transpose()?;
+    let private_router = secret
+        .as_ref()
+        .map(|secret| gateway::internal_routes(sockets.clone(), secret));
+    let router = gateway::routes(probes(state), remote_core, secret, sockets);
+    Ok(BuiltServer {
+        router,
+        jobs: None,
+        files: None,
+        scheduler: None,
+        drain_worker: None,
+        private_router,
+        private_bind: config.gateway_internal_bind,
+    })
 }
 
 /// Serving adapter and optional Core runtime handles. Building does not start timer tasks.
@@ -457,6 +494,8 @@ struct AppState {
     mode: ServerMode,
     deployment: DeploymentCapabilities,
     db: Option<PgPool>,
+    web_push_vapid_public_key: Option<String>,
+    webhook_key: Option<Arc<notifications::webhooks::EncryptionKey>>,
     capabilities: Arc<dyn CapabilitiesProvider>,
     readiness_checks: Vec<Arc<dyn ReadinessCheck>>,
 }
@@ -464,6 +503,12 @@ struct AppState {
 impl AppState {
     async fn is_ready(&self, pool: &PgPool) -> bool {
         if migrations::verify(pool).await.is_err() {
+            return false;
+        }
+        if notifications::verify_webhook_setup(pool, self.webhook_key.as_deref())
+            .await
+            .is_err()
+        {
             return false;
         }
         for check in &self.readiness_checks {
@@ -551,6 +596,7 @@ async fn browser_capabilities(
             deployment: state.deployment.clone(),
             surfaces: browser.surfaces,
             notices: browser.notices,
+            web_push_vapid_public_key: state.web_push_vapid_public_key,
         }),
     )
 }

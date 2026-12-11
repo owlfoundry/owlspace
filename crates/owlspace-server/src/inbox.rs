@@ -3,7 +3,7 @@
 //! HTTP adapters own browser proof and workspace authorization. This module owns the
 //! transactional notification invariants shared by HTTP, scheduled producers, and tests.
 
-use std::collections::{HashMap, hash_map::Entry};
+use std::collections::{HashMap, HashSet, hash_map::Entry};
 
 use owlspace_types::{
     InboxGroup, InboxNotice, NotificationPreferences, NotificationPreferencesPatch,
@@ -12,7 +12,10 @@ use sqlx::{AssertSqlSafe, PgConnection, Postgres, Transaction};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
-use crate::channels::Reader;
+use crate::{
+    channels::Reader,
+    notifications::push::{self, Anchor},
+};
 
 use crate::authority::{
     AuthorityError, WorkspaceScope, lock_workspace, visible_workspace_resource,
@@ -20,7 +23,7 @@ use crate::authority::{
 
 pub use owlspace_types::NotificationCategory;
 
-fn category_name(category: NotificationCategory) -> &'static str {
+pub(crate) fn category_name(category: NotificationCategory) -> &'static str {
     match category {
         NotificationCategory::NeedsAction => "needs_action",
         NotificationCategory::Mention => "mention",
@@ -29,7 +32,7 @@ fn category_name(category: NotificationCategory) -> &'static str {
     }
 }
 
-const fn urgency(category: NotificationCategory) -> u8 {
+pub(crate) const fn urgency(category: NotificationCategory) -> u8 {
     match category {
         NotificationCategory::NeedsAction => 4,
         NotificationCategory::Mention => 3,
@@ -64,8 +67,8 @@ pub async fn record(
     tx: &mut Transaction<'_, Postgres>,
     input: NotificationInput,
 ) -> Result<Uuid, AuthorityError> {
-    lock_workspace(tx, input.scope).await?;
-    Ok(insert(tx, input).await?)
+    let ids = record_batch(tx, input.scope, [input]).await?;
+    Ok(ids.ids[0])
 }
 
 #[derive(Eq, Hash, PartialEq)]
@@ -84,7 +87,25 @@ pub async fn record_batch(
     tx: &mut Transaction<'_, Postgres>,
     scope: WorkspaceScope,
     inputs: impl IntoIterator<Item = NotificationInput>,
-) -> Result<Vec<Uuid>, AuthorityError> {
+) -> Result<RecordedBatch, AuthorityError> {
+    record_batch_with_resolutions(tx, scope, inputs, &[]).await
+}
+
+/// Notice IDs and the deadline to publish after the caller commits.
+pub struct RecordedBatch {
+    /// One ID per unique source and recipient, in first-occurrence order.
+    pub ids: Vec<Uuid>,
+    /// Immediate deadline when the batch enqueues or escalates Web Push work.
+    pub next_wake_at: Option<OffsetDateTime>,
+}
+
+/// Snapshot before applying gate resolutions that are part of the same source mutation.
+pub(crate) async fn record_batch_with_resolutions(
+    tx: &mut Transaction<'_, Postgres>,
+    scope: WorkspaceScope,
+    inputs: impl IntoIterator<Item = NotificationInput>,
+    resolved_gates: &[Uuid],
+) -> Result<RecordedBatch, AuthorityError> {
     let mut winners: Vec<NotificationInput> = Vec::new();
     let mut indices = HashMap::new();
     for input in inputs {
@@ -110,14 +131,74 @@ pub async fn record_batch(
             }
         }
     }
-    if !winners.is_empty() {
+    if !winners.is_empty() || !resolved_gates.is_empty() {
         lock_workspace(tx, scope).await?;
+    }
+    let mut before = Vec::new();
+    if !winners.is_empty() {
+        let accounts: Vec<_> = winners
+            .iter()
+            .map(|input| input.recipient_account_id)
+            .collect::<HashSet<_>>()
+            .into_iter()
+            .collect();
+        let subscribed: HashSet<_> = push::subscribed_accounts(tx, &accounts)
+            .await?
+            .into_iter()
+            .collect();
+        let anchors: HashSet<_> = winners
+            .iter()
+            .filter(|input| subscribed.contains(&input.recipient_account_id))
+            .map(|input| {
+                (
+                    input.recipient_account_id,
+                    input.anchor_kind.clone(),
+                    input.anchor_id,
+                )
+            })
+            .collect();
+        for (account, kind, id) in anchors {
+            let category = push::visible_unread_category(
+                tx,
+                scope,
+                &Anchor {
+                    account,
+                    kind: &kind,
+                    id,
+                },
+                None,
+                None,
+            )
+            .await?;
+            before.push((account, kind, id, category.map_or(0, urgency)));
+        }
+    }
+    for &gate in resolved_gates {
+        resolve_gate(tx, scope, gate).await?;
     }
     let mut ids = Vec::with_capacity(winners.len());
     for winner in winners {
         ids.push(insert(tx, winner).await?);
     }
-    Ok(ids)
+    let mut next_wake_at = None;
+    for (account, kind, id, previous) in before {
+        let anchor = Anchor {
+            account,
+            kind: &kind,
+            id,
+        };
+        if let Some(category) =
+            push::visible_unread_category(tx, scope, &anchor, None, None).await?
+            && urgency(category) > previous
+            && push::allows(&preferences(tx, account).await?, category)
+        {
+            next_wake_at = next_wake_at
+                .into_iter()
+                .chain(push::enqueue(tx, scope, &anchor, category).await?)
+                .min();
+        }
+    }
+    Ok(RecordedBatch { ids, next_wake_at })
 }
 
 async fn insert(

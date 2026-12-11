@@ -110,6 +110,23 @@ The first OwlAuth login has no local Organization access. On the server host, ru
 
 PAT and exchange-code issuance requires a Browser session and fresh step-up. `mcp_only` is the default PAT surface; `all` also admits the Machine API. Both are limited by explicit Workspace scopes and current local authority. Exchange codes expire after ten minutes and are sent only as JSON to `POST /api/machine/v1/pat-exchange`. The response reveals the PAT once. Use the retained `setup_id` to identify it later in the credential list; the code itself cannot be recovered or replayed.
 
+## Outbound notifications
+
+Set these optional variables on Core (or the all-in-one process). The bundled Compose profiles pass them through to that service. When choosing a `_FILE` variant, mount the file read-only in the Core container and use its container path. Set either the inline variable or its `_FILE` variant, not both.
+
+| Variable                              | Purpose                                                                   |
+| ------------------------------------- | ------------------------------------------------------------------------- |
+| `OWLSPACE_WEB_PUSH_VAPID_PUBLIC_KEY`  | Uncompressed 65-byte P-256 public key encoded as unpadded base64url       |
+| `OWLSPACE_WEB_PUSH_VAPID_PRIVATE_KEY` | Matching 32-byte scalar encoded as unpadded base64url; accepts `_FILE`    |
+| `OWLSPACE_WEB_PUSH_VAPID_SUBJECT`     | VAPID contact URI (`mailto:` or `https:`)                                 |
+| `OWLSPACE_WEBHOOK_ENCRYPTION_KEY`     | Independent 32-byte encryption key in unpadded base64url; accepts `_FILE` |
+
+Supply all three VAPID settings to enable Web Push. Core validates the key pair at startup. Persist the VAPID pair across replicas and restarts so existing device subscriptions remain usable.
+
+Supply the webhook encryption key to enable webhook provisioning. Generate it with a cryptographically secure random generator, for example `openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\n'`, and store it with your deployment secrets. Back up and share the same key across Core replicas. It is distinct from the per-registration HMAC signing keys and the internal Gateway secret. When the database contains webhook registrations, Core startup and `/readyz` verify that the configured key decrypts a stored signing-key envelope. Replacing the key does not rewrap existing registrations; preserve the original key to retain access to their signing keys.
+
+Apply the schema migration and upgrade all Core replicas before enabling provisioning. Use an egress policy that restricts Core's access to sensitive local networks; the application's URL policy is not a network isolation boundary. See the [outbound webhook contract](../../spec/05-event-bus-wakeup-and-loop-guard.md#outbound-webhooks) for signature verification and retries.
+
 ## PostgreSQL migration and upgrades
 
 For a quick local install, the example uses `migration_mode = "apply"` with direct and runtime URLs pointing to the same bundled server. For a production deployment:
@@ -122,7 +139,7 @@ For a quick local install, the example uses `migration_mode = "apply"` with dire
    owlspace-server --migrate-only
    ```
 
-3. Start the new Core with just the runtime URL. On managed PostgreSQL this can point to the transaction pooler; its database role needs `SELECT` on `_sqlx_migrations`. Startup and `/readyz` verify the history without writing to the database.
+3. Start the new Core with just the runtime URL. On managed PostgreSQL this can point to the transaction pooler; its database role needs `SELECT` on `_sqlx_migrations`. Startup and `/readyz` verify the history without writing to the database. The webhook key check needs `SELECT (id, organization_id, workspace_id, signing_secret_envelope)` on `outbound_webhooks`.
 
 Apply backward-compatible schema changes before replacing serving Core replicas. Withdraw older replicas before applying contract changes that they cannot read. See the [migration policy](../../spec/08-storage-and-migrations.md).
 

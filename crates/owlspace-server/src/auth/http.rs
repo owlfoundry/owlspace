@@ -154,6 +154,7 @@ impl AuthService {
             .route("/pat-exchange-codes", post(mint_code))
             .merge(Self::browser_fleet_routes())
             .merge(super::feed::routes())
+            .merge(super::webhooks::routes())
             .merge(super::dispatch::routes(Surface::Browser))
             .merge(super::channels::routes(Surface::Browser, files))
             .merge(super::kanban::routes(
@@ -255,34 +256,41 @@ async fn login(
     State(service): State<AuthService>,
     _: ExactOrigin,
     source: Source,
+    headers: HeaderMap,
     Json(input): Json<PasswordLogin>,
 ) -> Result<impl IntoResponse> {
     service.limiter.check("login", source.0, 10)?;
-    establish(service.login(input).await?)
+    let prior = service.replaced_session(&headers).await?;
+    let session = service.login(input, prior).await?;
+    establish(session)
 }
 
 async fn signup(
     State(service): State<AuthService>,
     _: ExactOrigin,
     source: Source,
+    headers: HeaderMap,
     Json(input): Json<LocalRegistration>,
 ) -> Result<impl IntoResponse> {
     service.limiter.check("signup", source.0, 5)?;
-    establish(service.signup(input, None).await?)
+    let prior = service.replaced_session(&headers).await?;
+    let session = service.signup(input, None, prior).await?;
+    establish(session)
 }
 
 async fn invite_registration(
     State(service): State<AuthService>,
     _: ExactOrigin,
     source: Source,
+    headers: HeaderMap,
     Json(input): Json<InviteRegistration>,
 ) -> Result<impl IntoResponse> {
     service.limiter.check("invite-registration", source.0, 30)?;
-    establish(
-        service
-            .signup(input.registration, Some(&input.token))
-            .await?,
-    )
+    let prior = service.replaced_session(&headers).await?;
+    let session = service
+        .signup(input.registration, Some(&input.token), prior)
+        .await?;
+    establish(session)
 }
 
 async fn accept_invite(
@@ -452,8 +460,13 @@ async fn owlauth_callback(
     let finish = async {
         service.limiter.check("owlauth-callback", source.0, 60)?;
         let pending = cookie(&headers, OWLAUTH_PENDING).ok_or(AuthError::Unauthorized)?;
+        let prior = service.replaced_session(&headers).await?;
         let new = service
-            .finish_owlauth(pending, query.as_deref().ok_or(AuthError::Unauthorized)?)
+            .finish_owlauth(
+                pending,
+                query.as_deref().ok_or(AuthError::Unauthorized)?,
+                prior,
+            )
             .await?;
         let mut headers = HeaderMap::new();
         set_cookie(

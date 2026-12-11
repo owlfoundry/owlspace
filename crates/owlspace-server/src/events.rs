@@ -53,6 +53,14 @@ pub async fn append(
     scope: WorkspaceScope,
     event: WorkspaceEventInput,
 ) -> Result<i64, AuthorityError> {
+    Ok(append_with_wake(tx, scope, event).await?.0)
+}
+
+pub(crate) async fn append_with_wake(
+    tx: &mut Transaction<'_, Postgres>,
+    scope: WorkspaceScope,
+    event: WorkspaceEventInput,
+) -> Result<(i64, Option<OffsetDateTime>), AuthorityError> {
     if matches!(
         event.resource_kind.as_str(),
         "channel" | "dm" | "channel_message" | "message" | "inbox" | "notification"
@@ -83,21 +91,22 @@ pub async fn append(
     .bind(scope.workspace_id)
     .bind(seq)
     .bind(event.event_id)
-    .bind(event.event_type)
-    .bind(event.resource_kind)
+    .bind(&event.event_type)
+    .bind(&event.resource_kind)
     .bind(event.resource_id)
     .bind(event.resource_revision)
-    .bind(event.actor_kind)
+    .bind(&event.actor_kind)
     .bind(event.actor_id)
     .bind(event.audit_event_id)
     .bind(event.correlation_id)
     .bind(event.causation_id)
-    .bind(event.payload)
+    .bind(&event.payload)
     .bind(event.occurred_at)
     .bind(event.expires_at)
     .execute(&mut **tx)
     .await?;
-    Ok(seq)
+    let wake = crate::notifications::webhooks::enqueue(tx, scope, &event).await?;
+    Ok((seq, wake))
 }
 
 #[derive(sqlx::FromRow)]
