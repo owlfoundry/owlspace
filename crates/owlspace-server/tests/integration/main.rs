@@ -1,5 +1,6 @@
 mod auth;
 mod authority;
+mod automation;
 mod channels;
 mod common;
 mod dispatch;

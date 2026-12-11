@@ -1,0 +1,1021 @@
+//! Workspace automation configuration and run-history domain services.
+
+pub mod calendar;
+pub(crate) mod match_events;
+pub(crate) mod runner;
+pub mod schedules;
+pub mod triggers;
+
+pub use crate::kanban::Caller;
+
+use serde::Serialize;
+use serde_json::json;
+use sqlx::{Acquire, AssertSqlSafe, PgConnection, Postgres, Transaction};
+use time::OffsetDateTime;
+use uuid::Uuid;
+
+use crate::{
+    auth::{AuthError, AuthService, PatRequestSurface},
+    authority::{
+        AuthorityError, AutomationLimits, DispatchAction, HumanCaller, InviteScope, StepUp,
+        WorkspaceAction, WorkspaceScope, lock_accounts, lock_workspace,
+        records::{AuditActor, AuditOutcome, audit},
+    },
+    events::{self, WorkspaceEventInput},
+    kanban::{Idempotency, KanbanError},
+};
+
+#[derive(Debug, thiserror::Error)]
+pub enum AutomationError {
+    #[error(transparent)]
+    Authority(#[from] AuthorityError),
+    #[error(transparent)]
+    Credential(AuthError),
+    #[error("automation resource not found")]
+    NotFound,
+    #[error("stale revision (current: {current})")]
+    Revision { current: i64 },
+    #[error("active automation limit reached")]
+    QuotaExceeded {
+        metric: &'static str,
+        limit: u32,
+        current: i64,
+    },
+    #[error("{0}")]
+    Invalid(&'static str),
+    #[error(transparent)]
+    Calendar(#[from] calendar::CalendarError),
+    #[error("automation database operation failed")]
+    Database(#[from] sqlx::Error),
+}
+
+impl From<AuthError> for AutomationError {
+    fn from(error: AuthError) -> Self {
+        match error {
+            AuthError::Authority(error) => error.into(),
+            other => Self::Credential(other),
+        }
+    }
+}
+
+fn idempotency_error(error: KanbanError) -> AutomationError {
+    match error {
+        KanbanError::Authority(error) => error.into(),
+        KanbanError::Database(error) => error.into(),
+        KanbanError::Invalid(reason) => AutomationError::Invalid(reason),
+        _ => unreachable!("idempotency only returns authority, database, or invalid-input errors"),
+    }
+}
+
+type Result<T> = std::result::Result<T, AutomationError>;
+
+type Tx<'a> = Transaction<'a, Postgres>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, sqlx::Type)]
+#[sqlx(type_name = "text", rename_all = "snake_case")]
+pub enum State {
+    Active,
+    Paused,
+    Completed,
+    Deleted,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, sqlx::FromRow)]
+pub struct Revision {
+    pub id: Uuid,
+    pub revision: i64,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Anchor {
+    pub(crate) board: Option<Uuid>,
+    pub(crate) card: Option<Uuid>,
+    pub(crate) column: Option<Uuid>,
+}
+
+impl Anchor {
+    pub(crate) async fn visible(
+        self,
+        db: &mut PgConnection,
+        scope: WorkspaceScope,
+    ) -> std::result::Result<bool, sqlx::Error> {
+        sqlx::query_scalar("SELECT
+            ($4::uuid IS NOT NULL OR $3::uuid IS NULL OR EXISTS (SELECT 1 FROM boards b
+                WHERE (b.organization_id, b.workspace_id, b.id) = ($1, $2, $3) AND b.archived_at IS NULL))
+            AND ($4::uuid IS NULL OR EXISTS (SELECT 1 FROM cards c JOIN boards b
+                ON (b.organization_id, b.workspace_id, b.id) = (c.organization_id, c.workspace_id, c.board_id)
+                WHERE (c.organization_id, c.workspace_id, c.id) = ($1, $2, $4)
+                    AND c.archived_at IS NULL AND b.archived_at IS NULL))
+            AND ($5::uuid IS NULL OR EXISTS (SELECT 1 FROM columns c
+                WHERE (c.organization_id, c.workspace_id, c.board_id, c.id) = ($1, $2, $3, $5)
+                    AND c.archived_at IS NULL))")
+            .bind(scope.organization_id).bind(scope.workspace_id).bind(self.board).bind(self.card).bind(self.column)
+            .fetch_one(db).await
+    }
+}
+
+// `r` is the persisted configuration or run, `c` the current Card, and `b` its
+// owning Board. A snapshot Board governs visibility only for Board-anchored rows.
+pub(crate) const CARD_BOARD_JOINS: &str = "LEFT JOIN cards c
+    ON (c.organization_id,c.workspace_id,c.id)=(r.organization_id,r.workspace_id,r.card_id)
+    LEFT JOIN boards b ON (b.organization_id,b.workspace_id,b.id)=
+        (r.organization_id,r.workspace_id,COALESCE(c.board_id,r.board_id))";
+pub(crate) const CARD_BOARD_VISIBLE: &str =
+    "(r.card_id IS NULL OR (c.id IS NOT NULL AND c.archived_at IS NULL))
+    AND (COALESCE(c.board_id,r.board_id) IS NULL OR (b.id IS NOT NULL AND b.archived_at IS NULL))";
+
+/// Visible runs and the continuation of this history query, if any.
+pub struct RunPage<T> {
+    pub runs: Vec<T>,
+    pub next_cursor: Option<String>,
+}
+
+#[derive(Clone, Copy)]
+struct RunWindow {
+    limit: u32,
+    before: Option<(OffsetDateTime, Uuid)>,
+}
+
+impl RunWindow {
+    const SINGLE: Self = Self {
+        limit: 1,
+        before: None,
+    };
+
+    fn from_query(query: &owlspace_types::automation::RunHistoryQuery) -> Result<Self> {
+        let limit = query.limit.unwrap_or(50);
+        if !(1..=100).contains(&limit) {
+            return Err(AutomationError::Invalid(
+                "run history limit must be between 1 and 100",
+            ));
+        }
+        let before = query.cursor.as_deref().map(|cursor| {
+            let (micros, id) = cursor.split_once(':')?;
+            let micros: i64 = micros.parse().ok()?;
+            let at = OffsetDateTime::from_unix_timestamp_nanos(i128::from(micros) * 1_000).ok()?;
+            Some((at, id.parse().ok()?))
+        });
+        let before = match before {
+            Some(Some(key)) => Some(key),
+            Some(None) => return Err(AutomationError::Invalid("invalid run history cursor")),
+            None => None,
+        };
+        Ok(Self { limit, before })
+    }
+
+    fn page<T>(
+        self,
+        mut runs: Vec<T>,
+        run_key: impl Fn(&T) -> (OffsetDateTime, Uuid),
+    ) -> RunPage<T> {
+        let next_cursor = if runs.len() > self.limit as usize {
+            runs.pop();
+            let (at, id) = run_key(runs.last().expect("nonzero page limit"));
+            Some(format!("{}:{id}", at.unix_timestamp_nanos() / 1_000))
+        } else {
+            None
+        };
+        RunPage { runs, next_cursor }
+    }
+}
+
+async fn visible_runs<T: for<'r> sqlx::FromRow<'r, sqlx::postgres::PgRow> + Send + Unpin>(
+    db: &mut PgConnection,
+    scope: WorkspaceScope,
+    resource: Resource,
+    config_id: Option<Uuid>,
+    run_id: Option<Uuid>,
+    window: RunWindow,
+) -> Result<Vec<T>> {
+    let (_, _, table, config_key) = resource.names();
+    let (at, id) = window.before.unzip();
+    Ok(sqlx::query_as(AssertSqlSafe(format!(
+        "SELECT r.* FROM {table} r {CARD_BOARD_JOINS}
+        WHERE (r.organization_id,r.workspace_id)=($1,$2) AND {CARD_BOARD_VISIBLE}
+            AND ($3::uuid IS NULL OR r.{config_key}=$3) AND ($4::uuid IS NULL OR r.id=$4)
+            AND ($5::timestamptz IS NULL OR (r.created_at,r.id)<($5,$6))
+        ORDER BY r.created_at DESC,r.id DESC LIMIT $7"
+    )))
+    .bind(scope.organization_id)
+    .bind(scope.workspace_id)
+    .bind(config_id)
+    .bind(run_id)
+    .bind(at)
+    .bind(id)
+    .bind(i64::from(window.limit) + 1)
+    .fetch_all(db)
+    .await?)
+}
+
+#[derive(Clone, Copy)]
+struct Actor {
+    owner: Uuid,
+    audit: AuditActor,
+}
+
+impl Actor {
+    fn idempotency_ids(self) -> (Option<Uuid>, Option<Uuid>) {
+        match self.audit {
+            AuditActor::Human(_) => (Some(self.owner), None),
+            _ => self.audit.ids(),
+        }
+    }
+}
+
+async fn authorize(
+    auth: &AuthService,
+    tx: &mut Tx<'_>,
+    scope: WorkspaceScope,
+    caller: Caller<'_>,
+    action: WorkspaceAction,
+) -> Result<Actor> {
+    let authz = auth.authority().authorizer();
+    let human = match caller {
+        Caller::Human(human) => authz.workspace(tx, human, scope, action).await?,
+        Caller::Session(session) => {
+            let human = auth.recheck_caller(tx, session, None).await?;
+            authz.workspace(tx, human, scope, action).await?
+        }
+        Caller::Pat(bearer) => {
+            auth.file_pat_identity(tx, bearer, PatRequestSurface::Machine, scope, action)
+                .await?
+        }
+        Caller::Agent(bearer) => {
+            let agent = auth.agent_identity(tx, bearer, scope, action).await?;
+            return Ok(Actor {
+                owner: agent.owner_account_id,
+                audit: AuditActor::Agent(agent.principal_id),
+            });
+        }
+    };
+    Ok(Actor {
+        owner: human.account_id,
+        audit: human.into(),
+    })
+}
+
+async fn require_anchor(
+    auth: &AuthService,
+    tx: &mut Tx<'_>,
+    scope: WorkspaceScope,
+    caller: Caller<'_>,
+    anchor: Anchor,
+) -> Result<()> {
+    if anchor.board.is_some() || anchor.card.is_some() || anchor.column.is_some() {
+        match authorize(auth, tx, scope, caller, WorkspaceAction::Read).await {
+            Ok(_) => (),
+            Err(AutomationError::Authority(AuthorityError::Denied)) => {
+                return Err(AutomationError::NotFound);
+            }
+            Err(error) => return Err(error),
+        }
+        if !anchor.visible(tx, scope).await? {
+            return Err(AutomationError::NotFound);
+        }
+    }
+    Ok(())
+}
+
+async fn require_targets(
+    auth: &AuthService,
+    tx: &mut Tx<'_>,
+    scope: WorkspaceScope,
+    actor: Actor,
+    targets: &[Uuid],
+) -> Result<()> {
+    if targets.is_empty() {
+        return Err(AutomationError::Invalid(
+            "at least one target Agent is required",
+        ));
+    }
+    let rows: Vec<(Uuid, Uuid)> = sqlx::query_as(
+        "SELECT id, machine_id FROM agents
+        WHERE (organization_id, workspace_id) = ($1, $2) AND id = ANY($3)
+            AND removed_at IS NULL AND 'automation' = ANY(delivery_purposes)",
+    )
+    .bind(scope.organization_id)
+    .bind(scope.workspace_id)
+    .bind(targets)
+    .fetch_all(&mut **tx)
+    .await?;
+    if rows.len() != targets.len() {
+        return Err(AuthorityError::Denied.into());
+    }
+    let authz = auth.authority().authorizer();
+    let human = HumanCaller {
+        account_id: actor.owner,
+        step_up: StepUp::Absent,
+    };
+    for (id, machine_id) in rows {
+        authz
+            .dispatch_target_locked(
+                tx,
+                human,
+                scope,
+                DispatchAction {
+                    machine_id,
+                    agent_id: Some(id),
+                },
+            )
+            .await?;
+        if let AuditActor::Agent(principal) = actor.audit {
+            authz
+                .check_dispatch_group(tx, scope, Some(principal), machine_id)
+                .await?;
+        }
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy)]
+enum Resource {
+    Schedule,
+    Trigger,
+}
+
+impl Resource {
+    const fn names(self) -> (&'static str, &'static str, &'static str, &'static str) {
+        // Config table, target table, run table, and owning FK column.
+        match self {
+            Self::Schedule => (
+                "schedules",
+                "schedule_targets",
+                "schedule_runs",
+                "schedule_id",
+            ),
+            Self::Trigger => (
+                "event_triggers",
+                "trigger_targets",
+                "trigger_runs",
+                "trigger_id",
+            ),
+        }
+    }
+
+    const fn kind(self) -> &'static str {
+        match self {
+            Self::Schedule => "schedule",
+            Self::Trigger => "event_trigger",
+        }
+    }
+
+    const fn operation(self, change: Change) -> &'static str {
+        match (self, change) {
+            (Self::Schedule, Change::Create) => "schedule.create",
+            (Self::Schedule, Change::Update) => "schedule.update",
+            (Self::Schedule, Change::Pause) => "schedule.pause",
+            (Self::Schedule, Change::Resume) => "schedule.resume",
+            (Self::Schedule, Change::Delete) => "schedule.delete",
+            (Self::Trigger, Change::Create) => "event_trigger.create",
+            (Self::Trigger, Change::Update) => "event_trigger.update",
+            (Self::Trigger, Change::Pause) => "event_trigger.pause",
+            (Self::Trigger, Change::Resume) => "event_trigger.resume",
+            (Self::Trigger, Change::Delete) => "event_trigger.delete",
+        }
+    }
+
+    async fn check_capacity(
+        self,
+        db: &mut PgConnection,
+        scope: WorkspaceScope,
+        limits: AutomationLimits,
+    ) -> Result<()> {
+        let (metric, cap) = match self {
+            Self::Schedule => ("max_active_schedules", limits.max_active_schedules),
+            Self::Trigger => (
+                "max_active_event_triggers",
+                limits.max_active_event_triggers,
+            ),
+        };
+        if let Some(cap) = cap {
+            let (table, ..) = self.names();
+            let active: i64 = sqlx::query_scalar(AssertSqlSafe(format!(
+                "SELECT count(*) FROM {table}
+                WHERE (organization_id, workspace_id) = ($1, $2) AND state = 'active'"
+            )))
+            .bind(scope.organization_id)
+            .bind(scope.workspace_id)
+            .fetch_one(db)
+            .await?;
+            if active >= i64::from(cap) {
+                return Err(AutomationError::QuotaExceeded {
+                    metric,
+                    limit: cap,
+                    current: active,
+                });
+            }
+        }
+        Ok(())
+    }
+
+    async fn replace_targets(
+        self,
+        db: &mut PgConnection,
+        scope: WorkspaceScope,
+        id: Uuid,
+        agents: &[Uuid],
+    ) -> Result<()> {
+        let (_, table, _, key) = self.names();
+        sqlx::query(AssertSqlSafe(format!(
+            "DELETE FROM {table} WHERE (organization_id, workspace_id, {key}) = ($1, $2, $3)"
+        )))
+        .bind(scope.organization_id)
+        .bind(scope.workspace_id)
+        .bind(id)
+        .execute(&mut *db)
+        .await?;
+        sqlx::query(AssertSqlSafe(format!("INSERT INTO {table} (organization_id, workspace_id, {key}, position, agent_id)
+            SELECT $1, $2, $3, ordinality - 1, id FROM unnest($4::uuid[]) WITH ORDINALITY AS target(id, ordinality)")))
+            .bind(scope.organization_id).bind(scope.workspace_id).bind(id).bind(agents).execute(db).await?;
+        Ok(())
+    }
+
+    async fn supersede(
+        self,
+        db: &mut PgConnection,
+        scope: WorkspaceScope,
+        filter: RunFilter<'_>,
+        reason: &str,
+        now: OffsetDateTime,
+    ) -> std::result::Result<(), sqlx::Error> {
+        let (_, _, runs, config_key) = self.names();
+        let (filter, scope_ids): (_, &[_]) = match &filter {
+            RunFilter::Configurations(ids) => (config_key, ids),
+            RunFilter::Card(id) => ("card_id", std::slice::from_ref(id)),
+        };
+        let (delivery_key, clear_pin) = match self {
+            Self::Schedule => ("schedule_run_id", ""),
+            Self::Trigger => ("trigger_run_id", ", live_event_id = NULL"),
+        };
+        // Receipt acknowledges an offer, not a claim. Preserve deliveries already claimed
+        // (and their running run), even when the configuration is changed or deleted.
+        sqlx::query(AssertSqlSafe(format!("WITH superseded AS (
+            UPDATE {runs} r SET state = 'superseded', reason = $5, retry_at = NULL,
+                updated_at = $4, terminal_at = $4{clear_pin}
+            WHERE (r.organization_id, r.workspace_id) = ($1, $2) AND r.{filter} = ANY($3)
+                AND r.state IN ('pending_selection', 'pending')
+                AND NOT EXISTS (SELECT 1 FROM deliveries d WHERE (d.organization_id, d.workspace_id, d.{delivery_key})
+                    = ($1, $2, r.id) AND d.state = 'claimed') RETURNING r.id
+            ) UPDATE deliveries d SET state = 'superseded', reason = $5, retry_at = NULL,
+                claim_by = NULL, attempt_lease_until = NULL, lease_until = NULL,
+                task_status = 'superseded', task_observed_at = $4,
+                status_dirty_generation = status_dirty_generation + 1, status_dirty_at = $4, updated_at = $4
+            FROM superseded r WHERE (d.organization_id, d.workspace_id, d.{delivery_key}) = ($1, $2, r.id)
+                AND d.state IN ('pending', 'offered', 'receipted', 'parked')")))
+            .bind(scope.organization_id).bind(scope.workspace_id).bind(scope_ids).bind(now).bind(reason).execute(db).await?;
+        Ok(())
+    }
+}
+
+enum RunFilter<'a> {
+    Configurations(&'a [Uuid]),
+    Card(Uuid),
+}
+
+pub(crate) async fn card_archived(
+    db: &mut PgConnection,
+    scope: WorkspaceScope,
+    card: Uuid,
+    now: OffsetDateTime,
+) -> std::result::Result<(), sqlx::Error> {
+    sqlx::query(
+        "UPDATE schedules SET state='paused',next_run_at=NULL,retry_at=NULL,updated_at=$4
+        WHERE (organization_id,workspace_id,card_id)=($1,$2,$3) AND state='active'",
+    )
+    .bind(scope.organization_id)
+    .bind(scope.workspace_id)
+    .bind(card)
+    .bind(now)
+    .execute(&mut *db)
+    .await?;
+    for resource in [Resource::Schedule, Resource::Trigger] {
+        resource
+            .supersede(db, scope, RunFilter::Card(card), "anchor_archived", now)
+            .await?;
+    }
+    Ok(())
+}
+
+pub(crate) async fn column_retired(
+    db: &mut PgConnection,
+    scope: WorkspaceScope,
+    board: Uuid,
+    column: Uuid,
+) -> std::result::Result<(), sqlx::Error> {
+    let now: OffsetDateTime = sqlx::query_scalar("SELECT clock_timestamp()")
+        .fetch_one(&mut *db)
+        .await?;
+    let ids: Vec<Uuid> = sqlx::query_scalar(
+        "UPDATE event_triggers SET state='paused',updated_at=$5
+        WHERE (organization_id,workspace_id,board_id,to_column_id)=($1,$2,$3,$4)
+        AND state='active' RETURNING id",
+    )
+    .bind(scope.organization_id)
+    .bind(scope.workspace_id)
+    .bind(board)
+    .bind(column)
+    .bind(now)
+    .fetch_all(&mut *db)
+    .await?;
+    if !ids.is_empty() {
+        Resource::Trigger
+            .supersede(
+                db,
+                scope,
+                RunFilter::Configurations(&ids),
+                "anchor_archived",
+                now,
+            )
+            .await?;
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Change {
+    Create,
+    Update,
+    Pause,
+    Resume,
+    Delete,
+}
+
+#[derive(Clone, Copy)]
+struct Current<'a> {
+    revision: i64,
+    state: State,
+    anchor: Anchor,
+    targets: &'a [Uuid],
+    authorizer_account: Option<Uuid>,
+    authorizer_principal: Option<Uuid>,
+}
+
+trait Config {
+    const RESOURCE: Resource;
+    type Fields: Serialize;
+    type Row;
+    type Validated;
+
+    fn current(row: &Self::Row) -> Current<'_>;
+    fn requested(fields: &Self::Fields) -> (Anchor, &[Uuid]);
+    fn validate(
+        fields: Option<&Self::Fields>,
+        old: Option<&Self::Row>,
+        change: Change,
+        limits: AutomationLimits,
+        now: OffsetDateTime,
+    ) -> Result<Self::Validated>;
+    fn changed_fields(
+        fields: Option<&Self::Fields>,
+        old: Option<&Self::Row>,
+        change: Change,
+    ) -> Vec<&'static str>;
+    async fn load(
+        db: &mut PgConnection,
+        scope: WorkspaceScope,
+        id: Uuid,
+    ) -> Result<Option<Self::Row>>;
+    async fn write(
+        db: &mut PgConnection,
+        scope: WorkspaceScope,
+        write: Write<'_, Self>,
+    ) -> Result<Revision>
+    where
+        Self: Sized;
+}
+
+struct Mutation<'a, C: Config> {
+    change: Change,
+    fence: Option<Revision>,
+    fields: Option<&'a C::Fields>,
+    key: &'a str,
+}
+
+struct Write<'a, C: Config> {
+    mutation: &'a Mutation<'a, C>,
+    validated: C::Validated,
+    state: State,
+    actor: Actor,
+    now: OffsetDateTime,
+}
+
+async fn load_current<C: Config>(
+    db: &mut PgConnection,
+    scope: WorkspaceScope,
+    fence: Option<Revision>,
+) -> Result<Option<C::Row>> {
+    if let Some(fence) = fence {
+        C::load(db, scope, fence.id).await
+    } else {
+        Ok(None)
+    }
+}
+
+async fn lock_owners(
+    db: &mut PgConnection,
+    scope: WorkspaceScope,
+    owner: Uuid,
+    current: Option<Current<'_>>,
+    requested: &[Uuid],
+) -> Result<Vec<Uuid>> {
+    let mut agents = requested.to_vec();
+    let mut accounts = vec![owner];
+    if let Some(current) = current {
+        agents.extend_from_slice(current.targets);
+        accounts.extend(current.authorizer_account);
+        if let Some(principal) = current.authorizer_principal {
+            let account: Option<Uuid> = sqlx::query_scalar(
+                "SELECT COALESCE(m.account_id, a.owner_account_id)
+                FROM principals p LEFT JOIN members m ON (m.organization_id, m.workspace_id, m.id) =
+                    (p.organization_id, p.workspace_id, p.member_id)
+                LEFT JOIN agents a ON (a.organization_id, a.workspace_id, a.id) =
+                    (p.organization_id, p.workspace_id, p.agent_id)
+                WHERE (p.organization_id, p.workspace_id, p.id) = ($1, $2, $3)",
+            )
+            .bind(scope.organization_id)
+            .bind(scope.workspace_id)
+            .bind(principal)
+            .fetch_optional(&mut *db)
+            .await?
+            .flatten();
+            accounts.extend(account);
+        }
+    }
+    let mut owners: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT owner_account_id FROM agents
+        WHERE (organization_id, workspace_id) = ($1, $2) AND id = ANY($3)",
+    )
+    .bind(scope.organization_id)
+    .bind(scope.workspace_id)
+    .bind(&agents)
+    .fetch_all(db)
+    .await?;
+    accounts.append(&mut owners);
+    Ok(accounts)
+}
+
+// Acquire locks in account → Organization → Workspace order. A concurrent edit
+// can introduce a new authorizer or target owner during the wait; retry the lock
+// phase through a savepoint rather than inverting the lock order.
+async fn lock_mutation<C: Config>(
+    auth: &AuthService,
+    tx: &mut Tx<'_>,
+    scope: WorkspaceScope,
+    caller: Caller<'_>,
+    mutation: &Mutation<'_, C>,
+    requested_agents: &[Uuid],
+) -> Result<(
+    Actor,
+    Option<C::Row>,
+    std::result::Result<(), AuthorityError>,
+)> {
+    let owner = authorize(auth, tx, scope, caller, WorkspaceAction::AutomationWrite)
+        .await?
+        .owner;
+    loop {
+        let mut locks = tx.begin().await?;
+        let before = load_current::<C>(&mut locks, scope, mutation.fence).await?;
+        let accounts = lock_owners(
+            &mut locks,
+            scope,
+            owner,
+            before.as_ref().map(C::current),
+            requested_agents,
+        )
+        .await?;
+        lock_accounts(&mut locks, &accounts).await?;
+        let admission = if mutation.change == Change::Delete {
+            Ok(())
+        } else {
+            auth.authority()
+                .lock_org(&mut locks, scope.organization_id)
+                .await?;
+            auth.authority()
+                .check_write_access(&mut locks, scope.organization_id)
+                .await
+        };
+        lock_workspace(&mut locks, scope).await?;
+        let actor = authorize(
+            auth,
+            &mut locks,
+            scope,
+            caller,
+            WorkspaceAction::AutomationWrite,
+        )
+        .await?;
+        let old = load_current::<C>(&mut locks, scope, mutation.fence).await?;
+        if lock_owners(
+            &mut locks,
+            scope,
+            actor.owner,
+            old.as_ref().map(C::current),
+            requested_agents,
+        )
+        .await?
+        .iter()
+        .any(|id| !accounts.contains(id))
+        {
+            locks.rollback().await?;
+            continue;
+        }
+        locks.commit().await?;
+        return Ok((actor, old, admission));
+    }
+}
+
+fn check_fence(
+    current: Option<Current<'_>>,
+    fence: Option<Revision>,
+    change: Change,
+) -> Result<()> {
+    if let (Some(old), Some(fence)) = (current, fence) {
+        if old.state == State::Deleted {
+            return Err(AutomationError::NotFound);
+        }
+        if old.revision != fence.revision {
+            return Err(AutomationError::Revision {
+                current: old.revision,
+            });
+        }
+        match (old.state, change) {
+            (State::Completed, Change::Update | Change::Pause | Change::Resume) => {
+                return Err(AutomationError::Invalid(
+                    "completed schedules cannot be changed or enabled",
+                ));
+            }
+            (State::Active, Change::Resume) => {
+                return Err(AutomationError::Invalid("automation is already active"));
+            }
+            (State::Paused, Change::Pause) => {
+                return Err(AutomationError::Invalid("automation is already paused"));
+            }
+            _ => (),
+        }
+    }
+    Ok(())
+}
+
+async fn record_change(
+    tx: &mut Tx<'_>,
+    scope: WorkspaceScope,
+    actor: AuditActor,
+    revision: Revision,
+    (resource, op): (Resource, &'static str),
+    changed_fields: &[&'static str],
+    now: OffsetDateTime,
+) -> Result<Uuid> {
+    let audit_id = audit(
+        tx,
+        InviteScope::Workspace(scope),
+        actor,
+        revision.id,
+        AuditOutcome::Automation {
+            operation: op,
+            revision: revision.revision,
+            changed_fields,
+        },
+    )
+    .await?;
+    let (account, principal) = actor.ids();
+    events::append(tx, scope, WorkspaceEventInput {
+        event_id: Uuid::new_v4(), event_type: op.into(), resource_kind: resource.kind().into(),
+        resource_id: revision.id, resource_revision: Some(revision.revision), actor_kind: actor.kind().into(),
+        actor_id: principal.or(account), audit_event_id: Some(audit_id), correlation_id: None, causation_id: None,
+        payload: json!({"principal_kind": actor.kind(), "revision": revision.revision, "changed_fields": changed_fields}),
+        occurred_at: now, expires_at: None,
+    }).await?;
+    Ok(audit_id)
+}
+
+async fn authorize_config<'a>(
+    auth: &AuthService,
+    tx: &mut Tx<'_>,
+    scope: WorkspaceScope,
+    caller: Caller<'_>,
+    actor: Actor,
+    current: Option<Current<'a>>,
+    (request, existing): (Option<(Anchor, &'a [Uuid])>, bool),
+) -> Result<&'a [Uuid]> {
+    if existing && current.is_none() {
+        return Err(AutomationError::NotFound);
+    }
+    if let Some(current) = current {
+        require_anchor(auth, tx, scope, caller, current.anchor).await?;
+    }
+    if let Some((anchor, _)) = request {
+        require_anchor(auth, tx, scope, caller, anchor).await?;
+    }
+    let targets = request.map_or_else(
+        || current.map_or(&[][..], |entry| entry.targets),
+        |(_, ids)| ids,
+    );
+    let mut distinct = std::collections::HashSet::new();
+    if !targets.iter().all(|id| distinct.insert(*id)) {
+        return Err(AutomationError::Invalid("target Agents must be distinct"));
+    }
+    require_targets(auth, tx, scope, actor, targets).await?;
+    Ok(targets)
+}
+
+async fn mutation_limits(
+    auth: &AuthService,
+    db: &mut PgConnection,
+    scope: WorkspaceScope,
+    change: Change,
+) -> Result<AutomationLimits> {
+    if change == Change::Delete {
+        Ok(AutomationLimits::default())
+    } else {
+        Ok(auth.authority().automation_limits(db, scope).await?)
+    }
+}
+
+async fn replay_mutation(
+    db: &mut PgConnection,
+    idempotency: &Idempotency<'_>,
+) -> Result<Option<Revision>> {
+    let Some(audit_id) = idempotency.replay(db).await.map_err(idempotency_error)? else {
+        return Ok(None);
+    };
+    Ok(Some(sqlx::query_as("SELECT target_id AS id, (details->>'revision')::bigint AS revision FROM audit_events WHERE id = $1")
+        .bind(audit_id).fetch_one(db).await?))
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "keep mutation fences, audit, replay, and their commit together"
+)]
+async fn mutate<C: Config>(
+    auth: &AuthService,
+    scope: WorkspaceScope,
+    caller: Caller<'_>,
+    mutation: Mutation<'_, C>,
+) -> Result<Revision> {
+    let mut tx = auth.begin().await?;
+    let request = mutation.fields.map(C::requested);
+    let (actor, old, admission) = lock_mutation(
+        auth,
+        &mut tx,
+        scope,
+        caller,
+        &mutation,
+        request.map_or(&[], |(_, ids)| ids),
+    )
+    .await?;
+    let resource = C::RESOURCE;
+    let op = resource.operation(mutation.change);
+    let current = old.as_ref().map(C::current);
+    let targets = authorize_config(
+        auth,
+        &mut tx,
+        scope,
+        caller,
+        actor,
+        current,
+        (request, mutation.fence.is_some()),
+    )
+    .await?;
+    // Report suspension only after transaction-local authority and anchor visibility.
+    admission?;
+
+    let limits = mutation_limits(auth, &mut tx, scope, mutation.change).await?;
+    let state = match mutation.change {
+        Change::Create | Change::Resume => State::Active,
+        Change::Pause => State::Paused,
+        Change::Delete => State::Deleted,
+        Change::Update => current.expect("update has a current configuration").state,
+    };
+    let capacity =
+        if state == State::Active && !current.is_some_and(|entry| entry.state == State::Active) {
+            resource.check_capacity(&mut tx, scope, limits).await
+        } else {
+            Ok(())
+        };
+    let idempotency = Idempotency::new_for_ids(
+        scope,
+        actor.idempotency_ids(),
+        op,
+        mutation.key,
+        &(mutation.fence, mutation.fields),
+    )
+    .map_err(idempotency_error)?;
+    if let Some(result) = replay_mutation(&mut tx, &idempotency).await? {
+        return Ok(result);
+    }
+    check_fence(current, mutation.fence, mutation.change)?;
+    capacity?;
+    let now = calendar::utc_micros(
+        sqlx::query_scalar("SELECT clock_timestamp()")
+            .fetch_one(&mut *tx)
+            .await?,
+    );
+    let validated = C::validate(mutation.fields, old.as_ref(), mutation.change, limits, now)?;
+    let revision = C::write(
+        &mut tx,
+        scope,
+        Write {
+            mutation: &mutation,
+            validated,
+            state,
+            actor,
+            now,
+        },
+    )
+    .await?;
+    if mutation.fields.is_some() {
+        resource
+            .replace_targets(&mut tx, scope, revision.id, targets)
+            .await?;
+    }
+    if matches!(
+        mutation.change,
+        Change::Update | Change::Pause | Change::Delete
+    ) {
+        resource
+            .supersede(
+                &mut tx,
+                scope,
+                RunFilter::Configurations(&[revision.id]),
+                "configuration_changed",
+                now,
+            )
+            .await?;
+    }
+    let fields = C::changed_fields(mutation.fields, old.as_ref(), mutation.change);
+    let audit_id = record_change(
+        &mut tx,
+        scope,
+        actor.audit,
+        revision,
+        (resource, op),
+        &fields,
+        now,
+    )
+    .await?;
+    idempotency
+        .record(&mut tx, audit_id)
+        .await
+        .map_err(idempotency_error)?;
+    let deadline: Option<OffsetDateTime> =
+        if matches!(resource, Resource::Schedule) && state == State::Active {
+            sqlx::query_scalar(
+            "SELECT next_run_at FROM schedules WHERE (organization_id,workspace_id,id)=($1,$2,$3)",
+        )
+        .bind(scope.organization_id)
+        .bind(scope.workspace_id)
+        .bind(revision.id)
+        .fetch_one(&mut *tx)
+        .await?
+        } else {
+            None
+        };
+    tx.commit().await?;
+    if let Some(deadline) = deadline {
+        crate::jobs::record_committed_wake(deadline);
+        auth.dispatch_wake.arm_earlier(deadline);
+    }
+    Ok(revision)
+}
+
+/// Record the audit entry for a system circuit pause on the owning transaction.
+///
+/// # Errors
+/// Returns a database error if the Workspace or audit constraint rejects the entry.
+pub async fn audit_circuit_pause(
+    db: &mut PgConnection,
+    scope: WorkspaceScope,
+    revision: Revision,
+    cause_run_id: Uuid,
+) -> std::result::Result<Uuid, AuthorityError> {
+    audit(
+        db,
+        InviteScope::Workspace(scope),
+        AuditActor::System,
+        revision.id,
+        AuditOutcome::ScheduleCircuitPause {
+            revision: revision.revision,
+            cause_run_id,
+        },
+    )
+    .await
+}
+
+// Durable source event fields are not authority to expose related Cards or deleted bodies.
+pub(crate) fn redact_source_event(payload: &mut serde_json::Value) {
+    if let Some(fields) = payload.as_object_mut() {
+        fields.retain(|field, _| {
+            matches!(
+                field.as_str(),
+                "card_id"
+                    | "board_id"
+                    | "revision"
+                    | "from_category"
+                    | "to_category"
+                    | "from_column_id"
+                    | "to_column_id"
+                    | "comment_id"
+                    | "content_changed"
+            )
+        });
+    }
+}

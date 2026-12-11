@@ -245,12 +245,13 @@ impl Operation<'_, '_> {
             },
         };
         let changed = before != after;
+        let entered_ready = changed && card.category == Category::Active;
         let mut summary = json!({});
         if changed {
             self.set_execution(card, after);
             summary["execution_agent_id"] = json!({"from": before, "to": after});
             // Save the new selection before removing any assignee it used to reference.
-            if card.category == Category::Active {
+            if entered_ready {
                 let target = self.default_column(card.board_id, Category::Ready).await?;
                 let position = self.next_position(target).await?;
                 summary["location"] = self.move_to(card, target, position, true).await?;
@@ -275,6 +276,7 @@ impl Operation<'_, '_> {
         let event = self.activity(card, "assignment_changed", summary).await?;
         self.followers(card.id, "card_assignment", event).await?;
         if changed
+            && (after.is_some() || entered_ready)
             && card.category == Category::Ready
             && self.prerequisites_met(card.id, None).await?
         {

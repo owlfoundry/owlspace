@@ -160,6 +160,31 @@ impl ManagedClaim {
             .await
     }
 
+    /// Send an Inbox notice from the current automation claim.
+    /// # Errors
+    /// Returns a stale claim, authorization, validation, rate limit, or persistence error.
+    pub async fn notify(
+        &self,
+        generation: Uuid,
+        summary: &str,
+        title: Option<&str>,
+        needs_attention: bool,
+        idempotency_key: &str,
+    ) -> Result<Uuid> {
+        self.dispatch
+            .notify_run(
+                self.caller(),
+                self.fence(generation),
+                crate::kanban::Notify {
+                    title,
+                    body: summary,
+                    idempotency_key,
+                },
+                needs_attention,
+            )
+            .await
+    }
+
     /// # Errors
     /// Returns a stale claim, invalid page, live authority, or persistence error.
     pub async fn read_delivery_input(

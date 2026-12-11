@@ -2,6 +2,7 @@
 
 pub mod auth;
 pub mod authority;
+pub mod automation;
 mod carriers;
 pub mod channels;
 pub mod config;
@@ -146,6 +147,11 @@ impl ServerBuilder {
     }
 
     fn new(config: ServerConfig, tenancy_mode: TenancyMode) -> Self {
+        let authority =
+            Authority::new(tenancy_mode).with_quota_policy(authority::AutomationLimits {
+                max_active_event_triggers: config.max_active_event_triggers,
+                ..authority::AutomationLimits::default()
+            });
         Self {
             config,
             tenancy_mode,
@@ -153,7 +159,7 @@ impl ServerBuilder {
             readiness_checks: Vec::new(),
             due_hooks: Vec::new(),
             maintenance_hooks: Vec::new(),
-            authority: Authority::new(tenancy_mode),
+            authority,
             managed_executor: None,
             extension_routes: Vec::new(),
         }
@@ -302,6 +308,7 @@ impl ServerBuilder {
         let files = configured_files(&config, &pool, &self.authority).await?;
         let mut auth = AuthService::new(pool.clone(), self.authority, self.tenancy_mode, &config)?;
         auth.managed_executor = self.managed_executor;
+        auth.carrier_gateway = callbacks.clone();
         auth.bootstrap_env(&config).await?;
         let jobs = JobRunner::new(
             pool.clone(),

@@ -48,6 +48,7 @@ The native binary and container use the same order, from lowest to highest prece
 | `scheduler`                   | `OWLSPACE_SCHEDULER`                   | `--scheduler`                   | `internal`       |
 | `maintenance_interval`        | `OWLSPACE_MAINTENANCE_INTERVAL`        | `--maintenance-interval`        | `6h`             |
 | `scheduler_max_wait`          | `OWLSPACE_SCHEDULER_MAX_WAIT`          | `--scheduler-max-wait`          | unset            |
+| `max_active_event_triggers`   | `OWLSPACE_MAX_ACTIVE_EVENT_TRIGGERS`   | `--max-active-event-triggers`   | unlimited        |
 | `bind`                        | `OWLSPACE_BIND`                        | `--bind`                        | `127.0.0.1:8080` |
 | `migration_mode`              | `OWLSPACE_MIGRATION_MODE`              | `--migration-mode`              | `verify`         |
 | `auth_local_password_enabled` | `OWLSPACE_AUTH_LOCAL_PASSWORD_ENABLED` | `--auth-local-password-enabled` | `true`           |

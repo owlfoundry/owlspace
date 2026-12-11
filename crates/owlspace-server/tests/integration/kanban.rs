@@ -54,7 +54,7 @@ use crate::common::{
 #[derive(Clone)]
 pub(super) struct Fixture {
     pub(super) app: Router,
-    jobs: JobRunner,
+    pub(super) jobs: JobRunner,
     pub(super) pool: PgPool,
     pub(super) auth: AuthService,
     pub(super) scope: WorkspaceScope,
@@ -90,6 +90,15 @@ async fn server_fixture_with_limits(
     storage: Option<PayloadStorage>,
     limits: FileLimits,
 ) -> (Fixture, Option<SpaceFiles>) {
+    server_fixture_with_quota(url, pool, storage, crate::files::TestLimits(limits)).await
+}
+
+pub(super) async fn server_fixture_with_quota(
+    url: String,
+    pool: PgPool,
+    storage: Option<PayloadStorage>,
+    quota: impl owlspace_server::authority::QuotaPolicy,
+) -> (Fixture, Option<SpaceFiles>) {
     let auth = Arc::new(OnceLock::new());
     let capture = auth.clone();
     let built = ServerBuilder::single_organization(ServerConfig {
@@ -100,7 +109,7 @@ async fn server_fixture_with_limits(
         bootstrap_admin_password: Some(secret(PASSWORD)),
         ..ServerConfig::default()
     })
-    .with_quota_policy(crate::files::TestLimits(limits))
+    .with_quota_policy(quota)
     .with_extension_routes(move |auth| {
         assert!(capture.set(auth).is_ok());
         Router::new()
@@ -244,7 +253,7 @@ impl Fixture {
         self.column(board, column).await
     }
 
-    async fn column(&self, board: Uuid, column: Uuid) -> Location {
+    pub(super) async fn column(&self, board: Uuid, column: Uuid) -> Location {
         let (board_rev, column_rev) = sqlx::query_as("SELECT b.revision,c.revision FROM boards b JOIN columns c
             ON (c.organization_id,c.workspace_id,c.board_id)=(b.organization_id,b.workspace_id,b.id) WHERE b.id=$1 AND c.id=$2")
             .bind(board).bind(column).fetch_one(&self.pool).await.unwrap();

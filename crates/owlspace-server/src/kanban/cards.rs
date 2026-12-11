@@ -360,7 +360,7 @@ impl Operation<'_, '_> {
                 json!({"from": card.project_id, "to": project}),
             );
             card.project_id = project;
-            self.card_project_changed = true;
+            self.card_route_changed = true;
         }
         if let Some(priority) = fields.priority.filter(|value| *value != card.priority) {
             diff.insert(
@@ -529,6 +529,7 @@ impl Operation<'_, '_> {
         (card.revision, card.archived_at, card.updated_at) = sqlx::query_as("UPDATE cards SET archived_at=clock_timestamp(),updated_at=clock_timestamp(),revision=revision+1
             WHERE (organization_id,workspace_id,id)=($1,$2,$3) RETURNING revision, archived_at, updated_at")
             .bind(self.scope.organization_id).bind(self.scope.workspace_id).bind(card.id).fetch_one(&mut **self.tx).await?;
+        crate::automation::card_archived(self.tx, self.scope, card.id, card.updated_at).await?;
         self.bump_column(card.board_id, card.column_id).await?;
         let mut summary = match reason {
             ArchiveReason::Manual => json!({"archived": true}),
@@ -609,6 +610,7 @@ impl Operation<'_, '_> {
         rotate: bool,
     ) -> Result<Value> {
         let from = (card.board_id, card.column_id, card.category, card.position);
+        self.card_route_changed |= from.0 != target.board_id;
         card.board_id = target.board_id;
         card.column_id = target.id;
         card.category = target.category;

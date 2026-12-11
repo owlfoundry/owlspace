@@ -188,6 +188,10 @@ struct SettingsPatch {
     #[arg(long)]
     scheduler_max_wait: Option<SchedulerInterval>,
 
+    /// Maximum number of active event triggers per Workspace (unlimited if omitted).
+    #[arg(long)]
+    max_active_event_triggers: Option<u32>,
+
     /// TCP address to bind.
     #[arg(long)]
     bind: Option<SocketAddr>,
@@ -233,6 +237,9 @@ impl SettingsPatch {
                     "OWLSPACE_SCHEDULER_MAX_WAIT",
                     SchedulerInterval::from_str,
                 )
+            })?,
+            max_active_event_triggers: cli_or_env(self.max_active_event_triggers, || {
+                parse_env(env, "OWLSPACE_MAX_ACTIVE_EVENT_TRIGGERS", str::parse::<u32>)
             })?,
             bind: cli_or_env(self.bind, || {
                 parse_env(env, "OWLSPACE_BIND", SocketAddr::from_str)
@@ -446,6 +453,8 @@ pub struct ServerConfig {
     pub maintenance_interval: Option<Duration>,
     /// Optional self-host cross-replica wait cap. `None` means no idle due-work polling.
     pub scheduler_max_wait: Option<Duration>,
+    /// Optional active event-trigger cap per Workspace.
+    pub max_active_event_triggers: Option<u32>,
     /// TCP listener address.
     pub bind: SocketAddr,
     /// Startup migration behavior for Core and All modes.
@@ -485,6 +494,7 @@ impl Default for ServerConfig {
             gateway_internal_bind: None,
             maintenance_interval: Some(Duration::from_hours(6)),
             scheduler_max_wait: None,
+            max_active_event_triggers: None,
             bind: SocketAddr::from((Ipv4Addr::LOCALHOST, 8080)),
             migration_mode: MigrationMode::Verify,
             auth_local_password_enabled: true,
@@ -725,6 +735,9 @@ impl ServerConfig {
         if let Some(max_wait) = layer.scheduler_max_wait {
             self.scheduler_max_wait = max_wait.0;
         }
+        self.max_active_event_triggers = layer
+            .max_active_event_triggers
+            .or(self.max_active_event_triggers);
         self.bind = layer.bind.unwrap_or(self.bind);
         self.migration_mode = layer.migration_mode.unwrap_or(self.migration_mode);
         self.auth_local_password_enabled = layer
@@ -931,6 +944,37 @@ mod tests {
                 Some("duration is too large")
             );
         }
+    }
+
+    #[test]
+    fn active_event_trigger_cap_follows_config_precedence() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        fs::write(file.path(), "[server]\nmax_active_event_triggers = 2").unwrap();
+        let path = file.path().to_str().unwrap();
+        let env = [("OWLSPACE_MAX_ACTIVE_EVENT_TRIGGERS", "3")];
+        assert_eq!(load(&[], &[]).unwrap().max_active_event_triggers, None);
+        assert_eq!(
+            load(&["--config", path], &[])
+                .unwrap()
+                .max_active_event_triggers,
+            Some(2)
+        );
+        assert_eq!(
+            load(&["--config", path], &env)
+                .unwrap()
+                .max_active_event_triggers,
+            Some(3)
+        );
+        assert_eq!(
+            load(
+                &["--config", path, "--max-active-event-triggers", "0"],
+                &env
+            )
+            .unwrap()
+            .max_active_event_triggers,
+            Some(0)
+        );
+        assert!(load(&[], &[("OWLSPACE_MAX_ACTIVE_EVENT_TRIGGERS", "-1")]).is_err());
     }
 
     #[test]

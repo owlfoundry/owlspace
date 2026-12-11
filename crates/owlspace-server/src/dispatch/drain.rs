@@ -7,7 +7,7 @@ use uuid::Uuid;
 
 use crate::{
     authority::WorkspaceScope,
-    jobs::{DueJobOutcome, GatewayAttempt, GatewayClient, WakeCoordinator},
+    jobs::{DueJobOutcome, GatewayAttempt, GatewayClient, JobRunner, WakeCoordinator},
 };
 
 use super::{
@@ -30,9 +30,7 @@ const HOT_BATCH: u32 = 100;
 /// Process-local post-commit drain. The persistent due-job pass uses the same engine.
 #[derive(Clone)]
 pub struct DrainWorker {
-    pub(crate) dispatch: Dispatch,
-    pub(crate) pool: PgPool,
-    pub(crate) gateway: Option<GatewayClient>,
+    pub(crate) jobs: JobRunner,
     pub(crate) wake: WakeCoordinator,
 }
 
@@ -49,14 +47,13 @@ impl DrainWorker {
     pub fn spawn(self, mut shutdown: watch::Receiver<()>) -> JoinHandle<()> {
         tokio::spawn(async move {
             while self.wake.wait_for_tick(None, &mut shutdown).await {
-                let wake =
-                    match run(&self.dispatch, &self.pool, self.gateway.as_ref(), HOT_BATCH).await {
-                        Ok(result) => result.next_wake_at,
-                        Err(error) => {
-                            tracing::warn!(%error,"dispatch drain pass failed");
-                            Some(OffsetDateTime::now_utc() + RETRY_DELAY)
-                        }
-                    };
+                let wake = match self.jobs.fire_and_drain(HOT_BATCH).await {
+                    Ok(result) => result.next_wake_at,
+                    Err(error) => {
+                        tracing::warn!(%error,"dispatch drain pass failed");
+                        Some(OffsetDateTime::now_utc() + RETRY_DELAY)
+                    }
+                };
                 if let Some(wake) = wake {
                     self.wake.arm_earlier(wake);
                 }
@@ -99,6 +96,8 @@ pub(crate) async fn run(
     max: u32,
 ) -> Result<DueJobOutcome> {
     use sqlx::AssertSqlSafe;
+    // Automation reservations require the run-aware claim and settlement lifecycle.
+    // Keep them pending until that lifecycle is wired into this consumer.
     let sql=format!("SELECT organization_id,workspace_id,id,machine_id,route_mode='managed' AS managed FROM deliveries
         WHERE state IN ('pending','offered','receipted','claimed') AND ({DEADLINE})<=statement_timestamp()
         ORDER BY ({DEADLINE}),organization_id,workspace_id,id LIMIT $1");
@@ -170,8 +169,9 @@ async fn pass_one(
         return Ok(true);
     }
     if let Some(reason) = failure_reason(&d, now) {
-        dispatch.fail(&mut tx, k, &d, &anchor, reason, None).await?;
+        let (_, effects) = dispatch.fail(&mut tx, k, &d, &anchor, reason, None).await?;
         tx.commit().await?;
+        dispatch.committed_effects(k.scope, now, effects).await;
         return Ok(true);
     }
     let ws = if executor.is_none() && gateway.is_some() {
@@ -230,10 +230,11 @@ async fn pass_one(
 }
 
 fn offer_purpose(delivery: &Delivery) -> DeliveryPurpose {
-    if delivery.work() {
-        DeliveryPurpose::Work
-    } else {
-        DeliveryPurpose::Attention
+    match delivery.purpose.as_str() {
+        "work" => DeliveryPurpose::Work,
+        "attention" => DeliveryPurpose::Attention,
+        "automation" => DeliveryPurpose::Automation,
+        _ => unreachable!("delivery purpose is checked by PostgreSQL"),
     }
 }
 
@@ -396,9 +397,12 @@ async fn settle(
                 retry(&mut tx, k, now + RETRY_DELAY).await?;
             }
             GatewayAttempt::Permanent => {
-                dispatch
+                let (_, effects) = dispatch
                     .fail(&mut tx, k, &d, &anchor, "executor_refused", None)
                     .await?;
+                tx.commit().await?;
+                dispatch.committed_effects(k.scope, now, effects).await;
+                return Ok(());
             }
             GatewayAttempt::Delivered => retry(&mut tx, k, now + RECEIPT_RETRY).await?,
             GatewayAttempt::Retry => retry(&mut tx, k, now + RETRY_DELAY).await?,

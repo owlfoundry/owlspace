@@ -8,7 +8,16 @@ use super::{
 
 /// Only report committed, non-secret outcomes. No raw input or invite verifier reaches this type.
 #[derive(Clone, Copy)]
-pub(crate) enum AuditOutcome {
+pub(crate) enum AuditOutcome<'a> {
+    Automation {
+        operation: &'static str,
+        revision: i64,
+        changed_fields: &'a [&'static str],
+    },
+    ScheduleCircuitPause {
+        revision: i64,
+        cause_run_id: Uuid,
+    },
     Fleet(&'static str),
     OrganizationCreated,
     OrganizationMemberSet(OrgRole),
@@ -27,9 +36,29 @@ pub(crate) enum AuditOutcome {
     InviteRedeemed(WorkspaceRole),
 }
 
-impl AuditOutcome {
-    fn record(self) -> (&'static str, Option<Value>) {
+impl AuditOutcome<'_> {
+    fn record(self, kind: &'static str) -> (&'static str, Option<Value>) {
         match self {
+            Self::Automation {
+                operation,
+                revision,
+                changed_fields,
+            } => (
+                operation,
+                Some(json!({
+                    "principal_kind": kind, "revision": revision, "changed_fields": changed_fields,
+                })),
+            ),
+            Self::ScheduleCircuitPause {
+                revision,
+                cause_run_id,
+            } => (
+                "schedule.circuit_pause",
+                Some(json!({
+                    "principal_kind": kind, "revision": revision, "changed_fields": ["state", "next_run_at"],
+                    "cause_run_id": cause_run_id,
+                })),
+            ),
             Self::Fleet(operation) => (operation, None),
             Self::OrganizationCreated => ("organization.create", None),
             Self::OrganizationMemberSet(role) => {
@@ -61,20 +90,56 @@ impl AuditOutcome {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum AuditActor {
+    Human(AuthorizedHuman),
+    Agent(Uuid),
+    System,
+}
+
+impl From<AuthorizedHuman> for AuditActor {
+    fn from(human: AuthorizedHuman) -> Self {
+        Self::Human(human)
+    }
+}
+
+impl AuditActor {
+    pub(crate) fn ids(self) -> (Option<Uuid>, Option<Uuid>) {
+        match self {
+            Self::Human(human) => (
+                human.principal_id.is_none().then_some(human.account_id),
+                human.principal_id,
+            ),
+            Self::Agent(principal) => (None, Some(principal)),
+            Self::System => (None, None),
+        }
+    }
+
+    pub(crate) const fn kind(self) -> &'static str {
+        match self {
+            Self::Human(_) => "member",
+            Self::Agent(_) => "agent",
+            Self::System => "system",
+        }
+    }
+}
+
 pub(crate) async fn audit(
     db: &mut PgConnection,
     scope: InviteScope,
-    actor: AuthorizedHuman,
+    actor: impl Into<AuditActor>,
     target: Uuid,
-    outcome: AuditOutcome,
+    outcome: AuditOutcome<'_>,
 ) -> Result<Uuid> {
     let id = Uuid::new_v4();
     let (org, workspace) = scope.ids();
-    let (operation, details) = outcome.record();
+    let actor = actor.into();
+    let (account, principal) = actor.ids();
+    let (operation, details) = outcome.record(actor.kind());
     sqlx::query(
         "INSERT INTO audit_events (id, organization_id, workspace_id, actor_account_id, actor_principal_id, operation, target_id, details)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
-    ).bind(id).bind(org).bind(workspace).bind(actor.principal_id.is_none().then_some(actor.account_id)).bind(actor.principal_id).bind(operation).bind(target).bind(details)
+    ).bind(id).bind(org).bind(workspace).bind(account).bind(principal).bind(operation).bind(target).bind(details)
         .execute(db).await?;
     Ok(id)
 }

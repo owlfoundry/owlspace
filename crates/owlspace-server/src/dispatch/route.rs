@@ -26,6 +26,21 @@ pub(super) async fn channel_project(
     .await
 }
 
+pub(super) async fn automation_anchor(
+    tx: &mut Transaction<'_, Postgres>,
+    scope: WorkspaceScope,
+    card: Option<Uuid>,
+    board: Option<Uuid>,
+) -> Result<(Option<Uuid>, Option<Uuid>), sqlx::Error> {
+    sqlx::query_as("SELECT b.id, COALESCE(c.project_id, b.project_id, w.default_project_id)
+        FROM workspaces w
+        LEFT JOIN cards c ON (c.organization_id, c.workspace_id, c.id) = (w.organization_id, w.id, $3)
+        LEFT JOIN boards b ON (b.organization_id, b.workspace_id, b.id) = (w.organization_id, w.id, COALESCE(c.board_id, $4))
+        WHERE (w.organization_id, w.id) = ($1, $2)")
+        .bind(scope.organization_id).bind(scope.workspace_id).bind(card).bind(board)
+        .fetch_one(&mut **tx).await
+}
+
 pub(super) async fn project_for_machine(
     tx: &mut Transaction<'_, Postgres>,
     scope: WorkspaceScope,
@@ -60,7 +75,7 @@ pub(crate) async fn supersede_routes(
 ) -> Result<bool, sqlx::Error> {
     let (filter, id) = match change {
         RouteChange::Card(id) => ("target.card_id=$3", Some(id)),
-        RouteChange::Board(id) => ("target.board_id=$3", Some(id)),
+        RouteChange::Board(id) => ("COALESCE(c.board_id,target.board_id)=$3", Some(id)),
         RouteChange::Channel(id) => ("target.channel_id=$3", Some(id)),
         RouteChange::Machine(id) => ("target.machine_id=$3", Some(id)),
         RouteChange::Workspace => ("$3::uuid IS NULL", None),
@@ -69,7 +84,7 @@ pub(crate) async fn supersede_routes(
         SELECT target.id, CASE WHEN ({AVAILABLE}) THEN p.id END AS project_id
         FROM deliveries target JOIN workspaces w ON (w.organization_id,w.id)=(target.organization_id,target.workspace_id)
         LEFT JOIN cards c ON (c.organization_id,c.workspace_id,c.id)=(target.organization_id,target.workspace_id,target.card_id)
-        LEFT JOIN boards b ON (b.organization_id,b.workspace_id,b.id)=(c.organization_id,c.workspace_id,c.board_id)
+        LEFT JOIN boards b ON (b.organization_id,b.workspace_id,b.id)=(target.organization_id,target.workspace_id,COALESCE(c.board_id,target.board_id))
         LEFT JOIN channels ch ON (ch.organization_id,ch.workspace_id,ch.id)=(target.organization_id,target.workspace_id,target.channel_id)
         LEFT JOIN workspace_projects p ON (p.organization_id,p.workspace_id,p.id)
             =(target.organization_id,target.workspace_id,COALESCE(c.project_id,b.project_id,ch.project_id,w.default_project_id))
@@ -83,5 +98,9 @@ pub(crate) async fn supersede_routes(
         FROM current_route WHERE (d.organization_id,d.workspace_id,d.id)=($1,$2,current_route.id)
         AND d.project_id IS DISTINCT FROM current_route.project_id")))
         .bind(scope.organization_id).bind(scope.workspace_id).bind(id).execute(&mut **tx).await?;
-    Ok(result.rows_affected() > 0)
+    let changed = result.rows_affected() > 0;
+    if changed {
+        super::automation::settle_superseded_runs(tx, scope).await?;
+    }
+    Ok(changed)
 }

@@ -24,6 +24,7 @@ mode = "all"
 scheduler = "internal"
 # maintenance_interval = "6h"  # Use "off" to disable in-process maintenance.
 # scheduler_max_wait = "30s"  # Optional for multi-replica internal scheduling.
+# max_active_event_triggers = 100  # Per Workspace; omit for unlimited.
 bind = "0.0.0.0:8080"
 # Convenience for single-node installs. In production, apply migrations with a
 # separate job, then configure the serving process to verify over the runtime URL.

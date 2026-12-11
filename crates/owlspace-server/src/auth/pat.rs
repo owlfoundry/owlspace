@@ -409,7 +409,7 @@ impl AuthService {
         .await?;
         match action {
             WorkspaceAction::Read | WorkspaceAction::Discover => admission.authorize(action),
-            WorkspaceAction::Write => {
+            WorkspaceAction::Write | WorkspaceAction::AutomationWrite => {
                 lock_accounts(tx, &[admission.account_id]).await?;
                 self.authority.lock_org(tx, scope.organization_id).await?;
                 let quota = self
@@ -482,7 +482,10 @@ struct PatAdmission {
 impl PatAdmission {
     fn authorize(self, action: WorkspaceAction) -> Result<AuthorizedHuman> {
         let scope = self.scope.ok_or(AuthorityError::Denied)?;
-        if matches!(action, WorkspaceAction::Write | WorkspaceAction::FileWrite) && scope != "write"
+        if matches!(
+            action,
+            WorkspaceAction::Write | WorkspaceAction::FileWrite | WorkspaceAction::AutomationWrite
+        ) && scope != "write"
         {
             return Err(AuthorityError::Denied.into());
         }

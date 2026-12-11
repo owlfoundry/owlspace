@@ -392,25 +392,25 @@ impl Dispatch {
         }
         let until = now + RUN_LEASE;
         mark_claim(&mut tx, k, generation, now, until, range, carrier_epoch).await?;
-        let run_fence = if d.work() {
-            Some(
-                kanban::claim_delivery_work(
-                    &self.auth,
-                    &mut tx,
-                    k.scope,
-                    d.card_id.expect("work Card"),
-                    k.id,
-                    d.target_agent_id,
-                    (d.authorizer_account_id, d.authorizer_principal_id),
-                )
-                .await?,
+        super::automation::mark_running(&mut tx, k.scope, &d, now).await?;
+        let (run_fence, effects) = if d.work() {
+            let (fence, effects) = kanban::claim_delivery_work(
+                &self.auth,
+                &mut tx,
+                k.scope,
+                d.card_id.expect("work Card"),
+                k.id,
+                d.target_agent_id,
+                (d.authorizer_account_id, d.authorizer_principal_id),
             )
+            .await?;
+            (Some(fence), effects)
         } else {
-            None
+            (None, kanban::DeliveryEffects::default())
         };
         let input = input::claim(&self.auth, &mut tx, k, &d, range).await?;
         tx.commit().await?;
-        self.committed(Some(now));
+        self.committed_effects(k.scope, now, effects).await;
         Ok(Claim::Held {
             lease: HeldClaim {
                 claim_generation: generation,
@@ -576,7 +576,7 @@ impl Dispatch {
             return Err(DeliveryError::Stale);
         }
         admission?;
-        let gate_id = if outcome == CompletionOutcome::Failed {
+        let (gate_id, effects) = if outcome == CompletionOutcome::Failed {
             self.fail(
                 &mut tx,
                 k,
@@ -588,7 +588,11 @@ impl Dispatch {
             .await?
         } else {
             store::terminal(&mut tx, k, "succeeded", "completed").await?;
-            None
+            if d.automation() {
+                super::automation::settle(&self.auth, &mut tx, k, &d, "succeeded", "completed")
+                    .await?;
+            }
+            (None, kanban::DeliveryEffects::default())
         };
         let done = Completion { outcome, gate_id };
         let saved = sqlx::query("UPDATE deliveries SET terminal_operation_id=$4,terminal_request_hash=$5,terminal_disposition=$6
@@ -603,7 +607,7 @@ impl Dispatch {
         }
         saved?;
         tx.commit().await?;
-        self.committed(Some(now));
+        self.committed_effects(k.scope, now, effects).await;
         Ok(done)
     }
 
@@ -630,7 +634,9 @@ impl Dispatch {
     ) -> Result<ChannelInput> {
         match self.read_held_input(caller, fence, after, limit).await? {
             DeliveryInput::Channel(input) => Ok(*input),
-            DeliveryInput::Card(_) => Err(DeliveryError::InvalidPage),
+            DeliveryInput::Card(_) | DeliveryInput::Automation(_) => {
+                Err(DeliveryError::InvalidPage)
+            }
         }
     }
 
@@ -653,6 +659,12 @@ impl Dispatch {
     ) -> Result<DeliveryInput> {
         let k = fence.attempt.key();
         let (mut tx, d, _) = self.held_tx(caller, fence, false).await?;
+        if d.automation() {
+            if after.is_some() {
+                return Err(DeliveryError::InvalidPage);
+            }
+            return input::automation(&mut tx, k, &d).await;
+        }
         if let Some(card) = d.card_id {
             if after.is_some() {
                 return Err(DeliveryError::InvalidPage);
@@ -788,23 +800,38 @@ impl Dispatch {
         anchor: &AnchorState,
         reason: &str,
         opener: Option<Uuid>,
-    ) -> Result<Option<Uuid>> {
+    ) -> Result<(Option<Uuid>, kanban::DeliveryEffects)> {
         store::terminal(tx, k, "failed", reason).await?;
         if d.work() {
-            return Ok(Some(
-                kanban::fail_delivery_work(
-                    &self.auth,
-                    tx,
-                    k.scope,
-                    d.card_id.expect("work Card"),
-                    reason,
-                    opener,
-                )
-                .await?,
-            ));
+            let (gate, effects) = kanban::fail_delivery_work(
+                &self.auth,
+                tx,
+                k.scope,
+                d.card_id.expect("work Card"),
+                reason,
+                opener,
+            )
+            .await?;
+            return Ok((Some(gate), effects));
+        }
+        if d.automation() {
+            let recipients =
+                super::automation::settle(&self.auth, tx, k, d, "failed", reason).await?;
+            return Ok((None, (recipients, None)));
         }
         store::attention_failure(&self.auth, tx, k, d, anchor, reason).await?;
-        Ok(None)
+        Ok((None, kanban::DeliveryEffects::default()))
+    }
+
+    pub(super) async fn committed_effects(
+        &self,
+        scope: WorkspaceScope,
+        now: OffsetDateTime,
+        effects: kanban::DeliveryEffects,
+    ) {
+        let (recipients, wake) = effects;
+        self.committed(Some(wake.map_or(now, |wake| wake.min(now))));
+        self.auth.inbox_hints(scope, recipients).await;
     }
 }
 
@@ -899,5 +926,110 @@ async fn execution_carrier(
             Ok(())
         }
         _ => Err(DeliveryError::Stale),
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum RunAnchor {
+    Schedule(Uuid),
+    Trigger(Uuid),
+}
+
+impl Dispatch {
+    pub(crate) async fn notify_agent_run(
+        &self,
+        scope: WorkspaceScope,
+        bearer: &str,
+        run: RunAnchor,
+        fence: owlspace_types::kanban::NotifyFence,
+        input: kanban::Notify<'_>,
+        needs_attention: bool,
+    ) -> Result<Uuid> {
+        let (schedule, trigger) = match run {
+            RunAnchor::Schedule(id) => (Some(id), None),
+            RunAnchor::Trigger(id) => (None, Some(id)),
+        };
+        let mut tx = self.auth.begin_read().await?;
+        let delivery_id = sqlx::query_scalar("SELECT id FROM deliveries
+            WHERE (organization_id,workspace_id)=($1,$2) AND (schedule_run_id=$3 OR trigger_run_id=$4)")
+            .bind(scope.organization_id).bind(scope.workspace_id).bind(schedule).bind(trigger)
+            .fetch_optional(&mut *tx).await?.ok_or(DeliveryError::NotFound)?;
+        tx.commit().await?;
+        self.notify_run(
+            Executor::Agent(bearer),
+            ClaimFence {
+                attempt: AttemptFence {
+                    workspace: scope,
+                    delivery_id,
+                    attempt_generation: fence.attempt_generation,
+                },
+                claim_generation: fence.claim_generation,
+                carrier_epoch: fence.carrier_epoch,
+            },
+            input,
+            needs_attention,
+        )
+        .await
+    }
+
+    pub(super) async fn notify_run(
+        &self,
+        caller: Executor<'_>,
+        fence: ClaimFence,
+        input: kanban::Notify<'_>,
+        needs_attention: bool,
+    ) -> Result<Uuid> {
+        use crate::inbox::{self, NotificationCategory, NotificationInput};
+        let k = fence.attempt.key();
+        let (mut tx, d, admission) = self.held_tx(caller, fence, true).await?;
+        if !d.automation() {
+            return Err(DeliveryError::NotFound);
+        }
+        admission?;
+        input.validate()?;
+        let (kind, run) = super::automation::run_anchor(&d);
+        let request = kanban::Idempotency::new_for_ids(
+            k.scope,
+            (None, Some(d.target_agent_id)),
+            "automation.notify",
+            input.idempotency_key,
+            &(kind, run, input.title, input.body, needs_attention),
+        )?;
+        if let Some(id) = request
+            .admit_notify(&mut tx, kanban::NotifyLimit::default())
+            .await?
+        {
+            return Ok(id);
+        }
+        let recipients = super::automation::recipients(&self.auth, &mut tx, k.scope, &d).await?;
+        let id = Uuid::new_v4();
+        request.record(&mut tx, id).await?;
+        inbox::record_batch(
+            &mut tx,
+            k.scope,
+            recipients.iter().map(|&recipient| NotificationInput {
+                id: Uuid::new_v4(),
+                scope: k.scope,
+                recipient_account_id: recipient,
+                category: if needs_attention {
+                    NotificationCategory::NeedsAction
+                } else {
+                    NotificationCategory::Update
+                },
+                reason: "agent_notify".into(),
+                anchor_kind: kind.into(),
+                anchor_id: run,
+                source_kind: "agent_notify".into(),
+                source_id: id,
+                gate_id: None,
+                title: input.title.map(str::to_owned),
+                body: Some(input.body.to_owned()),
+                created_at: None,
+            }),
+        )
+        .await?;
+        tx.commit().await?;
+        self.auth.inbox_hints(k.scope, recipients).await;
+        Ok(id)
     }
 }

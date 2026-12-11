@@ -26,9 +26,10 @@ use crate::{
 
 const SECRET: &str = "dispatch-real-gateway-fixture";
 
-struct GatewayPair {
+pub(crate) struct GatewayPair {
     edge: String,
-    app: Router,
+    pub(crate) app: Router,
+    pub(crate) jobs: owlspace_server::jobs::JobRunner,
     worker: Option<owlspace_server::dispatch::DrainWorker>,
     stop: watch::Sender<()>,
     tasks: Vec<JoinHandle<()>>,
@@ -43,7 +44,7 @@ impl Drop for GatewayPair {
 }
 
 impl GatewayPair {
-    async fn start(database: String) -> Self {
+    pub(crate) async fn start(database: String) -> Self {
         let (core, edge, internal) = tokio::try_join!(
             TcpListener::bind("127.0.0.1:0"),
             TcpListener::bind("127.0.0.1:0"),
@@ -77,6 +78,7 @@ impl GatewayPair {
         Self {
             edge: origin,
             app: server.router,
+            jobs: server.jobs.unwrap(),
             worker: server.drain_worker,
             stop,
             tasks: vec![
@@ -101,7 +103,7 @@ impl GatewayPair {
         self.tasks.push(worker.spawn(self.stop.subscribe()));
     }
 
-    async fn machine(&self, f: &Fixture, token: &str) -> (ClientSocket, i64) {
+    pub(crate) async fn machine(&self, f: &Fixture, token: &str) -> (ClientSocket, i64) {
         let mut request = format!(
             "{}/api/machine/v1/ws?workspace_id={}&generation={}",
             self.edge,
@@ -137,7 +139,7 @@ impl GatewayPair {
     }
 }
 
-async fn ready<T>(f: &Fixture, sql: &'static str, value: T)
+pub(crate) async fn ready<T>(f: &Fixture, sql: &'static str, value: T)
 where
     T: for<'a> sqlx::Encode<'a, sqlx::Postgres> + sqlx::Type<sqlx::Postgres> + Copy,
 {
@@ -158,7 +160,7 @@ where
     .unwrap_or_else(|_| panic!("database state did not settle: {sql}"));
 }
 
-async fn register(f: &Fixture, owner: &Browser, machine: Uuid) -> (Uuid, String, i64) {
+pub(crate) async fn register(f: &Fixture, owner: &Browser, machine: Uuid) -> (Uuid, String, i64) {
     let agent = expect(call(&f.app,Method::POST,&format!("{}/machines/{machine}/agents",root(f,BROWSER)),json!({"agent_id":Uuid::new_v4(),"name":"Dispatch Agent","permissions":["read","write","dispatch"]}),Some(owner)).await,S::CREATED).await;
     sqlx::query("INSERT INTO group_machines (organization_id,workspace_id,group_id,machine_id) SELECT organization_id,workspace_id,id,$2 FROM groups WHERE workspace_id=$1 AND name='default' ON CONFLICT DO NOTHING")
         .bind(f.scope.workspace_id).bind(machine).execute(&f.pool).await.unwrap();
@@ -174,7 +176,7 @@ async fn register(f: &Fixture, owner: &Browser, machine: Uuid) -> (Uuid, String,
     )
 }
 
-async fn frame(socket: &mut ClientSocket) -> Value {
+pub(crate) async fn frame(socket: &mut ClientSocket) -> Value {
     serde_json::from_str(next_frame(socket).await.to_text().unwrap()).unwrap()
 }
 
@@ -229,7 +231,7 @@ async fn wakeup(
     offer
 }
 
-async fn send_frame(socket: &mut ClientSocket, message: Value) {
+pub(crate) async fn send_frame(socket: &mut ClientSocket, message: Value) {
     socket
         .send(Message::Text(message.to_string().into()))
         .await

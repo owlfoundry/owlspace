@@ -77,6 +77,24 @@ The Workspace policy uses `days: null` to disable terminal auto-archive. `POST /
 
 Under either Workspace prefix, `POST /cards/{card}/dispatch` supplies `target_agent_id`, `expected_revision`, and `Idempotency-Key`. Core checks Card write and read admission, the target's dispatch grants, and Ready eligibility. The response carries `delivery_id`, or null if the selection committed but admission was suppressed. A retry returns the retained result. The `/claims` resource acquires a workflow claim; explicit dispatch selects an Agent and reserves its wakeup.
 
+## Schedules and event triggers
+
+The Browser and Machine Workspace prefixes share these routes. Reads require Workspace Read and visibility of the anchor. Browser writes use the session, exact Origin, and CSRF proof. Machine writes use an `all` Scoped PAT with Workspace write scope or an Agent credential with `AutomationWrite`. The `viewer` role and read-only PATs cannot write.
+
+| Method                   | Schedule route                                                | Event trigger route                                                   |
+| ------------------------ | ------------------------------------------------------------- | --------------------------------------------------------------------- |
+| `GET`, `POST`            | `/schedules`                                                  | `/event-triggers`                                                     |
+| `GET`, `PATCH`, `DELETE` | `/schedules/{schedule}`                                       | `/event-triggers/{trigger}`                                           |
+| `POST`                   | `/schedules/{schedule}/pause`, `/schedules/{schedule}/resume` | `/event-triggers/{trigger}/pause`, `/event-triggers/{trigger}/resume` |
+| `GET`                    | `/schedules/{schedule}/runs`                                  | `/event-triggers/{trigger}/runs`                                      |
+| `GET`                    | `/schedule-runs/{run}`                                        | `/trigger-runs/{run}`                                                 |
+
+Every mutation takes `Idempotency-Key`. Create returns `201`; other mutations return `200`. The response is `{id, revision}` from the mutation, stable on replay. A configuration update replaces the writable fields and supplies `expected_revision`. Pause, resume, and delete supply `expected_revision` alone. A stale revision returns `409`. An armed schedule advertises its deadline in `X-OwlSpace-Next-Wake-At`.
+
+Both run histories accept an optional `limit` (1–100, default 50) and opaque `cursor`. They return `{runs, next_cursor?}` in descending `(created_at, id)` order. A Card-anchored run follows the current Card and its owning Board for visibility. A Board-anchored run follows its recorded Board. Configuration-scoped history also requires the configuration anchor to be visible.
+
+A schedule has a `timing` object with `kind` and the corresponding `once_at`, `interval_seconds`, or `cron_expr` field. Dates use RFC 3339. See [admission and settlement](05-event-bus-wakeup-and-loop-guard.md#schedules-and-event-triggers) for selection, snapshots, and circuit pauses.
+
 ## Space Files and storage usage
 
 The Browser and Machine API prefixes both expose the following routes under `/organizations/{org}/workspaces/{workspace}`. Browser writes and download issuance require the BFF mutation proof. Machine clients use an `all` Scoped PAT or a Workspace Agent Credential, subject to current file grants.
@@ -122,7 +140,7 @@ These routes are relative to `/api/machine/v1/organizations/{org}/workspaces/{wo
 | Method | Relative route                     | Request and result                                                                                                   |
 | ------ | ---------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
 | `POST` | `/deliveries/{delivery}/claim`     | Send `attempt_generation`, `carrier_epoch`, and `applied_binding_version`; get a bounded claim and authorized input. |
-| `GET`  | `/deliveries/{delivery}/input`     | Read Card input or a fixed Channel/DM range page using the claim fence and optional `cursor`.                        |
+| `GET`  | `/deliveries/{delivery}/input`     | Read Automation input, Card input, or a fixed Channel/DM range page under the claim fence.                           |
 | `POST` | `/deliveries/{delivery}/reconcile` | Send `attempt_generation`; get its current disposition without renewing it.                                          |
 | `POST` | `/deliveries/{delivery}/renew`     | Send the claim fence and optional `running` evidence; renew the active lease.                                        |
 | `POST` | `/deliveries/{delivery}/report`    | Send the claim fence to record a running observation without renewing the lease.                                     |
@@ -133,6 +151,8 @@ Claim validates the target, purpose, source, current binding snapshot, frozen ro
 The delivery claim fence carries `attempt_generation`, `claim_generation`, and the current `carrier_epoch`. Reconciliation reports `claimable`, `held_by_caller` (the current claim generation, expiry, and applicable work fence), or `terminal_or_superseded`. It never extends a deadline or reveals a successor attempt's lease. Terminal settlement retains the operation ID and request hash. Identical authorized replay returns the committed disposition; changing the operation ID or request after settlement conflicts. Stale fences cannot commit new writes.
 
 Card writes separately require their normal authority, expected `revision`, and applicable `work_claim` `run_fence`. Delivery leases do not replace those fences.
+
+An automation claim returns `kind: automation` with the configuration revision and snapshotted prompt or instructions. Schedule input identifies its schedule, run, and occurrence time; trigger input identifies its trigger, run, and source event. Live anchor summaries omit hidden related Cards, and deleted comments contribute no body. Use the same cursorless `/input` read to recover a held automation claim. Automation renewal, reports, and completion use the delivery claim fence and return no Card work fence.
 
 ## Channels, messages, and Card links
 
@@ -210,9 +230,12 @@ Return `202 Accepted` with `{delivery_id}` for a new reservation. Core includes 
 
 ## Agent `notify`
 
-Machine `POST /notify` takes `{card_id, summary}` and an `Idempotency-Key` header. The Agent credential requires live `CardWrite`; `card_id` accepts a Card UUID or number. Success returns `200` and the operation `id`. The server returns `429` when the Agent exceeds its burst budget; an idempotent replay returns the original ID without consuming another slot.
+Machine `POST /notify` requires an Agent credential and `Idempotency-Key`. Supply precisely one of these shapes:
 
-The [shared Agent notify contract](05-event-bus-wakeup-and-loop-guard.md#explicit-agent-notify) also defines run anchors and their lease requirements. Success confirms commit of the Inbox operation; push delivery settles separately.
+- `{card_id, summary, title?}`: Card UUID or number, with current `CardWrite`.
+- `{schedule_run_id, summary, title?, needs_attention?, fence}` or `{trigger_run_id, summary, title?, needs_attention?, fence}`: a live claim held by the authenticated Agent, with `attempt_generation`, `claim_generation`, and the current `carrier_epoch` for Gateway execution. Managed executors submit the same operation through their held claim capability.
+
+A missing or multiple anchor, or `needs_attention` on a Card notice, returns `400`. A stale claim fence returns `409`. Success returns `200` and the operation `id`; replays return the original ID. The combined per-Agent burst limit returns `429` when exhausted. See [Explicit Agent notify](05-event-bus-wakeup-and-loop-guard.md#explicit-agent-notify) for visibility and recipients.
 
 ## Loop Guard settings
 

@@ -307,9 +307,10 @@ impl Kanban<'_> {
         };
         attachments::remove(op.tx, scope, &attachments, now).await?;
         op.activity(&card, kind, summary).await?;
-        let (_, next_wake_at) = op.flush(self.observer).await?;
+        let (recipients, next_wake_at) = op.flush(self.observer).await?;
         tx.commit().await?;
         crate::dispatch::ObserverEffects::committed(next_wake_at);
+        self.auth.inbox_hints(scope, recipients).await;
         if !attachments.is_empty() {
             crate::jobs::record_committed_wake(now);
         }

@@ -412,34 +412,83 @@ pub(super) async fn notify(
     ctx: Context,
     headers: HeaderMap,
     body: std::result::Result<Json<dto::NotifyRequest>, JsonRejection>,
-) -> Result<Json<dto::NotifyResponse>> {
+) -> std::result::Result<Json<dto::NotifyResponse>, axum::response::Response> {
+    use crate::dispatch::RunAnchor;
+    use axum::response::IntoResponse;
     let Caller::Agent(bearer) = ctx.caller() else {
-        return Err(AuthError::Unauthorized.into());
+        return Err(AuthError::Unauthorized.into_response());
     };
-    let Json(body) = body.map_err(|_| KanbanError::Invalid("invalid notify request"))?;
-    let reference = match body.card_id {
-        dto::CardIdentifier::Text(id) => parse_card_id(&id)?,
-        dto::CardIdentifier::Number(id) if id > 0 => CardReference::Number(id),
-        dto::CardIdentifier::Number(_) => return Err(KanbanError::Invalid("invalid Card number")),
+    let Json(body) =
+        body.map_err(|_| KanbanError::Invalid("invalid notify request").into_response())?;
+    let key = idempotency_key(&headers).map_err(IntoResponse::into_response)?;
+    let (anchor, fence, summary, title, needs_attention) = match body {
+        dto::NotifyRequest::Card(body) => {
+            let reference = match body.card_id {
+                dto::CardIdentifier::Text(id) => {
+                    parse_card_id(&id).map_err(IntoResponse::into_response)?
+                }
+                dto::CardIdentifier::Number(id) if id > 0 => CardReference::Number(id),
+                dto::CardIdentifier::Number(_) => {
+                    return Err(KanbanError::Invalid("invalid Card number").into_response());
+                }
+            };
+            let card = ctx
+                .resolve(reference, WorkspaceAction::Write)
+                .await
+                .map_err(IntoResponse::into_response)?;
+            let committed = Kanban::new(&ctx.auth)
+                .notify(
+                    ctx.scope,
+                    bearer,
+                    card,
+                    kanban::Notify {
+                        title: body.title.as_deref(),
+                        body: &body.summary,
+                        idempotency_key: key,
+                    },
+                    kanban::NotifyLimit::default(),
+                )
+                .await
+                .map_err(IntoResponse::into_response)?;
+            ctx.auth
+                .inbox_hints(ctx.scope, committed.hint_recipients)
+                .await;
+            return Ok(Json(dto::NotifyResponse { id: committed.id }));
+        }
+        dto::NotifyRequest::ScheduleRun(body) => (
+            RunAnchor::Schedule(body.schedule_run_id),
+            body.fence,
+            body.summary,
+            body.title,
+            body.needs_attention,
+        ),
+        dto::NotifyRequest::TriggerRun(body) => (
+            RunAnchor::Trigger(body.trigger_run_id),
+            body.fence,
+            body.summary,
+            body.title,
+            body.needs_attention,
+        ),
     };
-    let card = ctx.resolve(reference, WorkspaceAction::Write).await?;
-    let committed = Kanban::new(&ctx.auth)
-        .notify(
+    let id = ctx
+        .feed
+        .jobs
+        .dispatch()
+        .notify_agent_run(
             ctx.scope,
             bearer,
-            card,
+            anchor,
+            fence,
             kanban::Notify {
-                title: body.title.as_deref(),
-                body: &body.summary,
-                idempotency_key: idempotency_key(&headers)?,
+                title: title.as_deref(),
+                body: &summary,
+                idempotency_key: key,
             },
-            kanban::NotifyLimit::default(),
+            needs_attention,
         )
-        .await?;
-    for recipient in committed.hint_recipients {
-        crate::inbox::hint(&ctx.feed.jobs, ctx.scope, recipient).await;
-    }
-    Ok(Json(dto::NotifyResponse { id: committed.id }))
+        .await
+        .map_err(IntoResponse::into_response)?;
+    Ok(Json(dto::NotifyResponse { id }))
 }
 
 async fn card_command(

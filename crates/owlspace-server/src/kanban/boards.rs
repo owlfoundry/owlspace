@@ -321,6 +321,7 @@ impl Operation<'_, '_> {
             WHERE (organization_id,workspace_id,board_id,id)=($1,$2,$3,$4)")
             .bind(self.scope.organization_id).bind(self.scope.workspace_id).bind(column.board_id).bind(column.id)
             .execute(&mut **self.tx).await?;
+        crate::automation::column_retired(self.tx, self.scope, column.board_id, column.id).await?;
         if let Some(target) = target.filter(|_| !ids.is_empty() || column.is_default_for_category) {
             sqlx::query("UPDATE columns SET is_default_for_category=(is_default_for_category OR $5),revision=revision+1
                 WHERE (organization_id,workspace_id,board_id,id)=($1,$2,$3,$4)")

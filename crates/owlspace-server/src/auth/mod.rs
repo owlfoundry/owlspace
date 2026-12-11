@@ -143,6 +143,7 @@ pub struct AuthService {
     owlauth: Option<Arc<owlauth::OwlAuth>>,
     pub(crate) managed_executor: Option<Arc<dyn ManagedAgentExecutor>>,
     pub(crate) dispatch_wake: WakeCoordinator,
+    pub(crate) carrier_gateway: Option<crate::jobs::GatewayClient>,
 }
 
 impl AuthService {
@@ -177,6 +178,7 @@ impl AuthService {
             password_workers: Arc::new(Semaphore::new(4)),
             limiter: Arc::default(),
             managed_executor: None,
+            carrier_gateway: None,
             dispatch_wake: match config.scheduler {
                 crate::SchedulerMode::Internal => WakeCoordinator::default(),
                 crate::SchedulerMode::External => WakeCoordinator::immediate_only(),
@@ -187,6 +189,31 @@ impl AuthService {
                 .transpose()?
                 .map(Arc::new),
         })
+    }
+
+    pub(crate) async fn inbox_hints(
+        &self,
+        scope: crate::authority::WorkspaceScope,
+        recipients: impl IntoIterator<Item = uuid::Uuid>,
+    ) {
+        if let Some(gateway) = &self.carrier_gateway {
+            for recipient in recipients {
+                if let Err(error) = gateway
+                    .invalidate_account(
+                        &self.pool,
+                        scope,
+                        recipient,
+                        owlspace_types::BrowserWsHint {
+                            scope: "inbox".into(),
+                            seq: None,
+                        },
+                    )
+                    .await
+                {
+                    tracing::warn!(%error, "could not publish Inbox invalidation");
+                }
+            }
+        }
     }
 
     /// Open the transaction on which a downstream route resolves and rechecks authority.
