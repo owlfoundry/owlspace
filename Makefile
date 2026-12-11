@@ -92,7 +92,7 @@ deny: ## Run cargo-deny advisories, licenses, bans, and sources checks
 	cargo deny check advisories licenses bans sources
 
 mcp-interop-install: ## Install locked dependencies for the MCP client interop tests
-	$(PNPM) --dir crates/owlspace-server/tests/interop/mcp install --frozen-lockfile
+	cd crates/owlspace-server/tests/interop/mcp && $(PNPM) install --frozen-lockfile
 
 web-install: ## Install locked dependencies for the embedded PWA (crates/owlspace-server/web)
 	cd crates/owlspace-server/web && $(PNPM) install --frozen-lockfile
