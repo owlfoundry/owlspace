@@ -7,10 +7,11 @@ use super::{
     WorkspaceScope, lock_accounts, lock_workspace,
 };
 
-// Both human and PAT admission use the same Workspace facts and evaluator.
+// Human and delegated admission use the same Workspace facts and evaluator.
 macro_rules! workspace_authority_sql {
     ($account:literal, $fixed:literal) => { workspace_authority_sql!($account, $fixed, "$2") };
-    ($account:literal, $fixed:literal, $workspace:literal) => {
+    ($account:literal, $fixed:literal, $workspace:literal) => { workspace_authority_sql!($account, $fixed, $workspace, "$1") };
+    ($account:literal, $fixed:literal, $workspace:literal, $organization:literal) => {
         concat!("SELECT p.id AS principal_id, CASE WHEN p.id IS NOT NULL THEN m.role END AS workspace_role, om.role AS org_role, w.status = 'active' AS active, w.default_access
              FROM workspaces w
              JOIN organizations o ON o.id = w.organization_id
@@ -18,7 +19,7 @@ macro_rules! workspace_authority_sql {
              JOIN accounts a ON a.id = om.account_id
              LEFT JOIN members m ON (m.organization_id, m.workspace_id, m.account_id) = (w.organization_id, w.id, a.id) AND m.active
              LEFT JOIN principals p ON (p.organization_id, p.workspace_id, p.member_id) = (m.organization_id, m.workspace_id, m.id) AND p.kind = 'member'
-             WHERE w.organization_id = $1 AND w.id = ", $workspace, " AND w.status <> 'deleted'
+             WHERE w.organization_id = ", $organization, " AND w.id = ", $workspace, " AND w.status <> 'deleted'
                AND (o.kind = 'fixed') = ", $fixed, " AND om.active AND a.status = 'active'")
     };
 }

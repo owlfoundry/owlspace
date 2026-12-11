@@ -428,9 +428,7 @@ impl Kanban<'_> {
         match caller {
             Caller::Human(human) => FileCaller::Human(human),
             Caller::Session(session) => FileCaller::Session(self.auth, session),
-            Caller::Pat(bearer) => {
-                FileCaller::Pat(self.auth, bearer, crate::auth::PatRequestSurface::Machine)
-            }
+            Caller::Delegated(bearer, surface) => FileCaller::Delegated(self.auth, bearer, surface),
             Caller::Agent(bearer) => FileCaller::Agent(self.auth, bearer),
         }
     }

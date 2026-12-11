@@ -567,21 +567,47 @@ async fn forward(State(state): State<Gateway>, mut request: Request) -> Response
     {
         return StatusCode::NOT_FOUND.into_response();
     }
-    let authorized_mcp =
-        path == "/api/mcp/v1" && request.headers().contains_key(header::AUTHORIZATION);
+    let mcp = path == crate::auth::MCP_PATH;
+    let authorized_mcp = mcp && request.headers().contains_key(header::AUTHORIZATION);
     let Some(core) = state.core else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let public_host = request
-        .uri()
-        .authority()
-        .and_then(|authority| HeaderValue::from_str(authority.as_str()).ok())
-        .or_else(|| request.headers().get(header::HOST).cloned());
+    let public_host = if mcp {
+        // Preserve the facts Core needs to validate ingress authority and Origin.
+        let Ok(host) = crate::mcp::ingress_authority(&request) else {
+            return StatusCode::FORBIDDEN.into_response();
+        };
+        if named_hop_headers(request.headers()).any(|name| name == header::ORIGIN) {
+            return StatusCode::FORBIDDEN.into_response();
+        }
+        Some(host)
+    } else {
+        request
+            .uri()
+            .authority()
+            .and_then(|authority| HeaderValue::from_str(authority.as_str()).ok())
+            .or_else(|| request.headers().get(header::HOST).cloned())
+    };
     let headers = request.headers_mut();
     strip_untrusted(headers);
     strip_hop_headers(headers);
     if let Some(host) = public_host {
-        headers.insert("x-owlspace-internal-public-host", host);
+        headers.insert(crate::mcp::PUBLIC_HOST, host);
+    }
+    if mcp {
+        match &core {
+            CoreTarget::Local(_) => {
+                request.extensions_mut().insert(crate::mcp::LocalProxy);
+            }
+            CoreTarget::Remote { .. } => {
+                if let Some(secret) = &state.secret {
+                    let mut proof =
+                        HeaderValue::from_str(secret.expose()).expect("validated internal secret");
+                    proof.set_sensitive(true);
+                    request.headers_mut().insert(crate::mcp::PROXY_PROOF, proof);
+                }
+            }
+        }
     }
     let mut response = core.call(request).await;
     response.headers_mut().remove(NEXT_WAKE_AT_HEADER);
@@ -613,14 +639,17 @@ fn strip_untrusted(headers: &mut HeaderMap) {
     }
 }
 
-fn strip_hop_headers(headers: &mut HeaderMap) {
-    let named: Vec<_> = headers
+fn named_hop_headers(headers: &HeaderMap) -> impl Iterator<Item = header::HeaderName> {
+    headers
         .get_all(header::CONNECTION)
         .iter()
-        .filter_map(|v| v.to_str().ok())
-        .flat_map(|v| v.split(','))
-        .filter_map(|v| header::HeaderName::from_bytes(v.trim().as_bytes()).ok())
-        .collect();
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(','))
+        .filter_map(|name| header::HeaderName::from_bytes(name.trim().as_bytes()).ok())
+}
+
+fn strip_hop_headers(headers: &mut HeaderMap) {
+    let named: Vec<_> = named_hop_headers(headers).collect();
     for name in named {
         headers.remove(name);
     }

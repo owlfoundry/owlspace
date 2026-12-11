@@ -5,9 +5,11 @@ use utoipa::{
 
 use crate::auth::{
     AuthFailure, BrowserSession, HumanAccount, InviteAcceptance, InviteRegistration,
-    IssuedExchangeCode, IssuedPat, LocalRegistration, OwlAuthLogin, OwlAuthWebhook, PasswordChange,
-    PasswordConfirmation, PasswordLogin, PasswordResetCompletion, PasswordResetIssued,
-    PatCredentials, PatExchange, PatRequest,
+    IssuedExchangeCode, IssuedPat, LocalRegistration, OAuthAuthorizationQuery,
+    OAuthConsentDecision, OAuthConsentRedirect, OAuthConsentResponse, OAuthGrantMetadata,
+    OAuthProtocolFailure, OwlAuthLogin, OwlAuthWebhook, PasswordChange, PasswordConfirmation,
+    PasswordLogin, PasswordResetCompletion, PasswordResetIssued, PatCredentials, PatExchange,
+    PatRequest,
 };
 
 pub(crate) struct BrowserProofSchemes;
@@ -104,3 +106,18 @@ json_endpoint!(exchange_pat, post "/api/machine/v1/pat-exchange", 200 "Code cons
 endpoint!(owlauth_webhook, post "/api/webhooks/owlauth/v1", 204 "Event durably applied or already accepted",
     request_body (content = OwlAuthWebhook), params(("owlauth-webhook-id" = Uuid, Header),
         ("owlauth-webhook-timestamp" = i64, Header), ("owlauth-webhook-signature" = String, Header)));
+
+#[utoipa::path(get, path = "/api/browser/v1/oauth/consent", operation_id = "prepare_oauth_consent",
+    params(OAuthAuthorizationQuery), security(("browser_session" = [])),
+    responses((status = 200, description = "Verified client, eligible Workspaces, and a session-bound consent request", body = OAuthConsentResponse,
+        headers(("Cache-Control" = String, description = "no-store"))),
+        (status = 400, description = "Invalid OAuth authorization request", body = OAuthProtocolFailure),
+        (status = "default", description = "Browser authentication or action failed", body = AuthFailure)))]
+#[allow(dead_code)]
+fn prepare_oauth_consent() {}
+json_endpoint!(decide_oauth_consent, post "/api/browser/v1/oauth/consent", 200 "OAuth redirect; approval requires fresh step-up" => OAuthConsentRedirect,
+    request_body (content = OAuthConsentDecision), security(("browser_session" = [], "origin" = [], "csrf" = [])));
+json_endpoint!(list_oauth_grants, get "/api/browser/v1/organizations/{org}/oauth-grants", 200 "Active grants for the signed-in account" => Vec<OAuthGrantMetadata>,
+    params(("org" = Uuid, Path)), security(("browser_session" = [])));
+endpoint!(revoke_oauth_grant, delete "/api/browser/v1/organizations/{org}/oauth-grants/{grant}", 204 "OAuth grant family revoked",
+    params(("org" = Uuid, Path), ("grant" = Uuid, Path)), security(("browser_session" = [], "origin" = [], "csrf" = [])));

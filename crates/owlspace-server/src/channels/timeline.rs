@@ -338,6 +338,7 @@ pub(super) async fn list(
     db: &mut PgConnection,
     scope: WorkspaceScope,
     reader: Reader,
+    mcp_page: Option<(Option<Uuid>, i64)>,
 ) -> Result<Vec<ChannelSummary>> {
     let predicate = read_sql("c", "$3", "$4");
     Ok(sqlx::query_as(AssertSqlSafe(format!("SELECT c.*,
@@ -350,8 +351,11 @@ pub(super) async fn list(
         FROM channels c LEFT JOIN channel_read_cursors r ON (r.organization_id, r.workspace_id, r.channel_id) =
             (c.organization_id, c.workspace_id, c.id) AND $4::text <> 'agent' AND r.account_id = $3
         WHERE (c.organization_id, c.workspace_id) = ($1, $2) AND {predicate}
-        ORDER BY c.is_default DESC, c.created_at, c.id")))
-        .bind(scope.organization_id).bind(scope.workspace_id).bind(reader.id).bind(reader.kind).fetch_all(db).await?)
+          AND ($6::bigint IS NULL OR c.kind <> 'human_dm') AND ($5::uuid IS NULL OR c.id > $5)
+        ORDER BY CASE WHEN $6::bigint IS NOT NULL THEN c.id END, c.is_default DESC, c.created_at, c.id LIMIT $6")))
+        .bind(scope.organization_id).bind(scope.workspace_id).bind(reader.id).bind(reader.kind)
+        .bind(mcp_page.and_then(|(after, _)| after)).bind(mcp_page.map(|(_, limit)| limit))
+        .fetch_all(db).await?)
 }
 
 pub(super) async fn history(

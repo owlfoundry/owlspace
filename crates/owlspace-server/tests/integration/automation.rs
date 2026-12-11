@@ -4,7 +4,7 @@ use axum::{
 };
 use owlspace_server::{
     CORE_MIGRATOR,
-    auth::{AuthError, PatRequestSurface},
+    auth::{AuthError, BearerSurface},
     authority::{
         Authority, AuthorityError, AuthorityFuture, AuthorityLimits, AutomationLimits, QuotaPolicy,
         WorkspaceAction, WorkspaceScope,
@@ -35,7 +35,7 @@ use crate::{
     kanban::{Fixture, fixture, human, server_fixture_with_quota},
 };
 
-struct Limits;
+pub(crate) struct Limits;
 
 impl QuotaPolicy for Limits {
     fn limits<'a>(
@@ -150,10 +150,10 @@ async fn automation_admission_checks_pat_scope_viewer_and_live_agent_ceiling() {
     let mut tx = f.auth.begin().await.unwrap();
     let error = f
         .auth
-        .authorize_pat(
+        .authorize_bearer(
             &mut tx,
             &read,
-            PatRequestSurface::Machine,
+            BearerSurface::Machine,
             f.scope,
             WorkspaceAction::AutomationWrite,
         )
@@ -166,13 +166,24 @@ async fn automation_admission_checks_pat_scope_viewer_and_live_agent_ceiling() {
     assert_eq!(error.into_response().status(), StatusCode::FORBIDDEN);
     tx.rollback().await.unwrap();
     assert!(matches!(
-        s.create(f.scope, Caller::Pat(&read), &fields, "read").await,
+        s.create(
+            f.scope,
+            Caller::Delegated(&read, BearerSurface::Machine),
+            &fields,
+            "read"
+        )
+        .await,
         Err(AutomationError::Authority(AuthorityError::Denied))
     ));
     let write = issue_pat(&f, "write").await;
-    s.create(f.scope, Caller::Pat(&write), &fields, "write")
-        .await
-        .unwrap();
+    s.create(
+        f.scope,
+        Caller::Delegated(&write, BearerSurface::Machine),
+        &fields,
+        "write",
+    )
+    .await
+    .unwrap();
     let (viewer, _) = f.person("viewer", Some("viewer")).await;
     assert!(matches!(
         s.create(f.scope, human(viewer), &fields, "viewer").await,

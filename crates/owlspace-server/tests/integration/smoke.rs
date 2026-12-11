@@ -233,10 +233,9 @@ async fn core_builder_verifies_schema_and_keeps_browser_extensions_out_of_machin
         "tenancy_mode": "multi_organization", "auth_local_password": false, "auth_owlauth": true,
         "api_capabilities": [{"id": "example", "api_version": "v1", "base_path": "/api/example/v1"}]
     });
-    assert_eq!(
-        machine, shared,
-        "Machine discovery contains only neutral fields and no MCP stub"
-    );
+    let mut machine_expected = shared.clone();
+    machine_expected["mcp_url"] = json!("http://localhost:8080/api/mcp/v1");
+    assert_eq!(machine, machine_expected);
 
     let browser = request(&app, "/api/browser/v1/capabilities", true).await;
     assert_eq!(
@@ -456,4 +455,43 @@ async fn json_body(response: axum::response::Response) -> Value {
     assert_eq!(response.status(), StatusCode::OK);
     let body = to_bytes(response.into_body(), 8_192).await.unwrap();
     serde_json::from_slice(&body).unwrap()
+}
+
+#[tokio::test]
+async fn remote_mcp_oauth_migration_appends_to_deployed_history() {
+    const OAUTH_VERSION: i64 = 20_261_211_120_000;
+    let Some((_db, url, pool)) = postgres_empty().await else {
+        return;
+    };
+    let previous: Vec<_> = CORE_MIGRATOR
+        .iter()
+        .filter(|migration| migration.version < OAUTH_VERSION)
+        .cloned()
+        .collect();
+    assert_eq!(previous.len(), 10);
+    Migrator::with_migrations(previous)
+        .run(&pool)
+        .await
+        .unwrap();
+    let before: Option<String> = sqlx::query_scalar("SELECT to_regclass('oauth_grants')::text")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(before, None);
+    migrations::apply(&inline(&url)).await.unwrap();
+    migrations::verify(&pool).await.unwrap();
+    for table in [
+        "oauth_clients",
+        "oauth_grants",
+        "oauth_grant_workspaces",
+        "oauth_auth_codes",
+        "oauth_tokens",
+    ] {
+        let present: bool = sqlx::query_scalar("SELECT to_regclass($1) IS NOT NULL")
+            .bind(table)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert!(present, "missing {table}");
+    }
 }

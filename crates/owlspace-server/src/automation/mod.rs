@@ -15,7 +15,7 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::{
-    auth::{AuthError, AuthService, PatRequestSurface},
+    auth::{AuthError, AuthService},
     authority::{
         AuthorityError, AutomationLimits, DispatchAction, HumanCaller, InviteScope, StepUp,
         WorkspaceAction, WorkspaceScope, lock_accounts, lock_workspace,
@@ -236,8 +236,8 @@ async fn authorize(
             let human = auth.recheck_caller(tx, session, None).await?;
             authz.workspace(tx, human, scope, action).await?
         }
-        Caller::Pat(bearer) => {
-            auth.file_pat_identity(tx, bearer, PatRequestSurface::Machine, scope, action)
+        Caller::Delegated(bearer, surface) => {
+            auth.delegated_identity(tx, bearer, surface, scope, action)
                 .await?
         }
         Caller::Agent(bearer) => {

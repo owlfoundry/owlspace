@@ -318,6 +318,26 @@ impl AuthService {
             .await
     }
 
+    pub(in crate::auth) async fn agent_credential_scope(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        secret: &Secret,
+    ) -> Result<WorkspaceScope> {
+        let (organization_id, workspace_id) = sqlx::query_as(
+            "SELECT organization_id, workspace_id FROM agent_credentials WHERE id = $1",
+        )
+        .bind(secret.id)
+        .fetch_optional(&mut **tx)
+        .await?
+        .ok_or(AuthError::Unauthorized)?;
+        let scope = WorkspaceScope {
+            organization_id,
+            workspace_id,
+        };
+        load_agent(tx, scope, secret).await?;
+        Ok(scope)
+    }
+
     // The caller owns mutation locks; use this to discover the owner before locking
     // and to recheck the same credential under the Workspace lock.
     pub(crate) async fn agent_identity(

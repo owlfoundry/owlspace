@@ -13,6 +13,7 @@ mod gateway;
 pub mod inbox;
 pub mod jobs;
 pub mod kanban;
+mod mcp;
 pub mod migrations;
 mod notifications;
 mod outbound;
@@ -38,6 +39,9 @@ use tower_http::trace::TraceLayer;
 
 pub use config::ServerConfig;
 pub use jobs::{NEXT_WAKE_AT_HEADER, record_next_wake_at};
+pub use mcp::catalog::{
+    McpExtensionContext, McpExtensionProvider, McpExtensionTool, McpStaticSkill,
+};
 pub use migrations::{CORE_MIGRATION_LOCK_KEY, CORE_MIGRATOR, MigrationMode};
 
 use auth::{AuthService, OwnerSelector};
@@ -133,6 +137,7 @@ pub struct ServerBuilder {
     authority: Authority,
     managed_executor: Option<Arc<dyn dispatch::ManagedAgentExecutor>>,
     extension_routes: Vec<Box<dyn FnOnce(AuthService) -> Router + Send>>,
+    mcp_extension: Option<Arc<dyn McpExtensionProvider>>,
     #[cfg(test)]
     test_outbound_client: Option<outbound::OutboundHttpClient>,
     #[cfg(test)]
@@ -168,6 +173,7 @@ impl ServerBuilder {
             authority,
             managed_executor: None,
             extension_routes: Vec::new(),
+            mcp_extension: None,
             #[cfg(test)]
             test_outbound_client: None,
             #[cfg(test)]
@@ -182,6 +188,13 @@ impl ServerBuilder {
         executor: impl dispatch::ManagedAgentExecutor,
     ) -> Self {
         self.managed_executor = Some(Arc::new(executor));
+        self
+    }
+
+    /// Register deployment-specific static Remote MCP tools and Skills.
+    #[must_use]
+    pub fn with_mcp_extension_provider(mut self, provider: impl McpExtensionProvider) -> Self {
+        self.mcp_extension = Some(Arc::new(provider));
         self
     }
 
@@ -267,6 +280,7 @@ impl ServerBuilder {
     ///
     /// # Errors
     /// Fails on invalid configuration or a required Core database operation.
+    #[allow(clippy::too_many_lines)]
     pub async fn build_server(self) -> Result<BuiltServer, MigrationError> {
         let config = self.config;
         config.validate_scheduler()?;
@@ -284,6 +298,7 @@ impl ServerBuilder {
             db: None,
             web_push_vapid_public_key: None,
             webhook_key: None,
+            mcp_url: None,
             capabilities: self.capabilities,
             readiness_checks: self.readiness_checks,
         };
@@ -324,7 +339,18 @@ impl ServerBuilder {
         let signing_secret = secret
             .clone()
             .unwrap_or_else(|| SecretValue::new(uuid::Uuid::new_v4().to_string()));
-        let mut core_api = auth.routes(&signing_secret, jobs.clone(), files.as_ref());
+        state.mcp_url = Some(auth.mcp_resource());
+        let mut core_api = auth
+            .routes(&signing_secret, jobs.clone(), files.as_ref())?
+            .merge(mcp::routes(
+                auth.clone(),
+                jobs.clone(),
+                files.clone(),
+                &config.public_origin,
+                secret.as_ref(),
+                &signing_secret,
+                self.mcp_extension,
+            )?);
         for extension in self.extension_routes {
             core_api = core_api.merge(extension(auth.clone()));
         }
@@ -496,6 +522,7 @@ struct AppState {
     db: Option<PgPool>,
     web_push_vapid_public_key: Option<String>,
     webhook_key: Option<Arc<notifications::webhooks::EncryptionKey>>,
+    mcp_url: Option<String>,
     capabilities: Arc<dyn CapabilitiesProvider>,
     readiness_checks: Vec<Arc<dyn ReadinessCheck>>,
 }
@@ -604,7 +631,6 @@ async fn browser_capabilities(
 async fn machine_capabilities(State(state): State<AppState>) -> Json<MachineCapabilitiesResponse> {
     Json(MachineCapabilitiesResponse {
         deployment: state.deployment.clone(),
-        // Set this when the Remote MCP endpoint is mounted; do not advertise a stub.
-        mcp_url: None,
+        mcp_url: state.mcp_url.clone(),
     })
 }

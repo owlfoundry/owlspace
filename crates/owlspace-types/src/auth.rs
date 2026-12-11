@@ -214,3 +214,94 @@ pub struct OwlAuthProjectionEvent {
     pub occurred_at: String,
     pub projection: OwlAuthProjection,
 }
+
+/// Standard authorization parameters accepted by OwlSpace's OAuth consent API.
+#[derive(Clone, Serialize, Deserialize, ToSchema, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct OAuthAuthorizationQuery {
+    pub client_id: String,
+    pub redirect_uri: String,
+    pub response_type: Option<String>,
+    pub code_challenge: Option<String>,
+    pub code_challenge_method: Option<String>,
+    pub resource: Option<String>,
+    pub scope: Option<String>,
+    pub state: Option<String>,
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum OAuthRegistrationMethod {
+    Cimd,
+    Dcr,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct OAuthConsentClient {
+    pub client_id: String,
+    pub registration_method: OAuthRegistrationMethod,
+    pub client_name: String,
+    /// The CIMD client's hostname, or the selected redirect hostname for DCR.
+    pub identity_host: String,
+    pub redirect_uri: String,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct OAuthEligibleWorkspace {
+    pub workspace_id: Uuid,
+    pub workspace_name: String,
+    pub scopes: Vec<PatScope>,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct OAuthEligibleOrganization {
+    pub organization_id: Uuid,
+    pub organization_name: String,
+    pub workspaces: Vec<OAuthEligibleWorkspace>,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct OAuthConsentResponse {
+    pub client: OAuthConsentClient,
+    pub organizations: Vec<OAuthEligibleOrganization>,
+    pub request_token: String,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+#[serde(tag = "decision", rename_all = "snake_case", deny_unknown_fields)]
+pub enum OAuthConsentDecision {
+    Approve {
+        request_token: String,
+        organization_id: Uuid,
+        #[schema(min_items = 1, max_items = 100)]
+        workspaces: Vec<PatWorkspace>,
+    },
+    Deny {
+        request_token: String,
+    },
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct OAuthConsentRedirect {
+    pub redirect_url: String,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct OAuthGrantMetadata {
+    pub id: Uuid,
+    pub organization_id: Uuid,
+    pub client_id: String,
+    pub registration_method: OAuthRegistrationMethod,
+    pub client_name: String,
+    pub resource: String,
+    #[schema(format = DateTime)]
+    pub created_at: String,
+    #[schema(format = DateTime)]
+    pub expires_at: String,
+    pub workspaces: Vec<PatWorkspace>,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct OAuthProtocolFailure {
+    pub error: String,
+}

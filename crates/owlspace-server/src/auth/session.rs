@@ -328,6 +328,8 @@ pub(super) async fn disable_account(
     sqlx::query("UPDATE personal_access_tokens SET revoked_at = clock_timestamp() WHERE account_id = $1 AND revoked_at IS NULL")
         .bind(account).execute(&mut *db).await?;
     sqlx::query("UPDATE pat_exchange_codes SET revoked_at = clock_timestamp() WHERE account_id = $1 AND revoked_at IS NULL AND consumed_at IS NULL")
+        .bind(account).execute(&mut *db).await?;
+    sqlx::query("UPDATE oauth_grants SET revoked_at = clock_timestamp() WHERE account_id = $1 AND revoked_at IS NULL")
         .bind(account).execute(db).await?;
     Ok(changes)
 }

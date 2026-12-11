@@ -1,0 +1,1067 @@
+use axum::http::StatusCode;
+use owlspace_types::{automation as auto, channels::ChannelSummary, kanban::CardSnapshot};
+use rmcp::model::{
+    CacheScope, CallToolRequestParams, CallToolResult, ContentBlock, ErrorData,
+    ListResourcesResult, PaginatedRequestParams, ReadResourceResult, Resource, ResourceContents,
+    ResourceTemplate, Tool, ToolAnnotations,
+};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde_json::{Map, Value, json};
+use sqlx::{PgConnection, Postgres, Transaction};
+use uuid::Uuid;
+
+use super::Server;
+use crate::{
+    auth::{
+        AuthError, BearerSurface, McpCaller, McpPrincipal, board_rows, card_snapshot,
+        cards_with_tasks, channel_dto, column_rows, message_dto, parse_card_id,
+        read_fleet_instructions,
+    },
+    authority::{AuthorityError, HumanCaller, StepUp, WorkspaceAction, WorkspaceScope},
+    automation::{schedules::Schedules, triggers::EventTriggers},
+    channels,
+    files::{self, FileCaller, PathLookup, VersionRef},
+    kanban,
+};
+
+pub(super) const LIMIT: i64 = 50;
+const INLINE_BYTES: usize = 128 * 1024;
+const INLINE_HELP: &str =
+    "This Space File cannot be inlined as bounded UTF-8 text; use the Space File download tool.";
+const TOOLS: &[&str] = &[
+    "list_workspaces",
+    "list_boards",
+    "list_columns",
+    "list_cards",
+    "get_card",
+    "list_channels",
+    "get_channel_messages",
+    "list_space_files",
+    "list_schedules",
+    "list_event_triggers",
+];
+
+fn uuid_header(suffix: &str) -> Value {
+    json!({"type": "string", "format": "uuid", "x-mcp-header": suffix})
+}
+
+pub(super) fn tools() -> Vec<Tool> {
+    TOOLS.iter().filter_map(|name| tool(name)).collect()
+}
+
+pub(super) fn tool(name: &str) -> Option<Tool> {
+    let mut properties = Map::new();
+    let mut required = Vec::new();
+    if name != "list_workspaces" {
+        properties.insert("workspace_id".into(), uuid_header("Workspace-Id"));
+        required.push("workspace_id");
+    }
+    if name.starts_with("list_") {
+        properties.insert("cursor".into(), json!({"type": "string"}));
+    }
+    if name.starts_with("list_") || name == "get_channel_messages" {
+        properties.insert(
+            "limit".into(),
+            json!({"type": "integer", "minimum": 1, "maximum": 50, "default": 50}),
+        );
+    }
+    let description = match name {
+        "list_workspaces" => "List Workspaces accessible with this credential.",
+        "list_boards" => "List active Boards in an authorized Workspace.",
+        "list_schedules" => "List visible schedules in the Workspace. Continue with next_cursor.",
+        "list_event_triggers" => {
+            "List visible event triggers in the Workspace. Continue with next_cursor."
+        }
+        "list_columns" => {
+            properties.insert("board_id".into(), uuid_header("Board-Id"));
+            required.push("board_id");
+            "List a Board's active Columns and the Board revision. Continue with next_cursor."
+        }
+        "list_cards" => {
+            properties.insert("board_id".into(), uuid_header("Board-Id"));
+            "List active Cards across a Workspace or in one Board. Continue with next_cursor."
+        }
+        "get_card" => {
+            properties.insert("card_id".into(), json!({"type": "string", "description": "Card UUID or a Workspace reference such as #42.", "x-mcp-header": "Card-Id"}));
+            required.push("card_id");
+            "Read a Card's details, assignees, prerequisites, Blocking Gate, and visible linked discussions."
+        }
+        "list_channels" => {
+            "List visible public and private Channels and Agent DMs in an authorized Workspace."
+        }
+        "get_channel_messages" => {
+            properties.insert("channel_id".into(), uuid_header("Channel-Id"));
+            properties.insert(
+                "after_seq".into(),
+                json!({"type": "integer", "minimum": 0, "default": 0}),
+            );
+            required.push("channel_id");
+            "Read visible Channel or Agent DM messages in sequence order. Continue with next_after_seq."
+        }
+        "list_space_files" => {
+            properties.insert(
+                "prefix".into(),
+                json!({"type": "string", "maxLength": 1024}),
+            );
+            "List active Space File paths, optionally filtered by a literal Workspace-relative prefix."
+        }
+        _ => return None,
+    };
+    let schema = json!({"type": "object", "properties": properties, "required": required, "additionalProperties": false});
+    Some(
+        Tool::new(
+            name.to_owned(),
+            description,
+            schema.as_object().expect("tool schema object").clone(),
+        )
+        .with_annotations(ToolAnnotations::new().read_only(true)),
+    )
+}
+
+const TEMPLATES: &[(&str, &str)] = &[
+    ("owlspace://workspace/{workspace_id}", "Workspace summary"),
+    (
+        "owlspace://workspace/{workspace_id}/instructions",
+        "Workspace instructions",
+    ),
+    (
+        "owlspace://workspace/{workspace_id}/boards/{board_id}",
+        "Board summary",
+    ),
+    (
+        "owlspace://workspace/{workspace_id}/boards/{board_id}/instructions",
+        "Board instructions",
+    ),
+    (
+        "owlspace://workspace/{workspace_id}/boards/{board_id}/columns/{column_id}/instructions",
+        "Column instructions",
+    ),
+    (
+        "owlspace://workspace/{workspace_id}/cards/{card_id}",
+        "Card summary by UUID or Workspace number",
+    ),
+    (
+        "owlspace://workspace/{workspace_id}/channels/{channel_id}/instructions",
+        "Channel or Agent DM instructions",
+    ),
+    (
+        "owlspace://workspace/{workspace_id}/machines/{machine_id}/instructions",
+        "Machine instructions",
+    ),
+    (
+        "owlspace://workspace/{workspace_id}/machines/{machine_id}/agents/{agent_id}/instructions",
+        "Agent instructions",
+    ),
+    ("space://{workspace_id}/{+path}", "Bounded UTF-8 Space File"),
+];
+
+pub(super) fn templates() -> Vec<ResourceTemplate> {
+    TEMPLATES
+        .iter()
+        .map(|(uri, name)| ResourceTemplate::new(*uri, *name))
+        .collect()
+}
+
+fn invalid(message: &'static str) -> ErrorData {
+    ErrorData::invalid_params(message, None)
+}
+pub(super) fn hidden() -> ErrorData {
+    ErrorData::resource_not_found("Resource not found", None)
+}
+fn internal() -> ErrorData {
+    ErrorData::internal_error("OwlSpace read failed", None)
+}
+pub(super) fn failure(error: impl axum::response::IntoResponse) -> ErrorData {
+    match error.into_response().status() {
+        StatusCode::NOT_FOUND | StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => hidden(),
+        StatusCode::BAD_REQUEST | StatusCode::UNPROCESSABLE_ENTITY => {
+            invalid("Invalid read arguments")
+        }
+        _ => internal(),
+    }
+}
+#[allow(clippy::needless_pass_by_value)] // Used directly as a Result::map_err adapter.
+pub(super) fn database(error: sqlx::Error) -> ErrorData {
+    tracing::warn!(%error, "MCP read query failed");
+    internal()
+}
+fn arguments<T: DeserializeOwned>(request: &CallToolRequestParams) -> Result<T, ErrorData> {
+    serde_json::from_value(Value::Object(request.arguments.clone().unwrap_or_default()))
+        .map_err(|_| invalid("Invalid tool arguments"))
+}
+fn limit(limit: Option<i64>) -> Result<i64, ErrorData> {
+    let limit = limit.unwrap_or(LIMIT);
+    (1..=LIMIT)
+        .contains(&limit)
+        .then_some(limit)
+        .ok_or_else(|| invalid("Limit must be between 1 and 50"))
+}
+fn identifier(text: &str) -> Result<Uuid, ErrorData> {
+    Uuid::parse_str(text).map_err(|_| invalid("Invalid resource identifier"))
+}
+pub(super) fn card_ref(text: &str) -> Result<kanban::links::CardReference, ErrorData> {
+    parse_card_id(text.strip_prefix('#').unwrap_or(text)).map_err(failure)
+}
+pub(super) fn kanban_caller(caller: &McpCaller) -> kanban::Caller<'_> {
+    if caller.is_agent {
+        kanban::Caller::Agent(caller.token.expose())
+    } else {
+        kanban::Caller::Delegated(caller.token.expose(), BearerSurface::Mcp)
+    }
+}
+pub(super) fn channel_caller(caller: &McpCaller) -> channels::Caller<'_> {
+    if caller.is_agent {
+        channels::Caller::Agent(caller.token.expose())
+    } else {
+        channels::Caller::Delegated(caller.token.expose(), BearerSurface::Mcp)
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Workspaces {
+    cursor: Option<String>,
+    limit: Option<i64>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WorkspacePage {
+    workspace_id: Uuid,
+    cursor: Option<String>,
+    limit: Option<i64>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Columns {
+    workspace_id: Uuid,
+    board_id: Uuid,
+    cursor: Option<String>,
+    limit: Option<i64>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Cards {
+    workspace_id: Uuid,
+    board_id: Option<Uuid>,
+    cursor: Option<String>,
+    limit: Option<i64>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Card {
+    workspace_id: Uuid,
+    card_id: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct History {
+    workspace_id: Uuid,
+    channel_id: Uuid,
+    after_seq: Option<i64>,
+    limit: Option<i64>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Files {
+    workspace_id: Uuid,
+    prefix: Option<String>,
+    cursor: Option<String>,
+    limit: Option<i64>,
+}
+
+#[derive(Serialize)]
+pub(super) struct Page<T> {
+    pub(super) items: Vec<T>,
+    pub(super) next_cursor: Option<String>,
+}
+#[derive(Serialize, sqlx::FromRow)]
+struct Workspace {
+    id: Uuid,
+    organization_id: Uuid,
+    name: String,
+    instructions: String,
+}
+#[derive(Serialize)]
+struct FilePath {
+    path: String,
+    path_id: Uuid,
+    version_id: Option<Uuid>,
+    revision: i64,
+}
+#[derive(Serialize)]
+struct HistoryPage {
+    channel: owlspace_types::channels::Channel,
+    messages: Vec<owlspace_types::channels::Message>,
+    next_after_seq: Option<i64>,
+}
+
+fn serialized(value: impl Serialize) -> Result<Value, ErrorData> {
+    serde_json::to_value(value).map_err(|_| internal())
+}
+fn json_text(value: impl Serialize) -> Result<String, ErrorData> {
+    serde_json::to_string(&value).map_err(|_| internal())
+}
+
+pub(super) fn cursor_binding(
+    caller: &McpCaller,
+    selector: impl Serialize,
+) -> Result<Vec<u8>, ErrorData> {
+    // Tokens and binding details never appear in the cursor itself.
+    serde_json::to_vec(&(
+        caller.credential_id,
+        caller.organization_id,
+        &caller.workspaces,
+        selector,
+    ))
+    .map_err(|_| internal())
+}
+
+pub(super) fn digest(data: impl Serialize) -> Result<[u8; 32], ErrorData> {
+    use sha2::{Digest as _, Sha256};
+    Ok(Sha256::digest(serde_json::to_vec(&data).map_err(|_| internal())?).into())
+}
+
+impl Server {
+    pub(super) async fn workspace_binding(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        caller: &McpCaller,
+        scope: WorkspaceScope,
+        principal: &McpPrincipal,
+        selector: impl Serialize,
+    ) -> Result<Vec<u8>, ErrorData> {
+        let live = self.workspace_authority(tx, scope, principal).await?;
+        cursor_binding(caller, (live, selector))
+    }
+
+    pub(super) async fn workspace_authority(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        scope: WorkspaceScope,
+        principal: &McpPrincipal,
+    ) -> Result<[u8; 32], ErrorData> {
+        let (account_id, agent) = match principal {
+            McpPrincipal::Human(actor) => (actor.account_id, None),
+            McpPrincipal::Agent(actor) => {
+                let permissions: Vec<String> = sqlx::query_scalar("SELECT permissions FROM agents WHERE (organization_id, workspace_id, id) = ($1, $2, $3)")
+                    .bind(scope.organization_id).bind(scope.workspace_id).bind(actor.agent_id).fetch_one(&mut **tx).await.map_err(database)?;
+                (
+                    actor.owner_account_id,
+                    Some((
+                        actor.agent_id,
+                        actor.principal_id,
+                        actor.machine_id,
+                        permissions,
+                    )),
+                )
+            }
+        };
+        let live = self
+            .auth
+            .authority()
+            .authorizer()
+            .workspace_admission(
+                tx,
+                HumanCaller {
+                    account_id,
+                    step_up: StepUp::Absent,
+                },
+                scope,
+            )
+            .await
+            .map_err(|error| failure(AuthError::from(error)))?;
+        digest((
+            scope.workspace_id,
+            account_id,
+            live.principal_id,
+            live.org_role,
+            live.workspace_role,
+            live.default_access,
+            live.active,
+            agent,
+        ))
+    }
+}
+
+impl Server {
+    pub(super) fn position<T: DeserializeOwned>(
+        &self,
+        binding: &[u8],
+        cursor: Option<&str>,
+    ) -> Result<Option<T>, ErrorData> {
+        cursor
+            .map(|cursor| {
+                self.cursor
+                    .verify(binding, cursor)
+                    .map_err(|_| invalid("Invalid cursor for current authority and query"))
+            })
+            .transpose()
+    }
+
+    pub(super) fn page<T, P: Serialize>(
+        &self,
+        binding: &[u8],
+        mut items: Vec<T>,
+        limit: i64,
+        position: impl FnOnce(&T) -> P,
+    ) -> Result<Page<T>, ErrorData> {
+        let next_cursor = if i64::try_from(items.len()).unwrap_or(i64::MAX) > limit {
+            items.pop();
+            let last = items.last().expect("positive limit");
+            Some(self.cursor.sign(binding, position(last)).map_err(failure)?)
+        } else {
+            None
+        };
+        Ok(Page { items, next_cursor })
+    }
+
+    pub(super) async fn live_workspaces(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        caller: &McpCaller,
+        action: WorkspaceAction,
+    ) -> Result<Vec<(WorkspaceScope, McpPrincipal)>, ErrorData> {
+        let mut scopes = Vec::new();
+        for id in caller.workspaces.keys().copied() {
+            match caller
+                .workspace_in_snapshot(&self.auth, tx, id, action)
+                .await
+            {
+                Ok(scope) => scopes.push(scope),
+                Err(
+                    AuthError::Unauthorized
+                    | AuthError::NotFound
+                    | AuthError::Authority(AuthorityError::Denied),
+                ) => (),
+                Err(error) => return Err(failure(error)),
+            }
+        }
+        Ok(scopes)
+    }
+
+    async fn workspaces_page(
+        &self,
+        caller: &McpCaller,
+        cursor: Option<&str>,
+        page_size: i64,
+        surface: &str,
+    ) -> Result<Page<Workspace>, ErrorData> {
+        let mut tx = self.auth.begin_read().await.map_err(failure)?;
+        let scopes = self
+            .live_workspaces(&mut tx, caller, WorkspaceAction::Read)
+            .await?;
+        let mut live = Vec::with_capacity(scopes.len());
+        for (scope, principal) in &scopes {
+            live.push(self.workspace_authority(&mut tx, *scope, principal).await?);
+        }
+        let binding = cursor_binding(caller, (surface, digest(live)?))?;
+        let after = self.position::<Uuid>(&binding, cursor)?;
+        let mut rows = Vec::new();
+        for (scope, _) in scopes
+            .into_iter()
+            .filter(|(scope, _)| after.is_none_or(|after| scope.workspace_id > after))
+        {
+            rows.push(workspace(&mut tx, scope).await?);
+            if i64::try_from(rows.len()).unwrap_or(i64::MAX) > page_size {
+                break;
+            }
+        }
+        tx.commit().await.map_err(database)?;
+        self.page(&binding, rows, page_size, |row| row.id)
+    }
+
+    pub(super) async fn resources(
+        &self,
+        caller: &McpCaller,
+        params: Option<PaginatedRequestParams>,
+    ) -> Result<ListResourcesResult, ErrorData> {
+        let cursor = params.as_ref().and_then(|params| params.cursor.as_deref());
+        let page = self
+            .workspaces_page(caller, cursor, LIMIT, "resources/list")
+            .await?;
+        let mut result = ListResourcesResult::with_all_items(
+            page.items
+                .into_iter()
+                .map(|row| Resource::new(format!("owlspace://workspace/{}", row.id), row.name))
+                .collect(),
+        )
+        .with_cache_scope(CacheScope::Private)
+        .with_ttl_ms(0);
+        result.next_cursor = page.next_cursor;
+        Ok(result)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn automation_page<T: Serialize>(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        caller: &McpCaller,
+        scope: WorkspaceScope,
+        principal: &McpPrincipal,
+        name: &str,
+        args: &WorkspacePage,
+        mut rows: Vec<T>,
+        id: impl Fn(&T) -> Uuid,
+    ) -> Result<Value, ErrorData> {
+        let page_size = limit(args.limit)?;
+        rows.sort_unstable_by_key(&id);
+        let visible = digest(rows.iter().map(&id).collect::<Vec<_>>())?;
+        let binding = self
+            .workspace_binding(tx, caller, scope, principal, (name, visible))
+            .await?;
+        let after = self.position::<Uuid>(&binding, args.cursor.as_deref())?;
+        rows.retain(|row| after.is_none_or(|after| id(row) > after));
+        rows.truncate(usize::try_from(page_size + 1).expect("bounded page size"));
+        serialized(self.page(&binding, rows, page_size, id)?)
+    }
+
+    #[allow(clippy::too_many_lines)]
+    pub(super) async fn call_read(
+        &self,
+        caller: &McpCaller,
+        request: CallToolRequestParams,
+        modern: bool,
+    ) -> Result<CallToolResult, ErrorData> {
+        let (summary, data) = match request.name.as_ref() {
+            "list_workspaces" => {
+                let args: Workspaces = arguments(&request)?;
+                let page = self
+                    .workspaces_page(
+                        caller,
+                        args.cursor.as_deref(),
+                        limit(args.limit)?,
+                        "list_workspaces",
+                    )
+                    .await?;
+                ("Accessible Workspaces", serialized(page)?)
+            }
+            "list_boards" => {
+                let args: WorkspacePage = arguments(&request)?;
+                let limit = limit(args.limit)?;
+                let mut tx = self.auth.begin_read().await.map_err(failure)?;
+                let (scope, principal) = caller
+                    .read_workspace(&self.auth, &mut tx, args.workspace_id)
+                    .await
+                    .map_err(failure)?;
+                let binding = self
+                    .workspace_binding(&mut tx, caller, scope, &principal, "list_boards")
+                    .await?;
+                let after = self.position(&binding, args.cursor.as_deref())?;
+                let rows = board_rows(&mut tx, scope, None, Some((after, limit + 1)))
+                    .await
+                    .map_err(failure)?;
+                tx.commit().await.map_err(database)?;
+                (
+                    "Active Boards",
+                    serialized(self.page(&binding, rows, limit, |row| row.id)?)?,
+                )
+            }
+            "list_columns" => {
+                let args: Columns = arguments(&request)?;
+                let limit = limit(args.limit)?;
+                let mut tx = self.auth.begin_read().await.map_err(failure)?;
+                let (scope, principal) = caller
+                    .read_workspace(&self.auth, &mut tx, args.workspace_id)
+                    .await
+                    .map_err(failure)?;
+                let board = load_board(&mut tx, scope, args.board_id).await?;
+                let binding = self
+                    .workspace_binding(
+                        &mut tx,
+                        caller,
+                        scope,
+                        &principal,
+                        ("list_columns", board.id, board.revision),
+                    )
+                    .await?;
+                let after = self.position(&binding, args.cursor.as_deref())?;
+                let rows = column_rows(&mut tx, scope, board.id, Some((after, limit + 1)))
+                    .await
+                    .map_err(failure)?;
+                tx.commit().await.map_err(database)?;
+                let page = self.page(&binding, rows, limit, |row| (row.position, row.id))?;
+                (
+                    "Active Columns",
+                    json!({"items": page.items, "next_cursor": page.next_cursor, "board_revision": board.revision}),
+                )
+            }
+            "list_cards" => {
+                let args: Cards = arguments(&request)?;
+                let limit = limit(args.limit)?;
+                let mut tx = self.auth.begin_read().await.map_err(failure)?;
+                let (scope, principal) = caller
+                    .read_workspace(&self.auth, &mut tx, args.workspace_id)
+                    .await
+                    .map_err(failure)?;
+                let binding = self
+                    .workspace_binding(
+                        &mut tx,
+                        caller,
+                        scope,
+                        &principal,
+                        ("list_cards", args.board_id),
+                    )
+                    .await?;
+                let after = self
+                    .position(&binding, args.cursor.as_deref())?
+                    .unwrap_or(0);
+                if let Some(board) = args.board_id {
+                    load_board(&mut tx, scope, board).await?;
+                }
+                let rows = kanban::card_page(&mut tx, scope, args.board_id, after, limit + 1)
+                    .await
+                    .map_err(failure)?;
+                let rows = cards_with_tasks(&mut tx, scope, rows)
+                    .await
+                    .map_err(failure)?;
+                tx.commit().await.map_err(database)?;
+                (
+                    "Active Cards",
+                    serialized(self.page(&binding, rows, limit, |row| row.card_number)?)?,
+                )
+            }
+            "get_card" => {
+                let args: Card = arguments(&request)?;
+                (
+                    "Authorized Card details",
+                    serialized(self.card(caller, args.workspace_id, &args.card_id).await?)?,
+                )
+            }
+            "list_channels" => {
+                let args: WorkspacePage = arguments(&request)?;
+                let limit = limit(args.limit)?;
+                let mut tx = self.auth.begin_read().await.map_err(failure)?;
+                let (scope, principal) = caller
+                    .read_workspace(&self.auth, &mut tx, args.workspace_id)
+                    .await
+                    .map_err(failure)?;
+                let channels = channels::Channels::new(&self.auth);
+                let visibility = channels
+                    .mcp_visibility(&mut tx, scope, channel_caller(caller))
+                    .await
+                    .map_err(failure)?;
+                let binding = self
+                    .workspace_binding(
+                        &mut tx,
+                        caller,
+                        scope,
+                        &principal,
+                        ("list_channels", visibility),
+                    )
+                    .await?;
+                let after = self.position(&binding, args.cursor.as_deref())?;
+                let rows = channels
+                    .mcp_list(&mut tx, scope, channel_caller(caller), after, limit + 1)
+                    .await
+                    .map_err(failure)?;
+                tx.commit().await.map_err(database)?;
+                let rows = rows
+                    .into_iter()
+                    .map(|row| {
+                        Ok(ChannelSummary {
+                            channel: channel_dto(row.channel)?,
+                            has_unread: row.has_unread,
+                            has_unread_mention: row.has_unread_mention,
+                        })
+                    })
+                    .collect::<Result<Vec<_>, channels::ChannelError>>()
+                    .map_err(failure)?;
+                (
+                    "Visible Channels and Agent DMs",
+                    serialized(self.page(&binding, rows, limit, |row| row.channel.id)?)?,
+                )
+            }
+            "get_channel_messages" => {
+                let args: History = arguments(&request)?;
+                let limit = limit(args.limit)?;
+                let after = args.after_seq.unwrap_or(0);
+                if after < 0 {
+                    return Err(invalid("after_seq must be nonnegative"));
+                }
+                let mut tx = self.auth.begin_read().await.map_err(failure)?;
+                let (scope, _) = caller
+                    .read_workspace(&self.auth, &mut tx, args.workspace_id)
+                    .await
+                    .map_err(failure)?;
+                let (channel, mut rows) = channels::Channels::new(&self.auth)
+                    .mcp_history(
+                        &mut tx,
+                        scope,
+                        channel_caller(caller),
+                        args.channel_id,
+                        after,
+                        limit + 1,
+                    )
+                    .await
+                    .map_err(failure)?;
+                tx.commit().await.map_err(database)?;
+                let next_after_seq = if i64::try_from(rows.len()).unwrap_or(i64::MAX) > limit {
+                    rows.pop();
+                    rows.last().map(|row| row.seq)
+                } else {
+                    None
+                };
+                (
+                    "Visible conversation messages",
+                    serialized(HistoryPage {
+                        channel: channel_dto(channel).map_err(failure)?,
+                        messages: rows
+                            .into_iter()
+                            .map(message_dto)
+                            .collect::<Result<_, _>>()
+                            .map_err(failure)?,
+                        next_after_seq,
+                    })?,
+                )
+            }
+            name @ ("list_schedules" | "list_event_triggers") => {
+                let args: WorkspacePage = arguments(&request)?;
+                let mut tx = self.auth.begin_read().await.map_err(failure)?;
+                let (scope, principal) = caller
+                    .read_workspace(&self.auth, &mut tx, args.workspace_id)
+                    .await
+                    .map_err(failure)?;
+                let mut page = if name == "list_schedules" {
+                    let rows = Schedules::list_snapshot(&mut tx, scope)
+                        .await
+                        .map_err(failure)?;
+                    self.automation_page(
+                        &mut tx,
+                        caller,
+                        scope,
+                        &principal,
+                        name,
+                        &args,
+                        rows.into_iter().map(auto::Schedule::from).collect(),
+                        |row| row.id,
+                    )
+                    .await?
+                } else {
+                    let rows = EventTriggers::list_snapshot(&mut tx, scope)
+                        .await
+                        .map_err(failure)?;
+                    self.automation_page(
+                        &mut tx,
+                        caller,
+                        scope,
+                        &principal,
+                        name,
+                        &args,
+                        rows.into_iter().map(auto::EventTrigger::from).collect(),
+                        |row| row.id,
+                    )
+                    .await?
+                };
+                tx.commit().await.map_err(database)?;
+                if modern {
+                    page["cacheScope"] = json!("private");
+                    page["ttlMs"] = json!(0);
+                }
+                ("Visible automation definitions", page)
+            }
+            "list_space_files" => {
+                let args: Files = arguments(&request)?;
+                (
+                    "Active Space File paths",
+                    serialized(self.file_paths(caller, args).await?)?,
+                )
+            }
+            _ => return Err(invalid("Unknown tool")),
+        };
+        let mut result = CallToolResult::structured(data);
+        result.content = vec![ContentBlock::text(summary)];
+        Ok(result)
+    }
+
+    pub(super) async fn card(
+        &self,
+        caller: &McpCaller,
+        workspace: Uuid,
+        reference: &str,
+    ) -> Result<CardSnapshot, ErrorData> {
+        let mut tx = self.auth.begin_read().await.map_err(failure)?;
+        let (scope, _) = caller
+            .read_workspace(&self.auth, &mut tx, workspace)
+            .await
+            .map_err(failure)?;
+        let card = card_snapshot(
+            &self.auth,
+            &mut tx,
+            scope,
+            kanban_caller(caller),
+            card_ref(reference)?,
+            true,
+            true,
+        )
+        .await
+        .map_err(failure)?;
+        tx.commit().await.map_err(database)?;
+        Ok(card)
+    }
+
+    pub(super) fn file_caller<'a>(&'a self, caller: &'a McpCaller) -> FileCaller<'a> {
+        if caller.is_agent {
+            FileCaller::Agent(&self.auth, caller.token.expose())
+        } else {
+            FileCaller::Delegated(&self.auth, caller.token.expose(), BearerSurface::Mcp)
+        }
+    }
+
+    async fn file_paths(
+        &self,
+        caller: &McpCaller,
+        args: Files,
+    ) -> Result<Page<FilePath>, ErrorData> {
+        let limit = limit(args.limit)?;
+        if args
+            .prefix
+            .as_ref()
+            .is_some_and(|prefix| prefix.len() > 1024 || prefix.chars().any(char::is_control))
+        {
+            return Err(invalid("Invalid Space File prefix"));
+        }
+        let mut tx = self.auth.begin_read().await.map_err(failure)?;
+        let (scope, principal) = caller
+            .read_workspace(&self.auth, &mut tx, args.workspace_id)
+            .await
+            .map_err(failure)?;
+        self.file_caller(caller)
+            .authorize(
+                self.auth.authority(),
+                &mut tx,
+                scope,
+                WorkspaceAction::FileRead,
+            )
+            .await
+            .map_err(failure)?;
+        let binding = self
+            .workspace_binding(
+                &mut tx,
+                caller,
+                scope,
+                &principal,
+                ("list_space_files", &args.prefix),
+            )
+            .await?;
+        let after: Option<String> = self.position(&binding, args.cursor.as_deref())?;
+        let rows = files::list_active_paths(
+            &mut tx,
+            scope,
+            args.prefix.as_deref(),
+            after.as_deref(),
+            u32::try_from(limit + 1).expect("bounded limit"),
+        )
+        .await
+        .map_err(failure)?;
+        tx.commit().await.map_err(database)?;
+        self.page(
+            &binding,
+            rows.into_iter()
+                .map(|row| FilePath {
+                    path: row.canonical_path,
+                    path_id: row.path_id,
+                    version_id: row.current_version_id,
+                    revision: row.revision,
+                })
+                .collect(),
+            limit,
+            |row| row.path.clone(),
+        )
+    }
+
+    pub(super) async fn resource(
+        &self,
+        caller: &McpCaller,
+        uri: &str,
+    ) -> Result<ReadResourceResult, ErrorData> {
+        if let Some(space) = uri.strip_prefix("space://") {
+            let (id, _) = space.split_once('/').ok_or_else(hidden)?;
+            return self.space_resource(caller, identifier(id)?, uri).await;
+        }
+        let rest = uri
+            .strip_prefix("owlspace://workspace/")
+            .ok_or_else(hidden)?;
+        let (id, rest) = rest.split_once('/').unwrap_or((rest, ""));
+        let workspace_id = identifier(id)?;
+        let path: Vec<_> = rest.split('/').collect();
+        if let ["cards", card] = path.as_slice() {
+            return Ok(resource_result(
+                uri,
+                json_text(self.card(caller, workspace_id, card).await?)?,
+                "application/json",
+            ));
+        }
+        let mut tx = self.auth.begin_read().await.map_err(failure)?;
+        let (scope, principal) = caller
+            .read_workspace(&self.auth, &mut tx, workspace_id)
+            .await
+            .map_err(failure)?;
+        let (text, mime) = match path.as_slice() {
+            [""] => (
+                json_text(workspace(&mut tx, scope).await?)?,
+                "application/json",
+            ),
+            ["instructions"] => (workspace(&mut tx, scope).await?.instructions, "text/plain"),
+            ["boards", board] => (
+                json_text(load_board(&mut tx, scope, identifier(board)?).await?)?,
+                "application/json",
+            ),
+            ["boards", board, "instructions"] => (
+                load_board(&mut tx, scope, identifier(board)?)
+                    .await?
+                    .fields
+                    .instructions,
+                "text/plain",
+            ),
+            ["boards", board, "columns", column, "instructions"] => {
+                let board = identifier(board)?;
+                load_board(&mut tx, scope, board).await?;
+                let instructions = sqlx::query_scalar("SELECT instructions FROM columns WHERE (organization_id, workspace_id, board_id, id) = ($1, $2, $3, $4) AND archived_at IS NULL")
+                    .bind(scope.organization_id).bind(scope.workspace_id).bind(board).bind(identifier(column)?).fetch_optional(&mut *tx).await.map_err(database)?.ok_or_else(hidden)?;
+                (instructions, "text/plain")
+            }
+            ["channels", channel, "instructions"] => {
+                let channel = channels::Channels::new(&self.auth)
+                    .mcp_channel(&mut tx, scope, channel_caller(caller), identifier(channel)?)
+                    .await
+                    .map_err(failure)?;
+                (channel.instructions, "text/plain")
+            }
+            ["machines", machine, "instructions"] => (
+                self.fleet(&mut tx, scope, principal, identifier(machine)?, None)
+                    .await?,
+                "text/plain",
+            ),
+            ["machines", machine, "agents", agent, "instructions"] => (
+                self.fleet(
+                    &mut tx,
+                    scope,
+                    principal,
+                    identifier(machine)?,
+                    Some(identifier(agent)?),
+                )
+                .await?,
+                "text/plain",
+            ),
+            _ => return Err(hidden()),
+        };
+        tx.commit().await.map_err(database)?;
+        Ok(resource_result(uri, text, mime))
+    }
+
+    async fn fleet(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        scope: WorkspaceScope,
+        principal: McpPrincipal,
+        machine: Uuid,
+        agent: Option<Uuid>,
+    ) -> Result<String, ErrorData> {
+        match principal {
+            McpPrincipal::Human(actor) => self
+                .auth
+                .fleet_read_actor(
+                    tx,
+                    scope,
+                    machine,
+                    HumanCaller {
+                        account_id: actor.account_id,
+                        step_up: StepUp::Absent,
+                    },
+                    actor,
+                )
+                .await
+                .map_err(failure)?,
+            McpPrincipal::Agent(actor)
+                if actor.machine_id == machine
+                    && agent.is_none_or(|agent| actor.agent_id == agent) => {}
+            McpPrincipal::Agent(_) => return Err(hidden()),
+        }
+        read_fleet_instructions(tx, scope, machine, agent)
+            .await
+            .map_err(failure)
+    }
+
+    async fn space_resource(
+        &self,
+        caller: &McpCaller,
+        workspace: Uuid,
+        uri: &str,
+    ) -> Result<ReadResourceResult, ErrorData> {
+        let files = self.files.as_ref().ok_or_else(hidden)?;
+        let mut tx = self.auth.begin_read().await.map_err(failure)?;
+        let (scope, _) = caller
+            .read_workspace(&self.auth, &mut tx, workspace)
+            .await
+            .map_err(failure)?;
+        self.file_caller(caller)
+            .authorize(
+                self.auth.authority(),
+                &mut tx,
+                scope,
+                WorkspaceAction::FileRead,
+            )
+            .await
+            .map_err(failure)?;
+        let canonical = files::canonical_path(scope, uri).map_err(failure)?;
+        let path = PathLookup::Canonical(&canonical)
+            .find(&mut tx, scope)
+            .await
+            .map_err(failure)?;
+        let version = VersionRef {
+            path_id: path.path_id,
+            version_id: path.current_version_id.ok_or_else(hidden)?,
+        };
+        let version = files::version_by_ref(&mut tx, scope, version)
+            .await
+            .map_err(failure)?;
+        tx.commit().await.map_err(database)?;
+        if usize::try_from(version.size_bytes).map_or(true, |size| size > INLINE_BYTES) {
+            return Err(invalid(INLINE_HELP));
+        }
+        let bytes = files
+            .object_store()
+            .read_bounded(&version.storage_key, INLINE_BYTES)
+            .await
+            .map_err(|_| internal())?
+            .ok_or_else(|| invalid(INLINE_HELP))?;
+        let text = String::from_utf8(bytes).map_err(|_| invalid(INLINE_HELP))?;
+        if text
+            .chars()
+            .any(|c| c.is_control() && !matches!(c, '\n' | '\t' | '\r'))
+        {
+            return Err(invalid(INLINE_HELP));
+        }
+        Ok(resource_result(uri, text, "text/plain; charset=utf-8"))
+    }
+}
+
+fn resource_result(uri: &str, text: String, mime_type: &str) -> ReadResourceResult {
+    let mut content = ResourceContents::text(text, uri);
+    if let ResourceContents::TextResourceContents {
+        mime_type: mime, ..
+    } = &mut content
+    {
+        *mime = Some(mime_type.to_owned());
+    }
+    ReadResourceResult::new(vec![content])
+        .with_cache_scope(CacheScope::Private)
+        .with_ttl_ms(0)
+}
+
+async fn workspace(db: &mut PgConnection, scope: WorkspaceScope) -> Result<Workspace, ErrorData> {
+    sqlx::query_as("SELECT id, organization_id, name, instructions FROM workspaces WHERE (organization_id, id) = ($1, $2)")
+        .bind(scope.organization_id).bind(scope.workspace_id).fetch_optional(db).await.map_err(database)?.ok_or_else(hidden)
+}
+
+async fn load_board(
+    db: &mut PgConnection,
+    scope: WorkspaceScope,
+    board: Uuid,
+) -> Result<owlspace_types::kanban::Board, ErrorData> {
+    board_rows(db, scope, Some(board), None)
+        .await
+        .map_err(failure)?
+        .pop()
+        .ok_or_else(hidden)
+}

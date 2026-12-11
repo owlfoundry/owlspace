@@ -128,7 +128,7 @@ pub(super) async fn policies(ctx: Context) -> Result<Response> {
     .await?)
 }
 
-pub(super) fn channel_dto(channel: Channel) -> Result<dto::Channel> {
+pub(crate) fn channel_dto(channel: Channel) -> Result<dto::Channel> {
     Ok(dto::Channel {
         id: channel.id,
         kind: match channel.kind {
@@ -180,7 +180,7 @@ const fn policy_dto(policy: channels::CreationPolicy) -> dto::CreationPolicy {
     }
 }
 
-pub(in crate::auth) fn message_dto(message: Message) -> Result<dto::Message> {
+pub(crate) fn message_dto(message: Message) -> Result<dto::Message> {
     Ok(dto::Message {
         id: message.id,
         channel_id: message.channel_id,

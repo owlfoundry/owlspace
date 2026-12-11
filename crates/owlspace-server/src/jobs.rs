@@ -23,7 +23,7 @@ use owlspace_types::BrowserWsHint;
 
 pub(crate) use routes::{is_bearer_token, job_routes, private_routes};
 pub use wake::{NEXT_WAKE_AT_HEADER, Scheduler, WakeCoordinator, record_next_wake_at};
-pub(crate) use wake::{publish_next_wake_at, record_committed_wake};
+pub(crate) use wake::{collect_committed_wake, publish_next_wake_at, record_committed_wake};
 
 const DEFAULT_BATCH_SIZE: u32 = 100;
 const MAX_BATCH_SIZE: u32 = 1_000;

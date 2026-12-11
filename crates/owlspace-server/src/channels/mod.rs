@@ -7,7 +7,7 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::{
-    auth::{AuthError, AuthService, PatRequestSurface, VerifiedSession},
+    auth::{AuthError, AuthService, BearerSurface, VerifiedSession},
     authority::{
         AuthorityError, HumanCaller, StepUp, WorkspaceAction, WorkspaceScope, lock_accounts,
         lock_workspace,
@@ -56,7 +56,7 @@ pub enum Caller<'a> {
     Human(HumanCaller),
     Session(&'a VerifiedSession),
     Agent(&'a str),
-    Pat(&'a str, PatRequestSurface),
+    Delegated(&'a str, BearerSurface),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, sqlx::Type)]
@@ -619,6 +619,14 @@ impl<'a> Channels<'a> {
                 command.allows_public_write_only(),
             )
             .await?;
+        if channel.kind == Kind::HumanDm
+            && matches!(
+                caller,
+                Caller::Delegated(_, crate::auth::BearerSurface::Mcp)
+            )
+        {
+            return Err(ChannelError::NotFound);
+        }
         let leaves_private = channel.kind == Kind::Private
             && !actor.is_admin()
             && matches!(&command, Command::RemoveMember(participant) if *participant == actor.participant());
@@ -699,7 +707,63 @@ impl<'a> Channels<'a> {
         let actor = self
             .resolve(tx, scope, caller, WorkspaceAction::Read)
             .await?;
-        timeline::list(tx, scope, actor).await
+        timeline::list(tx, scope, actor, None).await
+    }
+
+    pub(crate) async fn mcp_visibility(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        scope: WorkspaceScope,
+        caller: Caller<'_>,
+    ) -> Result<Vec<u8>> {
+        let reader = self
+            .resolve(tx, scope, caller, WorkspaceAction::Read)
+            .await?;
+        Ok(visibility::mcp_digest(tx, scope, reader).await?)
+    }
+
+    pub(crate) async fn mcp_list(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        scope: WorkspaceScope,
+        caller: Caller<'_>,
+        after: Option<Uuid>,
+        limit: i64,
+    ) -> Result<Vec<ChannelSummary>> {
+        let reader = self
+            .resolve(tx, scope, caller, WorkspaceAction::Read)
+            .await?;
+        timeline::list(tx, scope, reader, Some((after, limit))).await
+    }
+
+    pub(crate) async fn mcp_channel(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        scope: WorkspaceScope,
+        caller: Caller<'_>,
+        channel_id: Uuid,
+    ) -> Result<Channel> {
+        let channel = self.readable_channel(tx, scope, caller, channel_id).await?;
+        if channel.kind == Kind::HumanDm {
+            return Err(ChannelError::NotFound);
+        }
+        Ok(channel)
+    }
+
+    pub(crate) async fn mcp_history(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        scope: WorkspaceScope,
+        caller: Caller<'_>,
+        channel_id: Uuid,
+        after_seq: i64,
+        limit: i64,
+    ) -> Result<(Channel, Vec<Message>)> {
+        let channel = self.mcp_channel(tx, scope, caller, channel_id).await?;
+        let rows = self
+            .history_rows(tx, scope, channel_id, after_seq, limit)
+            .await?;
+        Ok((channel, rows))
     }
 
     pub(crate) async fn readable_channel(
@@ -762,9 +826,23 @@ impl<'a> Channels<'a> {
             .resolve(tx, scope, caller, WorkspaceAction::Read)
             .await?;
         let channel = visibility::load(tx, scope, channel_id, actor).await?;
+        let rows = self
+            .history_rows(tx, scope, channel_id, after_seq, limit)
+            .await?;
+        Ok((channel, rows))
+    }
+
+    async fn history_rows(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        scope: WorkspaceScope,
+        channel_id: Uuid,
+        after_seq: i64,
+        limit: i64,
+    ) -> Result<Vec<Message>> {
         let mut rows = timeline::history(tx, scope, channel_id, after_seq, limit).await?;
         links::hydrate(tx, scope, channel_id, &mut rows).await?;
-        Ok((channel, rows))
+        Ok(rows)
     }
 
     /// List explicit memberships for a readable Channel. DMs have no explicit members.

@@ -245,6 +245,19 @@ impl AuthService {
         let actor = authorizer
             .workspace(tx, caller, scope, WorkspaceAction::Read)
             .await?;
+        self.fleet_read_actor(tx, scope, id, caller, actor).await?;
+        Ok(actor)
+    }
+
+    pub(crate) async fn fleet_read_actor(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        scope: WorkspaceScope,
+        id: Uuid,
+        caller: crate::authority::HumanCaller,
+        actor: AuthorizedHuman,
+    ) -> Result<()> {
+        let authorizer = self.authority.authorizer();
         attached(tx, scope, id).await?;
         let owner: Uuid = sqlx::query_scalar(
             "SELECT owner_account_id FROM machines WHERE (organization_id, id) = ($1, $2)",
@@ -253,16 +266,16 @@ impl AuthService {
         .bind(id)
         .fetch_one(&mut **tx)
         .await?;
-        if owner == caller.account_id || actor.organization_role >= OrgRole::Admin {
-            return Ok(actor);
+        if owner == actor.account_id || actor.organization_role >= OrgRole::Admin {
+            return Ok(());
         }
         if group_machine_grant(tx, scope, actor.principal_id, id).await? {
-            return Ok(actor);
+            return Ok(());
         }
         authorizer
             .workspace(tx, caller, scope, WorkspaceAction::ManagePolicy)
             .await?;
-        Ok(actor)
+        Ok(())
     }
 
     pub(super) async fn workspace_machine(
@@ -368,10 +381,10 @@ impl AuthService {
                 self.authorize_agent(&mut tx, bearer, scope, WorkspaceAction::Read)
                     .await?;
             } else {
-                self.authorize_pat(
+                self.authorize_bearer(
                     &mut tx,
                     bearer,
-                    crate::auth::PatRequestSurface::Machine,
+                    crate::auth::BearerSurface::Machine,
                     scope,
                     WorkspaceAction::Read,
                 )
@@ -398,29 +411,7 @@ impl AuthService {
     ) -> Result<Instructions> {
         let mut tx = self.begin_read().await?;
         self.fleet_read(&mut tx, session, scope, machine).await?;
-        let (query, agent) = match agent {
-            Some(agent) => (
-                "SELECT instructions FROM agents WHERE (organization_id, workspace_id, machine_id, id) = ($1, $2, $3, $4) AND removed_at IS NULL",
-                Some(agent),
-            ),
-            None => (
-                "SELECT instructions FROM workspace_machines WHERE (organization_id, workspace_id, machine_id) = ($1, $2, $3)",
-                None,
-            ),
-        };
-        let query = sqlx::query_scalar(query)
-            .bind(scope.organization_id)
-            .bind(scope.workspace_id)
-            .bind(machine);
-        let query = if let Some(agent) = agent {
-            query.bind(agent)
-        } else {
-            query
-        };
-        let instructions = query
-            .fetch_optional(&mut *tx)
-            .await?
-            .ok_or(AuthError::NotFound)?;
+        let instructions = read_fleet_instructions(&mut tx, scope, machine, agent).await?;
         tx.commit().await?;
         Ok(Instructions { instructions })
     }
@@ -509,4 +500,33 @@ pub(super) enum InstructionTarget {
     Workspace,
     Machine(Uuid),
     Agent(Uuid, Uuid),
+}
+
+pub(crate) async fn read_fleet_instructions(
+    db: &mut PgConnection,
+    scope: WorkspaceScope,
+    machine: Uuid,
+    agent: Option<Uuid>,
+) -> Result<String> {
+    let (query, agent) = match agent {
+        Some(agent) => (
+            "SELECT instructions FROM agents WHERE (organization_id, workspace_id, machine_id, id) = ($1, $2, $3, $4) AND removed_at IS NULL",
+            Some(agent),
+        ),
+        None => (
+            "SELECT instructions FROM workspace_machines WHERE (organization_id, workspace_id, machine_id) = ($1, $2, $3)",
+            None,
+        ),
+    };
+    let query = sqlx::query_scalar(query)
+        .bind(scope.organization_id)
+        .bind(scope.workspace_id)
+        .bind(machine);
+    let query = if let Some(agent) = agent {
+        query.bind(agent)
+    } else {
+        query
+    };
+    let instructions = query.fetch_optional(db).await?.ok_or(AuthError::NotFound)?;
+    Ok(instructions)
 }

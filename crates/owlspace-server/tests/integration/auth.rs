@@ -10,7 +10,7 @@ use browser::{
 };
 use owlspace_server::{
     ServerConfig,
-    auth::{AuthError, AuthService, PatRequestSurface},
+    auth::{AuthError, AuthService, BearerSurface},
     authority::{
         AuthorityError, DefaultAccess, HumanCaller, InviteBounds, InviteMint, InviteScope, OrgRole,
         StepUp, WorkspaceAction, WorkspaceRole, WorkspaceScope,
@@ -316,7 +316,7 @@ fn grant(scope: WorkspaceScope, mode: &str) -> Value {
 async fn admits(
     auth: &AuthService,
     token: &str,
-    surface: PatRequestSurface,
+    surface: BearerSurface,
     scope: WorkspaceScope,
     action: WorkspaceAction,
 ) -> bool {
@@ -328,13 +328,13 @@ async fn admits(
 async fn pat_admission(
     auth: &AuthService,
     token: &str,
-    surface: PatRequestSurface,
+    surface: BearerSurface,
     scope: WorkspaceScope,
     action: WorkspaceAction,
 ) -> Result<(), AuthError> {
     let mut tx = auth.begin().await.unwrap();
     let result = auth
-        .authorize_pat(&mut tx, token, surface, scope, action)
+        .authorize_bearer(&mut tx, token, surface, scope, action)
         .await;
     tx.rollback().await.unwrap();
     result.map(|_| ())
@@ -422,7 +422,7 @@ async fn scoped_credentials_exchange_once_and_revoke_under_live_authority() {
         assert!(
             tokio::time::timeout(
                 std::time::Duration::from_secs(3),
-                admits(&auth, token, PatRequestSurface::Mcp, boundary, action)
+                admits(&auth, token, BearerSurface::Mcp, boundary, action)
             )
             .await
             .unwrap()
@@ -436,7 +436,7 @@ async fn scoped_credentials_exchange_once_and_revoke_under_live_authority() {
         admits(
             &auth,
             token,
-            PatRequestSurface::Mcp,
+            BearerSurface::Mcp,
             boundary,
             WorkspaceAction::Read
         )
@@ -446,7 +446,7 @@ async fn scoped_credentials_exchange_once_and_revoke_under_live_authority() {
         !admits(
             &auth,
             token,
-            PatRequestSurface::Machine,
+            BearerSurface::Machine,
             boundary,
             WorkspaceAction::Read
         )
@@ -456,7 +456,7 @@ async fn scoped_credentials_exchange_once_and_revoke_under_live_authority() {
         pat_admission(
             &auth,
             token,
-            PatRequestSurface::Mcp,
+            BearerSurface::Mcp,
             boundary,
             WorkspaceAction::Write
         )
@@ -467,7 +467,7 @@ async fn scoped_credentials_exchange_once_and_revoke_under_live_authority() {
         !admits(
             &auth,
             token,
-            PatRequestSurface::Mcp,
+            BearerSurface::Mcp,
             boundary,
             WorkspaceAction::ManagePolicy
         )
@@ -493,7 +493,7 @@ async fn scoped_credentials_exchange_once_and_revoke_under_live_authority() {
         pat_admission(
             &auth,
             token,
-            PatRequestSurface::Mcp,
+            BearerSurface::Mcp,
             other,
             WorkspaceAction::Read
         )
@@ -518,7 +518,7 @@ async fn scoped_credentials_exchange_once_and_revoke_under_live_authority() {
             pat_admission(
                 &auth,
                 stale_bearer,
-                PatRequestSurface::Mcp,
+                BearerSurface::Mcp,
                 scope,
                 WorkspaceAction::Write
             )
@@ -567,7 +567,7 @@ async fn scoped_credentials_exchange_once_and_revoke_under_live_authority() {
     .await;
     let all = minted["token"].as_str().unwrap();
     assert!(all.starts_with("owls_pat_"));
-    for surface in [PatRequestSurface::Machine, PatRequestSurface::Mcp] {
+    for surface in [BearerSurface::Machine, BearerSurface::Mcp] {
         assert!(admits(&auth, all, surface, boundary, WorkspaceAction::Write).await);
     }
     // The exchange code was consumed but its original expiry is still in the future.
@@ -591,7 +591,7 @@ async fn scoped_credentials_exchange_once_and_revoke_under_live_authority() {
         admits(
             &auth,
             all,
-            PatRequestSurface::Machine,
+            BearerSurface::Machine,
             boundary,
             WorkspaceAction::Write
         )
@@ -607,7 +607,7 @@ async fn scoped_credentials_exchange_once_and_revoke_under_live_authority() {
         pat_admission(
             &auth,
             all,
-            PatRequestSurface::Machine,
+            BearerSurface::Machine,
             boundary,
             WorkspaceAction::Read
         )
@@ -655,7 +655,7 @@ async fn scoped_credentials_exchange_once_and_revoke_under_live_authority() {
         pat_admission(
             &auth,
             all,
-            PatRequestSurface::Machine,
+            BearerSurface::Machine,
             boundary,
             WorkspaceAction::Read
         )
@@ -667,7 +667,7 @@ async fn scoped_credentials_exchange_once_and_revoke_under_live_authority() {
             pat_admission(
                 &auth,
                 all,
-                PatRequestSurface::Machine,
+                BearerSurface::Machine,
                 scope,
                 WorkspaceAction::Write
             )
@@ -773,7 +773,7 @@ async fn scoped_credentials_exchange_once_and_revoke_under_live_authority() {
         admits(
             &auth,
             token,
-            PatRequestSurface::Mcp,
+            BearerSurface::Mcp,
             boundary,
             WorkspaceAction::Read
         )
@@ -806,7 +806,7 @@ async fn scoped_credentials_exchange_once_and_revoke_under_live_authority() {
         !admits(
             &auth,
             token,
-            PatRequestSurface::Mcp,
+            BearerSurface::Mcp,
             boundary,
             WorkspaceAction::Read
         )

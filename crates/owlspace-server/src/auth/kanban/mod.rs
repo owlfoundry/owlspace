@@ -25,12 +25,12 @@ use crate::{
     kanban::{self, Caller, Committed, Kanban, KanbanError, links::CardReference},
 };
 
-mod attachments;
+pub(crate) mod attachments;
 mod automation;
 mod organization;
 pub(super) mod read;
 mod views;
-mod write;
+pub(crate) mod write;
 
 const WORKSPACE: &str = "/organizations/{org}/workspaces/{workspace}";
 
@@ -178,7 +178,7 @@ impl Context {
             Credential::Machine(bearer) if bearer.starts_with(AGENT_PREFIX) => {
                 Caller::Agent(bearer)
             }
-            Credential::Machine(bearer) => Caller::Pat(bearer),
+            Credential::Machine(bearer) => Caller::Delegated(bearer, super::BearerSurface::Machine),
         }
     }
 
@@ -237,7 +237,7 @@ fn required_id(id: Option<Uuid>) -> Result<Uuid> {
     id.ok_or(KanbanError::NotFound)
 }
 
-fn parse_card_id(value: &str) -> Result<CardReference> {
+pub(crate) fn parse_card_id(value: &str) -> Result<CardReference> {
     if !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit()) {
         return match value.parse::<i64>() {
             Ok(number) if number > 0 => Ok(CardReference::Number(number)),

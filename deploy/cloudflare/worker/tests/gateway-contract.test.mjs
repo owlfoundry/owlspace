@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
+import { URLSearchParams } from "node:url";
 import WebSocket from "ws";
 
 const secret = "gateway-contract-fixture-key";
@@ -135,16 +136,32 @@ async function coreFixture(t) {
     if (path === "/healthz") return respond(res, 200, { status: "ok" });
     state.requests.push({ path, headers: req.headers });
     if (path === "/api/mcp/v1") {
+      if (req.method !== "POST") {
+        res.writeHead(405, { allow: "POST" });
+        return res.end();
+      }
       const chunks = [];
       for await (const chunk of req) chunks.push(chunk);
       res.writeHead(200, {
         "content-type": "text/event-stream",
         "cache-control": "public, max-age=120",
         "mcp-protocol-version": "2026-07-28",
+        "x-owlspace-next-wake-at": new Date(Date.now() + 180_000).toISOString(),
       });
       res.write(`data: ${Buffer.concat(chunks).toString()}\n\n`);
       await state.holdSse?.waiting;
       return res.end("data: end\n\n");
+    }
+    if (path.startsWith("/api/oauth/v1/") && req.method === "POST") {
+      const chunks = [];
+      for await (const chunk of req) chunks.push(chunk);
+      res.setHeader("cache-control", "no-store");
+      return respond(res, 200, {
+        path,
+        method: req.method,
+        form: Buffer.concat(chunks).toString(),
+        contentType: req.headers["content-type"],
+      });
     }
     if (path === "/api/failure") return respond(res, 503);
     if (path === "/api/deadline")
@@ -754,6 +771,26 @@ for (const mode of ["rust", "wrangler"]) {
         `${address}/.well-known/oauth-protected-resource/api/mcp/v1`,
       );
       assert.equal(discovery.headers.get("mcp-protocol-version"), "2025-11-25");
+      for (const endpoint of ["register", "token", "revoke"]) {
+        const path = `/api/oauth/v1/${endpoint}`;
+        const body = new URLSearchParams({ client_id: "proxy-contract" });
+        const oauth = await fetch(`${address}${path}`, {
+          method: "POST",
+          body,
+        });
+        assert.equal(oauth.headers.get("cache-control"), "no-store");
+        await result(oauth, 200, {
+          path,
+          method: "POST",
+          form: body.toString(),
+          contentType: "application/x-www-form-urlencoded;charset=UTF-8",
+        });
+      }
+      for (const method of ["GET", "DELETE"]) {
+        const response = await fetch(`${address}/api/mcp/v1`, { method });
+        assert.equal(response.status, 405);
+        assert.equal(response.headers.get("allow"), "POST");
+      }
       const consent = await fetch(`${address}/app/oauth/authorize`, {
         redirect: "manual",
       });
@@ -779,6 +816,7 @@ for (const mode of ["rust", "wrangler"]) {
             "Mcp-Param-Workspace": "one",
             "X-OwlSpace-Internal-Gateway": "untrusted",
             "X-OwlSpace-Internal-Public-Host": "forged.example",
+            "X-OwlSpace-Internal-Proxy-Proof": "forged-proof",
             Forwarded: "host=forged.example",
             "X-Forwarded-Host": "forged.example",
             "X-OwlSpace-Next-Wake-At": "fake",
@@ -789,6 +827,7 @@ for (const mode of ["rust", "wrangler"]) {
           response.headers.get("cache-control"),
           "private, no-store",
         );
+        assert.equal(response.headers.get("x-owlspace-next-wake-at"), null);
         const reader = response.body.getReader();
         assert.equal(
           Buffer.from((await reader.read()).value).toString(),
@@ -810,6 +849,7 @@ for (const mode of ["rust", "wrangler"]) {
           proxied["x-owlspace-internal-public-host"],
           new URL(address).host,
         );
+        assert.equal(proxied["x-owlspace-internal-proxy-proof"], secret);
         assert.equal(proxied.forwarded, undefined);
         assert.equal(proxied["x-forwarded-host"], undefined);
         assert.equal(proxied["x-owlspace-next-wake-at"], undefined);

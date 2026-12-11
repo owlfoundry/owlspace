@@ -533,7 +533,7 @@ pub(super) fn revision_dto(committed: &Committed) -> Json<dto::ResourceRevision>
     })
 }
 
-fn committed_card(committed: Committed) -> Result<dto::CardMutation> {
+pub(crate) fn committed_card(committed: Committed) -> Result<dto::CardMutation> {
     if let Some(card) = committed.card {
         return Ok(dto::CardMutation::Card(Box::new(card_dto(card)?)));
     }
@@ -551,7 +551,11 @@ const fn unfenced(expected_revision: i64) -> dto::CardRevision {
     }
 }
 
-const fn location(board: Uuid, column: Uuid, revisions: &dto::ColumnRevisions) -> Location {
+pub(crate) const fn location(
+    board: Uuid,
+    column: Uuid,
+    revisions: &dto::ColumnRevisions,
+) -> Location {
     Location {
         board: revision(board, revisions.expected_board_revision),
         column: revision(column, revisions.expected_column_revision),
@@ -582,7 +586,7 @@ fn column_fields(body: dto::ColumnFields) -> kanban::ColumnFields {
     }
 }
 
-fn card_fields(body: dto::CardFields) -> kanban::CardFields {
+pub(crate) fn card_fields(body: dto::CardFields) -> kanban::CardFields {
     kanban::CardFields {
         title: body.title,
         description: body.description,
@@ -590,7 +594,7 @@ fn card_fields(body: dto::CardFields) -> kanban::CardFields {
     }
 }
 
-const fn category(category: dto::ColumnCategory) -> kanban::Category {
+pub(crate) const fn category(category: dto::ColumnCategory) -> kanban::Category {
     match category {
         dto::ColumnCategory::Backlog => kanban::Category::Backlog,
         dto::ColumnCategory::Ready => kanban::Category::Ready,

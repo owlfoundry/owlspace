@@ -135,10 +135,10 @@ impl AuthService {
         secret: &crate::config::SecretValue,
         jobs: crate::jobs::JobRunner,
         files: Option<&crate::files::SpaceFiles>,
-    ) -> Router {
+    ) -> Result<Router> {
         use super::files::{self as file_http, DownloadSigner, Surface};
         let download_signer = DownloadSigner::new(secret);
-        let mut browser = Router::new()
+        let mut browser = super::oauth::browser_routes()
             .route("/auth/session", get(read_session).delete(logout))
             .route("/auth/invite", post(accept_invite))
             .route(
@@ -164,6 +164,7 @@ impl AuthService {
             ))
             .merge(file_http::routes(Surface::Browser, files, &download_signer));
         let mut routes = Self::machine_fleet_routes()
+            .merge(super::oauth::routes(&self.base_path))
             .merge(super::dispatch::routes(Surface::Machine))
             .route("/api/machine/v1/pat-exchange", post(exchange_pat))
             .merge(file_http::routes(Surface::Machine, files, &download_signer))
@@ -199,12 +200,13 @@ impl AuthService {
                 .route(CALLBACK, get(owlauth_callback))
                 .route("/api/webhooks/owlauth/v1", post(webhook));
         }
-        routes
+        Ok(routes
             .nest("/api/browser/v1", browser)
+            .layer(Extension(super::oauth::OAuth::new(secret)?))
             .layer(Extension(super::feed::Feed::new(secret, jobs)))
             .layer(DefaultBodyLimit::max(64 * 1024))
             .layer(middleware::from_fn(no_store))
-            .with_state(self.clone())
+            .with_state(self.clone()))
     }
 }
 

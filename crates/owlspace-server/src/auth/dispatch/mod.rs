@@ -69,7 +69,7 @@ pub(super) fn human_caller(credential: &Credential) -> Result<Caller<'_>, AuthEr
         Credential::Machine(bearer) if bearer.starts_with(AGENT_PREFIX) => {
             Err(crate::authority::AuthorityError::Denied.into())
         }
-        Credential::Machine(bearer) => Ok(Caller::Pat(bearer)),
+        Credential::Machine(bearer) => Ok(Caller::Delegated(bearer, super::BearerSurface::Machine)),
     }
 }
 

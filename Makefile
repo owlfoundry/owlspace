@@ -7,7 +7,7 @@ DEV_COMPOSE := docker compose --file dev/compose.yml
 
 .PHONY: help install format lint lint-workflows test-scripts migrations-check compose-check release-check \
 	openapi contracts contracts-check \
-	rust-check rust-test test-pg deny docker-build \
+	rust-check rust-test test-pg deny docker-build mcp-interop-install \
 	web-install web-check web-build \
 	worker-install worker-check gateway-contract-test \
 	site-install site-dev site-check site-build \
@@ -23,6 +23,7 @@ install: ## Install pre-commit hooks and fetch locked Rust and Node dependencies
 	$(MAKE) web-install
 	$(MAKE) worker-install
 	$(MAKE) site-install
+	$(MAKE) mcp-interop-install
 
 format: ## Apply pre-commit and Rust formatting fixes
 	@printf 'Running formatters and checks. Review any fixes and rerun.\n'
@@ -89,6 +90,9 @@ test-pg: ## Run Rust workspace tests with a required shared PostgreSQL 17 instan
 
 deny: ## Run cargo-deny advisories, licenses, bans, and sources checks
 	cargo deny check advisories licenses bans sources
+
+mcp-interop-install: ## Install locked dependencies for the MCP client interop tests
+	$(PNPM) --dir crates/owlspace-server/tests/interop/mcp install --frozen-lockfile
 
 web-install: ## Install locked dependencies for the embedded PWA (crates/owlspace-server/web)
 	cd crates/owlspace-server/web && $(PNPM) install --frozen-lockfile

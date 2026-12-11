@@ -36,7 +36,7 @@ use crate::{
 
 #[derive(Clone)]
 pub(super) struct Feed {
-    key: Arc<hmac::Key>,
+    cursor: CursorCodec,
     pub(super) jobs: JobRunner,
 }
 
@@ -106,11 +106,8 @@ fn binding(
 
 impl Feed {
     pub(super) fn new(secret: &SecretValue, jobs: JobRunner) -> Self {
-        // Derive an independent signing key from the Core's inter-service secret.
-        let root = hmac::Key::new(hmac::HMAC_SHA256, secret.expose().as_bytes());
-        let key = hmac::sign(&root, b"owlspace/browser-feed-cursors/v1");
         Self {
-            key: Arc::new(hmac::Key::new(hmac::HMAC_SHA256, key.as_ref())),
+            cursor: CursorCodec::new(secret, b"owlspace/browser-feed-cursors/v1", 512),
             jobs,
         }
     }
@@ -137,12 +134,7 @@ impl Feed {
     }
 
     pub(super) fn sign(&self, binding: &[u8], position: impl Serialize) -> Result<String> {
-        let mut bytes = serde_json::to_vec(&position).map_err(|_| AuthError::Internal)?;
-        let mut mac = hmac::Context::with_key(&self.key);
-        mac.update(binding);
-        mac.update(&bytes);
-        bytes.extend_from_slice(mac.sign().as_ref());
-        Ok(URL_SAFE_NO_PAD.encode(bytes))
+        self.cursor.sign(binding, position)
     }
 
     fn finish_page<T>(
@@ -163,7 +155,37 @@ impl Feed {
     }
 
     pub(super) fn verify<T: DeserializeOwned>(&self, binding: &[u8], cursor: &str) -> Result<T> {
-        if cursor.len() > 512 {
+        self.cursor.verify(binding, cursor)
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct CursorCodec {
+    key: Arc<hmac::Key>,
+    max_encoded: usize,
+}
+
+impl CursorCodec {
+    pub(crate) fn new(secret: &SecretValue, domain: &[u8], max_encoded: usize) -> Self {
+        let root = hmac::Key::new(hmac::HMAC_SHA256, secret.expose().as_bytes());
+        let key = hmac::sign(&root, domain);
+        Self {
+            key: Arc::new(hmac::Key::new(hmac::HMAC_SHA256, key.as_ref())),
+            max_encoded,
+        }
+    }
+
+    pub(crate) fn sign(&self, binding: &[u8], position: impl Serialize) -> Result<String> {
+        let mut bytes = serde_json::to_vec(&position).map_err(|_| AuthError::Internal)?;
+        let mut mac = hmac::Context::with_key(&self.key);
+        mac.update(binding);
+        mac.update(&bytes);
+        bytes.extend_from_slice(mac.sign().as_ref());
+        Ok(URL_SAFE_NO_PAD.encode(bytes))
+    }
+
+    pub(crate) fn verify<T: DeserializeOwned>(&self, binding: &[u8], cursor: &str) -> Result<T> {
+        if cursor.len() > self.max_encoded {
             return Err(AuthError::InvalidCursor);
         }
         let bytes = URL_SAFE_NO_PAD

@@ -196,6 +196,7 @@ pub(crate) async fn discussions(
     scope: WorkspaceScope,
     card: Uuid,
     reader: Reader,
+    exclude_human_dm: bool,
 ) -> std::result::Result<Vec<LinkedDiscussion>, sqlx::Error> {
     let visible = read_sql("ch", "$4", "$5");
     sqlx::query_as(AssertSqlSafe(format!(
@@ -204,10 +205,10 @@ pub(crate) async fn discussions(
          FROM channel_message_card_links l
          JOIN channels ch ON (ch.organization_id,ch.workspace_id,ch.id) = (l.organization_id,l.workspace_id,l.channel_id)
          JOIN channel_messages m ON (m.organization_id,m.workspace_id,m.channel_id,m.id) = (l.organization_id,l.workspace_id,l.channel_id,l.message_id)
-         WHERE (l.organization_id,l.workspace_id,l.card_id) = ($1,$2,$3) AND m.deleted_at IS NULL AND {visible}
+         WHERE (l.organization_id,l.workspace_id,l.card_id) = ($1,$2,$3) AND m.deleted_at IS NULL AND (NOT $6 OR ch.kind <> 'human_dm') AND {visible}
          GROUP BY ch.id,m.id,ch.name,m.body,m.created_at ORDER BY m.created_at,m.id"
     )))
-    .bind(scope.organization_id).bind(scope.workspace_id).bind(card).bind(reader.id).bind(reader.kind).fetch_all(db).await
+    .bind(scope.organization_id).bind(scope.workspace_id).bind(card).bind(reader.id).bind(reader.kind).bind(exclude_human_dm).fetch_all(db).await
 }
 
 pub(crate) async fn readable_source(

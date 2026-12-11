@@ -1,7 +1,7 @@
 //! Fleet operations share human session admission without sharing credential authority.
 
 pub(super) mod agents;
-mod bindings;
+pub(super) mod bindings;
 mod enrollment;
 pub(super) mod http;
 mod projects;

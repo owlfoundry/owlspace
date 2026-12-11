@@ -12,7 +12,7 @@ use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
 use super::{
-    AuthError, AuthService, PatRequestSurface,
+    AuthError, AuthService, BearerSurface,
     feed::{self, Feed},
     files::{Credential, Surface},
     fleet::agents::AGENT_PREFIX,
@@ -26,7 +26,7 @@ use crate::{
 mod attachments;
 use super::extract;
 pub(super) mod read;
-mod write;
+pub(crate) mod write;
 
 const WORKSPACE: &str = "/organizations/{org}/workspaces/{workspace}";
 
@@ -188,7 +188,7 @@ pub(super) fn caller(credential: &Credential) -> Caller<'_> {
     match credential {
         Credential::Browser(session) => Caller::Session(session),
         Credential::Machine(bearer) if bearer.starts_with(AGENT_PREFIX) => Caller::Agent(bearer),
-        Credential::Machine(bearer) => Caller::Pat(bearer, PatRequestSurface::Machine),
+        Credential::Machine(bearer) => Caller::Delegated(bearer, BearerSurface::Machine),
     }
 }
 

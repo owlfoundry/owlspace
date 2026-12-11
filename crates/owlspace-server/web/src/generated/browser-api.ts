@@ -244,6 +244,22 @@ export interface paths {
         patch: operations["update_notification_preferences"];
         trace?: never;
     };
+    "/api/browser/v1/oauth/consent": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["prepare_oauth_consent"];
+        put?: never;
+        post: operations["decide_oauth_consent"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/browser/v1/organizations/{org}/loop-guard-policy": {
         parameters: {
             query?: never;
@@ -303,6 +319,38 @@ export interface paths {
         put?: never;
         post?: never;
         delete: operations["revoke_machine"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/browser/v1/organizations/{org}/oauth-grants": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_oauth_grants"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/browser/v1/organizations/{org}/oauth-grants/{grant}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete: operations["revoke_oauth_grant"];
         options?: never;
         head?: never;
         patch?: never;
@@ -3253,6 +3301,66 @@ export interface components {
             push_system?: boolean | null;
             push_update?: boolean | null;
         };
+        OAuthConsentClient: {
+            client_id: string;
+            client_name: string;
+            /** @description The CIMD client's hostname, or the selected redirect hostname for DCR. */
+            identity_host: string;
+            redirect_uri: string;
+            registration_method: components["schemas"]["OAuthRegistrationMethod"];
+        };
+        OAuthConsentDecision: {
+            /** @enum {string} */
+            decision: "approve";
+            /** Format: uuid */
+            organization_id: string;
+            request_token: string;
+            workspaces: components["schemas"]["PatWorkspace"][];
+        } | {
+            /** @enum {string} */
+            decision: "deny";
+            request_token: string;
+        };
+        OAuthConsentRedirect: {
+            redirect_url: string;
+        };
+        OAuthConsentResponse: {
+            client: components["schemas"]["OAuthConsentClient"];
+            organizations: components["schemas"]["OAuthEligibleOrganization"][];
+            request_token: string;
+        };
+        OAuthEligibleOrganization: {
+            /** Format: uuid */
+            organization_id: string;
+            organization_name: string;
+            workspaces: components["schemas"]["OAuthEligibleWorkspace"][];
+        };
+        OAuthEligibleWorkspace: {
+            scopes: components["schemas"]["PatScope"][];
+            /** Format: uuid */
+            workspace_id: string;
+            workspace_name: string;
+        };
+        OAuthGrantMetadata: {
+            client_id: string;
+            client_name: string;
+            /** Format: date-time */
+            created_at: string;
+            /** Format: date-time */
+            expires_at: string;
+            /** Format: uuid */
+            id: string;
+            /** Format: uuid */
+            organization_id: string;
+            registration_method: components["schemas"]["OAuthRegistrationMethod"];
+            resource: string;
+            workspaces: components["schemas"]["PatWorkspace"][];
+        };
+        OAuthProtocolFailure: {
+            error: string;
+        };
+        /** @enum {string} */
+        OAuthRegistrationMethod: "cimd" | "dcr";
         OpenBlockingGate: {
             /** Format: int64 */
             expected_revision: number;
@@ -4480,6 +4588,90 @@ export interface operations {
             };
         };
     };
+    prepare_oauth_consent: {
+        parameters: {
+            query: {
+                client_id: string;
+                code_challenge?: string;
+                code_challenge_method?: string;
+                redirect_uri: string;
+                resource?: string;
+                response_type?: string;
+                scope?: string;
+                state?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Verified client, eligible Workspaces, and a session-bound consent request */
+            200: {
+                headers: {
+                    /** @description no-store */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OAuthConsentResponse"];
+                };
+            };
+            /** @description Invalid OAuth authorization request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OAuthProtocolFailure"];
+                };
+            };
+            /** @description Browser authentication or action failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    decide_oauth_consent: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OAuthConsentDecision"];
+            };
+        };
+        responses: {
+            /** @description OAuth redirect; approval requires fresh step-up */
+            200: {
+                headers: {
+                    /** @description no-store */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OAuthConsentRedirect"];
+                };
+            };
+            /** @description Authentication or action failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
     get_organization_loop_guard: {
         parameters: {
             query?: never;
@@ -4660,6 +4852,71 @@ export interface operations {
         requestBody?: never;
         responses: {
             /** @description Machine Credential revoked */
+            204: {
+                headers: {
+                    /** @description no-store */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication or action failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    list_oauth_grants: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Active grants for the signed-in account */
+            200: {
+                headers: {
+                    /** @description no-store */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OAuthGrantMetadata"][];
+                };
+            };
+            /** @description Authentication or action failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    revoke_oauth_grant: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                grant: string;
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OAuth grant family revoked */
             204: {
                 headers: {
                     /** @description no-store */

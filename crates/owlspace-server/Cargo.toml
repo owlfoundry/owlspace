@@ -9,7 +9,7 @@ readme = "../../README.md"
 description = "OwlSpace Rust Gateway, Core, scheduler, and embedded PWA server"
 keywords = ["owlspace", "agents", "server", "coordination"]
 categories = ["web-programming::http-server"]
-exclude = ["web/"]
+exclude = ["web/", "tests/interop/mcp/node_modules/"]
 
 [[bin]]
 name = "owlspace-server"
@@ -24,6 +24,8 @@ base64 = "0.22.1"
 ring = "0.17.14"
 reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls", "stream"] }
 subtle = "2.6.1"
+rmcp = { version = "3.13.0", default-features = false, features = ["transport-streamable-http-server"] }
+http-body = "1"
 url = "2"
 axum = { version = "0.8.9", features = ["ws"] }
 futures-util = "0.3.32"
@@ -52,7 +54,10 @@ tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.22", features = ["env-filter", "fmt"] }
 pulldown-cmark = { version = "0.13", default-features = false }
 
+yaml_serde = "0.10"
+
 [dev-dependencies]
+rmcp = { version = "3.13.0", default-features = false, features = ["transport-streamable-http-client-reqwest"] }
 tempfile = "3"
 testcontainers = "0.28.0"
 tokio-tungstenite = { version = "0.29.0", default-features = false, features = ["connect"] }
