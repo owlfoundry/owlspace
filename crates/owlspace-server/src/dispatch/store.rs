@@ -34,6 +34,8 @@ pub(super) struct Delivery {
     pub authorizer_account_id: Option<Uuid>,
     pub authorizer_principal_id: Option<Uuid>,
     pub card_id: Option<Uuid>,
+    pub schedule_run_id: Option<Uuid>,
+    pub trigger_run_id: Option<Uuid>,
     pub board_id: Option<Uuid>,
     pub eligibility_generation: Option<i64>,
     pub channel_id: Option<Uuid>,
@@ -79,6 +81,9 @@ impl Delivery {
             } else {
                 self.updated_at
             })
+    }
+    pub fn automation(&self) -> bool {
+        self.purpose == "automation"
     }
     pub fn work(&self) -> bool {
         self.purpose == "work"
@@ -196,7 +201,7 @@ pub(super) async fn carrier(
     tx: &mut Transaction<'_, Postgres>,
     scope: WorkspaceScope,
     machine: Uuid,
-) -> Result<Option<Carrier>> {
+) -> sqlx::Result<Option<Carrier>> {
     carrier_query(tx, scope, machine, false).await
 }
 
@@ -206,7 +211,7 @@ pub(super) async fn carrier_for_commit(
     tx: &mut Transaction<'_, Postgres>,
     scope: WorkspaceScope,
     machine: Uuid,
-) -> Result<Option<Carrier>> {
+) -> sqlx::Result<Option<Carrier>> {
     carrier_query(tx, scope, machine, true).await
 }
 
@@ -215,7 +220,7 @@ async fn carrier_query(
     scope: WorkspaceScope,
     machine: Uuid,
     commit_fence: bool,
-) -> Result<Option<Carrier>> {
+) -> sqlx::Result<Option<Carrier>> {
     let mut query = sqlx::QueryBuilder::new("SELECT c.connection_epoch AS epoch,c.gateway_url FROM ws_connections c
         JOIN machines m ON (m.organization_id,m.id,m.credential_version)=(c.organization_id,c.machine_id,c.credential_version)
         JOIN machine_credentials mc ON (mc.organization_id,mc.machine_id,mc.credential_version)=(m.organization_id,m.id,m.credential_version)
@@ -229,13 +234,13 @@ async fn carrier_query(
     if commit_fence {
         query.push(" FOR SHARE OF c");
     }
-    Ok(query
+    query
         .build_query_as()
         .bind(scope.organization_id)
         .bind(scope.workspace_id)
         .bind(machine)
         .fetch_optional(&mut **tx)
-        .await?)
+        .await
 }
 
 pub(super) async fn check_carrier(
@@ -261,6 +266,22 @@ pub(super) async fn authority(
     d: &Delivery,
 ) -> Result<bool> {
     let authz = auth.authority().authorizer();
+    if d.automation() {
+        return match super::automation::authorize_target(
+            tx,
+            authz,
+            key.scope,
+            (d.authorizer_account_id, d.authorizer_principal_id),
+            d.target_agent_id,
+            d.card_id.is_some() || d.board_id.is_some(),
+        )
+        .await
+        {
+            Ok(()) => Ok(true),
+            Err(AuthorityError::Denied) => Ok(false),
+            Err(error) => Err(error.into()),
+        };
+    }
     let result = authorize_reservation(
         tx,
         authz,
@@ -378,6 +399,9 @@ pub(super) async fn anchor(
     d: &Delivery,
 ) -> Result<Option<AnchorState>> {
     let s = key.scope;
+    if d.automation() {
+        return super::automation::anchor(tx, key, d).await;
+    }
     if let Some(id) = d.card_id {
         let sql = format!("SELECT COALESCE(c.project_id,b.project_id,w.default_project_id) AS project,NULL::uuid AS dm_owner
             FROM cards c {} JOIN workspaces w ON (w.organization_id,w.id)=(c.organization_id,c.workspace_id)
@@ -492,6 +516,9 @@ pub(super) async fn terminal(
     .bind(reason)
     .execute(&mut **tx)
     .await?;
+    if state == "superseded" {
+        super::automation::settle_superseded_runs(tx, s).await?;
+    }
     super::unpark(&mut *tx, s).await?;
     Ok(())
 }

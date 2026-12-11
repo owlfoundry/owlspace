@@ -1,0 +1,950 @@
+use axum::{
+    http::{Method, StatusCode},
+    response::IntoResponse,
+};
+use owlspace_server::{
+    CORE_MIGRATOR,
+    auth::{AuthError, PatRequestSurface},
+    authority::{
+        Authority, AuthorityError, AuthorityFuture, AuthorityLimits, AutomationLimits, QuotaPolicy,
+        WorkspaceAction, WorkspaceScope,
+    },
+    automation::{
+        AutomationError, Caller, Revision, State, audit_circuit_pause,
+        calendar::{Calendar, Timing},
+        schedules::{ScheduleFields, Schedules},
+        triggers::{EVENT_TYPES, EventTriggerFields, EventTriggers},
+    },
+    kanban::Category,
+};
+use owlspace_types::{
+    TenancyMode,
+    automation::RunHistoryQuery,
+    fleet::{AgentCredentialIssued, DeliveryPurpose},
+};
+use serde_json::{Value, json};
+use sqlx::{PgConnection, PgPool, migrate::Migrator};
+use time::{Duration, OffsetDateTime, macros::datetime};
+use uuid::Uuid;
+
+use crate::{
+    common::{
+        self,
+        auth::{BROWSER, PASSWORD, call, expect, login},
+    },
+    kanban::{Fixture, fixture, human, server_fixture_with_quota},
+};
+
+struct Limits;
+
+impl QuotaPolicy for Limits {
+    fn limits<'a>(
+        &'a self,
+        _: &'a mut PgConnection,
+        _: Uuid,
+    ) -> AuthorityFuture<'a, AuthorityLimits> {
+        Box::pin(std::future::ready(Ok(AuthorityLimits::default())))
+    }
+
+    fn automation_limits<'a>(
+        &'a self,
+        _: &'a mut PgConnection,
+        _: WorkspaceScope,
+    ) -> AuthorityFuture<'a, AutomationLimits> {
+        Box::pin(std::future::ready(Ok(AutomationLimits {
+            max_active_schedules: Some(1),
+            min_schedule_interval_seconds: 120,
+            max_active_event_triggers: Some(1),
+            ..AutomationLimits::default()
+        })))
+    }
+
+    fn check_write_access<'a>(
+        &'a self,
+        db: &'a mut PgConnection,
+        org: Uuid,
+    ) -> AuthorityFuture<'a, ()> {
+        Box::pin(async move {
+            if sqlx::query_scalar("SELECT name = 'Suspended' FROM organizations WHERE id = $1")
+                .bind(org)
+                .fetch_one(db)
+                .await?
+            {
+                Err(AuthorityError::OrganizationSuspended)
+            } else {
+                Ok(())
+            }
+        })
+    }
+}
+
+fn definition(targets: impl Into<Vec<Uuid>>) -> ScheduleFields {
+    ScheduleFields {
+        name: "Periodic triage".into(),
+        timing: Timing::Interval {
+            interval_seconds: 120,
+        },
+        timezone: "UTC".into(),
+        prompt: "private schedule prompt".into(),
+        board_id: None,
+        card_id: None,
+        target_agent_ids: targets.into(),
+        failure_limit: 5,
+    }
+}
+
+fn trigger(targets: impl Into<Vec<Uuid>>) -> EventTriggerFields {
+    EventTriggerFields {
+        name: "Card triage".into(),
+        board_id: None,
+        event_type: "card.created".into(),
+        to_column_id: None,
+        instructions: "private trigger instructions".into(),
+        target_agent_ids: targets.into(),
+    }
+}
+
+async fn grant_machine(f: &Fixture, target: Uuid) {
+    sqlx::query("INSERT INTO group_machines (organization_id,workspace_id,group_id,machine_id)
+        SELECT a.organization_id,a.workspace_id,g.id,a.machine_id FROM agents a JOIN groups g USING (organization_id,workspace_id)
+        WHERE a.id=$1 AND g.name='default' ON CONFLICT DO NOTHING")
+        .bind(target).execute(&f.pool).await.unwrap();
+}
+
+async fn target(f: &Fixture) -> AgentCredentialIssued {
+    let agent = f.agent(DeliveryPurpose::Automation).await;
+    grant_machine(f, agent.agent_id).await;
+    agent
+}
+
+async fn issue_pat(f: &Fixture, scope: &str) -> String {
+    let (browser, _) = login(&f.app, "owner@example.test", PASSWORD).await;
+    expect(
+        call(
+            &f.app,
+            Method::POST,
+            &format!("{BROWSER}/auth/confirm-password"),
+            json!({"password": PASSWORD}),
+            Some(&browser),
+        )
+        .await,
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    let result = expect(call(&f.app, Method::POST, &format!("{BROWSER}/pats"), json!({"label": "Automation test", "surface":"all",
+        "organization_id": f.scope.organization_id, "workspaces":[{"workspace_id": f.scope.workspace_id,"scope":scope}]}), Some(&browser)).await,
+        StatusCode::CREATED).await;
+    result["token"].as_str().unwrap().to_owned()
+}
+
+#[tokio::test]
+async fn automation_admission_checks_pat_scope_viewer_and_live_agent_ceiling() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let f = fixture(url, pool).await;
+    let s = Schedules::new(&f.auth);
+    let flow = target(&f).await;
+    let fields = definition([flow.agent_id]);
+    let read = issue_pat(&f, "read").await;
+    let mut tx = f.auth.begin().await.unwrap();
+    let error = f
+        .auth
+        .authorize_pat(
+            &mut tx,
+            &read,
+            PatRequestSurface::Machine,
+            f.scope,
+            WorkspaceAction::AutomationWrite,
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        AuthError::Authority(AuthorityError::Denied)
+    ));
+    assert_eq!(error.into_response().status(), StatusCode::FORBIDDEN);
+    tx.rollback().await.unwrap();
+    assert!(matches!(
+        s.create(f.scope, Caller::Pat(&read), &fields, "read").await,
+        Err(AutomationError::Authority(AuthorityError::Denied))
+    ));
+    let write = issue_pat(&f, "write").await;
+    s.create(f.scope, Caller::Pat(&write), &fields, "write")
+        .await
+        .unwrap();
+    let (viewer, _) = f.person("viewer", Some("viewer")).await;
+    assert!(matches!(
+        s.create(f.scope, human(viewer), &fields, "viewer").await,
+        Err(AutomationError::Authority(AuthorityError::Denied))
+    ));
+
+    let acting = f.agent(DeliveryPurpose::Automation).await;
+    sqlx::query("UPDATE agents SET permissions = ARRAY['read','automation_write'] WHERE id = $1")
+        .bind(acting.agent_id)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    let caller = Caller::Agent(&acting.credential);
+    let revision = s.create(f.scope, caller, &fields, "agent").await.unwrap();
+    let (principal, details): (Uuid, Value) =
+        sqlx::query_as("SELECT actor_principal_id,details FROM audit_events WHERE target_id = $1")
+            .bind(revision.id)
+            .fetch_one(&f.pool)
+            .await
+            .unwrap();
+    assert_eq!(principal, acting.agent_id);
+    assert_eq!(details["principal_kind"], "agent");
+
+    let board = f.board("Agent-readable Board").await;
+    let anchored = ScheduleFields {
+        board_id: Some(board),
+        ..fields.clone()
+    };
+    s.create(f.scope, caller, &anchored, "agent-anchored")
+        .await
+        .unwrap();
+    sqlx::query("UPDATE agents SET permissions = ARRAY['automation_write'] WHERE id = $1")
+        .bind(acting.agent_id)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    assert!(matches!(
+        s.create(f.scope, caller, &anchored, "agent-no-read").await,
+        Err(AutomationError::NotFound)
+    ));
+
+    sqlx::query("DELETE FROM group_machines gm USING agents a WHERE a.id = $1 AND gm.machine_id = a.machine_id")
+        .bind(flow.agent_id).execute(&f.pool).await.unwrap();
+    assert!(matches!(
+        s.create(f.scope, caller, &fields, "dispatch").await,
+        Err(AutomationError::Authority(AuthorityError::Denied))
+    ));
+    grant_machine(&f, flow.agent_id).await;
+    sqlx::query("UPDATE organization_members SET role = 'viewer' WHERE account_id = $1")
+        .bind(f.owner)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    assert!(matches!(
+        s.create(f.scope, caller, &fields, "ceiling").await,
+        Err(AutomationError::Authority(AuthorityError::Denied))
+    ));
+}
+
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one fixture exercises the complete revision, quota and suspension lifecycle"
+)]
+async fn schedule_revisions_replay_original_result_and_mask_hidden_anchors() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let (f, _) = server_fixture_with_quota(url, pool, None, Limits).await;
+    let s = Schedules::new(&f.auth);
+    let caller = human(f.owner);
+    let first = target(&f).await.agent_id;
+    let second = target(&f).await.agent_id;
+    let fields = definition([second, first]);
+    let short = ScheduleFields {
+        timing: Timing::Interval {
+            interval_seconds: 119,
+        },
+        ..fields.clone()
+    };
+    assert!(matches!(
+        s.create(f.scope, caller, &short, "minimum").await,
+        Err(AutomationError::Calendar(_))
+    ));
+    let (a, b) = tokio::join!(
+        s.create(f.scope, caller, &fields, "create"),
+        s.create(f.scope, caller, &fields, "create")
+    );
+    let created = a.unwrap();
+    assert_eq!(created, b.unwrap());
+    assert_eq!(created.revision, 1);
+    assert_eq!(s.list(f.scope, caller).await.unwrap().len(), 1);
+    let row = s.get(f.scope, caller, created.id).await.unwrap();
+    assert_eq!(row.target_agent_ids, vec![second, first]);
+    assert_eq!(
+        row.next_run_at.unwrap() - row.interval_origin.unwrap(),
+        Duration::seconds(120)
+    );
+    assert!(matches!(
+        s.create(f.scope, caller, &fields, "at-cap").await,
+        Err(AutomationError::QuotaExceeded { .. })
+    ));
+    let changed = ScheduleFields {
+        name: "Renamed".into(),
+        ..fields.clone()
+    };
+    let updated = s
+        .update(f.scope, caller, created, &changed, "update")
+        .await
+        .unwrap();
+    assert_eq!(
+        s.create(f.scope, caller, &fields, "create").await.unwrap(),
+        created
+    );
+    assert!(matches!(
+        s.update(f.scope, caller, created, &changed, "stale").await,
+        Err(AutomationError::Revision { current: 2 })
+    ));
+    assert!(matches!(
+        s.create(f.scope, caller, &changed, "create").await,
+        Err(AutomationError::Authority(
+            AuthorityError::IdempotencyConflict
+        ))
+    ));
+    let paused = s.pause(f.scope, caller, updated, "pause").await.unwrap();
+    assert!(
+        s.get(f.scope, caller, paused.id)
+            .await
+            .unwrap()
+            .next_run_at
+            .is_none()
+    );
+    let other = s.create(f.scope, caller, &fields, "other").await.unwrap();
+    assert!(matches!(
+        s.resume(f.scope, caller, paused, "resume-at-cap").await,
+        Err(AutomationError::QuotaExceeded { .. })
+    ));
+    s.delete(f.scope, caller, other, "delete-other")
+        .await
+        .unwrap();
+    let resumed = s.resume(f.scope, caller, paused, "resume").await.unwrap();
+    let row = s.get(f.scope, caller, paused.id).await.unwrap();
+    assert_eq!(row.interval_origin, Some(row.updated_at));
+
+    let archived = f.board("Archived").await;
+    sqlx::query("UPDATE boards SET archived_at = clock_timestamp() WHERE id = $1")
+        .bind(archived)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE organizations SET name = 'Suspended' WHERE id = $1")
+        .bind(f.scope.organization_id)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    for board in [archived, Uuid::new_v4()] {
+        let hidden = ScheduleFields {
+            board_id: Some(board),
+            ..fields.clone()
+        };
+        assert!(matches!(
+            s.create(f.scope, caller, &hidden, "hidden").await,
+            Err(AutomationError::NotFound)
+        ));
+        assert!(matches!(
+            s.update(f.scope, caller, created, &hidden, "hidden").await,
+            Err(AutomationError::NotFound)
+        ));
+    }
+    assert!(matches!(
+        s.create(f.scope, caller, &fields, "suspended").await,
+        Err(AutomationError::Authority(
+            AuthorityError::OrganizationSuspended
+        ))
+    ));
+    assert!(matches!(
+        s.update(f.scope, caller, resumed, &fields, "suspended")
+            .await,
+        Err(AutomationError::Authority(
+            AuthorityError::OrganizationSuspended
+        ))
+    ));
+    assert!(matches!(
+        s.pause(f.scope, caller, resumed, "suspended").await,
+        Err(AutomationError::Authority(
+            AuthorityError::OrganizationSuspended
+        ))
+    ));
+    assert!(matches!(
+        s.resume(f.scope, caller, resumed, "suspended").await,
+        Err(AutomationError::Authority(
+            AuthorityError::OrganizationSuspended
+        ))
+    ));
+    let deleted = s.delete(f.scope, caller, resumed, "delete").await.unwrap();
+    assert_eq!(
+        s.delete(f.scope, caller, resumed, "delete").await.unwrap(),
+        deleted
+    );
+    assert!(matches!(
+        s.get(f.scope, caller, deleted.id).await,
+        Err(AutomationError::NotFound)
+    ));
+
+    let audits: Vec<(String, Value)> = sqlx::query_as("SELECT operation,details FROM audit_events WHERE target_id=$1 ORDER BY (details->>'revision')::bigint")
+        .bind(created.id).fetch_all(&f.pool).await.unwrap();
+    assert_eq!(
+        audits.iter().map(|(op, _)| op.as_str()).collect::<Vec<_>>(),
+        [
+            "schedule.create",
+            "schedule.update",
+            "schedule.pause",
+            "schedule.resume",
+            "schedule.delete"
+        ]
+    );
+    for (i, (_, details)) in audits.iter().enumerate() {
+        assert_eq!(details["principal_kind"], "member");
+        assert_eq!(details["revision"], i + 1);
+        assert!(details["changed_fields"].is_array());
+        assert!(!details.to_string().contains(&fields.prompt));
+    }
+    let replay: Vec<Value> = sqlx::query_scalar(
+        "SELECT payload FROM workspace_events WHERE resource_id = $1 ORDER BY seq",
+    )
+    .bind(created.id)
+    .fetch_all(&f.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        replay,
+        audits
+            .into_iter()
+            .map(|(_, details)| details)
+            .collect::<Vec<_>>()
+    );
+}
+
+#[tokio::test]
+async fn trigger_filters_caps_and_lifecycle_are_scoped() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let (f, _) = server_fixture_with_quota(url, pool, None, Limits).await;
+    let t = EventTriggers::new(&f.auth);
+    let caller = human(f.owner);
+    let agent = target(&f).await.agent_id;
+    let board = f.board("Source").await;
+    let other = f.board("Other").await;
+    let column = f.location(board, Category::Ready).await.column.id;
+    let base = EventTriggerFields {
+        board_id: Some(board),
+        event_type: "card.moved".into(),
+        to_column_id: Some(column),
+        ..trigger([agent])
+    };
+    for invalid in ["card.assigned", "agent.created"] {
+        let fields = EventTriggerFields {
+            event_type: invalid.into(),
+            ..trigger([agent])
+        };
+        assert!(matches!(
+            t.create(f.scope, caller, &fields, "invalid").await,
+            Err(AutomationError::Invalid(_))
+        ));
+    }
+    let mismatched = EventTriggerFields {
+        board_id: Some(other),
+        ..base.clone()
+    };
+    assert!(matches!(
+        t.create(f.scope, caller, &mismatched, "other-column").await,
+        Err(AutomationError::NotFound)
+    ));
+    let first = t.create(f.scope, caller, &base, "first").await.unwrap();
+    assert_eq!(
+        t.get(f.scope, caller, first.id).await.unwrap().to_column_id,
+        Some(column)
+    );
+    assert!(matches!(
+        t.create(f.scope, caller, &base, "at-cap").await,
+        Err(AutomationError::QuotaExceeded { .. })
+    ));
+    let mut last = first;
+    for event in EVENT_TYPES {
+        let fields = EventTriggerFields {
+            event_type: event.into(),
+            ..trigger([agent])
+        };
+        last = t
+            .update(f.scope, caller, last, &fields, event)
+            .await
+            .unwrap();
+    }
+    let paused = t.pause(f.scope, caller, last, "pause").await.unwrap();
+    assert_eq!(
+        t.list(f.scope, caller).await.unwrap()[0].state,
+        State::Paused
+    );
+    let resumed = t.resume(f.scope, caller, paused, "resume").await.unwrap();
+    t.delete(f.scope, caller, resumed, "delete").await.unwrap();
+    assert!(t.list(f.scope, caller).await.unwrap().is_empty());
+    let checks: (i64, bool) = sqlx::query_as("SELECT count(*),bool_and(details ?& ARRAY['principal_kind','revision','changed_fields']
+        AND details::text NOT LIKE '%private trigger instructions%') FROM audit_events WHERE target_id=$1")
+        .bind(first.id).fetch_one(&f.pool).await.unwrap();
+    assert_eq!(checks, (11, true));
+}
+
+#[tokio::test]
+async fn once_and_cron_deadlines_use_the_calendar_at_the_storage_boundary() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let (f, _) = server_fixture_with_quota(url, pool, None, Limits).await;
+    let service = Schedules::new(&f.auth);
+    let caller = human(f.owner);
+    let agent = target(&f).await.agent_id;
+    let when = datetime!(2000-01-01 12:30:00.123456999 UTC);
+    let fields = ScheduleFields {
+        timing: Timing::Once { once_at: when },
+        ..definition([agent])
+    };
+    let created = service
+        .create(f.scope, caller, &fields, "once")
+        .await
+        .unwrap();
+    let stored = service.get(f.scope, caller, created.id).await.unwrap();
+    assert_eq!(
+        stored.next_run_at,
+        Some(datetime!(2000-01-01 12:30:00.123456 UTC))
+    );
+    let paused = service
+        .pause(f.scope, caller, created, "paused")
+        .await
+        .unwrap();
+    let resumed = service
+        .resume(f.scope, caller, paused, "resumed")
+        .await
+        .unwrap();
+    let stored = service.get(f.scope, caller, resumed.id).await.unwrap();
+    assert_eq!(stored.next_run_at, Some(stored.updated_at));
+    sqlx::query("UPDATE schedules SET state = 'completed',next_run_at = NULL WHERE id = $1")
+        .bind(resumed.id)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    assert!(matches!(
+        service.resume(f.scope, caller, resumed, "completed").await,
+        Err(AutomationError::Invalid(_))
+    ));
+
+    let fields = ScheduleFields {
+        timing: Timing::Cron {
+            cron_expr: "* * * * *".into(),
+        },
+        timezone: "America/New_York".into(),
+        ..fields
+    };
+    let created = service
+        .create(f.scope, caller, &fields, "cron")
+        .await
+        .unwrap();
+    let stored = service.get(f.scope, caller, created.id).await.unwrap();
+    let limits = f
+        .auth
+        .authority()
+        .automation_limits(&mut f.pool.acquire().await.unwrap(), f.scope)
+        .await
+        .unwrap();
+    let calendar = Calendar::new(
+        &fields.timing,
+        &stored.timezone,
+        limits.min_schedule_interval_seconds,
+    )
+    .unwrap();
+    let slot = stored.next_run_at.unwrap();
+    assert_eq!(calendar.next_on_enable(stored.created_at).unwrap(), slot);
+    assert_eq!(
+        calendar
+            .next_after_due(slot, slot, None, limits.min_schedule_interval_seconds)
+            .unwrap(),
+        Some(slot + Duration::minutes(2))
+    );
+    for (expression, after, next) in [
+        (
+            "30 2 * * *",
+            datetime!(2026-03-08 06:59:59 UTC),
+            datetime!(2026-03-08 07:00 UTC),
+        ),
+        (
+            "30 1 * * *",
+            datetime!(2026-11-01 06:15 UTC),
+            datetime!(2026-11-02 06:30 UTC),
+        ),
+    ] {
+        let timing = Timing::Cron {
+            cron_expr: expression.into(),
+        };
+        let calendar = Calendar::new(&timing, &stored.timezone, 120).unwrap();
+        assert_eq!(calendar.next_on_enable(after).unwrap(), next);
+    }
+}
+
+struct Legacy {
+    scope: WorkspaceScope,
+    owner: Uuid,
+    machine: Uuid,
+    agent: Uuid,
+    board: Uuid,
+    card: Uuid,
+}
+
+async fn seed_pre_automation(pool: &PgPool) -> Legacy {
+    let [owner, machine, agent, board, column, card] = [(); 6].map(|()| Uuid::new_v4());
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query("INSERT INTO accounts (id,display_name) VALUES ($1,'Owner')")
+        .bind(owner)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let org = Authority::new(TenancyMode::SingleOrganization)
+        .bootstrap_single(&mut tx, owner, "Upgrade fixture")
+        .await
+        .unwrap();
+    let scope = WorkspaceScope {
+        organization_id: org.organization_id,
+        workspace_id: org.default_workspace_id,
+    };
+    sqlx::query("INSERT INTO machines (organization_id,id,owner_account_id,installation_id,kind,name) VALUES ($1,$2,$3,$2,'managed_service','Worker')")
+        .bind(scope.organization_id).bind(machine).bind(owner).execute(&mut *tx).await.unwrap();
+    sqlx::query("INSERT INTO workspace_machines (organization_id,workspace_id,machine_id) VALUES ($1,$2,$3)")
+        .bind(scope.organization_id).bind(scope.workspace_id).bind(machine).execute(&mut *tx).await.unwrap();
+    sqlx::query("INSERT INTO agents (organization_id,workspace_id,id,machine_id,owner_account_id,name,delivery_purposes,permissions)
+        VALUES ($1,$2,$3,$4,$5,'Worker',ARRAY['work','attention','automation'],ARRAY['read','write'])")
+        .bind(scope.organization_id).bind(scope.workspace_id).bind(agent).bind(machine).bind(owner).execute(&mut *tx).await.unwrap();
+    sqlx::query("INSERT INTO principals (organization_id,workspace_id,id,kind,agent_id) VALUES ($1,$2,$3,'agent',$3)")
+        .bind(scope.organization_id).bind(scope.workspace_id).bind(agent).execute(&mut *tx).await.unwrap();
+    sqlx::query(
+        "INSERT INTO boards (organization_id,workspace_id,id,name) VALUES ($1,$2,$3,'Work')",
+    )
+    .bind(scope.organization_id)
+    .bind(scope.workspace_id)
+    .bind(board)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO columns (organization_id,workspace_id,board_id,id,name,category,position) VALUES ($1,$2,$3,$4,'Ready','ready',0)")
+        .bind(scope.organization_id).bind(scope.workspace_id).bind(board).bind(column).execute(&mut *tx).await.unwrap();
+    sqlx::query("INSERT INTO cards (organization_id,workspace_id,id,board_id,column_id,card_number,title,position) VALUES ($1,$2,$3,$4,$5,1,'Work',0)")
+        .bind(scope.organization_id).bind(scope.workspace_id).bind(card).bind(board).bind(column).execute(&mut *tx).await.unwrap();
+    sqlx::query("INSERT INTO deliveries (organization_id,workspace_id,id,machine_id,target_agent_id,purpose,input_kind,actor_kind,
+        actor_account_id,authorizer_account_id,correlation_id,card_id,board_id,eligibility_generation,route_mode,state)
+        SELECT $1,$2,gen_random_uuid(),$3,$4,d.purpose,d.input_kind,'member',$5,$6,$7,$8,$9,d.generation,'managed','pending'
+        FROM (VALUES ('work','work',1),('attention','explicit_mention',NULL)) d(purpose,input_kind,generation)")
+        .bind(scope.organization_id).bind(scope.workspace_id).bind(machine).bind(agent).bind(owner).bind(owner)
+        .bind(Uuid::new_v4()).bind(card).bind(board).execute(&mut *tx).await.unwrap();
+    tx.commit().await.unwrap();
+    Legacy {
+        scope,
+        owner,
+        machine,
+        agent,
+        board,
+        card,
+    }
+}
+
+fn constraint(error: &sqlx::Error, name: &str) {
+    let database = error.as_database_error().unwrap();
+    assert_eq!(database.code().as_deref(), Some("23514"));
+    assert_eq!(database.constraint(), Some(name), "{error}");
+}
+
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "the old rows and new constraints must be checked in the same forward-upgraded database"
+)]
+async fn pg17_upgrade_preserves_deliveries_and_fences_automation_shape() {
+    let Some((_db, _, pool)) = common::postgres_empty().await else {
+        return;
+    };
+    let version: String = sqlx::query_scalar("SHOW server_version_num")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert!(version.starts_with("17"), "{version}");
+    Migrator::with_migrations(CORE_MIGRATOR.iter().take(8).cloned().collect::<Vec<_>>())
+        .run(&pool)
+        .await
+        .unwrap();
+    let old = seed_pre_automation(&pool).await;
+    CORE_MIGRATOR.run(&pool).await.unwrap();
+    let kinds: Vec<(String, String)> =
+        sqlx::query_as("SELECT purpose,input_kind FROM deliveries ORDER BY purpose")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        kinds,
+        vec![
+            ("attention".into(), "explicit_mention".into()),
+            ("work".into(), "work".into())
+        ]
+    );
+    let scheduled = Uuid::new_v4();
+    let run = Uuid::new_v4();
+    sqlx::query("INSERT INTO schedules (organization_id,workspace_id,id,name,state,kind,once_at,timezone,prompt,authorizer_account_id)
+        VALUES ($1,$2,$3,'Test','paused','once',clock_timestamp(),'UTC','test',$4)")
+        .bind(old.scope.organization_id).bind(old.scope.workspace_id).bind(scheduled).bind(old.owner).execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO schedule_runs (organization_id,workspace_id,id,schedule_id,schedule_revision,scheduled_for,state,prompt,authorizer_account_id,correlation_id)
+        VALUES ($1,$2,$3,$4,1,clock_timestamp(),'pending','test',$5,$3)")
+        .bind(old.scope.organization_id).bind(old.scope.workspace_id).bind(run).bind(scheduled).bind(old.owner).execute(&pool).await.unwrap();
+    let delivery = sqlx::query("INSERT INTO deliveries (organization_id,workspace_id,id,machine_id,target_agent_id,purpose,input_kind,actor_kind,
+        authorizer_account_id,correlation_id,route_mode,state,schedule_run_id,board_id,card_id)
+        VALUES ($1,$2,$3,$4,$5,'automation','automation','system',$6,$3,'managed','pending',$7,$8,$9)")
+        .bind(old.scope.organization_id).bind(old.scope.workspace_id).bind(Uuid::new_v4()).bind(old.machine).bind(old.agent).bind(old.owner)
+        .bind(run).bind(old.board).bind(old.card).execute(&pool).await.unwrap();
+    assert_eq!(delivery.rows_affected(), 1);
+    for (statement, expected) in [
+        (
+            "UPDATE deliveries SET schedule_run_id = NULL WHERE purpose = 'automation'",
+            "deliveries_anchor_check",
+        ),
+        (
+            "UPDATE deliveries SET input_kind = 'ambient' WHERE purpose = 'automation'",
+            "deliveries_automation_input_check",
+        ),
+        (
+            "UPDATE deliveries SET eligibility_generation = 1 WHERE purpose = 'automation'",
+            "deliveries_anchor_check",
+        ),
+        (
+            "UPDATE deliveries SET board_id = NULL WHERE purpose = 'automation'",
+            "deliveries_anchor_check",
+        ),
+        (
+            "UPDATE deliveries SET input_kind = 'automation' WHERE purpose = 'attention'",
+            "deliveries_automation_input_check",
+        ),
+    ] {
+        constraint(
+            &sqlx::query(sqlx::AssertSqlSafe(statement))
+                .execute(&pool)
+                .await
+                .unwrap_err(),
+            expected,
+        );
+    }
+    constraint(
+        &sqlx::query("UPDATE deliveries SET schedule_run_id = $1 WHERE purpose = 'work'")
+            .bind(run)
+            .execute(&pool)
+            .await
+            .unwrap_err(),
+        "deliveries_anchor_check",
+    );
+    let id = audit_circuit_pause(
+        &mut pool.acquire().await.unwrap(),
+        old.scope,
+        Revision {
+            id: scheduled,
+            revision: 2,
+        },
+        run,
+    )
+    .await
+    .unwrap();
+    let details: Value = sqlx::query_scalar("SELECT details FROM audit_events WHERE id = $1 AND actor_account_id IS NULL AND actor_principal_id IS NULL")
+        .bind(id).fetch_one(&pool).await.unwrap();
+    assert_eq!(details["principal_kind"], "system");
+    assert_eq!(details["cause_run_id"], run.to_string());
+    for statement in [
+        "UPDATE audit_events SET operation = 'schedule.pause' WHERE id = $1",
+        "UPDATE audit_events a SET actor_account_id = (SELECT om.account_id FROM organization_members om WHERE om.organization_id = a.organization_id LIMIT 1) WHERE id = $1",
+    ] {
+        constraint(
+            &sqlx::query(sqlx::AssertSqlSafe(statement))
+                .bind(id)
+                .execute(&pool)
+                .await
+                .unwrap_err(),
+            "audit_events_actor_check",
+        );
+    }
+}
+
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one scenario compares claimed, receipted, and selection-pending rows across mutations"
+)]
+async fn configuration_mutation_supersedes_only_unclaimed_runs_and_releases_event_pin() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let f = fixture(url, pool).await;
+    let schedules = Schedules::new(&f.auth);
+    let triggers = EventTriggers::new(&f.auth);
+    let caller = human(f.owner);
+    let agent = target(&f).await.agent_id;
+    let schedule = schedules
+        .create(f.scope, caller, &definition([agent]), "schedule")
+        .await
+        .unwrap();
+    let trigger = triggers
+        .create(f.scope, caller, &trigger([agent]), "trigger")
+        .await
+        .unwrap();
+    let mut run_ids = Vec::new();
+    for (i, (run_state, delivery_state)) in [("pending", "receipted"), ("running", "claimed")]
+        .into_iter()
+        .enumerate()
+    {
+        let run = Uuid::new_v4();
+        let scheduled_for =
+            OffsetDateTime::UNIX_EPOCH + Duration::seconds(i64::try_from(i).unwrap());
+        run_ids.push(run);
+        sqlx::query("INSERT INTO schedule_runs (organization_id,workspace_id,id,schedule_id,schedule_revision,scheduled_for,state,
+            selected_agent_id,prompt,authorizer_account_id,correlation_id,retry_at) VALUES ($1,$2,$3,$4,1,$5,$6,$7,'snapshot',$8,$3,$5)")
+            .bind(f.scope.organization_id).bind(f.scope.workspace_id).bind(run).bind(schedule.id).bind(scheduled_for).bind(run_state)
+            .bind(agent).bind(f.owner).execute(&f.pool).await.unwrap();
+        sqlx::query("INSERT INTO deliveries (organization_id,workspace_id,id,machine_id,target_agent_id,purpose,input_kind,
+            actor_kind,authorizer_account_id,correlation_id,route_mode,state,schedule_run_id,claim_by,lease_until)
+            SELECT $1,$2,$3,machine_id,id,'automation','automation','system',$4,$3,'managed',$5,$6,clock_timestamp(),clock_timestamp()
+            FROM agents WHERE id = $7")
+            .bind(f.scope.organization_id).bind(f.scope.workspace_id).bind(Uuid::new_v4()).bind(f.owner).bind(delivery_state).bind(run).bind(agent)
+            .execute(&f.pool).await.unwrap();
+    }
+    let event: Uuid =
+        sqlx::query_scalar("SELECT event_id FROM workspace_events WHERE resource_id=$1")
+            .bind(trigger.id)
+            .fetch_one(&f.pool)
+            .await
+            .unwrap();
+    let run = Uuid::new_v4();
+    sqlx::query("INSERT INTO trigger_runs (organization_id,workspace_id,id,trigger_id,trigger_revision,source_event_id,live_event_id,
+        source_event_type,source_event_payload,source_actor_kind,source_actor_account_id,state,instructions,authorizer_account_id,correlation_id,retry_at)
+        VALUES ($1,$2,$3,$4,1,$5,$5,'card.created','{}','member',$6,'pending_selection','snapshot',$6,$3,clock_timestamp())")
+        .bind(f.scope.organization_id).bind(f.scope.workspace_id).bind(run).bind(trigger.id).bind(event).bind(f.owner).execute(&f.pool).await.unwrap();
+    let error = sqlx::query("DELETE FROM workspace_events WHERE event_id=$1")
+        .bind(event)
+        .execute(&f.pool)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error.as_database_error().unwrap().code().as_deref(),
+        Some("23503")
+    );
+    triggers
+        .pause(f.scope, caller, trigger, "pause")
+        .await
+        .unwrap();
+    let row = triggers
+        .get_run(f.scope, caller, trigger.id, run)
+        .await
+        .unwrap();
+    assert_eq!(row.state, "superseded");
+    assert!(row.retry_at.is_none() && row.terminal_at.is_some());
+    sqlx::query("DELETE FROM workspace_events WHERE event_id=$1")
+        .bind(event)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        triggers
+            .list_runs(f.scope, caller, trigger.id, &RunHistoryQuery::default())
+            .await
+            .unwrap()
+            .runs
+            .len(),
+        1
+    );
+
+    schedules
+        .delete(f.scope, caller, schedule, "delete")
+        .await
+        .unwrap();
+    let rows = schedules
+        .list_runs(f.scope, caller, schedule.id, &RunHistoryQuery::default())
+        .await
+        .unwrap();
+    assert_eq!(
+        rows.runs
+            .iter()
+            .map(|row| row.state.as_str())
+            .collect::<Vec<_>>(),
+        ["running", "superseded"]
+    );
+    let superseded = schedules
+        .get_run(f.scope, caller, schedule.id, run_ids[0])
+        .await
+        .unwrap();
+    assert!(superseded.retry_at.is_none() && superseded.terminal_at.is_some());
+    let delivery: (String, bool) = sqlx::query_as(
+        "SELECT state,num_nonnulls(retry_at,claim_by,attempt_lease_until,lease_until)=0
+        FROM deliveries WHERE schedule_run_id=$1",
+    )
+    .bind(run_ids[0])
+    .fetch_one(&f.pool)
+    .await
+    .unwrap();
+    assert_eq!(delivery, ("superseded".into(), true));
+}
+
+mod firing;
+
+mod http;
+mod lifecycle;
+
+async fn seed_expired_history(
+    f: &Fixture,
+    scope: WorkspaceScope,
+    schedule_age: i64,
+    trigger_age: i64,
+) -> (Uuid, Uuid) {
+    let (schedule, trigger, scheduled, triggered) = (
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+    );
+    let mut tx = f.auth.begin().await.unwrap();
+    sqlx::query("INSERT INTO schedules (organization_id,workspace_id,id,name,state,kind,once_at,timezone,prompt,authorizer_account_id)
+        VALUES ($1,$2,$3,'Completed','completed','once',statement_timestamp(),'UTC','Prompt',$4)")
+        .bind(scope.organization_id).bind(scope.workspace_id).bind(schedule).bind(f.owner).execute(&mut *tx).await.unwrap();
+    sqlx::query("INSERT INTO event_triggers (organization_id,workspace_id,id,name,state,event_type,instructions,authorizer_account_id)
+        VALUES ($1,$2,$3,'Paused','paused','card.created','Prompt',$4)")
+        .bind(scope.organization_id).bind(scope.workspace_id).bind(trigger).bind(f.owner).execute(&mut *tx).await.unwrap();
+    sqlx::query("INSERT INTO schedule_runs (organization_id,workspace_id,id,schedule_id,schedule_revision,scheduled_for,state,prompt,authorizer_account_id,correlation_id,terminal_at)
+        VALUES ($1,$2,$3,$4,1,statement_timestamp(),'succeeded','Prompt',$5,$3,statement_timestamp()-$6 * interval '1 day')")
+        .bind(scope.organization_id).bind(scope.workspace_id).bind(scheduled).bind(schedule).bind(f.owner).bind(schedule_age).execute(&mut *tx).await.unwrap();
+    sqlx::query("INSERT INTO trigger_runs (organization_id,workspace_id,id,trigger_id,trigger_revision,source_event_id,source_event_type,source_event_payload,
+        source_actor_kind,state,instructions,authorizer_account_id,correlation_id,terminal_at)
+        VALUES ($1,$2,$3,$4,1,gen_random_uuid(),'card.created','{}','system','succeeded','Prompt',$5,$3,statement_timestamp()-$6 * interval '1 day')")
+        .bind(scope.organization_id).bind(scope.workspace_id).bind(triggered).bind(trigger).bind(f.owner).bind(trigger_age).execute(&mut *tx).await.unwrap();
+    tx.commit().await.unwrap();
+    (scheduled, triggered)
+}
+
+#[tokio::test]
+async fn maintenance_prunes_oldest_terminal_runs_across_workspaces_and_types() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let f = fixture(url, pool).await;
+    let Caller::Human(owner) = human(f.owner) else {
+        unreachable!()
+    };
+    let mut tx = f.auth.begin().await.unwrap();
+    let other = f
+        .auth
+        .authority()
+        .create_workspace(
+            &mut tx,
+            owner,
+            f.scope.organization_id,
+            "Other automation history",
+            owlspace_server::authority::DefaultAccess::Write,
+        )
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let (schedule_a, trigger_a) = seed_expired_history(&f, f.scope, 33, 31).await;
+    let (schedule_b, trigger_b) = seed_expired_history(&f, other, 32, 34).await;
+    let order = [trigger_b, schedule_a, schedule_b, trigger_a];
+    for index in 0..order.len() {
+        f.jobs.run_maintenance(Some(1)).await.unwrap();
+        let remaining: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM (
+            SELECT id, terminal_at FROM schedule_runs UNION ALL SELECT id, terminal_at FROM trigger_runs
+            ) runs ORDER BY terminal_at")
+            .fetch_all(&f.pool).await.unwrap();
+        assert_eq!(remaining, order[index + 1..]);
+    }
+}

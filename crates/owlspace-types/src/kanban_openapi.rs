@@ -249,5 +249,5 @@ pub(crate) mod machine {
     );
 
     endpoint!(agent_notify, post "/notify", (("agent_bearer" = [])), (("Idempotency-Key" = String, Header)),
-        ((status = 200, body = dto::NotifyResponse), (status = 429, body = AuthFailure), (status = "default", body = AuthFailure)), request_body (content = dto::NotifyRequest));
+        ((status = 200, body = dto::NotifyResponse), (status = 409, body = AuthFailure), (status = 429, body = AuthFailure), (status = "default", body = AuthFailure)), request_body (content = dto::NotifyRequest));
 }

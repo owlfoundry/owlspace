@@ -26,6 +26,7 @@ use crate::{
 };
 
 mod attachments;
+mod automation;
 mod organization;
 pub(super) mod read;
 mod views;
@@ -60,6 +61,7 @@ pub(super) fn routes(
         )
         .route("/cards", get(read::cards))
         .route("/cards/{card}", get(read::card).patch(write::update_card))
+        .merge(automation::routes())
         .merge(organization::routes(surface))
         .merge(views::routes(surface))
         .route("/cards/{card}/moves", post(write::move_card))
@@ -115,6 +117,9 @@ pub(super) fn routes(
 struct RoutePath {
     org: Uuid,
     workspace: Uuid,
+    schedule: Option<Uuid>,
+    trigger: Option<Uuid>,
+    run: Option<Uuid>,
     board: Option<Uuid>,
     column: Option<Uuid>,
     card: Option<String>,

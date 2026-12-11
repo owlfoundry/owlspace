@@ -1,5 +1,6 @@
 //! Durable admission for work and attention. Transport drains committed reservations separately.
 
+pub(crate) mod automation;
 mod drain;
 mod guard;
 mod input;
@@ -9,7 +10,10 @@ mod status;
 mod store;
 pub use drain::DrainWorker;
 pub(crate) use drain::run;
-pub use input::{CardInput, ChannelInput, ChannelMessage, DeliveryInput, SourceInput};
+pub use input::{
+    AutomationInput, CardInput, ChannelInput, ChannelMessage, DeliveryInput, SourceInput,
+};
+pub(crate) use lifecycle::RunAnchor;
 pub use lifecycle::{
     AttemptFence, AttentionBlocker, CarrierFence, Claim, ClaimFence, Completion, CompletionOutcome,
     DeliveryError, Dispatch, HeldClaim, Reconciliation, Refusal, TransportDisposition,
@@ -56,7 +60,7 @@ impl ObserverEffects {
         }
     }
 
-    fn wake(&mut self, time: OffsetDateTime) {
+    pub(crate) fn wake(&mut self, time: OffsetDateTime) {
         self.next_wake_at = Some(self.next_wake_at.map_or(time, |prior| prior.min(time)));
     }
 }
@@ -83,7 +87,7 @@ pub enum Initiator {
 }
 
 impl Initiator {
-    fn fields(self) -> (&'static str, Option<Uuid>, Option<Uuid>) {
+    pub(crate) fn fields(self) -> (&'static str, Option<Uuid>, Option<Uuid>) {
         match self {
             Self::Human { account, principal } => {
                 ("member", principal.is_none().then_some(account), principal)
@@ -415,7 +419,7 @@ async fn authorize_reservation(
     Ok(target)
 }
 
-fn human(account_id: Uuid) -> HumanCaller {
+pub(crate) fn human(account_id: Uuid) -> HumanCaller {
     HumanCaller {
         account_id,
         step_up: StepUp::Absent,
@@ -473,12 +477,15 @@ pub(crate) async fn supersede_revoked(
     scope: WorkspaceScope,
     agents: &[Uuid],
 ) -> Result<(), sqlx::Error> {
-    sqlx::query("UPDATE deliveries SET state='superseded',reason='agent_revoked',retry_at=NULL,claim_by=NULL,
+    let result = sqlx::query("UPDATE deliveries SET state='superseded',reason='agent_revoked',retry_at=NULL,claim_by=NULL,
         attempt_lease_until=NULL,lease_until=NULL,task_status='superseded',task_observed_at=clock_timestamp(),
         status_dirty_generation=status_dirty_generation+1,status_dirty_at=clock_timestamp(),updated_at=clock_timestamp()
         WHERE (organization_id,workspace_id)=($1,$2) AND (target_agent_id=ANY($3) OR authorizer_principal_id=ANY($3))
         AND state IN ('pending','offered','receipted','claimed','parked')")
         .bind(scope.organization_id).bind(scope.workspace_id).bind(agents).execute(&mut *db).await?;
+    if result.rows_affected() > 0 {
+        automation::settle_superseded_runs(db, scope).await?;
+    }
     unpark(db, scope).await?;
     Ok(())
 }
@@ -499,8 +506,10 @@ pub(crate) async fn supersede_unauthorized(
         authorizer_account_id: Option<Uuid>,
         authorizer_principal_id: Option<Uuid>,
         purpose: String,
+        anchored: bool,
     }
-    let candidates: Vec<Admission> = sqlx::query_as("SELECT d.id,d.target_agent_id,d.authorizer_account_id,d.authorizer_principal_id,d.purpose
+    let candidates: Vec<Admission> = sqlx::query_as("SELECT d.id,d.target_agent_id,d.authorizer_account_id,d.authorizer_principal_id,d.purpose,
+        (d.card_id IS NOT NULL OR d.board_id IS NOT NULL) AS anchored
         FROM deliveries d JOIN agents a ON (a.organization_id,a.workspace_id,a.id)=(d.organization_id,d.workspace_id,d.target_agent_id)
         LEFT JOIN agents actor ON (actor.organization_id,actor.workspace_id,actor.id)=(d.organization_id,d.workspace_id,d.authorizer_principal_id)
         LEFT JOIN principals p ON (p.organization_id,p.workspace_id,p.id)=(d.organization_id,d.workspace_id,d.authorizer_principal_id)
@@ -515,9 +524,23 @@ pub(crate) async fn supersede_unauthorized(
             account: d.authorizer_account_id,
             principal: d.authorizer_principal_id,
         };
-        match authorize_reservation(tx, authz, scope, identity, d.target_agent_id, &d.purpose).await
-        {
-            Ok(_) => (),
+        let admitted = if d.purpose == "automation" {
+            automation::authorize_target(
+                tx,
+                authz,
+                scope,
+                (identity.account, identity.principal),
+                d.target_agent_id,
+                d.anchored,
+            )
+            .await
+        } else {
+            authorize_reservation(tx, authz, scope, identity, d.target_agent_id, &d.purpose)
+                .await
+                .map(|_| ())
+        };
+        match admitted {
+            Ok(()) => (),
             Err(AuthorityError::Denied) => revoked.push(d.id),
             Err(error) => return Err(error),
         }
@@ -528,6 +551,7 @@ pub(crate) async fn supersede_unauthorized(
         status_dirty_generation=status_dirty_generation+1,status_dirty_at=clock_timestamp(),updated_at=clock_timestamp()
             WHERE (organization_id,workspace_id)=($1,$2) AND id=ANY($3)")
             .bind(scope.organization_id).bind(scope.workspace_id).bind(revoked).execute(&mut **tx).await?;
+        automation::settle_superseded_runs(tx, scope).await?;
         unpark(tx, scope).await?;
         return Ok(true);
     }

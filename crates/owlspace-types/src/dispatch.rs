@@ -193,6 +193,53 @@ pub enum DeliveryReconciliation {
 pub enum DeliveryInput {
     Card(Box<DeliveryCardInput>),
     Channel(Box<DeliveryChannelInput>),
+    Automation(Box<AutomationInput>),
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+#[serde(untagged)]
+pub enum AutomationInput {
+    Schedule(ScheduleDeliveryInput),
+    Trigger(TriggerDeliveryInput),
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct ScheduleDeliveryInput {
+    pub schedule_id: Uuid,
+    pub schedule_run_id: Uuid,
+    #[serde(with = "time::serde::rfc3339")]
+    pub scheduled_for: OffsetDateTime,
+    pub config_revision: i64,
+    pub prompt: String,
+    pub anchor: Option<AutomationAnchorSummary>,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct TriggerDeliveryInput {
+    pub trigger_id: Uuid,
+    pub trigger_run_id: Uuid,
+    pub config_revision: i64,
+    pub instructions: String,
+    pub source_event: AutomationSourceEvent,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct AutomationSourceEvent {
+    #[serde(rename = "type")]
+    pub event_type: String,
+    pub event_id: Uuid,
+    pub payload: serde_json::Value,
+    pub anchor: Option<AutomationAnchorSummary>,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct AutomationAnchorSummary {
+    pub board_id: Uuid,
+    pub board_name: String,
+    pub card_id: Option<Uuid>,
+    pub card_title: Option<String>,
+    pub card_revision: Option<i64>,
+    pub card_category: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize, ToSchema)]

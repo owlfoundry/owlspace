@@ -142,6 +142,26 @@ pub struct AuthorityLimits {
     pub workspaces: Option<i64>,
 }
 
+/// Effective Workspace automation limits. `None` means no active-count cap.
+#[derive(Clone, Copy, Debug)]
+pub struct AutomationLimits {
+    pub max_active_schedules: Option<u32>,
+    pub min_schedule_interval_seconds: u64,
+    pub max_active_event_triggers: Option<u32>,
+    pub automation_run_retention_days: u32,
+}
+
+impl Default for AutomationLimits {
+    fn default() -> Self {
+        Self {
+            max_active_schedules: None,
+            min_schedule_interval_seconds: 0,
+            max_active_event_triggers: None,
+            automation_run_retention_days: 30,
+        }
+    }
+}
+
 /// Deployment policy evaluated on Core's active transaction connection.
 /// Implementations only read state with this connection and perform no external I/O.
 ///
@@ -157,6 +177,15 @@ pub trait QuotaPolicy: Send + Sync + 'static {
         _org: Uuid,
     ) -> AuthorityFuture<'a, ()> {
         Box::pin(std::future::ready(Ok(())))
+    }
+
+    /// Resolve automation policy for the selected Workspace in the admission transaction.
+    fn automation_limits<'a>(
+        &'a self,
+        _db: &'a mut PgConnection,
+        _scope: WorkspaceScope,
+    ) -> AuthorityFuture<'a, AutomationLimits> {
+        Box::pin(std::future::ready(Ok(AutomationLimits::default())))
     }
 
     /// Resolve storage limits before taking Workspace locks.
@@ -182,6 +211,24 @@ impl QuotaPolicy for AuthorityLimits {
         _db: &'a mut PgConnection,
         _org: Uuid,
     ) -> AuthorityFuture<'a, AuthorityLimits> {
+        Box::pin(std::future::ready(Ok(*self)))
+    }
+}
+
+impl QuotaPolicy for AutomationLimits {
+    fn limits<'a>(
+        &'a self,
+        _db: &'a mut PgConnection,
+        _org: Uuid,
+    ) -> AuthorityFuture<'a, AuthorityLimits> {
+        Box::pin(std::future::ready(Ok(AuthorityLimits::default())))
+    }
+
+    fn automation_limits<'a>(
+        &'a self,
+        _db: &'a mut PgConnection,
+        _scope: WorkspaceScope,
+    ) -> AuthorityFuture<'a, AutomationLimits> {
         Box::pin(std::future::ready(Ok(*self)))
     }
 }
@@ -422,6 +469,18 @@ impl Authority {
         self.quota.check_write_access(db, org).await
     }
 
+    /// Resolve the selected Workspace's effective automation policy.
+    ///
+    /// # Errors
+    /// Returns an error from the configured policy provider.
+    pub async fn automation_limits(
+        &self,
+        db: &mut PgConnection,
+        scope: WorkspaceScope,
+    ) -> Result<AutomationLimits> {
+        self.quota.automation_limits(db, scope).await
+    }
+
     pub(crate) async fn file_limits(
         &self,
         db: &mut PgConnection,
@@ -487,6 +546,17 @@ pub(crate) fn visible_workspace_resource(
     caller_kind: &str,
 ) -> String {
     let channel_read = crate::channels::read_sql("ch", caller_id, caller_kind);
+    let automation_anchor = |table: &str, anchor_kind: &str| {
+        let joins = crate::automation::CARD_BOARD_JOINS;
+        let visible = crate::automation::CARD_BOARD_VISIBLE;
+        format!(
+            "({kind} = '{anchor_kind}' AND EXISTS (SELECT 1 FROM {table} r {joins}
+         WHERE (r.organization_id,r.workspace_id,r.id)=($1,$2,{id}) AND {visible}))"
+        )
+    };
+    let schedule = automation_anchor("schedules", "schedule");
+    let schedule_run = automation_anchor("schedule_runs", "schedule_run");
+    let trigger_run = automation_anchor("trigger_runs", "trigger_run");
     format!(
         "(({kind} = 'workspace' AND {id} = $2) OR
         ({kind} = 'project' AND EXISTS (SELECT 1 FROM workspace_projects p
@@ -502,6 +572,14 @@ pub(crate) fn visible_workspace_resource(
          ON (c.organization_id, c.workspace_id, c.id) = (m.organization_id, m.workspace_id, m.card_id)
          JOIN boards b ON (b.organization_id, b.workspace_id, b.id) = (c.organization_id, c.workspace_id, c.board_id)
          WHERE (m.organization_id, m.workspace_id, m.id) = ($1, $2, {id}))) OR
+        {schedule} OR {schedule_run} OR {trigger_run} OR
+        ({kind} = 'event_trigger' AND EXISTS (SELECT 1 FROM event_triggers t
+         LEFT JOIN boards b ON (b.organization_id,b.workspace_id,b.id)=(t.organization_id,t.workspace_id,t.board_id)
+         LEFT JOIN columns c ON (c.organization_id,c.workspace_id,c.board_id,c.id)=
+             (t.organization_id,t.workspace_id,t.board_id,t.to_column_id)
+         WHERE (t.organization_id,t.workspace_id,t.id)=($1,$2,{id})
+           AND (t.board_id IS NULL OR (b.id IS NOT NULL AND b.archived_at IS NULL))
+           AND (t.to_column_id IS NULL OR (c.id IS NOT NULL AND c.archived_at IS NULL)))) OR
         ({kind} = 'channel' AND EXISTS (SELECT 1 FROM channels ch
          WHERE (ch.organization_id, ch.workspace_id, ch.id) = ($1, $2, {id}) AND {channel_read})) OR
         ({kind} = 'channel_message' AND EXISTS (SELECT 1 FROM channel_messages m JOIN channels ch

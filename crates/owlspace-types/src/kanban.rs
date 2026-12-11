@@ -496,12 +496,52 @@ pub enum CardIdentifier {
 }
 
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
+#[serde(untagged)]
+pub enum NotifyRequest {
+    Card(CardNotifyRequest),
+    ScheduleRun(ScheduleRunNotifyRequest),
+    TriggerRun(TriggerRunNotifyRequest),
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
-pub struct NotifyRequest {
+pub struct CardNotifyRequest {
     pub card_id: CardIdentifier,
     #[schema(max_length = 200)]
     pub title: Option<String>,
     pub summary: String,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ScheduleRunNotifyRequest {
+    pub schedule_run_id: Uuid,
+    #[schema(max_length = 200)]
+    pub title: Option<String>,
+    pub summary: String,
+    #[serde(default)]
+    pub needs_attention: bool,
+    pub fence: NotifyFence,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TriggerRunNotifyRequest {
+    pub trigger_run_id: Uuid,
+    #[schema(max_length = 200)]
+    pub title: Option<String>,
+    pub summary: String,
+    #[serde(default)]
+    pub needs_attention: bool,
+    pub fence: NotifyFence,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NotifyFence {
+    pub attempt_generation: i64,
+    pub claim_generation: Uuid,
+    pub carrier_epoch: Option<i64>,
 }
 
 #[derive(Debug, Serialize, Deserialize, ToSchema)]

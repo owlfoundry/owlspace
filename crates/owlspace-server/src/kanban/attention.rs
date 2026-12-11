@@ -43,6 +43,21 @@ pub struct Notify<'a> {
     pub idempotency_key: &'a str,
 }
 
+impl Notify<'_> {
+    pub(crate) fn validate(&self) -> Result<()> {
+        if self
+            .title
+            .is_some_and(|title| title.chars().count() > 200 || title.contains('\0'))
+            || self.body.contains('\0')
+            || self.body.trim().is_empty()
+            || self.body.chars().count() > 4000
+        {
+            return Err(KanbanError::Invalid("invalid notify summary length"));
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug)]
 pub struct NotifyResult {
     pub id: Uuid,
@@ -122,15 +137,7 @@ impl Kanban<'_> {
             .await?;
         let mut op = self.operation(&mut tx, scope, actor);
         let card = op.card(card).await?;
-        if input
-            .title
-            .is_some_and(|title| title.chars().count() > 200 || title.contains('\0'))
-            || input.body.contains('\0')
-            || input.body.trim().is_empty()
-            || input.body.chars().count() > 4000
-        {
-            return Err(KanbanError::Invalid("invalid notify summary length"));
-        }
+        input.validate()?;
         let request = Idempotency::new(
             scope,
             actor,
@@ -138,32 +145,11 @@ impl Kanban<'_> {
             input.idempotency_key,
             &(card.id, input.title, input.body),
         )?;
-        if let Some(id) = request.replay(op.tx).await? {
+        if let Some(id) = request.admit_notify(op.tx, limit).await? {
             return Ok(NotifyResult {
                 id,
                 hint_recipients: BTreeSet::new(),
             });
-        }
-        if limit.max < 1
-            || limit.window < Duration::milliseconds(1)
-            || limit.window > Duration::days(1)
-        {
-            return Err(KanbanError::Invalid("invalid notify burst policy"));
-        }
-        let recent: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM idempotency_records
-            WHERE (organization_id,workspace_id,actor_principal_id,operation) = ($1,$2,$3,$4)
-            AND created_at > clock_timestamp() - $5 * interval '1 millisecond'",
-        )
-        .bind(scope.organization_id)
-        .bind(scope.workspace_id)
-        .bind(actor.principal)
-        .bind(request.operation)
-        .bind(i64::try_from(limit.window.whole_milliseconds()).unwrap_or(86_400_000))
-        .fetch_one(&mut **op.tx)
-        .await?;
-        if recent >= limit.max {
-            return Err(KanbanError::NotifyBurstLimit);
         }
         let recipients = op.notify_recipients(&card).await?;
         let id = op.source;
@@ -288,6 +274,38 @@ impl<'a> Idempotency<'a> {
             Some(_) => Err(AuthorityError::IdempotencyConflict.into()),
             None => Ok(None),
         }
+    }
+
+    pub(crate) async fn admit_notify(
+        &self,
+        db: &mut PgConnection,
+        limit: NotifyLimit,
+    ) -> Result<Option<Uuid>> {
+        if let Some(id) = self.replay(db).await? {
+            return Ok(Some(id));
+        }
+        if limit.max < 1
+            || limit.window < Duration::milliseconds(1)
+            || limit.window > Duration::days(1)
+        {
+            return Err(KanbanError::Invalid("invalid notify burst policy"));
+        }
+        let recent: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM idempotency_records
+             WHERE (organization_id,workspace_id,actor_principal_id)=($1,$2,$3)
+             AND operation IN ('card.notify','automation.notify')
+             AND created_at > clock_timestamp() - $4 * interval '1 millisecond'",
+        )
+        .bind(self.scope.organization_id)
+        .bind(self.scope.workspace_id)
+        .bind(self.principal)
+        .bind(i64::try_from(limit.window.whole_milliseconds()).unwrap_or(86_400_000))
+        .fetch_one(db)
+        .await?;
+        if recent >= limit.max {
+            return Err(KanbanError::NotifyBurstLimit);
+        }
+        Ok(None)
     }
 
     pub(crate) async fn record(&self, db: &mut PgConnection, id: Uuid) -> Result<()> {

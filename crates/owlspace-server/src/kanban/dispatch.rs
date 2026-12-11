@@ -116,6 +116,11 @@ impl Kanban<'_> {
     }
 }
 
+pub(crate) type DeliveryEffects = (
+    std::collections::BTreeSet<Uuid>,
+    Option<time::OffsetDateTime>,
+);
+
 pub(crate) async fn claim_delivery_work(
     auth: &crate::auth::AuthService,
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
@@ -124,7 +129,7 @@ pub(crate) async fn claim_delivery_work(
     delivery: Uuid,
     agent: Uuid,
     selection: (Option<Uuid>, Option<Uuid>),
-) -> Result<Uuid> {
+) -> Result<(Uuid, DeliveryEffects)> {
     let actor = super::Actor {
         kind: super::ActorKind::Agent,
         account: None,
@@ -144,8 +149,8 @@ pub(crate) async fn claim_delivery_work(
     .bind(claim)
     .execute(&mut **op.tx)
     .await?;
-    op.flush(service.observer).await?;
-    Ok(fence)
+    let effects = op.flush(service.observer).await?;
+    Ok((fence, effects))
 }
 
 pub(crate) async fn fail_delivery_work(
@@ -155,7 +160,7 @@ pub(crate) async fn fail_delivery_work(
     card: Uuid,
     reason: &str,
     opener: Option<Uuid>,
-) -> Result<Uuid> {
+) -> Result<(Uuid, DeliveryEffects)> {
     let actor = opener.map_or(super::Actor::SYSTEM, |agent| super::Actor {
         kind: super::ActorKind::Agent,
         account: None,
@@ -166,8 +171,8 @@ pub(crate) async fn fail_delivery_work(
     let mut op = service.operation(tx, scope, actor);
     let mut card = op.card(card).await?;
     let gate = op.open_gate(&mut card, reason).await?;
-    op.flush(service.observer).await?;
-    Ok(gate)
+    let effects = op.flush(service.observer).await?;
+    Ok((gate, effects))
 }
 
 pub(crate) async fn refresh_delivery_work(

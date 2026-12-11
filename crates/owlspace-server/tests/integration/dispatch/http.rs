@@ -13,14 +13,14 @@ use crate::{
     common::auth::{BROWSER, Browser, PASSWORD, call, expect, login, registration, session},
 };
 
-pub(super) fn root(f: &Fixture, surface: &str) -> String {
+pub(crate) fn root(f: &Fixture, surface: &str) -> String {
     format!(
         "{surface}/organizations/{}/workspaces/{}",
         f.scope.organization_id, f.scope.workspace_id
     )
 }
 
-pub(super) async fn owner(f: &Fixture) -> Browser {
+pub(crate) async fn owner(f: &Fixture) -> Browser {
     let owner = login(&f.app, "owner@example.test", PASSWORD).await.0;
     expect(
         call(
@@ -37,7 +37,7 @@ pub(super) async fn owner(f: &Fixture) -> Browser {
     owner
 }
 
-pub(super) async fn enroll(f: &Fixture, browser: &Browser) -> (Uuid, String) {
+pub(crate) async fn enroll(f: &Fixture, browser: &Browser) -> (Uuid, String) {
     let enrollment = expect(
         call(
             &f.app,
@@ -62,7 +62,7 @@ pub(super) async fn pat(f: &Fixture, browser: &Browser) -> String {
     expect(call(&f.app, Method::POST, &format!("{BROWSER}/pats"), json!({"organization_id":f.scope.organization_id,"workspaces":[{"workspace_id":f.scope.workspace_id,"scope":"write"}],"label":"Dispatch HTTP","surface":"all"}), Some(browser)).await, S::CREATED).await["token"].as_str().unwrap().to_owned()
 }
 
-pub(super) struct DeliveryHttp<'a> {
+pub(crate) struct DeliveryHttp<'a> {
     pub app: &'a Router,
     pub path: String,
     pub token: &'a str,

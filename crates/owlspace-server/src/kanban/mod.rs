@@ -25,7 +25,9 @@ mod cards;
 mod comments;
 mod dispatch;
 pub use dispatch::DispatchReceipt;
-pub(crate) use dispatch::{claim_delivery_work, fail_delivery_work, refresh_delivery_work};
+pub(crate) use dispatch::{
+    DeliveryEffects, claim_delivery_work, fail_delivery_work, refresh_delivery_work,
+};
 pub mod links;
 pub(crate) mod organization;
 pub(crate) mod views;
@@ -228,7 +230,7 @@ pub struct WorkflowChanges<'a> {
     pub direct_card: Option<Uuid>,
     /// Latest source object and event ID for substantive feedback.
     pub substantive_input: Option<(Uuid, Uuid)>,
-    pub card_project_changed: bool,
+    pub card_route_changed: bool,
 }
 
 /// Optional in-transaction owner of future dispatch effects. Implementations must
@@ -611,7 +613,7 @@ impl<'op, 'tx> Operation<'op, 'tx> {
             relabeled_cards: Vec::new(),
             direct_card: None,
             substantive_input: None,
-            card_project_changed: false,
+            card_route_changed: false,
         }
     }
 }
@@ -690,7 +692,7 @@ struct Operation<'a, 'tx> {
     relabeled_cards: Vec<cards::RelabeledCard>,
     direct_card: Option<Uuid>,
     substantive_input: Option<(Uuid, Uuid)>,
-    card_project_changed: bool,
+    card_route_changed: bool,
 }
 
 struct DispatchAccounts {

@@ -1108,6 +1108,86 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/event-triggers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_event_triggers"];
+        put?: never;
+        post: operations["create_event_trigger"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/event-triggers/{trigger}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_event_trigger"];
+        put?: never;
+        post?: never;
+        delete: operations["delete_event_trigger"];
+        options?: never;
+        head?: never;
+        patch: operations["update_event_trigger"];
+        trace?: never;
+    };
+    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/event-triggers/{trigger}/pause": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["pause_event_trigger"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/event-triggers/{trigger}/resume": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["resume_event_trigger"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/event-triggers/{trigger}/runs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_trigger_runs"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/browser/v1/organizations/{org}/workspaces/{workspace}/events": {
         parameters: {
             query?: never;
@@ -1588,6 +1668,102 @@ export interface paths {
         patch: operations["update_saved_view"];
         trace?: never;
     };
+    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/schedule-runs/{run}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_schedule_run"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/schedules": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_schedules"];
+        put?: never;
+        post: operations["create_schedule"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/schedules/{schedule}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_schedule"];
+        put?: never;
+        post?: never;
+        delete: operations["delete_schedule"];
+        options?: never;
+        head?: never;
+        patch: operations["update_schedule"];
+        trace?: never;
+    };
+    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/schedules/{schedule}/pause": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["pause_schedule"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/schedules/{schedule}/resume": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["resume_schedule"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/schedules/{schedule}/runs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_schedule_runs"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/browser/v1/organizations/{org}/workspaces/{workspace}/space-files": {
         parameters: {
             query?: never;
@@ -1726,6 +1902,22 @@ export interface paths {
         get?: never;
         put?: never;
         post: operations["publish_space_file_upload"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/trigger-runs/{run}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_trigger_run"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -1955,6 +2147,34 @@ export interface components {
             /** Format: int32 */
             current_days: number | null;
         };
+        AutomationConflict: {
+            /** @enum {string} */
+            code: "stale_revision";
+            /** Format: int64 */
+            current_revision: number;
+            message: string;
+        } | {
+            /** @enum {string} */
+            code: "quota_exceeded";
+            /** Format: int64 */
+            current?: number | null;
+            /** Format: int64 */
+            limit: number;
+            metric: string;
+            scope: string;
+        };
+        AutomationFence: {
+            /** Format: int64 */
+            expected_revision: number;
+        };
+        AutomationRevision: {
+            /** Format: uuid */
+            id: string;
+            /** Format: int64 */
+            revision: number;
+        };
+        /** @enum {string} */
+        AutomationState: "active" | "paused" | "completed" | "deleted";
         BlockingGate: {
             /** Format: uuid */
             id: string;
@@ -2494,6 +2714,31 @@ export interface components {
             /** Format: uuid */
             recovery_machine_id?: string | null;
             workspace_ids?: string[];
+        };
+        EventTrigger: components["schemas"]["EventTriggerFields"] & {
+            /** Format: uuid */
+            authorizer_account_id?: string | null;
+            /** Format: uuid */
+            authorizer_principal_id?: string | null;
+            /** Format: date-time */
+            created_at: string;
+            /** Format: uuid */
+            id: string;
+            /** Format: int64 */
+            revision: number;
+            state: components["schemas"]["AutomationState"];
+            /** Format: date-time */
+            updated_at: string;
+        };
+        EventTriggerFields: {
+            /** Format: uuid */
+            board_id?: string | null;
+            event_type: string;
+            instructions: string;
+            name: string;
+            target_agent_ids: string[];
+            /** Format: uuid */
+            to_column_id?: string | null;
         };
         ExchangeCodeMetadata: {
             /** Format: date-time */
@@ -3059,6 +3304,92 @@ export interface components {
         };
         /** @enum {string} */
         SavedViewVisibility: "shared" | "personal";
+        Schedule: components["schemas"]["ScheduleFields"] & {
+            /** Format: uuid */
+            authorizer_account_id?: string | null;
+            /** Format: uuid */
+            authorizer_principal_id?: string | null;
+            /** Format: int32 */
+            consecutive_failures: number;
+            /** Format: date-time */
+            created_at: string;
+            /** Format: uuid */
+            id: string;
+            /** Format: date-time */
+            next_run_at?: string | null;
+            /** Format: date-time */
+            retry_at?: string | null;
+            /** Format: int64 */
+            revision: number;
+            state: components["schemas"]["AutomationState"];
+            /** Format: date-time */
+            updated_at: string;
+        };
+        ScheduleFields: {
+            /** Format: uuid */
+            board_id?: string | null;
+            /** Format: uuid */
+            card_id?: string | null;
+            /** Format: int32 */
+            failure_limit?: number;
+            name: string;
+            prompt: string;
+            target_agent_ids: string[];
+            timezone: string;
+            timing: components["schemas"]["ScheduleTiming"];
+        };
+        ScheduleRun: {
+            /** Format: uuid */
+            authorizer_account_id?: string | null;
+            /** Format: uuid */
+            authorizer_principal_id?: string | null;
+            /** Format: uuid */
+            board_id?: string | null;
+            /** Format: uuid */
+            card_id?: string | null;
+            /** Format: uuid */
+            correlation_id: string;
+            /** Format: date-time */
+            created_at: string;
+            /** Format: uuid */
+            id: string;
+            prompt: string;
+            reason?: string | null;
+            /** Format: date-time */
+            retry_at?: string | null;
+            /** Format: uuid */
+            schedule_id: string;
+            /** Format: int64 */
+            schedule_revision: number;
+            /** Format: date-time */
+            scheduled_for: string;
+            /** Format: uuid */
+            selected_agent_id?: string | null;
+            state: string;
+            /** Format: date-time */
+            terminal_at?: string | null;
+            /** Format: date-time */
+            updated_at: string;
+        };
+        ScheduleRunHistory: {
+            next_cursor?: string | null;
+            runs: components["schemas"]["ScheduleRun"][];
+        };
+        ScheduleTiming: {
+            /** @enum {string} */
+            kind: "once";
+            /** Format: date-time */
+            once_at: string;
+        } | {
+            /** Format: int64 */
+            interval_seconds: number;
+            /** @enum {string} */
+            kind: "interval";
+        } | {
+            cron_expr: string;
+            /** @enum {string} */
+            kind: "cron";
+        };
         SetAutoArchivePolicy: {
             /** Format: int32 */
             days: number | null;
@@ -3187,6 +3518,52 @@ export interface components {
             /** Format: int64 */
             current_thread_epoch: number;
         };
+        TriggerRun: {
+            /** Format: uuid */
+            authorizer_account_id?: string | null;
+            /** Format: uuid */
+            authorizer_principal_id?: string | null;
+            /** Format: uuid */
+            board_id?: string | null;
+            /** Format: uuid */
+            card_id?: string | null;
+            /** Format: uuid */
+            causation_id?: string | null;
+            /** Format: uuid */
+            correlation_id: string;
+            /** Format: date-time */
+            created_at: string;
+            /** Format: uuid */
+            id: string;
+            instructions: string;
+            reason?: string | null;
+            /** Format: date-time */
+            retry_at?: string | null;
+            /** Format: uuid */
+            selected_agent_id?: string | null;
+            /** Format: uuid */
+            source_actor_account_id?: string | null;
+            source_actor_kind: string;
+            /** Format: uuid */
+            source_actor_principal_id?: string | null;
+            /** Format: uuid */
+            source_event_id: string;
+            source_event_payload: unknown;
+            source_event_type: string;
+            state: string;
+            /** Format: date-time */
+            terminal_at?: string | null;
+            /** Format: uuid */
+            trigger_id: string;
+            /** Format: int64 */
+            trigger_revision: number;
+            /** Format: date-time */
+            updated_at: string;
+        };
+        TriggerRunHistory: {
+            next_cursor?: string | null;
+            runs: components["schemas"]["TriggerRun"][];
+        };
         UpdateBoard: components["schemas"]["BoardFields"] & {
             /** Format: int64 */
             expected_revision: number;
@@ -3230,11 +3607,19 @@ export interface components {
             expected_revision: number;
         };
         UpdateColumn: components["schemas"]["ColumnRevisions"] & components["schemas"]["ColumnFields"];
+        UpdateEventTrigger: components["schemas"]["EventTriggerFields"] & {
+            /** Format: int64 */
+            expected_revision: number;
+        };
         UpdateSavedView: {
             definition: components["schemas"]["SavedViewDefinition"];
             /** Format: int64 */
             expected_revision: number;
             name: string;
+        };
+        UpdateSchedule: components["schemas"]["ScheduleFields"] & {
+            /** Format: int64 */
+            expected_revision: number;
         };
         /** @enum {string} */
         ViewGroup: "column" | "none" | "board" | "category" | "priority" | "milestone";
@@ -6936,6 +7321,335 @@ export interface operations {
             };
         };
     };
+    list_event_triggers: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EventTrigger"][];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    create_event_trigger: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+            };
+            path: {
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EventTriggerFields"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    /** @description Earliest affected deadline when a schedule is armed */
+                    "X-OwlSpace-Next-Wake-At"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AutomationRevision"];
+                };
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AutomationConflict"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    get_event_trigger: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                org: string;
+                trigger: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EventTrigger"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    delete_event_trigger: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+            };
+            path: {
+                org: string;
+                trigger: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AutomationFence"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    /** @description Earliest affected deadline when a schedule is armed */
+                    "X-OwlSpace-Next-Wake-At"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AutomationRevision"];
+                };
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AutomationConflict"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    update_event_trigger: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+            };
+            path: {
+                org: string;
+                trigger: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateEventTrigger"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    /** @description Earliest affected deadline when a schedule is armed */
+                    "X-OwlSpace-Next-Wake-At"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AutomationRevision"];
+                };
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AutomationConflict"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    pause_event_trigger: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+            };
+            path: {
+                org: string;
+                trigger: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AutomationFence"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    /** @description Earliest affected deadline when a schedule is armed */
+                    "X-OwlSpace-Next-Wake-At"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AutomationRevision"];
+                };
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AutomationConflict"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    resume_event_trigger: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+            };
+            path: {
+                org: string;
+                trigger: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AutomationFence"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    /** @description Earliest affected deadline when a schedule is armed */
+                    "X-OwlSpace-Next-Wake-At"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AutomationRevision"];
+                };
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AutomationConflict"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    list_trigger_runs: {
+        parameters: {
+            query?: {
+                cursor?: string;
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                org: string;
+                trigger: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TriggerRunHistory"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
     workspace_events: {
         parameters: {
             query?: {
@@ -8988,6 +9702,366 @@ export interface operations {
             };
         };
     };
+    get_schedule_run: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                org: string;
+                run: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ScheduleRun"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    list_schedules: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Schedule"][];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    create_schedule: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+            };
+            path: {
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ScheduleFields"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    /** @description Earliest affected deadline when a schedule is armed */
+                    "X-OwlSpace-Next-Wake-At"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AutomationRevision"];
+                };
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AutomationConflict"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    get_schedule: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                org: string;
+                schedule: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Schedule"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    delete_schedule: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+            };
+            path: {
+                org: string;
+                schedule: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AutomationFence"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    /** @description Earliest affected deadline when a schedule is armed */
+                    "X-OwlSpace-Next-Wake-At"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AutomationRevision"];
+                };
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AutomationConflict"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    update_schedule: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+            };
+            path: {
+                org: string;
+                schedule: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateSchedule"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    /** @description Earliest affected deadline when a schedule is armed */
+                    "X-OwlSpace-Next-Wake-At"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AutomationRevision"];
+                };
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AutomationConflict"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    pause_schedule: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+            };
+            path: {
+                org: string;
+                schedule: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AutomationFence"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    /** @description Earliest affected deadline when a schedule is armed */
+                    "X-OwlSpace-Next-Wake-At"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AutomationRevision"];
+                };
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AutomationConflict"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    resume_schedule: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+            };
+            path: {
+                org: string;
+                schedule: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AutomationFence"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    /** @description Earliest affected deadline when a schedule is armed */
+                    "X-OwlSpace-Next-Wake-At"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AutomationRevision"];
+                };
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AutomationConflict"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    list_schedule_runs: {
+        parameters: {
+            query?: {
+                cursor?: string;
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                org: string;
+                schedule: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ScheduleRunHistory"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
     list_space_files: {
         parameters: {
             query?: {
@@ -9363,6 +10437,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    get_trigger_run: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                org: string;
+                run: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TriggerRun"];
                 };
             };
             default: {

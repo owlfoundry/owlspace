@@ -1,3 +1,7 @@
+pub use owlspace_types::dispatch::AutomationInput;
+use owlspace_types::dispatch::{
+    AutomationAnchorSummary, AutomationSourceEvent, ScheduleDeliveryInput, TriggerDeliveryInput,
+};
 use serde_json::Value;
 use sqlx::{AssertSqlSafe, Postgres, Transaction};
 use uuid::Uuid;
@@ -22,6 +26,7 @@ pub(super) const FIRST_PAGE: i64 = 24;
 pub enum DeliveryInput {
     Card(Box<CardInput>),
     Channel(Box<ChannelInput>),
+    Automation(Box<AutomationInput>),
 }
 
 #[derive(Debug)]
@@ -76,6 +81,9 @@ pub(super) async fn claim(
     d: &Delivery,
     range: Option<(i64, i64)>,
 ) -> Result<DeliveryInput> {
+    if d.automation() {
+        return automation(tx, key, d).await;
+    }
     if let Some((from, to)) = range {
         advance(tx, key, d, to).await?;
         let input = channel(
@@ -384,4 +392,98 @@ async fn attachments(
             message,
         })
         .collect())
+}
+
+pub(super) async fn automation(
+    tx: &mut Transaction<'_, Postgres>,
+    key: Key,
+    d: &Delivery,
+) -> Result<DeliveryInput> {
+    let s = key.scope;
+    let anchor = sqlx::query_as::<_, (Uuid, String, Option<Uuid>, Option<String>, Option<i64>, Option<String>)>(
+        "SELECT b.id,b.name,c.id,c.title,c.revision,k.category FROM boards b
+         LEFT JOIN cards c ON (c.organization_id,c.workspace_id,c.board_id,c.id)=(b.organization_id,b.workspace_id,b.id,$3)
+         LEFT JOIN columns k ON (k.organization_id,k.workspace_id,k.board_id,k.id)=(c.organization_id,c.workspace_id,c.board_id,c.column_id)
+         WHERE (b.organization_id,b.workspace_id)=($1,$2) AND b.archived_at IS NULL
+         AND (CASE WHEN $3::uuid IS NULL THEN b.id=$4 ELSE c.id IS NOT NULL AND c.archived_at IS NULL END)",
+    ).bind(s.organization_id).bind(s.workspace_id).bind(d.card_id).bind(d.board_id)
+        .fetch_optional(&mut **tx).await?
+        .map(|(board_id,board_name,card_id,card_title,card_revision,card_category)| AutomationAnchorSummary {
+            board_id, board_name, card_id, card_title, card_revision, card_category,
+        });
+    let output = if let Some(id) = d.schedule_run_id {
+        let (schedule_id, scheduled_for, config_revision, prompt) = sqlx::query_as(
+            "SELECT schedule_id,scheduled_for,schedule_revision,prompt FROM schedule_runs
+             WHERE (organization_id,workspace_id,id)=($1,$2,$3)",
+        )
+        .bind(s.organization_id)
+        .bind(s.workspace_id)
+        .bind(id)
+        .fetch_one(&mut **tx)
+        .await?;
+        AutomationInput::Schedule(ScheduleDeliveryInput {
+            schedule_id,
+            schedule_run_id: id,
+            scheduled_for,
+            config_revision,
+            prompt,
+            anchor,
+        })
+    } else {
+        let id = d.trigger_run_id.expect("automation run");
+        let (trigger_id, config_revision, instructions, event_id, event_type, mut payload): (_,_,_,_,_,Value) = sqlx::query_as(
+            "SELECT trigger_id,trigger_revision,instructions,source_event_id,source_event_type,source_event_payload
+             FROM trigger_runs WHERE (organization_id,workspace_id,id)=($1,$2,$3)",
+        ).bind(s.organization_id).bind(s.workspace_id).bind(id).fetch_one(&mut **tx).await?;
+        let prerequisite = (event_type == "card.prerequisite_reopened")
+            .then(|| {
+                payload
+                    .get("prerequisite_id")
+                    .and_then(Value::as_str)?
+                    .parse::<Uuid>()
+                    .ok()
+            })
+            .flatten();
+        crate::automation::redact_source_event(&mut payload);
+        if let Some(card) = prerequisite
+            && (crate::automation::Anchor {
+                card: Some(card),
+                ..Default::default()
+            })
+            .visible(tx, s)
+            .await?
+            && let Some(fields) = payload.as_object_mut()
+        {
+            fields.insert("prerequisite_id".into(), serde_json::json!(card));
+        }
+        if let Some(fields) = payload.as_object_mut()
+            && let Some(comment) = anchor
+                .as_ref()
+                .and_then(|a| a.card_id)
+                .and_then(|_| fields.get("comment_id"))
+                .and_then(Value::as_str)
+                .and_then(|id| Uuid::parse_str(id).ok())
+        {
+            let body: Option<String> = sqlx::query_scalar("SELECT body FROM card_comments
+                    WHERE (organization_id,workspace_id,card_id,id)=($1,$2,$3,$4) AND deleted_at IS NULL")
+                    .bind(s.organization_id).bind(s.workspace_id).bind(d.card_id).bind(comment)
+                    .fetch_optional(&mut **tx).await?;
+            if let Some(body) = body {
+                fields.insert("comment_body".into(), Value::String(body));
+            }
+        }
+        AutomationInput::Trigger(TriggerDeliveryInput {
+            trigger_id,
+            trigger_run_id: id,
+            config_revision,
+            instructions,
+            source_event: AutomationSourceEvent {
+                event_type,
+                event_id,
+                payload,
+                anchor,
+            },
+        })
+    };
+    Ok(DeliveryInput::Automation(Box::new(output)))
 }

@@ -331,6 +331,7 @@ impl AuthService {
         let required = match action {
             WorkspaceAction::Read | WorkspaceAction::FileRead => AgentPermission::Read,
             WorkspaceAction::Write | WorkspaceAction::FileWrite => AgentPermission::Write,
+            WorkspaceAction::AutomationWrite => AgentPermission::AutomationWrite,
             _ => return Err(denied()),
         };
         self.check_agent_grant(tx, scope, row, action, required)

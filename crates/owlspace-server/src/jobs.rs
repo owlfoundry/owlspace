@@ -68,6 +68,9 @@ pub enum JobError {
     /// Terminal Card auto-archive failed.
     #[error("terminal Card auto-archive failed")]
     AutoArchive(#[from] KanbanError),
+    /// An automation firing failed to persist.
+    #[error("automation job operation failed")]
+    Automation(#[from] crate::automation::AutomationError),
     /// A delivery operation failed.
     #[error("delivery job operation failed")]
     Delivery(#[from] crate::dispatch::DeliveryError),
@@ -136,9 +139,7 @@ impl JobRunner {
 
     pub(crate) fn drain_worker(&self) -> crate::dispatch::DrainWorker {
         crate::dispatch::DrainWorker {
-            dispatch: self.dispatch.clone(),
-            pool: self.pool.clone(),
-            gateway: self.carrier_gateway.clone(),
+            jobs: self.clone(),
             wake: self.dispatch.wake.clone(),
         }
     }
@@ -248,15 +249,7 @@ impl JobRunner {
         } else {
             DueJobOutcome::default()
         };
-        outcome.merge(
-            crate::dispatch::run(
-                &self.dispatch,
-                &self.pool,
-                self.carrier_gateway.as_ref(),
-                batch,
-            )
-            .await?,
-        );
+        outcome.merge(self.fire_and_drain(batch).await?);
         if let Some(files) = &self.files {
             match files.run_file_jobs(batch).await {
                 Ok(result) => outcome.merge(DueJobOutcome {
@@ -281,6 +274,19 @@ impl JobRunner {
         Ok(outcome)
     }
 
+    pub(crate) async fn fire_and_drain(&self, batch: u32) -> Result<DueJobOutcome, JobError> {
+        let automation = crate::automation::runner::run_due(self, &self.pool, batch).await?;
+        let mut outcome = crate::dispatch::run(
+            &self.dispatch,
+            &self.pool,
+            self.carrier_gateway.as_ref(),
+            batch,
+        )
+        .await?;
+        outcome.merge(automation.outcome(&self.pool).await?);
+        Ok(outcome)
+    }
+
     /// Prune one bounded batch per Core retention rule, run extension maintenance, then sweep due work.
     /// Failing maintenance hooks wait for the next maintenance pass and do not stop the sweep.
     ///
@@ -292,7 +298,8 @@ impl JobRunner {
     ) -> Result<DueJobRun, JobError> {
         let batch = batch_size(max_batch_size)?;
         let mut processed = maintenance::backfill_general(&self.pool).await?;
-        processed = processed.saturating_add(maintenance::prune(&self.pool, self, batch).await?);
+        processed = processed
+            .saturating_add(maintenance::prune(&self.pool, self, &self.authority, batch).await?);
         processed = processed.saturating_add(
             maintenance::archive_terminal(&self.pool, &self.authority, batch).await?,
         );

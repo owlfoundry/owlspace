@@ -100,7 +100,7 @@ pub(super) mod machine {
     workspace_operation!(read_delivery_input, get "/deliveries/{delivery}/input", (("agent_bearer" = [])),
         (("delivery" = Uuid, Path), ("attempt_generation" = i64, Query), ("claim_generation" = Uuid, Query),
          ("carrier_epoch" = i64, Query), ("cursor" = Option<i64>, Query, description = "Omit to re-read the first page")),
-        ((status = 200, body = dto::DeliveryInput, description = "Card projection or page of the claim's fixed Channel input range"),
+        ((status = 200, body = dto::DeliveryInput, description = "Automation input, Card projection, or page of the claim's fixed Channel input range"),
          (status = 400, body = AuthFailure), (status = 401, body = AuthFailure), (status = 404, body = AuthFailure),
          (status = 409, body = AuthFailure)));
     workspace_operation!(reconcile_delivery, post "/deliveries/{delivery}/reconcile", (("agent_bearer" = [])), (("delivery" = Uuid, Path)),

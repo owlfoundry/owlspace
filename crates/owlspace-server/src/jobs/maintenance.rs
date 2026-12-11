@@ -177,8 +177,9 @@ async fn prune_sessions(
 pub(super) async fn prune(
     pool: &PgPool,
     jobs: &JobRunner,
+    authority: &Authority,
     batch_size: u32,
-) -> Result<u64, sqlx::Error> {
+) -> Result<u64, JobError> {
     let limit = i64::from(batch_size);
     let mut processed = prune_sessions(pool, jobs, limit, false).await?;
     processed += prune_sessions(pool, jobs, limit, true).await?;
@@ -253,5 +254,201 @@ pub(super) async fn prune(
     tx.commit().await?;
     processed += events::prune(pool, batch_size).await?;
     processed += inbox::prune(pool, batch_size).await?;
+    processed += prune_automation(pool, authority, batch_size).await?;
     Ok(processed)
+}
+
+const RUN_TABLES: [(&str, &str, &str); 2] = [
+    ("schedule_runs", "schedule_run", "schedule_run_id"),
+    ("trigger_runs", "trigger_run", "trigger_run_id"),
+];
+
+fn unpinned_run(anchor_kind: &str, child_key: &str) -> String {
+    format!("NOT EXISTS (SELECT 1 FROM notifications n
+        WHERE (n.organization_id,n.workspace_id)=(r.organization_id,r.workspace_id) AND n.archived_at IS NULL
+          AND ((n.anchor_kind='{anchor_kind}' AND n.anchor_id=r.id)
+            OR (n.source_id=r.id AND n.source_kind IN ('{anchor_kind}','schedule_circuit_pause'))))
+      AND NOT EXISTS (SELECT 1 FROM workspace_events e
+        WHERE (e.organization_id,e.workspace_id)=(r.organization_id,r.workspace_id)
+          AND e.resource_kind='{anchor_kind}' AND e.resource_id=r.id)
+      AND NOT EXISTS (SELECT 1 FROM deliveries d
+        WHERE (d.organization_id,d.workspace_id,d.{child_key})=(r.organization_id,r.workspace_id,r.id)
+          AND d.state NOT IN ('succeeded','failed','superseded'))")
+}
+
+#[derive(sqlx::FromRow)]
+struct TerminalRun {
+    terminal_at: OffsetDateTime,
+    organization_id: Uuid,
+    workspace_id: Uuid,
+    id: Uuid,
+    kind: String,
+}
+
+async fn prune_automation(
+    pool: &PgPool,
+    authority: &Authority,
+    batch_size: u32,
+) -> Result<u64, JobError> {
+    if batch_size == 0 {
+        return Ok(0);
+    }
+    let mut connection = pool.acquire().await?;
+    let scopes: Vec<(Uuid, Uuid)> = sqlx::query_as(
+        "SELECT organization_id,workspace_id FROM schedule_runs WHERE terminal_at IS NOT NULL
+         UNION SELECT organization_id,workspace_id FROM trigger_runs WHERE terminal_at IS NOT NULL",
+    )
+    .fetch_all(&mut *connection)
+    .await?;
+    let (organizations, workspaces): (Vec<_>, Vec<_>) = scopes.into_iter().unzip();
+    let mut retention = Vec::with_capacity(organizations.len());
+    for (&organization_id, &workspace_id) in organizations.iter().zip(&workspaces) {
+        let scope = WorkspaceScope {
+            organization_id,
+            workspace_id,
+        };
+        let limits = authority
+            .automation_limits(&mut connection, scope)
+            .await
+            .map_err(KanbanError::from)?;
+        retention.push(i64::from(limits.automation_run_retention_days));
+    }
+    drop(connection);
+    let queries = RUN_TABLES.map(|(table, kind, child)| {
+        let unpinned = unpinned_run(kind, child);
+        format!("SELECT r.terminal_at,r.organization_id,r.workspace_id,r.id,'{kind}'::text AS kind
+            FROM {table} r JOIN policies p USING (organization_id,workspace_id)
+            WHERE r.terminal_at < statement_timestamp() - p.days * interval '1 day' AND {unpinned}
+              AND NOT(r.organization_id=ANY($9)) AND NOT(r.workspace_id=ANY($10))
+              AND ($4::timestamptz IS NULL OR (r.terminal_at,r.organization_id,r.workspace_id,r.id,'{kind}'::text)
+                   > ($4,$5,$6,$7,$8))")
+    });
+    let candidates = format!("WITH policies AS (
+        SELECT * FROM unnest($1::uuid[],$2::uuid[],$3::bigint[]) AS p(organization_id,workspace_id,days)
+    ) {} UNION ALL {} ORDER BY terminal_at,organization_id,workspace_id,id,kind LIMIT $11", queries[0], queries[1]);
+    let mut cursor: Option<TerminalRun> = None;
+    let mut busy_orgs = Vec::new();
+    let mut busy_workspaces = Vec::new();
+    let mut pruned = 0;
+    while pruned < u64::from(batch_size) {
+        let after = cursor.as_ref();
+        let rows: Vec<TerminalRun> = sqlx::query_as(AssertSqlSafe(candidates.as_str()))
+            .bind(&organizations)
+            .bind(&workspaces)
+            .bind(&retention)
+            .bind(after.map(|r| r.terminal_at))
+            .bind(after.map(|r| r.organization_id))
+            .bind(after.map(|r| r.workspace_id))
+            .bind(after.map(|r| r.id))
+            .bind(after.map(|r| r.kind.as_str()))
+            .bind(&busy_orgs)
+            .bind(&busy_workspaces)
+            .bind(i64::from(batch_size) - i64::try_from(pruned).expect("batch bound"))
+            .fetch_all(pool)
+            .await?;
+        if rows.is_empty() {
+            break;
+        }
+        for row in rows {
+            if !busy_orgs.contains(&row.organization_id)
+                && !busy_workspaces.contains(&row.workspace_id)
+            {
+                pruned +=
+                    prune_terminal_run(pool, authority, &row, &mut busy_orgs, &mut busy_workspaces)
+                        .await?;
+            }
+            cursor = Some(row);
+        }
+    }
+    Ok(pruned)
+}
+
+async fn prune_terminal_run(
+    pool: &PgPool,
+    authority: &Authority,
+    run: &TerminalRun,
+    busy_orgs: &mut Vec<Uuid>,
+    busy_workspaces: &mut Vec<Uuid>,
+) -> Result<u64, JobError> {
+    let mut tx = pool.begin_with(ISOLATION).await?;
+    let scope = WorkspaceScope {
+        organization_id: run.organization_id,
+        workspace_id: run.workspace_id,
+    };
+    // Policy writers take the Organization's exclusive lock; recheck under that fence.
+    let organization = sqlx::query_scalar::<_, i32>(
+        "SELECT 1 FROM organizations WHERE id=$1 FOR SHARE SKIP LOCKED",
+    )
+    .bind(scope.organization_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if organization.is_none() {
+        busy_orgs.push(scope.organization_id);
+        return Ok(0);
+    }
+    let workspace = sqlx::query_scalar::<_, i32>(
+        "SELECT 1 FROM workspaces WHERE (organization_id,id)=($1,$2) FOR UPDATE SKIP LOCKED",
+    )
+    .bind(scope.organization_id)
+    .bind(scope.workspace_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if workspace.is_none() {
+        busy_workspaces.push(scope.workspace_id);
+        return Ok(0);
+    }
+    let days = authority
+        .automation_limits(&mut tx, scope)
+        .await
+        .map_err(KanbanError::from)?
+        .automation_run_retention_days;
+    let (table, kind, child) = RUN_TABLES
+        .into_iter()
+        .find(|(_, kind, _)| *kind == run.kind)
+        .expect("terminal run came from the union");
+    let unpinned = unpinned_run(kind, child);
+    let locked = sqlx::query_scalar::<_, Uuid>(AssertSqlSafe(format!(
+        "SELECT r.id FROM {table} r
+        WHERE (r.organization_id,r.workspace_id,r.id)=($1,$2,$3)
+          AND r.terminal_at < statement_timestamp() - $4 * interval '1 day' AND {unpinned}
+        FOR UPDATE OF r SKIP LOCKED"
+    )))
+    .bind(scope.organization_id)
+    .bind(scope.workspace_id)
+    .bind(run.id)
+    .bind(i64::from(days))
+    .fetch_optional(&mut *tx)
+    .await?;
+    if locked.is_none() {
+        return Ok(0);
+    }
+    // Status publication updates terminal deliveries without taking the Workspace fence.
+    // Skip a busy child before deleting so that it cannot stall this sweep or its Workspace.
+    let child_ready: bool = sqlx::query_scalar(AssertSqlSafe(format!("SELECT
+        NOT EXISTS (SELECT 1 FROM deliveries WHERE (organization_id,workspace_id,{child})=($1,$2,$3))
+        OR EXISTS (SELECT 1 FROM deliveries WHERE (organization_id,workspace_id,{child})=($1,$2,$3)
+            AND state IN ('succeeded','failed','superseded') FOR UPDATE SKIP LOCKED)")))
+        .bind(scope.organization_id).bind(scope.workspace_id).bind(run.id).fetch_one(&mut *tx).await?;
+    if !child_ready {
+        return Ok(0);
+    }
+    sqlx::query(AssertSqlSafe(format!(
+        "DELETE FROM deliveries WHERE (organization_id,workspace_id,{child})=($1,$2,$3)"
+    )))
+    .bind(scope.organization_id)
+    .bind(scope.workspace_id)
+    .bind(run.id)
+    .execute(&mut *tx)
+    .await?;
+    let count = sqlx::query(AssertSqlSafe(format!(
+        "DELETE FROM {table} WHERE (organization_id,workspace_id,id)=($1,$2,$3)"
+    )))
+    .bind(scope.organization_id)
+    .bind(scope.workspace_id)
+    .bind(run.id)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    tx.commit().await?;
+    Ok(count)
 }

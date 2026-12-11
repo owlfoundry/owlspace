@@ -98,8 +98,8 @@ impl DispatchObserver {
     ) -> Result<ObserverEffects, kanban::KanbanError> {
         let mut effects = ObserverEffects::default();
         let scope = changes.scope;
-        if let (Initiator::Human { .. }, Some(card)) = (changes.actor, changes.direct_card) {
-            guard::reset(tx, scope, Some(card), None).await?;
+        if matches!(changes.actor, Initiator::Human { .. }) {
+            reset_card_actions(tx, &changes).await?;
         }
         if let Some(actor) = changes.actor.agent() {
             let mut candidates: Vec<_> = changes
@@ -415,6 +415,27 @@ impl DispatchObserver {
     }
 }
 
+async fn reset_card_actions(
+    tx: &mut Transaction<'_, Postgres>,
+    changes: &WorkflowChanges<'_>,
+) -> Result<(), sqlx::Error> {
+    let scope = changes.scope;
+    let directly_moved = changes
+        .events
+        .iter()
+        .filter(|event| event.event_type == "card.moved")
+        .map(|event| event.resource_id);
+    for card in changes
+        .direct_card
+        .into_iter()
+        .chain(directly_moved)
+        .collect::<BTreeSet<_>>()
+    {
+        guard::reset(tx, scope, Some(card), None).await?;
+    }
+    Ok(())
+}
+
 async fn supersede_card_changes(
     tx: &mut Transaction<'_, Postgres>,
     changes: &WorkflowChanges<'_>,
@@ -454,7 +475,7 @@ async fn supersede_card_changes(
         false
     };
     let superseded = supersede_card(tx, changes.scope, id, card, exited_active).await?;
-    let route = changes.card_project_changed
+    let route = changes.card_route_changed
         && changes.direct_card == Some(id)
         && super::route::supersede_routes(tx, changes.scope, super::RouteChange::Card(id)).await?;
     Ok(settled || superseded || route)
@@ -471,13 +492,17 @@ async fn supersede_card(
         attempt_lease_until=NULL,lease_until=NULL,task_status='superseded',task_observed_at=clock_timestamp(),
         status_dirty_generation=status_dirty_generation+(card_id IS NOT NULL)::int,status_dirty_at=clock_timestamp(),updated_at=clock_timestamp()
         WHERE (organization_id,workspace_id,card_id)=($1,$2,$3) AND state IN ('pending','offered','receipted','claimed','parked')
-        AND ($4 OR board_id<>$5 OR (purpose='work' AND ($6 OR eligibility_generation<>$7 OR target_agent_id IS DISTINCT FROM $8
+        AND ((purpose='automation' AND $4 AND state<>'claimed') OR (purpose<>'automation' AND ($4 OR board_id<>$5)) OR (purpose='work' AND ($6 OR eligibility_generation<>$7 OR target_agent_id IS DISTINCT FROM $8
             OR (state='claimed' AND $9<>'active') OR (state<>'claimed' AND NOT $10)))
             OR (input_kind='ambient' AND (target_agent_id IS DISTINCT FROM $8 OR (state<>'claimed' AND $9 NOT IN ('active','review')))))")
         .bind(scope.organization_id).bind(scope.workspace_id).bind(id).bind(card.archived).bind(card.board_id)
         .bind(exited_active).bind(card.eligibility_generation).bind(card.execution_agent_id).bind(&card.category).bind(card.ready)
         .execute(&mut **tx).await?;
-    Ok(result.rows_affected() > 0)
+    let changed = result.rows_affected() > 0;
+    if changed {
+        super::automation::settle_superseded_runs(tx, scope).await?;
+    }
+    Ok(changed)
 }
 
 async fn supersede_channel(

@@ -2,6 +2,8 @@
 
 pub mod auth;
 mod auth_openapi;
+pub mod automation;
+mod automation_openapi;
 pub mod channels;
 mod channels_openapi;
 pub mod dispatch;
@@ -544,7 +546,8 @@ mod openapi_paths {
     nest((path = "/api/browser/v1/organizations/{org}/workspaces/{workspace}", api = files_openapi::browser::WorkspaceFiles),
         (path = "/api/browser/v1/organizations/{org}/workspaces/{workspace}", api = kanban_openapi::browser::WorkspaceKanban),
         (path = "/api/browser/v1/organizations/{org}/workspaces/{workspace}", api = channels_openapi::browser::WorkspaceChannels),
-        (path = "/api/browser/v1/organizations/{org}/workspaces/{workspace}", api = dispatch_openapi::browser::WorkspaceDispatch)),
+        (path = "/api/browser/v1/organizations/{org}/workspaces/{workspace}", api = dispatch_openapi::browser::WorkspaceDispatch),
+        (path = "/api/browser/v1/organizations/{org}/workspaces/{workspace}", api = automation_openapi::browser::WorkspaceAutomation)),
     modifiers(&BrowserProofSchemes),
     components(schemas(
         channels::ChannelMemberKind,
@@ -589,7 +592,8 @@ pub struct BrowserOpenApi;
     nest((path = "/api/machine/v1/organizations/{org}/workspaces/{workspace}", api = files_openapi::machine::WorkspaceFiles),
         (path = "/api/machine/v1/organizations/{org}/workspaces/{workspace}", api = kanban_openapi::machine::WorkspaceKanban),
         (path = "/api/machine/v1/organizations/{org}/workspaces/{workspace}", api = channels_openapi::machine::WorkspaceChannels),
-        (path = "/api/machine/v1/organizations/{org}/workspaces/{workspace}", api = dispatch_openapi::machine::WorkspaceDispatch)),
+        (path = "/api/machine/v1/organizations/{org}/workspaces/{workspace}", api = dispatch_openapi::machine::WorkspaceDispatch),
+        (path = "/api/machine/v1/organizations/{org}/workspaces/{workspace}", api = automation_openapi::machine::WorkspaceAutomation)),
     modifiers(&FleetBearerSchemes),
     components(schemas(
         TenancyMode,

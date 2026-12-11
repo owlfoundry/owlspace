@@ -334,13 +334,23 @@ impl Operation<'_, '_> {
                         authorizer: self.authz,
                         direct_card: self.direct_card,
                         substantive_input: self.substantive_input,
-                        card_project_changed: self.card_project_changed,
+                        card_route_changed: self.card_route_changed,
                     },
                 )
                 .await?
         } else {
             ObserverEffects::default()
         };
+        if let Some(wake) = crate::automation::match_events::record(
+            self.tx,
+            self.scope,
+            self.actor.initiator(),
+            &self.events,
+        )
+        .await?
+        {
+            effects.wake(wake);
+        }
         self.notices.append(&mut effects.notices);
         let mut recipients = BTreeSet::new();
         for gate in std::mem::take(&mut self.resolved) {

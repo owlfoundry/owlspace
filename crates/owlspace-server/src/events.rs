@@ -204,6 +204,8 @@ pub async fn prune(pool: &sqlx::PgPool, batch_size: u32) -> Result<u64, sqlx::Er
          JOIN workspace_events e ON (e.organization_id, e.workspace_id, e.seq)
                                   = (h.organization_id, h.workspace_id, h.pruned_before_seq + 1)
          WHERE e.expires_at <= statement_timestamp()
+         AND NOT EXISTS (SELECT 1 FROM trigger_runs r
+            WHERE (r.organization_id,r.workspace_id,r.live_event_id)=(e.organization_id,e.workspace_id,e.event_id))
          ORDER BY w.organization_id, w.id LIMIT $1 FOR UPDATE OF w SKIP LOCKED",
     )
     .bind(i64::from(batch_size))
@@ -220,7 +222,18 @@ pub async fn prune(pool: &sqlx::PgPool, batch_size: u32) -> Result<u64, sqlx::Er
             break;
         }
         let (current, last) = head(&mut tx, scope).await?;
-        let upper_bound = last.min(current.saturating_add(budget));
+        let pinned: Option<i64> = sqlx::query_scalar(
+            "SELECT min(e.seq) FROM trigger_runs r JOIN workspace_events e
+            ON (e.organization_id, e.workspace_id, e.event_id) = (r.organization_id, r.workspace_id, r.live_event_id)
+            WHERE (r.organization_id, r.workspace_id) = ($1, $2) AND r.live_event_id IS NOT NULL",
+        )
+        .bind(organization_id)
+        .bind(workspace_id)
+        .fetch_one(&mut *tx)
+        .await?;
+        let upper_bound = last
+            .min(current.saturating_add(budget))
+            .min(pinned.map_or(last, |seq| seq - 1));
         let expired: Vec<i64> = sqlx::query_scalar(
             "SELECT seq FROM workspace_events
              WHERE (organization_id, workspace_id) = ($1, $2) AND seq > $3 AND seq <= $4

@@ -683,7 +683,7 @@ async fn apply_group_change(
     db: &mut PgConnection,
     scope: WorkspaceScope,
     change: GroupChange<'_>,
-) -> Result<(Uuid, Option<AuditOutcome>)> {
+) -> Result<(Uuid, Option<AuditOutcome<'static>>)> {
     let org = scope.organization_id;
     let ws = scope.workspace_id;
     let (group, changed, outcome) = match change {
