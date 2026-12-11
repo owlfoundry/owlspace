@@ -4,6 +4,8 @@ mod channels;
 mod dispatch;
 mod extract;
 mod feed;
+#[cfg(test)]
+pub(crate) use feed::put_push_subscription;
 mod files;
 mod fleet;
 mod http;
@@ -13,6 +15,7 @@ mod owlauth;
 mod pat;
 mod rate_limit;
 mod session;
+mod webhooks;
 pub(crate) mod ws;
 
 use std::sync::Arc;
@@ -70,6 +73,8 @@ pub enum AuthError {
     Conflict,
     #[error("rate limit exceeded")]
     RateLimited,
+    #[error("outbound webhooks are unconfigured")]
+    WebhooksUnconfigured,
     #[error("OwlAuth unavailable")]
     ProviderUnavailable,
     #[error("authentication internal error")]
@@ -109,6 +114,9 @@ impl IntoResponse for AuthError {
             Self::NotFound => (StatusCode::NOT_FOUND, "not_found"),
             Self::Conflict => (StatusCode::CONFLICT, "conflict"),
             Self::RateLimited => (StatusCode::TOO_MANY_REQUESTS, "rate_limited"),
+            Self::WebhooksUnconfigured => {
+                (StatusCode::SERVICE_UNAVAILABLE, "webhooks_unconfigured")
+            }
             Self::ProviderUnavailable => (
                 StatusCode::SERVICE_UNAVAILABLE,
                 "identity_provider_unavailable",
@@ -138,6 +146,8 @@ pub struct AuthService {
     base_path: Arc<str>,
     local_enabled: bool,
     signup_enabled: bool,
+    pub(crate) web_push_enabled: bool,
+    pub(crate) webhook_key: Option<Arc<crate::notifications::webhooks::EncryptionKey>>,
     password_workers: Arc<Semaphore>,
     limiter: Arc<rate_limit::Limiter>,
     owlauth: Option<Arc<owlauth::OwlAuth>>,
@@ -175,6 +185,8 @@ impl AuthService {
             base_path: format!("{}/", base.trim_end_matches('/')).into(),
             local_enabled: config.auth_local_password_enabled,
             signup_enabled: config.auth_local_signup_enabled,
+            web_push_enabled: false,
+            webhook_key: None,
             password_workers: Arc::new(Semaphore::new(4)),
             limiter: Arc::default(),
             managed_executor: None,

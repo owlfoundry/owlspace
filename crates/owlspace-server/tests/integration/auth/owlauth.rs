@@ -184,6 +184,15 @@ async fn mock() -> (Arc<Provider>, tokio::task::JoinHandle<()>) {
 }
 
 async fn hosted(app: &Router, p: &Provider, wrong_state: bool) -> axum::response::Response {
+    hosted_replacing(app, p, wrong_state, None).await
+}
+
+async fn hosted_replacing(
+    app: &Router,
+    p: &Provider,
+    wrong_state: bool,
+    prior: Option<&Browser>,
+) -> axum::response::Response {
     let handoff = call(
         app,
         Method::POST,
@@ -193,6 +202,10 @@ async fn hosted(app: &Router, p: &Provider, wrong_state: bool) -> axum::response
     )
     .await;
     let pending = cookie(&handoff, "__Host-owlspace-owlauth-pending=");
+    let cookies = prior.map_or_else(
+        || pending.clone(),
+        |prior| format!("{pending}; {}", prior.cookie),
+    );
     let hosted = expect(handoff, S::OK).await;
     assert_eq!(
         hosted["hosted_url"],
@@ -206,7 +219,7 @@ async fn hosted(app: &Router, p: &Provider, wrong_state: bool) -> axum::response
         &format!("{CALLBACK}?handoff_code=opaque-handoff&state={state}"),
         Value::Null,
         Some(&Browser {
-            cookie: pending,
+            cookie: cookies,
             csrf: String::new(),
         }),
     )
@@ -327,6 +340,89 @@ fn config(provider: &Provider, db: owlspace_server::config::SecretSource) -> Ser
         },
         ..ServerConfig::default()
     }
+}
+
+#[tokio::test]
+async fn owlauth_callback_replaces_the_verified_cookie_subscription() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let (provider, server) = mock().await;
+    let mut configuration = config(&provider, secret(url));
+    // RFC 8291 appendix A public test key pair. No outbound request is made by this test.
+    let point =
+        "BP4z9KsN6nGRTbVYI_c7VJSPQTBtkgcy27mlmlMoZIIgDll6e3vCYLocInmYWAmS6TlzAC8wEqKK6PBru3jl7A8";
+    configuration.web_push_vapid_public_key = Some(point.into());
+    configuration.web_push_vapid_private_key =
+        Some(secret("yfWPiYE-n46HLnH0KqZOF1fJJU3MYrct3AELtAQ-oRw"));
+    configuration.web_push_vapid_subject = Some("mailto:push@example.test".into());
+    let app = ServerBuilder::multi_organization(configuration)
+        .build()
+        .await
+        .unwrap();
+    let (prior, _) = hosted_session(&app, &provider).await;
+    let session: Uuid = prior
+        .cookie
+        .split_once('=')
+        .unwrap()
+        .1
+        .split_once('.')
+        .unwrap()
+        .0
+        .parse()
+        .unwrap();
+    let generation = || {
+        sqlx::query_scalar::<_, i64>(
+        "SELECT push_enrollment_generation FROM bff_sessions WHERE id = $1 AND revoked_at IS NULL",
+    ).bind(session).fetch_one(&pool)
+    };
+    let path = format!("{BROWSER}/push-subscriptions");
+    let receipt = expect(call(&app, Method::PUT, &path,
+        json!({"endpoint": "https://push.example.test/fixture", "keys": {"p256dh": point, "auth": B64.encode([7;16])}}),
+        Some(&prior)).await, S::OK).await;
+    expect(
+        hosted_replacing(&app, &provider, true, Some(&prior)).await,
+        S::UNAUTHORIZED,
+    )
+    .await;
+    let get = || call(&app, Method::GET, &path, Value::Null, Some(&prior));
+    assert_eq!(
+        expect(get().await, S::OK).await,
+        json!({"subscriptions": [receipt]})
+    );
+    assert_eq!(generation().await.unwrap(), 0);
+    let count =
+        || sqlx::query_scalar::<_, i64>("SELECT count(*) FROM bff_sessions").fetch_one(&pool);
+    let before = count().await.unwrap();
+    sqlx::query("ALTER TABLE bff_sessions ADD CONSTRAINT fixture_fail_cleanup CHECK (push_enrollment_generation = 0) NOT VALID")
+        .execute(&pool).await.unwrap();
+    expect(
+        hosted_replacing(&app, &provider, false, Some(&prior)).await,
+        S::INTERNAL_SERVER_ERROR,
+    )
+    .await;
+    assert_eq!(count().await.unwrap(), before);
+    assert_eq!(generation().await.unwrap(), 0);
+    assert_eq!(
+        expect(get().await, S::OK).await,
+        json!({"subscriptions": [receipt]})
+    );
+    sqlx::query("ALTER TABLE bff_sessions DROP CONSTRAINT fixture_fail_cleanup")
+        .execute(&pool)
+        .await
+        .unwrap();
+    expect(
+        hosted_replacing(&app, &provider, false, Some(&prior)).await,
+        S::SEE_OTHER,
+    )
+    .await;
+    assert_eq!(
+        expect(get().await, S::OK).await,
+        json!({"subscriptions": []})
+    );
+    assert_eq!(count().await.unwrap(), before + 1);
+    assert_eq!(generation().await.unwrap(), 1);
+    server.abort();
 }
 
 #[tokio::test]

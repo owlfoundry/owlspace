@@ -14,6 +14,8 @@ pub mod fleet;
 mod fleet_openapi;
 pub mod kanban;
 mod kanban_openapi;
+pub mod webhooks;
+mod webhooks_openapi;
 pub mod ws;
 pub use ws::{GatewayPushRequest, GatewayPushResponse};
 
@@ -123,6 +125,9 @@ pub struct CapabilitiesResponse {
     /// Active deployment banners for the current caller.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub notices: Option<Vec<DeploymentNotice>>,
+    /// VAPID application-server public key when this deployment enables Web Push.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub web_push_vapid_public_key: Option<String>,
 }
 
 /// Machine capability discovery payload (`GET /api/machine/v1/capabilities`).
@@ -238,6 +243,32 @@ pub struct NotificationIdsRequest {
     pub notification_ids: Vec<Uuid>,
 }
 
+#[derive(Clone, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PushSubscriptionKeys {
+    pub p256dh: String,
+    pub auth: String,
+}
+
+#[derive(Clone, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PushSubscriptionRequest {
+    #[schema(max_length = 2048)]
+    pub endpoint: String,
+    pub keys: PushSubscriptionKeys,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PushSubscriptionReceipt {
+    pub id: Uuid,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct PushSubscriptionsResponse {
+    pub subscriptions: Vec<PushSubscriptionReceipt>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[allow(clippy::struct_excessive_bools)] // Independent Web Push category toggles.
 pub struct NotificationPreferences {
@@ -320,7 +351,8 @@ mod openapi_paths {
         CapabilitiesResponse, HealthResponse, InboxNoticesResponse, InboxResponse,
         InternalJobResponse, InternalTickRequest, MachineCapabilitiesResponse,
         NotificationCategory, NotificationIdsRequest, NotificationPreferences,
-        NotificationPreferencesPatch, WorkspaceEventsResponse, WorkspaceHumanRoster,
+        NotificationPreferencesPatch, PushSubscriptionReceipt, PushSubscriptionRequest,
+        PushSubscriptionsResponse, WorkspaceEventsResponse, WorkspaceHumanRoster,
         auth::AuthFailure,
     };
     #[utoipa::path(
@@ -401,6 +433,30 @@ mod openapi_paths {
     )]
     #[allow(dead_code)]
     fn notification_preferences() {}
+
+    #[utoipa::path(
+        get, path = "/api/browser/v1/push-subscriptions", tag = "browser",
+        security(("browser_session" = [])),
+        responses((status = 200, body = PushSubscriptionsResponse), (status = 401), (status = 403))
+    )]
+    #[allow(dead_code)]
+    fn push_subscriptions() {}
+
+    #[utoipa::path(
+        put, path = "/api/browser/v1/push-subscriptions", tag = "browser",
+        security(("browser_session" = [], "origin" = [], "csrf" = [])), request_body = PushSubscriptionRequest,
+        responses((status = 200, body = PushSubscriptionReceipt), (status = 400), (status = 401), (status = 403), (status = 404), (status = 409))
+    )]
+    #[allow(dead_code)]
+    fn put_push_subscription() {}
+
+    #[utoipa::path(
+        delete, path = "/api/browser/v1/push-subscriptions", tag = "browser",
+        security(("browser_session" = [], "origin" = [], "csrf" = [])), request_body = PushSubscriptionReceipt,
+        responses((status = 204), (status = 401), (status = 403))
+    )]
+    #[allow(dead_code)]
+    fn delete_push_subscription() {}
 
     #[utoipa::path(
         get,
@@ -503,6 +559,7 @@ mod openapi_paths {
         openapi_paths::workspace_events, openapi_paths::inbox, openapi_paths::inbox_notices,
         openapi_paths::inbox_read, openapi_paths::inbox_done, openapi_paths::inbox_reopen,
         openapi_paths::notification_preferences, openapi_paths::update_notification_preferences,
+        openapi_paths::push_subscriptions, openapi_paths::put_push_subscription, openapi_paths::delete_push_subscription,
         openapi_paths::workspace_human_roster,
         auth_openapi::setup, auth_openapi::setup_available, auth_openapi::setup_page_available,
         auth_openapi::local_login, auth_openapi::local_signup, auth_openapi::register_with_invite,
@@ -540,6 +597,12 @@ mod openapi_paths {
         fleet_openapi::set_project_mapping,
         dispatch_openapi::get_organization_loop_guard,
         dispatch_openapi::set_organization_loop_guard,
+        webhooks_openapi::organization::list_organization_webhooks,
+        webhooks_openapi::organization::create_organization_webhook,
+        webhooks_openapi::organization::get_organization_webhook,
+        webhooks_openapi::organization::update_organization_webhook,
+        webhooks_openapi::organization::delete_organization_webhook,
+        webhooks_openapi::organization::list_organization_webhook_deliveries,
         files_openapi::get_organization_usage,
         files_openapi::get_local_space_file_download,
     ),
@@ -547,7 +610,8 @@ mod openapi_paths {
         (path = "/api/browser/v1/organizations/{org}/workspaces/{workspace}", api = kanban_openapi::browser::WorkspaceKanban),
         (path = "/api/browser/v1/organizations/{org}/workspaces/{workspace}", api = channels_openapi::browser::WorkspaceChannels),
         (path = "/api/browser/v1/organizations/{org}/workspaces/{workspace}", api = dispatch_openapi::browser::WorkspaceDispatch),
-        (path = "/api/browser/v1/organizations/{org}/workspaces/{workspace}", api = automation_openapi::browser::WorkspaceAutomation)),
+        (path = "/api/browser/v1/organizations/{org}/workspaces/{workspace}", api = automation_openapi::browser::WorkspaceAutomation),
+        (path = "/api/browser/v1/organizations/{org}/workspaces/{workspace}", api = webhooks_openapi::workspace::WorkspaceWebhooks)),
     modifiers(&BrowserProofSchemes),
     components(schemas(
         channels::ChannelMemberKind,

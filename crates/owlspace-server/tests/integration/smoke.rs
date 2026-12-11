@@ -199,6 +199,13 @@ async fn core_builder_verifies_schema_and_keeps_browser_extensions_out_of_machin
     // Then exercise apply startup against the same history and separate serving role.
     migrations::apply(&inline(&url)).await.unwrap();
     grant_history(&admin, &role).await;
+    // Startup and readiness can verify a stored envelope without write permissions.
+    sqlx::raw_sql(AssertSqlSafe(format!(
+        "GRANT SELECT (id, organization_id, workspace_id, signing_secret_envelope) ON outbound_webhooks TO {role}"
+    )))
+    .execute(&admin)
+    .await
+    .unwrap();
     let ready = Arc::new(AtomicBool::new(false));
     let app = ServerBuilder::multi_organization(config)
         .with_readiness_check(ExtensionReady(Arc::clone(&ready)))

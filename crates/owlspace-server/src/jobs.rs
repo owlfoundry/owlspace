@@ -5,7 +5,7 @@ mod maintenance;
 mod routes;
 mod wake;
 
-use std::{future::Future, pin::Pin, sync::Arc};
+use std::{future::Future, pin::Pin, sync::Arc, time::Instant};
 
 use sqlx::PgPool;
 use thiserror::Error;
@@ -16,6 +16,7 @@ use crate::{
     authority::{Authority, WorkspaceScope},
     files::SpaceFiles,
     kanban::KanbanError,
+    notifications::runner::{self as notifications, TICK_CLAIM_BUDGET},
 };
 pub(crate) use carriers::{Attempt as GatewayAttempt, GatewayClient, LOCAL_GATEWAY_URL};
 use owlspace_types::BrowserWsHint;
@@ -74,6 +75,11 @@ pub enum JobError {
     /// A delivery operation failed.
     #[error("delivery job operation failed")]
     Delivery(#[from] crate::dispatch::DeliveryError),
+    /// No usable key is available for a webhook signing secret.
+    #[error(
+        "OWLSPACE_WEBHOOK_ENCRYPTION_KEY is missing or cannot decrypt stored outbound webhooks"
+    )]
+    WebhookEncryption,
     /// The hook could not complete work for a non-database reason.
     #[error("job hook failed")]
     HookFailed,
@@ -102,6 +108,8 @@ pub struct JobRunner {
     authority: Authority,
     carrier_gateway: Option<GatewayClient>,
     files: Option<SpaceFiles>,
+    push: Option<crate::notifications::runner::PushRunner>,
+    webhook: Option<crate::notifications::runner::WebhookRunner>,
     dispatch: crate::dispatch::Dispatch,
     due_hooks: Arc<[Arc<dyn DueJobHook>]>,
     maintenance_hooks: Arc<[Arc<dyn MaintenanceHook>]>,
@@ -121,6 +129,8 @@ impl JobRunner {
             dispatch,
             carrier_gateway,
             files: None,
+            push: None,
+            webhook: None,
             due_hooks: due_hooks.into(),
             maintenance_hooks: maintenance_hooks.into(),
         }
@@ -128,6 +138,16 @@ impl JobRunner {
 
     pub(crate) fn with_files(mut self, files: Option<SpaceFiles>) -> Self {
         self.files = files;
+        self
+    }
+
+    pub(crate) fn with_notifications(
+        mut self,
+        push: Option<crate::notifications::runner::PushRunner>,
+        webhook: Option<crate::notifications::runner::WebhookRunner>,
+    ) -> Self {
+        self.push = push;
+        self.webhook = webhook;
         self
     }
 
@@ -243,13 +263,14 @@ impl JobRunner {
     /// # Errors
     /// Rejects zero batch size or a failure in a Core due consumer.
     pub async fn run_due_jobs(&self, max_batch_size: Option<u32>) -> Result<DueJobRun, JobError> {
+        let claim_deadline = Instant::now() + TICK_CLAIM_BUDGET;
         let batch = batch_size(max_batch_size)?;
         let mut outcome = if let Some(gateway) = &self.carrier_gateway {
             carriers::run(&self.pool, gateway, self, batch).await?
         } else {
             DueJobOutcome::default()
         };
-        outcome.merge(self.fire_and_drain(batch).await?);
+        outcome.merge(self.fire_and_drain_until(batch, claim_deadline).await?);
         if let Some(files) = &self.files {
             match files.run_file_jobs(batch).await {
                 Ok(result) => outcome.merge(DueJobOutcome {
@@ -275,6 +296,15 @@ impl JobRunner {
     }
 
     pub(crate) async fn fire_and_drain(&self, batch: u32) -> Result<DueJobOutcome, JobError> {
+        self.fire_and_drain_until(batch, Instant::now() + TICK_CLAIM_BUDGET)
+            .await
+    }
+
+    async fn fire_and_drain_until(
+        &self,
+        batch: u32,
+        claim_deadline: Instant,
+    ) -> Result<DueJobOutcome, JobError> {
         let automation = crate::automation::runner::run_due(self, &self.pool, batch).await?;
         let mut outcome = crate::dispatch::run(
             &self.dispatch,
@@ -284,6 +314,17 @@ impl JobRunner {
         )
         .await?;
         outcome.merge(automation.outcome(&self.pool).await?);
+        outcome.merge(
+            notifications::run_due(
+                &self.pool,
+                &self.dispatch.auth,
+                self.push.as_ref(),
+                self.webhook.as_ref(),
+                batch,
+                || Instant::now() < claim_deadline,
+            )
+            .await?,
+        );
         Ok(outcome)
     }
 
@@ -298,6 +339,8 @@ impl JobRunner {
     ) -> Result<DueJobRun, JobError> {
         let batch = batch_size(max_batch_size)?;
         let mut processed = maintenance::backfill_general(&self.pool).await?;
+        processed = processed
+            .saturating_add(maintenance::prune_notification_deliveries(&self.pool, batch).await?);
         processed = processed
             .saturating_add(maintenance::prune(&self.pool, self, &self.authority, batch).await?);
         processed = processed.saturating_add(

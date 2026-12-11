@@ -437,6 +437,14 @@ impl SecretSource {
 /// Effective typed settings; secret files remain unopened until runtime composition.
 #[derive(Clone, Debug)]
 pub struct ServerConfig {
+    /// Browser Web Push application-server public key (unpadded base64url).
+    pub web_push_vapid_public_key: Option<String>,
+    /// Browser Web Push application-server private scalar.
+    pub web_push_vapid_private_key: Option<SecretSource>,
+    /// Browser Web Push VAPID contact URI.
+    pub web_push_vapid_subject: Option<String>,
+    /// Dedicated outbound webhook signing-secret encryption key.
+    pub webhook_encryption_key: Option<SecretSource>,
     /// Server adapter mode.
     pub mode: ServerMode,
     /// Scheduler timer ownership mode.
@@ -488,6 +496,10 @@ impl Default for ServerConfig {
         Self {
             mode: ServerMode::All,
             scheduler: SchedulerMode::Internal,
+            web_push_vapid_public_key: None,
+            web_push_vapid_private_key: None,
+            web_push_vapid_subject: None,
+            webhook_encryption_key: None,
             internal_shared_secret: None,
             core_url: None,
             gateway_url: None,
@@ -619,6 +631,41 @@ pub enum ConfigError {
 }
 
 impl ServerConfig {
+    pub(crate) fn vapid(&self) -> Result<Option<crate::notifications::vapid::Vapid>, ConfigError> {
+        const PRIVATE: &str = "OWLSPACE_WEB_PUSH_VAPID_PRIVATE_KEY";
+        let Some((public, private, subject)) = (match (
+            self.web_push_vapid_public_key.as_deref(),
+            self.web_push_vapid_private_key.as_ref(),
+            self.web_push_vapid_subject.as_deref(),
+        ) {
+            (None, None, None) => None,
+            (Some(public), Some(private), Some(subject)) => Some((public, private, subject)),
+            _ => {
+                return Err(ConfigError::Auth(
+                    "VAPID public key, private key and subject must be set together",
+                ));
+            }
+        }) else {
+            return Ok(None);
+        };
+        let private = private.resolve(PRIVATE)?;
+        crate::notifications::vapid::Vapid::new(public, private.expose(), subject)
+            .map(Some)
+            .map_err(|_| ConfigError::Auth("invalid VAPID P-256 key pair or contact URI"))
+    }
+
+    pub(crate) fn outbound_webhook_key(&self) -> Result<Option<[u8; 32]>, ConfigError> {
+        const KEY: &str = "OWLSPACE_WEBHOOK_ENCRYPTION_KEY";
+        self.webhook_encryption_key
+            .as_ref()
+            .map(|source| {
+                let key = source.resolve(KEY)?;
+                crate::notifications::vapid::decode(key.expose())
+                    .map_err(|_| ConfigError::InvalidEnv(KEY))
+            })
+            .transpose()
+    }
+
     /// Load defaults, explicitly selected TOML, environment, then CLI overrides.
     ///
     /// # Errors
@@ -672,6 +719,21 @@ impl ServerConfig {
             .unwrap_or(config.pwa_base_path);
         if config.mode != ServerMode::Gateway {
             config.storage = PayloadStorage::load(&env)?;
+            config.web_push_vapid_public_key =
+                env_text(&env, "OWLSPACE_WEB_PUSH_VAPID_PUBLIC_KEY")?;
+            config.web_push_vapid_private_key = secret_env(
+                &env,
+                "OWLSPACE_WEB_PUSH_VAPID_PRIVATE_KEY",
+                &["OWLSPACE_WEB_PUSH_VAPID_PRIVATE_KEY"],
+                &["OWLSPACE_WEB_PUSH_VAPID_PRIVATE_KEY_FILE"],
+            )?;
+            config.web_push_vapid_subject = env_text(&env, "OWLSPACE_WEB_PUSH_VAPID_SUBJECT")?;
+            config.webhook_encryption_key = secret_env(
+                &env,
+                "OWLSPACE_WEBHOOK_ENCRYPTION_KEY",
+                &["OWLSPACE_WEBHOOK_ENCRYPTION_KEY"],
+                &["OWLSPACE_WEBHOOK_ENCRYPTION_KEY_FILE"],
+            )?;
         }
         if config.mode != ServerMode::Gateway && config.auth_local_password_enabled {
             config.bootstrap_admin_email = env_text(&env, "OWLSPACE_BOOTSTRAP_ADMIN_EMAIL")?;

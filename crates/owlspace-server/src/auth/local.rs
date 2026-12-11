@@ -6,7 +6,10 @@ use uuid::Uuid;
 
 use super::{
     AuthError, AuthService, BOOTSTRAP_LOCK, Result, Secret, advisory, matches_digest, random,
-    session::{NewSession, VerifiedSession, disable_account, revoke_sessions},
+    session::{
+        NewSession, PriorSession, VerifiedSession, clear_replaced_push, disable_account,
+        revoke_sessions,
+    },
 };
 use crate::{
     authority::{
@@ -91,7 +94,11 @@ impl AuthService {
         Ok(account)
     }
 
-    pub(super) async fn login(&self, input: PasswordLogin) -> Result<NewSession> {
+    pub(super) async fn login(
+        &self,
+        input: PasswordLogin,
+        prior: Option<PriorSession>,
+    ) -> Result<NewSession> {
         self.require_local()?;
         let email = normalize_email(&input.email).map_err(|_| AuthError::Unauthorized)?;
         let credential: Option<Credential> = sqlx::query_as("SELECT account_id, password_hash, password_version, must_change_password FROM local_credentials WHERE email = $1")
@@ -106,7 +113,8 @@ impl AuthService {
             .filter(|_| verified)
             .ok_or(AuthError::Unauthorized)?;
         let mut tx = self.begin().await?;
-        lock_accounts(&mut tx, &[credential.account_id]).await?;
+        let account = credential.account_id;
+        lock_accounts(&mut tx, &[account, prior.map_or(account, |(id, _)| id)]).await?;
         let live: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM accounts a JOIN local_credentials c ON c.account_id = a.id
             WHERE a.id = $1 AND a.status = 'active' AND c.password_version = $2)")
             .bind(credential.account_id).bind(credential.password_version).fetch_one(&mut *tx).await?;
@@ -120,6 +128,7 @@ impl AuthService {
             credential.must_change_password,
         )
         .await?;
+        clear_replaced_push(&mut tx, prior).await?;
         tx.commit().await?;
         Ok(session)
     }
@@ -128,6 +137,7 @@ impl AuthService {
         &self,
         input: LocalRegistration,
         invite: Option<&str>,
+        prior: Option<PriorSession>,
     ) -> Result<NewSession> {
         self.require_local()?;
         if invite.is_none() && !self.signup_enabled {
@@ -141,6 +151,10 @@ impl AuthService {
             .fixed_organization(&mut tx)
             .await?
             .ok_or(AuthError::NotFound)?;
+        if let Some((prior_account, _)) = prior {
+            // The account created below is private to this transaction.
+            lock_accounts(&mut tx, &[prior_account]).await?;
+        }
         let account = register(&mut tx, &email, &input.display_name, &password, false).await?;
         if let Some(token) = invite {
             self.authority
@@ -159,6 +173,7 @@ impl AuthService {
                 .await?;
         }
         let session = insert_session(&mut tx, account, 1, false).await?;
+        clear_replaced_push(&mut tx, prior).await?;
         tx.commit().await?;
         Ok(session)
     }

@@ -18,7 +18,10 @@ use super::{
     AuthError, AuthService, B64, BOOTSTRAP_LOCK, Result, Secret, advisory, hash,
     local::normalize_email,
     matches_digest, parse_origin, random, random_text,
-    session::{NewSession, SessionLive, VerifiedSession, disable_account, revoke_sessions},
+    session::{
+        NewSession, PriorSession, SessionLive, VerifiedSession, clear_replaced_push,
+        disable_account, revoke_sessions,
+    },
 };
 use crate::{
     authority::{
@@ -524,7 +527,12 @@ impl AuthService {
             .await
     }
 
-    pub(super) async fn finish_owlauth(&self, pending: &str, query: &str) -> Result<NewSession> {
+    pub(super) async fn finish_owlauth(
+        &self,
+        pending: &str,
+        query: &str,
+        prior: Option<PriorSession>,
+    ) -> Result<NewSession> {
         let provider = self.provider()?;
         let (checked, profile) = provider
             .finish(&format!("{}{CALLBACK}", self.origin), pending, query)
@@ -539,7 +547,7 @@ impl AuthService {
             return Err(AuthError::Unauthorized);
         }
         let account = if let Some(account) = bound_account(&mut tx, provider, subject).await? {
-            lock_accounts(&mut tx, &[account]).await?;
+            lock_accounts(&mut tx, &[account, prior.map_or(account, |(id, _)| id)]).await?;
             crate::authority::active_account(&mut tx, account)
                 .await
                 .map_err(|error| match error {
@@ -553,6 +561,10 @@ impl AuthService {
         } else {
             if self.local_enabled {
                 advisory(&mut tx, BOOTSTRAP_LOCK).await?;
+            }
+            if let Some((prior_account, _)) = prior {
+                // The account created below is private to this transaction.
+                lock_accounts(&mut tx, &[prior_account]).await?;
             }
             let (email, name) = attributes(&profile.fields);
             let account = Authority::register_account(&mut tx, email.as_deref(), name).await?;
@@ -586,6 +598,7 @@ impl AuthService {
             .bind(secret.id).bind(account).bind(secret.verifier().as_slice()).bind(&provider.project_public_id).bind(subject)
             .bind(&provider.app_id).bind(checked.claims.sid).bind(envelope).bind(checked.access_expires).bind(checked.session_expires)
             .execute(&mut *tx).await?;
+        clear_replaced_push(&mut tx, prior).await?;
         tx.commit().await?;
         Ok(NewSession {
             secret,

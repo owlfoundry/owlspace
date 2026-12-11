@@ -353,11 +353,11 @@ impl Operation<'_, '_> {
         }
         self.notices.append(&mut effects.notices);
         let mut recipients = BTreeSet::new();
-        for gate in std::mem::take(&mut self.resolved) {
+        let resolved = std::mem::take(&mut self.resolved);
+        for &gate in &resolved {
             let changed: Vec<Uuid> = sqlx::query_scalar("SELECT recipient_account_id FROM notifications
                 WHERE (organization_id, workspace_id, gate_id) = ($1,$2,$3) AND resolved_at IS NULL")
                 .bind(self.scope.organization_id).bind(self.scope.workspace_id).bind(gate).fetch_all(&mut **self.tx).await?;
-            inbox::resolve_gate(self.tx, self.scope, gate).await?;
             for account in changed {
                 if self.permits(account, WorkspaceAction::Read).await? {
                     recipients.insert(account);
@@ -369,9 +369,17 @@ impl Operation<'_, '_> {
                 .iter()
                 .map(|notice| notice.recipient_account_id),
         );
-        inbox::record_batch(self.tx, self.scope, self.notices).await?;
+        let recorded =
+            inbox::record_batch_with_resolutions(self.tx, self.scope, self.notices, &resolved)
+                .await?;
+        if let Some(wake) = recorded.next_wake_at {
+            effects.wake(wake);
+        }
         for event in self.events {
-            events::append(self.tx, self.scope, event).await?;
+            let (_, wake) = events::append_with_wake(self.tx, self.scope, event).await?;
+            if let Some(wake) = wake {
+                effects.wake(wake);
+            }
         }
         Ok((recipients, effects.next_wake_at))
     }

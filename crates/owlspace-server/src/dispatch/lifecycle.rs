@@ -815,12 +815,11 @@ impl Dispatch {
             return Ok((Some(gate), effects));
         }
         if d.automation() {
-            let recipients =
-                super::automation::settle(&self.auth, tx, k, d, "failed", reason).await?;
-            return Ok((None, (recipients, None)));
+            let effects = super::automation::settle(&self.auth, tx, k, d, "failed", reason).await?;
+            return Ok((None, effects));
         }
-        store::attention_failure(&self.auth, tx, k, d, anchor, reason).await?;
-        Ok((None, kanban::DeliveryEffects::default()))
+        let effects = store::attention_failure(&self.auth, tx, k, d, anchor, reason).await?;
+        Ok((None, effects))
     }
 
     pub(super) async fn committed_effects(
@@ -1004,7 +1003,7 @@ impl Dispatch {
         let recipients = super::automation::recipients(&self.auth, &mut tx, k.scope, &d).await?;
         let id = Uuid::new_v4();
         request.record(&mut tx, id).await?;
-        inbox::record_batch(
+        let batch = inbox::record_batch(
             &mut tx,
             k.scope,
             recipients.iter().map(|&recipient| NotificationInput {
@@ -1029,6 +1028,7 @@ impl Dispatch {
         )
         .await?;
         tx.commit().await?;
+        self.committed(batch.next_wake_at);
         self.auth.inbox_hints(k.scope, recipients).await;
         Ok(id)
     }

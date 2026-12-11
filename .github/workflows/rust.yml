@@ -83,15 +83,15 @@ jobs:
       - name: Check formatting and Clippy
         run: make rust-check
 
-      - name: Run workspace and PostgreSQL 17 integration tests
-        env:
-          OWLSPACE_TEST_POSTGRES_URL: postgres://owlspace@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/postgres
-        run: make test-pg
-
-      - name: Set up Node.js for OpenAPI contract verification
+      - name: Set up Node.js for notification TLS interop and OpenAPI contract verification
         uses: actions/setup-node@v7
         with:
           node-version: "24"
+
+      - name: Run workspace, PostgreSQL 17, and notification TLS interop tests
+        env:
+          OWLSPACE_TEST_POSTGRES_URL: postgres://owlspace@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/postgres
+        run: make test-pg
 
       # Both packages use the default pnpm store.
       - name: Enable Corepack pnpm and locate its store

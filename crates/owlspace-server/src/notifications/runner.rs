@@ -1,0 +1,518 @@
+//! Durable outbound notification admission, HTTPS attempts, and fenced settlement.
+
+mod webhook;
+pub(crate) use webhook::WebhookRunner;
+
+use std::{sync::Arc, time::Duration};
+
+use futures_util::{StreamExt as _, future, stream};
+use reqwest::StatusCode;
+use ring::hmac;
+use serde::Serialize;
+use sqlx::{PgPool, Postgres, Transaction};
+use time::OffsetDateTime;
+use uuid::Uuid;
+
+use crate::{
+    auth::{AuthError, AuthService, ISOLATION},
+    authority::{AuthorityError, WorkspaceScope, lock_accounts, lock_workspace},
+    inbox::{self, NotificationCategory},
+    jobs::{DueJobOutcome, JobError},
+    outbound::{OutboundHttpClient, OutboundUrl},
+};
+
+use super::{
+    push::{self, Anchor},
+    vapid::{self, Vapid},
+};
+
+#[derive(Clone)]
+pub(crate) struct PushRunner {
+    vapid: Arc<Vapid>,
+    client: OutboundHttpClient,
+    inbox_target: String,
+}
+
+struct Candidate {
+    organization_id: Uuid,
+    workspace_id: Uuid,
+    id: Uuid,
+    account_id: Uuid,
+    subscription_id: Uuid,
+}
+
+impl Candidate {
+    fn scope(&self) -> WorkspaceScope {
+        WorkspaceScope {
+            organization_id: self.organization_id,
+            workspace_id: self.workspace_id,
+        }
+    }
+}
+
+#[derive(sqlx::FromRow)]
+struct Binding {
+    session_id: Uuid,
+    endpoint: String,
+    p256dh: Vec<u8>,
+    auth_secret: Vec<u8>,
+}
+
+#[derive(sqlx::FromRow)]
+struct Delivery {
+    category: String,
+    anchor_kind: String,
+    anchor_id: Uuid,
+    state: String,
+    attempt_count: i16,
+    wanted_generation: i64,
+    claimed_generation: Option<i64>,
+}
+
+struct Attempt {
+    binding: Binding,
+    delivery: Delivery,
+    category: NotificationCategory,
+    token: Uuid,
+}
+
+enum Claim {
+    Unchanged,
+    Updated,
+    Send(Box<Attempt>),
+}
+
+impl PushRunner {
+    pub(crate) fn new(vapid: Vapid, client: OutboundHttpClient, base_path: &str) -> Self {
+        Self {
+            vapid: Arc::new(vapid),
+            client,
+            inbox_target: format!("{}/inbox", base_path.trim_end_matches('/')),
+        }
+    }
+
+    async fn process(
+        &self,
+        pool: &PgPool,
+        auth: &AuthService,
+        candidate: Candidate,
+        can_launch: &(impl Fn() -> bool + Sync),
+    ) -> Result<u64, JobError> {
+        match claim(pool, auth, &candidate, can_launch).await? {
+            Claim::Unchanged => Ok(0),
+            Claim::Updated => Ok(1),
+            Claim::Send(attempt) => {
+                let outcome = self.send(&candidate, &attempt).await;
+                settle(pool, &candidate, &attempt, outcome).await?;
+                Ok(1)
+            }
+        }
+    }
+
+    async fn send(&self, key: &Candidate, attempt: &Attempt) -> Outcome {
+        #[derive(Serialize)]
+        struct Payload<'a> {
+            category: NotificationCategory,
+            target: &'a str,
+            tag: &'a str,
+        }
+        let Ok(url) = OutboundUrl::parse(&attempt.binding.endpoint) else {
+            return Outcome::RejectedUrl;
+        };
+        let tag = notification_tag(key, attempt);
+        let payload = Payload {
+            category: attempt.category,
+            target: &self.inbox_target,
+            tag: &tag,
+        };
+        let Ok(plaintext) = serde_json::to_vec(&payload) else {
+            return Outcome::EncryptionError;
+        };
+        let Ok(body) = vapid::encrypt(
+            &attempt.binding.p256dh,
+            &attempt.binding.auth_secret,
+            &plaintext,
+        ) else {
+            return Outcome::EncryptionError;
+        };
+        let Ok(headers) = self.vapid.headers(&url, attempt.category) else {
+            return Outcome::EncryptionError;
+        };
+        Outcome::Http(self.client.post(url, headers, body).await)
+    }
+}
+
+fn notification_tag(key: &Candidate, attempt: &Attempt) -> String {
+    let mut tag = hmac::Context::with_key(&hmac::Key::new(
+        hmac::HMAC_SHA256,
+        &attempt.binding.auth_secret,
+    ));
+    tag.update(b"owlspace/web-push-tag/v1\0");
+    for id in [key.account_id, key.organization_id, key.workspace_id] {
+        tag.update(id.as_bytes());
+    }
+    tag.update(attempt.delivery.anchor_kind.as_bytes());
+    tag.update(b"\0");
+    tag.update(attempt.delivery.anchor_id.as_bytes());
+    hex::encode(tag.sign())
+}
+
+async fn lock_binding(
+    tx: &mut Transaction<'_, Postgres>,
+    key: &Candidate,
+) -> Result<Option<Binding>, JobError> {
+    lock_accounts(tx, &[key.account_id]).await?;
+    sqlx::query("SELECT id FROM organizations WHERE id = $1 FOR SHARE")
+        .bind(key.organization_id)
+        .execute(&mut **tx)
+        .await?;
+    match lock_workspace(tx, key.scope()).await {
+        Ok(()) => (),
+        Err(AuthorityError::Denied) => return Ok(None),
+        Err(AuthorityError::Database(error)) => return Err(error.into()),
+        Err(_) => return Err(JobError::HookFailed),
+    }
+    Ok(sqlx::query_as("SELECT session_id, endpoint, p256dh, auth_secret FROM push_subscriptions WHERE account_id = $1 AND id = $2 FOR UPDATE")
+        .bind(key.account_id).bind(key.subscription_id).fetch_optional(&mut **tx).await?)
+}
+
+async fn claim(
+    pool: &PgPool,
+    auth: &AuthService,
+    key: &Candidate,
+    can_launch: &(impl Fn() -> bool + Sync),
+) -> Result<Claim, JobError> {
+    let mut tx = pool.begin_with(ISOLATION).await?;
+    let Some(binding) = lock_binding(&mut tx, key).await? else {
+        return Ok(Claim::Unchanged);
+    };
+    let delivery: Option<Delivery> = sqlx::query_as("SELECT category, anchor_kind, anchor_id, state, attempt_count, wanted_generation, claimed_generation
+        FROM notification_deliveries WHERE (organization_id, workspace_id, id, subscription_id) = ($1,$2,$3,$4)
+          AND kind = 'push' AND ((state = 'pending' AND retry_at <= clock_timestamp()) OR (state = 'sending' AND lease_until <= clock_timestamp()))
+        FOR UPDATE SKIP LOCKED")
+        .bind(key.organization_id).bind(key.workspace_id).bind(key.id).bind(key.subscription_id)
+        .fetch_optional(&mut *tx).await?;
+    let Some(delivery) = delivery else {
+        return Ok(Claim::Unchanged);
+    };
+    if delivery.state == "sending" {
+        recover(&mut tx, key, &delivery).await?;
+        tx.commit().await?;
+        return Ok(Claim::Updated);
+    }
+    let category = push::parse_category(&delivery.category).map_err(|_| JobError::HookFailed)?;
+    if !eligible(&mut tx, auth, key, binding.session_id, &delivery, category).await? {
+        sqlx::query("UPDATE notification_deliveries SET state = 'skipped', finished_at = clock_timestamp(),
+            retry_at = NULL, outcome_code = 'skipped_ineligible' WHERE (organization_id, workspace_id, id) = ($1,$2,$3)")
+            .bind(key.organization_id).bind(key.workspace_id).bind(key.id).execute(&mut *tx).await?;
+        tx.commit().await?;
+        return Ok(Claim::Updated);
+    }
+    // Lock acquisition and admission checks may have consumed the launch budget.
+    if !can_launch() {
+        return Ok(Claim::Unchanged);
+    }
+    let token = Uuid::new_v4();
+    let count = sqlx::query_scalar("UPDATE notification_deliveries SET state = 'sending',
+        attempt_count = CASE WHEN claimed_generation = wanted_generation THEN attempt_count + 1 ELSE 1 END,
+        attempt_token = $4, lease_until = clock_timestamp() + interval '20 seconds', retry_at = NULL,
+        claimed_generation = wanted_generation WHERE (organization_id, workspace_id, id) = ($1,$2,$3)
+        RETURNING attempt_count")
+        .bind(key.organization_id).bind(key.workspace_id).bind(key.id).bind(token).fetch_one(&mut *tx).await?;
+    tx.commit().await?;
+    Ok(Claim::Send(Box::new(Attempt {
+        binding,
+        delivery: Delivery {
+            attempt_count: count,
+            ..delivery
+        },
+        category,
+        token,
+    })))
+}
+
+async fn eligible(
+    tx: &mut Transaction<'_, Postgres>,
+    auth: &AuthService,
+    key: &Candidate,
+    session: Uuid,
+    delivery: &Delivery,
+    category: NotificationCategory,
+) -> Result<bool, JobError> {
+    match auth
+        .check_carrier_session(tx, session, key.account_id)
+        .await
+    {
+        Ok(_) => (),
+        Err(AuthError::Unauthorized) => return Ok(false),
+        Err(AuthError::Database(error)) => return Err(error.into()),
+        Err(_) => return Err(JobError::HookFailed),
+    }
+    let anchor = Anchor {
+        account: key.account_id,
+        kind: &delivery.anchor_kind,
+        id: delivery.anchor_id,
+    };
+    let unread = push::visible_unread_category(
+        tx,
+        key.scope(),
+        &anchor,
+        Some(auth.authority().authorizer()),
+        Some(category),
+    )
+    .await
+    .map_err(|error| match error {
+        AuthorityError::Database(error) => JobError::Database(error),
+        _ => JobError::HookFailed,
+    })?;
+    if unread.is_none() {
+        return Ok(false);
+    }
+    Ok(push::allows(
+        &inbox::preferences(tx, key.account_id).await?,
+        category,
+    ))
+}
+
+// Leave room for the last admitted request (5s) and settlement before the external
+// scheduler's 30-second tick deadline. Push and webhook attempts share these bounds.
+pub(crate) const TICK_CLAIM_BUDGET: Duration = Duration::from_secs(15);
+const PARALLEL: usize = 8;
+
+#[derive(sqlx::FromRow)]
+struct DueCandidate {
+    organization_id: Uuid,
+    workspace_id: Uuid,
+    id: Uuid,
+    account_id: Option<Uuid>,
+    subscription_id: Option<Uuid>,
+    webhook_id: Option<Uuid>,
+}
+
+pub(crate) async fn run_due(
+    pool: &PgPool,
+    auth: &AuthService,
+    push: Option<&PushRunner>,
+    webhook: Option<&WebhookRunner>,
+    batch: u32,
+    can_launch: impl Fn() -> bool + Sync,
+) -> Result<DueJobOutcome, JobError> {
+    // A replica started before the first webhook may lack a key. Fail the sweep so
+    // the scheduler retries, rather than hiding those deliveries from its next wake.
+    if webhook.is_none()
+        && sqlx::query_scalar::<_, bool>("SELECT EXISTS (SELECT 1 FROM outbound_webhooks)
+            AND EXISTS (SELECT 1 FROM notification_deliveries WHERE kind = 'webhook' AND state IN ('pending', 'sending'))")
+            .fetch_one(pool).await?
+    {
+        return Err(JobError::WebhookEncryption);
+    }
+    if push.is_none() && webhook.is_none() {
+        return Ok(DueJobOutcome::default());
+    }
+    let can_launch = &can_launch;
+    run_deliveries(
+        pool,
+        push.is_some(),
+        webhook.is_some(),
+        batch,
+        can_launch,
+        |candidate| async move {
+            let DueCandidate {
+                organization_id,
+                workspace_id,
+                id,
+                account_id,
+                subscription_id,
+                webhook_id,
+            } = candidate;
+            if let (Some(runner), Some(webhook_id)) = (webhook, webhook_id) {
+                runner
+                    .process(
+                        pool,
+                        auth,
+                        webhook::Candidate {
+                            organization_id,
+                            workspace_id,
+                            id,
+                            webhook_id,
+                        },
+                        can_launch,
+                    )
+                    .await
+            } else if let (Some(runner), Some(account_id), Some(subscription_id)) =
+                (push, account_id, subscription_id)
+            {
+                runner
+                    .process(
+                        pool,
+                        auth,
+                        Candidate {
+                            organization_id,
+                            workspace_id,
+                            id,
+                            account_id,
+                            subscription_id,
+                        },
+                        can_launch,
+                    )
+                    .await
+            } else {
+                Err(JobError::HookFailed)
+            }
+        },
+    )
+    .await
+}
+
+async fn run_deliveries<F>(
+    pool: &PgPool,
+    push: bool,
+    webhook: bool,
+    batch: u32,
+    can_launch: impl Fn() -> bool,
+    process: impl Fn(DueCandidate) -> F,
+) -> Result<DueJobOutcome, JobError>
+where
+    F: Future<Output = Result<u64, JobError>>,
+{
+    let candidates = sqlx::query_as::<_, DueCandidate>("SELECT * FROM (
+        SELECT organization_id, workspace_id, id, account_id, subscription_id, webhook_id, retry_at AS deadline
+        FROM notification_deliveries WHERE state = 'pending' AND retry_at <= statement_timestamp()
+            AND (($2 AND kind = 'push') OR ($3 AND kind = 'webhook'))
+        UNION ALL
+        SELECT organization_id, workspace_id, id, account_id, subscription_id, webhook_id, lease_until AS deadline
+        FROM notification_deliveries WHERE state = 'sending' AND lease_until <= statement_timestamp()
+            AND (($2 AND kind = 'push') OR ($3 AND kind = 'webhook'))
+    ) candidates ORDER BY deadline, organization_id, workspace_id, id LIMIT $1")
+        .bind(i64::from(batch)).bind(push).bind(webhook).fetch_all(pool).await?;
+    // Stop feeding new claims into the buffer, but settle everything already in it.
+    let processed = stream::iter(candidates)
+        .take_while(|_| future::ready(can_launch()))
+        .map(process)
+        .buffer_unordered(PARALLEL)
+        .fold(Ok(0), |result, delta| async move {
+            result.and_then(|count| delta.map(|delta| count + delta))
+        })
+        .await?;
+    let next_wake_at: Option<OffsetDateTime> = sqlx::query_scalar(
+        "SELECT LEAST(
+        (SELECT retry_at FROM notification_deliveries WHERE state = 'pending'
+            AND (($1 AND kind = 'push') OR ($2 AND kind = 'webhook')) ORDER BY retry_at LIMIT 1),
+        (SELECT lease_until FROM notification_deliveries WHERE state = 'sending'
+            AND (($1 AND kind = 'push') OR ($2 AND kind = 'webhook')) ORDER BY lease_until LIMIT 1)
+    )",
+    )
+    .bind(push)
+    .bind(webhook)
+    .fetch_one(pool)
+    .await?;
+    Ok(DueJobOutcome {
+        processed,
+        next_wake_at,
+    })
+}
+
+fn http_outcome(
+    status: Option<StatusCode>,
+    count: i16,
+) -> (&'static str, &'static str, Option<i32>) {
+    if status.is_some_and(|s| s.is_success()) {
+        ("succeeded", "delivered", None)
+    } else if status.is_none_or(|s| {
+        s.is_server_error()
+            || matches!(
+                s,
+                StatusCode::REQUEST_TIMEOUT | StatusCode::TOO_MANY_REQUESTS
+            )
+    }) {
+        if count < MAX_ATTEMPTS {
+            ("pending", "", retry_seconds(count))
+        } else {
+            ("failed", "retries_exhausted", None)
+        }
+    } else {
+        ("failed", "http_rejected", None)
+    }
+}
+
+const MAX_ATTEMPTS: i16 = 5;
+
+fn retry_seconds(count: i16) -> Option<i32> {
+    match count {
+        1 => Some(30),
+        2 => Some(120),
+        3 => Some(600),
+        4 => Some(1800),
+        _ => None,
+    }
+}
+
+async fn recover(
+    tx: &mut Transaction<'_, Postgres>,
+    key: &Candidate,
+    delivery: &Delivery,
+) -> sqlx::Result<()> {
+    let newer = Some(delivery.wanted_generation) > delivery.claimed_generation;
+    let retry = if newer {
+        Some(0)
+    } else {
+        retry_seconds(delivery.attempt_count)
+    };
+    sqlx::query("UPDATE notification_deliveries SET state = CASE WHEN $4::int IS NULL THEN 'failed' ELSE 'pending' END,
+        attempt_token = NULL, lease_until = NULL, retry_at = clock_timestamp() + make_interval(secs => $4),
+        attempt_count = CASE WHEN $5 THEN 0 ELSE attempt_count END,
+        finished_at = CASE WHEN $4 IS NULL THEN clock_timestamp() END,
+        outcome_code = CASE WHEN $4 IS NULL THEN 'attempt_outcome_unknown' END
+        WHERE (organization_id, workspace_id, id) = ($1,$2,$3)")
+        .bind(key.organization_id).bind(key.workspace_id).bind(key.id).bind(retry).bind(newer)
+        .execute(&mut **tx).await?;
+    Ok(())
+}
+
+#[derive(Clone, Copy)]
+enum Outcome {
+    Http(Option<StatusCode>),
+    RejectedUrl,
+    EncryptionError,
+}
+
+async fn settle(
+    pool: &PgPool,
+    key: &Candidate,
+    attempt: &Attempt,
+    outcome: Outcome,
+) -> Result<(), JobError> {
+    let (state, code, status, retry) = match outcome {
+        Outcome::Http(Some(StatusCode::NOT_FOUND | StatusCode::GONE)) => {
+            let mut tx = pool.begin_with(ISOLATION).await?;
+            if lock_binding(&mut tx, key).await?.is_some() {
+                sqlx::query("DELETE FROM push_subscriptions p WHERE (p.account_id, p.id) = ($6,$5) AND EXISTS (
+                    SELECT 1 FROM notification_deliveries d WHERE (organization_id, workspace_id, id, attempt_token, subscription_id) = ($1,$2,$3,$4,p.id)
+                    AND state = 'sending')")
+                    .bind(key.organization_id).bind(key.workspace_id).bind(key.id).bind(attempt.token).bind(key.subscription_id).bind(key.account_id)
+                    .execute(&mut *tx).await?;
+                tx.commit().await?;
+            }
+            return Ok(());
+        }
+        Outcome::Http(status) => {
+            let (state, code, retry) = http_outcome(status, attempt.delivery.attempt_count);
+            (state, code, status, retry)
+        }
+        Outcome::RejectedUrl => ("failed", "url_rejected", None, None),
+        Outcome::EncryptionError => ("failed", "encryption_error", None, None),
+    };
+    sqlx::query("UPDATE notification_deliveries SET
+        state = CASE WHEN wanted_generation > claimed_generation THEN 'pending' ELSE $6 END,
+        attempt_count = CASE WHEN wanted_generation > claimed_generation THEN 0 ELSE attempt_count END,
+        attempt_token = NULL, lease_until = NULL,
+        retry_at = CASE WHEN wanted_generation > claimed_generation THEN clock_timestamp()
+            ELSE clock_timestamp() + make_interval(secs => $7::int) END,
+        finished_at = CASE WHEN wanted_generation = claimed_generation AND $7 IS NULL THEN clock_timestamp() END,
+        outcome_code = CASE WHEN wanted_generation = claimed_generation THEN NULLIF($8, '') END,
+        last_http_status = $9
+        WHERE (organization_id, workspace_id, id, attempt_token, subscription_id) = ($1,$2,$3,$4,$5) AND state = 'sending'")
+        .bind(key.organization_id).bind(key.workspace_id).bind(key.id).bind(attempt.token).bind(key.subscription_id)
+        .bind(state).bind(retry).bind(code).bind(status.map(|status| status.as_u16().cast_signed())).execute(pool).await?;
+    Ok(())
+}
