@@ -198,13 +198,8 @@ async fn pass_one(
         .claim_by
         .unwrap_or(now + CLAIM_WINDOW)
         .min(d.pending_since() + MAX_PENDING_AGE);
-    let attempt_lease = now + ATTEMPT_LEASE;
     let route = route(&mut tx, k, &d).await?;
-    sqlx::query("UPDATE deliveries SET state='offered',attempt_generation=$4,offer_epoch=$5,
-        first_offered_at=COALESCE(first_offered_at,$6),claim_by=$7,attempt_lease_until=$8,retry_at=NULL,
-        receipted_at=NULL,updated_at=$6 WHERE (organization_id,workspace_id,id)=($1,$2,$3)")
-        .bind(k.scope.organization_id).bind(k.scope.workspace_id).bind(k.id).bind(generation).bind(epoch)
-        .bind(now).bind(deadline).bind(attempt_lease).execute(&mut *tx).await?;
+    mark_offered(&mut tx, k, generation, epoch, now, deadline).await?;
     tx.commit().await?;
     let offer = Offer {
         wire_version: 1,
@@ -230,7 +225,7 @@ async fn pass_one(
         ws,
     )
     .await;
-    settle(dispatch, k, generation, attempt_lease, epoch, result).await?;
+    settle(dispatch, k, generation, now + ATTEMPT_LEASE, epoch, result).await?;
     Ok(true)
 }
 
@@ -240,6 +235,33 @@ fn offer_purpose(delivery: &Delivery) -> DeliveryPurpose {
     } else {
         DeliveryPurpose::Attention
     }
+}
+
+async fn mark_offered(
+    tx: &mut Transaction<'_, Postgres>,
+    k: Key,
+    generation: i64,
+    epoch: Option<i64>,
+    now: OffsetDateTime,
+    deadline: OffsetDateTime,
+) -> Result<()> {
+    // Replaying the same offer does not create a new observable status generation.
+    sqlx::query("UPDATE deliveries SET state='offered',attempt_generation=$4,offer_epoch=$5,
+        first_offered_at=COALESCE(first_offered_at,$6),claim_by=$7,attempt_lease_until=$8,retry_at=NULL,
+        receipted_at=NULL,status_dirty_generation=status_dirty_generation+(attempt_generation<>$4)::int,
+        status_dirty_at=CASE WHEN attempt_generation<>$4 THEN clock_timestamp() ELSE status_dirty_at END,updated_at=$6
+        WHERE (organization_id,workspace_id,id)=($1,$2,$3)")
+        .bind(k.scope.organization_id)
+        .bind(k.scope.workspace_id)
+        .bind(k.id)
+        .bind(generation)
+        .bind(epoch)
+        .bind(now)
+        .bind(deadline)
+        .bind(now + ATTEMPT_LEASE)
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
 }
 
 async fn send_offer(

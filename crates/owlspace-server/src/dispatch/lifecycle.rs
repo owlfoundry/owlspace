@@ -31,6 +31,10 @@ pub enum DeliveryError {
     TerminalConflict,
     #[error("invalid fixed-range cursor or limit")]
     InvalidPage,
+    #[error("delivery cannot be retried")]
+    RetryConflict,
+    #[error("delivery reservation rate limit reached")]
+    RateLimited,
     #[error(transparent)]
     Credential(#[from] AuthError),
     #[error(transparent)]
@@ -158,7 +162,7 @@ impl Dispatch {
         }
     }
 
-    fn committed(&self, wake: Option<OffsetDateTime>) {
+    pub(super) fn committed(&self, wake: Option<OffsetDateTime>) {
         ObserverEffects::committed(wake);
         if let Some(deadline) = wake {
             self.wake.arm_earlier(deadline);
@@ -235,9 +239,10 @@ impl Dispatch {
         let (result, wake) = match refusal {
             None => {
                 sqlx::query("UPDATE deliveries SET state='receipted',receipted_at=$4,retry_at=NULL,
-                    attempt_lease_until=NULL,updated_at=$4 WHERE (organization_id,workspace_id,id)=($1,$2,$3)")
+                    attempt_lease_until=NULL,status_dirty_generation=status_dirty_generation+1,
+                    status_dirty_at=clock_timestamp(),updated_at=$4 WHERE (organization_id,workspace_id,id)=($1,$2,$3)")
                     .bind(s.organization_id).bind(s.workspace_id).bind(key.id).bind(now).execute(&mut *tx).await?;
-                (TransportDisposition::Accepted, d.claim_by)
+                (TransportDisposition::Accepted, Some(now))
             }
             Some(Refusal::Deferred(blocker)) => {
                 let valid:bool=sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM deliveries WHERE
@@ -250,10 +255,11 @@ impl Dispatch {
                 }
                 sqlx::query("UPDATE deliveries SET state='parked',reason='deferred',retry_at=NULL,claim_by=NULL,
                     attempt_lease_until=NULL,lease_until=NULL,parked_blocker_delivery_id=$4,parked_blocker_claim_generation=$5,
+                    status_dirty_generation=status_dirty_generation+1,status_dirty_at=clock_timestamp(),
                     updated_at=clock_timestamp() WHERE (organization_id,workspace_id,id)=($1,$2,$3)")
                     .bind(s.organization_id).bind(s.workspace_id).bind(key.id).bind(blocker.delivery_id).bind(blocker.claim_generation)
                     .execute(&mut *tx).await?;
-                (TransportDisposition::Parked, None)
+                (TransportDisposition::Parked, Some(now))
             }
             Some(refusal) => {
                 let reason = match refusal {
@@ -264,9 +270,10 @@ impl Dispatch {
                 };
                 let retry = now + Duration::seconds(5);
                 sqlx::query("UPDATE deliveries SET state='pending',reason=$4,retry_at=$5,claim_by=NULL,
-                    attempt_lease_until=NULL,updated_at=clock_timestamp() WHERE (organization_id,workspace_id,id)=($1,$2,$3)")
+                    attempt_lease_until=NULL,status_dirty_generation=status_dirty_generation+1,
+                    status_dirty_at=clock_timestamp(),updated_at=clock_timestamp() WHERE (organization_id,workspace_id,id)=($1,$2,$3)")
                     .bind(s.organization_id).bind(s.workspace_id).bind(key.id).bind(reason).bind(retry).execute(&mut *tx).await?;
-                (TransportDisposition::Refused, Some(retry))
+                (TransportDisposition::Refused, Some(now))
             }
         };
         tx.commit().await?;
@@ -338,7 +345,11 @@ impl Dispatch {
             return Err(DeliveryError::Stale);
         }
         admission?;
-        let anchor = if store::source_live(&mut tx, k, &d).await? {
+        let current_epoch = d.retry_of_delivery_id.is_none() || sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM channels WHERE (organization_id,workspace_id,id,thread_epoch)=($1,$2,$3,$4))"
+        ).bind(k.scope.organization_id).bind(k.scope.workspace_id).bind(d.channel_id).bind(d.thread_epoch)
+            .fetch_one(&mut *tx).await?;
+        let anchor = if current_epoch && store::source_live(&mut tx, k, &d).await? {
             store::anchor(&mut tx, k, &d).await?
         } else {
             None
@@ -358,12 +369,17 @@ impl Dispatch {
         }
         let carrier_epoch = transport_fence(&mut tx, k, &d, caller).await?;
         check_binding(&mut tx, k, &d, applied).await?;
-        let range = if d.channel_id.is_some() {
+        let range = if let Some(range) = d.replay_range() {
+            Some(range)
+        } else if d.channel_id.is_some() {
             Some(input::channel_range(&mut tx, k, &d).await?)
         } else {
             None
         };
-        if d.input_kind == "dm" && range.is_some_and(|(from, to)| from == to) {
+        if d.input_kind == "dm"
+            && let Some(range) = range
+            && !input::live_dm_input(&mut tx, k, &d, range).await?
+        {
             store::terminal(&mut tx, k, "succeeded", "redundant").await?;
             tx.commit().await?;
             self.committed(Some(now));

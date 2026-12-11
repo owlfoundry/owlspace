@@ -14,6 +14,7 @@ pub enum ChannelKind {
     Public,
     Private,
     Dm,
+    HumanDm,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, ToSchema)]
@@ -41,6 +42,7 @@ pub struct ChannelCreationPolicy {
 pub enum PostingPolicy {
     #[default]
     AllMembers,
+    WritersOnly,
     ManagersOnly,
 }
 
@@ -88,6 +90,8 @@ pub struct Channel {
     pub effective_loop_guard: Option<crate::dispatch::EffectiveLoopGuard>,
     pub dm_user_account_id: Option<Uuid>,
     pub dm_agent_id: Option<Uuid>,
+    pub human_low_account_id: Option<Uuid>,
+    pub human_high_account_id: Option<Uuid>,
     #[schema(format = DateTime)]
     pub archived_at: Option<String>,
     #[schema(format = DateTime)]
@@ -109,6 +113,24 @@ pub struct ChannelSnapshot {
     #[serde(flatten)]
     pub channel: Channel,
     pub members: Vec<ChannelMember>,
+    pub agent_activities: Vec<ChannelAgentActivity>,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct ChannelAgentActivity {
+    pub agent_id: Uuid,
+    pub status: ChannelAgentActivityStatus,
+    pub delivery_id: Uuid,
+    pub reason: Option<String>,
+    pub retryable: bool,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ChannelAgentActivityStatus {
+    Thinking,
+    Failed,
 }
 
 #[derive(Debug, Serialize, Deserialize, ToSchema)]

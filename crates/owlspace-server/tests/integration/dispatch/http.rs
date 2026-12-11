@@ -58,7 +58,7 @@ pub(super) async fn enroll(f: &Fixture, browser: &Browser) -> (Uuid, String) {
     (machine, issued["credential"].as_str().unwrap().to_owned())
 }
 
-async fn pat(f: &Fixture, browser: &Browser) -> String {
+pub(super) async fn pat(f: &Fixture, browser: &Browser) -> String {
     expect(call(&f.app, Method::POST, &format!("{BROWSER}/pats"), json!({"organization_id":f.scope.organization_id,"workspaces":[{"workspace_id":f.scope.workspace_id,"scope":"write"}],"label":"Dispatch HTTP","surface":"all"}), Some(browser)).await, S::CREATED).await["token"].as_str().unwrap().to_owned()
 }
 

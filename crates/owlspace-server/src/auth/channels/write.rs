@@ -112,6 +112,22 @@ pub(super) async fn open_dm(ctx: Context) -> Result<Json<dto::Channel>> {
     channel_result(committed)
 }
 
+pub(super) async fn open_human_dm(ctx: Context) -> Result<Json<dto::ChannelSnapshot>> {
+    let super::Credential::Browser(session) = &ctx.credential else {
+        return Err(crate::authority::AuthorityError::Denied.into());
+    };
+    let committed = ctx
+        .service()
+        .open_human_dm(ctx.scope, session, required(ctx.path.account)?)
+        .await?;
+    committed.hint(&ctx.feed.jobs, &ctx.auth).await;
+    Ok(Json(dto::ChannelSnapshot {
+        channel: channel_result(committed)?.0,
+        members: Vec::new(),
+        agent_activities: Vec::new(),
+    }))
+}
+
 pub(super) async fn policies(
     ctx: Context,
     ApiJson(body): ApiJson<dto::ChannelCreationPolicy>,
@@ -278,6 +294,12 @@ async fn write_message(
             )
             .await?
     } else {
+        let key = idempotency_key(headers);
+        if files.is_none() || key.is_err() {
+            service
+                .require_attachment_writer(ctx.scope, ctx.caller())
+                .await?;
+        }
         let files = files.ok_or(ChannelError::Invalid("Chat Files are not configured"))?;
         service
             .write_message(
@@ -287,7 +309,7 @@ async fn write_message(
                 MessageEdit {
                     channel_id,
                     target,
-                    idempotency_key: idempotency_key(headers)?,
+                    idempotency_key: key?,
                     content,
                     attachments,
                 },
@@ -334,6 +356,7 @@ fn fields(fields: dto::ChannelFields) -> ChannelFields {
         project_id: fields.project_id,
         posting_policy: match fields.posting_policy {
             dto::PostingPolicy::AllMembers => PostingPolicy::AllMembers,
+            dto::PostingPolicy::WritersOnly => PostingPolicy::WritersOnly,
             dto::PostingPolicy::ManagersOnly => PostingPolicy::ManagersOnly,
         },
         loop_guard_warning_override: fields.loop_guard_warning_override,

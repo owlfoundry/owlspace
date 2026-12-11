@@ -51,6 +51,11 @@ pub(super) struct Delivery {
     pub work_claim_id: Option<Uuid>,
     pub claimed_from_seq: Option<i64>,
     pub claimed_to_seq: Option<i64>,
+    pub retry_of_delivery_id: Option<Uuid>,
+    pub replay_from_seq: Option<i64>,
+    pub replay_to_seq: Option<i64>,
+    pub correlation_id: Uuid,
+    pub failure_channel_seq: Option<i64>,
     pub terminal_operation_id: Option<Uuid>,
     pub terminal_request_hash: Option<Vec<u8>>,
     pub terminal_disposition: Option<sqlx::types::Json<super::Completion>>,
@@ -61,6 +66,10 @@ pub(super) struct Delivery {
 }
 
 impl Delivery {
+    pub fn replay_range(&self) -> Option<(i64, i64)> {
+        self.replay_from_seq.zip(self.replay_to_seq)
+    }
+
     pub fn pending_since(&self) -> OffsetDateTime {
         // Unparking starts a new offer window but preserves the reservation time
         // used by admission rate limits.
@@ -155,7 +164,7 @@ pub(super) async fn lock_with_admission(
     }
 }
 
-async fn account_ids(db: &mut sqlx::PgConnection, key: Key) -> Result<Vec<Uuid>> {
+pub(super) async fn account_ids(db: &mut sqlx::PgConnection, key: Key) -> Result<Vec<Uuid>> {
     let s = key.scope;
     Ok( sqlx::query_scalar("SELECT DISTINCT account FROM deliveries d
         JOIN agents target ON (target.organization_id,target.workspace_id,target.id)=(d.organization_id,d.workspace_id,d.target_agent_id)
@@ -336,7 +345,7 @@ async fn channel_authorizer(
 
 // Current ACL is independent of archival and thread epoch. Those are anchor fences,
 // including for reconciliation, and do not redact an authorized terminal replay.
-async fn agent_can_read_channel(
+pub(super) async fn agent_can_read_channel(
     tx: &mut Transaction<'_, Postgres>,
     s: WorkspaceScope,
     channel: Uuid,
@@ -465,7 +474,12 @@ pub(super) async fn terminal(
 ) -> Result<()> {
     let s = key.scope;
     sqlx::query(
-        "UPDATE deliveries SET state=$4,outcome=$4,reason=$5,retry_at=NULL,claim_by=NULL,
+        "UPDATE deliveries d SET state=$4,outcome=$4,reason=$5,retry_at=NULL,claim_by=NULL,
+        failure_channel_seq=CASE WHEN $4='failed' AND d.channel_id IS NOT NULL THEN COALESCE((
+            SELECT max(m.seq) FROM channel_messages m
+            WHERE (m.organization_id,m.workspace_id,m.channel_id,m.thread_epoch)=
+                  (d.organization_id,d.workspace_id,d.channel_id,d.thread_epoch) AND m.entry_kind='message'
+        ),0) END,
         attempt_lease_until=NULL,lease_until=NULL,task_status=$4,task_observed_at=clock_timestamp(),
         status_dirty_generation=status_dirty_generation+1,
         status_dirty_at=clock_timestamp(),updated_at=clock_timestamp()

@@ -557,7 +557,9 @@ async fn agents_are_scoped_and_old_credentials_stay_revoked() {
         fleet["agents"][0]["delivery_purposes"],
         json!(["attention", "automation", "work"])
     );
-    assert_eq!(fleet["agents"][0]["presence"], "unknown");
+    assert_eq!(fleet["agents"][0]["presence"], "offline");
+    assert_eq!(fleet["agents"][0]["credential_active"], true);
+    assert_eq!(fleet["agents"][0]["owner_can_write"], true);
     assert!(fleet["agents"][0].get("credential").is_none());
     let carried = data_path(f.scope);
     expect(
@@ -1702,7 +1704,7 @@ async fn open_workspace_org_member_can_use_fleet_without_a_local_member_row() {
     )
     .await;
     assert_eq!(fleet["agents"][0]["agent_id"], json!(agent));
-    assert_eq!(fleet["agents"][0]["presence"], "unknown");
+    assert_eq!(fleet["agents"][0]["presence"], "offline");
     let group = create_agent_group(&f, scope, agent).await;
     let action = DispatchAction {
         machine_id: machine,
@@ -1919,6 +1921,8 @@ async fn open_workspace_org_member_can_use_fleet_without_a_local_member_row() {
         .await;
         if access == DefaultAccess::Read {
             assert_eq!(fleet["agents"][0]["presence"], "offline");
+            assert_eq!(fleet["agents"][0]["credential_active"], true);
+            assert_eq!(fleet["agents"][0]["owner_can_write"], false);
         }
     }
     assert_no_local_member(&pool, scope, member.caller.account_id).await;
@@ -1979,7 +1983,7 @@ async fn org_admin_can_use_agent_authority_in_a_private_workspace_without_local_
     )
     .await;
     assert_eq!(fleet["agents"][0]["agent_id"], json!(agent));
-    assert_eq!(fleet["agents"][0]["presence"], "unknown");
+    assert_eq!(fleet["agents"][0]["presence"], "offline");
     expect(
         transport(
             &f.app,

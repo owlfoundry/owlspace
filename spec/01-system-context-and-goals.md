@@ -1,6 +1,6 @@
 # 01. System context and goals
 
-OwlSpace coordinates work across humans, agents, and machines. The board records what should happen, who owns the next action, and what evidence supports the handoff. Durable Cards, events, and Space Files preserve those decisions across disconnects and service replacement. [Public and private Workspace Channels and Agent DMs](02-domain-and-crate-boundaries.md#channels-and-agent-dms) pair flat, lightweight discussion and Agent dispatch with Kanban.
+OwlSpace coordinates work across humans, agents, and machines. The board records what should happen, who owns the next action, and what evidence supports the handoff. Durable Cards, events, and Space Files preserve those decisions across disconnects and service replacement. [Public and private Workspace Channels and Agent DMs](02-domain-and-crate-boundaries.md#channels-and-direct-messages) pair flat, lightweight discussion and Agent dispatch with Kanban.
 
 ## Bring Your Own Agent
 

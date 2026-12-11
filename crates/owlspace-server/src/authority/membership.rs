@@ -1,5 +1,7 @@
-use sqlx::{PgConnection, Postgres, Transaction};
+use sqlx::{Acquire as _, PgConnection, Postgres, Transaction};
 use uuid::Uuid;
+
+use crate::presence::{self, Changes};
 
 use super::{
     Authority, AuthorityError, DefaultAccess, HumanCaller, InviteScope, OrgAction, OrgRole, Result,
@@ -65,6 +67,23 @@ impl Authority {
         account: Uuid,
         role: Option<OrgRole>,
     ) -> Result<()> {
+        self.set_organization_member_with_presence(tx, caller, org, account, role)
+            .await?;
+        Ok(())
+    }
+
+    /// Apply the authority mutation and return its post-commit presence invalidations.
+    ///
+    /// # Errors
+    /// Returns an authority or database error.
+    pub async fn set_organization_member_with_presence(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        caller: HumanCaller,
+        org: Uuid,
+        account: Uuid,
+        role: Option<OrgRole>,
+    ) -> Result<Changes> {
         lock_accounts(tx, &[caller.account_id, account]).await?;
         self.lock_org(tx, org).await?;
         let actor = self
@@ -86,7 +105,7 @@ impl Authority {
             return Err(AuthorityError::Denied);
         }
         if role == current {
-            return Ok(());
+            return Ok(Changes::default());
         }
         if current == Some(OrgRole::Owner) {
             ensure_other_org_owner(tx, org, account).await?;
@@ -119,8 +138,8 @@ impl Authority {
                 .bind(org).bind(account).execute(&mut **tx).await?;
             AuditOutcome::OrganizationMemberRemoved
         };
-        if narrowing {
-            crate::carriers::kick_browser(tx, account, None, Some(org), None).await?;
+        let changes = if narrowing {
+            let changes = crate::carriers::kick_browser(tx, account, None, Some(org), None).await?;
             super::fleet::detach_inaccessible(tx, org, None, Some(account)).await?;
             for workspace_id in affected {
                 crate::dispatch::supersede_unauthorized(
@@ -135,9 +154,12 @@ impl Authority {
                 )
                 .await?;
             }
-        }
+            changes
+        } else {
+            Changes::default()
+        };
         audit(tx, InviteScope::Organization(org), actor, account, outcome).await?;
-        Ok(())
+        Ok(changes)
     }
 
     /// Add, change, or remove a human Workspace membership.
@@ -152,6 +174,23 @@ impl Authority {
         account: Uuid,
         role: Option<WorkspaceRole>,
     ) -> Result<()> {
+        self.set_workspace_member_with_presence(tx, caller, scope, account, role)
+            .await?;
+        Ok(())
+    }
+
+    /// Apply the authority mutation and return its post-commit presence invalidations.
+    ///
+    /// # Errors
+    /// Returns an authority or database error.
+    pub async fn set_workspace_member_with_presence(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        caller: HumanCaller,
+        scope: WorkspaceScope,
+        account: Uuid,
+        role: Option<WorkspaceRole>,
+    ) -> Result<Changes> {
         lock_accounts(tx, &[caller.account_id, account]).await?;
         self.lock_org(tx, scope.organization_id).await?;
         // The Organization lock fences membership changes while comparing roles.
@@ -181,7 +220,7 @@ impl Authority {
             .lock_workspace_actor(tx, caller, scope, WorkspaceAction::ManageMembers, false)
             .await?;
         if role == current_role && !promote_viewer {
-            return Ok(());
+            return Ok(Changes::default());
         }
         if promote_viewer {
             put_org_member(tx, scope.organization_id, account, OrgRole::Member).await?;
@@ -194,15 +233,17 @@ impl Authority {
             )
             .await?;
         }
-        if role != current_role {
-            kick_workspace_browser(tx, scope, account).await?;
-        }
+        let changes = if role == current_role {
+            Changes::default()
+        } else {
+            kick_workspace_browser(tx, scope, account).await?
+        };
         let (target, outcome) = if let Some(role) = role {
             let principal = put_workspace_member(tx, scope, account, role).await?;
             (principal, AuditOutcome::WorkspaceMemberSet(role))
         } else {
             let Some(principal) = remove_workspace_member(tx, scope, account).await? else {
-                return Ok(());
+                return Ok(changes);
             };
             super::fleet::detach_inaccessible(
                 tx,
@@ -224,7 +265,7 @@ impl Authority {
             .await?;
         }
         audit(tx, InviteScope::Workspace(scope), actor, target, outcome).await?;
-        Ok(())
+        Ok(changes)
     }
 
     /// Archive or delete an additional Workspace. Deletion preserves its scoped audit history.
@@ -238,8 +279,30 @@ impl Authority {
         scope: WorkspaceScope,
         change: WorkspaceLifecycle,
     ) -> Result<()> {
-        lock_accounts(tx, &[caller.account_id]).await?;
-        self.lock_org(tx, scope.organization_id).await?;
+        self.set_workspace_lifecycle_with_presence(tx, caller, scope, change)
+            .await?;
+        Ok(())
+    }
+
+    /// Apply the authority mutation and return its post-commit presence invalidations.
+    ///
+    /// # Errors
+    /// Returns an authority or database error.
+    pub async fn set_workspace_lifecycle_with_presence(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        caller: HumanCaller,
+        scope: WorkspaceScope,
+        change: WorkspaceLifecycle,
+    ) -> Result<Changes> {
+        let keys = if change == WorkspaceLifecycle::Delete {
+            self.lock_browser_accounts(tx, scope, caller.account_id)
+                .await?
+        } else {
+            lock_accounts(tx, &[caller.account_id]).await?;
+            self.lock_org(tx, scope.organization_id).await?;
+            Vec::new()
+        };
         let (action, state, outcome) = match change {
             WorkspaceLifecycle::Archive => (
                 OrgAction::ManageWorkspaces,
@@ -273,13 +336,16 @@ impl Authority {
                 "the default Workspace must remain active",
             ));
         }
-        let changed = sqlx::query("UPDATE workspaces SET status = $3 WHERE organization_id = $1 AND id = $2 AND status NOT IN ('deleted', $3)")
+        let updated = sqlx::query("UPDATE workspaces SET status = $3 WHERE organization_id = $1 AND id = $2 AND status NOT IN ('deleted', $3)")
             .bind(scope.organization_id).bind(scope.workspace_id).bind(state).execute(&mut **tx).await?;
-        if changed.rows_affected() != 0 {
+        let mut changes = Changes::default();
+        if updated.rows_affected() != 0 {
             if change == WorkspaceLifecycle::Delete {
+                let before = presence::Before::capture(tx, keys).await?;
                 sqlx::query("UPDATE ws_connections SET kick_requested_at = statement_timestamp(), kick_retry_at = statement_timestamp()
                     WHERE (organization_id, workspace_id) = ($1, $2) AND kick_requested_at IS NULL")
                     .bind(scope.organization_id).bind(scope.workspace_id).execute(&mut **tx).await?;
+                changes = before.changes(tx).await?;
                 super::bump_workspace_bindings(tx, scope).await?;
                 crate::files::gc::retire_deleted_workspace(tx, scope).await?;
             }
@@ -294,7 +360,7 @@ impl Authority {
             )
             .await?;
         }
-        Ok(())
+        Ok(changes)
     }
 
     /// Update baseline Workspace data access.
@@ -308,24 +374,49 @@ impl Authority {
         scope: WorkspaceScope,
         default_access: DefaultAccess,
     ) -> Result<()> {
-        lock_accounts(tx, &[caller.account_id]).await?;
-        self.lock_org(tx, scope.organization_id).await?;
+        self.set_default_access_with_presence(tx, caller, scope, default_access)
+            .await?;
+        Ok(())
+    }
+
+    /// Apply the authority mutation and return its post-commit presence invalidations.
+    ///
+    /// # Errors
+    /// Returns an authority or database error.
+    pub async fn set_default_access_with_presence(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        caller: HumanCaller,
+        scope: WorkspaceScope,
+        default_access: DefaultAccess,
+    ) -> Result<Changes> {
+        let keys = if default_access == DefaultAccess::None {
+            self.lock_browser_accounts(tx, scope, caller.account_id)
+                .await?
+        } else {
+            lock_accounts(tx, &[caller.account_id]).await?;
+            self.lock_org(tx, scope.organization_id).await?;
+            Vec::new()
+        };
         let actor = self
             .lock_workspace_actor(tx, caller, scope, WorkspaceAction::ManagePolicy, true)
             .await?;
-        let changed = sqlx::query("UPDATE workspaces SET default_access = $3 WHERE organization_id = $1 AND id = $2 AND default_access <> $3")
+        let updated = sqlx::query("UPDATE workspaces SET default_access = $3 WHERE organization_id = $1 AND id = $2 AND default_access <> $3")
             .bind(scope.organization_id)
             .bind(scope.workspace_id)
             .bind(default_access)
             .execute(&mut **tx)
             .await?;
-        if changed.rows_affected() != 0 {
+        let mut changes = Changes::default();
+        if updated.rows_affected() != 0 {
             if default_access == DefaultAccess::None {
+                let before = presence::Before::capture(tx, keys).await?;
                 sqlx::query("UPDATE ws_connections c SET kick_requested_at = statement_timestamp(), kick_retry_at = statement_timestamp()
                     FROM organization_members om WHERE (c.organization_id, c.account_id) = (om.organization_id, om.account_id)
                     AND (c.organization_id, c.workspace_id) = ($1, $2) AND c.kind = 'browser' AND c.kick_requested_at IS NULL
                     AND om.role NOT IN ('owner', 'admin') AND c.principal_id = 'account:' || c.account_id::text")
                     .bind(scope.organization_id).bind(scope.workspace_id).execute(&mut **tx).await?;
+                changes = before.changes(tx).await?;
                 super::fleet::detach_inaccessible(
                     tx,
                     scope.organization_id,
@@ -347,7 +438,39 @@ impl Authority {
             )
             .await?;
         }
-        Ok(())
+        Ok(changes)
+    }
+
+    // Bulk revocation cannot lock a newly arrived carrier's account after the Workspace.
+    // Retry only the lock acquisition if a new account arrived before the Workspace lock.
+    async fn lock_browser_accounts(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        scope: WorkspaceScope,
+        caller: Uuid,
+    ) -> Result<Vec<presence::Key>> {
+        loop {
+            let mut locks = tx.begin().await?;
+            let mut accounts: Vec<_> = presence::workspace_keys(&mut locks, scope)
+                .await?
+                .into_iter()
+                .map(|key| key.account)
+                .collect();
+            accounts.push(caller);
+            accounts.sort_unstable();
+            lock_accounts(&mut locks, &accounts).await?;
+            self.lock_org(&mut locks, scope.organization_id).await?;
+            lock_workspace(&mut locks, scope).await?;
+            let keys = presence::workspace_keys(&mut locks, scope).await?;
+            if keys
+                .iter()
+                .all(|key| accounts.binary_search(&key.account).is_ok())
+            {
+                locks.commit().await?;
+                return Ok(keys);
+            }
+            locks.rollback().await?;
+        }
     }
 
     /// Create a fleet scheduling Group or manage its members.
@@ -437,16 +560,15 @@ pub(super) async fn kick_workspace_browser(
     db: &mut PgConnection,
     scope: WorkspaceScope,
     account: Uuid,
-) -> Result<()> {
-    crate::carriers::kick_browser(
+) -> Result<Changes> {
+    Ok(crate::carriers::kick_browser(
         db,
         account,
         None,
         Some(scope.organization_id),
         Some(scope.workspace_id),
     )
-    .await?;
-    Ok(())
+    .await?)
 }
 
 pub(super) async fn put_workspace_member(

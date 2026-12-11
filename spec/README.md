@@ -17,7 +17,7 @@ OwlSpace coordinates human and agent work across machines. This specification de
 
 Start with [system context](01-system-context-and-goals.md). The [permission model](03-identity-permissions-and-privacy.md) governs every surface; the [storage chapter](08-storage-and-migrations.md) defines the write fences and recovery model.
 
-For discussion, start with the [Channel model](02-domain-and-crate-boundaries.md#channels-and-agent-dms) and [participant authority](03-identity-permissions-and-privacy.md#channel-and-dm-authority). The [file lifecycle](06-space-files-and-cli-access.md#chat-files) governs temporary attachments and promotion to permanent Space Files.
+For discussion, start with the [Channel model](02-domain-and-crate-boundaries.md#channels-and-direct-messages) and [participant authority](03-identity-permissions-and-privacy.md#channel-and-dm-authority). The [file lifecycle](06-space-files-and-cli-access.md#chat-files) governs temporary attachments and promotion to permanent Space Files.
 
 For human attention, start with the [native Inbox](05-event-bus-wakeup-and-loop-guard.md#native-inbox), [explicit Agent `notify`](05-event-bus-wakeup-and-loop-guard.md#explicit-agent-notify), and the [PWA Inbox and reminders](10-pwa-ui-operations-and-tech-stack.md#inbox-and-reminders).
 

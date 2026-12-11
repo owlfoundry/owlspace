@@ -4,7 +4,9 @@ use super::{
     http::{Credential, MACHINE, uid},
     *,
 };
-use crate::fleet::gateway::{ClientSocket, assert_local_pong, connect_browser, next_frame};
+use crate::fleet::gateway::{
+    ClientSocket, assert_local_pong, connect_browser, hide_human_presence, next_frame,
+};
 
 async fn hint(socket: &mut ClientSocket, scope: &str) {
     let frame = next_frame(socket).await;
@@ -12,6 +14,81 @@ async fn hint(socket: &mut ClientSocket, scope: &str) {
         serde_json::from_str::<Value>(frame.to_text().unwrap()).unwrap(),
         json!({"scope":scope})
     );
+}
+
+#[tokio::test]
+async fn appear_offline_toggles_publish_hints_to_an_archived_workspace() {
+    use owlspace_server::authority::WorkspaceLifecycle;
+
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let f = fixture(url, pool, None).await;
+    let owner = f.owner_browser().await;
+    let caller = human(f.owner);
+    let mut tx = f.auth.begin().await.unwrap();
+    let scope = f
+        .auth
+        .authority()
+        .create_workspace(
+            &mut tx,
+            caller,
+            f.scope.organization_id,
+            "Archived roster",
+            DefaultAccess::Write,
+        )
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!(
+        "ws://{}/api/browser/v1/ws?workspace_id={}",
+        listener.local_addr().unwrap(),
+        scope.workspace_id
+    );
+    let app = f.app.clone();
+    let server = tokio::spawn(async { axum::serve(listener, app).await.unwrap() });
+    hide_human_presence(&f.pool).await;
+    let mut socket = connect_browser(&url, &owner).await;
+    assert_local_pong(&mut socket).await;
+
+    let mut tx = f.auth.begin().await.unwrap();
+    f.auth
+        .authority()
+        .set_workspace_lifecycle(&mut tx, caller, scope, WorkspaceLifecycle::Archive)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+
+    let who = Credential::Browser(&owner);
+    let preferences = format!("{BROWSER}/notification-preferences");
+    let roster = format!(
+        "{BROWSER}/organizations/{}/workspaces/{}/members",
+        scope.organization_id, scope.workspace_id
+    );
+    for (hidden, status) in [(false, "online"), (true, "offline")] {
+        f.send(
+            who,
+            Method::PATCH,
+            &preferences,
+            json!({"appear_offline":hidden}),
+            StatusCode::OK,
+        )
+        .await;
+        hint(&mut socket, "workspace").await;
+        let members = f
+            .send(who, Method::GET, &roster, Value::Null, StatusCode::OK)
+            .await;
+        assert!(
+            members["members"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|row| { row["account_id"] == json!(f.owner) && row["presence"] == status })
+        );
+    }
+    server.abort();
 }
 
 #[tokio::test]
@@ -37,12 +114,13 @@ async fn http_private_and_dm_mutations_target_only_current_rust_gateway_carriers
     );
     let app = f.app.clone();
     let server = tokio::spawn(async { axum::serve(listener, app).await.unwrap() });
+    hide_human_presence(&f.pool).await;
     let mut owner_ws = connect_browser(&url, &owner).await;
+    assert_local_pong(&mut owner_ws).await;
     let mut admin_ws = connect_browser(&url, &admin).await;
+    assert_local_pong(&mut admin_ws).await;
     let mut outsider_ws = connect_browser(&url, &outsider).await;
-    for socket in [&mut owner_ws, &mut admin_ws, &mut outsider_ws] {
-        assert_local_pong(socket).await;
-    }
+    assert_local_pong(&mut outsider_ws).await;
     let admin_carrier: String = sqlx::query_scalar("SELECT principal_id FROM ws_connections WHERE workspace_id = $1 AND account_id=$2 AND kind='browser'")
         .bind(f.scope.workspace_id).bind(admin_id).fetch_one(&f.pool).await.unwrap();
     assert_eq!(admin_carrier, format!("account:{admin_id}"));
@@ -118,11 +196,11 @@ async fn read_cursor_hints_only_the_callers_sessions_and_upload_staging_is_silen
     );
     let app = f.app.clone();
     let server = tokio::spawn(async { axum::serve(listener, app).await.unwrap() });
+    hide_human_presence(&f.pool).await;
     let mut other_ws = connect_browser(&url, &other_session).await;
+    assert_local_pong(&mut other_ws).await;
     let mut member_ws = connect_browser(&url, &member).await;
-    for socket in [&mut other_ws, &mut member_ws] {
-        assert_local_pong(socket).await;
-    }
+    assert_local_pong(&mut member_ws).await;
     let cursor = format!("{path}/read-cursor");
     let body = json!({"last_read_message_seq":posted["message"]["seq"]});
     let mark_read = || f.send(who, Method::PUT, &cursor, body.clone(), StatusCode::OK);

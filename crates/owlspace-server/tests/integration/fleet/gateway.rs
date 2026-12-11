@@ -361,6 +361,64 @@ async fn browser_sessions_reserve_local_or_tagged_recipients_and_kick_inline() {
     server.abort();
 }
 
+#[tokio::test]
+async fn expiry_batch_skips_a_locked_oldest_carrier() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let (callback, trusted_url, server) = Callback::start(&pool).await;
+    callback.kick.store(503, Ordering::SeqCst);
+    let f = fleet_fixture(url, &pool, trusted_url).await;
+    let oldest = reserve_browser(&f, &f.owner, f.scope).await;
+    let ready = reserve_browser(&f, &f.owner, f.scope).await;
+    assert!(epoch(&oldest) < epoch(&ready));
+    // Equal deadlines put the lower epoch first.
+    sqlx::query("UPDATE ws_connections SET pending_expires_at = statement_timestamp() - interval '1 minute' WHERE connection_epoch IN ($1, $2)")
+        .bind(epoch(&oldest)).bind(epoch(&ready)).execute(&pool).await.unwrap();
+    let mut lock = pool.begin().await.unwrap();
+    sqlx::query(
+        "SELECT connection_epoch FROM ws_connections WHERE connection_epoch = $1 FOR UPDATE",
+    )
+    .bind(epoch(&oldest))
+    .execute(&mut *lock)
+    .await
+    .unwrap();
+    let run = || async {
+        let response = tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            transport(
+                &f.app,
+                Method::POST,
+                "/internal/v1/jobs/tick",
+                json!({"max_batch_size":1}),
+                Some(MAINTENANCE_KEY),
+            ),
+        )
+        .await
+        .expect("carrier expiry must not wait for a contended row");
+        expect(response, S::OK).await
+    };
+    assert_eq!(run().await["processed"], 2);
+    assert!(!kicked(&pool, &oldest).await);
+    assert!(kicked(&pool, &ready).await);
+    lock.rollback().await.unwrap();
+    assert_eq!(run().await["processed"], 2);
+    assert!(kicked(&pool, &oldest).await);
+    server.abort();
+}
+
+// Tests about other Workspace hints hide presence so asynchronous carrier hints cannot be
+// mistaken for the resource invalidations they assert. Phase A tests exercise presence directly.
+pub(crate) async fn hide_human_presence(pool: &PgPool) {
+    sqlx::query(
+        "INSERT INTO notification_preferences (account_id, appear_offline)
+        SELECT id, true FROM accounts ON CONFLICT (account_id) DO UPDATE SET appear_offline = true",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
 pub(crate) type ClientSocket = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
 
 pub(crate) async fn connect_browser(url: &str, browser: &Browser) -> ClientSocket {
@@ -422,6 +480,7 @@ async fn browser_fanout_filters_logged_out_epochs_before_the_kick_runs() {
     .unwrap();
     let (old, _) = login(&app, "owner@example.test", PASSWORD).await;
     let (active, _) = login(&app, "owner@example.test", PASSWORD).await;
+    hide_human_presence(&pool).await;
     let listen = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let socket_url = format!(
         "ws://{}/api/browser/v1/ws?workspace_id={workspace_id}",
@@ -529,9 +588,10 @@ async fn inbox_hint_reaches_an_org_admin_without_a_local_member_and_no_other_acc
         listener.local_addr().unwrap()
     );
     let server = tokio::spawn(async { axum::serve(listener, app).await.unwrap() });
+    hide_human_presence(&pool).await;
     let mut owner_socket = connect_browser(&socket_url, &owner).await;
-    let mut other_socket = connect_browser(&socket_url, &other).await;
     assert_local_pong(&mut owner_socket).await;
+    let mut other_socket = connect_browser(&socket_url, &other).await;
     assert_local_pong(&mut other_socket).await;
     let principal: String = sqlx::query_scalar(
         "SELECT principal_id FROM ws_connections WHERE workspace_id = $1 AND account_id = $2",

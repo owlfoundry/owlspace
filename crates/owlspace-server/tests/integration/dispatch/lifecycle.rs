@@ -1,6 +1,6 @@
 use std::sync::{
     Arc, Mutex,
-    atomic::{AtomicBool, AtomicU16, Ordering},
+    atomic::{AtomicBool, AtomicU8, AtomicU16, Ordering},
 };
 
 use axum::{Json, Router, http::StatusCode, routing::post};
@@ -385,7 +385,10 @@ async fn expire(f: &Fixture, id: Uuid, column: &str) {
 }
 
 #[tokio::test]
+#[allow(clippy::too_many_lines)]
 async fn parked_channel_offer_waits_for_the_exact_blocker_across_epochs() {
+    use super::http::{owner, root};
+    use crate::{channels::http::Credential, common::auth::BROWSER};
     let Some((_db, url, pool)) = common::postgres_migrated().await else {
         return;
     };
@@ -452,6 +455,11 @@ async fn parked_channel_offer_waits_for_the_exact_blocker_across_epochs() {
     let timers:(Option<OffsetDateTime>,Option<OffsetDateTime>,Option<OffsetDateTime>,Option<OffsetDateTime>)=
         sqlx::query_as("SELECT retry_at,claim_by,attempt_lease_until,lease_until FROM deliveries WHERE id=$1 AND state='parked'").bind(parked).fetch_one(&f.pool).await.unwrap();
     assert_eq!(timers, (None, None, None, None));
+    let browser = owner(&f).await;
+    let path = format!("{}/channels/{}", root(&f, BROWSER), channel.id);
+    let activity = super::retry::activities(&f.app, Credential::Browser(&browser), &path).await;
+    assert_eq!(activity[0]["status"], "thinking");
+    assert_eq!(activity[0]["delivery_id"], json!(parked));
     assert!(
         jobs.dispatch()
             .read_delivery_input(&target.credential, claim, None, 1)
@@ -612,6 +620,7 @@ struct Executor {
     pool: sqlx::PgPool,
     claims: Arc<Mutex<Vec<ManagedClaim>>>,
     offline: Arc<AtomicBool>,
+    availability: Arc<AtomicU8>,
 }
 
 async fn assert_unlocked(pool: &sqlx::PgPool, scope: owlspace_server::authority::WorkspaceScope) {
@@ -633,9 +642,13 @@ impl ManagedAgentExecutor for Executor {
         Box::pin(async move {
             assert_unlocked(&self.pool, target.workspace).await;
             if self.offline.load(Ordering::Relaxed) {
-                Availability::Unavailable(UnavailableReason::Offline)
-            } else {
-                Availability::Available
+                return Availability::Unavailable(UnavailableReason::Offline);
+            }
+            match self.availability.load(Ordering::Relaxed) {
+                1 => Availability::Unavailable(UnavailableReason::Capacity),
+                2 => Availability::Unavailable(UnavailableReason::Draining),
+                3 => std::future::pending().await,
+                _ => Availability::Available,
             }
         })
     }
@@ -670,11 +683,13 @@ async fn managed_delivery_and_availability_run_after_commit_and_status_is_adviso
     let f = fixture(url.clone(), pool).await;
     let target = agent(&f, DeliveryPurpose::Work).await;
     let claims = Arc::new(Mutex::new(Vec::new()));
+    let availability = Arc::new(AtomicU8::new(1));
     let jobs = core(url, |builder| {
         builder.with_managed_agent_executor(Executor {
             pool: f.pool.clone(),
             claims: claims.clone(),
             offline: Arc::default(),
+            availability: availability.clone(),
         })
     })
     .await
@@ -688,17 +703,27 @@ async fn managed_delivery_and_availability_run_after_commit_and_status_is_adviso
             .unwrap(),
         AgentPresence::Online
     );
+    availability.store(0, Ordering::Relaxed);
     jobs.run_due_jobs(None).await.unwrap();
     let handle = claims.lock().unwrap().pop().unwrap();
     let Claim::Held { lease, .. } = handle.claim().await.unwrap() else {
         panic!("managed executor claim")
     };
+    availability.store(2, Ordering::Relaxed);
     assert_eq!(
         d.agent_presence(f.scope, account(&f), target.agent_id)
             .await
             .unwrap(),
         AgentPresence::Busy
     );
+    availability.store(3, Ordering::Relaxed);
+    assert_eq!(
+        d.agent_presence(f.scope, account(&f), target.agent_id)
+            .await
+            .unwrap(),
+        AgentPresence::Unknown
+    );
+    availability.store(0, Ordering::Relaxed);
     assert_eq!(
         d.card_task(f.scope, account(&f), card.id)
             .await
@@ -997,11 +1022,14 @@ async fn coalesced_status_hints_only_reach_current_browser_sessions() {
     jobs.run_due_jobs(None).await.unwrap();
     let pushes = gateway.pushes.lock().unwrap();
     let ticks: Vec<_> = pushes.iter().filter(|e| e["kind"] == "browser").collect();
-    assert_eq!(ticks.len(), 1);
-    assert_eq!(ticks[0]["epochs"], json!([allowed]));
-    assert_eq!(ticks[0]["hint"]["scope"], "workspace");
-    assert!(ticks[0]["hint"]["seq"].is_null());
-    assert!(!ticks[0].to_string().contains(&id.to_string()));
+    // One hint covers reservation/offer and one covers the claim plus its coalesced reports.
+    assert_eq!(ticks.len(), 2);
+    for tick in ticks {
+        assert_eq!(tick["epochs"], json!([allowed]));
+        assert_eq!(tick["hint"]["scope"], "workspace");
+        assert!(tick["hint"]["seq"].is_null());
+        assert!(!tick.to_string().contains(&id.to_string()));
+    }
 }
 
 #[tokio::test]
@@ -1084,6 +1112,7 @@ async fn managed_executor_can_park_and_unpark_without_a_websocket() {
             pool: f.pool.clone(),
             claims: claims.clone(),
             offline: Arc::default(),
+            availability: Arc::default(),
         })
     })
     .await;
@@ -1281,6 +1310,7 @@ async fn restarted_managed_dispatch_recovers_held_card_input_and_settles() {
             pool: f.pool.clone(),
             claims: claims.clone(),
             offline: offline.clone(),
+            availability: Arc::default(),
         })
     };
     let (card, id) = reserved(&f, agent_id).await;
@@ -1357,4 +1387,119 @@ async fn restarted_managed_dispatch_recovers_held_card_input_and_settles() {
     assert_eq!(done.outcome, CompletionOutcome::Succeeded);
     offline.store(false, Ordering::Relaxed);
     assert_presence(&restarted.router, &binding, agent_id, &[(&owner, "online")]).await;
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn dm_retry_inherits_claim_after_executor_failure_and_an_unclaimed_retry() {
+    use super::{
+        http::{owner, root},
+        retry::{activities, retry},
+    };
+    use crate::{
+        channels::http::{Credential, uid},
+        common::auth::{BROWSER, expect},
+    };
+    use axum::http::StatusCode as S;
+
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let f = fixture(url.clone(), pool).await;
+    let owner = owner(&f).await;
+    let auth = Credential::Browser(&owner);
+    let gateway = Gateway::start().await;
+    let target = agent(&f, DeliveryPurpose::Attention).await;
+    open_carrier(&f, target.agent_id, &gateway, false).await;
+    let jobs = core(url, std::convert::identity).await.jobs.unwrap();
+    let channels = Channels::new(&f.auth);
+    let human = channels::Caller::Human(account(&f));
+    let first = channels
+        .send_dm(
+            f.scope,
+            human,
+            target.agent_id,
+            1,
+            message("Fixed replay", None),
+        )
+        .await
+        .unwrap();
+    let dm = first.channel.unwrap();
+    let source = first.message.unwrap();
+    let parent = channel_delivery(&f, source.id).await;
+    jobs.run_due_jobs(None).await.unwrap();
+    let (claim, input) = claim_attention(&f, &jobs, parent, &target).await;
+    jobs.dispatch()
+        .complete(
+            &target.credential,
+            claim,
+            Uuid::new_v4(),
+            CompletionOutcome::Failed,
+        )
+        .await
+        .unwrap();
+    let path = format!("{}/channels/{}", root(&f, BROWSER), dm.id);
+    let failed = activities(&f.app, auth, &path).await;
+    assert_eq!(failed[0]["reason"], "executor_failed");
+    let child = uid(&expect(
+        retry(&f.app, auth, &path, parent, Some("after-executor-failure")).await,
+        S::ACCEPTED,
+    )
+    .await["delivery_id"]);
+
+    sqlx::query(
+        "UPDATE deliveries SET reserved_at=clock_timestamp()-interval '7 minutes' WHERE id=$1",
+    )
+    .bind(parent)
+    .execute(&f.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE deliveries SET reserved_at=clock_timestamp()-interval '6 minutes' WHERE id=$1",
+    )
+    .bind(child)
+    .execute(&f.pool)
+    .await
+    .unwrap();
+    due(&f, child).await;
+    jobs.run_due_jobs(None).await.unwrap();
+    let failed = activities(&f.app, auth, &path).await;
+    assert_eq!(failed[0]["reason"], "delivery_deadline_expired");
+    assert_eq!(failed[0]["delivery_id"], json!(child));
+    let grandchild = uid(&expect(
+        retry(&f.app, auth, &path, child, Some("after-offer-expiration")).await,
+        S::ACCEPTED,
+    )
+    .await["delivery_id"]);
+    let (of, from, to): (Uuid, i64, i64) = sqlx::query_as(
+        "SELECT retry_of_delivery_id,replay_from_seq,replay_to_seq FROM deliveries WHERE id=$1",
+    )
+    .bind(grandchild)
+    .fetch_one(&f.pool)
+    .await
+    .unwrap();
+    assert_eq!((of, from, to), (child, input.from_seq, input.to_seq));
+
+    jobs.run_due_jobs(None).await.unwrap();
+    let attempt = from_offer(&f, grandchild).await.attempt;
+    channels
+        .apply(
+            f.scope,
+            human,
+            dm.id,
+            channels::Command::Delete {
+                message_id: source.id,
+                expected_revision: source.revision,
+            },
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        jobs.dispatch()
+            .claim(&target.credential, attempt, None)
+            .await
+            .unwrap(),
+        Claim::Redundant
+    ));
+    assert_eq!(activities(&f.app, auth, &path).await, json!([]));
 }

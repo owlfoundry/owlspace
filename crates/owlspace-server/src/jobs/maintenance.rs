@@ -4,16 +4,17 @@ use uuid::Uuid;
 
 use crate::{
     auth::ISOLATION,
-    authority::{Authority, AuthorityError, WorkspaceScope},
+    authority::{Authority, AuthorityError, WorkspaceScope, lock_accounts},
     events,
     files::SpaceFiles,
     inbox,
     kanban::{
         ARCHIVE_WORKSPACE_JOIN, CARD_JOINS, KanbanError, auto_archive_card, auto_archive_predicate,
     },
+    presence,
 };
 
-use super::JobError;
+use super::{JobError, JobRunner};
 
 #[derive(Clone, Copy, sqlx::FromRow)]
 struct ArchiveCandidate {
@@ -120,24 +121,68 @@ pub(super) async fn files(files: &SpaceFiles) -> u64 {
     }
 }
 
-// Each batch commits independently. These rows are already ineligible at the authentication
-// or replay boundary; pruning only releases storage and never takes authority locks.
-pub(super) async fn prune(pool: &PgPool, batch_size: u32) -> Result<u64, sqlx::Error> {
-    let limit = i64::from(batch_size);
+async fn prune_sessions(
+    pool: &PgPool,
+    jobs: &JobRunner,
+    limit: i64,
+    refresh: bool,
+) -> sqlx::Result<u64> {
+    let cutoff = OffsetDateTime::now_utc();
+    let mut changes = presence::Changes::default();
     let mut processed = 0;
+    let (mut after_at, mut after_id) = (None, None);
+    'pages: loop {
+        let candidates: Vec<(OffsetDateTime, Uuid, Uuid)> = sqlx::query_as(
+            "SELECT deadline, id, account_id FROM (
+                SELECT id, account_id, CASE WHEN $1 THEN refresh_deadline ELSE expires_at END AS deadline FROM bff_sessions
+             ) sessions WHERE deadline <= $2 AND ($3::timestamptz IS NULL OR (deadline, id) > ($3, $4))
+             ORDER BY deadline, id LIMIT $5",
+        ).bind(refresh).bind(cutoff).bind(after_at).bind(after_id).bind(limit).fetch_all(pool).await?;
+        if candidates.is_empty() {
+            break;
+        }
+        for (deadline, session, account) in candidates {
+            (after_at, after_id) = (Some(deadline), Some(session));
+            let mut tx = pool.begin().await?;
+            lock_accounts(&mut tx, &[account]).await?;
+            let keys =
+                presence::account_keys(&mut tx, account, Some(session), None, None, false).await?;
+            presence::lock_workspaces(&mut tx, &keys).await?;
+            let selected: Option<Uuid> = sqlx::query_scalar("SELECT id FROM bff_sessions
+                WHERE id = $1 AND account_id = $2 AND (CASE WHEN $3 THEN refresh_deadline ELSE expires_at END) <= $4
+                FOR UPDATE SKIP LOCKED").bind(session).bind(account).bind(refresh).bind(cutoff).fetch_optional(&mut *tx).await?;
+            if selected.is_none() {
+                continue;
+            }
+            let transition =
+                crate::carriers::kick_browser(&mut tx, account, Some(session), None, None).await?;
+            sqlx::query("DELETE FROM bff_sessions WHERE (id, account_id) = ($1, $2)")
+                .bind(session)
+                .bind(account)
+                .execute(&mut *tx)
+                .await?;
+            tx.commit().await?;
+            changes.extend(transition);
+            processed += 1;
+            if processed >= limit.unsigned_abs() {
+                break 'pages;
+            }
+        }
+    }
+    changes.publish(jobs).await;
+    Ok(processed)
+}
+
+// Independent retention batches do not hold locks across external delivery.
+pub(super) async fn prune(
+    pool: &PgPool,
+    jobs: &JobRunner,
+    batch_size: u32,
+) -> Result<u64, sqlx::Error> {
+    let limit = i64::from(batch_size);
+    let mut processed = prune_sessions(pool, jobs, limit, false).await?;
+    processed += prune_sessions(pool, jobs, limit, true).await?;
     for statement in [
-        "WITH expired AS (
-            SELECT id FROM bff_sessions WHERE expires_at <= (SELECT clock_timestamp())
-            ORDER BY expires_at ASC LIMIT $1 FOR UPDATE SKIP LOCKED
-        ) DELETE FROM bff_sessions s USING expired WHERE s.id = expired.id",
-        "WITH expired AS (
-            SELECT id FROM bff_sessions
-            WHERE refresh_deadline IS NOT NULL AND refresh_deadline <= (SELECT clock_timestamp())
-            ORDER BY refresh_deadline ASC LIMIT $1 FOR UPDATE SKIP LOCKED
-        ), kicked AS (
-            UPDATE ws_connections c SET kick_requested_at = statement_timestamp(), kick_retry_at = statement_timestamp()
-            FROM expired WHERE c.bff_session_id = expired.id AND c.kick_requested_at IS NULL
-        ) DELETE FROM bff_sessions s USING expired WHERE s.id = expired.id",
         "WITH expired AS (
             SELECT organization_id, id FROM enrollments WHERE expires_at <= (SELECT clock_timestamp())
             ORDER BY expires_at ASC LIMIT $1 FOR UPDATE SKIP LOCKED

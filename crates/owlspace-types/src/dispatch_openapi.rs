@@ -22,6 +22,12 @@ macro_rules! shared_mutations {
              (status = 400, body = AuthFailure), (status = 401, body = AuthFailure), (status = 403, body = AuthFailure),
              (status = 404, body = AuthFailure), (status = 409, body = KanbanConflict)),
             request_body (content = dto::DispatchCard));
+        workspace_operation!(retry_channel_delivery, post "/channels/{channel}/deliveries/{delivery}/retry", ($($human)*),
+            (("channel" = Uuid, Path), ("delivery" = Uuid, Path), ("Idempotency-Key" = String, Header, min_length = 1, max_length = 255)),
+            ((status = 202, body = dto::RetryChannelDeliveryReceipt, description = "Reserved or replayed Channel delivery retry",
+              headers(("X-OwlSpace-Next-Wake-At" = String, description = "Earliest affected durable deadline, in UTC RFC 3339"))),
+             (status = 400, body = AuthFailure), (status = 401, body = AuthFailure), (status = 403, body = AuthFailure),
+             (status = 404, body = AuthFailure), (status = 409, body = AuthFailure), (status = 429, body = AuthFailure)));
         workspace_operation!(resume_card_guard, post "/cards/{card}/loop-guard/resume", ($($human)*),
             (("card" = String, Path), ("Idempotency-Key" = Option<String>, Header)),
             ((status = 204, description = "Card Loop Guard streak reset"),
@@ -72,6 +78,7 @@ pub(super) mod browser {
         dispatch_card,
         resume_card_guard,
         resume_channel_guard,
+        retry_channel_delivery,
         get_workspace_loop_guard,
         set_workspace_loop_guard
     ))]
@@ -117,6 +124,7 @@ pub(super) mod machine {
         dispatch_card,
         resume_card_guard,
         resume_channel_guard,
+        retry_channel_delivery,
         claim_delivery,
         read_delivery_input,
         reconcile_delivery,

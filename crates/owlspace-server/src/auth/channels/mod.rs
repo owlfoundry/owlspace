@@ -59,6 +59,7 @@ pub(super) fn routes(surface: Surface, files: Option<&SpaceFiles>) -> Router<Aut
             .route("/channels/{channel}/read-cursor", put(write::mark_read))
             .route("/channels/{channel}/reset-thread", post(write::reset))
             .route("/agent-dms/{agent}", put(write::open_dm))
+            .route("/human-dms/{account}", put(write::open_human_dm))
             .route(
                 "/channel-creation-policy",
                 get(read::policies).patch(write::policies),
@@ -83,6 +84,7 @@ struct RoutePath {
     channel: Option<Uuid>,
     message: Option<Uuid>,
     agent: Option<Uuid>,
+    account: Option<Uuid>,
     intent: Option<Uuid>,
     kind: Option<dto::ChannelMemberKind>,
     id: Option<Uuid>,

@@ -11,6 +11,21 @@ const AVAILABLE: &str = "CASE WHEN mapping.path IS NOT NULL THEN EXISTS (
 ) ELSE 1=(SELECT count(*) FROM machine_project_directories dir
     WHERE (dir.organization_id,dir.machine_id,dir.name)=(p.organization_id,target.machine_id,p.name)) END";
 
+pub(super) async fn channel_project(
+    tx: &mut Transaction<'_, Postgres>,
+    scope: WorkspaceScope,
+    project: Option<Uuid>,
+) -> Result<Option<Uuid>, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT COALESCE($3,default_project_id) FROM workspaces WHERE (organization_id,id)=($1,$2)",
+    )
+    .bind(scope.organization_id)
+    .bind(scope.workspace_id)
+    .bind(project)
+    .fetch_one(&mut **tx)
+    .await
+}
+
 pub(super) async fn project_for_machine(
     tx: &mut Transaction<'_, Postgres>,
     scope: WorkspaceScope,
@@ -64,7 +79,7 @@ pub(crate) async fn supersede_routes(
             AND target.route_mode<>'managed' AND target.state IN ('pending','offered','receipted','parked')
     ) UPDATE deliveries d SET state='superseded',reason='project_route_changed',retry_at=NULL,claim_by=NULL,
         attempt_lease_until=NULL,lease_until=NULL,task_status='superseded',task_observed_at=clock_timestamp(),
-        status_dirty_generation=status_dirty_generation+(d.card_id IS NOT NULL)::int,status_dirty_at=clock_timestamp(),updated_at=clock_timestamp()
+        status_dirty_generation=status_dirty_generation+1,status_dirty_at=clock_timestamp(),updated_at=clock_timestamp()
         FROM current_route WHERE (d.organization_id,d.workspace_id,d.id)=($1,$2,current_route.id)
         AND d.project_id IS DISTINCT FROM current_route.project_id")))
         .bind(scope.organization_id).bind(scope.workspace_id).bind(id).execute(&mut **tx).await?;

@@ -66,7 +66,11 @@ pub(super) async fn create(
     let policy = match kind {
         Kind::Public => policies.0,
         Kind::Private => policies.1,
-        Kind::Dm => return Err(ChannelError::Invalid("open a DM with its bound Agent")),
+        Kind::Dm | Kind::HumanDm => {
+            return Err(ChannelError::Invalid(
+                "open DMs through their dedicated route",
+            ));
+        }
     };
     if policy == CreationPolicy::AdminsOnly && !actor.is_admin() {
         return Err(AuthorityError::Denied.into());
@@ -112,14 +116,45 @@ pub(super) async fn create_dm(
         .bind(scope.organization_id).bind(scope.workspace_id).bind(Uuid::new_v4()).bind(account).bind(agent).fetch_one(db).await?)
 }
 
+pub(super) async fn find_human_dm(
+    db: &mut PgConnection,
+    scope: WorkspaceScope,
+    low: Uuid,
+    high: Uuid,
+) -> Result<Option<Channel>> {
+    Ok(sqlx::query_as(
+        "SELECT * FROM channels WHERE (organization_id, workspace_id) = ($1, $2)
+        AND (human_low_account_id, human_high_account_id) = ($3, $4) AND kind = 'human_dm'",
+    )
+    .bind(scope.organization_id)
+    .bind(scope.workspace_id)
+    .bind(low)
+    .bind(high)
+    .fetch_optional(db)
+    .await?)
+}
+
+pub(super) async fn create_human_dm(
+    db: &mut PgConnection,
+    scope: WorkspaceScope,
+    low: Uuid,
+    high: Uuid,
+) -> Result<Channel> {
+    Ok(sqlx::query_as("INSERT INTO channels (organization_id, workspace_id, id, kind, human_low_account_id, human_high_account_id)
+        VALUES ($1, $2, $3, 'human_dm', $4, $5)
+        ON CONFLICT (organization_id, workspace_id, human_low_account_id, human_high_account_id) WHERE kind = 'human_dm'
+        DO UPDATE SET human_low_account_id = EXCLUDED.human_low_account_id RETURNING *")
+        .bind(scope.organization_id).bind(scope.workspace_id).bind(Uuid::new_v4()).bind(low).bind(high).fetch_one(db).await?)
+}
+
 pub(super) async fn dm_participants(
     db: &mut PgConnection,
     scope: WorkspaceScope,
     channel: Uuid,
 ) -> Result<(Vec<Uuid>, Vec<Uuid>)> {
-    let pair: Option<(Uuid, Uuid)> = sqlx::query_as(
-        "SELECT dm_user_account_id, dm_agent_id FROM channels
-        WHERE (organization_id, workspace_id, id) = ($1, $2, $3) AND kind = 'dm'",
+    let pair: Option<(Uuid, Option<Uuid>, Option<Uuid>)> = sqlx::query_as(
+        "SELECT COALESCE(dm_user_account_id, human_low_account_id), human_high_account_id, dm_agent_id
+         FROM channels WHERE (organization_id, workspace_id, id) = ($1, $2, $3) AND kind IN ('dm', 'human_dm')",
     )
     .bind(scope.organization_id)
     .bind(scope.workspace_id)
@@ -128,7 +163,12 @@ pub(super) async fn dm_participants(
     .await?;
     Ok(pair.map_or_else(
         || (Vec::new(), Vec::new()),
-        |(account, agent)| (vec![account], vec![agent]),
+        |(low, high, agent)| {
+            (
+                [Some(low), high].into_iter().flatten().collect(),
+                agent.into_iter().collect(),
+            )
+        },
     ))
 }
 
@@ -139,7 +179,7 @@ impl Operation<'_, '_> {
         channel: Channel,
         command: Command,
     ) -> Result<Channel> {
-        if channel.kind == Kind::Dm {
+        if matches!(channel.kind, Kind::Dm | Kind::HumanDm) {
             if let Command::SetProject {
                 expected_revision,
                 project_id,

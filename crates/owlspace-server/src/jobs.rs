@@ -193,6 +193,33 @@ impl JobRunner {
         }
     }
 
+    pub(crate) async fn push_presence_hint(
+        &self,
+        scope: WorkspaceScope,
+    ) -> Result<(), crate::auth::AuthError> {
+        if let Some(gateway) = &self.carrier_gateway {
+            let carriers = self
+                .dispatch
+                .auth
+                .authorized_browser_carriers(scope, None)
+                .await?
+                .into_iter()
+                .map(|row| (row.gateway_url, row.principal_id, row.connection_epoch))
+                .collect();
+            gateway
+                .send_browser(
+                    scope,
+                    carriers,
+                    BrowserWsHint {
+                        scope: "workspace".into(),
+                        seq: None,
+                    },
+                )
+                .await;
+        }
+        Ok(())
+    }
+
     pub(crate) async fn push_channel_hints(
         &self,
         auth: &AuthService,
@@ -217,7 +244,7 @@ impl JobRunner {
     pub async fn run_due_jobs(&self, max_batch_size: Option<u32>) -> Result<DueJobRun, JobError> {
         let batch = batch_size(max_batch_size)?;
         let mut outcome = if let Some(gateway) = &self.carrier_gateway {
-            carriers::run(&self.pool, gateway, batch).await?
+            carriers::run(&self.pool, gateway, self, batch).await?
         } else {
             DueJobOutcome::default()
         };
@@ -265,7 +292,7 @@ impl JobRunner {
     ) -> Result<DueJobRun, JobError> {
         let batch = batch_size(max_batch_size)?;
         let mut processed = maintenance::backfill_general(&self.pool).await?;
-        processed = processed.saturating_add(maintenance::prune(&self.pool, batch).await?);
+        processed = processed.saturating_add(maintenance::prune(&self.pool, self, batch).await?);
         processed = processed.saturating_add(
             maintenance::archive_terminal(&self.pool, &self.authority, batch).await?,
         );

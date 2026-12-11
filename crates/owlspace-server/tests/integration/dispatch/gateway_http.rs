@@ -19,7 +19,9 @@ use super::{
 use crate::{
     channels::http::{Credential, json_request, uid},
     common::auth::{BROWSER, Browser, call, expect, registration, secret, session},
-    fleet::gateway::{ClientSocket, assert_local_pong, connect_browser, next_frame},
+    fleet::gateway::{
+        ClientSocket, assert_local_pong, connect_browser, hide_human_presence, next_frame,
+    },
 };
 
 const SECRET: &str = "dispatch-real-gateway-fixture";
@@ -315,6 +317,7 @@ async fn rust_gateway_reconnect_rotates_machine_epoch_and_forwards_content_free_
 
     let clean = "SELECT EXISTS(SELECT 1 FROM deliveries WHERE id=$1 AND status_dirty_generation=status_notified_generation)";
     ready(&f, clean, id).await;
+    hide_human_presence(&f.pool).await;
     let mut browser = gateway.browser(&f, &owner).await;
     ready(&f,"SELECT EXISTS(SELECT 1 FROM ws_connections WHERE account_id=$1 AND kind='browser' AND state='open')",f.owner).await;
     active
@@ -372,7 +375,7 @@ async fn rust_gateway_deferred_attention_parks_and_reoffers_after_completion() {
     let (agent, credential, binding) = register(&f, &owner, machine).await;
     let binding_path = format!("{}/machines/{machine}", root(&f, BROWSER));
     let mut gateway = GatewayPair::start(database).await;
-    assert_presence(&gateway.app, &binding_path, agent, &[(&owner, "unknown")]).await;
+    assert_presence(&gateway.app, &binding_path, agent, &[(&owner, "offline")]).await;
     let (mut socket, epoch) = gateway.machine(&f, &transport).await;
     gateway.start_drain();
     let browser = root(&f, BROWSER);
@@ -448,6 +451,7 @@ async fn rust_gateway_deferred_attention_parks_and_reoffers_after_completion() {
     let previous = uid(&blocker["delivery_id"]);
     let clean = "SELECT EXISTS(SELECT 1 FROM deliveries WHERE id=$1 AND status_dirty_generation=status_notified_generation)";
     ready(&f, clean, previous).await;
+    hide_human_presence(&f.pool).await;
     let mut authorized = gateway.browser(&f, &owner).await;
     let mut unauthorized = gateway.browser(&f, &viewer).await;
     let open = "SELECT EXISTS(SELECT 1 FROM ws_connections WHERE account_id=$1 AND kind='browser' AND state='open')";
@@ -527,7 +531,233 @@ async fn rust_gateway_deferred_attention_parks_and_reoffers_after_completion() {
         &gateway.app,
         &binding_path,
         agent,
-        &[(&owner, "offline"), (&viewer, "offline")],
+        &[(&owner, "online"), (&viewer, "online")],
     )
     .await;
+    let eligibility = expect(
+        call(
+            Method::GET,
+            &format!("{binding_path}/agents/{agent}"),
+            Value::Null,
+        )
+        .await,
+        S::OK,
+    )
+    .await;
+    assert_eq!(eligibility["credential_active"], false);
+    assert_eq!(eligibility["owner_can_write"], true);
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn rust_gateway_dm_retry_paginates_fixed_input_and_hints_only_authorized_readers() {
+    use super::retry::{activities, retry};
+    let Some((_db, database, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let f = fixture(database.clone(), pool).await;
+    let owner = owner(&f).await;
+    let owner_auth = Credential::Browser(&owner);
+    let (other, other_info) = session(
+        call(
+            &f.app,
+            Method::POST,
+            &format!("{BROWSER}/auth/signup"),
+            registration("dm-retry-other@example.test"),
+            None,
+        )
+        .await,
+    )
+    .await;
+    let (machine, transport) = enroll(&f, &owner).await;
+    let (agent, agent_bearer, binding) = register(&f, &owner, machine).await;
+    let mut gateway = GatewayPair::start(database).await;
+    let (mut socket, epoch) = gateway.machine(&f, &transport).await;
+    let browser_root = root(&f, BROWSER);
+    let opened = expect(
+        json_request(
+            &gateway.app,
+            owner_auth,
+            Method::PUT,
+            &format!("{browser_root}/agent-dms/{agent}"),
+            Value::Null,
+            None,
+        )
+        .await,
+        S::OK,
+    )
+    .await;
+    let dm = uid(&opened["id"]);
+    let path = format!("{browser_root}/channels/{dm}");
+    let messages = format!("{path}/messages");
+    let post = |body: String| {
+        json_request(
+            &gateway.app,
+            owner_auth,
+            Method::POST,
+            &messages,
+            json!({"expected_thread_epoch":1,"body":body}),
+            None,
+        )
+    };
+    for index in 1..=26 {
+        expect(post(format!("Original message {index}")).await, S::CREATED).await;
+    }
+    let pending = activities(&gateway.app, owner_auth, &path).await;
+    assert_eq!(pending[0]["status"], "thinking");
+    let parent = uid(&pending[0]["delivery_id"]);
+    let wake = gateway.worker.as_ref().unwrap().wake_coordinator();
+    gateway.start_drain();
+    let offer = wakeup(&mut socket, machine, agent, "attention", dm).await;
+    assert_eq!(offer["delivery_id"], json!(parent));
+    assert_eq!(
+        activities(&gateway.app, owner_auth, &path).await[0]["status"],
+        "thinking"
+    );
+    send_frame(&mut socket, json!({"type":"receipt","delivery_id":parent,"attempt_generation":offer["attempt_generation"]})).await;
+    ready(&f,"SELECT EXISTS(SELECT 1 FROM deliveries WHERE id=$1 AND state='receipted' AND status_dirty_generation=status_notified_generation)",parent).await;
+    assert_eq!(
+        activities(&gateway.app, owner_auth, &path).await[0]["status"],
+        "thinking"
+    );
+    hide_human_presence(&f.pool).await;
+    let mut authorized = gateway.browser(&f, &owner).await;
+    let mut unauthorized = gateway.browser(&f, &other).await;
+    let open = "SELECT EXISTS(SELECT 1 FROM ws_connections WHERE account_id=$1 AND kind='browser' AND state='open')";
+    ready(&f, open, f.owner).await;
+    ready(&f, open, uid(&other_info["account_id"])).await;
+    let api = delivery(&f, &gateway.app, &agent_bearer, &offer, epoch);
+    let claim = api.claim(binding, S::OK).await;
+    assert_eq!(claim["input"]["from_seq"], 0);
+    assert_eq!(claim["input"]["to_seq"], 26);
+    await_workspace_hint(&mut authorized).await;
+    let clean = "SELECT EXISTS(SELECT 1 FROM deliveries WHERE id=$1 AND status_dirty_generation=status_notified_generation)";
+    ready(&f, clean, parent).await;
+    assert_local_pong(&mut unauthorized).await;
+    assert_eq!(
+        activities(&gateway.app, owner_auth, &path).await[0]["status"],
+        "thinking"
+    );
+
+    sqlx::query(
+        "UPDATE deliveries SET lease_until=clock_timestamp()-interval '1 second' WHERE id=$1",
+    )
+    .bind(parent)
+    .execute(&f.pool)
+    .await
+    .unwrap();
+    wake.arm_earlier(time::OffsetDateTime::now_utc());
+    await_workspace_hint(&mut authorized).await;
+    ready(&f, "SELECT EXISTS(SELECT 1 FROM deliveries WHERE id=$1 AND state='failed' AND status_dirty_generation=status_notified_generation)",parent).await;
+    assert_local_pong(&mut unauthorized).await;
+    let failed = activities(&gateway.app, owner_auth, &path).await;
+    assert_eq!(failed[0]["status"], "failed");
+    assert_eq!(failed[0]["reason"], "execution_lease_expired");
+    socket.close(None).await.unwrap();
+    ready(
+        &f,
+        "SELECT NOT EXISTS(SELECT 1 FROM ws_connections WHERE connection_epoch=$1 AND state='open')",
+        epoch,
+    )
+    .await;
+
+    let accepted = retry(
+        &gateway.app,
+        owner_auth,
+        &path,
+        parent,
+        Some("fixed-dm-retry"),
+    )
+    .await;
+    assert!(accepted.headers().contains_key("x-owlspace-next-wake-at"));
+    let child = uid(&expect(accepted, S::ACCEPTED).await["delivery_id"]);
+    await_workspace_hint(&mut authorized).await;
+    ready(&f, clean, child).await;
+    assert_local_pong(&mut unauthorized).await;
+    assert_eq!(
+        activities(&gateway.app, owner_auth, &path).await[0]["delivery_id"],
+        json!(child)
+    );
+    let final_message = expect(
+        json_request(
+            &gateway.app,
+            owner_auth,
+            Method::POST,
+            &messages,
+            json!({"expected_thread_epoch":1,"body":"Separate new input"}),
+            None,
+        )
+        .await,
+        S::CREATED,
+    )
+    .await;
+    let final_seq = final_message["message"]["seq"].as_i64().unwrap();
+    assert_eq!(count(&f, dm).await, 3);
+    let independent: Uuid = sqlx::query_scalar("SELECT id FROM deliveries WHERE channel_id=$1 AND state='pending' AND retry_of_delivery_id IS NULL").bind(dm).fetch_one(&f.pool).await.unwrap();
+    let (mut socket, epoch) = gateway.machine(&f, &transport).await;
+    let first = wakeup(&mut socket, machine, agent, "attention", dm).await;
+    let second = wakeup(&mut socket, machine, agent, "attention", dm).await;
+    let (fixed, fresh) = if first["delivery_id"] == json!(child) {
+        (first, second)
+    } else {
+        (second, first)
+    };
+    assert_eq!(fresh["delivery_id"], json!(independent));
+    assert_eq!(fixed["delivery_id"], json!(child));
+    let fresh = delivery(&f, &gateway.app, &agent_bearer, &fresh, epoch);
+    let turn = fresh.claim(binding, S::OK).await;
+    assert_eq!(turn["input"]["from_seq"], 26);
+    assert_eq!(turn["input"]["messages"][0]["body"], "Separate new input");
+    fresh
+        .post("complete", completion(&fresh, &turn), S::OK)
+        .await;
+    let fixed = delivery(&f, &gateway.app, &agent_bearer, &fixed, epoch);
+    let turn = fixed.claim(binding, S::OK).await;
+    assert_eq!(turn["input"]["from_seq"], 0);
+    assert_eq!(turn["input"]["to_seq"], 26);
+    assert_eq!(turn["input"]["messages"].as_array().unwrap().len(), 24);
+    let after = turn["input"]["omitted_after_seq"].as_i64().unwrap();
+    let remaining = fixed.input(&turn, Some(after), S::OK).await;
+    assert_eq!(remaining["messages"].as_array().unwrap().len(), 2);
+    let cursor: i64 = sqlx::query_scalar(
+        "SELECT position_seq FROM channel_read_cursors WHERE channel_id=$1 AND agent_id=$2",
+    )
+    .bind(dm)
+    .bind(agent)
+    .fetch_one(&f.pool)
+    .await
+    .unwrap();
+    assert_eq!(cursor, final_seq);
+    fixed
+        .post("complete", completion(&fixed, &turn), S::OK)
+        .await;
+    await_workspace_hint(&mut authorized).await;
+    ready(&f, clean, child).await;
+    assert_local_pong(&mut unauthorized).await;
+    assert_eq!(activities(&gateway.app, owner_auth, &path).await, json!([]));
+    let replay = retry(
+        &gateway.app,
+        owner_auth,
+        &path,
+        parent,
+        Some("fixed-dm-retry"),
+    )
+    .await;
+    assert!(replay.headers().contains_key("x-owlspace-next-wake-at"));
+    assert_eq!(
+        expect(replay, S::ACCEPTED).await["delivery_id"],
+        json!(child)
+    );
+}
+
+async fn await_workspace_hint(socket: &mut ClientSocket) {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if frame(socket).await == json!({"scope":"workspace"}) {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("expected content-free workspace hint");
 }

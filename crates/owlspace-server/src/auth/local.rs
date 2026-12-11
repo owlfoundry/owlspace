@@ -168,8 +168,11 @@ impl AuthService {
             .check("invite-accept", session.account_id(), 10)?;
         let mut tx = self.begin().await?;
         let caller = self.fence_session(&mut tx, session, None).await?;
-        let result = self.authority.redeem_invite(&mut tx, caller, token).await?;
-        tx.commit().await?;
+        let (result, changes) = self
+            .authority
+            .redeem_invite_with_presence(&mut tx, caller, token)
+            .await?;
+        changes.commit(tx).await?;
         if result.applied && matches!(result.scope, InviteScope::Workspace(_)) {
             record_committed_wake(OffsetDateTime::now_utc());
         }
@@ -266,8 +269,9 @@ impl AuthService {
         {
             return Err(AuthError::Unauthorized);
         }
-        replace_password(&mut tx, session.account_id(), version, &replacement).await?;
-        tx.commit().await?;
+        let changes =
+            replace_password(&mut tx, session.account_id(), version, &replacement).await?;
+        changes.commit(tx).await?;
         Ok(())
     }
 
@@ -344,8 +348,8 @@ impl AuthService {
             WHERE p.id = $1 AND p.account_id = $2 AND a.id = p.account_id AND a.status = 'active'
             AND p.consumed_at IS NULL AND p.expires_at > clock_timestamp() RETURNING p.password_version")
             .bind(secret.id).bind(account).fetch_optional(&mut *tx).await?.ok_or(AuthError::Unauthorized)?;
-        replace_password(&mut tx, account, version, &replacement).await?;
-        tx.commit().await?;
+        let changes = replace_password(&mut tx, account, version, &replacement).await?;
+        changes.commit(tx).await?;
         Ok(())
     }
 
@@ -367,8 +371,8 @@ impl AuthService {
             Some(_) => (),
             None => return Err(AuthError::NotFound),
         }
-        disable_account(&mut tx, target).await?;
-        tx.commit().await?;
+        let changes = disable_account(&mut tx, target).await?;
+        changes.commit(tx).await?;
         Ok(())
     }
 
@@ -507,7 +511,7 @@ async fn replace_password(
     account: Uuid,
     version: i64,
     hash: &str,
-) -> Result<()> {
+) -> Result<crate::presence::Changes> {
     let result = sqlx::query(
         "UPDATE local_credentials SET password_hash = $3, password_version = password_version + 1,
         must_change_password = false WHERE account_id = $1 AND password_version = $2",

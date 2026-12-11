@@ -30,8 +30,33 @@ pub(super) async fn channel(ctx: Context) -> Result<Response> {
         .service()
         .snapshot_channel(&mut tx, ctx.scope, ctx.caller(), ctx.channel()?)
         .await?;
+    let agent_activities = if channel.kind == channels::Kind::HumanDm {
+        Vec::new()
+    } else {
+        crate::dispatch::channel_activities(&mut tx, ctx.scope, channel.id, channel.thread_epoch)
+            .await?
+            .into_iter()
+            .map(|row| {
+                Ok(dto::ChannelAgentActivity {
+                    agent_id: row.agent_id,
+                    delivery_id: row.delivery_id,
+                    status: if row.live {
+                        dto::ChannelAgentActivityStatus::Thinking
+                    } else {
+                        dto::ChannelAgentActivityStatus::Failed
+                    },
+                    retryable: crate::dispatch::retryable_reason(row.reason.as_deref()),
+                    reason: row.reason,
+                    updated_at: feed::timestamp(row.updated_at)?,
+                })
+            })
+            .collect::<Result<Vec<_>>>()?
+    };
     let mut channel = channel_dto(channel)?;
-    if !matches!(channel.kind, dto::ChannelKind::Dm) {
+    if matches!(
+        channel.kind,
+        dto::ChannelKind::Public | dto::ChannelKind::Private
+    ) {
         let policy =
             crate::dispatch::effective_guard(&mut tx, ctx.scope, None, Some(channel.id)).await?;
         channel.effective_loop_guard = Some(crate::auth::dispatch::effective_guard(
@@ -45,6 +70,7 @@ pub(super) async fn channel(ctx: Context) -> Result<Response> {
         dto::ChannelSnapshot {
             channel,
             members: members.into_iter().map(member_dto).collect(),
+            agent_activities,
         },
     )
     .await?)
@@ -109,6 +135,7 @@ pub(super) fn channel_dto(channel: Channel) -> Result<dto::Channel> {
             channels::Kind::Public => dto::ChannelKind::Public,
             channels::Kind::Private => dto::ChannelKind::Private,
             channels::Kind::Dm => dto::ChannelKind::Dm,
+            channels::Kind::HumanDm => dto::ChannelKind::HumanDm,
         },
         name: channel.name,
         topic: channel.topic,
@@ -117,6 +144,7 @@ pub(super) fn channel_dto(channel: Channel) -> Result<dto::Channel> {
         is_default: channel.is_default,
         posting_policy: channel.posting_policy.map(|policy| match policy {
             channels::PostingPolicy::AllMembers => dto::PostingPolicy::AllMembers,
+            channels::PostingPolicy::WritersOnly => dto::PostingPolicy::WritersOnly,
             channels::PostingPolicy::ManagersOnly => dto::PostingPolicy::ManagersOnly,
         }),
         thread_epoch: channel.thread_epoch,
@@ -126,6 +154,8 @@ pub(super) fn channel_dto(channel: Channel) -> Result<dto::Channel> {
         loop_guard_hard_stop_override: channel.loop_guard_hard_stop_override,
         dm_user_account_id: channel.dm_user_account_id,
         dm_agent_id: channel.dm_agent_id,
+        human_low_account_id: channel.human_low_account_id,
+        human_high_account_id: channel.human_high_account_id,
         archived_at: channel.archived_at.map(feed::timestamp).transpose()?,
         created_at: feed::timestamp(channel.created_at)?,
         updated_at: feed::timestamp(channel.updated_at)?,

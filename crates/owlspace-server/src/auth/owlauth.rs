@@ -671,8 +671,9 @@ impl AuthService {
         let rotated = match result {
             Ok(tokens) if tokens.claims.sid == sid && tokens.claims.sub == subject => tokens,
             error => {
-                revoke_sessions(&mut tx, session.account_id(), Some(session.id)).await?;
-                tx.commit().await?;
+                let changes =
+                    revoke_sessions(&mut tx, session.account_id(), Some(session.id)).await?;
+                changes.commit(tx).await?;
                 record_committed_wake(OffsetDateTime::now_utc());
                 return Err(error.err().unwrap_or(AuthError::Unauthorized));
             }
@@ -724,6 +725,7 @@ impl AuthService {
             }
         };
         let mut tx = self.begin().await?;
+        let mut changes = crate::presence::Changes::default();
         let receipt = sqlx::query("INSERT INTO webhook_receipts (project_id, app_id, event_id) VALUES ($1,$2,$3) ON CONFLICT DO NOTHING")
             .bind(&provider.project_public_id).bind(&provider.app_id).bind(id).execute(&mut *tx).await?;
         if receipt.rows_affected() == 1
@@ -762,13 +764,13 @@ impl AuthService {
                     }
                     // Newer profile events do not restore local admission. Revoke even
                     // when a newer profile arrived first, without rolling its fields back.
-                    disable_account(&mut tx, account).await?;
+                    changes = disable_account(&mut tx, account).await?;
                 } else {
                     update_attributes(&mut tx, account, &event.projection).await?;
                 }
             }
         }
-        tx.commit().await?;
+        changes.commit(tx).await?;
         Ok(())
     }
 

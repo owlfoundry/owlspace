@@ -28,6 +28,10 @@ pub(super) fn routes(surface: Surface) -> Router<AuthService> {
     let routes = match surface {
         Surface::Browser => Router::new()
             .route(
+                &format!("{WORKSPACE}/channels/{{channel}}/deliveries/{{delivery}}/retry"),
+                post(delivery::retry_channel),
+            )
+            .route(
                 "/organizations/{org}/loop-guard-policy",
                 get(policy::organization).put(policy::set_organization),
             )
@@ -40,6 +44,10 @@ pub(super) fn routes(surface: Surface) -> Router<AuthService> {
             Router::new().nest(
                 WORKSPACE,
                 Router::new()
+                    .route(
+                        "/channels/{channel}/deliveries/{delivery}/retry",
+                        post(delivery::retry_channel),
+                    )
                     .route("/deliveries/{delivery}/claim", post(delivery::claim))
                     .route("/deliveries/{delivery}/input", get(delivery::input))
                     .route(
