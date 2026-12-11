@@ -15,6 +15,76 @@ const MAX_ATTACHMENT = 2 * 1024;
 const MAX_FRAME = 16 * 1024;
 const MAX_PENDING_FRAMES = 8;
 
+// Match the UUID forms accepted by Core and forward the canonical representation.
+function parseUuid(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  let uuid = value;
+  if (/^[a-f0-9]{32}$/i.test(value)) {
+    uuid = `${value.slice(0, 8)}-${value.slice(8, 12)}-${value.slice(12, 16)}-${value.slice(16, 20)}-${value.slice(20)}`;
+  } else if (value.startsWith("urn:uuid:") && value.length === 45) {
+    uuid = value.slice(9);
+  } else if (
+    value.startsWith("{") &&
+    value.endsWith("}") &&
+    value.length === 38
+  ) {
+    uuid = value.slice(1, -1);
+  }
+  return uuid.length === 36 &&
+    /^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(uuid)
+    ? uuid.toLowerCase()
+    : null;
+}
+
+function isInteger(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value);
+}
+
+function parseMachineFrame(
+  raw: unknown,
+): components["schemas"]["MachineWsFrame"] | null {
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw))
+    return null;
+  const frame = raw as Record<string, unknown>;
+  if (frame.type === "binding_ack") {
+    return isInteger(frame.binding_version)
+      ? { type: frame.type, binding_version: frame.binding_version }
+      : null;
+  }
+  if (frame.type !== "receipt" && frame.type !== "not_accepted") return null;
+  const delivery_id = parseUuid(frame.delivery_id);
+  const { attempt_generation } = frame;
+  if (delivery_id === null || !isInteger(attempt_generation)) return null;
+  const fields = { delivery_id, attempt_generation };
+  if (frame.type === "receipt") return { type: frame.type, ...fields };
+
+  const { reason } = frame;
+  const blocker_delivery_id = parseUuid(frame.blocker_delivery_id);
+  const blocker_claim_generation = parseUuid(frame.blocker_claim_generation);
+  if (
+    (frame.blocker_delivery_id != null && blocker_delivery_id === null) ||
+    (frame.blocker_claim_generation != null &&
+      blocker_claim_generation === null)
+  )
+    return null;
+  if (reason === "deferred") {
+    return blocker_delivery_id && blocker_claim_generation
+      ? {
+          type: frame.type,
+          ...fields,
+          reason,
+          blocker_delivery_id,
+          blocker_claim_generation,
+        }
+      : null;
+  }
+  return reason === "capacity" ||
+    reason === "draining" ||
+    reason === "incompatible"
+    ? { type: frame.type, ...fields, reason }
+    : null;
+}
+
 function metadata(socket: WebSocket): Attachment | null {
   return socket.deserializeAttachment() as Attachment | null;
 }
@@ -136,7 +206,15 @@ export class WorkspaceHubDO extends DurableObject<GatewayEnv> {
     });
     this.opening.set(carrier.epoch, { opened, waiting: 0 });
     this.ctx.waitUntil(opened);
-    return new Response(null, { status: 101, webSocket: pair[0] });
+    const upgradeHeaders = new Headers();
+    if (carrier.kind === "machine") {
+      upgradeHeaders.set("X-OwlSpace-Carrier-Epoch", String(carrier.epoch));
+    }
+    return new Response(null, {
+      status: 101,
+      webSocket: pair[0],
+      headers: upgradeHeaders,
+    });
   }
 
   private async open(socket: WebSocket, carrier: Carrier): Promise<void> {
@@ -267,12 +345,13 @@ export class WorkspaceHubDO extends DurableObject<GatewayEnv> {
       new TextEncoder().encode(message).length > MAX_FRAME
     )
       return;
-    let frame: unknown;
+    let frame: components["schemas"]["MachineWsFrame"] | null;
     try {
-      frame = JSON.parse(message) as unknown;
+      frame = parseMachineFrame(JSON.parse(message) as unknown);
     } catch {
       return;
     }
+    if (frame === null) return;
     if (initial.state === "pending") {
       const opening = this.opening.get(initial.carrier.epoch);
       if (!opening || opening.waiting >= MAX_PENDING_FRAMES) return;

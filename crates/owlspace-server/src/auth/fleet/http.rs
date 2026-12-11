@@ -6,9 +6,9 @@ use axum::{
     routing::{delete, get, post, put},
 };
 use owlspace_types::fleet::{
-    AgentRegistrationRequest, DefaultAgentSelection, DefaultProjectSelection, EnrollmentInspection,
-    EnrollmentRedemption, EnrollmentRequest, Instructions, ProjectDirectories, ProjectMapping,
-    WorkspaceProjectName,
+    AgentRegistration, AgentRegistrationRequest, DefaultAgentSelection, DefaultProjectSelection,
+    EnrollmentInspection, EnrollmentRedemption, EnrollmentRequest, Instructions,
+    ProjectDirectories, ProjectMapping, WorkspaceProjectName,
 };
 use serde::Deserialize;
 use time::OffsetDateTime;
@@ -80,8 +80,8 @@ impl AuthService {
         let binding_routes = Router::new()
             .route("/", get(get_binding).put(attach).delete(detach))
             .route("/default-agent", put(set_default_agent))
-            .route("/agents", post(register_agent))
-            .route("/agents/{agent}", delete(remove_agent))
+            .route("/agents", get(list_agents).post(register_agent))
+            .route("/agents/{agent}", get(get_agent).delete(remove_agent))
             .route(
                 "/agents/{agent}/credential",
                 post(replace_agent).delete(revoke_agent),
@@ -241,9 +241,39 @@ async fn get_binding(
 ) -> Result<impl IntoResponse> {
     Ok(Json(
         service
-            .workspace_machine(&session, path.scope(), path.machine)
+            .workspace_machine(&session, path.scope(), path.machine, None)
             .await?,
     ))
+}
+
+async fn list_agents(
+    State(service): State<AuthService>,
+    session: VerifiedSession,
+    Path(path): Path<Binding>,
+) -> Result<Json<Vec<AgentRegistration>>> {
+    let binding = service
+        .workspace_machine(&session, path.scope(), path.machine, None)
+        .await?;
+    Ok(Json(binding.agents))
+}
+
+async fn get_agent(
+    State(service): State<AuthService>,
+    session: VerifiedSession,
+    Path((org, workspace, machine, agent)): Path<(Uuid, Uuid, Uuid, Uuid)>,
+) -> Result<Json<AgentRegistration>> {
+    let mut binding = service
+        .workspace_machine(
+            &session,
+            WorkspaceScope {
+                organization_id: org,
+                workspace_id: workspace,
+            },
+            machine,
+            Some(agent),
+        )
+        .await?;
+    Ok(Json(binding.agents.pop().ok_or(AuthError::NotFound)?))
 }
 
 async fn attach(

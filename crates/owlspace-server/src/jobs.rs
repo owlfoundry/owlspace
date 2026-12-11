@@ -17,7 +17,7 @@ use crate::{
     files::SpaceFiles,
     kanban::KanbanError,
 };
-pub(crate) use carriers::{GatewayClient, LOCAL_GATEWAY_URL};
+pub(crate) use carriers::{Attempt as GatewayAttempt, GatewayClient, LOCAL_GATEWAY_URL};
 use owlspace_types::BrowserWsHint;
 
 pub(crate) use routes::{is_bearer_token, job_routes, private_routes};
@@ -68,6 +68,9 @@ pub enum JobError {
     /// Terminal Card auto-archive failed.
     #[error("terminal Card auto-archive failed")]
     AutoArchive(#[from] KanbanError),
+    /// A delivery operation failed.
+    #[error("delivery job operation failed")]
+    Delivery(#[from] crate::dispatch::DeliveryError),
     /// The hook could not complete work for a non-database reason.
     #[error("job hook failed")]
     HookFailed,
@@ -96,6 +99,7 @@ pub struct JobRunner {
     authority: Authority,
     carrier_gateway: Option<GatewayClient>,
     files: Option<SpaceFiles>,
+    dispatch: crate::dispatch::Dispatch,
     due_hooks: Arc<[Arc<dyn DueJobHook>]>,
     maintenance_hooks: Arc<[Arc<dyn MaintenanceHook>]>,
 }
@@ -103,14 +107,15 @@ pub struct JobRunner {
 impl JobRunner {
     pub(crate) fn new(
         pool: PgPool,
-        authority: Authority,
+        dispatch: crate::dispatch::Dispatch,
         carrier_gateway: Option<GatewayClient>,
         due_hooks: Vec<Arc<dyn DueJobHook>>,
         maintenance_hooks: Vec<Arc<dyn MaintenanceHook>>,
     ) -> Self {
         Self {
             pool,
-            authority,
+            authority: dispatch.auth.authority().clone(),
+            dispatch,
             carrier_gateway,
             files: None,
             due_hooks: due_hooks.into(),
@@ -121,6 +126,21 @@ impl JobRunner {
     pub(crate) fn with_files(mut self, files: Option<SpaceFiles>) -> Self {
         self.files = files;
         self
+    }
+
+    /// Core dispatch service for adapters sharing the same authorization rules.
+    #[must_use]
+    pub fn dispatch(&self) -> &crate::dispatch::Dispatch {
+        &self.dispatch
+    }
+
+    pub(crate) fn drain_worker(&self) -> crate::dispatch::DrainWorker {
+        crate::dispatch::DrainWorker {
+            dispatch: self.dispatch.clone(),
+            pool: self.pool.clone(),
+            gateway: self.carrier_gateway.clone(),
+            wake: self.dispatch.wake.clone(),
+        }
     }
 
     /// Send best-effort invalidation hints after commit to already authorized recipients.
@@ -201,6 +221,15 @@ impl JobRunner {
         } else {
             DueJobOutcome::default()
         };
+        outcome.merge(
+            crate::dispatch::run(
+                &self.dispatch,
+                &self.pool,
+                self.carrier_gateway.as_ref(),
+                batch,
+            )
+            .await?,
+        );
         if let Some(files) = &self.files {
             match files.run_file_jobs(batch).await {
                 Ok(result) => outcome.merge(DueJobOutcome {

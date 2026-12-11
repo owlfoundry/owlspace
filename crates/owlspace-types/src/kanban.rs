@@ -47,6 +47,8 @@ pub struct BoardFields {
 pub struct Board {
     pub id: Uuid,
     pub revision: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effective_loop_guard: Option<crate::dispatch::EffectiveLoopGuard>,
     #[serde(flatten)]
     pub fields: BoardFields,
 }
@@ -56,6 +58,13 @@ pub struct UpdateBoard {
     pub expected_revision: i64,
     #[serde(flatten)]
     pub fields: BoardFields,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct BoardMutation {
+    #[serde(flatten)]
+    pub revision: ResourceRevision,
+    pub effective_loop_guard: crate::dispatch::EffectiveLoopGuard,
 }
 
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
@@ -161,6 +170,8 @@ pub struct Card {
     pub updated_at: String,
     pub sub_cards_total: i64,
     pub sub_cards_done: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub task_status: Option<crate::dispatch::TaskObservation>,
     #[serde(flatten)]
     pub fields: CardFields,
 }
@@ -182,6 +193,7 @@ pub struct CardSnapshot {
 pub struct BlockingGate {
     pub id: Uuid,
     pub reason: String,
+    pub system_opened: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize, ToSchema)]

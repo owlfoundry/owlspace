@@ -64,6 +64,8 @@ pub(super) fn routes(
         .merge(views::routes(surface))
         .route("/cards/{card}/moves", post(write::move_card))
         .route("/cards/{card}/claims", post(write::claim_card))
+        .route("/cards/{card}/dispatch", post(write::dispatch_card))
+        .route("/cards/{card}/loop-guard/resume", post(write::resume_guard))
         .route("/cards/{card}/assignees", put(write::replace_assignees))
         .route(
             "/cards/{card}/dependencies/{prerequisite}",

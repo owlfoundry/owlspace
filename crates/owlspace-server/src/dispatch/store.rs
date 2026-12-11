@@ -1,0 +1,561 @@
+use sqlx::{AssertSqlSafe, Postgres, Transaction};
+use time::OffsetDateTime;
+use uuid::Uuid;
+
+use crate::{
+    auth::AuthService,
+    authority::{AuthorityError, WorkspaceAction, WorkspaceScope, lock_accounts, lock_workspace},
+};
+
+use super::{
+    Identity, authorize_reservation, human,
+    lifecycle::{DeliveryError, Result},
+};
+
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Key {
+    pub scope: WorkspaceScope,
+    pub id: Uuid,
+}
+
+#[derive(sqlx::FromRow)]
+pub(super) struct Delivery {
+    pub machine_id: Uuid,
+    pub target_agent_id: Uuid,
+    pub purpose: String,
+    pub input_kind: String,
+    pub source_kind: Option<String>,
+    pub source_id: Option<Uuid>,
+    pub source_revision: Option<i64>,
+    pub latest_input_id: Option<Uuid>,
+    pub latest_input_seq: Option<i64>,
+    pub actor_account_id: Option<Uuid>,
+    pub actor_principal_id: Option<Uuid>,
+    pub authorizer_account_id: Option<Uuid>,
+    pub authorizer_principal_id: Option<Uuid>,
+    pub card_id: Option<Uuid>,
+    pub board_id: Option<Uuid>,
+    pub eligibility_generation: Option<i64>,
+    pub channel_id: Option<Uuid>,
+    pub thread_epoch: Option<i64>,
+    pub route_mode: String,
+    pub project_id: Option<Uuid>,
+    pub state: String,
+    pub attempt_generation: i64,
+    pub offer_epoch: Option<i64>,
+    pub attempt_lease_until: Option<OffsetDateTime>,
+    pub retry_at: Option<OffsetDateTime>,
+    pub claim_by: Option<OffsetDateTime>,
+    pub claim_generation: Option<Uuid>,
+    pub lease_until: Option<OffsetDateTime>,
+    pub work_claim_id: Option<Uuid>,
+    pub claimed_from_seq: Option<i64>,
+    pub claimed_to_seq: Option<i64>,
+    pub terminal_operation_id: Option<Uuid>,
+    pub terminal_request_hash: Option<Vec<u8>>,
+    pub terminal_disposition: Option<sqlx::types::Json<super::Completion>>,
+    pub first_offered_at: Option<OffsetDateTime>,
+    pub updated_at: OffsetDateTime,
+    pub reserved_at: OffsetDateTime,
+    pub reason: Option<String>,
+}
+
+impl Delivery {
+    pub fn pending_since(&self) -> OffsetDateTime {
+        // Unparking starts a new offer window but preserves the reservation time
+        // used by admission rate limits.
+        self.first_offered_at
+            .unwrap_or(if self.attempt_generation == 0 {
+                self.reserved_at
+            } else {
+                self.updated_at
+            })
+    }
+    pub fn work(&self) -> bool {
+        self.purpose == "work"
+    }
+    pub fn claimable(&self, now: OffsetDateTime) -> bool {
+        matches!(self.state.as_str(), "offered" | "receipted")
+            && self.claim_by.is_some_and(|end| end > now)
+    }
+    pub fn claimed(&self, now: OffsetDateTime) -> bool {
+        self.state == "claimed" && self.lease_until.is_some_and(|end| end > now)
+    }
+    pub fn route_superseded(&self) -> bool {
+        self.state == "superseded"
+            && matches!(
+                self.reason.as_deref(),
+                Some("project_route_changed" | "anchor_route_changed")
+            )
+    }
+    pub fn local(&self) -> bool {
+        self.route_mode != "managed"
+    }
+}
+
+// Lock identities before Workspace. Delivery identities are immutable; owner IDs are
+// immutable for the referenced Agent and Machine. Every writer shares the Workspace fence.
+pub(super) type Admission = std::result::Result<(), AuthorityError>;
+
+pub(super) async fn lock(
+    auth: &AuthService,
+    key: Key,
+    skip: bool,
+) -> Result<Option<(Transaction<'_, Postgres>, Delivery)>> {
+    Ok(lock_with_admission(auth, key, skip, false)
+        .await?
+        .map(|(tx, row, _)| (tx, row)))
+}
+
+pub(super) async fn lock_with_admission(
+    auth: &AuthService,
+    key: Key,
+    skip: bool,
+    check_write: bool,
+) -> Result<Option<(Transaction<'_, Postgres>, Delivery, Admission)>> {
+    loop {
+        let mut tx = auth.begin().await?;
+        let s = key.scope;
+        let accounts = account_ids(&mut tx, key).await?;
+        if accounts.is_empty() {
+            return Ok(None);
+        }
+        lock_accounts(&mut tx, &accounts).await?;
+        let admission = if check_write {
+            auth.authority()
+                .check_write_access(&mut tx, s.organization_id)
+                .await
+        } else {
+            Ok(())
+        };
+        lock_workspace(&mut tx, s).await?;
+        // An unoffered mention or DM coalesce can replace the recorded actor. A
+        // newly seen account must be locked before taking the Workspace again.
+        if account_ids(&mut tx, key)
+            .await?
+            .iter()
+            .any(|account| accounts.binary_search(account).is_err())
+        {
+            tx.rollback().await?;
+            continue;
+        }
+        // The Workspace is also the authority and resource fence for Card/Channel writes.
+        let sql = if skip {
+            "SELECT * FROM deliveries WHERE (organization_id,workspace_id,id)=($1,$2,$3) FOR UPDATE SKIP LOCKED"
+        } else {
+            "SELECT * FROM deliveries WHERE (organization_id,workspace_id,id)=($1,$2,$3) FOR UPDATE"
+        };
+        let row = sqlx::query_as(sql)
+            .bind(s.organization_id)
+            .bind(s.workspace_id)
+            .bind(key.id)
+            .fetch_optional(&mut *tx)
+            .await?;
+        return Ok(row.map(|row| (tx, row, admission)));
+    }
+}
+
+async fn account_ids(db: &mut sqlx::PgConnection, key: Key) -> Result<Vec<Uuid>> {
+    let s = key.scope;
+    Ok( sqlx::query_scalar("SELECT DISTINCT account FROM deliveries d
+        JOIN agents target ON (target.organization_id,target.workspace_id,target.id)=(d.organization_id,d.workspace_id,d.target_agent_id)
+        LEFT JOIN agents actor ON (actor.organization_id,actor.workspace_id,actor.id)=(d.organization_id,d.workspace_id,d.actor_principal_id)
+        LEFT JOIN agents authorizer ON (authorizer.organization_id,authorizer.workspace_id,authorizer.id)=(d.organization_id,d.workspace_id,d.authorizer_principal_id)
+        LEFT JOIN principals ap ON (ap.organization_id,ap.workspace_id,ap.id)=(d.organization_id,d.workspace_id,d.actor_principal_id)
+        LEFT JOIN members am ON (am.organization_id,am.workspace_id,am.id)=(ap.organization_id,ap.workspace_id,ap.member_id)
+        LEFT JOIN principals sp ON (sp.organization_id,sp.workspace_id,sp.id)=(d.organization_id,d.workspace_id,d.authorizer_principal_id)
+        LEFT JOIN members sm ON (sm.organization_id,sm.workspace_id,sm.id)=(sp.organization_id,sp.workspace_id,sp.member_id)
+        CROSS JOIN LATERAL unnest(ARRAY[target.owner_account_id,actor.owner_account_id,authorizer.owner_account_id,
+            am.account_id,sm.account_id,d.actor_account_id,d.authorizer_account_id]) AS ids(account)
+        WHERE (d.organization_id,d.workspace_id,d.id)=($1,$2,$3) AND account IS NOT NULL ORDER BY account")
+        .bind(s.organization_id).bind(s.workspace_id).bind(key.id).fetch_all(db).await?)
+}
+
+pub(super) async fn now(tx: &mut Transaction<'_, Postgres>) -> Result<OffsetDateTime> {
+    Ok(sqlx::query_scalar("SELECT clock_timestamp()")
+        .fetch_one(&mut **tx)
+        .await?)
+}
+
+#[derive(sqlx::FromRow)]
+pub(super) struct Carrier {
+    pub epoch: i64,
+    pub gateway_url: String,
+}
+
+pub(super) async fn carrier(
+    tx: &mut Transaction<'_, Postgres>,
+    scope: WorkspaceScope,
+    machine: Uuid,
+) -> Result<Option<Carrier>> {
+    carrier_query(tx, scope, machine, false).await
+}
+
+/// Pin the current connection row until the delivery mutation commits. Closing or
+/// removing this epoch can otherwise race independently of the Workspace lock.
+pub(super) async fn carrier_for_commit(
+    tx: &mut Transaction<'_, Postgres>,
+    scope: WorkspaceScope,
+    machine: Uuid,
+) -> Result<Option<Carrier>> {
+    carrier_query(tx, scope, machine, true).await
+}
+
+async fn carrier_query(
+    tx: &mut Transaction<'_, Postgres>,
+    scope: WorkspaceScope,
+    machine: Uuid,
+    commit_fence: bool,
+) -> Result<Option<Carrier>> {
+    let mut query = sqlx::QueryBuilder::new("SELECT c.connection_epoch AS epoch,c.gateway_url FROM ws_connections c
+        JOIN machines m ON (m.organization_id,m.id,m.credential_version)=(c.organization_id,c.machine_id,c.credential_version)
+        JOIN machine_credentials mc ON (mc.organization_id,mc.machine_id,mc.credential_version)=(m.organization_id,m.id,m.credential_version)
+        JOIN workspace_machines b ON (b.organization_id,b.workspace_id,b.machine_id)=(c.organization_id,c.workspace_id,c.machine_id)
+        JOIN organization_members om ON (om.organization_id,om.account_id)=(m.organization_id,m.owner_account_id)
+        JOIN accounts a ON a.id=m.owner_account_id
+        JOIN workspaces w ON (w.organization_id,w.id)=(c.organization_id,c.workspace_id)
+        WHERE (c.organization_id,c.workspace_id,c.machine_id)=($1,$2,$3)
+        AND c.kind='machine' AND c.state='open' AND c.kick_requested_at IS NULL
+        AND mc.revoked_at IS NULL AND b.detached_at IS NULL AND om.active AND a.status='active' AND w.status<>'deleted'");
+    if commit_fence {
+        query.push(" FOR SHARE OF c");
+    }
+    Ok(query
+        .build_query_as()
+        .bind(scope.organization_id)
+        .bind(scope.workspace_id)
+        .bind(machine)
+        .fetch_optional(&mut **tx)
+        .await?)
+}
+
+pub(super) async fn check_carrier(
+    tx: &mut Transaction<'_, Postgres>,
+    key: Key,
+    d: &Delivery,
+    epoch: i64,
+) -> Result<()> {
+    if d.offer_epoch != Some(epoch)
+        || carrier_for_commit(tx, key.scope, d.machine_id)
+            .await?
+            .is_none_or(|c| c.epoch != epoch)
+    {
+        return Err(DeliveryError::Stale);
+    }
+    Ok(())
+}
+
+pub(super) async fn authority(
+    auth: &AuthService,
+    tx: &mut Transaction<'_, Postgres>,
+    key: Key,
+    d: &Delivery,
+) -> Result<bool> {
+    let authz = auth.authority().authorizer();
+    let result = authorize_reservation(
+        tx,
+        authz,
+        key.scope,
+        Identity {
+            account: d.authorizer_account_id,
+            principal: d.authorizer_principal_id,
+        },
+        d.target_agent_id,
+        &d.purpose,
+    )
+    .await;
+    match result {
+        Ok(agent) if agent.machine_id == d.machine_id => {
+            if d.work() {
+                match authz
+                    .agent_owner(
+                        tx,
+                        key.scope,
+                        agent.owner_account_id,
+                        WorkspaceAction::Write,
+                    )
+                    .await
+                {
+                    Ok(_) => (),
+                    Err(AuthorityError::Denied) => return Ok(false),
+                    Err(error) => return Err(error.into()),
+                }
+            }
+            if let Some(channel) = d.channel_id {
+                return Ok(
+                    agent_can_read_channel(tx, key.scope, channel, d.target_agent_id).await?
+                        && channel_authorizer(tx, authz, key.scope, d, channel).await?,
+                );
+            }
+            Ok(true)
+        }
+        Ok(_) | Err(AuthorityError::Denied) => Ok(false),
+        Err(error) => Err(error.into()),
+    }
+}
+
+async fn channel_authorizer(
+    tx: &mut Transaction<'_, Postgres>,
+    authz: super::Authorizer,
+    s: WorkspaceScope,
+    d: &Delivery,
+    channel: Uuid,
+) -> Result<bool> {
+    // A dispatch grant cannot retain access to a private discussion after the
+    // triggering author loses membership.
+    let actor = d.authorizer_account_id;
+    if let Some(account) = actor {
+        return Ok(
+            !crate::channels::visible_humans(tx, authz, s, channel, &[account])
+                .await?
+                .is_empty(),
+        );
+    }
+    let Some(principal) = d.authorizer_principal_id else {
+        return Ok(false);
+    };
+    let account: Option<Uuid> = sqlx::query_scalar(
+        "SELECT m.account_id FROM principals p JOIN members m
+        ON (m.organization_id,m.workspace_id,m.id)=(p.organization_id,p.workspace_id,p.member_id)
+        WHERE (p.organization_id,p.workspace_id,p.id)=($1,$2,$3)",
+    )
+    .bind(s.organization_id)
+    .bind(s.workspace_id)
+    .bind(principal)
+    .fetch_optional(&mut **tx)
+    .await?;
+    if let Some(account) = account {
+        return Ok(
+            !crate::channels::visible_humans(tx, authz, s, channel, &[account])
+                .await?
+                .is_empty(),
+        );
+    }
+    agent_can_read_channel(tx, s, channel, principal).await
+}
+
+// Current ACL is independent of archival and thread epoch. Those are anchor fences,
+// including for reconciliation, and do not redact an authorized terminal replay.
+async fn agent_can_read_channel(
+    tx: &mut Transaction<'_, Postgres>,
+    s: WorkspaceScope,
+    channel: Uuid,
+    principal: Uuid,
+) -> Result<bool> {
+    let acl = crate::channels::read_sql("ch", "$4", "'agent'");
+    Ok(sqlx::query_scalar(AssertSqlSafe(format!(
+        "SELECT EXISTS(SELECT 1 FROM channels ch WHERE
+        (ch.organization_id,ch.workspace_id,ch.id)=($1,$2,$3) AND {acl})"
+    )))
+    .bind(s.organization_id)
+    .bind(s.workspace_id)
+    .bind(channel)
+    .bind(principal)
+    .fetch_one(&mut **tx)
+    .await?)
+}
+
+#[derive(sqlx::FromRow)]
+pub(super) struct AnchorState {
+    pub project: Option<Uuid>,
+    pub dm_owner: Option<Uuid>,
+}
+
+// Validate current anchor and work-claim identity. Source mention validity is a
+// pre-claim condition; subsequent edits do not rewrite the identity of a held lease.
+pub(super) async fn anchor(
+    tx: &mut Transaction<'_, Postgres>,
+    key: Key,
+    d: &Delivery,
+) -> Result<Option<AnchorState>> {
+    let s = key.scope;
+    if let Some(id) = d.card_id {
+        let sql = format!("SELECT COALESCE(c.project_id,b.project_id,w.default_project_id) AS project,NULL::uuid AS dm_owner
+            FROM cards c {} JOIN workspaces w ON (w.organization_id,w.id)=(c.organization_id,c.workspace_id)
+            WHERE (c.organization_id,c.workspace_id,c.id,c.board_id)=($1,$2,$3,$4) AND {} AND w.status='active'
+            AND (NOT $5 OR (c.eligibility_generation=$6 AND c.execution_agent_id=$7
+                AND c.execution_authorizer_account_id IS NOT DISTINCT FROM $8
+                AND c.execution_authorizer_principal_id IS NOT DISTINCT FROM $9
+                AND CASE WHEN $10 THEN k.category='active' AND EXISTS (SELECT 1 FROM work_claims wc
+                    WHERE (wc.organization_id,wc.workspace_id,wc.card_id,wc.id,wc.agent_id)=(c.organization_id,c.workspace_id,c.id,$11,$7)
+                    AND wc.closed_at IS NULL) ELSE k.category='ready' AND NOT EXISTS ({} AND (d.organization_id,d.workspace_id,d.card_id)=(c.organization_id,c.workspace_id,c.id)) END))",
+            crate::kanban::CARD_JOINS, crate::kanban::LIVE_CARD, crate::kanban::UNSATISFIED_PREREQUISITES);
+        return Ok(sqlx::query_as(AssertSqlSafe(sql))
+            .bind(s.organization_id)
+            .bind(s.workspace_id)
+            .bind(id)
+            .bind(d.board_id)
+            .bind(d.work())
+            .bind(d.eligibility_generation)
+            .bind(d.target_agent_id)
+            .bind(d.authorizer_account_id)
+            .bind(d.authorizer_principal_id)
+            .bind(d.work_claim_id.is_some())
+            .bind(d.work_claim_id)
+            .fetch_optional(&mut **tx)
+            .await?);
+    }
+    let acl = crate::channels::read_sql("ch", "$5", "'agent'");
+    Ok(sqlx::query_as(AssertSqlSafe(format!("SELECT COALESCE(ch.project_id,w.default_project_id) AS project,ch.dm_user_account_id AS dm_owner
+        FROM channels ch JOIN workspaces w ON (w.organization_id,w.id)=(ch.organization_id,ch.workspace_id)
+        WHERE (ch.organization_id,ch.workspace_id,ch.id)=($1,$2,$3) AND ($6 OR ch.thread_epoch=$4) AND w.status='active' AND ch.archived_at IS NULL AND {acl}")))
+        .bind(s.organization_id).bind(s.workspace_id).bind(d.channel_id).bind(d.thread_epoch).bind(d.target_agent_id)
+        .bind(d.claim_generation.is_some()).fetch_optional(&mut **tx).await?)
+}
+
+pub(super) async fn source_live(
+    tx: &mut Transaction<'_, Postgres>,
+    key: Key,
+    d: &Delivery,
+) -> Result<bool> {
+    let s = key.scope;
+    if d.input_kind == "ambient" {
+        return Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM cards c JOIN boards b
+            ON (b.organization_id,b.workspace_id,b.id)=(c.organization_id,c.workspace_id,c.board_id)
+            JOIN columns k ON (k.organization_id,k.workspace_id,k.board_id,k.id)=(c.organization_id,c.workspace_id,c.board_id,c.column_id)
+            WHERE (c.organization_id,c.workspace_id,c.id,c.execution_agent_id)=($1,$2,$3,$4)
+              AND b.assigned_agent_attention='all' AND k.category IN ('active','review'))")
+            .bind(s.organization_id).bind(s.workspace_id).bind(d.card_id).bind(d.target_agent_id).fetch_one(&mut **tx).await?);
+    }
+    if d.input_kind != "explicit_mention" {
+        return Ok(true);
+    }
+    let sql = if d.card_id.is_some() {
+        "SELECT EXISTS (SELECT 1 FROM card_comments WHERE (organization_id,workspace_id,id,card_id)=($1,$2,$3,$4)
+           AND deleted_at IS NULL AND $5=ANY(mentioned_agent_ids))"
+    } else {
+        "SELECT EXISTS (SELECT 1 FROM channel_messages WHERE (organization_id,workspace_id,id,channel_id)=($1,$2,$3,$4)
+           AND deleted_at IS NULL AND $5=ANY(mentioned_agent_ids))"
+    };
+    Ok(sqlx::query_scalar(sql)
+        .bind(s.organization_id)
+        .bind(s.workspace_id)
+        .bind(d.source_id)
+        .bind(d.card_id.or(d.channel_id))
+        .bind(d.target_agent_id)
+        .fetch_one(&mut **tx)
+        .await?)
+}
+
+pub(super) async fn route_matches(
+    tx: &mut Transaction<'_, Postgres>,
+    key: Key,
+    d: &Delivery,
+    anchor: &AnchorState,
+) -> Result<bool> {
+    Ok(!d.local()
+        || super::route::project_for_machine(tx, key.scope, d.machine_id, anchor.project).await?
+            == d.project_id)
+}
+
+pub(super) async fn fence(
+    tx: &mut Transaction<'_, Postgres>,
+    s: WorkspaceScope,
+    d: &Delivery,
+) -> Result<Option<Uuid>> {
+    Ok(sqlx::query_scalar("SELECT run_fence FROM work_claims WHERE (organization_id,workspace_id,card_id,id) = ($1,$2,$3,$4) AND closed_at IS NULL")
+        .bind(s.organization_id).bind(s.workspace_id).bind(d.card_id).bind(d.work_claim_id).fetch_optional(&mut **tx).await?)
+}
+
+pub(super) async fn terminal(
+    tx: &mut Transaction<'_, Postgres>,
+    key: Key,
+    state: &str,
+    reason: &str,
+) -> Result<()> {
+    let s = key.scope;
+    sqlx::query(
+        "UPDATE deliveries SET state=$4,outcome=$4,reason=$5,retry_at=NULL,claim_by=NULL,
+        attempt_lease_until=NULL,lease_until=NULL,task_status=$4,task_observed_at=clock_timestamp(),
+        status_dirty_generation=status_dirty_generation+1,
+        status_dirty_at=clock_timestamp(),updated_at=clock_timestamp()
+        WHERE (organization_id,workspace_id,id)=($1,$2,$3)",
+    )
+    .bind(s.organization_id)
+    .bind(s.workspace_id)
+    .bind(key.id)
+    .bind(state)
+    .bind(reason)
+    .execute(&mut **tx)
+    .await?;
+    super::unpark(&mut *tx, s).await?;
+    Ok(())
+}
+
+pub(super) async fn attention_failure(
+    auth: &AuthService,
+    tx: &mut Transaction<'_, Postgres>,
+    key: Key,
+    d: &Delivery,
+    anchor: &AnchorState,
+    reason: &str,
+) -> Result<()> {
+    use crate::inbox::{NotificationCategory, NotificationInput, record_batch};
+    let s = key.scope;
+    let actor: Option<Uuid> = sqlx::query_scalar(
+        "SELECT m.account_id FROM principals p JOIN members m
+        ON (p.organization_id,p.workspace_id,p.member_id)=(m.organization_id,m.workspace_id,m.id)
+        WHERE (p.organization_id,p.workspace_id,p.id)=($1,$2,$3)",
+    )
+    .bind(s.organization_id)
+    .bind(s.workspace_id)
+    .bind(d.actor_principal_id)
+    .fetch_optional(&mut **tx)
+    .await?;
+    let mut candidates: Vec<Uuid> = if let Some(owner) = anchor.dm_owner {
+        vec![owner]
+    } else {
+        sqlx::query_scalar(
+            "SELECT account_id FROM organization_members WHERE organization_id=$1 AND active",
+        )
+        .bind(s.organization_id)
+        .fetch_all(&mut **tx)
+        .await?
+    };
+    let authz = auth.authority().authorizer();
+    if let Some(channel) = d.channel_id {
+        candidates = crate::channels::visible_humans(tx, authz, s, channel, &candidates).await?;
+    }
+    let actor = d.actor_account_id.or(actor);
+    let mut recipients = Vec::new();
+    for candidate in candidates {
+        match authz.workspace_admission(tx, human(candidate), s).await {
+            Ok(read) if read.authorize(candidate, WorkspaceAction::Read).is_ok() => {
+                if anchor.dm_owner.is_some() || Some(candidate) == actor {
+                    recipients = vec![candidate];
+                    break;
+                }
+                if read.administrator() {
+                    recipients.push(candidate);
+                }
+            }
+            Ok(_) | Err(AuthorityError::Denied) => (),
+            Err(error) => return Err(error.into()),
+        }
+    }
+    let notices: Vec<_> = recipients
+        .into_iter()
+        .map(|recipient_account_id| NotificationInput {
+            id: Uuid::new_v4(),
+            scope: s,
+            recipient_account_id,
+            category: NotificationCategory::System,
+            reason: reason.into(),
+            anchor_id: d.card_id.or(d.channel_id).expect("delivery anchor"),
+            anchor_kind: if d.card_id.is_some() {
+                "card"
+            } else {
+                "channel"
+            }
+            .into(),
+            source_kind: "delivery".into(),
+            source_id: key.id,
+            gate_id: None,
+            title: None,
+            body: None,
+            created_at: None,
+        })
+        .collect();
+    record_batch(tx, s, notices).await?;
+    Ok(())
+}

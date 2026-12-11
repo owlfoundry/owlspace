@@ -360,6 +360,7 @@ impl Operation<'_, '_> {
                 json!({"from": card.project_id, "to": project}),
             );
             card.project_id = project;
+            self.card_project_changed = true;
         }
         if let Some(priority) = fields.priority.filter(|value| *value != card.priority) {
             diff.insert(
@@ -670,7 +671,7 @@ pub(crate) async fn auto_archive_card(
         },
     )
     .await?;
-    op.flush(None).await?;
+    op.flush(Some(&crate::dispatch::PRODUCTION)).await?;
     Ok(true)
 }
 

@@ -1,0 +1,300 @@
+//! Delivery lifecycle, Loop Guard policy, and advisory read models.
+
+use serde::{Deserialize, Serialize};
+use time::OffsetDateTime;
+use utoipa::ToSchema;
+use uuid::Uuid;
+
+use crate::{
+    channels::Message,
+    kanban::{ColumnCategory, MilestoneStatus, Priority},
+};
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DispatchCard {
+    pub expected_revision: i64,
+    pub target_agent_id: Uuid,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct DispatchCardReceipt {
+    pub delivery_id: Option<Uuid>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LoopGuardPolicy {
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    #[schema(required = true, minimum = 0)]
+    pub warning: Option<i32>,
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    #[schema(required = true, minimum = 0)]
+    pub hard_stop: Option<i32>,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SetLoopGuardPolicy {
+    pub expected: LoopGuardPolicy,
+    pub policy: LoopGuardPolicy,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct LoopGuardPolicyConflict {
+    pub code: String,
+    pub current: LoopGuardPolicy,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum LoopGuardSource {
+    System,
+    Organization,
+    Workspace,
+    Board,
+    Channel,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct LoopGuardThreshold {
+    pub value: i32,
+    pub source: LoopGuardSource,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct EffectiveLoopGuard {
+    pub warning: LoopGuardThreshold,
+    pub hard_stop: LoopGuardThreshold,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskStatus {
+    Queued,
+    Running,
+    Succeeded,
+    Failed,
+    Superseded,
+    Unknown,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct TaskObservation {
+    pub delivery_id: Uuid,
+    pub status: TaskStatus,
+    #[serde(
+        with = "time::serde::rfc3339::option",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub observed_at: Option<OffsetDateTime>,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ClaimDelivery {
+    pub attempt_generation: i64,
+    pub carrier_epoch: i64,
+    pub applied_binding_version: i64,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReconcileDelivery {
+    pub attempt_generation: i64,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct DeliveryClaimFence {
+    pub attempt_generation: i64,
+    pub claim_generation: Uuid,
+    pub carrier_epoch: i64,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct ReadDeliveryInput {
+    pub attempt_generation: i64,
+    pub claim_generation: Uuid,
+    pub carrier_epoch: i64,
+    /// Omit to re-read the first page of the same fixed range.
+    pub cursor: Option<i64>,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct RenewDelivery {
+    #[serde(flatten)]
+    pub fence: DeliveryClaimFence,
+    #[serde(default)]
+    pub running: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DeliveryOutcome {
+    Succeeded,
+    Failed,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct CompleteDelivery {
+    #[serde(flatten)]
+    pub fence: DeliveryClaimFence,
+    pub terminal_operation_id: Uuid,
+    pub outcome: DeliveryOutcome,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct DeliveryCompletion {
+    pub outcome: DeliveryOutcome,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gate_id: Option<Uuid>,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct DeliveryLease {
+    pub claim_generation: Uuid,
+    #[serde(with = "time::serde::rfc3339")]
+    pub lease_until: OffsetDateTime,
+    /// Present for work claims only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub run_fence: Option<Uuid>,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum DeliveryClaim {
+    Held {
+        #[serde(flatten)]
+        lease: DeliveryLease,
+        input: DeliveryInput,
+    },
+    Redundant,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum DeliveryReconciliation {
+    Claimable,
+    HeldByCaller {
+        #[serde(flatten)]
+        lease: DeliveryLease,
+    },
+    TerminalOrSuperseded,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum DeliveryInput {
+    Card(Box<DeliveryCardInput>),
+    Channel(Box<DeliveryChannelInput>),
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct DeliveryCardInput {
+    pub card_id: Uuid,
+    pub board_id: Uuid,
+    pub category: ColumnCategory,
+    pub revision: i64,
+    pub title: String,
+    pub description_preview: String,
+    pub source: DeliverySourceInput,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub triggering_comment: Option<DeliveryCommentPreview>,
+    pub priority: Priority,
+    pub parent_card: Option<DeliveryRelatedCard>,
+    pub milestone: Option<DeliveryMilestone>,
+    pub labels: Vec<DeliveryLabel>,
+    pub open_gate: Option<DeliveryOpenGate>,
+    pub prerequisites: Vec<DeliveryRelatedCard>,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct DeliverySourceInput {
+    pub kind: Option<String>,
+    pub id: Option<Uuid>,
+    pub revision: Option<i64>,
+    pub latest_input_id: Option<Uuid>,
+    pub latest_input_seq: Option<i64>,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct DeliveryRelatedCard {
+    pub id: Uuid,
+    pub board_id: Uuid,
+    pub card_number: i64,
+    pub title: String,
+    pub category: ColumnCategory,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub latest_cancellation_comment: Option<DeliveryCommentPreview>,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct DeliveryCommentPreview {
+    pub id: Uuid,
+    pub revision: i64,
+    pub body_preview: String,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct DeliveryMilestone {
+    pub id: Uuid,
+    pub name: String,
+    pub status: MilestoneStatus,
+    #[schema(format = Date)]
+    pub target_date: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct DeliveryLabel {
+    pub id: Uuid,
+    pub name: String,
+    pub color: String,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct DeliveryOpenGate {
+    pub id: Uuid,
+    pub reason: String,
+    pub system_opened: bool,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct DeliveryChannelInput {
+    pub channel_id: Uuid,
+    pub thread_epoch: i64,
+    pub from_seq: i64,
+    pub to_seq: i64,
+    pub triggering_message: Option<DeliveryChannelMessage>,
+    pub messages: Vec<DeliveryChannelMessage>,
+    /// Pass this value as `cursor` to read the next page.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub omitted_after_seq: Option<i64>,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct DeliveryChannelMessage {
+    #[serde(flatten)]
+    pub message: Message,
+    pub attachments: Vec<DeliveryChatFile>,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct DeliveryChatFile {
+    pub id: Uuid,
+    pub filename: String,
+    pub size_bytes: i64,
+    pub content_type: String,
+    #[serde(with = "time::serde::rfc3339")]
+    pub created_at: OffsetDateTime,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct ClaimDeliveryConflict {
+    pub code: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    /// Present for `binding_stale` only; refresh before retrying this attempt.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub current_binding_version: Option<i64>,
+}

@@ -124,13 +124,18 @@ export interface components {
          * @enum {string}
          */
         CarrierKind: "browser" | "machine";
+        /** @enum {string} */
+        DeliveryPurpose: "work" | "attention" | "automation";
         /** @description Core-to-Machine control frame. */
         GatewayMachineFrame: {
             /** Format: int64 */
             binding_version: number;
             /** @enum {string} */
             type: "bindings_changed";
-        };
+        } | (components["schemas"]["WakeupOffer"] & {
+            /** @enum {string} */
+            type: "wakeup";
+        });
         /** @description Targeted push to one Machine epoch or explicit Workspace Browser recipients. */
         GatewayPushRequest: {
             /** @description Restrict delivery to the exact authorized carrier epochs. Required for Inbox hints. */
@@ -143,7 +148,7 @@ export interface components {
         } | {
             /** Format: int64 */
             epoch: number;
-            frame: unknown;
+            frame: components["schemas"]["GatewayMachineFrame"];
             /** @enum {string} */
             kind: "machine";
             machine_id: string;
@@ -184,12 +189,74 @@ export interface components {
              */
             max_batch_size?: number | null;
         };
-        /** @description Machine-to-Core control frames implemented by the fleet service. */
+        /** @description Machine-to-Core control frames carried by the authenticated socket. */
         MachineWsFrame: {
             /** Format: int64 */
             binding_version: number;
             /** @enum {string} */
             type: "binding_ack";
+        } | {
+            /** Format: int64 */
+            attempt_generation: number;
+            /** Format: uuid */
+            delivery_id: string;
+            /** @enum {string} */
+            type: "receipt";
+        } | {
+            /** Format: int64 */
+            attempt_generation: number;
+            /** Format: uuid */
+            blocker_claim_generation?: string | null;
+            /** Format: uuid */
+            blocker_delivery_id?: string | null;
+            /** Format: uuid */
+            delivery_id: string;
+            reason: components["schemas"]["WakeupRefusalReason"];
+            /** @enum {string} */
+            type: "not_accepted";
+        };
+        /** @description Credential-free admission envelope. Authorized input is fetched after claim. */
+        WakeupOffer: {
+            /** Format: int64 */
+            attempt_generation: number;
+            /** Format: uuid */
+            board_id?: string | null;
+            /** Format: uuid */
+            card_id?: string | null;
+            /** Format: uuid */
+            channel_id?: string | null;
+            /** Format: date-time */
+            claim_by: string;
+            /** Format: uuid */
+            delivery_id: string;
+            /** Format: uuid */
+            machine_id: string;
+            purpose: components["schemas"]["DeliveryPurpose"];
+            route: components["schemas"]["WakeupRoute"];
+            /** Format: uuid */
+            target_agent_id: string;
+            /** Format: int64 */
+            thread_epoch?: number | null;
+            /** Format: int32 */
+            wire_version: number;
+            /** Format: uuid */
+            workspace_id: string;
+        };
+        /** @enum {string} */
+        WakeupRefusalReason: "capacity" | "draining" | "incompatible" | "deferred";
+        WakeupRoute: {
+            /** @enum {string} */
+            mode: "managed";
+        } | {
+            /** @enum {string} */
+            mode: "greenfield";
+        } | {
+            mapping?: string | null;
+            /** @enum {string} */
+            mode: "project";
+            name: string;
+            /** Format: uuid */
+            project_id: string;
         };
         /** @description Private carrier admission input. Forward the original Browser Cookie and Origin as headers. */
         WsAuthRequest: {
@@ -221,7 +288,7 @@ export interface components {
             /** @enum {string} */
             type: "ws_closed";
         } | {
-            frame: unknown;
+            frame: components["schemas"]["MachineWsFrame"];
             /** @enum {string} */
             type: "machine_frame";
         };

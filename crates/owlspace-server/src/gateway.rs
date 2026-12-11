@@ -22,7 +22,8 @@ use axum::{
 use futures_util::{StreamExt as _, stream};
 use owlspace_types::ws::{
     BROWSER_WS_PATH, CarrierKind, GatewayPushRequest, GatewayPushResponse, GatewayUnavailable,
-    GatewayUnavailableReason, MACHINE_WS_PATH, WsAuthRequest, WsCarrier, WsEvent, WsEventRequest,
+    GatewayUnavailableReason, MACHINE_CARRIER_EPOCH_HEADER, MACHINE_WS_PATH, MachineWsFrame,
+    WakeupRefusalReason, WsAuthRequest, WsCarrier, WsEvent, WsEventRequest,
 };
 use serde::Deserialize;
 use tokio::sync::{mpsc, oneshot};
@@ -410,10 +411,17 @@ impl Gateway {
         {
             return StatusCode::BAD_GATEWAY.into_response();
         }
-        upgrade
+        let epoch = (carrier.kind == CarrierKind::Machine).then_some(carrier.epoch);
+        let mut response = upgrade
             .max_frame_size(FRAME_LIMIT)
             .max_message_size(FRAME_LIMIT)
-            .on_upgrade(move |ws| async move { self.socket(ws, carrier).await })
+            .on_upgrade(move |ws| async move { self.socket(ws, carrier).await });
+        if let Some(epoch) = epoch {
+            response
+                .headers_mut()
+                .insert(MACHINE_CARRIER_EPOCH_HEADER, HeaderValue::from(epoch));
+        }
+        response
     }
 
     async fn control(
@@ -509,7 +517,7 @@ impl Gateway {
                         if !send(socket, Message::Text("pong".into())).await { break; }
                     }
                     Some(Ok(Message::Text(text))) if carrier.kind == CarrierKind::Machine => {
-                        let Ok(frame) = serde_json::from_str(text.as_str()) else { continue; };
+                        let Some(frame) = parse_machine_frame(text.as_str()) else { continue; };
                         if event_task.is_some() {
                             queued.push_back(frame);
                         } else {
@@ -522,6 +530,27 @@ impl Gateway {
             }
         }
     }
+}
+
+fn parse_machine_frame(text: &str) -> Option<MachineWsFrame> {
+    let mut frame = serde_json::from_str::<MachineWsFrame>(text).ok()?;
+    if let MachineWsFrame::NotAccepted {
+        reason,
+        blocker_delivery_id,
+        blocker_claim_generation,
+        ..
+    } = &mut frame
+    {
+        if *reason == WakeupRefusalReason::Deferred {
+            if blocker_delivery_id.is_none() || blocker_claim_generation.is_none() {
+                return None;
+            }
+        } else {
+            *blocker_delivery_id = None;
+            *blocker_claim_generation = None;
+        }
+    }
+    Some(frame)
 }
 
 async fn send(socket: &mut WebSocket, message: Message) -> bool {

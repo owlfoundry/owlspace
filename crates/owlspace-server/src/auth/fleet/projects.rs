@@ -208,6 +208,12 @@ impl AuthService {
             != 0;
         let mut wake = None;
         if changed {
+            crate::dispatch::supersede_routes(
+                &mut tx,
+                scope,
+                crate::dispatch::RouteChange::Workspace,
+            )
+            .await?;
             wake = crate::authority::bump_workspace_bindings(&mut tx, scope).await?;
             audit(
                 &mut tx,
@@ -257,6 +263,12 @@ impl AuthService {
         };
         let changed = query.execute(&mut *tx).await?.rows_affected() != 0;
         let wake = if changed {
+            crate::dispatch::supersede_routes(
+                &mut tx,
+                scope,
+                crate::dispatch::RouteChange::Machine(machine.id),
+            )
+            .await?;
             audit(
                 &mut tx,
                 InviteScope::Workspace(scope),

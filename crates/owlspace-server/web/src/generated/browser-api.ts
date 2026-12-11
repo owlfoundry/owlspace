@@ -244,6 +244,22 @@ export interface paths {
         patch: operations["update_notification_preferences"];
         trace?: never;
     };
+    "/api/browser/v1/organizations/{org}/loop-guard-policy": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_organization_loop_guard"];
+        put: operations["set_organization_loop_guard"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/browser/v1/organizations/{org}/machine-enrollments": {
         parameters: {
             query?: never;
@@ -788,6 +804,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/cards/{card}/dispatch": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["dispatch_card"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/browser/v1/organizations/{org}/workspaces/{workspace}/cards/{card}/follow": {
         parameters: {
             query?: never;
@@ -798,6 +830,22 @@ export interface paths {
         get: operations["get_card_follow"];
         put: operations["set_card_follow"];
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/cards/{card}/loop-guard/resume": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["resume_card_guard"];
         delete?: never;
         options?: never;
         head?: never;
@@ -866,6 +914,22 @@ export interface paths {
         options?: never;
         head?: never;
         patch: operations["update_channel"];
+        trace?: never;
+    };
+    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/channels/{channel}/loop-guard/resume": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["resume_channel_guard"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/api/browser/v1/organizations/{org}/workspaces/{workspace}/channels/{channel}/members/{kind}/{id}": {
@@ -1188,6 +1252,22 @@ export interface paths {
         patch: operations["update_label"];
         trace?: never;
     };
+    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/loop-guard-policy": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_workspace_loop_guard"];
+        put: operations["set_workspace_loop_guard"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/browser/v1/organizations/{org}/workspaces/{workspace}/machines/{machine}": {
         parameters: {
             query?: never;
@@ -1211,7 +1291,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        get: operations["list_agents"];
         put?: never;
         post: operations["register_agent"];
         delete?: never;
@@ -1227,7 +1307,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        get: operations["get_agent"];
         put?: never;
         post?: never;
         delete: operations["remove_agent"];
@@ -1829,8 +1909,10 @@ export interface components {
             /** Format: uuid */
             id: string;
             reason: string;
+            system_opened: boolean;
         };
         Board: components["schemas"]["BoardFields"] & {
+            effective_loop_guard?: components["schemas"]["EffectiveLoopGuard"] | null;
             /** Format: uuid */
             id: string;
             /** Format: int64 */
@@ -1848,6 +1930,9 @@ export interface components {
             name: string;
             /** Format: uuid */
             project_id?: string | null;
+        };
+        BoardMutation: components["schemas"]["ResourceRevision"] & {
+            effective_loop_guard: components["schemas"]["EffectiveLoopGuard"];
         };
         BrowserSession: {
             /** Format: uuid */
@@ -1909,6 +1994,7 @@ export interface components {
             sub_cards_done: number;
             /** Format: int64 */
             sub_cards_total: number;
+            task_status?: components["schemas"]["TaskObservation"] | null;
             /** Format: date-time */
             updated_at: string;
         };
@@ -1998,6 +2084,7 @@ export interface components {
             dm_agent_id?: string | null;
             /** Format: uuid */
             dm_user_account_id?: string | null;
+            effective_loop_guard?: components["schemas"]["EffectiveLoopGuard"] | null;
             /** Format: uuid */
             id: string;
             instructions: string;
@@ -2312,9 +2399,23 @@ export interface components {
             /** @description Severity of the banner. */
             severity: string;
         };
+        DispatchCard: {
+            /** Format: int64 */
+            expected_revision: number;
+            /** Format: uuid */
+            target_agent_id: string;
+        };
+        DispatchCardReceipt: {
+            /** Format: uuid */
+            delivery_id?: string | null;
+        };
         EditMessage: components["schemas"]["MessageFields"] & {
             /** Format: int64 */
             expected_revision: number;
+        };
+        EffectiveLoopGuard: {
+            hard_stop: components["schemas"]["LoopGuardThreshold"];
+            warning: components["schemas"]["LoopGuardThreshold"];
         };
         EnrollmentIssued: {
             code: string;
@@ -2534,6 +2635,23 @@ export interface components {
             display_name: string;
             email: string;
             password: string;
+        };
+        LoopGuardPolicy: {
+            /** Format: int32 */
+            hard_stop: number | null;
+            /** Format: int32 */
+            warning: number | null;
+        };
+        LoopGuardPolicyConflict: {
+            code: string;
+            current: components["schemas"]["LoopGuardPolicy"];
+        };
+        /** @enum {string} */
+        LoopGuardSource: "system" | "organization" | "workspace" | "board" | "channel";
+        LoopGuardThreshold: {
+            source: components["schemas"]["LoopGuardSource"];
+            /** Format: int32 */
+            value: number;
         };
         /** @enum {string} */
         MachineKind: "local_daemon" | "managed_service";
@@ -2875,6 +2993,10 @@ export interface components {
         SetChannelMember: {
             role: components["schemas"]["ChannelRole"];
         };
+        SetLoopGuardPolicy: {
+            expected: components["schemas"]["LoopGuardPolicy"];
+            policy: components["schemas"]["LoopGuardPolicy"];
+        };
         SetSavedViewDefault: {
             /** Format: uuid */
             expected_view_id?: string | null;
@@ -2971,6 +3093,15 @@ export interface components {
          * @enum {string}
          */
         SurfaceScope: "account" | "organization" | "workspace";
+        TaskObservation: {
+            /** Format: uuid */
+            delivery_id: string;
+            /** Format: date-time */
+            observed_at?: string | null;
+            status: components["schemas"]["TaskStatus"];
+        };
+        /** @enum {string} */
+        TaskStatus: "queued" | "running" | "succeeded" | "failed" | "superseded" | "unknown";
         /**
          * @description Deployment tenancy mode advertised by capability discovery.
          * @enum {string}
@@ -3655,6 +3786,102 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+        };
+    };
+    get_organization_loop_guard: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Organization Loop Guard overrides */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LoopGuardPolicy"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    set_organization_loop_guard: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SetLoopGuardPolicy"];
+            };
+        };
+        responses: {
+            /** @description Organization Loop Guard overrides replaced */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LoopGuardPolicy"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LoopGuardPolicyConflict"];
+                };
             };
         };
     };
@@ -4343,7 +4570,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ResourceRevision"];
+                    "application/json": components["schemas"]["BoardMutation"];
                 };
             };
             /** @description Write conflict */
@@ -5514,6 +5741,76 @@ export interface operations {
             };
         };
     };
+    dispatch_card: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+            };
+            path: {
+                card: string;
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DispatchCard"];
+            };
+        };
+        responses: {
+            /** @description Execution Agent selected; delivery ID is null when admission is suppressed */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DispatchCardReceipt"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KanbanConflict"];
+                };
+            };
+        };
+    };
     get_card_follow: {
         parameters: {
             query?: never;
@@ -5573,6 +5870,70 @@ export interface operations {
                 };
             };
             default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    resume_card_guard: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: string | null;
+            };
+            path: {
+                card: string;
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Card Loop Guard streak reset */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -5825,6 +6186,70 @@ export interface operations {
                 };
             };
             default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    resume_channel_guard: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: string | null;
+            };
+            path: {
+                channel: string;
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Channel Loop Guard streak reset */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -6992,6 +7417,104 @@ export interface operations {
             };
         };
     };
+    get_workspace_loop_guard: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Workspace Loop Guard overrides */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LoopGuardPolicy"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    set_workspace_loop_guard: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SetLoopGuardPolicy"];
+            };
+        };
+        responses: {
+            /** @description Workspace Loop Guard overrides replaced */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LoopGuardPolicy"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LoopGuardPolicyConflict"];
+                };
+            };
+        };
+    };
     get_binding: {
         parameters: {
             query?: never;
@@ -7093,6 +7616,41 @@ export interface operations {
             };
         };
     };
+    list_agents: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                machine: string;
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Workspace Machine Agents with reader-scoped presence */
+            200: {
+                headers: {
+                    /** @description no-store */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentRegistration"][];
+                };
+            };
+            /** @description Authentication or action failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
     register_agent: {
         parameters: {
             query?: never;
@@ -7119,6 +7677,42 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AgentCredentialIssued"];
+                };
+            };
+            /** @description Authentication or action failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    get_agent: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                agent: string;
+                machine: string;
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Workspace Machine Agent with reader-scoped presence */
+            200: {
+                headers: {
+                    /** @description no-store */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentRegistration"];
                 };
             };
             /** @description Authentication or action failed */

@@ -3,11 +3,11 @@ use axum::{http::StatusCode as S, response::Response};
 use super::*;
 use crate::common::auth::{ORIGIN, request};
 
-pub(super) const MACHINE: &str = "/api/machine/v1";
+pub(crate) const MACHINE: &str = "/api/machine/v1";
 const CURSOR: &str = "x-owlspace-replay-cursor";
 
 #[derive(Clone, Copy)]
-pub(super) enum Credential<'a> {
+pub(crate) enum Credential<'a> {
     Browser(&'a Browser),
     Bearer(&'a str),
     None,
@@ -120,11 +120,11 @@ impl Fixture {
     }
 }
 
-pub(super) fn uid(value: &Value) -> Uuid {
+pub(crate) fn uid(value: &Value) -> Uuid {
     serde_json::from_value(value.clone()).unwrap()
 }
 
-pub(super) async fn raw_request(
+pub(crate) async fn raw_request(
     app: &Router,
     auth: Credential<'_>,
     method: Method,
@@ -151,7 +151,7 @@ pub(super) async fn raw_request(
     app.clone().oneshot(req.body(body).unwrap()).await.unwrap()
 }
 
-pub(super) async fn json_request(
+pub(crate) async fn json_request(
     app: &Router,
     auth: Credential<'_>,
     method: Method,

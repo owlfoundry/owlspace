@@ -6,13 +6,14 @@ use axum::{
     routing::post,
 };
 use owlspace_types::ws::{
-    CarrierKind, MachineWsFrame, WsAuthRequest, WsCarrier, WsEvent, WsEventRequest,
+    CarrierKind, MachineWsFrame, WakeupRefusalReason, WsAuthRequest, WsCarrier, WsEvent,
+    WsEventRequest,
 };
 use sqlx::{Postgres, Transaction};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
-use super::{AuthError, AuthService, Result};
+use super::{AuthError, AuthService, Result, extract::ApiJson};
 use crate::{
     authority::{
         AuthorityError, HumanCaller, StepUp, WorkspaceAction, WorkspaceScope, lock_accounts,
@@ -20,7 +21,8 @@ use crate::{
     },
     carriers::{CarrierRow, kick_machine},
     config::SecretValue,
-    jobs::private_routes,
+    dispatch::{AttemptFence, AttentionBlocker, CarrierFence, DeliveryError, Refusal},
+    jobs::{JobRunner, private_routes},
     record_next_wake_at,
 };
 
@@ -28,18 +30,24 @@ use crate::{
 struct CoreWs {
     auth: AuthService,
     gateway_url: Option<String>,
+    jobs: JobRunner,
 }
 
 pub(crate) fn routes(
     auth: AuthService,
     secret: &SecretValue,
     gateway_url: Option<String>,
+    jobs: JobRunner,
 ) -> Router {
     private_routes(
         Router::new()
             .route("/internal/v1/ws/auth", post(reserve))
             .route("/internal/v1/ws/event", post(event))
-            .with_state(CoreWs { auth, gateway_url }),
+            .with_state(CoreWs {
+                auth,
+                gateway_url,
+                jobs,
+            }),
         secret,
     )
 }
@@ -154,19 +162,7 @@ impl CoreWs {
                 WorkspaceAction::Read,
             )
             .await?;
-        let member: Option<Uuid> = sqlx::query_scalar(
-            "SELECT id FROM members
-            WHERE (organization_id, workspace_id, account_id) = ($1, $2, $3) AND active",
-        )
-        .bind(scope.organization_id)
-        .bind(scope.workspace_id)
-        .bind(account)
-        .fetch_optional(&mut **tx)
-        .await?;
-        Ok((
-            member.map_or_else(|| format!("account:{account}"), |member| member.to_string()),
-            expires_at,
-        ))
+        Ok((browser_recipient(tx, scope, account).await?, expires_at))
     }
 
     async fn machine(
@@ -261,7 +257,8 @@ impl CoreWs {
                     let changed = sqlx::query("UPDATE machines SET binding_retry_at = statement_timestamp(), binding_lease_until = NULL
                         WHERE (organization_id, id) = ($1, $2) AND binding_version > acked_binding_version")
                         .bind(scope.organization_id).bind(machine).execute(&mut *tx).await?.rows_affected();
-                    if kicked != 0 || changed != 0 {
+                    let due = crate::dispatch::wake_carrier(&mut tx, scope, machine).await?;
+                    if kicked != 0 || changed != 0 || due {
                         wake = Some(now);
                     }
                 }
@@ -269,27 +266,94 @@ impl CoreWs {
                     .bind(scope.organization_id).bind(workspace).bind(row.connection_epoch).execute(&mut *tx).await?;
             }
             WsEvent::MachineFrame { frame } => {
-                let MachineWsFrame::BindingAck { binding_version } =
-                    serde_json::from_value(frame).map_err(|_| AuthError::Invalid)?;
                 let Some(machine) = row.machine_id.filter(|_| row.state == "open") else {
                     return Ok((StatusCode::FORBIDDEN, None));
                 };
-                if binding_version < 0 {
-                    return Err(AuthError::Invalid);
-                }
-                let changed = sqlx::query("UPDATE machines SET acked_binding_version = GREATEST(acked_binding_version, $3),
-                    binding_retry_at = CASE WHEN binding_version = $3 THEN NULL ELSE binding_retry_at END,
-                    binding_lease_until = CASE WHEN binding_version = $3 THEN NULL ELSE binding_lease_until END
-                    WHERE (organization_id, id) = ($1, $2) AND $3 <= binding_version")
-                    .bind(scope.organization_id).bind(machine).bind(binding_version).execute(&mut *tx).await?.rows_affected();
-                if changed == 0 {
-                    return Ok((StatusCode::FORBIDDEN, None));
+                if let MachineWsFrame::BindingAck { binding_version } = frame {
+                    if !binding_ack(&mut tx, scope, machine, binding_version).await? {
+                        return Ok((StatusCode::FORBIDDEN, None));
+                    }
+                } else {
+                    // The delivery transaction rechecks the current carrier under its own locks.
+                    // Release the admission transaction before entering that lock order.
+                    tx.commit().await?;
+                    let status = self
+                        .delivery_event(scope, machine, row.connection_epoch, frame)
+                        .await?;
+                    return Ok((status, None));
                 }
             }
             WsEvent::WsClosed => unreachable!("handled before checking live authority"),
         }
         tx.commit().await?;
         Ok((StatusCode::NO_CONTENT, wake))
+    }
+
+    async fn delivery_event(
+        &self,
+        scope: WorkspaceScope,
+        machine_id: Uuid,
+        carrier_epoch: i64,
+        frame: MachineWsFrame,
+    ) -> Result<StatusCode> {
+        let (delivery_id, attempt_generation, refusal) = match frame {
+            MachineWsFrame::Receipt {
+                delivery_id,
+                attempt_generation,
+            } => (delivery_id, attempt_generation, None),
+            MachineWsFrame::NotAccepted {
+                delivery_id,
+                attempt_generation,
+                reason,
+                blocker_delivery_id,
+                blocker_claim_generation,
+            } => (
+                delivery_id,
+                attempt_generation,
+                Some(
+                    match (reason, blocker_delivery_id, blocker_claim_generation) {
+                        (WakeupRefusalReason::Capacity, None, None) => Refusal::Capacity,
+                        (WakeupRefusalReason::Draining, None, None) => Refusal::Draining,
+                        (WakeupRefusalReason::Incompatible, None, None) => Refusal::Incompatible,
+                        (
+                            WakeupRefusalReason::Deferred,
+                            Some(delivery_id),
+                            Some(claim_generation),
+                        ) => Refusal::Deferred(AttentionBlocker {
+                            delivery_id,
+                            claim_generation,
+                        }),
+                        _ => return Err(AuthError::Invalid),
+                    },
+                ),
+            ),
+            MachineWsFrame::BindingAck { .. } => {
+                unreachable!("binding acknowledgement handled separately")
+            }
+        };
+        let fence = CarrierFence {
+            attempt: AttemptFence {
+                workspace: scope,
+                delivery_id,
+                attempt_generation,
+            },
+            machine_id,
+            carrier_epoch,
+        };
+        let service = self.jobs.dispatch();
+        let result = match refusal {
+            None => service.receipt(fence).await,
+            Some(refusal) => service.not_accepted(fence, refusal).await,
+        };
+        match result {
+            Ok(_) => Ok(StatusCode::NO_CONTENT),
+            Err(DeliveryError::Stale | DeliveryError::NotFound) => Ok(StatusCode::FORBIDDEN),
+            Err(DeliveryError::Database(error)) => Err(error.into()),
+            Err(error) => {
+                tracing::error!(%error, "failed to record Machine transport disposition");
+                Err(AuthError::Internal)
+            }
+        }
     }
 
     async fn lookup(
@@ -338,7 +402,24 @@ impl CoreWs {
     }
 }
 
-async fn event(State(ws): State<CoreWs>, Json(input): Json<WsEventRequest>) -> Response {
+async fn binding_ack(
+    tx: &mut Transaction<'_, Postgres>,
+    scope: WorkspaceScope,
+    machine: Uuid,
+    binding_version: i64,
+) -> Result<bool> {
+    if binding_version < 0 {
+        return Err(AuthError::Invalid);
+    }
+    let changed = sqlx::query("UPDATE machines SET acked_binding_version = GREATEST(acked_binding_version, $3),
+                    binding_retry_at = CASE WHEN binding_version = $3 THEN NULL ELSE binding_retry_at END,
+                    binding_lease_until = CASE WHEN binding_version = $3 THEN NULL ELSE binding_lease_until END
+                    WHERE (organization_id, id) = ($1, $2) AND $3 <= binding_version")
+                    .bind(scope.organization_id).bind(machine).bind(binding_version).execute(&mut **tx).await?.rows_affected();
+    Ok(changed != 0)
+}
+
+async fn event(State(ws): State<CoreWs>, ApiJson(input): ApiJson<WsEventRequest>) -> Response {
     match ws.accept(input).await {
         Ok((status, wake)) => {
             let mut response = status.into_response();
@@ -352,6 +433,16 @@ async fn event(State(ws): State<CoreWs>, Json(input): Json<WsEventRequest>) -> R
         }
         Err(error) => error.into_response(),
     }
+}
+
+async fn browser_recipient(
+    db: &mut sqlx::PgConnection,
+    scope: WorkspaceScope,
+    account: Uuid,
+) -> Result<String> {
+    let member:Option<Uuid>=sqlx::query_scalar("SELECT id FROM members WHERE (organization_id,workspace_id,account_id)=($1,$2,$3) AND active")
+        .bind(scope.organization_id).bind(scope.workspace_id).bind(account).fetch_optional(db).await?;
+    Ok(member.map_or_else(|| format!("account:{account}"), |id| id.to_string()))
 }
 
 #[derive(sqlx::FromRow)]
@@ -370,6 +461,14 @@ impl AuthService {
         scope: WorkspaceScope,
         channel: Uuid,
     ) -> Result<Vec<BrowserChannelCarrier>> {
+        self.authorized_browser_carriers(scope, Some(channel)).await
+    }
+
+    pub(crate) async fn authorized_browser_carriers(
+        &self,
+        scope: WorkspaceScope,
+        channel: Option<Uuid>,
+    ) -> Result<Vec<BrowserChannelCarrier>> {
         let mut tx = self.begin_read().await?;
         let candidates: Vec<BrowserChannelCarrier> = sqlx::query_as(
             "SELECT account_id, principal_id, gateway_url,
@@ -383,19 +482,48 @@ impl AuthService {
         .await?;
         let accounts: std::collections::BTreeSet<_> =
             candidates.iter().map(|row| row.account_id).collect();
-        let visible: std::collections::HashSet<_> = crate::channels::visible_humans(
-            &mut tx,
-            self.authority.authorizer(),
-            scope,
-            channel,
-            &accounts.into_iter().collect::<Vec<_>>(),
-        )
-        .await?
-        .into_iter()
-        .collect();
+        let authz = self.authority.authorizer();
+        let visible: std::collections::HashSet<_> = if let Some(channel) = channel {
+            crate::channels::visible_humans(
+                &mut tx,
+                authz,
+                scope,
+                channel,
+                &accounts.into_iter().collect::<Vec<_>>(),
+            )
+            .await?
+            .into_iter()
+            .collect()
+        } else {
+            let mut visible = std::collections::HashSet::new();
+            for account_id in accounts {
+                match authz
+                    .workspace(
+                        &mut tx,
+                        HumanCaller {
+                            account_id,
+                            step_up: crate::authority::StepUp::Absent,
+                        },
+                        scope,
+                        WorkspaceAction::Read,
+                    )
+                    .await
+                {
+                    Ok(_) => {
+                        visible.insert(account_id);
+                    }
+                    Err(AuthorityError::Denied) => (),
+                    Err(error) => return Err(error.into()),
+                }
+            }
+            visible
+        };
         let mut carriers = Vec::new();
         for candidate in candidates {
-            if !visible.contains(&candidate.account_id) {
+            if !visible.contains(&candidate.account_id)
+                || browser_recipient(&mut tx, scope, candidate.account_id).await?
+                    != candidate.principal_id
+            {
                 continue;
             }
             match self

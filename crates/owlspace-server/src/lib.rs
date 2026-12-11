@@ -5,6 +5,7 @@ pub mod authority;
 mod carriers;
 pub mod channels;
 pub mod config;
+pub mod dispatch;
 pub mod events;
 pub mod files;
 mod gateway;
@@ -126,6 +127,7 @@ pub struct ServerBuilder {
     due_hooks: Vec<Arc<dyn DueJobHook>>,
     maintenance_hooks: Vec<Arc<dyn MaintenanceHook>>,
     authority: Authority,
+    managed_executor: Option<Arc<dyn dispatch::ManagedAgentExecutor>>,
     extension_routes: Vec<Box<dyn FnOnce(AuthService) -> Router + Send>>,
 }
 
@@ -151,8 +153,19 @@ impl ServerBuilder {
             due_hooks: Vec::new(),
             maintenance_hooks: Vec::new(),
             authority: Authority::new(tenancy_mode),
+            managed_executor: None,
             extension_routes: Vec::new(),
         }
+    }
+
+    /// Route managed Machines owned by the wrapper through its typed executor.
+    #[must_use]
+    pub fn with_managed_agent_executor(
+        mut self,
+        executor: impl dispatch::ManagedAgentExecutor,
+    ) -> Self {
+        self.managed_executor = Some(Arc::new(executor));
+        self
     }
 
     /// Supply deployment-specific descriptors for Browser and Machine discovery.
@@ -278,6 +291,7 @@ impl ServerBuilder {
                 jobs: None,
                 files: None,
                 scheduler: None,
+                drain_worker: None,
                 private_router,
                 private_bind: config.gateway_internal_bind,
             });
@@ -285,11 +299,12 @@ impl ServerBuilder {
         let (callback_url, callbacks) = core_callbacks(&config, secret.as_ref(), &sockets)?;
         let pool = core_pool(&config).await?;
         let files = configured_files(&config, &pool, &self.authority).await?;
-        let auth = AuthService::new(pool.clone(), self.authority, self.tenancy_mode, &config)?;
+        let mut auth = AuthService::new(pool.clone(), self.authority, self.tenancy_mode, &config)?;
+        auth.managed_executor = self.managed_executor;
         auth.bootstrap_env(&config).await?;
         let jobs = JobRunner::new(
             pool.clone(),
-            auth.authority().clone(),
+            dispatch::Dispatch::new(auth.clone()),
             callbacks,
             self.due_hooks,
             self.maintenance_hooks,
@@ -303,7 +318,7 @@ impl ServerBuilder {
             core_api = core_api.merge(extension(auth.clone()));
         }
         if let Some(secret) = &secret {
-            core_api = core_api.merge(auth::ws::routes(auth, secret, callback_url));
+            core_api = core_api.merge(auth::ws::routes(auth, secret, callback_url, jobs.clone()));
             if config.mode == ServerMode::Core {
                 core_api = core_api.merge(job_routes(jobs.clone(), secret));
             }
@@ -315,19 +330,20 @@ impl ServerBuilder {
                 config.maintenance_interval,
             )
         });
+        let drain_worker = jobs.drain_worker();
         state.db = Some(pool);
-        let router = if config.mode == ServerMode::All {
-            let base = probes(state.clone());
-            let core = build_router(state, core_api, scheduler.as_ref());
-            gateway::routes(base, Some(CoreTarget::Local(core)), secret, sockets)
-        } else {
-            build_router(state, core_api, scheduler.as_ref())
-        };
+        let base = (config.mode == ServerMode::All).then(|| probes(state.clone()));
+        let core = build_router(state, core_api, scheduler.as_ref(), &drain_worker);
+        let router = base.map_or_else(
+            || core.clone(),
+            |base| gateway::routes(base, Some(CoreTarget::Local(core.clone())), secret, sockets),
+        );
         Ok(BuiltServer {
             router,
             jobs: Some(jobs),
             files,
             scheduler,
+            drain_worker: Some(drain_worker),
             private_router: None,
             private_bind: config.gateway_internal_bind,
         })
@@ -344,6 +360,8 @@ pub struct BuiltServer {
     pub files: Option<SpaceFiles>,
     /// Scheduler owned by this process (absent in external and Gateway modes).
     pub scheduler: Option<Scheduler>,
+    /// Post-commit dispatch worker (absent in Gateway mode).
+    pub drain_worker: Option<dispatch::DrainWorker>,
     /// Private Gateway callbacks; serve only on trusted ingress.
     pub private_router: Option<Router>,
     /// Configured bind for the private listener, if enabled.
@@ -456,7 +474,12 @@ fn probes(state: AppState) -> Router {
         .with_state(state)
 }
 
-fn build_router(state: AppState, core_routes: Router, scheduler: Option<&Scheduler>) -> Router {
+fn build_router(
+    state: AppState,
+    core_routes: Router,
+    scheduler: Option<&Scheduler>,
+    drain: &dispatch::DrainWorker,
+) -> Router {
     let router = Router::new()
         .route("/api/browser/v1/capabilities", get(browser_capabilities))
         .route("/api/machine/v1/capabilities", get(machine_capabilities))
@@ -464,7 +487,9 @@ fn build_router(state: AppState, core_routes: Router, scheduler: Option<&Schedul
         .merge(probes(state))
         .merge(core_routes)
         .layer(middleware::from_fn_with_state(
-            scheduler.map(Scheduler::wake_coordinator),
+            std::iter::once(drain.wake_coordinator())
+                .chain(scheduler.map(Scheduler::wake_coordinator))
+                .collect::<Vec<_>>(),
             publish_next_wake_at,
         ));
     router.layer(

@@ -52,31 +52,31 @@ use crate::common::{
 };
 
 #[derive(Clone)]
-struct Fixture {
-    app: Router,
+pub(super) struct Fixture {
+    pub(super) app: Router,
     jobs: JobRunner,
-    pool: PgPool,
-    auth: AuthService,
-    scope: WorkspaceScope,
-    owner: Uuid,
+    pub(super) pool: PgPool,
+    pub(super) auth: AuthService,
+    pub(super) scope: WorkspaceScope,
+    pub(super) owner: Uuid,
 }
 
-fn human(account_id: Uuid) -> Caller<'static> {
+pub(super) fn human(account_id: Uuid) -> Caller<'static> {
     Caller::Human(HumanCaller {
         account_id,
         step_up: StepUp::Fresh,
     })
 }
 
-fn rev(id: Uuid, expected: i64) -> Revision {
+pub(super) fn rev(id: Uuid, expected: i64) -> Revision {
     Revision { id, expected }
 }
 
-async fn fixture(url: String, pool: PgPool) -> Fixture {
+pub(super) async fn fixture(url: String, pool: PgPool) -> Fixture {
     server_fixture(url, pool, None).await.0
 }
 
-async fn server_fixture(
+pub(super) async fn server_fixture(
     url: String,
     pool: PgPool,
     storage: Option<PayloadStorage>,
@@ -136,15 +136,23 @@ impl Fixture {
             .unwrap();
     }
 
-    fn kanban(&self) -> Kanban<'_> {
+    pub(super) fn kanban(&self) -> Kanban<'_> {
         Kanban::new(&self.auth)
     }
 
-    async fn apply(&self, caller: Caller<'_>, cmd: Command) -> Result<Committed, KanbanError> {
+    pub(super) async fn apply(
+        &self,
+        caller: Caller<'_>,
+        cmd: Command,
+    ) -> Result<Committed, KanbanError> {
         self.kanban().apply(self.scope, caller, cmd).await
     }
 
-    async fn person(&self, role: &str, local_role: Option<&str>) -> (Uuid, Option<Uuid>) {
+    pub(super) async fn person(
+        &self,
+        role: &str,
+        local_role: Option<&str>,
+    ) -> (Uuid, Option<Uuid>) {
         let account = Uuid::new_v4();
         sqlx::query("INSERT INTO accounts (id,display_name) VALUES ($1,'Colleague')")
             .bind(account)
@@ -171,7 +179,7 @@ impl Fixture {
         (account, Some(principal))
     }
 
-    async fn agent(&self, purpose: DeliveryPurpose) -> AgentCredentialIssued {
+    pub(super) async fn agent(&self, purpose: DeliveryPurpose) -> AgentCredentialIssued {
         let machine = Uuid::new_v4();
         sqlx::query(
             "INSERT INTO machines (organization_id,id,owner_account_id,installation_id,kind,name)
@@ -211,7 +219,7 @@ impl Fixture {
         result
     }
 
-    async fn board(&self, name: &str) -> Uuid {
+    pub(super) async fn board(&self, name: &str) -> Uuid {
         self.apply(
             human(self.owner),
             Command::CreateBoard(BoardFields {
@@ -224,7 +232,7 @@ impl Fixture {
         .id
     }
 
-    async fn location(&self, board: Uuid, category: Category) -> Location {
+    pub(super) async fn location(&self, board: Uuid, category: Category) -> Location {
         let column = sqlx::query_scalar(
             "SELECT id FROM columns WHERE board_id=$1 AND category=$2 AND is_default_for_category",
         )
@@ -246,7 +254,7 @@ impl Fixture {
         }
     }
 
-    async fn create(&self, caller: Caller<'_>, board: Uuid, name: &str) -> Card {
+    pub(super) async fn create(&self, caller: Caller<'_>, board: Uuid, name: &str) -> Card {
         let location = self.location(board, Category::Backlog).await;
         self.apply(
             caller,
@@ -269,7 +277,7 @@ impl Fixture {
         .unwrap()
     }
 
-    async fn action(
+    pub(super) async fn action(
         &self,
         caller: Caller<'_>,
         card: &Card,
@@ -278,7 +286,7 @@ impl Fixture {
         self.apply(caller, command(card, action, None)).await
     }
 
-    async fn move_to(&self, card: &Card, to: Location) -> Card {
+    pub(super) async fn move_to(&self, card: &Card, to: Location) -> Card {
         let from = self.column(card.board_id, card.column_id).await;
         self.action(
             human(self.owner),
@@ -295,12 +303,12 @@ impl Fixture {
         .unwrap()
     }
 
-    async fn move_default(&self, card: &Card, destination: Category) -> Card {
+    pub(super) async fn move_default(&self, card: &Card, destination: Category) -> Card {
         self.move_to(card, self.location(card.board_id, destination).await)
             .await
     }
 
-    async fn claim(&self, card: &Card, agent: &AgentCredentialIssued) -> (Card, Uuid) {
+    pub(super) async fn claim(&self, card: &Card, agent: &AgentCredentialIssued) -> (Card, Uuid) {
         let committed = self
             .action(
                 Caller::Agent(&agent.credential),
@@ -312,7 +320,7 @@ impl Fixture {
         (committed.card.unwrap(), committed.run_fence.unwrap())
     }
 
-    async fn state(&self, id: Uuid) -> (Category, i64, i64) {
+    pub(super) async fn state(&self, id: Uuid) -> (Category, i64, i64) {
         sqlx::query_as("SELECT k.category,c.revision,c.eligibility_generation FROM cards c JOIN columns k
             ON (k.organization_id,k.workspace_id,k.board_id,k.id)=(c.organization_id,c.workspace_id,c.board_id,c.column_id) WHERE c.id=$1")
             .bind(id).fetch_one(&self.pool).await.unwrap()
@@ -1050,7 +1058,13 @@ impl WorkflowObserver for RejectingObserver {
         &'a self,
         tx: &'a mut Transaction<'_, Postgres>,
         changes: WorkflowChanges<'a>,
-    ) -> Pin<Box<dyn Future<Output = Result<(), KanbanError>> + Send + 'a>> {
+    ) -> Pin<
+        Box<
+            dyn Future<Output = Result<owlspace_server::dispatch::ObserverEffects, KanbanError>>
+                + Send
+                + 'a,
+        >,
+    > {
         Box::pin(async move {
             let [transition] = changes.eligible else {
                 panic!("one eligibility transition expected");
@@ -1236,7 +1250,13 @@ impl WorkflowObserver for CommentObserver {
         &'a self,
         tx: &'a mut Transaction<'_, Postgres>,
         changes: WorkflowChanges<'a>,
-    ) -> Pin<Box<dyn Future<Output = Result<(), KanbanError>> + Send + 'a>> {
+    ) -> Pin<
+        Box<
+            dyn Future<Output = Result<owlspace_server::dispatch::ObserverEffects, KanbanError>>
+                + Send
+                + 'a,
+        >,
+    > {
         Box::pin(async move {
             self.mentions.lock().unwrap().extend(changes.agent_mentions);
             if self.reject {
@@ -1250,7 +1270,7 @@ impl WorkflowObserver for CommentObserver {
                 );
                 return Err(KanbanError::Invalid("observer rejected publication"));
             }
-            Ok(())
+            Ok(owlspace_server::dispatch::ObserverEffects::default())
         })
     }
 }

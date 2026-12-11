@@ -1,0 +1,203 @@
+use serde_json::json;
+use time::OffsetDateTime;
+use uuid::Uuid;
+
+use crate::{
+    authority::WorkspaceScope,
+    dispatch::{ObserverEffects, ReservationResult, require_work_target},
+};
+
+use super::{
+    Caller, Category, DispatchAccounts, Idempotency, Kanban, KanbanError, Result, Revision,
+    links::CardReference,
+};
+
+#[derive(Debug)]
+pub struct DispatchReceipt {
+    /// Absent when admission is suppressed. The selection still commits.
+    pub delivery_id: Option<Uuid>,
+    pub next_wake_at: Option<OffsetDateTime>,
+}
+
+impl Kanban<'_> {
+    /// Select the execution Agent and reserve its work in the same transaction.
+    /// Replaying the request never changes the selection or resets a newer pause.
+    ///
+    /// # Errors
+    /// Returns an authority, revision, eligibility, idempotency, or database error.
+    pub async fn dispatch_card(
+        &self,
+        scope: WorkspaceScope,
+        caller: Caller<'_>,
+        card: Revision,
+        target: Uuid,
+        key: &str,
+    ) -> Result<DispatchReceipt> {
+        let mut tx = self.auth.begin().await?;
+        let targets = DispatchAccounts::direct(CardReference::Id(card.id), [target]);
+        let actor = self
+            .authorize_mutation(&mut tx, scope, caller, Some(&targets))
+            .await?;
+        self.resolve_actor(
+            &mut tx,
+            scope,
+            caller,
+            crate::authority::WorkspaceAction::Read,
+        )
+        .await?;
+        let mut op = self.operation(&mut tx, scope, actor);
+        let request = Idempotency::new(scope, actor, "card_dispatch", key, &(card, target))?;
+        if let Some(id) = request.replay(op.tx).await? {
+            return Ok(DispatchReceipt {
+                delivery_id: (!id.is_nil()).then_some(id),
+                next_wake_at: None,
+            });
+        }
+        let mut row = op.card(card.id).await?;
+        card.check(row.revision)?;
+        if row.category != Category::Ready || !op.prerequisites_met(card.id, None).await? {
+            return Err(KanbanError::Invalid(
+                "dispatch requires a ready eligible Card",
+            ));
+        }
+        require_work_target(op.tx, op.authz, scope, actor.initiator(), target).await?;
+        let added = op.add_assignee(row.id, target).await?;
+        let previous = (
+            row.execution_agent_id,
+            row.execution_authorizer_account_id,
+            row.execution_authorizer_principal_id,
+        );
+        op.set_execution(&mut row, Some(target));
+        let changed = previous
+            != (
+                row.execution_agent_id,
+                row.execution_authorizer_account_id,
+                row.execution_authorizer_principal_id,
+            );
+        if added || changed {
+            op.save_card(&mut row, changed).await?;
+            let event = op
+                .activity(
+                    &row,
+                    "assignment_changed",
+                    json!({"added": added.then_some(target),
+                "execution_agent_id": {"from": previous.0, "to": target}}),
+                )
+                .await?;
+            op.followers(row.id, "card_assignment", event).await?;
+        }
+        let (outcome, effects) = self
+            .dispatch
+            .explicit_work(
+                op.tx,
+                op.authz,
+                scope,
+                card.id,
+                actor.initiator(),
+                op.source,
+            )
+            .await?;
+        let delivery_id = match outcome {
+            ReservationResult::Reserved(id) | ReservationResult::Existing(id) => Some(id),
+            ReservationResult::Suppressed => None,
+        };
+        op.notices.extend(effects.notices);
+        let (_, other_wake) = op.flush(self.observer).await?;
+        let next_wake_at = effects.next_wake_at.into_iter().chain(other_wake).min();
+        request
+            .record(&mut tx, delivery_id.unwrap_or(Uuid::nil()))
+            .await?;
+        tx.commit().await?;
+        ObserverEffects::committed(next_wake_at);
+        Ok(DispatchReceipt {
+            delivery_id,
+            next_wake_at,
+        })
+    }
+}
+
+pub(crate) async fn claim_delivery_work(
+    auth: &crate::auth::AuthService,
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    scope: WorkspaceScope,
+    card: Uuid,
+    delivery: Uuid,
+    agent: Uuid,
+    selection: (Option<Uuid>, Option<Uuid>),
+) -> Result<Uuid> {
+    let actor = super::Actor {
+        kind: super::ActorKind::Agent,
+        account: None,
+        principal: Some(agent),
+        human: None,
+    };
+    let service = Kanban::new(auth);
+    let mut op = service.operation(tx, scope, actor);
+    let mut card = op.card(card).await?;
+    let (claim, fence) = op.claim_card_as(&mut card, None, Some(selection)).await?;
+    sqlx::query(
+        "UPDATE deliveries SET work_claim_id=$4 WHERE (organization_id,workspace_id,id)=($1,$2,$3)",
+    )
+    .bind(scope.organization_id)
+    .bind(scope.workspace_id)
+    .bind(delivery)
+    .bind(claim)
+    .execute(&mut **op.tx)
+    .await?;
+    op.flush(service.observer).await?;
+    Ok(fence)
+}
+
+pub(crate) async fn fail_delivery_work(
+    auth: &crate::auth::AuthService,
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    scope: WorkspaceScope,
+    card: Uuid,
+    reason: &str,
+    opener: Option<Uuid>,
+) -> Result<Uuid> {
+    let actor = opener.map_or(super::Actor::SYSTEM, |agent| super::Actor {
+        kind: super::ActorKind::Agent,
+        account: None,
+        principal: Some(agent),
+        human: None,
+    });
+    let service = Kanban::new(auth);
+    let mut op = service.operation(tx, scope, actor);
+    let mut card = op.card(card).await?;
+    let gate = op.open_gate(&mut card, reason).await?;
+    op.flush(service.observer).await?;
+    Ok(gate)
+}
+
+pub(crate) async fn refresh_delivery_work(
+    auth: &crate::auth::AuthService,
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    scope: WorkspaceScope,
+    card: Uuid,
+) -> Result<()> {
+    let service = Kanban::new(auth);
+    let op = service.operation(tx, scope, super::Actor::SYSTEM);
+    sqlx::query(
+        "UPDATE cards SET eligibility_generation=eligibility_generation+1
+        WHERE (organization_id,workspace_id,id)=($1,$2,$3)",
+    )
+    .bind(scope.organization_id)
+    .bind(scope.workspace_id)
+    .bind(card)
+    .execute(&mut **op.tx)
+    .await?;
+    let (_, effects) = service
+        .dispatch
+        .explicit_work(
+            op.tx,
+            op.authz,
+            scope,
+            card,
+            crate::dispatch::Initiator::System,
+            op.source,
+        )
+        .await?;
+    crate::inbox::record_batch(op.tx, scope, effects.notices).await?;
+    Ok(())
+}

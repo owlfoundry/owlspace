@@ -29,7 +29,7 @@ pub struct AttachmentUpload {
     pub filename: String,
 }
 
-#[derive(Debug, sqlx::FromRow)]
+#[derive(Clone, Debug, sqlx::FromRow)]
 pub struct AttachmentInfo {
     pub id: Uuid,
     pub filename: String,

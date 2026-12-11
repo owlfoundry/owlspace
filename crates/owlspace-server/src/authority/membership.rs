@@ -103,9 +103,11 @@ impl Authority {
             }
         }
         let narrowing = role < current;
-        if narrowing {
-            super::fleet::lock_member_workspaces(tx, org, account).await?;
-        }
+        let affected = if narrowing {
+            super::fleet::lock_member_workspaces(tx, org, account).await?
+        } else {
+            Vec::new()
+        };
         if role <= Some(OrgRole::Viewer) {
             fence_workspace_memberships(tx, org, account, role.is_none()).await?;
         }
@@ -120,6 +122,19 @@ impl Authority {
         if narrowing {
             crate::carriers::kick_browser(tx, account, None, Some(org), None).await?;
             super::fleet::detach_inaccessible(tx, org, None, Some(account)).await?;
+            for workspace_id in affected {
+                crate::dispatch::supersede_unauthorized(
+                    tx,
+                    self.authorizer(),
+                    WorkspaceScope {
+                        organization_id: org,
+                        workspace_id,
+                    },
+                    Some(account),
+                    None,
+                )
+                .await?;
+            }
         }
         audit(tx, InviteScope::Organization(org), actor, account, outcome).await?;
         Ok(())
@@ -198,6 +213,16 @@ impl Authority {
             .await?;
             (principal, AuditOutcome::WorkspaceMemberRemoved)
         };
+        if role < current_role {
+            crate::dispatch::supersede_unauthorized(
+                tx,
+                self.authorizer(),
+                scope,
+                Some(account),
+                None,
+            )
+            .await?;
+        }
         audit(tx, InviteScope::Workspace(scope), actor, target, outcome).await?;
         Ok(())
     }
@@ -258,6 +283,8 @@ impl Authority {
                 super::bump_workspace_bindings(tx, scope).await?;
                 crate::files::gc::retire_deleted_workspace(tx, scope).await?;
             }
+            crate::dispatch::supersede_unauthorized(tx, self.authorizer(), scope, None, None)
+                .await?;
             audit(
                 tx,
                 InviteScope::Organization(scope.organization_id),
@@ -307,6 +334,10 @@ impl Authority {
                 )
                 .await?;
             }
+            if default_access != DefaultAccess::Write {
+                crate::dispatch::supersede_unauthorized(tx, self.authorizer(), scope, None, None)
+                    .await?;
+            }
             audit(
                 tx,
                 InviteScope::Workspace(scope),
@@ -338,6 +369,10 @@ impl Authority {
             .await?;
         let (group, outcome) = apply_group_change(tx, scope, change).await?;
         if let Some(outcome) = outcome {
+            if matches!(change, GroupChange::Membership { present: false, .. }) {
+                crate::dispatch::supersede_unauthorized(tx, self.authorizer(), scope, None, None)
+                    .await?;
+            }
             audit(tx, InviteScope::Workspace(scope), actor, group, outcome).await?;
         }
         Ok(group)

@@ -396,74 +396,86 @@ impl SpaceFiles {
         if source.is_some_and(|s| s.organization_id != scope.organization_id) {
             return Err(AuthorityError::Denied.into());
         }
-        let mut tx = self.begin().await?;
-        let action = if matches!(access, Access::Read) {
-            WorkspaceAction::FileRead
-        } else {
-            WorkspaceAction::FileWrite
-        };
-        let (account, _) = caller
-            .authorize(&self.authority, &mut tx, scope, action)
-            .await?;
-        let source_account = if let Some(s) = source {
-            caller
-                .authorize(&self.authority, &mut tx, s, WorkspaceAction::FileRead)
-                .await?
-                .0
-        } else {
-            account
-        };
-        let mut accounts = vec![account, source_account];
-        if let Some(owner) = chat_owner {
-            accounts.extend(owner.account_locks(&mut tx, scope).await?);
-        }
-        lock_accounts(&mut tx, &accounts).await?;
-        let (admission, limits) = match access {
-            Access::Read => (Ok(()), FileLimits::default()),
-            Access::Write | Access::Reclaim => {
-                self.authority
-                    .lock_org(&mut tx, scope.organization_id)
-                    .await?;
-                if matches!(access, Access::Write) {
-                    let admission = self
-                        .authority
-                        .check_write_access(&mut tx, scope.organization_id)
-                        .await;
-                    let limits = self
-                        .authority
-                        .file_limits(&mut tx, scope.organization_id)
-                        .await;
-                    (admission, limits?)
-                } else {
-                    (Ok(()), FileLimits::default())
-                }
+        loop {
+            let mut tx = self.begin().await?;
+            let action = if matches!(access, Access::Read) {
+                WorkspaceAction::FileRead
+            } else {
+                WorkspaceAction::FileWrite
+            };
+            let (account, _) = caller
+                .authorize(&self.authority, &mut tx, scope, action)
+                .await?;
+            let source_account = if let Some(s) = source {
+                caller
+                    .authorize(&self.authority, &mut tx, s, WorkspaceAction::FileRead)
+                    .await?
+                    .0
+            } else {
+                account
+            };
+            let mut accounts = vec![account, source_account];
+            if let Some(owner) = chat_owner {
+                accounts.extend(owner.account_locks(&mut tx, scope).await?);
             }
-        };
-        let other = source.filter(|s| *s != scope);
-        if let Some(s) = other.filter(|s| s.workspace_id < scope.workspace_id) {
-            lock_workspace(&mut tx, s).await?;
+            lock_accounts(&mut tx, &accounts).await?;
+            let (admission, limits) = match access {
+                Access::Read => (Ok(()), FileLimits::default()),
+                Access::Write | Access::Reclaim => {
+                    self.authority
+                        .lock_org(&mut tx, scope.organization_id)
+                        .await?;
+                    if matches!(access, Access::Write) {
+                        let admission = self
+                            .authority
+                            .check_write_access(&mut tx, scope.organization_id)
+                            .await;
+                        let limits = self
+                            .authority
+                            .file_limits(&mut tx, scope.organization_id)
+                            .await;
+                        (admission, limits?)
+                    } else {
+                        (Ok(()), FileLimits::default())
+                    }
+                }
+            };
+            let other = source.filter(|s| *s != scope);
+            if let Some(s) = other.filter(|s| s.workspace_id < scope.workspace_id) {
+                lock_workspace(&mut tx, s).await?;
+            }
+            lock_workspace(&mut tx, scope).await?;
+            if let Some(s) = other.filter(|s| s.workspace_id > scope.workspace_id) {
+                lock_workspace(&mut tx, s).await?;
+            }
+            if let Some(owner) = chat_owner
+                && owner
+                    .account_locks(&mut tx, scope)
+                    .await?
+                    .iter()
+                    .any(|id| !accounts.contains(id))
+            {
+                tx.rollback().await?;
+                continue;
+            }
+            let (live_account, actor) = caller
+                .authorize(&self.authority, &mut tx, scope, action)
+                .await?;
+            if live_account != account {
+                return Err(AuthorityError::Denied.into());
+            }
+            if let Some(s) = source
+                && caller
+                    .authorize(&self.authority, &mut tx, s, WorkspaceAction::FileRead)
+                    .await?
+                    .0
+                    != source_account
+            {
+                return Err(AuthorityError::Denied.into());
+            }
+            admission?;
+            return Ok((tx, actor, limits));
         }
-        lock_workspace(&mut tx, scope).await?;
-        if let Some(s) = other.filter(|s| s.workspace_id > scope.workspace_id) {
-            lock_workspace(&mut tx, s).await?;
-        }
-        let (live_account, actor) = caller
-            .authorize(&self.authority, &mut tx, scope, action)
-            .await?;
-        if live_account != account {
-            return Err(AuthorityError::Denied.into());
-        }
-        if let Some(s) = source
-            && caller
-                .authorize(&self.authority, &mut tx, s, WorkspaceAction::FileRead)
-                .await?
-                .0
-                != source_account
-        {
-            return Err(AuthorityError::Denied.into());
-        }
-        admission?;
-        Ok((tx, actor, limits))
     }
 
     pub async fn create_upload_intent(

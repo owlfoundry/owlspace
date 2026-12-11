@@ -1,6 +1,6 @@
 mod attachments_http;
 mod gateway_http;
-mod http;
+pub(super) mod http;
 
 use std::{
     future::Future,
@@ -546,7 +546,16 @@ async fn agent_channel_admission_requires_dispatch_and_live_read() {
             .await
             .is_err()
     );
-    assert!(f.mutate(owner, channel.id, mention_agent()).await.is_err());
+    let denied_mention = f.mutate(owner, channel.id, mention_agent()).await.unwrap();
+    assert_eq!(denied_mention.message.unwrap().body, "@agent");
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM deliveries WHERE channel_id=$1")
+            .bind(channel.id)
+            .fetch_one(&f.pool)
+            .await
+            .unwrap(),
+        0
+    );
     assert!(
         f.mutate(owner, channel.id, admit(write_only.agent_id))
             .await
@@ -997,7 +1006,13 @@ impl ChannelObserver for RejectReset {
         &'a self,
         tx: &'a mut Transaction<'_, Postgres>,
         delta: ChannelDelta<'a>,
-    ) -> Pin<Box<dyn Future<Output = Result<(), ChannelError>> + Send + 'a>> {
+    ) -> Pin<
+        Box<
+            dyn Future<Output = Result<owlspace_server::dispatch::ObserverEffects, ChannelError>>
+                + Send
+                + 'a,
+        >,
+    > {
         Box::pin(async move {
             assert_eq!(delta.change, Change::Reset);
             assert_eq!(delta.channel.thread_epoch, 2);
@@ -1904,7 +1919,13 @@ impl ChannelObserver for RejectPublish {
         &'a self,
         tx: &'a mut Transaction<'_, Postgres>,
         delta: ChannelDelta<'a>,
-    ) -> Pin<Box<dyn Future<Output = Result<(), ChannelError>> + Send + 'a>> {
+    ) -> Pin<
+        Box<
+            dyn Future<Output = Result<owlspace_server::dispatch::ObserverEffects, ChannelError>>
+                + Send
+                + 'a,
+        >,
+    > {
         Box::pin(async move {
             let id = delta.message.unwrap().id;
             let (attachments, links): (i64, i64) = sqlx::query_as(

@@ -25,7 +25,8 @@ impl Operation<'_, '_> {
         {
             return Ok(());
         }
-        let entered_ready = from != to && to == Category::Ready;
+        let entered_ready =
+            to == Category::Ready && (from != to || card.board_id != target.board_id);
         if from == Category::Blocked
             && entered_ready
             && !self.prerequisites_met(card.id, None).await?
@@ -73,8 +74,10 @@ impl Operation<'_, '_> {
 
     pub(super) async fn check_fence(&mut self, card: Uuid, fence: Uuid) -> Result<()> {
         let agent = self.actor.agent().ok_or(KanbanError::RunFence)?;
-        let current: Option<Uuid> = sqlx::query_scalar("SELECT run_fence FROM work_claims
-            WHERE (organization_id,workspace_id,card_id,agent_id)=($1,$2,$3,$4) AND closed_at IS NULL")
+        let current: Option<Uuid> = sqlx::query_scalar("SELECT c.run_fence FROM work_claims c
+            WHERE (c.organization_id,c.workspace_id,c.card_id,c.agent_id)=($1,$2,$3,$4) AND c.closed_at IS NULL
+            AND NOT EXISTS (SELECT 1 FROM deliveries d WHERE (d.organization_id,d.workspace_id,d.card_id,d.work_claim_id)=
+                (c.organization_id,c.workspace_id,c.card_id,c.id) AND (d.state<>'claimed' OR d.lease_until<=clock_timestamp()))")
             .bind(self.scope.organization_id).bind(self.scope.workspace_id).bind(card).bind(agent)
             .fetch_optional(&mut **self.tx).await?;
         if current != Some(fence) {
@@ -88,6 +91,17 @@ impl Operation<'_, '_> {
         card: &mut Card,
         requested: Option<Uuid>,
     ) -> Result<Uuid> {
+        self.claim_card_as(card, requested, None)
+            .await
+            .map(|(_, fence)| fence)
+    }
+
+    pub(super) async fn claim_card_as(
+        &mut self,
+        card: &mut Card,
+        requested: Option<Uuid>,
+        selection: Option<(Option<Uuid>, Option<Uuid>)>,
+    ) -> Result<(Uuid, Uuid)> {
         let agent = match self.actor.agent() {
             Some(agent) if requested.is_none() || requested == Some(agent) => agent,
             Some(_) => return Err(AuthorityError::Denied.into()),
@@ -100,6 +114,14 @@ impl Operation<'_, '_> {
         }
         if !self.prerequisites_met(card.id, None).await? {
             return Err(KanbanError::Invalid("prerequisites are not satisfied"));
+        }
+        let reserved_by_other: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM deliveries
+            WHERE (organization_id,workspace_id,card_id,eligibility_generation)=($1,$2,$3,$4) AND purpose='work'
+            AND state IN ('pending','offered','receipted','claimed') AND target_agent_id<>$5)")
+            .bind(self.scope.organization_id).bind(self.scope.workspace_id).bind(card.id).bind(card.eligibility_generation)
+            .bind(agent).fetch_one(&mut **self.tx).await?;
+        if reserved_by_other {
+            return Err(KanbanError::Invalid("Card is reserved for another Agent"));
         }
         let (owner, machine_id): (Uuid, Uuid) = sqlx::query_as("SELECT a.owner_account_id, a.machine_id FROM agents a JOIN workspace_machines w
             ON (w.organization_id,w.workspace_id,w.machine_id)=(a.organization_id,a.workspace_id,a.machine_id)
@@ -133,7 +155,12 @@ impl Operation<'_, '_> {
         }
         let added = self.add_assignee(card.id, agent).await?;
         let previous_agent = card.execution_agent_id;
-        self.set_execution(card, Some(agent));
+        let (account, principal) = if let Some(selection) = selection {
+            selection
+        } else {
+            self.set_execution(card, Some(agent));
+            (self.actor.account, self.actor.principal)
+        };
         let target = self.default_column(card.board_id, Category::Active).await?;
         let position = self.next_position(target).await?;
         let movement = self
@@ -144,13 +171,13 @@ impl Operation<'_, '_> {
         sqlx::query("INSERT INTO work_claims (organization_id,workspace_id,card_id,id,agent_id,
             authorizer_account_id,authorizer_principal_id,run_fence) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)")
             .bind(self.scope.organization_id).bind(self.scope.workspace_id).bind(card.id).bind(claim).bind(agent)
-            .bind(self.actor.account).bind(self.actor.principal).bind(fence).execute(&mut **self.tx).await?;
+            .bind(account).bind(principal).bind(fence).execute(&mut **self.tx).await?;
         let event = self.activity(card, "claimed", json!({"location": movement, "claim_id": claim, "assignee_added": added.then_some(agent),
             "execution_agent_id": {"from": previous_agent, "to": agent}})).await?;
         if added || previous_agent != Some(agent) {
             self.followers(card.id, "card_assignment", event).await?;
         }
-        Ok(fence)
+        Ok((claim, fence))
     }
 
     pub(super) async fn close_claim(&mut self, card: Uuid, reason: &str) -> Result<Uuid> {
@@ -273,7 +300,7 @@ impl Operation<'_, '_> {
         Ok((count == 1).then_some(*new))
     }
 
-    async fn add_assignee(&mut self, card: Uuid, principal: Uuid) -> Result<bool> {
+    pub(super) async fn add_assignee(&mut self, card: Uuid, principal: Uuid) -> Result<bool> {
         let result = sqlx::query(
             "INSERT INTO card_assignees (organization_id,workspace_id,card_id,principal_id)
             VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING",
@@ -294,7 +321,7 @@ impl Operation<'_, '_> {
             .bind(self.scope.organization_id).bind(self.scope.workspace_id).bind(card).bind(agent).fetch_one(&mut **self.tx).await?)
     }
 
-    fn set_execution(&self, card: &mut Card, agent: Option<Uuid>) {
+    pub(super) fn set_execution(&self, card: &mut Card, agent: Option<Uuid>) {
         card.execution_agent_id = agent;
         card.execution_authorizer_account_id = agent.and(self.actor.account);
         card.execution_authorizer_principal_id = agent.and(self.actor.principal);
@@ -323,10 +350,10 @@ impl Operation<'_, '_> {
             None
         };
         let gate = Uuid::new_v4();
-        sqlx::query("INSERT INTO blocking_gates (organization_id,workspace_id,card_id,id,opener_account_id,opener_principal_id,reason)
-            VALUES ($1,$2,$3,$4,$5,$6,$7)")
+        sqlx::query("INSERT INTO blocking_gates (organization_id,workspace_id,card_id,id,opener_account_id,opener_principal_id,reason,system_opened)
+            VALUES ($1,$2,$3,$4,$5,$6,$7,$8)")
             .bind(self.scope.organization_id).bind(self.scope.workspace_id).bind(card.id).bind(gate)
-            .bind(self.actor.account).bind(self.actor.principal).bind(reason).execute(&mut **self.tx).await?;
+            .bind(self.actor.account).bind(self.actor.principal).bind(reason).bind(matches!(self.actor.kind, super::ActorKind::System)).execute(&mut **self.tx).await?;
         self.activity(
             card,
             "gate_opened",
@@ -511,7 +538,11 @@ impl Operation<'_, '_> {
         Ok(())
     }
 
-    async fn prerequisites_met(&mut self, card: Uuid, except: Option<Uuid>) -> Result<bool> {
+    pub(super) async fn prerequisites_met(
+        &mut self,
+        card: Uuid,
+        except: Option<Uuid>,
+    ) -> Result<bool> {
         Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT NOT EXISTS ({UNSATISFIED_PREREQUISITES}
             AND (d.organization_id,d.workspace_id,d.card_id)=($1,$2,$3) AND d.prerequisite_id IS DISTINCT FROM $4)")))
             .bind(self.scope.organization_id).bind(self.scope.workspace_id).bind(card).bind(except).fetch_one(&mut **self.tx).await?)
@@ -532,7 +563,7 @@ impl Operation<'_, '_> {
     }
 }
 
-pub(super) const UNSATISFIED_PREREQUISITES: &str = "SELECT 1 FROM card_dependencies d
+pub(crate) const UNSATISFIED_PREREQUISITES: &str = "SELECT 1 FROM card_dependencies d
     JOIN cards prerequisite ON (prerequisite.organization_id,prerequisite.workspace_id,prerequisite.id)=(d.organization_id,d.workspace_id,d.prerequisite_id)
     JOIN columns pk ON (pk.organization_id,pk.workspace_id,pk.board_id,pk.id)=(prerequisite.organization_id,prerequisite.workspace_id,prerequisite.board_id,prerequisite.column_id)
     WHERE (prerequisite.archived_at IS NOT NULL OR pk.category NOT IN ('done','cancelled'))";

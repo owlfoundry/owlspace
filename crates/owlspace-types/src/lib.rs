@@ -4,6 +4,8 @@ pub mod auth;
 mod auth_openapi;
 pub mod channels;
 mod channels_openapi;
+pub mod dispatch;
+mod dispatch_openapi;
 pub mod files;
 mod files_openapi;
 pub mod fleet;
@@ -477,6 +479,8 @@ mod openapi_paths {
         fleet_openapi::attach_machine,
         fleet_openapi::detach_machine,
         fleet_openapi::set_default_agent,
+        fleet_openapi::list_agents,
+        fleet_openapi::get_agent,
         fleet_openapi::register_agent,
         fleet_openapi::remove_agent,
         fleet_openapi::replace_agent_credential,
@@ -494,12 +498,15 @@ mod openapi_paths {
         fleet_openapi::create_project,
         fleet_openapi::set_default_project,
         fleet_openapi::set_project_mapping,
+        dispatch_openapi::get_organization_loop_guard,
+        dispatch_openapi::set_organization_loop_guard,
         files_openapi::get_organization_usage,
         files_openapi::get_local_space_file_download,
     ),
     nest((path = "/api/browser/v1/organizations/{org}/workspaces/{workspace}", api = files_openapi::browser::WorkspaceFiles),
         (path = "/api/browser/v1/organizations/{org}/workspaces/{workspace}", api = kanban_openapi::browser::WorkspaceKanban),
-        (path = "/api/browser/v1/organizations/{org}/workspaces/{workspace}", api = channels_openapi::browser::WorkspaceChannels)),
+        (path = "/api/browser/v1/organizations/{org}/workspaces/{workspace}", api = channels_openapi::browser::WorkspaceChannels),
+        (path = "/api/browser/v1/organizations/{org}/workspaces/{workspace}", api = dispatch_openapi::browser::WorkspaceDispatch)),
     modifiers(&BrowserProofSchemes),
     components(schemas(
         channels::ChannelMemberKind,
@@ -534,7 +541,7 @@ pub struct BrowserOpenApi;
         description = "Machine and Agent HTTP contract."
     ),
     paths(
-        openapi_paths::machine_capabilities, auth_openapi::exchange_pat,
+        openapi_paths::machine_capabilities, auth_openapi::exchange_pat, ws::machine_socket,
         fleet_openapi::inspect_enrollment,
         fleet_openapi::redeem_enrollment,
         fleet_openapi::binding_snapshot,
@@ -543,7 +550,8 @@ pub struct BrowserOpenApi;
     ),
     nest((path = "/api/machine/v1/organizations/{org}/workspaces/{workspace}", api = files_openapi::machine::WorkspaceFiles),
         (path = "/api/machine/v1/organizations/{org}/workspaces/{workspace}", api = kanban_openapi::machine::WorkspaceKanban),
-        (path = "/api/machine/v1/organizations/{org}/workspaces/{workspace}", api = channels_openapi::machine::WorkspaceChannels)),
+        (path = "/api/machine/v1/organizations/{org}/workspaces/{workspace}", api = channels_openapi::machine::WorkspaceChannels),
+        (path = "/api/machine/v1/organizations/{org}/workspaces/{workspace}", api = dispatch_openapi::machine::WorkspaceDispatch)),
     modifiers(&FleetBearerSchemes),
     components(schemas(
         TenancyMode,
@@ -614,6 +622,10 @@ impl Modify for InternalBearerScheme {
         ws::WsEventRequest,
         ws::WsEvent,
         ws::MachineWsFrame,
+        ws::WakeupOffer,
+        fleet::DeliveryPurpose,
+        ws::WakeupRoute,
+        ws::WakeupRefusalReason,
     ))
 )]
 pub struct InternalOpenApi;

@@ -6,6 +6,7 @@ use uuid::Uuid;
 
 use crate::{
     authority::{AuthorityError, HumanCaller, StepUp, WorkspaceAction},
+    dispatch::ObserverEffects,
     events::{self, WorkspaceEventInput},
     inbox::{self, NotificationCategory, NotificationInput},
 };
@@ -32,7 +33,7 @@ impl Operation<'_, '_> {
             actor_kind: self.actor.kind().into(),
             actor_id: self.actor.principal.or(self.actor.account),
             audit_event_id: None,
-            correlation_id: None,
+            correlation_id: Some(self.source),
             causation_id: (!first).then_some(self.source),
             payload,
             occurred_at: OffsetDateTime::now_utc(),
@@ -86,6 +87,40 @@ impl Operation<'_, '_> {
             &format!("card.{event_operation}"),
             payload,
         );
+        if matches!(
+            operation,
+            "commented"
+                | "comment_updated"
+                | "comment_deleted"
+                | "comment_attachment_deleted"
+                | "artifact_added"
+                | "artifact_updated"
+                | "artifact_removed"
+        ) {
+            self.direct_card = Some(card.id);
+        }
+        let substantive = match operation {
+            "comment_updated" => {
+                summary["body_changed"] == true
+                    || summary["attachments_added"].as_u64().is_some_and(|n| n > 0)
+            }
+            "updated" => summary.get("title").is_some() || summary.get("description").is_some(),
+            "commented"
+            | "artifact_added"
+            | "artifact_updated"
+            | "artifact_removed"
+            | "comment_attachment_deleted" => true,
+            _ => false,
+        };
+        if substantive {
+            let input = summary
+                .get("comment_id")
+                .or_else(|| summary.get("artifact_id"))
+                .and_then(Value::as_str)
+                .and_then(|id| Uuid::parse_str(id).ok())
+                .unwrap_or(event);
+            self.substantive_input = Some((input, event));
+        }
         if let Some(payload) = move_projection {
             self.event("card", card.id, card.revision, "card.moved", payload);
         }
@@ -274,7 +309,7 @@ impl Operation<'_, '_> {
     pub(super) async fn flush(
         mut self,
         observer: Option<&dyn WorkflowObserver>,
-    ) -> Result<BTreeSet<Uuid>> {
+    ) -> Result<(BTreeSet<Uuid>, Option<OffsetDateTime>)> {
         for row in std::mem::take(&mut self.relabeled_cards) {
             self.activity(
                 &row.card,
@@ -285,7 +320,7 @@ impl Operation<'_, '_> {
             )
             .await?;
         }
-        if let Some(observer) = observer.filter(|_| !self.events.is_empty()) {
+        let mut effects = if let Some(observer) = observer.filter(|_| !self.events.is_empty()) {
             observer
                 .before_commit(
                     self.tx,
@@ -295,10 +330,18 @@ impl Operation<'_, '_> {
                         events: &self.events,
                         eligible: &self.eligible,
                         agent_mentions: &self.agent_mentions,
+                        actor: self.actor.initiator(),
+                        authorizer: self.authz,
+                        direct_card: self.direct_card,
+                        substantive_input: self.substantive_input,
+                        card_project_changed: self.card_project_changed,
                     },
                 )
-                .await?;
-        }
+                .await?
+        } else {
+            ObserverEffects::default()
+        };
+        self.notices.append(&mut effects.notices);
         let mut recipients = BTreeSet::new();
         for gate in std::mem::take(&mut self.resolved) {
             let changed: Vec<Uuid> = sqlx::query_scalar("SELECT recipient_account_id FROM notifications
@@ -320,6 +363,6 @@ impl Operation<'_, '_> {
         for event in self.events {
             events::append(self.tx, self.scope, event).await?;
         }
-        Ok(recipients)
+        Ok((recipients, effects.next_wake_at))
     }
 }

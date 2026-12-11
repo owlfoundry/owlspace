@@ -3,7 +3,7 @@ use uuid::Uuid;
 
 use crate::authority::{AuthorityError, WorkspaceScope};
 
-use crate::inbox::{self, NotificationCategory, NotificationInput};
+use crate::inbox::{NotificationCategory, NotificationInput};
 
 use super::{
     Change, Channel, ChannelError, ChannelSummary, Content, EntryKind, Kind, Message, Mutation,
@@ -229,19 +229,7 @@ impl Operation<'_, '_> {
                 "human mention target cannot read this Channel",
             ));
         }
-        for agent in &content.mentioned_agent_ids {
-            if channel.kind == Kind::Private
-                && management::member_role(tx, self.scope, channel.id, None, Some(*agent))
-                    .await?
-                    .is_none()
-                || channel.kind == Kind::Dm && channel.dm_agent_id != Some(*agent)
-            {
-                return Err(AuthorityError::Denied.into());
-            }
-            self.auth
-                .check_target(tx, self.scope, self.caller, self.actor, *agent)
-                .await?;
-        }
+        // Agent mentions are valid text even when current authority prevents a wakeup.
         Ok(())
     }
 
@@ -287,41 +275,31 @@ impl Operation<'_, '_> {
 }
 
 impl Mutation {
-    pub(super) async fn record_notices(
+    pub(super) fn notices(
         &self,
-        tx: &mut Transaction<'_, Postgres>,
         scope: WorkspaceScope,
         source_id: Uuid,
-    ) -> Result<()> {
-        if self.inbox.is_empty() {
-            return Ok(());
-        }
-        inbox::record_batch(
-            tx,
+    ) -> impl Iterator<Item = NotificationInput> + '_ {
+        self.inbox.iter().map(move |recipient| NotificationInput {
+            id: Uuid::new_v4(),
             scope,
-            self.inbox.iter().map(|recipient| NotificationInput {
-                id: Uuid::new_v4(),
-                scope,
-                recipient_account_id: *recipient,
-                category: NotificationCategory::Mention,
-                reason: if self.change == Change::DmReply {
-                    "dm_reply"
-                } else {
-                    "channel_mention"
-                }
-                .into(),
-                anchor_kind: "channel".into(),
-                anchor_id: self.channel.id,
-                source_kind: "channel_message".into(),
-                source_id,
-                gate_id: None,
-                title: None,
-                body: None,
-                created_at: None,
-            }),
-        )
-        .await?;
-        Ok(())
+            recipient_account_id: *recipient,
+            category: NotificationCategory::Mention,
+            reason: if self.change == Change::DmReply {
+                "dm_reply"
+            } else {
+                "channel_mention"
+            }
+            .into(),
+            anchor_kind: "channel".into(),
+            anchor_id: self.channel.id,
+            source_kind: "channel_message".into(),
+            source_id,
+            gate_id: None,
+            title: None,
+            body: None,
+            created_at: None,
+        })
     }
 }
 

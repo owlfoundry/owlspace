@@ -59,7 +59,7 @@ pub(super) fn format_deadline(deadline: OffsetDateTime) -> Option<String> {
 }
 
 pub(crate) async fn publish_next_wake_at(
-    State(wake): State<Option<WakeCoordinator>>,
+    State(wakes): State<Vec<WakeCoordinator>>,
     request: Request,
     next: Next,
 ) -> Response {
@@ -79,7 +79,7 @@ pub(crate) async fn publish_next_wake_at(
         } else {
             tracing::warn!("Core wake deadline is outside the RFC 3339 range");
         }
-        if let Some(wake) = wake {
+        for wake in wakes {
             wake.arm_earlier(deadline);
         }
     }
@@ -92,16 +92,27 @@ pub struct WakeCoordinator(Arc<PendingWake>);
 
 #[derive(Default)]
 struct PendingWake {
+    immediate_only: bool,
     deadline: Mutex<Option<OffsetDateTime>>,
     notify: Notify,
 }
 
 impl WakeCoordinator {
+    pub(crate) fn immediate_only() -> Self {
+        Self(Arc::new(PendingWake {
+            immediate_only: true,
+            ..PendingWake::default()
+        }))
+    }
+
     /// Arm a deadline if there is no pending deadline or this deadline is earlier.
     ///
     /// # Panics
     /// Panics if the internal deadline lock is poisoned.
     pub fn arm_earlier(&self, deadline: OffsetDateTime) {
+        if self.0.immediate_only && deadline > OffsetDateTime::now_utc() {
+            return;
+        }
         let mut pending = self.0.deadline.lock().expect("wake deadline lock");
         if pending.is_none_or(|current| deadline < current) {
             *pending = Some(deadline);
@@ -109,7 +120,7 @@ impl WakeCoordinator {
         }
     }
 
-    async fn wait_for_tick(
+    pub(crate) async fn wait_for_tick(
         &self,
         max_wait: Option<Duration>,
         shutdown: &mut watch::Receiver<()>,
@@ -226,5 +237,26 @@ impl Scheduler {
                 Err(error) => tracing::warn!(%error, "Core maintenance pass failed"),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn immediate_only_drain_preserves_hot_wakes_without_arming_future_deadlines() {
+        let external = WakeCoordinator::immediate_only();
+        let internal = WakeCoordinator::default();
+        let now = OffsetDateTime::now_utc();
+        let retry = now + time::Duration::seconds(5);
+        for wake in [&external, &internal] {
+            wake.arm_earlier(retry);
+        }
+        assert_eq!(*external.0.deadline.lock().unwrap(), None);
+        assert_eq!(*internal.0.deadline.lock().unwrap(), Some(retry));
+        external.arm_earlier(now);
+        external.arm_earlier(retry);
+        assert_eq!(*external.0.deadline.lock().unwrap(), Some(now));
     }
 }
