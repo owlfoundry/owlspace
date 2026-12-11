@@ -13,6 +13,7 @@ pub mod inbox;
 pub mod jobs;
 pub mod kanban;
 pub mod migrations;
+mod presence;
 
 use std::{future::Future, pin::Pin, sync::Arc};
 
@@ -333,7 +334,7 @@ impl ServerBuilder {
         let drain_worker = jobs.drain_worker();
         state.db = Some(pool);
         let base = (config.mode == ServerMode::All).then(|| probes(state.clone()));
-        let core = build_router(state, core_api, scheduler.as_ref(), &drain_worker);
+        let core = build_router(state, core_api, scheduler.as_ref(), &drain_worker, &jobs);
         let router = base.map_or_else(
             || core.clone(),
             |base| gateway::routes(base, Some(CoreTarget::Local(core.clone())), secret, sockets),
@@ -479,13 +480,17 @@ fn build_router(
     core_routes: Router,
     scheduler: Option<&Scheduler>,
     drain: &dispatch::DrainWorker,
+    jobs: &JobRunner,
 ) -> Router {
     let router = Router::new()
         .route("/api/browser/v1/capabilities", get(browser_capabilities))
         .route("/api/machine/v1/capabilities", get(machine_capabilities))
         .with_state(state.clone())
         .merge(probes(state))
-        .merge(core_routes)
+        .merge(core_routes.layer(middleware::from_fn_with_state(
+            jobs.clone(),
+            presence::publish_committed,
+        )))
         .layer(middleware::from_fn_with_state(
             std::iter::once(drain.wake_coordinator())
                 .chain(scheduler.map(Scheduler::wake_coordinator))

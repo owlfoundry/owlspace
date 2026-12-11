@@ -54,6 +54,26 @@ pub struct MessageUpload<'a> {
 }
 
 impl Channels<'_> {
+    // An attachment-shaped request has the Workspace write ceiling even when storage or
+    // its idempotency key is unavailable. The publication transaction rechecks valid requests.
+    pub(crate) async fn require_attachment_writer(
+        &self,
+        scope: WorkspaceScope,
+        caller: Caller<'_>,
+    ) -> Result<()> {
+        let mut tx = self.auth.begin().await?;
+        self.lock_actor(
+            &mut tx,
+            scope,
+            caller,
+            WorkspaceAction::FileWrite,
+            (&[], &[]),
+            false,
+        )
+        .await?;
+        Ok(())
+    }
+
     /// Publish a message write and its staged attachments as one durable mutation.
     pub async fn write_message(
         &self,
@@ -369,6 +389,27 @@ impl ChatOwner for Owner<'_> {
         })
     }
 
+    fn authorize_before_admission_error<'a>(
+        &'a self,
+        tx: &'a mut Transaction<'_, Postgres>,
+        scope: WorkspaceScope,
+    ) -> FileFuture<'a, ()> {
+        Box::pin(async move {
+            if let Some((channel_id, _)) = self.target {
+                let (op, channel, _) = self
+                    .writer(tx, scope, channel_id)
+                    .await
+                    .map_err(file_error)?;
+                op.require_post(tx, &channel).await.map_err(file_error)?;
+                if let Some(edit) = self.edit {
+                    op.authorize_mentions(&channel, &edit.content)
+                        .map_err(file_error)?;
+                }
+            }
+            Ok(())
+        })
+    }
+
     fn check_attach<'a>(
         &'a self,
         tx: &'a mut Transaction<'_, Postgres>,
@@ -490,6 +531,9 @@ impl ChatOwner for Owner<'_> {
             let (op, channel, can_read) = self
                 .writer(tx, scope, edit.channel_id)
                 .await
+                .map_err(file_error)?;
+            op.require_post(tx, &channel).await.map_err(file_error)?;
+            op.authorize_mentions(&channel, &edit.content)
                 .map_err(file_error)?;
             let Some(id) = request(scope, actor, edit)?
                 .replay(tx)

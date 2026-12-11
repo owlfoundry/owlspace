@@ -1137,3 +1137,4 @@ async fn ambient_requires_current_feedback_authority_and_survives_work_entering_
 mod gateway_http;
 mod http;
 mod lifecycle;
+mod retry;

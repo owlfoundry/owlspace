@@ -39,13 +39,17 @@ One permission evaluator governs both Member and Agent principals, while Group-t
 
 [Card organization](04-kanban-state-machine-and-handoffs.md#card-organization) relates work across Boards within a Workspace. Saved Views select and present that work under current Workspace authority. An account can own a personal Saved View without owning a local Member identity. Local projects remain Machine-directory routing metadata.
 
-## Channels and Agent DMs
+## Channels and direct messages
 
 A Channel is a flat, ordered message log in one Workspace. `public` Channels provide Workspace-wide discussion; `private` Channels limit participation through [Channel authority](03-identity-permissions-and-privacy.md#channel-and-dm-authority). Workspace creation atomically creates one built-in `#general` (`is_default = true`), which remains public and cannot be archived or deleted. Other public Channels can become private. Private Channels cannot become public. Archived Channels retain readable history under current authority and reject posting.
 
 A `dm` Channel is the canonical conversation between one human `dm_user_account_id` and one Workspace Agent `dm_agent_id`. Create it lazily on the first authorized open or send. The Workspace and participants are immutable. Deleting the Agent, detaching its Machine, or revoking a governing grant preserves the timeline; participants with current read authority can read retained history when exchange is disabled.
 
-A DM owner can start a new context. A Channel manager can also reset a public or private Channel. Reset advances `thread_epoch` and inserts a divider in the existing timeline atomically. It preserves prior history and human read cursors. The [executor binding](07-daemon-and-agent-integrations.md#native-thread-bindings) uses the epoch to choose a fresh native thread.
+Channel and Agent DM delivery activity is a read projection of the underlying attention reservations and live claims. Public and private Channels and Agent DMs support [human retry](05-event-bus-wakeup-and-loop-guard.md#human-retry) as a new reservation.
+
+A `human_dm` Channel is the canonical conversation between two distinct human accounts in one Workspace. Its participants are immutable, and it uses a single timeline without context resets. [Human DM authority](03-identity-permissions-and-privacy.md#channel-and-dm-authority) separates exchange eligibility from retained-history access.
+
+An Agent DM owner can start a new context. A Channel manager can also reset a public or private Channel. Reset advances `thread_epoch` and inserts a divider in the existing timeline atomically. It preserves prior history and human read cursors. The [executor binding](07-daemon-and-agent-integrations.md#native-thread-bindings) uses the epoch to choose a fresh native thread.
 
 Messages have a stable position within the Channel. The human chat read cursor advances monotonically to a message the caller has read; edits retain the original position. New messages beyond the cursor drive sidebar unread indicators, with an `@` badge for human mentions in unread Channel messages. [Inbox attention state](05-event-bus-wakeup-and-loop-guard.md#native-inbox) is separate: it can surface a newly edited mention behind the chat cursor, and marking an Inbox notice Done leaves the chat cursor unchanged.
 

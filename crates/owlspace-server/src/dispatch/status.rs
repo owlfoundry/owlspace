@@ -82,16 +82,11 @@ impl Dispatch {
             .workspace_admission(&mut tx, reader, scope)
             .await?;
         admission.authorize(reader.account_id, WorkspaceAction::Read)?;
-        let (machine,managed,available):(Uuid,bool,bool)=sqlx::query_as("SELECT a.machine_id,m.kind='managed_service',
-            a.removed_at IS NULL AND b.detached_at IS NULL AND EXISTS(SELECT 1 FROM agent_credentials c
-                WHERE (c.organization_id,c.workspace_id,c.agent_id,c.credential_version)=(a.organization_id,a.workspace_id,a.id,a.credential_version)
-                AND c.revoked_at IS NULL) FROM agents a JOIN machines m ON (m.organization_id,m.id)=(a.organization_id,a.machine_id)
+        let (machine, managed) = sqlx::query_as("SELECT a.machine_id,m.kind='managed_service'
+            FROM agents a JOIN machines m ON (m.organization_id,m.id)=(a.organization_id,a.machine_id)
             JOIN workspace_machines b ON (b.organization_id,b.workspace_id,b.machine_id)=(a.organization_id,a.workspace_id,a.machine_id)
-            WHERE (a.organization_id,a.workspace_id,a.id)=($1,$2,$3)")
+            WHERE (a.organization_id,a.workspace_id,a.id)=($1,$2,$3) AND a.removed_at IS NULL AND b.detached_at IS NULL")
             .bind(scope.organization_id).bind(scope.workspace_id).bind(agent).fetch_optional(&mut *tx).await?.ok_or(DeliveryError::NotFound)?;
-        if !available {
-            return Ok(AgentPresence::Offline);
-        }
         let reader = crate::channels::Reader::human(reader.account_id, admission);
         let snapshot = binding_presence(&mut tx, scope, reader, machine, managed, &[agent]).await?;
         tx.commit().await?;
@@ -123,7 +118,7 @@ impl PresenceSnapshot {
                     if self.online {
                         self.online_presence(agent)
                     } else {
-                        AgentPresence::Unknown
+                        AgentPresence::Offline
                     }
                 } else if let Some(e) = executor {
                     let check = e.check_availability(ExecutionTarget {
@@ -135,9 +130,12 @@ impl PresenceSnapshot {
                         Ok(Availability::Unavailable(UnavailableReason::Offline)) => {
                             AgentPresence::Offline
                         }
-                        Ok(Availability::Available | Availability::Unavailable(_)) => {
-                            self.online_presence(agent)
-                        }
+                        Ok(
+                            Availability::Available
+                            | Availability::Unavailable(
+                                UnavailableReason::Capacity | UnavailableReason::Draining,
+                            ),
+                        ) => self.online_presence(agent),
                         Err(_) => AgentPresence::Unknown,
                     }
                 } else {
@@ -168,8 +166,20 @@ pub(crate) async fn binding_presence(
     managed: bool,
     agents: &[Uuid],
 ) -> Result<PresenceSnapshot> {
-    let online =
-        !managed && !agents.is_empty() && store::carrier(tx, scope, machine).await?.is_some();
+    let online = if !managed && !agents.is_empty() {
+        sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM ws_connections
+            WHERE (organization_id,workspace_id,machine_id)=($1,$2,$3)
+            AND kind='machine' AND state='open' AND kick_requested_at IS NULL)",
+        )
+        .bind(scope.organization_id)
+        .bind(scope.workspace_id)
+        .bind(machine)
+        .fetch_one(&mut **tx)
+        .await?
+    } else {
+        false
+    };
     let busy = if online || managed {
         busy_agents(tx, scope, reader, agents)
             .await?
@@ -197,6 +207,64 @@ async fn busy_agents(
         AND d.state='claimed' AND d.lease_until>statement_timestamp()
         AND (d.card_id IS NOT NULL OR (ch.archived_at IS NULL AND ch.thread_epoch=d.thread_epoch AND {acl}))")))
         .bind(scope.organization_id).bind(scope.workspace_id).bind(agents).bind(reader.id).bind(reader.kind).fetch_all(db).await
+}
+
+#[derive(sqlx::FromRow)]
+pub(crate) struct ChannelActivity {
+    pub agent_id: Uuid,
+    pub delivery_id: Uuid,
+    pub live: bool,
+    pub reason: Option<String>,
+    pub updated_at: OffsetDateTime,
+}
+
+pub(crate) fn retryable_reason(reason: Option<&str>) -> bool {
+    matches!(
+        reason,
+        Some(
+            "execution_lease_expired"
+                | "claim_deadline_expired"
+                | "delivery_deadline_expired"
+                | "executor_failed"
+        )
+    )
+}
+
+/// Project one activity per Agent, for a Channel already admitted in this snapshot.
+pub(crate) async fn channel_activities(
+    db: &mut PgConnection,
+    scope: WorkspaceScope,
+    channel: Uuid,
+    epoch: i64,
+) -> std::result::Result<Vec<ChannelActivity>, sqlx::Error> {
+    sqlx::query_as("WITH candidates AS (
+        SELECT d.id,d.target_agent_id,d.state,d.reason,d.reserved_at,d.updated_at,d.failure_channel_seq,
+            COALESCE(CASE d.state
+            WHEN 'pending' THEN (CASE WHEN d.first_offered_at IS NOT NULL THEN d.first_offered_at
+                WHEN d.attempt_generation > 0 THEN d.updated_at ELSE d.reserved_at END)
+                + interval '5 minutes' > statement_timestamp()
+            WHEN 'offered' THEN d.claim_by>statement_timestamp()
+            WHEN 'receipted' THEN d.claim_by>statement_timestamp()
+            WHEN 'claimed' THEN d.lease_until>statement_timestamp()
+            WHEN 'parked' THEN EXISTS (SELECT 1 FROM deliveries b
+                WHERE (b.organization_id,b.workspace_id,b.id,b.claim_generation)=
+                    (d.organization_id,d.workspace_id,d.parked_blocker_delivery_id,d.parked_blocker_claim_generation)
+                AND b.state='claimed' AND b.lease_until>statement_timestamp())
+            ELSE false END,false) AS is_live
+        FROM deliveries d WHERE (d.organization_id,d.workspace_id,d.channel_id,d.thread_epoch)=($1,$2,$3,$4)
+    ), selected AS (
+        SELECT DISTINCT ON(target_agent_id) * FROM candidates
+        ORDER BY target_agent_id, is_live DESC, reserved_at DESC, id DESC
+    )
+    SELECT d.target_agent_id AS agent_id,d.id AS delivery_id,d.is_live AS live,
+        CASE WHEN NOT d.is_live AND d.reason IN ('execution_lease_expired','claim_deadline_expired',
+            'delivery_deadline_expired','executor_failed','executor_refused') THEN d.reason END AS reason,d.updated_at
+    FROM selected d WHERE d.is_live OR (d.state='failed' AND NOT EXISTS (
+        SELECT 1 FROM channel_messages m WHERE (m.organization_id,m.workspace_id,m.channel_id,m.thread_epoch)=($1,$2,$3,$4)
+            AND m.entry_kind='message' AND CASE WHEN d.failure_channel_seq IS NULL THEN m.created_at>d.updated_at
+                ELSE m.seq>d.failure_channel_seq END
+    )) ORDER BY d.target_agent_id")
+        .bind(scope.organization_id).bind(scope.workspace_id).bind(channel).bind(epoch).fetch_all(db).await
 }
 
 /// Projects tasks for Cards already admitted by the caller's read snapshot.

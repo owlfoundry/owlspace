@@ -75,7 +75,9 @@ macro_rules! routes {
         }
 
         read!(list_channels, "/channels", (), [dto::ChannelSummary]);
-        read!(get_channel, "/channels/{channel}", (("channel" = Uuid, Path)), dto::ChannelSnapshot);
+        endpoint!(get_channel, get "/channels/{channel}", ($($read)*), (("channel" = Uuid, Path)),
+            ((status = 200, body = dto::ChannelSnapshot, description = "Authorized Channel detail and current Agent activity" $(, headers($($cursor)*))?),
+             (status = "default", body = AuthFailure)));
         read!(list_channel_messages, "/channels/{channel}/messages", (("channel" = Uuid, Path),
             ("after_seq" = Option<i64>, Query, minimum = 0), ("limit" = Option<i64>, Query, minimum = 1, maximum = 100)), dto::ChannelHistory);
         write!(create_channel_message, post "/channels/{channel}/messages", (("channel" = Uuid, Path),
@@ -117,6 +119,7 @@ pub(crate) mod browser {
             advance_channel_read_cursor,
             reset_channel_thread,
             open_agent_dm,
+            open_human_dm,
             get_channel_creation_policy,
             set_channel_creation_policy
         ],
@@ -146,6 +149,8 @@ pub(crate) mod browser {
         ((status = 200, body = dto::MessageMutation), (status = 409, body = ThreadEpochConflict), (status = "default", body = AuthFailure)), request_body (content = dto::ExpectedThreadEpoch));
     browser_write!(open_agent_dm, put "/agent-dms/{agent}", (("agent" = Uuid, Path)),
         ((status = 200, body = dto::Channel), (status = "default", body = AuthFailure)));
+    browser_write!(open_human_dm, put "/human-dms/{account}", (("account" = Uuid, Path)),
+        ((status = 200, body = dto::ChannelSnapshot), (status = "default", body = AuthFailure)));
     read!(
         get_channel_creation_policy,
         "/channel-creation-policy",

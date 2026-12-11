@@ -1,6 +1,7 @@
 mod attachments_http;
 mod gateway_http;
 pub(super) mod http;
+mod phase_a;
 
 use std::{
     future::Future,

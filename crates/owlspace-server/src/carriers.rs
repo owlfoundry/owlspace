@@ -5,6 +5,8 @@ use sqlx::PgConnection;
 use time::OffsetDateTime;
 use uuid::Uuid;
 
+use crate::presence;
+
 #[derive(sqlx::FromRow)]
 pub(crate) struct CarrierRow {
     pub(crate) organization_id: Uuid,
@@ -45,13 +47,16 @@ pub(crate) async fn kick_browser(
     session: Option<Uuid>,
     organization: Option<Uuid>,
     workspace: Option<Uuid>,
-) -> Result<(), sqlx::Error> {
+) -> Result<presence::Changes, sqlx::Error> {
+    let keys = presence::account_keys(db, account, session, organization, workspace, false).await?;
+    presence::lock_workspaces(db, &keys).await?;
+    let before = presence::Before::capture(db, keys).await?;
     sqlx::query("UPDATE ws_connections SET kick_requested_at = statement_timestamp(), kick_retry_at = statement_timestamp()
         WHERE kind = 'browser' AND kick_requested_at IS NULL AND account_id = $1
         AND ($2::uuid IS NULL OR bff_session_id = $2) AND ($3::uuid IS NULL OR organization_id = $3)
         AND ($4::uuid IS NULL OR workspace_id = $4)")
-        .bind(account).bind(session).bind(organization).bind(workspace).execute(db).await?;
-    Ok(())
+        .bind(account).bind(session).bind(organization).bind(workspace).execute(&mut *db).await?;
+    before.changes(db).await
 }
 
 pub(crate) async fn kick_machine(

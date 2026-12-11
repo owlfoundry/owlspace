@@ -23,7 +23,7 @@ use crate::{
     config::SecretValue,
     dispatch::{AttemptFence, AttentionBlocker, CarrierFence, DeliveryError, Refusal},
     jobs::{JobRunner, private_routes},
-    record_next_wake_at,
+    presence, record_next_wake_at,
 };
 
 #[derive(Clone)]
@@ -212,16 +212,17 @@ impl CoreWs {
                 None,
             ));
         };
-        if input.event == WsEvent::WsClosed {
-            sqlx::query("DELETE FROM ws_connections WHERE (organization_id, workspace_id, connection_epoch) = ($1, $2, $3)")
-                .bind(row.organization_id).bind(workspace).bind(row.connection_epoch).execute(&mut *tx).await?;
-            tx.commit().await?;
-            return Ok((StatusCode::NO_CONTENT, None));
-        }
         let scope = WorkspaceScope {
             organization_id: row.organization_id,
             workspace_id: workspace,
         };
+        let key = row
+            .account_id
+            .map(|account| presence::Key::new(scope, account));
+        if input.event == WsEvent::WsClosed {
+            Self::close(tx, scope, row.connection_epoch, key).await?;
+            return Ok((StatusCode::NO_CONTENT, None));
+        }
         self.recheck(&mut tx, scope, &row).await?;
         let Some(row) = self
             .lookup(&mut tx, workspace, row.connection_epoch, true)
@@ -231,6 +232,7 @@ impl CoreWs {
             return Ok((StatusCode::GONE, None));
         };
         let mut wake = None;
+        let mut before = presence::Before::default();
         match input.event {
             WsEvent::WsOpen if row.state == "open" => (),
             WsEvent::WsOpen => {
@@ -262,6 +264,9 @@ impl CoreWs {
                         wake = Some(now);
                     }
                 }
+                if let Some(key) = key {
+                    before = presence::Before::capture(&mut tx, vec![key]).await?;
+                }
                 sqlx::query("UPDATE ws_connections SET state = 'open' WHERE (organization_id, workspace_id, connection_epoch) = ($1, $2, $3)")
                     .bind(scope.organization_id).bind(workspace).bind(row.connection_epoch).execute(&mut *tx).await?;
             }
@@ -285,8 +290,27 @@ impl CoreWs {
             }
             WsEvent::WsClosed => unreachable!("handled before checking live authority"),
         }
-        tx.commit().await?;
+        before.changes(&mut tx).await?.commit(tx).await?;
         Ok((StatusCode::NO_CONTENT, wake))
+    }
+
+    async fn close(
+        mut tx: Transaction<'_, Postgres>,
+        scope: WorkspaceScope,
+        epoch: i64,
+        key: Option<presence::Key>,
+    ) -> Result<()> {
+        let before = if let Some(key) = key {
+            lock_accounts(&mut tx, &[key.account]).await?;
+            lock_workspace(&mut tx, scope).await?;
+            presence::Before::capture(&mut tx, vec![key]).await?
+        } else {
+            presence::Before::default()
+        };
+        sqlx::query("DELETE FROM ws_connections WHERE (organization_id, workspace_id, connection_epoch) = ($1, $2, $3)")
+                .bind(scope.organization_id).bind(scope.workspace_id).bind(epoch).execute(&mut *tx).await?;
+        before.changes(&mut tx).await?.commit(tx).await?;
+        Ok(())
     }
 
     async fn delivery_event(

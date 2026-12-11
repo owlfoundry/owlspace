@@ -266,7 +266,7 @@ impl AuthService {
         if active {
             crate::authority::revoke_agents(&mut tx, scope, &[agent_id]).await?;
         }
-        let mut wake = None;
+        let mut wake = active.then(OffsetDateTime::now_utc);
         if remove {
             crate::authority::mark_agents_removed(&mut tx, scope, &[agent_id]).await?;
             if sqlx::query("UPDATE workspace_machines SET default_agent_id = NULL

@@ -51,10 +51,10 @@ endpoint!(set_default_agent, put "/api/browser/v1/organizations/{org}/workspaces
     request_body (content = DefaultAgentSelection),
     params(("org" = Uuid, Path), ("workspace" = Uuid, Path), ("machine" = Uuid, Path)),
     security(("browser_session" = [], "origin" = [], "csrf" = [])));
-json_endpoint!(list_agents, get "/api/browser/v1/organizations/{org}/workspaces/{workspace}/machines/{machine}/agents", 200 "Workspace Machine Agents with reader-scoped presence" => [AgentRegistration],
+json_endpoint!(list_agents, get "/api/browser/v1/organizations/{org}/workspaces/{workspace}/machines/{machine}/agents", 200 "Workspace Machine Agents with reader-scoped transport presence and eligibility" => [AgentRegistration],
     params(("org" = Uuid, Path), ("workspace" = Uuid, Path), ("machine" = Uuid, Path)),
     security(("browser_session" = [])));
-json_endpoint!(get_agent, get "/api/browser/v1/organizations/{org}/workspaces/{workspace}/machines/{machine}/agents/{agent}", 200 "Workspace Machine Agent with reader-scoped presence" => AgentRegistration,
+json_endpoint!(get_agent, get "/api/browser/v1/organizations/{org}/workspaces/{workspace}/machines/{machine}/agents/{agent}", 200 "Workspace Machine Agent with reader-scoped transport presence and eligibility" => AgentRegistration,
     params(("org" = Uuid, Path), ("workspace" = Uuid, Path), ("machine" = Uuid, Path), ("agent" = Uuid, Path)),
     security(("browser_session" = [])));
 json_endpoint!(register_agent, post "/api/browser/v1/organizations/{org}/workspaces/{workspace}/machines/{machine}/agents", 201 "Agent registered and credential shown once; fresh step-up required" => AgentCredentialIssued,

@@ -12,17 +12,18 @@ use owlspace_types::{
         WsCarrier,
     },
 };
-use sqlx::PgPool;
+use sqlx::{PgConnection, PgPool};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
-use super::DueJobOutcome;
+use super::{DueJobOutcome, JobRunner};
 use crate::{
-    auth::{AuthError, AuthService},
-    authority::WorkspaceScope,
+    auth::{AuthError, AuthService, ISOLATION},
+    authority::{WorkspaceScope, lock_accounts},
     carriers::CarrierRow,
     config::SecretValue,
     gateway::Sockets,
+    presence,
 };
 
 pub(crate) const LOCAL_GATEWAY_URL: &str = "in-process";
@@ -209,16 +210,11 @@ impl GatewayClient {
 pub(super) async fn run(
     pool: &PgPool,
     gateway: &GatewayClient,
+    jobs: &JobRunner,
     max: u32,
 ) -> Result<DueJobOutcome, sqlx::Error> {
     let batch = i64::from(max);
-    let promoted = sqlx::query("WITH expired AS (SELECT connection_epoch FROM ws_connections
-        WHERE kick_requested_at IS NULL AND ((state = 'pending' AND pending_expires_at <= statement_timestamp())
-            OR authority_expires_at <= statement_timestamp())
-        ORDER BY LEAST(CASE WHEN state = 'pending' THEN pending_expires_at END, authority_expires_at), connection_epoch
-        LIMIT $1 FOR UPDATE SKIP LOCKED)
-        UPDATE ws_connections c SET kick_requested_at = statement_timestamp(), kick_retry_at = statement_timestamp()
-        FROM expired WHERE c.connection_epoch = expired.connection_epoch").bind(batch).execute(pool).await?.rows_affected();
+    let promoted = promote_expirations(pool, jobs, max).await?;
     let kicks: Vec<CarrierRow> = sqlx::query_as("WITH due AS (SELECT connection_epoch FROM ws_connections
         WHERE kick_requested_at IS NOT NULL AND COALESCE(kick_lease_until, kick_retry_at) <= statement_timestamp()
         ORDER BY COALESCE(kick_lease_until, kick_retry_at), connection_epoch LIMIT $1 FOR UPDATE SKIP LOCKED)
@@ -254,6 +250,109 @@ pub(super) async fn run(
     })
 }
 
+#[derive(sqlx::FromRow)]
+struct ExpiringCarrier {
+    organization_id: Uuid,
+    workspace_id: Uuid,
+    account_id: Option<Uuid>,
+    connection_epoch: i64,
+    expires_at: OffsetDateTime,
+}
+
+async fn promote_expirations(pool: &PgPool, jobs: &JobRunner, max: u32) -> sqlx::Result<u64> {
+    let mut cursor = (None, 0);
+    // Amortize candidate scans even when the caller asks to promote only one carrier.
+    let scan_size = i64::from(max.max(32));
+    let mut promoted = 0;
+    let mut changes = presence::Changes::default();
+    while promoted < max {
+        let candidates: Vec<ExpiringCarrier> = sqlx::query_as("SELECT * FROM (
+            SELECT organization_id, workspace_id, account_id, connection_epoch,
+                LEAST(CASE WHEN state = 'pending' THEN pending_expires_at END, authority_expires_at) AS expires_at
+            FROM ws_connections WHERE kick_requested_at IS NULL
+                AND ((state = 'pending' AND pending_expires_at <= statement_timestamp())
+                    OR authority_expires_at <= statement_timestamp())
+        ) due WHERE $1::timestamptz IS NULL OR (expires_at, connection_epoch) > ($1, $2)
+        ORDER BY expires_at, connection_epoch LIMIT $3")
+            .bind(cursor.0).bind(cursor.1).bind(scan_size).fetch_all(pool).await?;
+        if candidates.is_empty() {
+            break;
+        }
+        for row in candidates {
+            cursor = (Some(row.expires_at), row.connection_epoch);
+            if let Some(transition) = promote_expiration(pool, row).await? {
+                changes.extend(transition);
+                promoted += 1;
+                if promoted == max {
+                    break;
+                }
+            }
+        }
+    }
+    changes.publish(jobs).await;
+    Ok(u64::from(promoted))
+}
+
+async fn promote_expiration(
+    pool: &PgPool,
+    row: ExpiringCarrier,
+) -> sqlx::Result<Option<presence::Changes>> {
+    let mut tx = pool.begin_with(ISOLATION).await?;
+    let before = if let Some(account) = row.account_id {
+        let key = presence::Key {
+            organization_id: row.organization_id,
+            workspace_id: row.workspace_id,
+            account,
+        };
+        if let Err(error) = lock_expiration_authority(&mut tx, key).await {
+            if error
+                .as_database_error()
+                .and_then(sqlx::error::DatabaseError::code)
+                .as_deref()
+                == Some("55P03")
+            {
+                tx.rollback().await?;
+                return Ok(None);
+            }
+            return Err(error);
+        }
+        presence::Before::capture(&mut tx, vec![key]).await?
+    } else {
+        presence::Before::default()
+    };
+    let count = sqlx::query("WITH due AS (SELECT connection_epoch FROM ws_connections
+        WHERE connection_epoch = $1 AND kick_requested_at IS NULL
+          AND ((state = 'pending' AND pending_expires_at <= statement_timestamp()) OR authority_expires_at <= statement_timestamp())
+        FOR UPDATE SKIP LOCKED)
+        UPDATE ws_connections c SET kick_requested_at = statement_timestamp(), kick_retry_at = statement_timestamp()
+        FROM due WHERE c.connection_epoch = due.connection_epoch")
+        .bind(row.connection_epoch).execute(&mut *tx).await?.rows_affected();
+    if count == 0 {
+        tx.rollback().await?;
+        return Ok(None);
+    }
+    let transition = before.changes(&mut tx).await?;
+    tx.commit().await?;
+    Ok(Some(transition))
+}
+
+async fn lock_expiration_authority(db: &mut PgConnection, key: presence::Key) -> sqlx::Result<()> {
+    // Use the same account → Workspace → carrier order and lock strengths as foreground
+    // presence writes without waiting on an authority row held by another transaction.
+    sqlx::query("SELECT id FROM accounts WHERE id = $1 FOR NO KEY UPDATE NOWAIT")
+        .bind(key.account)
+        .execute(&mut *db)
+        .await?;
+    sqlx::query(
+        "SELECT id FROM workspaces WHERE (organization_id, id) = ($1, $2) FOR UPDATE NOWAIT",
+    )
+    .bind(key.organization_id)
+    .bind(key.workspace_id)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
 async fn finish(
     attempts: impl futures_util::Stream<Item = Result<(), sqlx::Error>>,
 ) -> Result<(), sqlx::Error> {
@@ -275,8 +374,23 @@ async fn settle_kick(
             WHERE (organization_id, workspace_id, connection_epoch, kick_lease_until) = ($1, $2, $3, $4)")
             .bind(row.organization_id).bind(row.workspace_id).bind(row.connection_epoch).bind(row.kick_lease_until).execute(pool).await?;
     } else {
+        let mut tx = pool.begin().await?;
+        if let Some(account_id) = row.account_id {
+            lock_accounts(&mut tx, &[account_id]).await?;
+            presence::lock_workspaces(
+                &mut tx,
+                &[presence::Key {
+                    organization_id: row.organization_id,
+                    workspace_id: row.workspace_id,
+                    account: account_id,
+                }],
+            )
+            .await?;
+        }
+        // A leased kick is already outside the online set; reaping cannot publish a second edge.
         sqlx::query("DELETE FROM ws_connections WHERE (organization_id, workspace_id, connection_epoch, kick_lease_until) = ($1, $2, $3, $4)")
-            .bind(row.organization_id).bind(row.workspace_id).bind(row.connection_epoch).bind(row.kick_lease_until).execute(pool).await?;
+            .bind(row.organization_id).bind(row.workspace_id).bind(row.connection_epoch).bind(row.kick_lease_until).execute(&mut *tx).await?;
+        tx.commit().await?;
     }
     Ok(())
 }

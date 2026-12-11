@@ -28,6 +28,10 @@ impl Reader {
         Self { id, kind: "agent" }
     }
 
+    pub(super) fn is_viewer(self) -> bool {
+        self.kind == "viewer"
+    }
+
     pub(super) fn is_admin(self) -> bool {
         self.kind == "admin"
     }
@@ -61,7 +65,9 @@ pub(crate) fn read_sql(channel: &str, id: &str, kind: &str) -> String {
                 OR ({kind}::text <> 'agent' AND cm.account_id = {id}::uuid)))))
         OR ({channel}.kind = 'dm' AND (
             ({kind}::text IN ('admin', 'human') AND {channel}.dm_user_account_id = {id}::uuid)
-            OR ({kind}::text = 'agent' AND {channel}.dm_agent_id = {id}::uuid))))"
+            OR ({kind}::text = 'agent' AND {channel}.dm_agent_id = {id}::uuid)))
+        OR ({channel}.kind = 'human_dm' AND {kind}::text IN ('admin', 'human', 'viewer')
+            AND {id}::uuid IN ({channel}.human_low_account_id, {channel}.human_high_account_id)))"
     )
 }
 

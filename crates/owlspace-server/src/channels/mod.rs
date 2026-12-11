@@ -65,6 +65,7 @@ pub enum Kind {
     Public,
     Private,
     Dm,
+    HumanDm,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, sqlx::Type)]
@@ -79,6 +80,7 @@ pub enum CreationPolicy {
 pub enum PostingPolicy {
     #[default]
     AllMembers,
+    WritersOnly,
     ManagersOnly,
 }
 
@@ -111,6 +113,8 @@ pub struct Channel {
     pub loop_guard_hard_stop_override: Option<i32>,
     pub dm_user_account_id: Option<Uuid>,
     pub dm_agent_id: Option<Uuid>,
+    pub human_low_account_id: Option<Uuid>,
+    pub human_high_account_id: Option<Uuid>,
     pub archived_at: Option<OffsetDateTime>,
     pub created_at: OffsetDateTime,
     pub updated_at: OffsetDateTime,
@@ -290,6 +294,7 @@ pub struct ChannelDelta<'a> {
     pub message: Option<&'a Message>,
     pub new_agent_mentions: &'a [Uuid],
     pub actor: Participant,
+    pub viewer: bool,
     pub authorizer: crate::authority::Authorizer,
     pub can_read: bool,
 }
@@ -325,7 +330,7 @@ impl Committed {
         if self
             .channel
             .as_ref()
-            .is_some_and(|channel| channel.kind != Kind::Dm)
+            .is_some_and(|channel| matches!(channel.kind, Kind::Public | Kind::Private))
         {
             self.effective_loop_guard = Some(
                 crate::dispatch::effective_guard(tx, self.scope, None, Some(self.channel_id))
@@ -415,6 +420,64 @@ impl<'a> Channels<'a> {
         agent_id: Uuid,
     ) -> Result<Committed> {
         self.open_or_send_dm(scope, caller, agent_id, None).await
+    }
+
+    /// Open the canonical private conversation between two rostered humans.
+    pub(crate) async fn open_human_dm(
+        &self,
+        scope: WorkspaceScope,
+        session: &VerifiedSession,
+        peer: Uuid,
+    ) -> Result<Committed> {
+        let account = session.account_id();
+        if peer == account {
+            return Err(ChannelError::Invalid("cannot open a DM with yourself"));
+        }
+        let (low, high) = (account.min(peer), account.max(peer));
+        let mut tx = self.auth.begin().await?;
+        lock_accounts(&mut tx, &[low, high]).await?;
+        let quota = self
+            .auth
+            .authority()
+            .check_write_access(&mut tx, scope.organization_id)
+            .await;
+        lock_workspace(&mut tx, scope).await?;
+        let caller = Caller::Session(session);
+        let actor = self
+            .resolve(&mut tx, scope, caller, WorkspaceAction::Read)
+            .await?;
+        if !self.rostered(&mut tx, scope, account).await? {
+            return Err(AuthorityError::Denied.into());
+        }
+        let existing = management::find_human_dm(&mut tx, scope, low, high).await?;
+        if !self.rostered(&mut tx, scope, peer).await? {
+            return Err(if existing.is_some() {
+                AuthorityError::Denied.into()
+            } else {
+                ChannelError::NotFound
+            });
+        }
+        quota?;
+        let result = if let Some(channel) = existing {
+            Committed {
+                channel_id: channel.id,
+                message_id: None,
+                revision: channel.revision,
+                channel: Some(channel),
+                effective_loop_guard: None,
+                message: None,
+                scope,
+                changed: false,
+                inbox: Vec::new(),
+                next_wake_at: None,
+            }
+        } else {
+            let channel = management::create_human_dm(&mut tx, scope, low, high).await?;
+            self.project(&mut tx, scope, actor, Mutation::channel(channel), true)
+                .await?
+        };
+        tx.commit().await?;
+        Ok(result)
     }
 
     /// Send to the canonical DM, creating it atomically with the first message if needed.
@@ -542,33 +605,9 @@ impl<'a> Channels<'a> {
         idempotency_key: Option<&str>,
     ) -> Result<Committed> {
         let mut tx = self.auth.begin().await?;
-        let (mut accounts, mut agents) =
-            management::dm_participants(&mut tx, scope, channel_id).await?;
-        match &command {
-            Command::SetMember {
-                participant: Participant::Human(id),
-                ..
-            } => accounts.push(*id),
-            Command::SetMember {
-                participant: Participant::Agent(id),
-                ..
-            } => agents.push(*id),
-            Command::Append { content, .. } | Command::Edit { content, .. } => {
-                accounts.extend(&content.mentioned_account_ids);
-                agents.extend(&content.mentioned_agent_ids);
-            }
-            _ => {}
-        }
         let delete = command.is_delete();
-        let actor = self
-            .lock_actor(
-                &mut tx,
-                scope,
-                caller,
-                WorkspaceAction::Write,
-                (&accounts, &agents),
-                !delete,
-            )
+        let (actor, quota) = self
+            .lock_command(&mut tx, scope, caller, channel_id, &command)
             .await?;
         let (channel, can_read) = self
             .mutation_channel(
@@ -589,6 +628,10 @@ impl<'a> Channels<'a> {
             caller,
             actor,
         };
+        op.authorize_command(&mut tx, &channel, &command).await?;
+        if !delete || actor.is_viewer() {
+            quota?;
+        }
         let request = if let Some(key) = idempotency_key {
             let (target, content) = command.message_input().ok_or(ChannelError::Invalid(
                 "idempotency requires a message write",
@@ -856,6 +899,7 @@ impl<'a> Channels<'a> {
                         message: mutation.message.as_ref(),
                         new_agent_mentions: &mutation.new_agent_mentions,
                         actor: actor.participant(),
+                        viewer: actor.is_viewer(),
                         authorizer: self.auth.authority().authorizer(),
                         can_read,
                     },

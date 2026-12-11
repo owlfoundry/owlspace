@@ -21,6 +21,8 @@ use sqlx::{PgConnection, Postgres, Transaction};
 use thiserror::Error;
 use uuid::Uuid;
 
+pub use crate::presence::Changes as PresenceChanges;
+
 use records::{AuditOutcome, audit};
 
 /// Error from an authority use case. Roll back the transaction on error.
@@ -455,7 +457,7 @@ pub(crate) async fn active_account(db: &mut PgConnection, account: Uuid) -> Resu
     Ok(())
 }
 
-pub(crate) async fn lock_accounts(db: &mut PgConnection, accounts: &[Uuid]) -> Result<()> {
+pub(crate) async fn lock_accounts(db: &mut PgConnection, accounts: &[Uuid]) -> sqlx::Result<()> {
     // Serialize authority changes without blocking FK checks against the immutable account ID.
     sqlx::query("SELECT id FROM accounts WHERE id = ANY($1) ORDER BY id FOR NO KEY UPDATE")
         .bind(accounts)

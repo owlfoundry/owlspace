@@ -22,6 +22,11 @@ pub struct DispatchCardReceipt {
     pub delivery_id: Option<Uuid>,
 }
 
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct RetryChannelDeliveryReceipt {
+    pub delivery_id: Uuid,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct LoopGuardPolicy {

@@ -916,6 +916,22 @@ export interface paths {
         patch: operations["update_channel"];
         trace?: never;
     };
+    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/channels/{channel}/deliveries/{delivery}/retry": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["retry_channel_delivery"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/browser/v1/organizations/{org}/workspaces/{workspace}/channels/{channel}/loop-guard/resume": {
         parameters: {
             query?: never;
@@ -1119,6 +1135,22 @@ export interface paths {
         put: operations["grant_group_machine"];
         post?: never;
         delete: operations["remove_group_machine"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/human-dms/{account}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put: operations["open_human_dm"];
+        post?: never;
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -1388,6 +1420,22 @@ export interface paths {
             cookie?: never;
         };
         get: operations["get_project_directories"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/members": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["workspace_human_roster"];
         put?: never;
         post?: never;
         delete?: never;
@@ -1812,8 +1860,10 @@ export interface components {
         AgentRegistration: {
             /** Format: uuid */
             agent_id: string;
+            credential_active: boolean;
             delivery_purposes: components["schemas"]["DeliveryPurpose"][];
             name: string;
+            owner_can_write: boolean;
             presence: components["schemas"]["AgentPresence"];
         };
         AgentRegistrationRequest: {
@@ -2086,6 +2136,10 @@ export interface components {
             dm_user_account_id?: string | null;
             effective_loop_guard?: components["schemas"]["EffectiveLoopGuard"] | null;
             /** Format: uuid */
+            human_high_account_id?: string | null;
+            /** Format: uuid */
+            human_low_account_id?: string | null;
+            /** Format: uuid */
             id: string;
             instructions: string;
             is_default: boolean;
@@ -2106,6 +2160,18 @@ export interface components {
             /** Format: date-time */
             updated_at: string;
         };
+        ChannelAgentActivity: {
+            /** Format: uuid */
+            agent_id: string;
+            /** Format: uuid */
+            delivery_id: string;
+            reason?: string | null;
+            retryable: boolean;
+            status: components["schemas"]["ChannelAgentActivityStatus"];
+            updated_at: string;
+        };
+        /** @enum {string} */
+        ChannelAgentActivityStatus: "thinking" | "failed";
         ChannelCreationPolicy: {
             private: components["schemas"]["CreationPolicy"];
             public: components["schemas"]["CreationPolicy"];
@@ -2127,7 +2193,7 @@ export interface components {
             messages: components["schemas"]["Message"][];
         };
         /** @enum {string} */
-        ChannelKind: "public" | "private" | "dm";
+        ChannelKind: "public" | "private" | "dm" | "human_dm";
         ChannelMember: {
             /** Format: uuid */
             account_id?: string | null;
@@ -2150,6 +2216,7 @@ export interface components {
         /** @enum {string} */
         ChannelRole: "manager" | "member";
         ChannelSnapshot: components["schemas"]["Channel"] & {
+            agent_activities: components["schemas"]["ChannelAgentActivity"][];
             members: components["schemas"]["ChannelMember"][];
         };
         ChannelSummary: components["schemas"]["Channel"] & {
@@ -2519,6 +2586,8 @@ export interface components {
             /** Format: uuid */
             account_id: string;
         };
+        /** @enum {string} */
+        HumanPresence: "online" | "offline";
         InboxGroup: {
             /** Format: uuid */
             anchor_id: string;
@@ -2788,12 +2857,14 @@ export interface components {
             notification_ids: string[];
         };
         NotificationPreferences: {
+            appear_offline?: boolean;
             push_mention: boolean;
             push_needs_action: boolean;
             push_system: boolean;
             push_update: boolean;
         };
         NotificationPreferencesPatch: {
+            appear_offline?: boolean | null;
             push_mention?: boolean | null;
             push_needs_action?: boolean | null;
             push_system?: boolean | null;
@@ -2867,7 +2938,7 @@ export interface components {
             workspace_id: string;
         };
         /** @enum {string} */
-        PostingPolicy: "all_members" | "managers_only";
+        PostingPolicy: "all_members" | "writers_only" | "managers_only";
         /** @enum {string} */
         Priority: "none" | "low" | "medium" | "high" | "urgent";
         ProjectDirectories: {
@@ -2905,6 +2976,10 @@ export interface components {
         };
         RetireColumn: components["schemas"]["ColumnRevisions"] & {
             migration?: components["schemas"]["ColumnMigration"] | null;
+        };
+        RetryChannelDeliveryReceipt: {
+            /** Format: uuid */
+            delivery_id: string;
         };
         SavedView: {
             /** Format: uuid */
@@ -3200,6 +3275,17 @@ export interface components {
             /** Format: int64 */
             pruned_before_seq: number;
             snapshot_cursor: string;
+        };
+        WorkspaceHuman: {
+            /** Format: uuid */
+            account_id: string;
+            display_name: string;
+            presence: components["schemas"]["HumanPresence"];
+        };
+        WorkspaceHumanRoster: {
+            members: components["schemas"]["WorkspaceHuman"][];
+            /** Format: uuid */
+            next_cursor?: string | null;
         };
         WorkspaceMachine: {
             agents: components["schemas"]["AgentRegistration"][];
@@ -6132,6 +6218,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
+            /** @description Authorized Channel detail and current Agent activity */
             200: {
                 headers: {
                     /** @description Unfiltered, same-snapshot Browser replay cursor */
@@ -6186,6 +6273,83 @@ export interface operations {
                 };
             };
             default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    retry_channel_delivery: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+            };
+            path: {
+                channel: string;
+                delivery: string;
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Reserved or replayed Channel delivery retry */
+            202: {
+                headers: {
+                    /** @description Earliest affected durable deadline, in UTC RFC 3339 */
+                    "X-OwlSpace-Next-Wake-At"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RetryChannelDeliveryReceipt"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+            429: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -6893,6 +7057,37 @@ export interface operations {
                 content?: never;
             };
             /** @description Authentication or action failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    open_human_dm: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                account: string;
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChannelSnapshot"];
+                };
+            };
             default: {
                 headers: {
                     [name: string]: unknown;
@@ -7629,7 +7824,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Workspace Machine Agents with reader-scoped presence */
+            /** @description Workspace Machine Agents with reader-scoped transport presence and eligibility */
             200: {
                 headers: {
                     /** @description no-store */
@@ -7704,7 +7899,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Workspace Machine Agent with reader-scoped presence */
+            /** @description Workspace Machine Agent with reader-scoped transport presence and eligibility */
             200: {
                 headers: {
                     /** @description no-store */
@@ -8045,6 +8240,51 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["AuthFailure"];
                 };
+            };
+        };
+    };
+    workspace_human_roster: {
+        parameters: {
+            query?: {
+                cursor?: string;
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkspaceHumanRoster"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };

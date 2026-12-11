@@ -243,6 +243,8 @@ pub struct NotificationPreferences {
     pub push_mention: bool,
     pub push_system: bool,
     pub push_update: bool,
+    #[serde(default)]
+    pub appear_offline: bool,
 }
 
 impl Default for NotificationPreferences {
@@ -252,6 +254,7 @@ impl Default for NotificationPreferences {
             push_mention: true,
             push_system: false,
             push_update: false,
+            appear_offline: false,
         }
     }
 }
@@ -267,6 +270,28 @@ pub struct NotificationPreferencesPatch {
     pub push_system: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub push_update: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub appear_offline: Option<bool>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum HumanPresence {
+    Online,
+    Offline,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct WorkspaceHuman {
+    pub account_id: Uuid,
+    pub display_name: String,
+    pub presence: HumanPresence,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct WorkspaceHumanRoster {
+    pub members: Vec<WorkspaceHuman>,
+    pub next_cursor: Option<Uuid>,
 }
 
 /// Optional request body for `POST /internal/v1/jobs/tick` and `POST /internal/v1/jobs/maintenance`.
@@ -293,7 +318,8 @@ mod openapi_paths {
         CapabilitiesResponse, HealthResponse, InboxNoticesResponse, InboxResponse,
         InternalJobResponse, InternalTickRequest, MachineCapabilitiesResponse,
         NotificationCategory, NotificationIdsRequest, NotificationPreferences,
-        NotificationPreferencesPatch, WorkspaceEventsResponse, auth::AuthFailure,
+        NotificationPreferencesPatch, WorkspaceEventsResponse, WorkspaceHumanRoster,
+        auth::AuthFailure,
     };
     #[utoipa::path(
         get,
@@ -373,6 +399,17 @@ mod openapi_paths {
     )]
     #[allow(dead_code)]
     fn notification_preferences() {}
+
+    #[utoipa::path(
+        get,
+        path = "/api/browser/v1/organizations/{org}/workspaces/{workspace}/members",
+        tag = "browser",
+        params(("org" = Uuid, Path), ("workspace" = Uuid, Path), ("limit" = Option<u32>, Query), ("cursor" = Option<Uuid>, Query)),
+        security(("browser_session" = [])),
+        responses((status = 200, body = WorkspaceHumanRoster), (status = 400, body = AuthFailure), (status = 401), (status = 403))
+    )]
+    #[allow(dead_code)]
+    fn workspace_human_roster() {}
 
     #[utoipa::path(
         patch,
@@ -464,6 +501,7 @@ mod openapi_paths {
         openapi_paths::workspace_events, openapi_paths::inbox, openapi_paths::inbox_notices,
         openapi_paths::inbox_read, openapi_paths::inbox_done, openapi_paths::inbox_reopen,
         openapi_paths::notification_preferences, openapi_paths::update_notification_preferences,
+        openapi_paths::workspace_human_roster,
         auth_openapi::setup, auth_openapi::setup_available, auth_openapi::setup_page_available,
         auth_openapi::local_login, auth_openapi::local_signup, auth_openapi::register_with_invite,
         auth_openapi::accept_invite, auth_openapi::read_session, auth_openapi::logout,

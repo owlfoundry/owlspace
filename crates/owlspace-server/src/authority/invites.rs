@@ -167,6 +167,20 @@ impl Authority {
         caller: HumanCaller,
         token: &str,
     ) -> Result<InviteRedemption> {
+        let (redemption, _) = self.redeem_invite_with_presence(tx, caller, token).await?;
+        Ok(redemption)
+    }
+
+    /// Redeem an invitation and return presence changes alongside the redemption.
+    ///
+    /// # Errors
+    /// Rejects invalid invites or a failed authority or database check.
+    pub async fn redeem_invite_with_presence(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        caller: HumanCaller,
+        token: &str,
+    ) -> Result<(InviteRedemption, super::PresenceChanges)> {
         let mut secret = [0_u8; 32];
         hex::decode_to_slice(token, &mut secret).map_err(|_| AuthorityError::InvalidInvite)?;
         let verifier = Sha256::digest(secret);
@@ -219,10 +233,13 @@ impl Authority {
             }
         };
         if already_granted {
-            return Ok(InviteRedemption {
-                applied: false,
-                ..redemption
-            });
+            return Ok((
+                InviteRedemption {
+                    applied: false,
+                    ..redemption
+                },
+                super::PresenceChanges::default(),
+            ));
         }
         self.quota.check_write_access(tx, org).await?;
         if org_grant > OrgRole::Viewer && planned.is_none_or(|role| role == OrgRole::Viewer) {
@@ -238,11 +255,13 @@ impl Authority {
             put_org_member(tx, org, account, role).await?;
         }
         let mut actor = AuthorizedHuman::organization(account, role);
-        if let InviteScope::Workspace(scope) = scope {
+        let changes = if let InviteScope::Workspace(scope) = scope {
             actor.principal_id = Some(put_workspace_member(tx, scope, account, invite.role).await?);
             // A new local Member replaces the tagged account's routing identity.
-            kick_workspace_browser(tx, scope, account).await?;
-        }
+            kick_workspace_browser(tx, scope, account).await?
+        } else {
+            super::PresenceChanges::default()
+        };
         audit(
             tx,
             scope,
@@ -251,7 +270,7 @@ impl Authority {
             AuditOutcome::InviteRedeemed(invite.role),
         )
         .await?;
-        Ok(redemption)
+        Ok((redemption, changes))
     }
 
     async fn invite_actor(

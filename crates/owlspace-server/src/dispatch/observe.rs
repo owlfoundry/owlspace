@@ -171,8 +171,8 @@ impl DispatchObserver {
                         anchor: card.anchor(id, Input::Work),
                         input: Input::Work,
                         target,
-                        source_kind: "card_eligibility",
-                        source_id: id,
+                        source_kind: Some("card_eligibility"),
+                        source_id: Some(id),
                         source_revision: Some(card.eligibility_generation),
                         latest_id: None,
                         latest_seq: None,
@@ -214,8 +214,8 @@ impl DispatchObserver {
                     anchor: card.anchor(id, Input::Mention),
                     input: Input::Mention,
                     target: mention.agent_id,
-                    source_kind: "card_comment",
-                    source_id: mention.comment_id,
+                    source_kind: Some("card_comment"),
+                    source_id: Some(mention.comment_id),
                     source_revision: Some(mention.comment_revision),
                     latest_id: Some(mention.comment_id),
                     latest_seq: Some(card.revision),
@@ -249,8 +249,8 @@ impl DispatchObserver {
                     anchor: card.anchor(id, Input::Ambient),
                     input: Input::Ambient,
                     target,
-                    source_kind: "card_feedback",
-                    source_id: event_id,
+                    source_kind: Some("card_feedback"),
+                    source_id: Some(event_id),
                     source_revision: None,
                     latest_id: Some(input_id),
                     latest_seq: Some(card.revision),
@@ -275,11 +275,12 @@ impl DispatchObserver {
         let mut effects = ObserverEffects::default();
         let scope = delta.scope;
         let channel = delta.channel;
+        if channel.kind == Kind::HumanDm || delta.viewer {
+            return Ok(effects);
+        }
         if matches!(delta.change, Change::Reset | Change::Channel) {
             guard::clear_disabled(tx, scope, None, Some(channel.id)).await?;
             supersede_channel(tx, scope, channel, &mut effects).await?;
-            super::route::supersede_routes(tx, scope, super::RouteChange::Channel(channel.id))
-                .await?;
         }
         let actor = match delta.actor {
             Participant::Human(account) => Initiator::Human {
@@ -290,7 +291,7 @@ impl DispatchObserver {
         };
         if matches!(actor, Initiator::Human { .. })
             && delta.change == Change::Appended
-            && channel.kind != Kind::Dm
+            && matches!(channel.kind, Kind::Public | Kind::Private)
         {
             guard::reset(tx, scope, None, Some(channel.id)).await?;
         }
@@ -313,15 +314,7 @@ impl DispatchObserver {
         if targets.is_empty() {
             return Ok(effects);
         }
-        let project: Option<Uuid> = sqlx::query_scalar(
-            "SELECT COALESCE($3,default_project_id) FROM workspaces
-             WHERE (organization_id,id)=($1,$2)",
-        )
-        .bind(scope.organization_id)
-        .bind(scope.workspace_id)
-        .bind(channel.project_id)
-        .fetch_one(&mut **tx)
-        .await?;
+        let project = super::route::channel_project(tx, scope, channel.project_id).await?;
         let anchor = Anchor::Channel {
             id: channel.id,
             epoch: channel.thread_epoch,
@@ -350,8 +343,8 @@ impl DispatchObserver {
                     anchor,
                     input,
                     target,
-                    source_kind: "channel_message",
-                    source_id: message.id,
+                    source_kind: Some("channel_message"),
+                    source_id: Some(message.id),
                     source_revision: Some(message.revision),
                     latest_id: Some(message.id),
                     latest_seq: Some(message.seq),
@@ -404,8 +397,8 @@ impl DispatchObserver {
                     anchor: card.anchor(card_id, Input::Work),
                     input: Input::Work,
                     target,
-                    source_kind: "card_dispatch",
-                    source_id: source,
+                    source_kind: Some("card_dispatch"),
+                    source_id: Some(source),
                     source_revision: None,
                     latest_id: None,
                     latest_seq: None,
@@ -503,7 +496,9 @@ async fn supersede_channel(
                 .bind(scope.organization_id).bind(scope.workspace_id).bind(channel.id).bind(channel.thread_epoch)
                 .bind(channel.archived_at.is_some()).bind(channel.kind == Kind::Private).execute(&mut **tx).await?;
     super::unpark(tx, scope).await?;
-    if changed.rows_affected() > 0 {
+    let rerouted =
+        super::route::supersede_routes(tx, scope, super::RouteChange::Channel(channel.id)).await?;
+    if changed.rows_affected() > 0 || rerouted {
         effects.wake(
             sqlx::query_scalar("SELECT clock_timestamp()")
                 .fetch_one(&mut **tx)

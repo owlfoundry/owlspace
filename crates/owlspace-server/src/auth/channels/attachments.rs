@@ -68,8 +68,14 @@ async fn create_upload(
             expected_revision,
         },
     };
-    let intent = ctx
-        .service()
+    let service = ctx.service();
+    let key = idempotency_key(&headers);
+    if key.is_err() {
+        service
+            .require_attachment_writer(ctx.scope, ctx.caller())
+            .await?;
+    }
+    let intent = service
         .create_message_upload_intent(
             &files,
             ctx.scope,
@@ -77,7 +83,7 @@ async fn create_upload(
             MessageUpload {
                 channel_id,
                 target,
-                idempotency_key: idempotency_key(&headers)?,
+                idempotency_key: key?,
                 upload: Upload {
                     operation_id: &body.operation_id,
                     content_type: &body.content_type,

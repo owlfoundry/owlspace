@@ -258,8 +258,8 @@ impl AuthService {
         let mut tx = self.begin().await?;
         lock_accounts(&mut tx, &[session.account_id]).await?;
         self.check_session(&mut tx, session, true).await?;
-        revoke_sessions(&mut tx, session.account_id, Some(session.id)).await?;
-        tx.commit().await?;
+        let changes = revoke_sessions(&mut tx, session.account_id, Some(session.id)).await?;
+        changes.commit(tx).await?;
         Ok(())
     }
 }
@@ -268,28 +268,31 @@ pub(super) async fn revoke_sessions(
     db: &mut PgConnection,
     account: Uuid,
     session: Option<Uuid>,
-) -> Result<()> {
+) -> Result<crate::presence::Changes> {
+    let changes = crate::carriers::kick_browser(db, account, session, None, None).await?;
     sqlx::query("UPDATE bff_sessions SET revoked_at = clock_timestamp(), provider_tokens = NULL,
         provider_access_expires_at = NULL, refresh_claim = NULL, refresh_deadline = NULL WHERE account_id = $1 AND revoked_at IS NULL
         AND ($2::uuid IS NULL OR id = $2)")
         .bind(account).bind(session).execute(&mut *db).await?;
-    crate::carriers::kick_browser(db, account, session, None, None).await?;
-    Ok(())
+    Ok(changes)
 }
 
 // The caller holds the account lock across credential revocation and carrier kick marking.
-pub(super) async fn disable_account(db: &mut PgConnection, account: Uuid) -> Result<()> {
+pub(super) async fn disable_account(
+    db: &mut PgConnection,
+    account: Uuid,
+) -> Result<crate::presence::Changes> {
     sqlx::query("UPDATE accounts SET status = 'disabled' WHERE id = $1")
         .bind(account)
         .execute(&mut *db)
         .await?;
-    revoke_sessions(db, account, None).await?;
+    let changes = revoke_sessions(db, account, None).await?;
     crate::carriers::kick_owned_machines(db, account, None).await?;
     sqlx::query("UPDATE personal_access_tokens SET revoked_at = clock_timestamp() WHERE account_id = $1 AND revoked_at IS NULL")
         .bind(account).execute(&mut *db).await?;
     sqlx::query("UPDATE pat_exchange_codes SET revoked_at = clock_timestamp() WHERE account_id = $1 AND revoked_at IS NULL AND consumed_at IS NULL")
         .bind(account).execute(db).await?;
-    Ok(())
+    Ok(changes)
 }
 
 pub(super) fn cookie<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {

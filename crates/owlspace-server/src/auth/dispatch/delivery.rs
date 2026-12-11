@@ -1,7 +1,7 @@
 use axum::{
     Json,
     extract::{FromRequestParts, Path},
-    http::{StatusCode, request::Parts},
+    http::{HeaderMap, StatusCode, request::Parts},
     response::{IntoResponse, Response},
 };
 use serde::{Deserialize, de::DeserializeOwned};
@@ -10,6 +10,7 @@ use uuid::Uuid;
 use super::{AGENT_PREFIX, AuthError, AuthService, Credential, dto, error};
 use crate::{
     auth::{
+        PatRequestSurface,
         channels::read::message_dto,
         extract::{ApiJson, ApiQuery, invalid_request},
         feed::Feed,
@@ -81,6 +82,53 @@ impl Context {
             carrier_epoch: Some(body.carrier_epoch),
         }
     }
+}
+
+#[derive(Deserialize)]
+pub(super) struct ChannelDeliveryPath {
+    org: Uuid,
+    workspace: Uuid,
+    channel: Uuid,
+    delivery: Uuid,
+}
+
+pub(super) async fn retry_channel(
+    credential: Credential,
+    axum::Extension(feed): axum::Extension<Feed>,
+    Path(path): Path<ChannelDeliveryPath>,
+    headers: HeaderMap,
+) -> Result<(StatusCode, Json<dto::RetryChannelDeliveryReceipt>), DeliveryError> {
+    use crate::channels::Caller;
+    let caller = match &credential {
+        Credential::Browser(session) => Caller::Session(session),
+        Credential::Machine(bearer) if bearer.starts_with(AGENT_PREFIX) => {
+            return Err(crate::authority::AuthorityError::Denied.into());
+        }
+        Credential::Machine(bearer) => Caller::Pat(bearer, PatRequestSurface::Machine),
+    };
+    let key = headers
+        .get("idempotency-key")
+        .and_then(|value| value.to_str().ok())
+        .filter(|key| (1..=255).contains(&key.len()))
+        .ok_or(AuthError::Invalid)?;
+    let delivery_id = feed
+        .jobs
+        .dispatch()
+        .retry_channel_delivery(
+            WorkspaceScope {
+                organization_id: path.org,
+                workspace_id: path.workspace,
+            },
+            caller,
+            path.channel,
+            path.delivery,
+            key,
+        )
+        .await?;
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(dto::RetryChannelDeliveryReceipt { delivery_id }),
+    ))
 }
 
 pub(super) async fn claim(
@@ -293,6 +341,8 @@ impl IntoResponse for DeliveryError {
             Self::TerminalConflict => {
                 error(StatusCode::CONFLICT, "terminal_operation_conflict", None)
             }
+            Self::RetryConflict => error(StatusCode::CONFLICT, "delivery_not_retryable", None),
+            Self::RateLimited => error(StatusCode::TOO_MANY_REQUESTS, "rate_limited", None),
             Self::InvalidPage => error(StatusCode::BAD_REQUEST, "invalid_cursor", None),
             Self::BindingStale { current } => (
                 StatusCode::CONFLICT,

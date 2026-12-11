@@ -205,6 +205,32 @@ pub(super) async fn channel_range(
     Ok((from, to.unwrap_or(from).max(from)))
 }
 
+pub(super) async fn live_dm_input(
+    tx: &mut Transaction<'_, Postgres>,
+    key: Key,
+    d: &Delivery,
+    (from, to): (i64, i64),
+) -> Result<bool> {
+    if from == to {
+        return Ok(false);
+    }
+    let scope = key.scope;
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM channel_messages
+        WHERE (organization_id,workspace_id,channel_id,thread_epoch)=($1,$2,$3,$4)
+        AND entry_kind='message' AND deleted_at IS NULL AND author_account_id IS NOT NULL
+        AND seq>$5 AND seq<=$6)",
+    )
+    .bind(scope.organization_id)
+    .bind(scope.workspace_id)
+    .bind(d.channel_id)
+    .bind(d.thread_epoch)
+    .bind(from)
+    .bind(to)
+    .fetch_one(&mut **tx)
+    .await?)
+}
+
 async fn advance(
     tx: &mut Transaction<'_, Postgres>,
     key: Key,

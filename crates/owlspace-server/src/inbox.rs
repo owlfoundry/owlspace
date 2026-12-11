@@ -491,13 +491,14 @@ pub(crate) async fn update_preferences(
 ) -> Result<NotificationPreferences, sqlx::Error> {
     let result: sqlx::types::Json<NotificationPreferences> = sqlx::query_scalar(
         "INSERT INTO notification_preferences AS p
-            (account_id, push_needs_action, push_mention, push_system, push_update)
-         VALUES ($1, COALESCE($2, true), COALESCE($3, true), COALESCE($4, false), COALESCE($5, false))
+            (account_id, push_needs_action, push_mention, push_system, push_update, appear_offline)
+         VALUES ($1, COALESCE($2, true), COALESCE($3, true), COALESCE($4, false), COALESCE($5, false), COALESCE($6, false))
          ON CONFLICT (account_id) DO UPDATE SET
             push_needs_action = COALESCE($2, p.push_needs_action),
             push_mention = COALESCE($3, p.push_mention),
             push_system = COALESCE($4, p.push_system),
-            push_update = COALESCE($5, p.push_update)
+            push_update = COALESCE($5, p.push_update),
+            appear_offline = COALESCE($6, p.appear_offline)
          RETURNING to_jsonb(p)"
     )
     .bind(account)
@@ -505,6 +506,7 @@ pub(crate) async fn update_preferences(
     .bind(patch.push_mention)
     .bind(patch.push_system)
     .bind(patch.push_update)
+    .bind(patch.appear_offline)
     .fetch_one(db)
     .await?;
     Ok(result.0)

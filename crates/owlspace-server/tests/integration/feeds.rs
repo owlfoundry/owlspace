@@ -714,7 +714,7 @@ async fn inbox_groups_visible_current_rows_and_fences_concrete_personal_changes(
         let prefs = format!("{BROWSER}/notification-preferences");
         assert_eq!(
             get(&app, &prefs, &person.browser).await,
-            json!({"push_needs_action":true,"push_mention":true,"push_system":false,"push_update":false})
+            json!({"push_needs_action":true,"push_mention":true,"push_system":false,"push_update":false,"appear_offline":false})
         );
         let updated = expect(
             call(
@@ -730,7 +730,7 @@ async fn inbox_groups_visible_current_rows_and_fences_concrete_personal_changes(
         .await;
         assert_eq!(
             updated,
-            json!({"push_needs_action":true,"push_mention":false,"push_system":true,"push_update":false})
+            json!({"push_needs_action":true,"push_mention":false,"push_system":true,"push_update":false,"appear_offline":false})
         );
         assert_eq!(get(&app, &prefs, &person.browser).await, updated);
         if space == scope {
@@ -788,7 +788,7 @@ async fn account_without_workspace_access_can_manage_own_preferences() {
     let defaults = get(&app, &prefs, &account.browser).await;
     assert_eq!(
         defaults,
-        json!({"push_needs_action":true,"push_mention":true,"push_system":false,"push_update":false})
+        json!({"push_needs_action":true,"push_mention":true,"push_system":false,"push_update":false,"appear_offline":false})
     );
     let changes = json!({"push_needs_action":false,"push_mention":false});
     let mut wrong_csrf = account.browser.clone();
@@ -812,7 +812,7 @@ async fn account_without_workspace_access_can_manage_own_preferences() {
     .await;
     assert_eq!(
         get(&app, &prefs, &account.browser).await,
-        json!({"push_needs_action":false,"push_mention":false,"push_system":false,"push_update":false})
+        json!({"push_needs_action":false,"push_mention":false,"push_system":false,"push_update":false,"appear_offline":false})
     );
     assert_eq!(get(&app, &prefs, &owner.browser).await, defaults);
 }

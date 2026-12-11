@@ -56,6 +56,16 @@ pub trait ChatOwner: Send + Sync {
         Box::pin(std::future::ready(Ok(Vec::new())))
     }
 
+    /// Check visibility and current posting authority before returning a write-policy error.
+    /// This check does not consume an idempotency key or check an already-consumed revision.
+    fn authorize_before_admission_error<'a>(
+        &'a self,
+        _tx: &'a mut Transaction<'_, Postgres>,
+        _scope: WorkspaceScope,
+    ) -> FileFuture<'a, ()> {
+        Box::pin(std::future::ready(Ok(())))
+    }
+
     /// Check current owner mutation authority and return the existing attachment count.
     fn check_attach<'a>(
         &'a self,

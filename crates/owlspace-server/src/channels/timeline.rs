@@ -30,11 +30,17 @@ impl Operation<'_, '_> {
             channel.dm_user_account_id.into_iter().collect()
         } else if channel.kind == Kind::Dm {
             Vec::new()
+        } else if channel.kind == Kind::HumanDm {
+            [channel.human_low_account_id, channel.human_high_account_id]
+                .into_iter()
+                .flatten()
+                .filter(|id| Some(*id) != self.actor.account())
+                .collect()
         } else {
             message.mentioned_account_ids.clone()
         };
-        let new_agent_mentions = if channel.kind == Kind::Dm {
-            Vec::new() // A human DM append already targets the bound Agent implicitly.
+        let new_agent_mentions = if matches!(channel.kind, Kind::Dm | Kind::HumanDm) {
+            Vec::new()
         } else {
             self.new_agent_mentions(&message, &[])
         };
@@ -73,17 +79,18 @@ impl Operation<'_, '_> {
             .bind(&content.mentioned_account_ids).bind(&content.mentioned_agent_ids).bind(self.actor.account()).bind(self.actor.agent_id())
             .fetch_one(&mut **tx).await?;
         self.store_links(tx, &message, &content).await?;
-        let inbox = if channel.kind == Kind::Dm {
+        let inbox = if matches!(channel.kind, Kind::Dm | Kind::HumanDm) {
             Vec::new()
         } else {
             added(&content.mentioned_account_ids, &prior.mentioned_account_ids).collect()
         };
-        let new_agent_mentions =
-            if channel.kind == Kind::Dm || prior.thread_epoch != channel.thread_epoch {
-                Vec::new()
-            } else {
-                self.new_agent_mentions(&message, &prior.mentioned_agent_ids)
-            };
+        let new_agent_mentions = if matches!(channel.kind, Kind::Dm | Kind::HumanDm)
+            || prior.thread_epoch != channel.thread_epoch
+        {
+            Vec::new()
+        } else {
+            self.new_agent_mentions(&message, &prior.mentioned_agent_ids)
+        };
         Ok(Mutation {
             channel,
             message: Some(message),
@@ -212,6 +219,7 @@ impl Operation<'_, '_> {
         channel: &Channel,
         content: &mut Content,
     ) -> Result<()> {
+        self.authorize_mentions(channel, content)?;
         content.mentioned_account_ids.sort_unstable();
         content.mentioned_account_ids.dedup();
         content.mentioned_agent_ids.sort_unstable();
@@ -256,6 +264,18 @@ impl Operation<'_, '_> {
             .fetch_optional(db).await?.ok_or(ChannelError::NotFound)
     }
 
+    pub(super) async fn authored_message(
+        &self,
+        db: &mut PgConnection,
+        channel: Uuid,
+        message: Uuid,
+    ) -> Result<Message> {
+        sqlx::query_as("SELECT * FROM channel_messages WHERE (organization_id, workspace_id, channel_id, id) = ($1, $2, $3, $4)
+            AND entry_kind = 'message'")
+            .bind(self.scope.organization_id).bind(self.scope.workspace_id).bind(channel).bind(message)
+            .fetch_optional(db).await?.ok_or(ChannelError::NotFound)
+    }
+
     async fn insert(
         &self,
         db: &mut PgConnection,
@@ -285,10 +305,10 @@ impl Mutation {
             scope,
             recipient_account_id: *recipient,
             category: NotificationCategory::Mention,
-            reason: if self.change == Change::DmReply {
-                "dm_reply"
-            } else {
-                "channel_mention"
+            reason: match (self.channel.kind, self.change) {
+                (Kind::HumanDm, _) => "human_dm_message",
+                (_, Change::DmReply) => "dm_reply",
+                _ => "channel_mention",
             }
             .into(),
             anchor_kind: "channel".into(),

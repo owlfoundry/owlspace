@@ -120,6 +120,8 @@ pub(super) async fn lock_member_workspaces(
         EXISTS (SELECT 1 FROM members m WHERE (m.organization_id, m.workspace_id, m.account_id) = (w.organization_id, w.id, $2) AND m.active)
         OR EXISTS (SELECT 1 FROM workspace_machines b JOIN machines m ON (m.organization_id, m.id) = (b.organization_id, b.machine_id)
             WHERE (b.organization_id, b.workspace_id, m.owner_account_id) = (w.organization_id, w.id, $2) AND b.detached_at IS NULL)
+        OR EXISTS (SELECT 1 FROM ws_connections c WHERE (c.organization_id, c.workspace_id, c.account_id) = (w.organization_id, w.id, $2)
+            AND c.kind = 'browser' AND c.kick_requested_at IS NULL)
         OR EXISTS (SELECT 1 FROM deliveries d WHERE (d.organization_id,d.workspace_id,d.authorizer_account_id)=(w.organization_id,w.id,$2)
             AND d.state IN ('pending','offered','receipted','claimed','parked'))
         ) ORDER BY w.id FOR UPDATE")

@@ -16,9 +16,10 @@ pub use lifecycle::{
 };
 pub use managed::*;
 pub use status::{AgentPresence, TaskObservation, TaskStatus};
-pub(crate) use status::{binding_presence, card_tasks};
+pub(crate) use status::{binding_presence, card_tasks, channel_activities, retryable_reason};
 mod observe;
 mod policy;
+mod retry;
 mod route;
 pub(crate) use route::{RouteChange, supersede_routes};
 
@@ -190,12 +191,12 @@ impl Agent {
     }
 }
 
-struct Reservation {
+struct Reservation<'a> {
     anchor: Anchor,
     input: Input,
     target: Uuid,
-    source_kind: &'static str,
-    source_id: Uuid,
+    source_kind: Option<&'a str>,
+    source_id: Option<Uuid>,
     source_revision: Option<i64>,
     latest_id: Option<Uuid>,
     latest_seq: Option<i64>,
@@ -219,7 +220,7 @@ impl DispatchObserver {
         tx: &mut Transaction<'_, Postgres>,
         authz: Authorizer,
         scope: WorkspaceScope,
-        input: Reservation,
+        input: Reservation<'_>,
         effects: &mut ObserverEffects,
     ) -> Result<ReservationResult, AuthorityError> {
         let target = match authorize_reservation(
@@ -241,7 +242,7 @@ impl DispatchObserver {
             Anchor::Channel { .. } => (None, None),
         };
         let same_source = sqlx::query_scalar("SELECT id FROM deliveries WHERE (organization_id,workspace_id,purpose,source_kind,source_id,target_agent_id)
-            =($1,$2,$3,$4,$5,$6) AND source_revision IS NOT DISTINCT FROM $7")
+            =($1,$2,$3,$4,$5,$6) AND source_revision IS NOT DISTINCT FROM $7 AND retry_of_delivery_id IS NULL")
             .bind(scope.organization_id).bind(scope.workspace_id).bind(input.input.purpose()).bind(input.source_kind)
             .bind(input.source_id).bind(input.target).bind(input.source_revision).fetch_optional(&mut **tx).await?;
         if let Some(id) = same_source {
@@ -262,8 +263,9 @@ impl DispatchObserver {
             (None, None)
         };
         if matches!(input.input, Input::Ambient | Input::Dm)
-            && let Some(id) = coalesce(tx, scope, &input).await?
+            && let Some((id, updated_at)) = coalesce(tx, scope, &input).await?
         {
+            effects.wake(updated_at);
             return Ok(ReservationResult::Existing(id));
         }
         if counter.as_ref().is_some_and(guard::Counter::paused) {
@@ -278,21 +280,8 @@ impl DispatchObserver {
             guard::notice(tx, authz, scope, input.anchor, reason, source, effects).await?;
             return Ok(ReservationResult::Suppressed);
         }
-        let (route, project) = if target.managed {
-            ("managed", None)
-        } else {
-            let route =
-                route::project_for_machine(tx, scope, target.machine_id, input.project).await?;
-            (
-                if route.is_some() {
-                    "project"
-                } else {
-                    "greenfield"
-                },
-                route,
-            )
-        };
-        let id = insert_reservation(tx, scope, &input, &target, (route, project), now).await?;
+        let route = reservation_route(tx, scope, &target, input.project).await?;
+        let id = insert_reservation(tx, scope, &input, &target, route, now, None).await?;
         if let (Some(policy), Some(counter)) = (policy, counter) {
             for (emit, reason) in counter.admit(tx, scope, policy).await? {
                 if emit {
@@ -308,8 +297,8 @@ impl DispatchObserver {
 async fn coalesce(
     tx: &mut Transaction<'_, Postgres>,
     scope: WorkspaceScope,
-    input: &Reservation,
-) -> Result<Option<Uuid>, sqlx::Error> {
+    input: &Reservation<'_>,
+) -> Result<Option<(Uuid, OffsetDateTime)>, sqlx::Error> {
     let (card, _, channel) = input.anchor.ids();
     let epoch = match input.anchor {
         Anchor::Channel { epoch, .. } => Some(epoch),
@@ -318,25 +307,52 @@ async fn coalesce(
     let (kind, actor_account, actor_principal) = input.actor.fields();
     // Only the newest input and its authority can change. The first reservation's
     // dedup identity, frozen route, and admission time remain stable.
-    sqlx::query_scalar("UPDATE deliveries SET latest_input_id=$7,latest_input_seq=$8,
+    sqlx::query_as("UPDATE deliveries SET latest_input_id=$7,latest_input_seq=$8,
                 actor_kind=$10,actor_account_id=$11,actor_principal_id=$12,
-                authorizer_account_id=$13,authorizer_principal_id=$14,correlation_id=$15,causation_id=$16,updated_at=clock_timestamp()
+                authorizer_account_id=$13,authorizer_principal_id=$14,correlation_id=$15,causation_id=$16,status_dirty_generation=status_dirty_generation+1,
+                status_dirty_at=clock_timestamp(),updated_at=clock_timestamp()
                 WHERE (organization_id,workspace_id,target_agent_id,input_kind)=($1,$2,$3,$4)
-                  AND state='pending' AND attempt_generation=0
-                  AND (card_id=$5 OR (channel_id=$6 AND thread_epoch=$9)) RETURNING id")
+                  AND state='pending' AND attempt_generation=0 AND retry_of_delivery_id IS NULL
+                  AND (card_id=$5 OR (channel_id=$6 AND thread_epoch=$9)) RETURNING id,updated_at")
                 .bind(scope.organization_id).bind(scope.workspace_id).bind(input.target).bind(input.input.name())
                 .bind(card).bind(channel).bind(input.latest_id).bind(input.latest_seq).bind(epoch)
                 .bind(kind).bind(actor_account).bind(actor_principal).bind(input.authorizer.account).bind(input.authorizer.principal)
                 .bind(input.correlation).bind(input.causation).fetch_optional(&mut **tx).await
 }
 
+async fn reservation_route(
+    tx: &mut Transaction<'_, Postgres>,
+    scope: WorkspaceScope,
+    target: &Agent,
+    project: Option<Uuid>,
+) -> Result<(&'static str, Option<Uuid>), sqlx::Error> {
+    if target.managed {
+        return Ok(("managed", None));
+    }
+    let project = route::project_for_machine(tx, scope, target.machine_id, project).await?;
+    Ok((
+        if project.is_some() {
+            "project"
+        } else {
+            "greenfield"
+        },
+        project,
+    ))
+}
+
+struct RetryReservation {
+    parent: Uuid,
+    range: Option<(i64, i64)>,
+}
+
 async fn insert_reservation(
     tx: &mut Transaction<'_, Postgres>,
     scope: WorkspaceScope,
-    input: &Reservation,
+    input: &Reservation<'_>,
     target: &Agent,
     (route, project): (&str, Option<Uuid>),
     now: OffsetDateTime,
+    retry: Option<RetryReservation>,
 ) -> Result<Uuid, sqlx::Error> {
     let (card, board, channel) = input.anchor.ids();
     let (generation, epoch) = match input.anchor {
@@ -345,16 +361,21 @@ async fn insert_reservation(
     };
     let (kind, actor_account, actor_principal) = input.actor.fields();
     let id = Uuid::new_v4();
+    let parent = retry.as_ref().map(|retry| retry.parent);
+    let (from, to) = retry.and_then(|retry| retry.range).unzip();
     sqlx::query("INSERT INTO deliveries (organization_id, workspace_id, id, machine_id, target_agent_id, purpose,
             input_kind, source_kind, source_id, source_revision, latest_input_id, latest_input_seq, actor_kind, actor_account_id,
             actor_principal_id, authorizer_account_id, authorizer_principal_id, correlation_id, causation_id,
-            card_id, board_id, eligibility_generation, channel_id, thread_epoch, route_mode, project_id, state, retry_at, reserved_at, updated_at)
-            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,'pending',$27,$27,$27)")
+            card_id, board_id, eligibility_generation, channel_id, thread_epoch, route_mode, project_id, state, retry_at, reserved_at, updated_at,
+            retry_of_delivery_id,replay_from_seq,replay_to_seq,status_dirty_generation,status_dirty_at)
+            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,'pending',$27,$27,$27,
+                $28,$29,$30,1,clock_timestamp())")
             .bind(scope.organization_id).bind(scope.workspace_id).bind(id).bind(target.machine_id).bind(input.target)
             .bind(input.input.purpose()).bind(input.input.name()).bind(input.source_kind).bind(input.source_id).bind(input.source_revision)
             .bind(input.latest_id).bind(input.latest_seq).bind(kind).bind(actor_account).bind(actor_principal)
             .bind(input.authorizer.account).bind(input.authorizer.principal).bind(input.correlation).bind(input.causation)
             .bind(card).bind(board).bind(generation).bind(channel).bind(epoch).bind(route).bind(project).bind(now)
+            .bind(parent).bind(from).bind(to)
             .execute(&mut **tx).await?;
     Ok(id)
 }
@@ -454,7 +475,7 @@ pub(crate) async fn supersede_revoked(
 ) -> Result<(), sqlx::Error> {
     sqlx::query("UPDATE deliveries SET state='superseded',reason='agent_revoked',retry_at=NULL,claim_by=NULL,
         attempt_lease_until=NULL,lease_until=NULL,task_status='superseded',task_observed_at=clock_timestamp(),
-        status_dirty_generation=status_dirty_generation+(card_id IS NOT NULL)::int,status_dirty_at=clock_timestamp(),updated_at=clock_timestamp()
+        status_dirty_generation=status_dirty_generation+1,status_dirty_at=clock_timestamp(),updated_at=clock_timestamp()
         WHERE (organization_id,workspace_id)=($1,$2) AND (target_agent_id=ANY($3) OR authorizer_principal_id=ANY($3))
         AND state IN ('pending','offered','receipted','claimed','parked')")
         .bind(scope.organization_id).bind(scope.workspace_id).bind(agents).execute(&mut *db).await?;
@@ -470,7 +491,7 @@ pub(crate) async fn supersede_unauthorized(
     scope: WorkspaceScope,
     account: Option<Uuid>,
     machine: Option<Uuid>,
-) -> Result<(), AuthorityError> {
+) -> Result<bool, AuthorityError> {
     #[derive(sqlx::FromRow)]
     struct Admission {
         id: Uuid,
@@ -504,19 +525,21 @@ pub(crate) async fn supersede_unauthorized(
     if !revoked.is_empty() {
         sqlx::query("UPDATE deliveries SET state='superseded',reason='dispatch_revoked',retry_at=NULL,claim_by=NULL,
             attempt_lease_until=NULL,lease_until=NULL,task_status='superseded',task_observed_at=clock_timestamp(),
-        status_dirty_generation=status_dirty_generation+(card_id IS NOT NULL)::int,status_dirty_at=clock_timestamp(),updated_at=clock_timestamp()
+        status_dirty_generation=status_dirty_generation+1,status_dirty_at=clock_timestamp(),updated_at=clock_timestamp()
             WHERE (organization_id,workspace_id)=($1,$2) AND id=ANY($3)")
             .bind(scope.organization_id).bind(scope.workspace_id).bind(revoked).execute(&mut **tx).await?;
         unpark(tx, scope).await?;
+        return Ok(true);
     }
-    Ok(())
+    Ok(false)
 }
 
 // Called under the Workspace fence after transitions that can close an attention
 // lease. A superseded dependent is excluded even when its old blocker just settled.
 async fn unpark(db: &mut PgConnection, scope: WorkspaceScope) -> Result<(), sqlx::Error> {
     sqlx::query("UPDATE deliveries p SET state='pending',retry_at=clock_timestamp(),first_offered_at=NULL,
-        parked_blocker_delivery_id=NULL,parked_blocker_claim_generation=NULL,updated_at=clock_timestamp()
+        parked_blocker_delivery_id=NULL,parked_blocker_claim_generation=NULL,status_dirty_generation=p.status_dirty_generation+1,
+        status_dirty_at=clock_timestamp(),updated_at=clock_timestamp()
         FROM deliveries b WHERE (p.organization_id,p.workspace_id) = ($1,$2) AND p.state='parked'
         AND (b.organization_id,b.workspace_id,b.id)=(p.organization_id,p.workspace_id,p.parked_blocker_delivery_id)
         AND (b.state<>'claimed' OR b.claim_generation IS DISTINCT FROM p.parked_blocker_claim_generation)")

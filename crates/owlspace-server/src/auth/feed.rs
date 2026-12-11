@@ -11,8 +11,9 @@ use axum::{
 };
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use owlspace_types::{
-    InboxNoticesResponse, InboxResponse, NotificationCategory, NotificationIdsRequest,
-    NotificationPreferences, NotificationPreferencesPatch, WorkspaceEventsResponse,
+    HumanPresence, InboxNoticesResponse, InboxResponse, NotificationCategory,
+    NotificationIdsRequest, NotificationPreferences, NotificationPreferencesPatch,
+    WorkspaceEventsResponse, WorkspaceHuman, WorkspaceHumanRoster,
 };
 use ring::hmac;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -26,6 +27,7 @@ use crate::{
     config::SecretValue,
     events, inbox,
     jobs::JobRunner,
+    presence,
 };
 
 #[derive(Clone)]
@@ -36,6 +38,10 @@ pub(super) struct Feed {
 
 pub(super) fn routes() -> Router<AuthService> {
     Router::new()
+        .route(
+            "/organizations/{org}/workspaces/{workspace}/members",
+            get(human_roster),
+        )
         .route(
             "/organizations/{org}/workspaces/{workspace}/events",
             get(replay),
@@ -519,6 +525,59 @@ async fn reopen(
     .await
 }
 
+#[derive(Deserialize)]
+struct RosterQuery {
+    cursor: Option<Uuid>,
+    limit: Option<u32>,
+}
+
+async fn human_roster(
+    State(service): State<AuthService>,
+    session: VerifiedSession,
+    Path(path): Path<FeedPath>,
+    super::extract::ApiQuery(query): super::extract::ApiQuery<RosterQuery>,
+) -> Result<Json<WorkspaceHumanRoster>> {
+    let scope = path.scope();
+    let limit = query.limit.unwrap_or(50);
+    if !(1..=100).contains(&limit) {
+        return Err(AuthError::Invalid);
+    }
+    let (mut tx, _) = read_action(&service, &session, scope, WorkspaceAction::Read).await?;
+    let rows: Vec<(Uuid, String, bool)> = sqlx::query_as(concat!(
+        "SELECT a.id, a.display_name, ", presence::visible_sql!("$1", "$2", "a.id"),
+        " FROM organization_members om JOIN accounts a ON a.id = om.account_id
+        WHERE om.organization_id = $1 AND om.active AND a.status = 'active'
+          AND (om.role IN ('owner', 'admin') OR EXISTS (SELECT 1 FROM members m
+              WHERE (m.organization_id, m.workspace_id, m.account_id) = ($1, $2, a.id) AND m.active))
+          AND ($3::uuid IS NULL OR a.id > $3)
+        ORDER BY a.id LIMIT $4"
+    )).bind(scope.organization_id).bind(scope.workspace_id).bind(query.cursor).bind(i64::from(limit) + 1)
+      .fetch_all(&mut *tx).await?;
+    tx.commit().await?;
+    let has_more = rows.len() > limit as usize;
+    let members: Vec<_> = rows
+        .into_iter()
+        .take(limit as usize)
+        .map(|(account_id, display_name, online)| WorkspaceHuman {
+            account_id,
+            display_name,
+            presence: if online {
+                HumanPresence::Online
+            } else {
+                HumanPresence::Offline
+            },
+        })
+        .collect();
+    let next_cursor = members
+        .last()
+        .filter(|_| has_more)
+        .map(|row| row.account_id);
+    Ok(Json(WorkspaceHumanRoster {
+        members,
+        next_cursor,
+    }))
+}
+
 async fn preferences(
     State(service): State<AuthService>,
     session: VerifiedSession,
@@ -537,7 +596,17 @@ async fn update_preferences(
 ) -> Result<Json<NotificationPreferences>> {
     let mut tx = service.begin().await?;
     service.fence_session(&mut tx, &session, None).await?;
-    let preferences = inbox::update_preferences(&mut tx, session.account_id(), changes).await?;
-    tx.commit().await?;
+    let account = session.account_id();
+    let before = if changes.appear_offline.is_some() {
+        // Open carriers can still receive roster hints in archived Workspaces.
+        let keys = presence::account_keys(&mut tx, account, None, None, None, true).await?;
+        presence::lock_workspaces(&mut tx, &keys).await?;
+        let keys = presence::account_keys(&mut tx, account, None, None, None, true).await?;
+        presence::Before::capture(&mut tx, keys).await?
+    } else {
+        presence::Before::default()
+    };
+    let preferences = inbox::update_preferences(&mut tx, account, changes).await?;
+    before.changes(&mut tx).await?.commit(tx).await?;
     Ok(Json(preferences))
 }

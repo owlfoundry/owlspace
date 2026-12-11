@@ -125,6 +125,8 @@ pub struct AgentRegistration {
     pub name: String,
     pub delivery_purposes: Vec<DeliveryPurpose>,
     pub presence: AgentPresence,
+    pub credential_active: bool,
+    pub owner_can_write: bool,
 }
 
 #[derive(Serialize, Deserialize, ToSchema)]

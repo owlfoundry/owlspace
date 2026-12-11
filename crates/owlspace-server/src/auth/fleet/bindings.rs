@@ -1,6 +1,6 @@
 use owlspace_types::fleet::{
-    AgentPresence, AgentRegistration, Instructions, MachineBinding, MachineBindingSnapshot,
-    MachineKind, WorkspaceMachine,
+    AgentRegistration, Instructions, MachineBinding, MachineBindingSnapshot, MachineKind,
+    WorkspaceMachine,
 };
 use sqlx::{PgConnection, Postgres, Transaction, types::Json};
 use time::OffsetDateTime;
@@ -173,17 +173,17 @@ impl AuthService {
         } else {
             sqlx::query("DELETE FROM group_machines WHERE (organization_id, workspace_id, group_id, machine_id) = ($1, $2, $3, $4)")
         }.bind(scope.organization_id).bind(scope.workspace_id).bind(group).bind(machine).execute(&mut *tx).await?.rows_affected() != 0;
+        let status_dirty = changed
+            && !grant
+            && crate::dispatch::supersede_unauthorized(
+                &mut tx,
+                self.authority.authorizer(),
+                scope,
+                None,
+                Some(machine),
+            )
+            .await?;
         if changed {
-            if !grant {
-                crate::dispatch::supersede_unauthorized(
-                    &mut tx,
-                    self.authority.authorizer(),
-                    scope,
-                    None,
-                    Some(machine),
-                )
-                .await?;
-            }
             let operation = if grant {
                 "group.machine.grant"
             } else {
@@ -199,6 +199,9 @@ impl AuthService {
             .await?;
         }
         tx.commit().await?;
+        if status_dirty {
+            crate::jobs::record_committed_wake(OffsetDateTime::now_utc());
+        }
         Ok(())
     }
 
@@ -300,17 +303,14 @@ impl AuthService {
             .workspace_admission(&mut tx, caller, scope)
             .await?;
         let reader = crate::channels::Reader::human(caller.account_id, admission);
-        let active = rows
-            .iter()
-            .filter_map(|(id, _, _, credential)| (owner_can_write && *credential).then_some(*id))
-            .collect::<Vec<_>>();
+        let agent_ids = rows.iter().map(|(id, ..)| *id).collect::<Vec<_>>();
         let presence = crate::dispatch::binding_presence(
             &mut tx,
             scope,
             reader,
             id,
             kind == MachineKind::ManagedService,
-            &active,
+            &agent_ids,
         )
         .await
         .map_err(|error| match error {
@@ -324,20 +324,19 @@ impl AuthService {
                 scope,
                 id,
                 kind == MachineKind::ManagedService,
-                &active,
+                &agent_ids,
             )
             .await;
         let agents = rows
             .into_iter()
             .map(
-                |(agent_id, name, Json(delivery_purposes), _)| AgentRegistration {
+                |(agent_id, name, Json(delivery_purposes), credential_active)| AgentRegistration {
                     agent_id,
                     name,
                     delivery_purposes,
-                    presence: presence
-                        .get(&agent_id)
-                        .copied()
-                        .unwrap_or(AgentPresence::Offline),
+                    presence: presence[&agent_id],
+                    credential_active,
+                    owner_can_write,
                 },
             )
             .collect();

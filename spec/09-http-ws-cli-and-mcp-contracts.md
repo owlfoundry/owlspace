@@ -136,7 +136,7 @@ Card writes separately require their normal authority, expected `revision`, and 
 
 ## Channels, messages, and Card links
 
-Channel and Agent DM routes use the [Browser and Machine Workspace prefixes](#kanban). Browser writes require session, exact Origin, and CSRF proof. Machine requests use an `all` Scoped PAT or an Agent Credential; a Machine transport credential grants no discussion access. Core rechecks write authority under the governing transaction locks.
+Channel and direct message routes use the [Browser and Machine Workspace prefixes](#kanban). Browser writes require session, exact Origin, and CSRF proof. Machine requests use an `all` Scoped PAT or an Agent Credential; a Machine transport credential grants no discussion access. Core rechecks write authority under the governing transaction locks.
 
 | Plane   | Method            | Relative route                                                 | Operation                                                                       |
 | ------- | ----------------- | -------------------------------------------------------------- | ------------------------------------------------------------------------------- |
@@ -153,9 +153,10 @@ Channel and Agent DM routes use the [Browser and Machine Workspace prefixes](#ka
 | Browser | `PUT`             | `/channels/{channel}/read-cursor`                              | Advance the human's `last_read_message_seq`, including for viewers.             |
 | Browser | `POST`            | `/channels/{channel}/reset-thread`                             | Advance `thread_epoch` and append a New context divider.                        |
 | Browser | `PUT`             | `/agent-dms/{agent}`                                           | Idempotently open the caller's canonical DM.                                    |
+| Browser | `PUT`             | `/human-dms/{account_id}`                                      | Open the canonical Human DM and return its snapshot.                            |
 | Browser | `GET`, `PATCH`    | `/channel-creation-policy`                                     | Read or set the independent `public` and `private` policies.                    |
 
-The [Channel and DM authority](03-identity-permissions-and-privacy.md#channel-and-dm-authority) governs all projections and mutations. A DM owner can change its project while exchange remains enabled. An epoch mismatch yields `409 stale_thread_epoch` with `current_thread_epoch`. Tools replying to a Channel turn use its claimed epoch; a stale reply cannot retry at the new epoch. An `Idempotency-Key` on create or edit replays the result for the same actor, Workspace, and request; a different request with that key returns `409`. Attachment writes supply the key used for the upload intents.
+The [Channel and DM authority](03-identity-permissions-and-privacy.md#channel-and-dm-authority) governs all projections and mutations. An Agent DM owner can change its project while exchange remains enabled. Opening a Human DM returns `200`; a self-DM returns `400`. If no pair exists, an unknown or non-rostered peer returns `404`. Reopening or posting to an existing Human DM returns `403` after either participant loses eligibility. Reads of retained history still require current `WorkspaceRead`. An epoch mismatch yields `409 stale_thread_epoch` with `current_thread_epoch`. Tools replying to a Channel turn use its claimed epoch; a stale reply cannot retry at the new epoch. An `Idempotency-Key` on create or edit replays the result for the same actor, Workspace, and request; a different request with that key returns `409`. A same-request replay rechecks current authority and Channel policy without rechecking the already-consumed message revision. Attachment writes supply the key used for the upload intents.
 
 The Browser reads return an unfiltered `x-owlspace-replay-cursor` in the same repeatable-read snapshot as the response. Machine reads omit the header. Channel messages never enter Workspace replay.
 
@@ -165,7 +166,13 @@ Accept `source_channel_id` and `source_message_id` together on Card creation. Au
 
 In the same authorized read snapshot, return distinct `linked_cards` summaries (`card_id`, `card_number`, `title`, `column_category`, `board_id`, `archived`) on messages and Card comments. Expose visible reference locations and provenance for inline and explicit-link rendering. Hidden Cards yield no descriptor. Card lookups by immutable ID or Workspace `card_number` resolve through the same authorization rules.
 
-After commit, Core selects current authorized Browser carriers using Channel read rules. Public updates reach Workspace readers, private updates reach authorized members and administrators, and DM updates reach only the bound human. The Gateway routes generic `channels` hints with no Channel ID, message ID, or content. Inbox recipients receive an Inbox hint after their notices commit. A hint triggers an authorized refetch.
+After commit, Core selects current authorized Browser carriers using Channel read rules. Public updates reach Workspace readers, private updates reach authorized members and administrators, Agent DM updates reach only the bound human, and Human DM updates reach only the two participants. The Gateway routes generic `channels` hints with no Channel ID, message ID, or content. A new Human DM message creates one peer Inbox `mention` notice with reason `human_dm_message` without an explicit mention. Edits, deletes, and idempotent replays create no additional notice. Inbox recipients receive an Inbox hint after their notices commit. A hint triggers an authorized refetch.
+
+## Workspace human roster
+
+Browser `GET /members` under the Workspace prefix requires current Workspace read authority. It returns active accounts rostered through an active local membership or an Organization owner/admin role. Each account appears once with `account_id`, `display_name`, and `presence` (`online` or `offline`). `limit` ranges from 1 to 100 (default 50); `cursor` pages through account-ID order. The response returns `next_cursor` when another page exists.
+
+The roster projects presence in the same read snapshot: an account appears online only when its `appear_offline` preference is false and it has at least one open, non-kicked Browser carrier in that Workspace. Roster entries carry no email, preference value, or carrier identity.
 
 ## Workspace event replay
 
@@ -183,9 +190,23 @@ Inbox routes use `/api/browser/v1/organizations/{org}/workspaces/{workspace}` an
 - `GET /inbox/notices` expands one anchor selected by `anchor_kind` and `anchor_id`. It returns `notices` and `next_cursor` using the same category, Done, and limit options. Both feeds recheck current resource visibility on every page. Their signed cursors bind the account, Workspace, authority, and filters; a notice cursor also binds its anchor.
 - `POST /inbox/read`, `POST /inbox/done`, and `POST /inbox/reopen` take `notification_ids` (1–100 concrete observed IDs) and return `204`. They affect only the caller's currently visible rows. They leave chat cursors and gate outcomes unchanged.
 
-`GET /api/browser/v1/notification-preferences` and `PATCH /api/browser/v1/notification-preferences` use the caller's account session independently of Workspace membership. The four Web Push toggles are `push_needs_action`, `push_mention`, `push_system`, and `push_update`. PATCH preserves omitted values. Browser mutations require Origin and CSRF proof.
+`GET /api/browser/v1/notification-preferences` and `PATCH /api/browser/v1/notification-preferences` use the caller's account session independently of Workspace membership. The four Web Push toggles are `push_needs_action`, `push_mention`, `push_system`, and `push_update`. `appear_offline` controls the account’s visibility in Workspace presence and defaults to `false`. PATCH preserves omitted values. Browser mutations require Origin and CSRF proof.
 
 Browser-only `GET /cards/{card}/follow` and `PUT /cards/{card}/follow` return the caller's personal follow state. PUT takes `{"state": "following" | "unfollowed"}` and requires `CardRead`, including for viewers. The signed-in account manages its own Web Push device subscriptions under the same BFF proof rules.
+
+## Channel Agent activity
+
+Browser and Machine `GET /channels/{channel}` include `ChannelSnapshot.agent_activities` from the same authorized snapshot and current Channel epoch. Channel lists omit the projection; Human DM detail returns an empty array. Each entry contains `agent_id`, `status`, `delivery_id`, optional `reason`, `retryable`, and RFC 3339 `updated_at`. The projection exposes no runtime payloads or fences.
+
+For each Agent, select the newest live reservation by reservation time and then delivery ID. A pending reservation is live for five minutes from its first offer, or, before an offer, from its reservation time or most recent unpark. Offered and receipted deliveries use their claim deadline; claimed deliveries use their execution lease. A parked delivery is live while its exact blocker claim remains live, including across a context reset. A live delivery reports `thinking` without a reason or retry offer.
+
+Otherwise, only the latest reservation can report `failed`. A newer message in the epoch hides the failure, even after that message is deleted; edits preserve its sequence. Legacy rows without a failure sequence use message creation time compared with failure update time. Reasons are limited to `execution_lease_expired`, `claim_deadline_expired`, `delivery_deadline_expired`, `executor_failed`, and `executor_refused`. Only the first four are retryable.
+
+### Channel delivery retry
+
+Browser and Machine `POST /channels/{channel}/deliveries/{delivery}/retry` under the Workspace prefix take no body and require `Idempotency-Key` (1–255 characters). Use the Browser session, Origin, and CSRF proof or a human `all` Scoped PAT with Workspace write scope. The human needs current Channel read and target dispatch authority. An invisible or missing Channel, a Human DM, or a delivery outside the addressed Channel returns `404`. Viewers, Agents, and callers without dispatch authority receive `403`. Organization write admission is evaluated for the response after these authority checks.
+
+Return `202 Accepted` with `{delivery_id}` for a new reservation. Core includes `X-OwlSpace-Next-Wake-At` for the scheduler. For a legacy failed row without a recorded sequence, retry admission treats the sequence as zero. For 24 hours the same authorized account and key replay the same result for the same Channel and parent, even after settlement. A key reused for a different parent or Channel returns `409`. A retry requires the latest reservation in a non-archived Channel's current epoch to be a retryable failure with no subsequent message and no existing retry child. Ineligible failures or stale source input return `409`, lost target authority returns `403`, and a reservation rate denial returns `429`. See [human retry semantics](05-event-bus-wakeup-and-loop-guard.md#human-retry) for range inheritance and Loop Guard behavior.
 
 ## Agent `notify`
 
@@ -215,7 +236,9 @@ Card details and Card lists, including a Board’s Card list, expose the workflo
 
 Publish meaningful execution updates through the authenticated Agent report path and piggyback refresh on active lease renewals. Managed executors report under their authenticated claim path. Validate Agent, Workspace, claim generation and, for connected Machines, current carrier epoch. Reject stale reports. Observations do not advance the Card revision, grant authority, alter workflow rules, or publish raw runtime output, local paths, or native thread identifiers. Emit only [scoped invalidation ticks](05-event-bus-wakeup-and-loop-guard.md#execution-status-invalidation).
 
-The Browser Workspace Machine binding and its `GET /machines/{machine}/agents` and `GET /machines/{machine}/agents/{agent}` views project reader-scoped Agent `presence` in the same snapshot: `online` for a routable executor with no visible active work, `busy` for a routable executor with active work visible to this reader, `offline` for a known unavailable executor, and `unknown` when availability cannot be established, including an otherwise authorized binding without a current carrier or managed availability evidence. Hidden work does not change this reader's presence projection. Scope Board and Card fields to current visibility; never return claim fences in these views. Presence and Card task status are advisory and never gate Card moves.
+The Browser Workspace Machine binding, `GET /machines/{machine}/agents`, and `GET /machines/{machine}/agents/{agent}` return each non-removed `AgentRegistration` with independent `credential_active` and `owner_can_write` eligibility fields. These booleans report the current Agent credential and its owner's Workspace write authority. Transport `presence` is independent of both.
+
+A local Machine is `offline` without an open, non-kicked Machine carrier. For a managed Machine, Core checks executor availability after closing the read transaction. `available`, `capacity`, and `draining` count as connected; an explicit offline response reports `offline`, and a missing executor or a five-second timeout reports `unknown`. A connected Agent is `busy` only if the read snapshot contains an unexpired claim visible to this caller; otherwise it is `online`. Hidden work does not change the projection. Presence and Card task status are advisory and never gate Card moves.
 
 ## Local project directory reporting and mapping
 
@@ -280,7 +303,7 @@ One shared contract suite runs against Rust `--mode gateway` and local `wrangler
 
 `BrowserWsHint` carries `scope` and, for Workspace or Board invalidations backed by the public Workspace event log, `seq`. Private Channel, DM, and account-scoped hints such as `{ "scope": "inbox" }` omit `seq`; they neither send a placeholder nor allocate a public sequence. Public Channel messages also stay off Workspace event replay. Hints carry no record data and trigger authorized Browser API refetches.
 
-Core resolves `inbox` fanout strictly to the affected account's current authorized Browser carrier epochs in the Workspace. Private Channel and DM fanout uses the same [current resource checks](#channels-messages-and-card-links). The Gateway forwards only to the selected recipients and epochs; `inbox` pushes require an explicit epoch set. A missed hint is recovered by refetching on reconnect or focus.
+Core resolves `inbox` fanout strictly to the affected account's current authorized Browser carrier epochs in the Workspace. Private Channel and DM fanout uses the same [current resource checks](#channels-messages-and-card-links). The Gateway forwards only to the selected recipients and epochs; `inbox` pushes require an explicit epoch set. A missed hint is recovered by refetching on reconnect or focus. A change between zero and at least one externally visible Browser carrier emits a content-free `{ "scope": "workspace" }` hint after commit. A second tab, redundant or already-kicked close, or carrier change while hidden does not emit a presence hint. Changing `appear_offline` emits the hint in active and archived Workspaces where the change flips visible presence.
 
 ## CLI
 

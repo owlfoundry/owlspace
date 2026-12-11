@@ -420,7 +420,7 @@ impl SpaceFiles {
             }
             lock_accounts(&mut tx, &accounts).await?;
             let (admission, limits) = match access {
-                Access::Read => (Ok(()), FileLimits::default()),
+                Access::Read => (Ok(()), Ok(FileLimits::default())),
                 Access::Write | Access::Reclaim => {
                     self.authority
                         .lock_org(&mut tx, scope.organization_id)
@@ -434,9 +434,9 @@ impl SpaceFiles {
                             .authority
                             .file_limits(&mut tx, scope.organization_id)
                             .await;
-                        (admission, limits?)
+                        (admission, limits)
                     } else {
-                        (Ok(()), FileLimits::default())
+                        (Ok(()), Ok(FileLimits::default()))
                     }
                 }
             };
@@ -473,8 +473,15 @@ impl SpaceFiles {
             {
                 return Err(AuthorityError::Denied.into());
             }
+            if (admission.is_err() || limits.is_err())
+                && let Some(owner) = chat_owner
+            {
+                owner
+                    .authorize_before_admission_error(&mut tx, scope)
+                    .await?;
+            }
             admission?;
-            return Ok((tx, actor, limits));
+            return Ok((tx, actor, limits?));
         }
     }
 
