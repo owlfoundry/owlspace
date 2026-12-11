@@ -22,17 +22,17 @@ impl Channels<'_> {
         match caller {
             Caller::Human(human) => Ok(human),
             Caller::Session(session) => Ok(self.auth.recheck_caller(tx, session, None).await?),
-            Caller::Pat(bearer, surface)
+            Caller::Delegated(bearer, surface)
                 if matches!(action, WorkspaceAction::Read | WorkspaceAction::Write) =>
             {
                 Ok(human(
                     self.auth
-                        .file_pat_identity(tx, bearer, surface, scope, action)
+                        .delegated_identity(tx, bearer, surface, scope, action)
                         .await?
                         .account_id,
                 ))
             }
-            Caller::Agent(_) | Caller::Pat(_, _) => Err(AuthorityError::Denied.into()),
+            Caller::Agent(_) | Caller::Delegated(_, _) => Err(AuthorityError::Denied.into()),
         }
     }
 

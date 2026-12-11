@@ -1,4 +1,4 @@
-//! Shared HTTPS destination policy for outbound notifications.
+//! Shared HTTPS destination policy for remote client metadata and notifications.
 
 use std::time::Duration;
 
@@ -106,6 +106,26 @@ impl OutboundHttpClient {
                 .build()
                 .unwrap(),
         )
+    }
+
+    /// Fetch a small document without trusting a declared Content-Length.
+    pub(crate) async fn get(&self, url: OutboundUrl, limit: usize) -> Option<(HeaderMap, Vec<u8>)> {
+        let mut response = self.0.get(url.0).send().await.ok()?;
+        if response.status() != StatusCode::OK
+            || response
+                .content_length()
+                .is_some_and(|len| len > limit as u64)
+        {
+            return None;
+        }
+        let mut bytes = Vec::new();
+        while let Some(chunk) = response.chunk().await.ok()? {
+            if chunk.len() > limit - bytes.len() {
+                return None;
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        Some((response.headers().clone(), bytes))
     }
 
     /// Downstream bodies and request errors never leave this boundary.

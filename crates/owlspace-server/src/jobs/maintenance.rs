@@ -253,9 +253,65 @@ pub(super) async fn prune(
         .rows_affected();
     }
     tx.commit().await?;
+    processed += prune_oauth(pool, limit).await?;
     processed += events::prune(pool, batch_size).await?;
     processed += inbox::prune(pool, batch_size).await?;
     processed += prune_automation(pool, authority, batch_size).await?;
+    Ok(processed)
+}
+
+async fn prune_oauth(pool: &PgPool, limit: i64) -> Result<u64, JobError> {
+    let mut processed = 0;
+    for stmt in [
+        // Keep consumed codes through their original lifetime so prompt replay still revokes
+        // the grant. An already-terminal family no longer needs that evidence.
+        "WITH grants AS MATERIALIZED (
+            SELECT g.organization_id, g.id, g.revoked_at FROM oauth_grants g
+            WHERE EXISTS (SELECT 1 FROM oauth_auth_codes c
+                WHERE (c.organization_id, c.grant_id) = (g.organization_id, g.id)
+                  AND (c.expires_at <= statement_timestamp() OR (c.consumed_at IS NOT NULL AND g.revoked_at IS NOT NULL)))
+            ORDER BY g.organization_id, g.id LIMIT $1 FOR UPDATE OF g SKIP LOCKED
+         ), locked AS (
+            SELECT c.organization_id, c.id FROM grants g
+            JOIN oauth_auth_codes c ON (c.organization_id, c.grant_id) = (g.organization_id, g.id)
+            WHERE c.expires_at <= statement_timestamp() OR (c.consumed_at IS NOT NULL AND g.revoked_at IS NOT NULL)
+            ORDER BY c.expires_at, c.id LIMIT $1 FOR UPDATE OF c SKIP LOCKED
+         ) DELETE FROM oauth_auth_codes c USING locked l WHERE (c.organization_id, c.id) = (l.organization_id, l.id)",
+        "WITH grants AS MATERIALIZED (
+            SELECT g.organization_id, g.id, g.expires_at, g.revoked_at FROM oauth_grants g
+            WHERE EXISTS (SELECT 1 FROM oauth_tokens t
+                WHERE (t.organization_id, t.grant_id) = (g.organization_id, g.id)
+                  AND ((t.kind = 'access' AND (t.expires_at <= statement_timestamp() OR t.revoked_at IS NOT NULL))
+                    OR (t.kind = 'refresh' AND (g.expires_at <= statement_timestamp() OR g.revoked_at IS NOT NULL))))
+            ORDER BY g.organization_id, g.id LIMIT $1 FOR UPDATE OF g SKIP LOCKED
+         ), locked AS (
+            SELECT t.organization_id, t.id FROM grants g
+            JOIN oauth_tokens t ON (t.organization_id, t.grant_id) = (g.organization_id, g.id)
+            WHERE (t.kind = 'access' AND (t.expires_at <= statement_timestamp() OR t.revoked_at IS NOT NULL))
+               OR (t.kind = 'refresh' AND (g.expires_at <= statement_timestamp() OR g.revoked_at IS NOT NULL))
+            ORDER BY t.expires_at, t.id LIMIT $1 FOR UPDATE OF t SKIP LOCKED
+         ) DELETE FROM oauth_tokens t USING locked l WHERE (t.organization_id, t.id) = (l.organization_id, l.id)",
+    ] {
+        processed += sqlx::query(stmt).bind(limit).execute(pool).await?.rows_affected();
+    }
+    let mut tx = pool.begin().await?;
+    let clients: Vec<String> = sqlx::query_scalar("SELECT c.client_id FROM oauth_clients c
+        WHERE c.registration_method = 'dcr' AND c.created_at <= statement_timestamp() - interval '30 days'
+          AND NOT EXISTS (SELECT 1 FROM oauth_grants g WHERE g.client_id = c.client_id)
+        ORDER BY c.created_at, c.client_id LIMIT $1 FOR UPDATE OF c SKIP LOCKED")
+        .bind(limit).fetch_all(&mut *tx).await?;
+    if !clients.is_empty() {
+        // Recheck in a fresh snapshot after locking the clients, excluding finalized consents.
+        processed += sqlx::query(
+            "DELETE FROM oauth_clients c WHERE c.client_id = ANY($1)
+            AND NOT EXISTS (SELECT 1 FROM oauth_grants g WHERE g.client_id = c.client_id)",
+        )
+        .bind(clients)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+    }
+    tx.commit().await?;
     Ok(processed)
 }
 

@@ -228,6 +228,43 @@ impl ObjectStore {
         })
     }
 
+    // Read a published immutable payload, bounded independently of stored metadata.
+    pub(crate) async fn read_bounded(
+        &self,
+        key: &str,
+        limit: usize,
+    ) -> Result<Option<Vec<u8>>, StoreError> {
+        validate_key(key)?;
+        tokio::time::timeout(COPY_TIMEOUT, async {
+            let mut bytes = Vec::new();
+            match self {
+                Self::Local(root) => {
+                    open_local(root, key)
+                        .await?
+                        .take(limit as u64 + 1)
+                        .read_to_end(&mut bytes)
+                        .await?;
+                }
+                Self::S3(s3) => {
+                    let action = s3.bucket.get_object(Some(&s3.credentials), key);
+                    let response = s3.client.get(action.sign(COPY_TIMEOUT)).send().await?;
+                    require_success(&response)?;
+                    let mut stream = response.bytes_stream();
+                    while let Some(chunk) = stream.next().await {
+                        let chunk = chunk?;
+                        if chunk.len() > limit - bytes.len() {
+                            return Ok(None);
+                        }
+                        bytes.extend_from_slice(&chunk);
+                    }
+                }
+            }
+            Ok((bytes.len() <= limit).then_some(bytes))
+        })
+        .await
+        .map_err(|_| StoreError::Timeout)?
+    }
+
     /// Delete one opaque key. A missing object is already collected.
     pub async fn delete(&self, key: &str) -> Result<(), StoreError> {
         validate_key(key)?;

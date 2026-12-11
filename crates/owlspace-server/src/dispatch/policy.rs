@@ -2,7 +2,7 @@ use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::{
-    auth::{AuthError, AuthService, PatRequestSurface},
+    auth::{AuthError, AuthService},
     authority::{
         AuthorityError, HumanCaller, OrgAction, WorkspaceAction, WorkspaceScope, lock_accounts,
         lock_workspace,
@@ -269,7 +269,7 @@ impl<'a> DispatchPolicies<'a> {
         match caller {
             Caller::Human(human) => Ok(human),
             Caller::Session(session) => Ok(self.auth.recheck_caller(tx, session, None).await?),
-            Caller::Pat(_) | Caller::Agent(_) => Err(AuthorityError::Denied.into()),
+            Caller::Delegated(..) | Caller::Agent(_) => Err(AuthorityError::Denied.into()),
         }
     }
 
@@ -280,7 +280,7 @@ impl<'a> DispatchPolicies<'a> {
         let account = match caller {
             Caller::Human(human) => human.account_id,
             Caller::Session(session) => session.account_id(),
-            Caller::Pat(_) | Caller::Agent(_) => return Err(AuthorityError::Denied.into()),
+            Caller::Delegated(..) | Caller::Agent(_) => return Err(AuthorityError::Denied.into()),
         };
         Ok(lock_accounts(tx, &[account]).await?)
     }
@@ -291,16 +291,10 @@ impl<'a> DispatchPolicies<'a> {
         caller: Caller<'_>,
         scope: WorkspaceScope,
     ) -> Result<(HumanCaller, Admission)> {
-        if let Caller::Pat(bearer) = caller {
+        if let Caller::Delegated(bearer, surface) = caller {
             let identity = self
                 .auth
-                .file_pat_identity(
-                    tx,
-                    bearer,
-                    PatRequestSurface::Machine,
-                    scope,
-                    WorkspaceAction::Write,
-                )
+                .delegated_identity(tx, bearer, surface, scope, WorkspaceAction::Write)
                 .await?;
             lock_accounts(tx, &[identity.account_id]).await?;
             let admission = self
@@ -311,13 +305,7 @@ impl<'a> DispatchPolicies<'a> {
             lock_workspace(tx, scope).await?;
             let live = self
                 .auth
-                .file_pat_identity(
-                    tx,
-                    bearer,
-                    PatRequestSurface::Machine,
-                    scope,
-                    WorkspaceAction::Write,
-                )
+                .delegated_identity(tx, bearer, surface, scope, WorkspaceAction::Write)
                 .await?;
             return Ok((super::human(live.account_id), admission));
         }

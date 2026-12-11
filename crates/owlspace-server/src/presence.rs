@@ -168,5 +168,12 @@ pub(crate) async fn publish_committed(
     request: Request,
     next: Next,
 ) -> Response {
-    REQUEST_JOBS.scope(jobs, next.run(request)).await
+    with_request_jobs(jobs, next.run(request)).await
+}
+
+pub(crate) async fn with_request_jobs<T>(
+    jobs: JobRunner,
+    work: impl std::future::Future<Output = T>,
+) -> T {
+    REQUEST_JOBS.scope(jobs, work).await
 }

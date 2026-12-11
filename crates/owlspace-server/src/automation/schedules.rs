@@ -116,9 +116,16 @@ impl<'a> Schedules<'a> {
     pub async fn list(&self, scope: WorkspaceScope, caller: Caller<'_>) -> Result<Vec<Schedule>> {
         let mut tx = self.0.begin_read().await?;
         authorize(self.0, &mut tx, scope, caller, WorkspaceAction::Read).await?;
+        Self::list_snapshot(&mut tx, scope).await
+    }
+
+    pub(crate) async fn list_snapshot(
+        db: &mut PgConnection,
+        scope: WorkspaceScope,
+    ) -> Result<Vec<Schedule>> {
         let mut visible = Vec::new();
-        for row in rows(&mut tx, scope, None).await? {
-            if row.state != State::Deleted && row.anchor().visible(&mut tx, scope).await? {
+        for row in rows(db, scope, None).await? {
+            if row.state != State::Deleted && row.anchor().visible(db, scope).await? {
                 visible.push(row);
             }
         }

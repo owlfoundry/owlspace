@@ -46,6 +46,12 @@ async function fetchPublic(
     );
   }
   forward.headers.set("x-owlspace-internal-public-host", url.host);
+  if (url.pathname === "/api/mcp/v1") {
+    forward.headers.set(
+      "x-owlspace-internal-proxy-proof",
+      env.INTERNAL_SHARED_SECRET,
+    );
+  }
   const mutating = isMutation(request.method);
   let response: Response;
   try {

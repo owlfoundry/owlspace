@@ -26,16 +26,20 @@ pub(super) async fn resolve_card(
     Ok(kanban::find_card(db, scope, card).await?.id)
 }
 
-async fn board_rows(
+pub(crate) async fn board_rows(
     db: &mut PgConnection,
     scope: WorkspaceScope,
     board: Option<Uuid>,
+    page: Option<(Option<Uuid>, i64)>,
 ) -> Result<Vec<dto::Board>> {
     let rows = sqlx::query_as("SELECT id,revision,name,project_id,instructions,assigned_agent_attention,
         loop_guard_warning_override,loop_guard_hard_stop_override,auto_archive_completed_days_override FROM boards
         WHERE (organization_id,workspace_id)=($1,$2) AND archived_at IS NULL AND ($3::uuid IS NULL OR id=$3)
-        ORDER BY created_at,id")
-        .bind(scope.organization_id).bind(scope.workspace_id).bind(board).fetch_all(db).await?;
+        AND ($4::uuid IS NULL OR id > $4)
+        ORDER BY CASE WHEN $5::bigint IS NOT NULL THEN id END, created_at,id LIMIT $5")
+        .bind(scope.organization_id).bind(scope.workspace_id).bind(board)
+        .bind(page.and_then(|(after, _)| after)).bind(page.map(|(_, limit)| limit))
+        .fetch_all(db).await?;
     Ok(rows
         .into_iter()
         .map(
@@ -76,13 +80,13 @@ async fn board_rows(
 
 pub(super) async fn boards(ctx: Context) -> Result<Response> {
     let (mut tx, cursor) = ctx.read(WorkspaceAction::Read).await?;
-    let boards = board_rows(&mut tx, ctx.scope, None).await?;
+    let boards = board_rows(&mut tx, ctx.scope, None, None).await?;
     snapshot(tx, cursor, boards).await
 }
 
 pub(super) async fn board(ctx: Context) -> Result<Response> {
     let (mut tx, cursor) = ctx.read(WorkspaceAction::Read).await?;
-    let mut board = board_rows(&mut tx, ctx.scope, Some(required_id(ctx.path.board)?))
+    let mut board = board_rows(&mut tx, ctx.scope, Some(required_id(ctx.path.board)?), None)
         .await?
         .pop()
         .ok_or(KanbanError::NotFound)?;
@@ -98,10 +102,24 @@ pub(super) async fn columns(ctx: Context) -> Result<Response> {
     let board = required_id(ctx.path.board)?;
     let (mut tx, cursor) = ctx.read(WorkspaceAction::Read).await?;
     kanban::views::require_board(&mut tx, ctx.scope, board).await?;
+    let columns = column_rows(&mut tx, ctx.scope, board, None).await?;
+    snapshot(tx, cursor, columns).await
+}
+
+pub(crate) async fn column_rows(
+    db: &mut PgConnection,
+    scope: WorkspaceScope,
+    board: Uuid,
+    page: Option<(Option<(i64, Uuid)>, i64)>,
+) -> Result<Vec<dto::Column>> {
+    let after = page.and_then(|(after, _)| after);
     let rows = sqlx::query_as("SELECT id,revision,category,name,instructions,position,is_default_for_category FROM columns
-        WHERE (organization_id,workspace_id,board_id)=($1,$2,$3) AND archived_at IS NULL ORDER BY position,id")
-        .bind(ctx.scope.organization_id).bind(ctx.scope.workspace_id).bind(board).fetch_all(&mut *tx).await?;
-    let columns: Vec<_> = rows
+        WHERE (organization_id,workspace_id,board_id)=($1,$2,$3) AND archived_at IS NULL
+        AND ($4::bigint IS NULL OR (position,id) > ($4,$5)) ORDER BY position,id LIMIT $6")
+        .bind(scope.organization_id).bind(scope.workspace_id).bind(board)
+        .bind(after.map(|(position, _)| position)).bind(after.map(|(_, id)| id))
+        .bind(page.map(|(_, limit)| limit)).fetch_all(db).await?;
+    Ok(rows
         .into_iter()
         .map(
             |(id, revision, category, name, instructions, position, is_default_for_category)| {
@@ -117,8 +135,7 @@ pub(super) async fn columns(ctx: Context) -> Result<Response> {
                 }
             },
         )
-        .collect();
-    snapshot(tx, cursor, columns).await
+        .collect())
 }
 
 pub(super) async fn cards(ctx: Context, ApiQuery(query): ApiQuery<CardQuery>) -> Result<Response> {
@@ -127,20 +144,27 @@ pub(super) async fn cards(ctx: Context, ApiQuery(query): ApiQuery<CardQuery>) ->
     let rows = kanban::Kanban::new(&ctx.auth)
         .query_cards(&mut tx, ctx.scope, ctx.caller(), ctx.path.board, query)
         .await?;
+    let cards = cards_with_tasks(&mut tx, ctx.scope, rows).await?;
+    snapshot(tx, cursor, cards).await
+}
+
+pub(crate) async fn cards_with_tasks(
+    db: &mut PgConnection,
+    scope: WorkspaceScope,
+    rows: Vec<kanban::Card>,
+) -> Result<Vec<dto::Card>> {
     let ids: Vec<_> = rows.iter().map(|card| card.id).collect();
-    let mut tasks: HashMap<_, _> = dispatch::card_tasks(&mut tx, ctx.scope, &ids)
+    let mut tasks: HashMap<_, _> = dispatch::card_tasks(db, scope, &ids)
         .await?
         .into_iter()
         .collect();
-    let cards = rows
-        .into_iter()
+    rows.into_iter()
         .map(|row| {
             let mut card = card_dto(row)?;
             card.task_status = tasks.remove(&card.id).map(task_dto);
             Ok(card)
         })
-        .collect::<Result<Vec<_>>>()?;
-    snapshot(tx, cursor, cards).await
+        .collect()
 }
 
 pub(super) async fn card(
@@ -148,42 +172,58 @@ pub(super) async fn card(
     ApiQuery(query): ApiQuery<CardDetailQuery>,
 ) -> Result<Response> {
     let (mut tx, cursor) = ctx.read(WorkspaceAction::Read).await?;
-    let row = kanban::find_card_with_archived(
+    let card = card_snapshot(
+        &ctx.auth,
         &mut tx,
         ctx.scope,
+        ctx.caller(),
         ctx.card_ref()?,
         query.include_archived,
+        false,
     )
     .await?;
+    snapshot(tx, cursor, card).await
+}
+
+pub(crate) async fn card_snapshot(
+    auth: &crate::auth::AuthService,
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    scope: WorkspaceScope,
+    caller: kanban::Caller<'_>,
+    card_ref: CardReference,
+    include_archived: bool,
+    exclude_human_dm: bool,
+) -> Result<dto::CardSnapshot> {
+    let row = kanban::find_card_with_archived(tx, scope, card_ref, include_archived).await?;
     let assignee_principal_ids = sqlx::query_scalar(
         "SELECT principal_id FROM card_assignees WHERE
         (organization_id,workspace_id,card_id)=($1,$2,$3) ORDER BY principal_id",
     )
-    .bind(ctx.scope.organization_id)
-    .bind(ctx.scope.workspace_id)
+    .bind(scope.organization_id)
+    .bind(scope.workspace_id)
     .bind(row.id)
-    .fetch_all(&mut *tx)
+    .fetch_all(&mut **tx)
     .await?;
     let prerequisite_ids = sqlx::query_scalar(
         "SELECT prerequisite_id FROM card_dependencies WHERE
         (organization_id,workspace_id,card_id)=($1,$2,$3) ORDER BY prerequisite_id",
     )
-    .bind(ctx.scope.organization_id)
-    .bind(ctx.scope.workspace_id)
+    .bind(scope.organization_id)
+    .bind(scope.workspace_id)
     .bind(row.id)
-    .fetch_all(&mut *tx)
+    .fetch_all(&mut **tx)
     .await?;
     let gate = sqlx::query_as(
         "SELECT id,reason,system_opened FROM blocking_gates WHERE
         (organization_id,workspace_id,card_id)=($1,$2,$3) AND resolved_at IS NULL",
     )
-    .bind(ctx.scope.organization_id)
-    .bind(ctx.scope.workspace_id)
+    .bind(scope.organization_id)
+    .bind(scope.workspace_id)
     .bind(row.id)
-    .fetch_optional(&mut *tx)
+    .fetch_optional(&mut **tx)
     .await?;
     let mut linked = BTreeMap::new();
-    for link in kanban::comment_link_rows(&mut tx, ctx.scope, row.id).await? {
+    for link in kanban::comment_link_rows(tx, scope, row.id).await? {
         if link.target_card_id == row.id {
             linked
                 .entry(link.comment_id)
@@ -196,11 +236,11 @@ pub(super) async fn card(
                 .push(link_source(&link.source)?);
         }
     }
-    let reader = kanban::Kanban::new(&ctx.auth)
-        .discussion_reader(&mut tx, ctx.scope, ctx.caller())
+    let reader = kanban::Kanban::new(auth)
+        .discussion_reader(tx, scope, caller)
         .await?;
     let linked_discussions: Vec<_> =
-        crate::channels::links::discussions(&mut tx, ctx.scope, row.id, reader)
+        crate::channels::links::discussions(tx, scope, row.id, reader, exclude_human_dm)
             .await?
             .into_iter()
             .map(|link| owlspace_types::channels::LinkedDiscussion {
@@ -221,28 +261,23 @@ pub(super) async fn card(
             message_id: link.message.message_id,
         });
     let mut card = card_dto(row)?;
-    card.task_status = dispatch::card_tasks(&mut tx, ctx.scope, &[card.id])
+    card.task_status = dispatch::card_tasks(tx, scope, &[card.id])
         .await?
         .pop()
         .map(|(_, task)| task_dto(task));
-    snapshot(
-        tx,
-        cursor,
-        dto::CardSnapshot {
-            card,
-            assignee_principal_ids,
-            prerequisite_ids,
-            blocking_gate: gate.map(|(id, reason, system_opened)| dto::BlockingGate {
-                id,
-                reason,
-                system_opened,
-            }),
-            linked_comments: linked.into_values().collect(),
-            linked_discussions,
-            source_channel_message,
-        },
-    )
-    .await
+    Ok(dto::CardSnapshot {
+        card,
+        assignee_principal_ids,
+        prerequisite_ids,
+        blocking_gate: gate.map(|(id, reason, system_opened)| dto::BlockingGate {
+            id,
+            reason,
+            system_opened,
+        }),
+        linked_comments: linked.into_values().collect(),
+        linked_discussions,
+        source_channel_message,
+    })
 }
 
 pub(super) async fn artifacts(ctx: Context) -> Result<Response> {
@@ -404,7 +439,7 @@ pub(in crate::auth) fn timestamp(at: OffsetDateTime) -> Result<String> {
     Ok(crate::auth::feed::timestamp(at)?)
 }
 
-pub(super) fn card_dto(card: kanban::Card) -> Result<dto::Card> {
+pub(crate) fn card_dto(card: kanban::Card) -> Result<dto::Card> {
     Ok(dto::Card {
         id: card.id,
         card_number: card.card_number,

@@ -10,7 +10,7 @@ use uuid::Uuid;
 use super::{AGENT_PREFIX, AuthError, AuthService, Credential, dto, error};
 use crate::{
     auth::{
-        PatRequestSurface,
+        BearerSurface,
         channels::read::message_dto,
         extract::{ApiJson, ApiQuery, invalid_request},
         feed::Feed,
@@ -104,7 +104,7 @@ pub(super) async fn retry_channel(
         Credential::Machine(bearer) if bearer.starts_with(AGENT_PREFIX) => {
             return Err(crate::authority::AuthorityError::Denied.into());
         }
-        Credential::Machine(bearer) => Caller::Pat(bearer, PatRequestSurface::Machine),
+        Credential::Machine(bearer) => Caller::Delegated(bearer, BearerSurface::Machine),
     };
     let key = headers
         .get("idempotency-key")

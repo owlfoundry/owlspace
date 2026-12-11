@@ -102,7 +102,7 @@ impl Kanban<'_> {
         let account = match caller {
             Caller::Human(human) => human.account_id,
             Caller::Session(session) => session.account_id(),
-            Caller::Pat(_) | Caller::Agent(_) => {
+            Caller::Delegated(..) | Caller::Agent(_) => {
                 return Err(crate::auth::AuthError::Unauthorized.into());
             }
         };

@@ -25,7 +25,7 @@ use tokio_util::io::ReaderStream;
 use uuid::Uuid;
 
 use super::{
-    AuthError, AuthService, BrowserMutation, PatRequestSurface, VerifiedSession,
+    AuthError, AuthService, BearerSurface, BrowserMutation, VerifiedSession,
     feed::{self, Feed},
     fleet::{agents::AGENT_PREFIX, http::bearer},
 };
@@ -46,7 +46,7 @@ const BROWSER: &str = "/api/browser/v1";
 const MACHINE: &str = "/api/machine/v1";
 const WORKSPACE: &str = "/organizations/{org}/workspaces/{workspace}";
 const SPACE_FILE: &str = "space_file";
-pub(super) const DOWNLOAD_TTL: Duration = Duration::from_secs(60);
+pub(crate) const DOWNLOAD_TTL: Duration = Duration::from_secs(60);
 const PAGE_SIZE: u32 = 100;
 
 type Result<T> = std::result::Result<T, FileError>;
@@ -132,7 +132,7 @@ impl Credential {
             Self::Machine(bearer) if bearer.starts_with(AGENT_PREFIX) => {
                 FileCaller::Agent(auth, bearer)
             }
-            Self::Machine(bearer) => FileCaller::Pat(auth, bearer, PatRequestSurface::Machine),
+            Self::Machine(bearer) => FileCaller::Delegated(auth, bearer, BearerSurface::Machine),
         }
     }
 
@@ -537,11 +537,29 @@ async fn download(
     cred: Credential,
     Path(path): Path<ScopePath>,
 ) -> Result<Json<SpaceFileDownload>> {
-    let scope = path.scope();
-    let reference = path.reference()?;
+    Ok(Json(
+        space_download(
+            &auth,
+            &files,
+            &signer,
+            cred.caller(&auth),
+            path.scope(),
+            path.reference()?,
+        )
+        .await?,
+    ))
+}
+
+pub(crate) async fn space_download(
+    auth: &AuthService,
+    files: &SpaceFiles,
+    signer: &DownloadSigner,
+    caller: FileCaller<'_>,
+    scope: WorkspaceScope,
+    reference: VersionRef,
+) -> Result<SpaceFileDownload> {
     let mut tx = auth.begin_read().await?;
-    let (account, _) = cred
-        .caller(&auth)
+    let (account, _) = caller
         .authorize(&auth.authority, &mut tx, scope, WorkspaceAction::FileRead)
         .await?;
     let version = files::version_by_ref(&mut tx, scope, reference).await?;
@@ -561,17 +579,17 @@ async fn download(
             preview: None,
         },
     )?;
-    Ok(Json(signer.response(
+    signer.response(
         target,
         scope,
         version.version_id,
         disposition,
         now,
         DOWNLOAD_TTL,
-    )?))
+    )
 }
 
-pub(super) fn attachment(path: &str) -> String {
+pub(crate) fn attachment(path: &str) -> String {
     let filename = path.rsplit('/').next().unwrap_or(path);
     let ascii: String = filename
         .chars()
@@ -590,7 +608,7 @@ pub(super) fn attachment(path: &str) -> String {
 }
 
 #[derive(Clone)]
-pub(super) struct DownloadSigner(Arc<hmac::Key>);
+pub(crate) struct DownloadSigner(Arc<hmac::Key>);
 
 #[derive(Deserialize, Serialize)]
 struct DownloadClaims {
@@ -603,13 +621,13 @@ struct DownloadClaims {
 }
 
 impl DownloadSigner {
-    pub(super) fn new(secret: &SecretValue) -> Self {
+    pub(crate) fn new(secret: &SecretValue) -> Self {
         let root = hmac::Key::new(hmac::HMAC_SHA256, secret.expose().as_bytes());
         let key = hmac::sign(&root, b"owlspace/file-download:v1:GET");
         Self(Arc::new(hmac::Key::new(hmac::HMAC_SHA256, key.as_ref())))
     }
 
-    pub(super) fn response(
+    pub(crate) fn response(
         &self,
         target: DownloadTarget,
         scope: WorkspaceScope,
@@ -719,7 +737,7 @@ fn path_dto(path: SpacePath) -> SpaceFilePath {
     }
 }
 
-pub(super) fn version_dto(version: SpaceVersion) -> SpaceFileVersion {
+pub(crate) fn version_dto(version: SpaceVersion) -> SpaceFileVersion {
     SpaceFileVersion {
         path_id: version.path_id,
         version_id: version.version_id,
@@ -767,12 +785,17 @@ impl IntoResponse for FileError {
                 limit,
                 max,
                 current,
-            } => SpaceFileConflict::QuotaExceeded {
-                scope: files::quota_scope(limit).to_owned(),
-                metric: limit.to_owned(),
-                current,
-                limit: max,
-            },
+            } => {
+                return super::error_with_details(
+                    StatusCode::CONFLICT,
+                    SpaceFileConflict::QuotaExceeded {
+                        scope: files::quota_scope(limit).to_owned(),
+                        metric: limit.to_owned(),
+                        current,
+                        limit: max,
+                    },
+                );
+            }
             Self::IntentUnavailable => SpaceFileConflict::IntentUnavailable,
             Self::OperationConflict => SpaceFileConflict::OperationConflict,
             Self::Store(StoreError::Verification) => {

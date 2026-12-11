@@ -8,21 +8,12 @@ use uuid::Uuid;
 
 use super::{AuthError, AuthService, Result, Secret, StepUpProof, VerifiedSession, matches_digest};
 use crate::authority::{
-    AuthorityError, AuthorizedHuman, DefaultAccess, HumanCaller, OrgRole, StepUp, WorkspaceAction,
-    WorkspaceAdmission, WorkspaceRole, WorkspaceScope, lock_accounts, lock_workspace,
-    workspace_authority_sql,
+    HumanCaller, OrgRole, StepUp, WorkspaceAction, WorkspaceScope, lock_accounts, lock_workspace,
 };
 
 const MCP_PREFIX: &str = "owls_mcp_";
 const ALL_PREFIX: &str = "owls_pat_";
 const CODE_PREFIX: &str = "owls_setup_";
-
-/// Trusted adapter surface at which a PAT is presented.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum PatRequestSurface {
-    Machine,
-    Mcp,
-}
 
 fn prefix(surface: PatSurface) -> &'static str {
     match surface {
@@ -31,14 +22,14 @@ fn prefix(surface: PatSurface) -> &'static str {
     }
 }
 
-fn surface_text(surface: PatSurface) -> &'static str {
+pub(super) const fn surface_text(surface: PatSurface) -> &'static str {
     match surface {
         PatSurface::McpOnly => "mcp_only",
         PatSurface::All => "all",
     }
 }
 
-fn scope_text(scope: PatScope) -> &'static str {
+pub(super) const fn scope_text(scope: PatScope) -> &'static str {
     match scope {
         PatScope::Read => "read",
         PatScope::Write => "write",
@@ -385,141 +376,20 @@ impl AuthService {
         tx.commit().await?;
         Ok(())
     }
-
-    /// Check a PAT on the transaction that will read or mutate the selected Workspace.
-    /// This deliberately has no Organization, BFF-only, management, or step-up action path.
-    /// # Errors
-    /// Rejects invalid tokens, mismatched surfaces, and insufficient current scope or authority.
-    pub async fn authorize_pat(
-        &self,
-        tx: &mut Transaction<'_, Postgres>,
-        bearer: &str,
-        surface: PatRequestSurface,
-        scope: WorkspaceScope,
-        action: WorkspaceAction,
-    ) -> Result<AuthorizedHuman> {
-        let (token_surface, secret) = pat_secret(bearer, surface)?;
-        let admission = load_pat(
-            tx,
-            scope,
-            &secret,
-            token_surface,
-            self.authority.authorizer().single_organization(),
-        )
-        .await?;
-        match action {
-            WorkspaceAction::Read | WorkspaceAction::Discover => admission.authorize(action),
-            WorkspaceAction::Write | WorkspaceAction::AutomationWrite => {
-                lock_accounts(tx, &[admission.account_id]).await?;
-                self.authority.lock_org(tx, scope.organization_id).await?;
-                let quota = self
-                    .authority
-                    .check_write_access(tx, scope.organization_id)
-                    .await;
-                let locked = lock_workspace(tx, scope).await;
-                // Resolve liveness again after any lock wait, before reporting a denial.
-                let live = load_pat(
-                    tx,
-                    scope,
-                    &secret,
-                    token_surface,
-                    self.authority.authorizer().single_organization(),
-                )
-                .await?;
-                locked?;
-                let human = live.authorize(action)?;
-                quota?;
-                Ok(human)
-            }
-            _ => Err(AuthorityError::Denied.into()),
-        }
-    }
-
-    pub(crate) async fn file_pat_identity(
-        &self,
-        tx: &mut Transaction<'_, Postgres>,
-        bearer: &str,
-        surface: PatRequestSurface,
-        scope: WorkspaceScope,
-        action: WorkspaceAction,
-    ) -> Result<AuthorizedHuman> {
-        let (token_surface, secret) = pat_secret(bearer, surface)?;
-        load_pat(
-            tx,
-            scope,
-            &secret,
-            token_surface,
-            self.authority.authorizer().single_organization(),
-        )
-        .await?
-        .authorize(action)
-    }
 }
 
-fn pat_secret(bearer: &str, surface: PatRequestSurface) -> Result<(PatSurface, Secret)> {
+pub(super) fn pat_secret(
+    bearer: &str,
+    surface: super::BearerSurface,
+) -> Result<(PatSurface, Secret)> {
     let token_surface = if bearer.starts_with(ALL_PREFIX) {
         PatSurface::All
-    } else if surface == PatRequestSurface::Mcp && bearer.starts_with(MCP_PREFIX) {
+    } else if surface == super::BearerSurface::Mcp && bearer.starts_with(MCP_PREFIX) {
         PatSurface::McpOnly
     } else {
         return Err(AuthError::Unauthorized);
     };
     Ok((token_surface, Secret::parse(bearer, prefix(token_surface))?))
-}
-
-#[derive(sqlx::FromRow)]
-struct PatAdmission {
-    account_id: Uuid,
-    verifier: Vec<u8>,
-    scope: Option<String>,
-    principal_id: Option<Uuid>,
-    workspace_role: Option<WorkspaceRole>,
-    org_role: Option<OrgRole>,
-    active: Option<bool>,
-    default_access: Option<DefaultAccess>,
-}
-
-impl PatAdmission {
-    fn authorize(self, action: WorkspaceAction) -> Result<AuthorizedHuman> {
-        let scope = self.scope.ok_or(AuthorityError::Denied)?;
-        if matches!(
-            action,
-            WorkspaceAction::Write | WorkspaceAction::FileWrite | WorkspaceAction::AutomationWrite
-        ) && scope != "write"
-        {
-            return Err(AuthorityError::Denied.into());
-        }
-        let workspace = WorkspaceAdmission {
-            principal_id: self.principal_id,
-            workspace_role: self.workspace_role,
-            org_role: self.org_role.ok_or(AuthorityError::Denied)?,
-            active: self.active.ok_or(AuthorityError::Denied)?,
-            default_access: self.default_access.ok_or(AuthorityError::Denied)?,
-        };
-        Ok(workspace.authorize(self.account_id, action)?)
-    }
-}
-
-async fn load_pat(
-    tx: &mut Transaction<'_, Postgres>,
-    scope: WorkspaceScope,
-    secret: &Secret,
-    surface: PatSurface,
-    fixed: bool,
-) -> Result<PatAdmission> {
-    // A missing credential and a missing Workspace grant are distinct in the same snapshot.
-    let row: PatAdmission = sqlx::query_as(concat!(
-        "SELECT pat.account_id, pat.verifier, binding.scope, authority.* FROM personal_access_tokens pat
-         LEFT JOIN personal_access_token_workspaces binding ON (binding.organization_id, binding.token_id) = (pat.organization_id, pat.id) AND binding.workspace_id = $2
-         LEFT JOIN LATERAL (", workspace_authority_sql!("pat.account_id", "$4"), ") authority ON true
-         WHERE pat.organization_id = $1 AND pat.id = $3 AND pat.surface = $5
-         AND pat.revoked_at IS NULL AND (pat.expires_at IS NULL OR pat.expires_at > clock_timestamp())"))
-        .bind(scope.organization_id).bind(scope.workspace_id).bind(secret.id).bind(fixed).bind(surface_text(surface))
-        .fetch_optional(&mut **tx).await?.ok_or(AuthError::Unauthorized)?;
-    if !matches_digest(&row.verifier, &secret.verifier()) {
-        return Err(AuthError::Unauthorized);
-    }
-    Ok(row)
 }
 
 async fn issue(
@@ -544,6 +414,6 @@ async fn issue(
     })
 }
 
-fn format_time(value: OffsetDateTime) -> Result<String> {
+pub(super) fn format_time(value: OffsetDateTime) -> Result<String> {
     value.format(&Rfc3339).map_err(|_| AuthError::Internal)
 }

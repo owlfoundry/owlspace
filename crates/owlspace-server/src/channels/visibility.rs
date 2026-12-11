@@ -71,6 +71,25 @@ pub(crate) fn read_sql(channel: &str, id: &str, kind: &str) -> String {
     )
 }
 
+pub(super) async fn mcp_digest(
+    db: &mut PgConnection,
+    scope: WorkspaceScope,
+    reader: Reader,
+) -> Result<Vec<u8>, sqlx::Error> {
+    let predicate = read_sql("c", "$3", "$4");
+    sqlx::query_scalar(AssertSqlSafe(format!(
+        "SELECT sha256(convert_to(COALESCE(string_agg(c.id::text, '' ORDER BY c.id), ''), 'UTF8'))
+         FROM channels c WHERE (c.organization_id, c.workspace_id) = ($1, $2)
+           AND c.kind <> 'human_dm' AND {predicate}"
+    )))
+    .bind(scope.organization_id)
+    .bind(scope.workspace_id)
+    .bind(reader.id)
+    .bind(reader.kind)
+    .fetch_one(db)
+    .await
+}
+
 /// Apply central Workspace admission to candidate accounts, then the shared Channel ACL.
 /// Call on a read snapshot or within a mutation holding the Workspace authority lock.
 pub(crate) async fn visible_humans(

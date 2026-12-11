@@ -18,7 +18,7 @@ use unicode_normalization::UnicodeNormalization as _;
 use uuid::Uuid;
 
 use crate::{
-    auth::{AuthError, AuthService, PatRequestSurface, VerifiedSession},
+    auth::{AuthError, AuthService, BearerSurface, VerifiedSession},
     authority::{
         Authority, AuthorityError, HumanCaller, WorkspaceAction, WorkspaceScope, lock_accounts,
         lock_workspace,
@@ -118,7 +118,7 @@ impl FileActor {
 pub enum FileCaller<'a> {
     Human(HumanCaller),
     Session(&'a AuthService, &'a VerifiedSession),
-    Pat(&'a AuthService, &'a str, PatRequestSurface),
+    Delegated(&'a AuthService, &'a str, BearerSurface),
     Agent(&'a AuthService, &'a str),
 }
 
@@ -144,8 +144,8 @@ impl FileCaller<'_> {
                     .workspace(tx, caller, scope, action)
                     .await?
             }
-            Self::Pat(auth, bearer, surface) => {
-                auth.file_pat_identity(tx, bearer, surface, scope, action)
+            Self::Delegated(auth, bearer, surface) => {
+                auth.delegated_identity(tx, bearer, surface, scope, action)
                     .await?
             }
             Self::Agent(auth, bearer) => {

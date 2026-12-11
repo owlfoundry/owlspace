@@ -569,6 +569,8 @@ mod openapi_paths {
         auth_openapi::owlauth_start, auth_openapi::owlauth_callback,
         auth_openapi::mint_pat, auth_openapi::mint_code, auth_openapi::list_pat_credentials,
         auth_openapi::revoke_pat, auth_openapi::cancel_code,
+        auth_openapi::prepare_oauth_consent, auth_openapi::decide_oauth_consent,
+        auth_openapi::list_oauth_grants, auth_openapi::revoke_oauth_grant,
         fleet_openapi::issue_enrollment,
         fleet_openapi::get_machine,
         fleet_openapi::revoke_machine,

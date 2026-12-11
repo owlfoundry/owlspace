@@ -332,12 +332,16 @@ fn channel_result(committed: Committed) -> Result<Json<dto::Channel>> {
 }
 
 fn message_result(committed: Committed) -> Result<Json<dto::MessageMutation>> {
-    Ok(Json(dto::MessageMutation {
+    Ok(Json(message_mutation(committed)?))
+}
+
+pub(crate) fn message_mutation(committed: Committed) -> Result<dto::MessageMutation> {
+    Ok(dto::MessageMutation {
         id: committed.message_id.ok_or(AuthError::Internal)?,
         channel_id: committed.channel_id,
         revision: committed.revision,
         message: committed.message.map(message_dto).transpose()?,
-    }))
+    })
 }
 
 fn participant(ctx: &Context) -> Result<Participant> {

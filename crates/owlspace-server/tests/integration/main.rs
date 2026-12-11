@@ -8,5 +8,6 @@ mod feeds;
 mod files;
 mod fleet;
 mod kanban;
+mod oauth;
 mod scheduler;
 mod smoke;

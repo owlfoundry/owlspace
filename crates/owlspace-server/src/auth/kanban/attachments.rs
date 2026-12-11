@@ -475,21 +475,21 @@ async fn cutoff(
 }
 
 #[derive(sqlx::FromRow)]
-struct Metadata {
+pub(crate) struct Metadata {
     card_id: Option<Uuid>,
     comment_id: Option<Uuid>,
     channel_id: Option<Uuid>,
     message_id: Option<Uuid>,
     owner_revision: i64,
-    filename: String,
+    pub(crate) filename: String,
     size_bytes: i64,
     content_type: String,
     created_at: OffsetDateTime,
-    available: bool,
+    pub(crate) available: bool,
 }
 
 impl Metadata {
-    fn owner(&self) -> Result<dto::AttachmentOwner> {
+    pub(crate) fn owner(&self) -> Result<dto::AttachmentOwner> {
         match (
             self.card_id,
             self.comment_id,
@@ -544,6 +544,39 @@ async fn readable_metadata(
             )
             .await
             .map_err(channel_error)?;
+    }
+    Ok(row)
+}
+
+pub(crate) async fn mcp_attachment(
+    auth: &AuthService,
+    file_caller: crate::files::FileCaller<'_>,
+    channel_caller: crate::channels::Caller<'_>,
+    source: ChatSource,
+    download: bool,
+) -> Result<Metadata> {
+    let mut tx = auth.begin_read().await?;
+    let (account, _) = file_caller
+        .authorize(
+            auth.authority(),
+            &mut tx,
+            source.scope,
+            WorkspaceAction::FileRead,
+        )
+        .await?;
+    let row = metadata(auth, &mut tx, source.scope, source.attachment_id).await?;
+    if let Some(channel) = row.channel_id {
+        Channels::new(auth)
+            .mcp_channel(&mut tx, source.scope, channel_caller, channel)
+            .await
+            .map_err(channel_error)?;
+    }
+    if !row.available {
+        return Err(KanbanError::NotFound);
+    }
+    tx.commit().await?;
+    if download {
+        auth.limiter.check("file_download", account, 120)?;
     }
     Ok(row)
 }

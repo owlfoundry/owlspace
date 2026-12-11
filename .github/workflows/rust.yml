@@ -83,17 +83,11 @@ jobs:
       - name: Check formatting and Clippy
         run: make rust-check
 
-      - name: Set up Node.js for notification TLS interop and OpenAPI contract verification
+      - name: Set up Node.js for interop and OpenAPI contract verification
         uses: actions/setup-node@v7
         with:
           node-version: "24"
 
-      - name: Run workspace, PostgreSQL 17, and notification TLS interop tests
-        env:
-          OWLSPACE_TEST_POSTGRES_URL: postgres://owlspace@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/postgres
-        run: make test-pg
-
-      # Both packages use the default pnpm store.
       - name: Enable Corepack pnpm and locate its store
         id: pnpm
         working-directory: crates/owlspace-server/web
@@ -106,7 +100,15 @@ jobs:
         uses: actions/cache@v6
         with:
           path: ${{ steps.pnpm.outputs.store }}
-          key: pnpm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('crates/owlspace-server/web/pnpm-lock.yaml', 'deploy/cloudflare/worker/pnpm-lock.yaml') }}
+          key: pnpm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('crates/owlspace-server/web/pnpm-lock.yaml', 'deploy/cloudflare/worker/pnpm-lock.yaml', 'crates/owlspace-server/tests/interop/mcp/pnpm-lock.yaml') }}
+
+      - name: Install MCP interop SDKs
+        run: make mcp-interop-install
+
+      - name: Run workspace, PostgreSQL 17, and downstream interop tests
+        env:
+          OWLSPACE_TEST_POSTGRES_URL: postgres://owlspace@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/postgres
+        run: make test-pg
 
       - name: Verify generated TypeScript contracts
         run: |

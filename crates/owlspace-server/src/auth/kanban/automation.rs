@@ -74,16 +74,15 @@ impl IntoResponse for AutomationError {
                 metric,
                 limit,
                 current,
-            } => (
+            } => crate::auth::error_with_details(
                 StatusCode::CONFLICT,
-                Json(dto::AutomationConflict::QuotaExceeded {
+                dto::AutomationConflict::QuotaExceeded {
                     scope: "workspace".into(),
                     metric: metric.into(),
                     limit: i64::from(limit),
                     current: Some(current),
-                }),
-            )
-                .into_response(),
+                },
+            ),
             Self::Invalid(_) | Self::Calendar(_) => {
                 super::invalid_request(StatusCode::BAD_REQUEST, self.to_string())
             }

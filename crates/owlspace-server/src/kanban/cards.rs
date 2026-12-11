@@ -713,6 +713,26 @@ pub(crate) async fn find_card_with_archived(
     .ok_or(KanbanError::NotFound)
 }
 
+pub(crate) async fn card_page(
+    db: &mut sqlx::PgConnection,
+    scope: crate::authority::WorkspaceScope,
+    board: Option<Uuid>,
+    after: i64,
+    limit: i64,
+) -> Result<Vec<Card>> {
+    Ok(sqlx::query_as(AssertSqlSafe(format!(
+        "{CARD_SELECT} AND ($3::uuid IS NULL OR c.board_id = $3)
+         AND c.card_number > $4 AND {LIVE_CARD} ORDER BY c.card_number LIMIT $5"
+    )))
+    .bind(scope.organization_id)
+    .bind(scope.workspace_id)
+    .bind(board)
+    .bind(after)
+    .bind(limit)
+    .fetch_all(db)
+    .await?)
+}
+
 /// Resolve a discussion's reference batch after the caller has passed `CardRead`.
 /// An explicit set is all-or-nothing; in Markdown, unresolved references remain plain text.
 pub(crate) async fn resolve_discussion_cards(

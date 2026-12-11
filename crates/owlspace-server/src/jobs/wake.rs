@@ -58,17 +58,24 @@ pub(super) fn format_deadline(deadline: OffsetDateTime) -> Option<String> {
         .ok()
 }
 
+// A spawned transport handler must establish its own task-local scope.
+pub(crate) async fn collect_committed_wake<T>(
+    work: impl std::future::Future<Output = T>,
+) -> (T, Option<OffsetDateTime>) {
+    COMMITTED_WAKE
+        .scope(Cell::new(None), async {
+            let result = work.await;
+            (result, COMMITTED_WAKE.with(Cell::get))
+        })
+        .await
+}
+
 pub(crate) async fn publish_next_wake_at(
     State(wakes): State<Vec<WakeCoordinator>>,
     request: Request,
     next: Next,
 ) -> Response {
-    let (mut response, committed) = COMMITTED_WAKE
-        .scope(Cell::new(None), async {
-            let response = next.run(request).await;
-            (response, COMMITTED_WAKE.with(Cell::get))
-        })
-        .await;
+    let (mut response, committed) = collect_committed_wake(next.run(request)).await;
     if let Some(deadline) = committed {
         record_next_wake_at(&mut response, deadline);
     }

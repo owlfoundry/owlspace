@@ -36,6 +36,9 @@ pub enum MigrationMode {
 /// Redacted Core migration and PostgreSQL startup failures.
 #[derive(Debug, Error)]
 pub enum MigrationError {
+    /// An embedded or downstream MCP registration is invalid.
+    #[error("invalid MCP catalog: {0}")]
+    McpCatalog(String),
     /// A required database setting was missing, empty, or unreadable.
     #[error(transparent)]
     Config(#[from] ConfigError),

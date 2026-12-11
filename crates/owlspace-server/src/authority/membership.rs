@@ -127,6 +127,13 @@ impl Authority {
         } else {
             Vec::new()
         };
+        if narrowing && role <= Some(OrgRole::Viewer) {
+            sqlx::query("UPDATE oauth_grants g SET revoked_at = clock_timestamp()
+                WHERE (g.organization_id, g.account_id) = ($1, $2) AND g.revoked_at IS NULL
+                  AND ($3 OR EXISTS (SELECT 1 FROM oauth_grant_workspaces b
+                    WHERE (b.organization_id, b.grant_id) = (g.organization_id, g.id) AND b.scope = 'write'))")
+                .bind(org).bind(account).bind(role.is_none()).execute(&mut **tx).await?;
+        }
         if role <= Some(OrgRole::Viewer) {
             fence_workspace_memberships(tx, org, account, role.is_none()).await?;
         }
@@ -255,6 +262,9 @@ impl Authority {
             (principal, AuditOutcome::WorkspaceMemberRemoved)
         };
         if role < current_role {
+            if role <= Some(WorkspaceRole::Viewer) {
+                revoke_workspace_oauth(tx, scope, Some(account), role.is_some()).await?;
+            }
             crate::dispatch::supersede_unauthorized(
                 tx,
                 self.authorizer(),
@@ -296,7 +306,7 @@ impl Authority {
         change: WorkspaceLifecycle,
     ) -> Result<Changes> {
         let keys = if change == WorkspaceLifecycle::Delete {
-            self.lock_browser_accounts(tx, scope, caller.account_id)
+            self.lock_workspace_accounts(tx, scope, caller.account_id, true)
                 .await?
         } else {
             lock_accounts(tx, &[caller.account_id]).await?;
@@ -341,6 +351,7 @@ impl Authority {
         let mut changes = Changes::default();
         if updated.rows_affected() != 0 {
             if change == WorkspaceLifecycle::Delete {
+                revoke_workspace_oauth(tx, scope, None, false).await?;
                 let before = presence::Before::capture(tx, keys).await?;
                 sqlx::query("UPDATE ws_connections SET kick_requested_at = statement_timestamp(), kick_retry_at = statement_timestamp()
                     WHERE (organization_id, workspace_id) = ($1, $2) AND kick_requested_at IS NULL")
@@ -391,7 +402,7 @@ impl Authority {
         default_access: DefaultAccess,
     ) -> Result<Changes> {
         let keys = if default_access == DefaultAccess::None {
-            self.lock_browser_accounts(tx, scope, caller.account_id)
+            self.lock_workspace_accounts(tx, scope, caller.account_id, false)
                 .await?
         } else {
             lock_accounts(tx, &[caller.account_id]).await?;
@@ -441,13 +452,14 @@ impl Authority {
         Ok(changes)
     }
 
-    // Bulk revocation cannot lock a newly arrived carrier's account after the Workspace.
-    // Retry only the lock acquisition if a new account arrived before the Workspace lock.
-    async fn lock_browser_accounts(
+    // Bulk revocation must lock all affected accounts before the Workspace. Retry if
+    // an account acquired a carrier or a grant before the Workspace lock was acquired.
+    async fn lock_workspace_accounts(
         &self,
         tx: &mut Transaction<'_, Postgres>,
         scope: WorkspaceScope,
         caller: Uuid,
+        revoke_oauth: bool,
     ) -> Result<Vec<presence::Key>> {
         loop {
             let mut locks = tx.begin().await?;
@@ -457,14 +469,25 @@ impl Authority {
                 .map(|key| key.account)
                 .collect();
             accounts.push(caller);
+            if revoke_oauth {
+                accounts.extend(workspace_oauth_accounts(&mut locks, scope).await?);
+            }
             accounts.sort_unstable();
             lock_accounts(&mut locks, &accounts).await?;
             self.lock_org(&mut locks, scope.organization_id).await?;
             lock_workspace(&mut locks, scope).await?;
             let keys = presence::workspace_keys(&mut locks, scope).await?;
-            if keys
+            let oauth_accounts = if revoke_oauth {
+                workspace_oauth_accounts(&mut locks, scope).await?
+            } else {
+                Vec::new()
+            };
+            if oauth_accounts
                 .iter()
-                .all(|key| accounts.binary_search(&key.account).is_ok())
+                .all(|account| accounts.binary_search(account).is_ok())
+                && keys
+                    .iter()
+                    .all(|key| accounts.binary_search(&key.account).is_ok())
             {
                 locks.commit().await?;
                 return Ok(keys);
@@ -721,4 +744,36 @@ async fn apply_group_change(
         }
     };
     Ok((group, (changed.rows_affected() != 0).then_some(outcome)))
+}
+
+async fn workspace_oauth_accounts(
+    db: &mut PgConnection,
+    scope: WorkspaceScope,
+) -> Result<Vec<Uuid>> {
+    Ok(sqlx::query_scalar("SELECT DISTINCT g.account_id FROM oauth_grant_workspaces b
+        JOIN oauth_grants g ON (g.organization_id, g.id) = (b.organization_id, b.grant_id)
+        WHERE (b.organization_id, b.workspace_id) = ($1, $2) AND g.revoked_at IS NULL AND g.expires_at > clock_timestamp()")
+        .bind(scope.organization_id).bind(scope.workspace_id).fetch_all(db).await?)
+}
+
+// Scope removal invalidates the entire family, including credentials already issued.
+async fn revoke_workspace_oauth(
+    tx: &mut Transaction<'_, Postgres>,
+    scope: WorkspaceScope,
+    account: Option<Uuid>,
+    write_only: bool,
+) -> Result<()> {
+    sqlx::query(
+        "UPDATE oauth_grants g SET revoked_at = clock_timestamp() FROM oauth_grant_workspaces b
+        WHERE (g.organization_id, g.id) = (b.organization_id, b.grant_id)
+          AND (b.organization_id, b.workspace_id) = ($1, $2) AND g.revoked_at IS NULL
+          AND ($3::uuid IS NULL OR g.account_id = $3) AND (NOT $4 OR b.scope = 'write')",
+    )
+    .bind(scope.organization_id)
+    .bind(scope.workspace_id)
+    .bind(account)
+    .bind(write_only)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
 }

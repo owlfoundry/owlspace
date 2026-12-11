@@ -1,16 +1,18 @@
 //! Core human authentication; extracts browser proof and fences credential use in PostgreSQL.
 
-mod channels;
+pub(crate) mod channels;
+mod delegated;
 mod dispatch;
 mod extract;
 mod feed;
 #[cfg(test)]
 pub(crate) use feed::put_push_subscription;
-mod files;
+pub(crate) mod files;
 mod fleet;
 mod http;
-mod kanban;
+pub(crate) mod kanban;
 mod local;
+mod oauth;
 mod owlauth;
 mod pat;
 mod rate_limit;
@@ -42,10 +44,18 @@ use crate::{
     jobs::WakeCoordinator,
 };
 
+pub(crate) use channels::read::{channel_dto, message_dto};
+pub use delegated::BearerSurface;
+pub(crate) use delegated::{McpCaller, McpPrincipal};
+pub(crate) use feed::CursorCodec;
+pub(crate) use fleet::bindings::read_fleet_instructions;
+pub(crate) use fleet::http::bearer as parse_bearer;
 pub use fleet::{AgentAuthority, ManagedAgentRegistration};
 pub use http::{BrowserMutation, ExactOrigin};
+pub(crate) use kanban::parse_card_id;
+pub(crate) use kanban::read::{board_rows, card_snapshot, cards_with_tasks, column_rows};
+pub(crate) use oauth::MCP_PATH;
 pub use owlauth::OwnerSelector;
-pub use pat::PatRequestSurface;
 pub use session::{StepUpProof, VerifiedSession};
 
 pub(crate) type Result<T> = std::result::Result<T, AuthError>;
@@ -123,16 +133,29 @@ impl IntoResponse for AuthError {
             ),
             _ => (StatusCode::INTERNAL_SERVER_ERROR, "internal_error"),
         };
-        (
-            status,
-            [(header::CACHE_CONTROL, "no-store")],
-            Json(AuthFailure {
-                code: code.into(),
-                message: None,
-            }),
-        )
-            .into_response()
+        let body = AuthFailure {
+            code: code.into(),
+            message: None,
+        };
+        let mut response = if code == "organization_suspended" {
+            error_with_details(status, body)
+        } else {
+            (status, Json(body)).into_response()
+        };
+        response.headers_mut().insert(
+            header::CACHE_CONTROL,
+            "no-store".parse().expect("static header"),
+        );
+        response
     }
+}
+
+/// Carry the same caller-visible domain payload through non-HTTP adapters.
+pub(crate) fn error_with_details(status: StatusCode, body: impl serde::Serialize) -> Response {
+    let details = serde_json::to_value(body).expect("serializable Core error");
+    let mut response = (status, Json(details.clone())).into_response();
+    response.extensions_mut().insert(details);
+    response
 }
 
 /// Shared Core state for browser authentication and delegated credential admission.
@@ -142,8 +165,8 @@ pub struct AuthService {
     pool: PgPool,
     authority: Authority,
     tenancy: TenancyMode,
-    origin: Arc<str>,
-    base_path: Arc<str>,
+    pub(crate) origin: Arc<str>,
+    pub(crate) base_path: Arc<str>,
     local_enabled: bool,
     signup_enabled: bool,
     pub(crate) web_push_enabled: bool,

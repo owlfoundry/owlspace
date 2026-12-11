@@ -7,7 +7,7 @@ use sqlx::{Acquire, PgConnection, Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::{
-    auth::{AuthError, AuthService, PatRequestSurface, VerifiedSession},
+    auth::{AuthError, AuthService, BearerSurface, VerifiedSession},
     authority::{
         AuthorityError, HumanCaller, WorkspaceAction, WorkspaceScope, lock_accounts, lock_workspace,
     },
@@ -43,7 +43,7 @@ pub use boards::{
 };
 pub(crate) use cards::{
     ARCHIVE_WORKSPACE_JOIN, CARD_JOINS, LIVE_CARD, auto_archive_card, auto_archive_predicate,
-    find_card, find_card_with_archived, resolve_discussion_cards,
+    card_page, find_card, find_card_with_archived, resolve_discussion_cards,
 };
 pub use cards::{
     Assignment, Card, CardAction, CardChange, CardFields, CardOrganization, CardUpdate, NewCard,
@@ -99,7 +99,7 @@ pub enum Caller<'a> {
     Human(HumanCaller),
     Agent(&'a str),
     Session(&'a VerifiedSession),
-    Pat(&'a str),
+    Delegated(&'a str, BearerSurface),
 }
 
 impl From<HumanCaller> for Caller<'_> {
@@ -294,7 +294,7 @@ impl<'a> Kanban<'a> {
         let reader = self.discussion_reader(&mut tx, scope, caller).await?;
         let card = find_card(&mut tx, scope, reference).await?;
         let linked_discussions =
-            crate::channels::links::discussions(&mut tx, scope, card.id, reader).await?;
+            crate::channels::links::discussions(&mut tx, scope, card.id, reader, false).await?;
         let source_channel_message = linked_discussions
             .iter()
             .find(|d| d.created_from_message)
@@ -317,7 +317,7 @@ impl<'a> Kanban<'a> {
         let caller = match caller {
             Caller::Human(human) => ChannelCaller::Human(human),
             Caller::Session(session) => ChannelCaller::Session(session),
-            Caller::Pat(bearer) => ChannelCaller::Pat(bearer, PatRequestSurface::Machine),
+            Caller::Delegated(bearer, surface) => ChannelCaller::Delegated(bearer, surface),
             Caller::Agent(bearer) => ChannelCaller::Agent(bearer),
         };
         Channels::new(self.auth)
@@ -462,9 +462,9 @@ impl<'a> Kanban<'a> {
         let owner = match caller {
             Caller::Human(human) => human.account_id,
             Caller::Session(session) => session.account_id(),
-            Caller::Pat(bearer) => {
+            Caller::Delegated(bearer, surface) => {
                 self.auth
-                    .file_pat_identity(tx, bearer, PatRequestSurface::Machine, scope, action)
+                    .delegated_identity(tx, bearer, surface, scope, action)
                     .await?
                     .account_id
             }
@@ -547,10 +547,10 @@ impl<'a> Kanban<'a> {
                 let human = self.auth.recheck_caller(tx, session, None).await?;
                 self.authorize_human(tx, scope, human, action).await?
             }
-            Caller::Pat(bearer) => {
+            Caller::Delegated(bearer, surface) => {
                 let human = self
                     .auth
-                    .file_pat_identity(tx, bearer, PatRequestSurface::Machine, scope, action)
+                    .delegated_identity(tx, bearer, surface, scope, action)
                     .await?;
                 Actor::from_human(human)
             }
