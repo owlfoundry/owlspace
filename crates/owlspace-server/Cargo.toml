@@ -57,6 +57,7 @@ pulldown-cmark = { version = "0.13", default-features = false }
 yaml_serde = "0.10"
 
 [dev-dependencies]
+owlspace-client = { version = "=0.0.0-dev", path = "../owlspace-client" }
 rmcp = { version = "3.13.0", default-features = false, features = ["transport-streamable-http-client-reqwest"] }
 tempfile = "3"
 testcontainers = "0.28.0"
