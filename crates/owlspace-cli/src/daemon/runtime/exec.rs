@@ -254,7 +254,7 @@ pub(super) async fn drain_tree(
     let (gone, eof) = tokio::join!(tree.finish(exited), async {
         match pipes_done {
             Some(eof) => eof,
-            None => time::timeout(Duration::from_secs(2), drain)
+            None => time::timeout(Duration::from_secs(3), drain)
                 .await
                 .unwrap_or(false),
         }

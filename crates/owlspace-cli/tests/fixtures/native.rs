@@ -113,6 +113,32 @@ fn cancel_trial() -> bool {
     count == 3
 }
 
+fn spawn_writer() -> std::process::Child {
+    let mut writer = Command::new(env::current_exe().unwrap())
+        .arg("writer-child")
+        .spawn()
+        .unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    while !Path::new(".writer-ready").exists() {
+        assert!(writer.try_wait().unwrap().is_none());
+        assert!(std::time::Instant::now() < deadline, "writer did not start");
+        thread::sleep(Duration::from_millis(10));
+    }
+    writer
+}
+
+fn writer_child() {
+    fs::write(".writer-ready", "ready").unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while std::time::Instant::now() < deadline {
+        if Path::new(".writer-release").exists() {
+            fs::write(".writer-continued", "writer survived stop").unwrap();
+            return;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
 fn claude(mode: &str, args: &[String]) {
     let new = argument(args, "--session-id");
     let id = new.or_else(|| argument(args, "--resume")).unwrap();
@@ -140,15 +166,24 @@ fn claude(mode: &str, args: &[String]) {
     send(format!(
         r#"{{"type":"result","session_id":"00000000-0000-0000-0000-000000000000","user_message_uuid":{input},"is_error":true,"subtype":"error_during_execution"}}"#
     ));
-    if line.contains("local protocol check") && cancel_trial() {
+    let mut writer = (mode == "claude-writer").then(spawn_writer);
+    if writer.is_some() || (line.contains("local protocol check") && cancel_trial()) {
         send(format!(
             r#"{{"type":"assistant","session_id":"{id}","parent_tool_use_id":null}}"#
         ));
         let interrupt = read();
         expect(&interrupt, &["interrupt"]);
-        send(format!(
-            r#"{{"type":"result","session_id":"{id}","user_message_uuid":{input},"is_error":true,"terminal_reason":"aborted_streaming"}}"#
-        ));
+        if let Some(writer) = &mut writer {
+            fs::write(".writer-terminal", "result while writer is live").unwrap();
+            send(format!(
+                r#"{{"type":"result","session_id":"{id}","user_message_uuid":{input},"is_error":true,"subtype":"error_during_execution"}}"#
+            ));
+            writer.wait().unwrap();
+        } else {
+            send(format!(
+                r#"{{"type":"result","session_id":"{id}","user_message_uuid":{input},"is_error":true,"terminal_reason":"aborted_streaming"}}"#
+            ));
+        }
     } else if mode == "claude-permission" {
         send(
             r#"{"type":"control_request","request_id":"permission","request":{"subtype":"can_use_tool","tool_name":"AskUserQuestion"}}"#,
@@ -218,7 +253,19 @@ fn acp(mode: &str) {
         &prompt,
         &["session/prompt", &format!(r#""sessionId":"{id}""#)],
     );
-    if mode == "acp-permission" {
+    if mode == "acp-writer" {
+        let mut writer = spawn_writer();
+        send(format!(
+            r#"{{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"{id}","update":{{"sessionUpdate":"agent_message_chunk"}}}}}}"#
+        ));
+        expect(&read(), &["session/cancel", &id]);
+        fs::write(".writer-terminal", "error while writer is live").unwrap();
+        send(format!(
+            r#"{{"jsonrpc":"2.0","id":{},"error":{{"code":-32800,"message":"cancelled"}}}}"#,
+            field(&prompt, "id")
+        ));
+        writer.wait().unwrap();
+    } else if mode == "acp-permission" {
         send(format!(
             r#"{{"jsonrpc":"2.0","id":"permission","method":"session/request_permission","params":{{"sessionId":"{id}"}}}}"#
         ));
@@ -452,6 +499,7 @@ fn main() {
         return;
     }
     let mode = match program {
+        _ if args.get(1).is_some_and(|arg| arg == "writer-child") => "writer-child",
         "claude" if !args.iter().any(|arg| arg == "-p") => "claude-pty",
         "claude" | "codex" | "pi" => program,
         "openclaw" if args.get(1).is_some_and(|arg| arg == "agent") => "openclaw-one-shot",
@@ -460,11 +508,10 @@ fn main() {
         _ => args.get(1).map_or("", String::as_str),
     };
     match mode {
-        "claude" | "claude-error" | "claude-lost" | "claude-pty" | "claude-permission" => {
-            claude(mode, &args)
-        }
+        "claude" | "claude-error" | "claude-lost" | "claude-pty" | "claude-permission"
+        | "claude-writer" => claude(mode, &args),
         "codex" | "codex-steer" | "codex-permission" => codex(mode),
-        "acp" | "acp-permission" | "acp-http" | "acp-http-rejected" => acp(mode),
+        "acp" | "acp-permission" | "acp-http" | "acp-http-rejected" | "acp-writer" => acp(mode),
         "pi" | "pi-steer" => pi(mode),
         "config" => send(format!(r#"{{"defaults":{{"workspace":{}}}}}"#, cwd())),
         "openclaw-one-shot" if args.get(1).is_some_and(|arg| arg == "config") => {
@@ -473,11 +520,18 @@ fn main() {
         "openclaw-one-shot" => {
             let id = argument(&args, "--session-id").unwrap();
             assert_eq!(id.len(), 36);
+            if Path::new(".fixture-writer").exists() {
+                let mut writer = spawn_writer();
+                locator(&args, "--message");
+                writer.wait().unwrap();
+                return;
+            }
             locator(&args, "--message");
             send(format!(
                 r#"{{"meta":{{"agentMeta":{{"sessionId":"{id}"}},"aborted":false,"stopReason":"stop"}},"payloads":[]}}"#
             ));
         }
+        "writer-child" => writer_child(),
         "pty-child" => {
             for _ in 0..128 {
                 send("private terminal output ".repeat(64));

@@ -452,6 +452,7 @@ async fn one_shot(
                 {
                     let (outcome, terminal) =
                         one_shot_result(&mut child, &turn, &mut driver, session, fetched).await;
+                    // Even a matching result says nothing about the owned writers.
                     let owned_stop = child.finish().await;
                     let stop = if terminal {
                         owned_stop

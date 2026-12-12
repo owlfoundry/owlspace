@@ -57,7 +57,18 @@ struct Terminal {
 }
 
 impl Terminal {
-    fn open(args: Vec<OsString>, cwd: &std::path::Path) -> io::Result<Self> {
+    fn open(
+        #[cfg_attr(not(windows), allow(unused_mut))] mut args: Vec<OsString>,
+        cwd: &std::path::Path,
+    ) -> io::Result<Self> {
+        #[cfg(windows)]
+        let cwd_buf = normalize_win32_path(cwd);
+        #[cfg(windows)]
+        let cwd = cwd_buf.as_path();
+        #[cfg(windows)]
+        if let Some(program) = args.first_mut() {
+            *program = normalize_win32_path(std::path::Path::new(program)).into_os_string();
+        }
         let mut command = CommandBuilder::from_argv(args);
         command.cwd(cwd);
         for (key, _) in std::env::vars_os() {
@@ -194,13 +205,33 @@ impl Drop for OwnedPty {
 }
 
 #[cfg(windows)]
+fn normalize_win32_path(path: &std::path::Path) -> std::path::PathBuf {
+    if let Some(raw) = path.to_str()
+        && let Some(rest) = raw.strip_prefix(r"\\?\")
+    {
+        let bytes = rest.as_bytes();
+        if bytes.len() >= 3
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && bytes[2] == b'\\'
+        {
+            return std::path::PathBuf::from(rest);
+        }
+    }
+    path.to_path_buf()
+}
+
+#[cfg(windows)]
 struct OwnedPty(super::stdio::Stdio);
 
 #[cfg(windows)]
 impl OwnedPty {
     fn open(args: Vec<OsString>, cwd: &std::path::Path) -> io::Result<Self> {
         let mut helper = Command::new(std::env::current_exe()?);
-        helper.arg("__pty-helper").args(args).current_dir(cwd);
+        helper
+            .arg("__pty-helper")
+            .args(args)
+            .current_dir(normalize_win32_path(cwd));
         super::native::scrub(&mut helper);
         Ok(Self(super::stdio::Stdio::spawn(helper)?))
     }
@@ -224,6 +255,5 @@ pub(in crate::daemon) fn helper(args: Vec<OsString>) -> io::Result<()> {
     // resumed it before ConPTY calls CreateProcessW. Descendants inherit the Job.
     let mut terminal = Terminal::open(args, &std::env::current_dir()?)?;
     terminal.child.wait()?;
-    let _ = terminal.drain.try_recv();
     Ok(())
 }

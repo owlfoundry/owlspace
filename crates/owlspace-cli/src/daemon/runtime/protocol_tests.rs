@@ -404,6 +404,76 @@ async fn pty_ignores_wrong_fence_and_adopts_exact_fetch_before_bounded_stop() {
     ));
 }
 
+async fn stop_with_writer(active: &mut ActiveInvocation, root: &Path, protocol_reply: bool) {
+    assert!(root.join(".writer-ready").is_file());
+    active.commands.send(Command::Stop).await.unwrap();
+    let Event::Finished {
+        outcome: TurnOutcome::Interrupted,
+        stop,
+    } = event(active).await
+    else {
+        panic!("missing interrupted result");
+    };
+    if protocol_reply {
+        assert!(root.join(".writer-terminal").is_file());
+    }
+    assert!(matches!(
+        stop,
+        StopEvidence::Quiescent | StopEvidence::Unknown
+    ));
+    // If the writer survived, unblock it so it can leave evidence and exit.
+    // This also cleans up a writer when a platform cannot verify its stop.
+    fs::write(root.join(".writer-release"), "release").unwrap();
+    assert!(
+        time::timeout(Duration::from_millis(350), async {
+            while !root.join(".writer-continued").is_file() {
+                time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .is_err(),
+        "the owned grandchild survived stop ({stop:?})"
+    );
+}
+
+#[tokio::test]
+async fn acp_cancel_error_with_live_grandchild_requires_owned_cleanup() {
+    let root = tempfile::tempdir().unwrap();
+    let mut active = start(&Acp(launch("acp-writer", "acp")), root.path());
+    adopted(&mut active, false).await;
+    stop_with_writer(&mut active, root.path(), true).await;
+}
+
+#[tokio::test]
+async fn claude_interrupt_result_with_live_grandchild_requires_owned_cleanup() {
+    let root = tempfile::tempdir().unwrap();
+    let mut active = start(
+        &Claude(launch("claude-writer", "headless-stream")),
+        root.path(),
+    );
+    adopted(&mut active, false).await;
+    stop_with_writer(&mut active, root.path(), true).await;
+}
+
+#[tokio::test]
+async fn openclaw_one_shot_stop_with_live_grandchild_requires_owned_cleanup() {
+    let root = tempfile::tempdir().unwrap();
+    fs::write(root.path().join(".fixture-writer"), "").unwrap();
+    let adapter = OpenClaw(launch("openclaw-one-shot", "one-shot"));
+    let pinned = turn(&adapter, root.path(), None);
+    let fence = pinned.fetched.clone();
+    let mut active = adapter.start(pinned).unwrap();
+    time::timeout(Duration::from_secs(5), async {
+        while !root.path().join(".writer-ready").is_file() || !super::observed_fetch(&fence) {
+            time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(matches!(event(&mut active).await, Event::Running { .. }));
+    stop_with_writer(&mut active, root.path(), false).await;
+}
+
 #[tokio::test]
 async fn openclaw_one_shot_requires_fenced_fetch_and_matching_terminal_document() {
     let root = tempfile::tempdir().unwrap();

@@ -382,15 +382,20 @@ async fn main() -> ExitCode {
     let args: Vec<_> = std::env::args_os().collect();
     #[cfg(windows)]
     if args.get(1).is_some_and(|arg| arg == "__pty-helper") {
-        return if tokio::task::spawn_blocking(move || {
+        return match tokio::task::spawn_blocking(move || {
             owlspace_cli::daemon::pty_helper(args.into_iter().skip(2).collect())
         })
         .await
-        .is_ok_and(|result| result.is_ok())
         {
-            ExitCode::SUCCESS
-        } else {
-            ExitCode::FAILURE
+            Ok(Ok(())) => ExitCode::SUCCESS,
+            Ok(Err(err)) => {
+                eprintln!("pty helper failed: {}", err.kind());
+                ExitCode::FAILURE
+            }
+            Err(_) => {
+                eprintln!("pty helper join failed");
+                ExitCode::FAILURE
+            }
         };
     }
     let json_output = args

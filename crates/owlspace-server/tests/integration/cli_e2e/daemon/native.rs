@@ -259,20 +259,26 @@ async fn pg17_cli_daemon_native_pty_adopts_real_fenced_fetch() {
     h.stop(daemon).await;
 }
 
+#[cfg(debug_assertions)]
 #[tokio::test]
-async fn pg17_cli_daemon_native_version_change_withdraws_channel_and_effective_agent() {
+async fn pg17_cli_daemon_periodic_inventory_withdraws_channel_without_fetching_bindings() {
     let Some(h) = Harness::load_with(false, Some(CLAUDE)).await else {
         return;
     };
-    let (daemon, _) = h.start(0).await;
+    let (daemon, _) = h
+        .start_with(0, |command| {
+            command.env("OWLSPACE_TEST_INVENTORY_INTERVAL_MS", "500");
+        })
+        .await;
     CLAUDE.check_projection(&h).await;
+    let snapshot = h.machine.get_bindings().await.unwrap();
+    h.traffic.deny_bindings.store(true, Ordering::Relaxed);
+    let binding_reads = h.traffic.binding_reads.load(Ordering::Relaxed);
     fs::write(
         h.cli.fixture_path().unwrap().join("claude.version"),
         "9.8.8",
     )
     .unwrap();
-    h.cli.run(&["daemon", "reload"], None, 0).await;
-    let snapshot = h.machine.get_bindings().await.unwrap();
     let path = format!("/machines/{}/agents/{}", snapshot.machine_id, h.agent);
     let state = eventually(async || {
         h.run_jobs().await;
@@ -306,6 +312,14 @@ async fn pg17_cli_daemon_native_version_change_withdraws_channel_and_effective_a
     assert_eq!(
         status["data"]["profiles"][0]["unavailable_agents"], 1,
         "{status}"
+    );
+    assert_eq!(
+        status["data"]["profiles"][0]["binding_version"],
+        snapshot.binding_version
+    );
+    assert_eq!(
+        h.traffic.binding_reads.load(Ordering::Relaxed),
+        binding_reads
     );
     h.stop(daemon).await;
 }

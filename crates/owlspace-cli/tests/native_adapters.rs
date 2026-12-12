@@ -77,13 +77,24 @@ fn discovery_never_writes_and_qualification_is_bound_to_the_current_binary() {
 
     let found = discover(&state, &bin, "codex");
     assert_eq!(found["version"], "9.8.7");
-    assert_eq!(found["qualifications"], serde_json::json!([]));
+    assert_eq!(
+        found["qualifications"][0]["evidence"]["status"],
+        "unverified"
+    );
     assert!(
         !state.exists(),
         "discovery must not create the state root or lock"
     );
 
+    let check = run(
+        &state,
+        &bin,
+        &["qualify", "--harness", "codex", "--channel", "app-server"],
+    );
+    assert_eq!(check["status"], "unverified");
+    assert_eq!(check["reasons"][0], "trial_required");
     let evidence = qualify(&state, &bin, "codex", "app-server");
+    assert_eq!(evidence["status"], "qualified");
     for field in [
         "native_resume",
         "live_steer",
@@ -107,7 +118,10 @@ fn discovery_never_writes_and_qualification_is_bound_to_the_current_binary() {
     fs::write(file.with_extension("version"), "9.8.8-beta.1").unwrap();
     let found = discover(&state, &bin, "codex");
     assert_eq!(found["version"], "9.8.8-beta.1");
-    assert_eq!(found["qualifications"], serde_json::json!([]));
+    assert_eq!(
+        found["qualifications"][0]["evidence"]["status"],
+        "unverified"
+    );
     assert_eq!(
         qualify(&state, &bin, "codex", "app-server")["qualified_for_unattended"],
         true
@@ -121,8 +135,8 @@ fn discovery_never_writes_and_qualification_is_bound_to_the_current_binary() {
         .set_times(FileTimes::new().set_modified(modified))
         .unwrap();
     assert_eq!(
-        discover(&state, &bin, "codex")["qualifications"],
-        serde_json::json!([])
+        discover(&state, &bin, "codex")["qualifications"][0]["evidence"]["status"],
+        "unverified"
     );
     assert_eq!(
         qualify(&state, &bin, "codex", "app-server")["qualified_for_unattended"],
@@ -135,8 +149,8 @@ fn discovery_never_writes_and_qualification_is_bound_to_the_current_binary() {
         .unwrap();
     drop(file);
     assert_eq!(
-        discover(&state, &bin, "codex")["qualifications"],
-        serde_json::json!([])
+        discover(&state, &bin, "codex")["qualifications"][0]["evidence"]["status"],
+        "unverified"
     );
 
     let second = root.join("other-bin");
@@ -152,8 +166,8 @@ fn discovery_never_writes_and_qualification_is_bound_to_the_current_binary() {
     )
     .unwrap();
     assert_eq!(
-        discover(&state, &bin, "claude")["qualifications"],
-        serde_json::json!([])
+        discover(&state, &bin, "claude")["qualifications"][0]["evidence"]["status"],
+        "unverified"
     );
 }
 
@@ -181,6 +195,11 @@ fn synthetic_trials_qualify_protocol_evidence_and_exclude_openclaw_gateway() {
     }
     install(&bin, "openclaw");
     let evidence = qualify(&state, &bin, "openclaw", "gateway-ws");
+    assert_eq!(evidence["status"], "failed");
+    assert_eq!(
+        discover(&state, &bin, "openclaw")["qualifications"][0]["evidence"],
+        evidence
+    );
     assert_eq!(evidence["confirmed_stop"], false);
     assert_eq!(evidence["qualified_for_unattended"], false);
     assert_eq!(

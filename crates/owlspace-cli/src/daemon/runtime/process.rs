@@ -14,7 +14,10 @@ use rustix::{
     process::{Pid, Signal, kill_process_group, test_kill_process_group},
 };
 
-const REAP: Duration = Duration::from_millis(900);
+#[cfg(windows)]
+use process_wrap::tokio::{ChildWrapper, CommandWrap, JobObject, KillOnDrop};
+
+const REAP: Duration = Duration::from_secs(2);
 
 pub(super) struct Tree {
     #[cfg(unix)]
@@ -26,7 +29,7 @@ pub(super) struct Tree {
     #[cfg(unix)]
     may_signal: bool,
     #[cfg(windows)]
-    child: Box<dyn process_wrap::tokio::ChildWrapper>,
+    child: Box<dyn ChildWrapper>,
 }
 
 impl Tree {
@@ -54,7 +57,6 @@ impl Tree {
         }
         #[cfg(windows)]
         {
-            use process_wrap::tokio::{CommandWrap, JobObject, KillOnDrop};
             let mut command = CommandWrap::from(command);
             command.wrap(KillOnDrop).wrap(JobObject);
             Ok(Self {
@@ -130,7 +132,7 @@ impl Tree {
             loop {
                 match test_kill_process_group(self.group) {
                     Err(Errno::SRCH) => return true,
-                    Ok(()) if Instant::now() < until => {
+                    Ok(()) | Err(Errno::PERM) if Instant::now() < until => {
                         time::sleep(Duration::from_millis(20)).await;
                     }
                     _ => return false,

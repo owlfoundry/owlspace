@@ -16,6 +16,8 @@ Use the [Machine runtime-state report](../09-http-ws-cli-and-mcp-contracts.md#fl
 
 Qualify `native_resume`, `live_steer`, and `confirmed_stop` for the detected installation. Resume identifies the exact thread and its project. A live steer needs evidence that its exact input reached the intended invocation. A confirmed stop establishes which invocation and writers are quiescent. The local cache binds evidence to the channel and the canonical executable path, size, modification time, and reported version. Changed installations require new evidence.
 
+`discover` and `qualify` report `unverified` when there is no evidence for the current installation, `failed` when a recorded trial did not establish unattended eligibility, and `qualified` when it did. After a rescan or reload changes the inventory, the daemon publishes a new runtime-state report against the last applied Machine binding snapshot. Publication is independent of binding refresh and acknowledgement.
+
 Native unattended selection requires a confirmed trial result and stop. Disable unproven resume and steer independently. A locator-only channel needs a fenced delivery fetch, which a synthetic trial cannot supply. OpenClaw Gateway remains unavailable for unattended selection while its detached or remote writers cannot be proven quiescent. The Machine reports installed harnesses with their verified channels only; when a configured selection is unavailable, leave its effective settings unset and retain the configuration source.
 
 ### Owned `exec` stdio

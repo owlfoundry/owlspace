@@ -213,6 +213,7 @@ impl Running {
             revoked,
             reports,
             report_rx,
+            snapshot: None,
             status: status_tx,
             epochs: epoch_tx,
             workers: Workers::new(),
@@ -258,15 +259,13 @@ impl Running {
     }
 
     pub(super) fn refresh_inventory(&self, inventory: &Inventory) {
-        if self.settings.send_if_modified(|settings| {
+        self.settings.send_if_modified(|settings| {
             if settings.inventory == *inventory {
                 return false;
             }
             settings.inventory = inventory.clone();
             true
-        }) {
-            Refresh::trigger(&self.refresh, None);
-        }
+        });
     }
 
     pub(super) fn same_credential(&self, prepared: &Prepared) -> bool {
@@ -295,6 +294,7 @@ struct ProfileLoop {
     revoked: watch::Sender<bool>,
     reports: watch::Sender<Option<Arc<Report>>>,
     report_rx: watch::Receiver<Option<Arc<Report>>>,
+    snapshot: Option<MachineBindingSnapshot>,
     status: watch::Sender<ProfileStatus>,
     workers: Workers,
     epochs: watch::Sender<Epochs>,
@@ -334,13 +334,20 @@ impl ProfileLoop {
                 _ = self.stop.changed() => return ProfileCondition::Draining,
                 _ = self.revoke.changed() => return ProfileCondition::Revoked,
                 _ = self.triggers.changed() => { next.get_or_insert(Instant::now()); }
+                _ = self.updates.changed() => self.report_runtime(),
                 () = deadline(next) => {
                     let wanted = *self.triggers.borrow_and_update();
-                    let result = tokio::select! {
-                        biased;
-                        _ = self.stop.changed() => return ProfileCondition::Draining,
-                        _ = self.revoke.changed() => return ProfileCondition::Revoked,
-                        result = self.prepared.machine.get_bindings() => result,
+                    let machine = self.prepared.machine.clone();
+                    let fetch = machine.get_bindings();
+                    tokio::pin!(fetch);
+                    let result = loop {
+                        tokio::select! {
+                            biased;
+                            _ = self.stop.changed() => return ProfileCondition::Draining,
+                            _ = self.revoke.changed() => return ProfileCondition::Revoked,
+                            _ = self.updates.changed() => self.report_runtime(),
+                            result = &mut fetch => break result,
+                        }
                     };
                     if result.as_ref().is_err_and(unauthorized) { return ProfileCondition::Revoked; }
                     let version = match result {
@@ -378,7 +385,6 @@ impl ProfileLoop {
 
     async fn apply(&mut self, snapshot: MachineBindingSnapshot, ticket: u64) -> Option<i64> {
         let identity = &self.prepared.identity;
-        let installation_id = identity.installation_id;
         if snapshot.organization_id != identity.organization_id
             || snapshot.machine_id != identity.machine_id
         {
@@ -437,23 +443,36 @@ impl ProfileLoop {
                 ProfileCondition::Attached
             };
         });
+        self.snapshot = Some(snapshot);
         if changed {
-            let report = self
-                .updates
-                .borrow_and_update()
-                .report(&snapshot, |key: AgentKey| {
-                    self.prepared
-                        .state
-                        .integration(&self.alias, installation_id, key.workspace_id, key.agent_id)
-                        .selection()
-                        .ok()
-                        .flatten()
-                });
-            self.status
-                .send_modify(|status| status.unavailable_agents = report.unavailable);
-            self.reports.send_replace(Some(Arc::new(report)));
+            self.report_runtime();
         }
         Some(version)
+    }
+
+    fn report_runtime(&mut self) {
+        // Settings can change while bindings are unchanged or Core's binding GET
+        // is stalled. Publish against the last snapshot we actually applied.
+        let settings = self.updates.borrow_and_update().clone();
+        let Some(snapshot) = &self.snapshot else {
+            return;
+        };
+        let report = settings.report(snapshot, |key: AgentKey| {
+            self.prepared
+                .state
+                .integration(
+                    &self.alias,
+                    self.prepared.identity.installation_id,
+                    key.workspace_id,
+                    key.agent_id,
+                )
+                .selection()
+                .ok()
+                .flatten()
+        });
+        self.status
+            .send_modify(|status| status.unavailable_agents = report.unavailable);
+        self.reports.send_replace(Some(Arc::new(report)));
     }
 
     async fn replace_workers(&mut self, desired: &BTreeSet<Uuid>) {

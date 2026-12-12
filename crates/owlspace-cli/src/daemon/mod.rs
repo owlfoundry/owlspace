@@ -457,7 +457,8 @@ pub async fn run_with_mode(home: StateHome, service_managed: bool) -> Result<(),
     let (shutdown, mut stop) = watch::channel(false);
     let mut connections = JoinSet::new();
     let mut signals = Signals::new()?;
-    let mut inventory_refresh = time::interval(Duration::from_secs(300));
+    let mut inventory_refresh = time::interval(inventory_refresh_interval());
+    inventory_refresh.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
     inventory_refresh.tick().await;
     loop {
         tokio::select! {
@@ -486,6 +487,19 @@ pub async fn run_with_mode(home: StateHome, service_managed: bool) -> Result<(),
     }
     connections.shutdown().await;
     Ok(())
+}
+
+fn inventory_refresh_interval() -> Duration {
+    // The PG integration suite drives a real daemon without waiting five minutes.
+    #[cfg(debug_assertions)]
+    if let Some(millis) = std::env::var("OWLSPACE_TEST_INVENTORY_INTERVAL_MS")
+        .ok()
+        .and_then(|value| value.parse::<u64>().ok())
+        .filter(|millis| (100..=300_000).contains(millis))
+    {
+        return Duration::from_millis(millis);
+    }
+    Duration::from_secs(300)
 }
 
 async fn serve(

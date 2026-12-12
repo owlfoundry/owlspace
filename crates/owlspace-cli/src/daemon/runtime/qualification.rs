@@ -47,6 +47,18 @@ struct Detected {
 }
 
 impl Detected {
+    fn unverified_reason(&self) -> &'static str {
+        if self.harness == "exec" {
+            "explicit_local_exec"
+        } else if self.entry.is_none() {
+            "binary_missing"
+        } else if self.binary_fingerprint.is_none() {
+            "version_unverified"
+        } else {
+            "trial_required"
+        }
+    }
+
     fn installation(&self, channel: &str) -> Option<Installation> {
         let canonical = IntegrationSelection {
             harness: self.harness.into(),
@@ -187,9 +199,13 @@ async fn installations() -> Vec<Detected> {
 pub async fn discover(home: &StateHome) -> StateResult<Value> {
     let cache = home.qualifications()?;
     let mut results = installations().await.into_iter().map(|item| {
-        let qualifications: Vec<_> = item.channels.iter().filter(|&&channel| channel != "gateway").filter_map(|channel| {
-            let installation = item.installation(channel)?;
-            cache.lookup(&installation).map(|record| json!({"channel": channel, "evidence": record.evidence, "qualified_at": record.qualified_at}))
+        let qualifications: Vec<_> = item.channels.iter().filter(|&&channel| channel != "gateway").map(|channel| {
+            let record = item.installation(channel).and_then(|installation| cache.lookup(&installation));
+            let evidence = record.map_or_else(
+                || unverified(item.unverified_reason()),
+                |record| verified(&record.evidence),
+            );
+            json!({"channel": channel, "evidence": evidence, "qualified_at": record.map(|record| record.qualified_at)})
         }).collect();
         json!({"harness": item.harness, "installed": item.entry.is_some(), "entry_point": item.entry, "version": item.wire_version,
             "candidate_channels": item.channels, "qualifications": qualifications, "custom": item.harness == "exec"})
@@ -298,20 +314,13 @@ pub async fn qualify(
     let adapter = resolve(&selection, &AgentRuntimeConfig::default());
     let detected = inspect(harness, channels).await;
     let Some(installation) = detected.installation(&selection.channel) else {
-        let reason = if harness == "exec" {
-            "explicit_local_exec"
-        } else if detected.entry.is_none() {
-            "binary_missing"
-        } else {
-            "version_unverified"
-        };
-        return Ok(json!(unsupported(reason)));
+        return Ok(unverified(detected.unverified_reason()));
     };
     let cache = home.qualifications()?;
     if !exercise {
         return Ok(cache.lookup(&installation).map_or_else(
-            || json!(unsupported("trial_required")),
-            |record| json!(record.evidence),
+            || unverified("trial_required"),
+            |record| verified(&record.evidence),
         ));
     }
     let evidence = match selection.channel.as_str() {
@@ -328,14 +337,30 @@ pub async fn qualify(
         .as_ref()
         != Some(&installation)
     {
-        return Ok(json!(unsupported("binary_changed_during_trial")));
+        return Ok(unverified("binary_changed_during_trial"));
     }
     home.record_qualification(QualificationRecord {
         installation,
         evidence: evidence.clone(),
         qualified_at: SystemTime::now(),
     })?;
-    Ok(json!(evidence))
+    Ok(verified(&evidence))
+}
+
+fn verified(evidence: &Qualification) -> Value {
+    let mut output = json!(evidence);
+    output["status"] = json!(if evidence.qualified_for_unattended {
+        "qualified"
+    } else {
+        "failed"
+    });
+    output
+}
+
+fn unverified(reason: &str) -> Value {
+    let mut output = json!(unsupported(reason));
+    output["status"] = json!("unverified");
+    output
 }
 
 fn unsupported(reason: &str) -> Qualification {

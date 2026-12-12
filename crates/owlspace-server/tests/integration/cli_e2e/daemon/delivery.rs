@@ -59,6 +59,8 @@ while True:
 
 #[derive(Default)]
 struct Traffic {
+    deny_bindings: AtomicBool,
+    binding_reads: AtomicUsize,
     pause_claim: AtomicBool,
     pause_complete: AtomicBool,
     slow_report: AtomicBool,
@@ -70,6 +72,12 @@ struct Traffic {
 
 async fn observe(State(traffic): State<Arc<Traffic>>, request: Request, next: Next) -> Response {
     let path = request.uri().path();
+    if path == "/api/machine/bindings" && request.method() == Method::GET {
+        traffic.binding_reads.fetch_add(1, Ordering::Relaxed);
+        if traffic.deny_bindings.load(Ordering::Relaxed) {
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        }
+    }
     if path.contains("/deliveries/") {
         if path.ends_with("/claim") {
             traffic.claims.fetch_add(1, Ordering::Relaxed);
@@ -227,7 +235,16 @@ impl Harness {
     }
 
     async fn start(&self, after_epoch: i64) -> (Child, i64) {
+        self.start_with(after_epoch, |_| {}).await
+    }
+
+    async fn start_with(
+        &self,
+        after_epoch: i64,
+        configure: impl FnOnce(&mut tokio::process::Command),
+    ) -> (Child, i64) {
         let mut command = tokio::process::Command::new(&self.cli.binary);
+        configure(&mut command);
         if let Some(bin) = self.cli.fixture_path() {
             command.env("PATH", bin);
         }
