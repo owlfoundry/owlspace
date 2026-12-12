@@ -752,3 +752,284 @@ fn discard_uncommitted_enrollment_checks_the_pending_machine() {
         Err(StateError::ProfileMissing)
     ));
 }
+
+#[test]
+fn profile_removal_only_completes_under_the_current_drain_operation() {
+    let (_temp, home) = home();
+    let state = write_profile(&home, CredentialBackend::File);
+    let alias = "test-profile".parse().unwrap();
+    let first = Uuid::new_v4();
+    let next = Uuid::new_v4();
+    state.mark_drained(INSTALLATION, first, true).unwrap();
+    state.mark_drained(INSTALLATION, next, true).unwrap();
+    assert!(matches!(
+        state.mark_drained(INSTALLATION, first, false),
+        Err(StateError::InvalidState)
+    ));
+    assert!(matches!(
+        home.remove_drained_profile(&alias, INSTALLATION, first, false),
+        Err(StateError::InvalidState)
+    ));
+    assert_eq!(state.drain_owner(INSTALLATION).unwrap(), Some(next));
+    home.remove_drained_profile(&alias, INSTALLATION, next, false)
+        .unwrap();
+    assert!(matches!(
+        home.profile(&alias),
+        Err(StateError::ProfileMissing)
+    ));
+    assert_eq!(state.drain_owner(INSTALLATION).unwrap(), None);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn graceful_daemon_stop_defers_for_recovery_and_force_keeps_the_receipt() {
+    use crate::daemon::{
+        self, StopDisposition,
+        ipc::{self, Request, Response},
+    };
+    use std::time::Duration;
+    use tokio::time;
+
+    let (_temp, home) = home();
+    let profile = write_profile(&home, CredentialBackend::File);
+    let key = AttemptKey {
+        workspace_id: WORKSPACE,
+        delivery_id: Uuid::new_v4(),
+        attempt_generation: 1,
+    };
+    profile
+        .update_ledger(|ledger| {
+            ledger.record_receipt(
+                key,
+                Attempt::receipt(
+                    AGENT,
+                    RoutePin::Greenfield,
+                    "2030-01-01T00:00:00Z".to_owned(),
+                ),
+            )
+        })
+        .unwrap();
+    let running = tokio::spawn(daemon::run(home.clone()));
+    time::timeout(Duration::from_secs(3), async {
+        loop {
+            if matches!(
+                ipc::call(&home, &Request::Status {}).await.unwrap(),
+                Some(Response::Status { .. })
+            ) {
+                break;
+            }
+            time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(matches!(
+        ipc::call(&home, &Request::Stop {}).await.unwrap(),
+        Some(Response::RecoveryPending)
+    ));
+    assert!(matches!(
+        ipc::call(&home, &Request::Status {}).await.unwrap(),
+        Some(Response::Status { .. })
+    ));
+    assert!(matches!(
+        ipc::call(&home, &Request::StopForce {}).await.unwrap(),
+        Some(Response::Stopped {
+            disposition: StopDisposition::StopUnknown
+        })
+    ));
+    running.await.unwrap().unwrap();
+    assert!(
+        profile
+            .ledger()
+            .unwrap()
+            .attempt(key)
+            .is_some_and(|attempt| !attempt.is_settled())
+    );
+}
+
+#[tokio::test]
+async fn upgrade_stop_defers_active_claim_but_preserves_pending_receipts() {
+    use crate::daemon::{
+        self,
+        ipc::{self, Request, Response},
+    };
+    use std::time::Duration;
+    use tokio::time;
+
+    let (_tmp, home) = home();
+    let profile = write_profile(&home, CredentialBackend::File);
+    let key = AttemptKey {
+        workspace_id: WORKSPACE,
+        delivery_id: Uuid::new_v4(),
+        attempt_generation: 1,
+    };
+    let pending = AttemptKey {
+        delivery_id: Uuid::new_v4(),
+        ..key
+    };
+    profile
+        .update_ledger(|ledger| {
+            for key in [key, pending] {
+                ledger.record_receipt(
+                    key,
+                    Attempt::receipt(AGENT, RoutePin::Greenfield, "2030-01-01T00:00:00Z".into()),
+                )?;
+            }
+            ledger.record_claim(
+                key,
+                DeliveryClaimFence {
+                    attempt_generation: 1,
+                    carrier_epoch: 1,
+                    claim_generation: Uuid::new_v4(),
+                },
+                None,
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    let running = tokio::spawn(daemon::run_with_mode(home.clone(), true));
+    let generation = time::timeout(Duration::from_secs(40), async {
+        loop {
+            if let Some(Response::Status { daemon }) =
+                ipc::call(&home, &Request::Status {}).await.unwrap()
+            {
+                break daemon.generation;
+            }
+            time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let request = Request::StopForUpgrade {
+        generation,
+        automatic: true,
+    };
+    assert!(matches!(
+        ipc::call(&home, &request).await.unwrap(),
+        Some(Response::RecoveryPending)
+    ));
+    assert!(matches!(
+        ipc::call(&home, &Request::Status {}).await.unwrap(),
+        Some(Response::Status { .. })
+    ));
+    profile.update_ledger(|ledger| ledger.settle(key)).unwrap();
+    assert!(matches!(
+        ipc::call(&home, &request).await.unwrap(),
+        Some(Response::Stopped { .. })
+    ));
+    running.await.unwrap().unwrap();
+    assert!(
+        profile
+            .ledger()
+            .unwrap()
+            .attempt(pending)
+            .is_some_and(|attempt| !attempt.is_settled())
+    );
+}
+
+#[tokio::test]
+async fn corrupt_profile_blocks_graceful_drain_and_force_preserves_its_claim() {
+    let (_tmp, home) = home();
+    let profile = write_profile(&home, CredentialBackend::File);
+    let key = AttemptKey {
+        workspace_id: WORKSPACE,
+        delivery_id: Uuid::new_v4(),
+        attempt_generation: 1,
+    };
+    profile
+        .update_ledger(|ledger| {
+            ledger.record_receipt(
+                key,
+                Attempt::receipt(AGENT, RoutePin::Greenfield, "2030-01-01T00:00:00Z".into()),
+            )?;
+            ledger.record_claim(
+                key,
+                DeliveryClaimFence {
+                    attempt_generation: 1,
+                    carrier_epoch: 1,
+                    claim_generation: Uuid::new_v4(),
+                },
+                None,
+            )
+        })
+        .unwrap();
+    let path = profile.dir.join("ledger.json");
+    let before = fs::read(&path).unwrap();
+    storage::write(
+        &profile.dir.join("profile.toml"),
+        b"not valid TOML = [",
+        true,
+    )
+    .unwrap();
+
+    assert_untrusted_drain_blocks(&home).await;
+    assert_eq!(fs::read(path).unwrap(), before);
+    assert!(
+        profile
+            .ledger()
+            .unwrap()
+            .attempt(key)
+            .is_some_and(|attempt| !attempt.is_settled())
+    );
+    let _guard = home.guard_daemon_startup().unwrap();
+    assert!(matches!(
+        home.stopped_daemon_upgrade_idle(),
+        Err(StateError::ProfileLedgerUnreadable)
+    ));
+}
+
+#[tokio::test]
+async fn corrupt_global_config_blocks_graceful_drain_after_failed_startup_reload() {
+    let (_tmp, home) = home();
+    storage::write(&home.root.join("config.toml"), b"not valid TOML = [", false).unwrap();
+    assert_untrusted_drain_blocks(&home).await;
+}
+
+async fn assert_untrusted_drain_blocks(home: &StateHome) {
+    use crate::daemon::{
+        self, StopDisposition,
+        ipc::{self, Request, Response},
+    };
+    use std::time::Duration;
+    use tokio::time;
+
+    let running = tokio::spawn(daemon::run_with_mode(home.clone(), true));
+    let generation = time::timeout(Duration::from_secs(40), async {
+        loop {
+            if let Some(Response::Status { daemon }) =
+                ipc::call(home, &Request::Status {}).await.unwrap()
+            {
+                break daemon.generation;
+            }
+            time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .unwrap();
+    for request in [
+        Request::Stop {},
+        Request::StopForUpgrade {
+            generation,
+            automatic: false,
+        },
+        Request::StopForUpgrade {
+            generation,
+            automatic: true,
+        },
+    ] {
+        assert!(matches!(
+            ipc::call(home, &request).await.unwrap(),
+            Some(Response::LedgerUnreadable)
+        ));
+        assert!(
+            matches!(ipc::call(home, &Request::Status {}).await.unwrap(), Some(Response::Status { daemon }) if daemon.generation == generation)
+        );
+    }
+    assert!(matches!(
+        ipc::call(home, &Request::StopForce {}).await.unwrap(),
+        Some(Response::Stopped {
+            disposition: StopDisposition::StopUnknown
+        })
+    ));
+    running.await.unwrap().unwrap();
+}

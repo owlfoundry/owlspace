@@ -10,7 +10,7 @@ use super::{StateError, StateResult};
 
 const SCHEMA: u32 = 1;
 
-fn reject_link(metadata: &Metadata) -> StateResult<()> {
+pub(super) fn reject_link(metadata: &Metadata) -> StateResult<()> {
     #[cfg(windows)]
     let reparse = {
         use std::os::windows::fs::MetadataExt;
@@ -149,7 +149,7 @@ fn options() -> OpenOptions {
     options
 }
 
-pub(super) struct Lock {
+pub(crate) struct Lock {
     _held: File,
 }
 

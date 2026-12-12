@@ -14,7 +14,7 @@ use serde_json::json;
 use uuid::Uuid;
 
 use crate::{
-    Failure, Result, encode, read_secret,
+    Failure, Result, daemon_command, encode, read_secret,
     scope::{Authority, Context, with_workspace},
 };
 
@@ -168,7 +168,7 @@ pub(super) async fn enroll(context: &mut Context<'_>, args: Enroll) -> Result {
         context.announce("Recover local enrollment");
         let profile = home.recover_enrollment(&alias)?.profile()?;
         context.record_profile(&alias, &profile);
-        return encode(profile);
+        return activation(&home, &alias, profile).await;
     }
     let pending = if args.recover_enrollment || args.discard_pending {
         let home = StateHome::discover_read_only()?;
@@ -222,7 +222,17 @@ pub(super) async fn enroll(context: &mut Context<'_>, args: Enroll) -> Result {
         .await?;
     let profile = state.profile()?;
     context.record_profile(&alias, &profile);
-    encode(profile)
+    activation(&home, &alias, profile).await
+}
+
+async fn activation(
+    home: &StateHome,
+    alias: &ProfileAlias,
+    profile: owlspace_cli::state::Profile,
+) -> Result {
+    let mut data = encode(profile)?;
+    data["daemon_reload"] = json!(daemon_command::request_reload(home, alias).await);
+    Ok(data)
 }
 
 pub(super) async fn auth(context: &mut Context<'_>, command: Auth) -> Result {
@@ -280,7 +290,7 @@ pub(super) async fn auth(context: &mut Context<'_>, command: Auth) -> Result {
     Ok(data)
 }
 
-pub(super) fn profile(context: &mut Context<'_>, command: ProfileCommand) -> Result {
+pub(super) async fn profile(context: &mut Context<'_>, command: ProfileCommand) -> Result {
     let home = StateHome::discover_read_only()?;
     match command {
         ProfileCommand::List => {
@@ -315,7 +325,8 @@ pub(super) fn profile(context: &mut Context<'_>, command: ProfileCommand) -> Res
             } else {
                 "Remove local profile"
             });
-            home.remove_profile(&alias, profile.installation_id, purge_data)?;
+            daemon_command::remove_profile(&home, &alias, profile.installation_id, purge_data)
+                .await?;
             Ok(
                 json!({"removed": alias.as_str(), "runtime_overrides": if purge_data { "purged" } else { "preserved" }, "remote_revocation": "not_attempted", "next_action": "Revoke obsolete remote credentials in the PWA."}),
             )
@@ -325,16 +336,14 @@ pub(super) fn profile(context: &mut Context<'_>, command: ProfileCommand) -> Res
 
 pub(super) async fn diagnose(context: &mut Context<'_>, doctor: bool, probe: bool) -> Result {
     let home = StateHome::discover_read_only()?;
-    let daemon = observation(
-        "not_running",
-        "daemon_unavailable",
-        Some("Start the Machine daemon when service support is available."),
-    );
+    let daemon = daemon_command::status(&home).await?;
+    let upgrade = crate::upgrade::status(&home)?;
+    let running = daemon["state"] == "running";
     if context.options.profile.is_none()
         && home.profiles()?.is_empty()
         && home.config()?.active_profile.is_none()
     {
-        let data = json!({"daemon": daemon, "profile": observation("missing", "profile_missing", Some("Enroll a Machine profile."))});
+        let data = json!({"daemon": daemon, "upgrade": upgrade, "profile": observation("missing", "profile_missing", Some("Enroll a Machine profile."))});
         return if doctor {
             Err(
                 Failure::new(3, "profile_missing", "No enrolled profile found.")
@@ -353,14 +362,26 @@ pub(super) async fn diagnose(context: &mut Context<'_>, doctor: bool, probe: boo
         .and_then(|secret| Ok(MachineCredential::new(secret.expose())?));
     let loader = profile.state.synced_agents()?;
     let local = profile.state.local_agents()?;
+    let live = daemon["profiles"].as_array().and_then(|profiles| {
+        profiles
+            .iter()
+            .find(|entry| entry["alias"] == profile.alias.as_str())
+    });
+    let carrier = if running {
+        live.map_or_else(|| json!("inactive"), |entry| entry["condition"].clone())
+    } else {
+        json!("not_running")
+    };
+    let connected = carrier_connected(live);
     let mut data = json!({
         "installation": {"version": env!("CARGO_PKG_VERSION"), "executable": std::env::current_exe().ok()},
         "daemon": daemon,
+        "upgrade": upgrade,
         "profile": profile.identity,
         "credential": {"backend": credentials.backend(), "available": credential.is_ok(), "observation": if credential.is_ok() {
             observation("available", "credential_found", None)
         } else { observation("blocked", "credential_unavailable", Some("Unlock the credential store or repair the enrollment.")) }},
-        "binding": {"version": loader.as_ref().map(|value| value.binding_version), "carrier": "not_running"},
+        "binding": {"version": loader.as_ref().map(|value| value.binding_version), "carrier": carrier},
         "adapter": {"local_override": local.is_some(), "remote_desired": loader.is_some(), "state": "untested"},
         "project": observation("untested", "no_active_route", None),
         "ready_to_receive": false,
@@ -389,17 +410,38 @@ pub(super) async fn diagnose(context: &mut Context<'_>, doctor: bool, probe: boo
         return Ok(data);
     }
     if doctor {
-        let error = credential.err().unwrap_or_else(|| {
-            Failure::new(
+        if let Err(error) = credential {
+            return Err(error.with_data(data));
+        }
+        if !running {
+            return Err(Failure::new(
                 3,
                 "daemon_unavailable",
                 "The Machine daemon is not running.",
             )
-            .with_next("Use doctor --probe to check the deployment and Machine authentication.")
-        });
-        return Err(error.with_data(data));
+            .with_next("Start it with owlspace daemon or owlspace daemon start.")
+            .with_data(data));
+        }
+        if !connected {
+            return Err(Failure::new(
+                3,
+                "carrier_unavailable",
+                "No active carrier is reported for the selected profile.",
+            )
+            .with_next("Check daemon status and use doctor --probe to check Core reachability.")
+            .with_data(data));
+        }
     }
     Ok(data)
+}
+
+fn carrier_connected(live: Option<&serde_json::Value>) -> bool {
+    live.and_then(|entry| entry["carriers"].as_array())
+        .is_some_and(|carriers| {
+            carriers
+                .iter()
+                .any(|carrier| carrier["epoch"].as_i64().is_some_and(|epoch| epoch > 0))
+        })
 }
 
 fn observation(state: &str, reason: &str, next: Option<&str>) -> serde_json::Value {
@@ -428,7 +470,7 @@ fn probe_observation<T>(result: &Result<T>) -> serde_json::Value {
     }
 }
 
-pub(super) fn config(context: &mut Context<'_>, command: Config) -> Result {
+pub(super) async fn config(context: &mut Context<'_>, command: Config) -> Result {
     let home = StateHome::discover_read_only()?;
     let profile = context.profile(&home, matches!(command, Config::Export { .. }))?;
     match command {
@@ -484,7 +526,10 @@ pub(super) fn config(context: &mut Context<'_>, command: Config) -> Result {
         Config::Export { force } => {
             context.announce("Export local Agent configuration");
             profile.state.export_local_agents(force)?;
-            Ok(json!({"profile": profile.alias.as_str(), "file": "agents.local.toml"}))
+            let reload = daemon_command::request_reload(&home, &profile.alias).await;
+            Ok(
+                json!({"profile": profile.alias.as_str(), "file": "agents.local.toml", "daemon_reload": reload}),
+            )
         }
     }
 }
@@ -526,6 +571,7 @@ pub(super) async fn project(context: &mut Context<'_>, command: Project) -> Resu
     let home = StateHome::discover_read_only()?;
     let write = !matches!(command, Project::List);
     let profile = context.profile(&home, write)?;
+    let managed = write && daemon_command::daemon_manages(&home, &profile.alias).await?;
     let workspace = if let Some(requested) = context.options.workspace.as_deref().filter(|_| write)
     {
         let id = context.workspace_id(&profile, true).await?;
@@ -588,22 +634,32 @@ pub(super) async fn project(context: &mut Context<'_>, command: Project) -> Resu
                 },
             };
             context.announce("Publish Machine project directories");
-            let machine = profile.machine()?;
-            let added = profile
-                .state
-                .update_projects(&machine, profile.identity.installation_id, |projects| {
-                    if projects.len() >= 64
-                        || projects
-                            .iter()
-                            .any(|other| other.directory.path == project.directory.path)
-                    {
-                        return Err(StateError::ProjectSelection);
-                    }
-                    projects.push(project.clone());
-                    Ok(project)
-                })
-                .await?;
-            encode(added)
+            let edit = |projects: &mut Vec<LocalProject>| {
+                if projects.len() >= 64
+                    || projects
+                        .iter()
+                        .any(|other| other.directory.path == project.directory.path)
+                {
+                    return Err(StateError::ProjectSelection);
+                }
+                projects.push(project.clone());
+                Ok(project)
+            };
+            let added = if managed {
+                profile
+                    .state
+                    .stage_projects(profile.identity.installation_id, edit)
+                    .await?
+            } else {
+                profile
+                    .state
+                    .update_projects(&profile.machine()?, profile.identity.installation_id, edit)
+                    .await?
+            };
+            let mut data = encode(added)?;
+            data["daemon_reload"] =
+                json!(daemon_command::request_reload(&home, &profile.alias).await);
+            Ok(data)
         }
         Project::Remove { project } => {
             let is_id = project.parse::<Uuid>();
@@ -644,21 +700,31 @@ pub(super) async fn project(context: &mut Context<'_>, command: Project) -> Resu
                 true,
             )?;
             context.announce("Remove from Machine project directory report");
-            let machine = profile.machine()?;
-            let removed = profile
-                .state
-                .update_projects(&machine, profile.identity.installation_id, |projects| {
-                    let index = projects
-                        .iter()
-                        .position(|entry| {
-                            entry.directory == selected.directory
-                                && entry.workspace_id == selected.workspace_id
-                        })
-                        .ok_or(StateError::ProjectSelection)?;
-                    Ok(projects.remove(index))
-                })
-                .await?;
-            encode(removed)
+            let edit = |projects: &mut Vec<LocalProject>| {
+                let index = projects
+                    .iter()
+                    .position(|entry| {
+                        entry.directory == selected.directory
+                            && entry.workspace_id == selected.workspace_id
+                    })
+                    .ok_or(StateError::ProjectSelection)?;
+                Ok(projects.remove(index))
+            };
+            let removed = if managed {
+                profile
+                    .state
+                    .stage_projects(profile.identity.installation_id, edit)
+                    .await?
+            } else {
+                profile
+                    .state
+                    .update_projects(&profile.machine()?, profile.identity.installation_id, edit)
+                    .await?
+            };
+            let mut data = encode(removed)?;
+            data["daemon_reload"] =
+                json!(daemon_command::request_reload(&home, &profile.alias).await);
+            Ok(data)
         }
     }
 }

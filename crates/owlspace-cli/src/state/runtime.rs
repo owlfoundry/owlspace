@@ -38,8 +38,19 @@ pub struct BindingConfig {
     pub binding_version: i64,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub workspace_names: BTreeMap<Uuid, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub workspace_routes: BTreeMap<Uuid, WorkspaceRoute>,
     #[serde(flatten)]
     pub configs: AgentConfigs,
+}
+
+/// Workspace defaults and explicit project assignments from the same binding read.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+pub struct WorkspaceRoute {
+    pub default_agent_id: Option<Uuid>,
+    pub default_project_id: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub project_mappings: BTreeMap<Uuid, String>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -112,9 +123,18 @@ impl ProfileState {
     /// # Errors
     /// Rejects a mismatched Machine, lock contention and storage/errors.
     pub fn sync_agents(&self, snapshot: &MachineBindingSnapshot) -> StateResult<bool> {
+        self.sync_agents_pinned(snapshot, None)
+    }
+
+    pub(crate) fn sync_agents_pinned(
+        &self,
+        snapshot: &MachineBindingSnapshot,
+        installation: Option<Uuid>,
+    ) -> StateResult<bool> {
         let _lock = self.lock()?;
         let profile = self.profile()?;
-        if snapshot.organization_id != profile.organization_id
+        if installation.is_some_and(|id| id != profile.installation_id)
+            || snapshot.organization_id != profile.organization_id
             || snapshot.machine_id != profile.machine_id
             || snapshot.binding_version < 0
         {
@@ -128,8 +148,24 @@ impl ProfileState {
         }
         let mut configs = AgentConfigs::default();
         let mut workspace_names = BTreeMap::new();
+        let mut workspace_routes = BTreeMap::new();
         for binding in &snapshot.bindings {
             workspace_names.insert(binding.workspace_id, binding.workspace_name.clone());
+            workspace_routes.insert(
+                binding.workspace_id,
+                WorkspaceRoute {
+                    default_agent_id: binding.default_agent_id,
+                    default_project_id: binding
+                        .default_project
+                        .as_ref()
+                        .map(|project| project.project_id),
+                    project_mappings: binding
+                        .project_mappings
+                        .iter()
+                        .map(|m| (m.project.project_id, m.path.clone()))
+                        .collect(),
+                },
+            );
             let agents = configs.workspaces.entry(binding.workspace_id).or_default();
             for agent in &binding.agents {
                 agents.insert(
@@ -144,6 +180,7 @@ impl ProfileState {
             &BindingConfig {
                 binding_version: snapshot.binding_version,
                 workspace_names,
+                workspace_routes,
                 configs,
             },
             true,
