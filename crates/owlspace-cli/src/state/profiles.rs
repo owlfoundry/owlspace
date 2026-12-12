@@ -11,6 +11,13 @@ use super::{
 };
 
 const PROJECTS: &str = "projects.json";
+const REMOVAL: &str = "profile-removal.json";
+
+#[derive(Deserialize, Serialize)]
+struct RemovalMarker {
+    installation_id: Uuid,
+    operation_id: Uuid,
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct LocalProject {
@@ -45,6 +52,67 @@ impl StateHome {
         Ok(aliases)
     }
 
+    // Unlike the interactive profile list, enumerate candidates without opening them:
+    // one malformed profile must not prevent other profiles from running.
+    pub(crate) fn daemon_profile_candidates(&self) -> StateResult<Vec<ProfileAlias>> {
+        let mut aliases = Vec::new();
+        for entry in fs::read_dir(self.root.join("profiles"))? {
+            if let Ok(alias) = entry?.file_name().to_string_lossy().parse::<ProfileAlias>() {
+                aliases.push(alias);
+            }
+        }
+        aliases.sort_unstable_by(|a, b| a.as_str().cmp(b.as_str()));
+        Ok(aliases)
+    }
+
+    /// Remove a profile while excluding concurrent daemon startup.
+    /// # Errors
+    /// Rejects a live daemon, pending recovery, or stale/unsafe profile state.
+    pub fn remove_stopped_profile(
+        &self,
+        alias: &ProfileAlias,
+        installation: Uuid,
+        purge_data: bool,
+    ) -> StateResult<Profile> {
+        let _daemon = self.daemon_lock()?;
+        self.remove_profile(alias, installation, purge_data)
+    }
+
+    /// Purge owned inactive state while keeping fixed lock files and unrelated directories.
+    /// # Errors
+    /// Rejects a live daemon or an unreadable or unsettled profile ledger before purging.
+    pub fn purge_stopped_data(&self) -> StateResult<()> {
+        if !self.daemon_run_exists()? {
+            return Ok(());
+        }
+        let _daemon = self.daemon_lock()?;
+        let aliases = self.profiles()?;
+        let mut installations = Vec::with_capacity(aliases.len());
+        for alias in aliases {
+            let state = self.profile(&alias)?;
+            if state
+                .ledger()
+                .map_err(|_| StateError::ProfileLedgerUnreadable)?
+                .has_pending_recovery()
+            {
+                return Err(StateError::ProfileRecoveryPending);
+            }
+            installations.push((alias, state.profile()?.installation_id));
+        }
+        for (alias, installation) in installations {
+            self.remove_profile(&alias, installation, true)?;
+        }
+        for name in [
+            "run/daemon-log.json",
+            "run/ipc.json",
+            "config.toml",
+            "upgrade.json",
+        ] {
+            storage::remove(&self.root.join(name))?;
+        }
+        Ok(())
+    }
+
     /// Remove local profile state and credentials after checking the recovery ledger.
     /// User runtime overrides remain unless explicitly purged. The lock inode remains.
     /// # Errors
@@ -55,11 +123,36 @@ impl StateHome {
         installation_id: Uuid,
         purge_data: bool,
     ) -> StateResult<Profile> {
+        self.remove_profile_inner(alias, installation_id, purge_data, None)
+    }
+
+    /// Remove the profile only while an exact IPC drain operation owns its marker.
+    /// # Errors
+    /// Rejects an abandoned or superseded drain and any ordinary removal errors.
+    pub fn remove_drained_profile(
+        &self,
+        alias: &ProfileAlias,
+        installation_id: Uuid,
+        operation_id: Uuid,
+        purge_data: bool,
+    ) -> StateResult<Profile> {
+        self.remove_profile_inner(alias, installation_id, purge_data, Some(operation_id))
+    }
+
+    fn remove_profile_inner(
+        &self,
+        alias: &ProfileAlias,
+        installation_id: Uuid,
+        purge_data: bool,
+        operation_id: Option<Uuid>,
+    ) -> StateResult<Profile> {
         let _root_lock = self.lock()?;
         let state = self.profile(alias)?;
         let _profile_lock = state.lock()?;
         let profile = state.profile()?;
-        if profile.installation_id != installation_id {
+        if profile.installation_id != installation_id
+            || (operation_id.is_some() && state.drain_owner(installation_id)? != operation_id)
+        {
             return Err(StateError::InvalidState);
         }
         let ledger = state
@@ -89,11 +182,48 @@ impl StateHome {
             storage::save(&self.root.join("config.toml"), Format::Toml, &config, true)?;
         }
         storage::remove(&state.dir.join("profile.toml"))?;
+        // An obsolete marker cannot block a new installation of the same alias.
+        let _ = storage::remove(&state.dir.join(REMOVAL));
         Ok(profile)
     }
 }
 
 impl ProfileState {
+    pub(crate) fn drain_owner(&self, installation_id: Uuid) -> StateResult<Option<Uuid>> {
+        Ok(
+            storage::load::<RemovalMarker>(&self.dir.join(REMOVAL), Format::Json)?
+                .filter(|marker| marker.installation_id == installation_id)
+                .map(|marker| marker.operation_id),
+        )
+    }
+
+    pub(crate) fn mark_drained(
+        &self,
+        installation_id: Uuid,
+        operation_id: Uuid,
+        drained: bool,
+    ) -> StateResult<()> {
+        let _lock = self.lock()?;
+        if self.profile()?.installation_id != installation_id {
+            return Err(StateError::InvalidState);
+        }
+        if drained {
+            storage::save(
+                &self.dir.join(REMOVAL),
+                Format::Json,
+                &RemovalMarker {
+                    installation_id,
+                    operation_id,
+                },
+                true,
+            )
+        } else if self.drain_owner(installation_id)? == Some(operation_id) {
+            storage::remove(&self.dir.join(REMOVAL))
+        } else {
+            Err(StateError::InvalidState)
+        }
+    }
+
     /// Read manually registered projects on this Machine.
     /// # Errors
     /// Rejects invalid or unsafe state.
@@ -114,26 +244,55 @@ impl ProfileState {
         installation_id: Uuid,
         change: impl FnOnce(&mut Vec<LocalProject>) -> Result<T, StateError>,
     ) -> StateResult<T> {
+        self.edit_projects(Some(machine), installation_id, change)
+            .await
+    }
+
+    /// Save a manual mapping when the running daemon owns publication of the full directory set.
+    /// # Errors
+    /// Rejects stale installation identity, lock contention, and invalid local state.
+    pub async fn stage_projects<T>(
+        &self,
+        installation_id: Uuid,
+        change: impl FnOnce(&mut Vec<LocalProject>) -> Result<T, StateError>,
+    ) -> StateResult<T> {
+        self.edit_projects(None, installation_id, change).await
+    }
+
+    async fn edit_projects<T>(
+        &self,
+        machine: Option<&MachineClient>,
+        installation_id: Uuid,
+        change: impl FnOnce(&mut Vec<LocalProject>) -> Result<T, StateError>,
+    ) -> StateResult<T> {
         let _lock = self.lock()?;
         if self.profile()?.installation_id != installation_id {
             return Err(StateError::InvalidState);
         }
         let mut projects = self.projects()?;
         let output = change(&mut projects)?;
-        let directories = projects
-            .iter()
-            .map(|project| project.directory.clone())
-            .collect();
-        machine
-            .put_project_directories(&ProjectDirectories { directories })
-            .await?;
+        if let Some(machine) = machine {
+            let directories = projects
+                .iter()
+                .map(|project| project.directory.clone())
+                .collect();
+            machine
+                .put_project_directories(&ProjectDirectories { directories })
+                .await?;
+        }
         storage::save(
             &self.dir.join(PROJECTS),
             Format::Json,
             &ProjectIndex { projects },
             true,
         )
-        .map_err(|_| StateError::ProjectReportCommitted)?;
+        .map_err(|error| {
+            if machine.is_some() {
+                StateError::ProjectReportCommitted
+            } else {
+                error
+            }
+        })?;
         Ok(output)
     }
 }

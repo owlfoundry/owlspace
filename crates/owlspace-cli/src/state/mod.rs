@@ -34,7 +34,8 @@ pub use ledger::{
 };
 pub use profiles::LocalProject;
 pub use runtime::{
-    AgentConfigs, AgentKey, BindingConfig, EffectiveRuntimeConfig, merge_runtime_config,
+    AgentConfigs, AgentKey, BindingConfig, EffectiveRuntimeConfig, WorkspaceRoute,
+    merge_runtime_config,
 };
 use storage::{Format, Lock};
 
@@ -68,6 +69,8 @@ pub enum StateError {
     InvalidState,
     #[error("profile is missing or not activated")]
     ProfileMissing,
+    #[error("profile is drained pending local removal")]
+    ProfileDrained,
     #[error("profile removal is blocked by unsettled delivery recovery records")]
     ProfileRecoveryPending,
     #[error("profile removal is blocked because its delivery ledger cannot be read safely")]
@@ -106,9 +109,35 @@ impl From<io::Error> for StateError {
     }
 }
 
+/// Validate metadata obtained without following the final path component.
+/// # Errors
+/// Rejects anything other than a regular file, including Windows reparse points.
+pub fn verify_regular_file(metadata: &fs::Metadata) -> StateResult<()> {
+    storage::reject_link(metadata)?;
+    if !metadata.is_file() {
+        return Err(StateError::UnsafePath);
+    }
+    Ok(())
+}
+
 /// A validated, portable local profile directory identifier.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(try_from = "String", into = "String")]
 pub struct ProfileAlias(String);
+
+impl TryFrom<String> for ProfileAlias {
+    type Error = StateError;
+
+    fn try_from(value: String) -> StateResult<Self> {
+        value.parse()
+    }
+}
+
+impl From<ProfileAlias> for String {
+    fn from(value: ProfileAlias) -> Self {
+        value.0
+    }
+}
 
 impl FromStr for ProfileAlias {
     type Err = StateError;
@@ -148,6 +177,10 @@ impl fmt::Display for ProfileAlias {
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct Config {
     pub active_profile: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scan_roots: Vec<PathBuf>,
+    #[serde(default, skip_serializing_if = "UpgradeSettings::is_default")]
+    pub upgrade: UpgradeSettings,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -175,10 +208,103 @@ impl Profile {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum UpgradeMode {
+    #[default]
+    Auto,
+    Notify,
+    Off,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum UpgradeSource {
+    #[default]
+    Auto,
+    Cdn,
+    Github,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct UpgradeSettings {
+    pub mode: UpgradeMode,
+    pub source: UpgradeSource,
+    pub base_url: Option<String>,
+}
+
+impl UpgradeSettings {
+    fn is_default(&self) -> bool {
+        self == &Self::default()
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct AvailableUpdate {
+    pub version: semver::Version,
+    pub breaking: bool,
+    pub min_from: Option<semver::Version>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum UpgradePhase {
+    Prepared,
+    Swapping,
+    Verifying,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct UpgradeTransaction {
+    pub id: Uuid,
+    pub phase: UpgradePhase,
+    pub executable: PathBuf,
+    pub version: semver::Version,
+    pub previous_version: semver::Version,
+    pub installed_source: Option<UpgradeSource>,
+    pub old_sha256: [u8; 32],
+    pub new_sha256: [u8; 32],
+    pub restart_service: bool,
+    pub daemon_generation: Option<Uuid>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(default)]
 pub struct UpgradeState {
-    pub version: String,
-    pub previous_version: Option<String>,
+    pub version: Option<semver::Version>,
+    pub previous_version: Option<semver::Version>,
+    pub previous_binary_sha256: Option<[u8; 32]>,
+    pub installed_source: Option<UpgradeSource>,
+    pub available: Option<AvailableUpdate>,
+    pub failed_version: Option<semver::Version>,
+    pub effective_mode: Option<UpgradeMode>,
+    pub interrupted_swap: Option<UpgradeTransaction>,
+}
+
+/// Exclusive upgrade journal writer. Keep it alive across drain, replacement and verification.
+pub struct UpgradeLock<'a> {
+    home: &'a StateHome,
+    _lock: Lock,
+}
+
+impl UpgradeLock<'_> {
+    /// Atomically persist state under the fixed upgrade lock.
+    /// # Errors
+    /// Rejects invalid state or a failed write.
+    pub fn save(&self, upgrade: &UpgradeState) -> StateResult<()> {
+        storage::save(
+            &self.home.root.join("upgrade.json"),
+            Format::Json,
+            upgrade,
+            true,
+        )
+    }
+}
+
+/// Holds daemon startup admission closed while the installed executable is replaced.
+pub struct DaemonStartupGuard {
+    _lock: Lock,
 }
 
 /// One per-user state root, with global state separate from each profile.
@@ -203,7 +329,13 @@ impl StateHome {
     /// # Errors
     /// Rejects an unavailable home or unsafe existing state.
     pub fn discover_read_only() -> StateResult<Self> {
-        let root = Self::discover_path()?;
+        Self::read_only(Self::discover_path()?)
+    }
+
+    /// Validate an explicit state root without creating any files.
+    /// # Errors
+    /// Rejects an unsafe or inaccessible existing root.
+    pub fn read_only(root: PathBuf) -> StateResult<Self> {
         let home = Self { root };
         home.exists()?;
         Ok(home)
@@ -250,6 +382,89 @@ impl StateHome {
         self.root.join("run")
     }
 
+    pub(crate) fn daemon_lock(&self) -> StateResult<Lock> {
+        storage::lock(&self.run_dir().join("daemon.lock"))
+    }
+
+    pub(crate) fn daemon_run_exists(&self) -> StateResult<bool> {
+        Ok(self.exists()? && storage::directory_exists(&self.run_dir())?)
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn publish_pipe_nonce(&self, nonce: Uuid) -> StateResult<()> {
+        storage::save(
+            &self.run_dir().join("ipc.json"),
+            Format::Json,
+            &PipeEndpoint { nonce },
+            true,
+        )
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn pipe_nonce(&self) -> StateResult<Option<Uuid>> {
+        Ok(
+            storage::load::<PipeEndpoint>(&self.run_dir().join("ipc.json"), Format::Json)?
+                .map(|pipe| pipe.nonce),
+        )
+    }
+
+    /// Return the manifest path recorded by a prior user service install.
+    /// # Errors
+    /// Rejects unsafe or invalid local registration state.
+    pub fn service_manifest(&self) -> StateResult<Option<PathBuf>> {
+        if !self.daemon_run_exists()? {
+            return Ok(None);
+        }
+        Ok(
+            storage::load::<ServiceManifest>(&self.run_dir().join("service.json"), Format::Json)?
+                .map(|m| m.path),
+        )
+    }
+
+    /// Record or clear the exact managed registration path, independent of the caller's environment.
+    /// # Errors
+    /// Rejects unsafe local registration paths or storage failures.
+    pub fn set_service_manifest(&self, path: Option<&Path>) -> StateResult<()> {
+        let file = self.run_dir().join("service.json");
+        if let Some(path) = path {
+            storage::save(
+                &file,
+                Format::Json,
+                &ServiceManifest {
+                    path: path.to_owned(),
+                },
+                true,
+            )
+        } else {
+            storage::remove(&file)
+        }
+    }
+
+    pub(crate) fn daemon_log(&self) -> StateResult<Vec<String>> {
+        if !self.daemon_run_exists()? {
+            return Ok(Vec::new());
+        }
+        Ok(
+            storage::load::<DaemonLog>(&self.run_dir().join("daemon-log.json"), Format::Json)?
+                .unwrap_or_default()
+                .entries,
+        )
+    }
+
+    pub(crate) fn log_daemon(&self, event: &str) -> StateResult<()> {
+        let mut entries = self.daemon_log()?;
+        if entries.len() >= 256 {
+            entries.drain(..=entries.len() - 256);
+        }
+        entries.push(event.to_owned());
+        storage::save(
+            &self.run_dir().join("daemon-log.json"),
+            Format::Json,
+            &DaemonLog { entries },
+            true,
+        )
+    }
+
     /// Load global CLI configuration, defaulting when not yet initialized.
     /// # Errors
     /// Rejects unsafe/invalid/future state.
@@ -282,16 +497,91 @@ impl StateHome {
     /// # Errors
     /// Rejects unsafe/invalid/future state.
     pub fn upgrade(&self) -> StateResult<Option<UpgradeState>> {
+        if !self.exists()? {
+            return Ok(None);
+        }
         storage::load(&self.root.join("upgrade.json"), Format::Json)
     }
 
-    /// Record upgrade state under the root lock.
+    /// Open the fixed upgrade journal lock without waiting on another process.
     /// # Errors
-    /// Returns lock contention and storage/validation errors.
-    pub fn save_upgrade(&self, upgrade: &UpgradeState) -> StateResult<()> {
-        let _lock = self.lock()?;
+    /// Returns lock contention or storage errors.
+    pub fn lock_upgrade(&self) -> StateResult<UpgradeLock<'_>> {
+        let lock = storage::lock(&self.run_dir().join("upgrade.lock"))?;
         self.upgrade()?;
-        storage::save(&self.root.join("upgrade.json"), Format::Json, upgrade, true)
+        Ok(UpgradeLock {
+            home: self,
+            _lock: lock,
+        })
+    }
+
+    /// Exclude daemon startup after the control endpoint has confirmed shutdown.
+    /// # Errors
+    /// Returns lock contention or storage errors.
+    pub fn guard_daemon_startup(&self) -> StateResult<DaemonStartupGuard> {
+        Ok(DaemonStartupGuard {
+            _lock: self.daemon_lock()?,
+        })
+    }
+
+    /// Confirm a stopped daemon has no active claims while holding the startup guard.
+    /// # Errors
+    /// Rejects untrusted configuration, profiles or ledgers.
+    pub fn stopped_daemon_upgrade_idle(&self) -> StateResult<bool> {
+        self.daemon_drain_idle(&[], true)
+            .map_err(|_| StateError::ProfileLedgerUnreadable)
+    }
+
+    pub(crate) fn daemon_drain_idle(
+        &self,
+        live: &[&ProfileState],
+        upgrading: bool,
+    ) -> StateResult<bool> {
+        use std::collections::BTreeSet;
+
+        self.config()?;
+        let profiles = self.root.join("profiles");
+        if !storage::directory_exists(&profiles)? {
+            return Err(StateError::UnsafePath);
+        }
+        // The loaded set can omit profiles after a failed startup or reload.
+        // Retain it as well so a running profile's vanished directory blocks drain.
+        let mut dirs: BTreeSet<_> = live.iter().map(|profile| profile.dir.clone()).collect();
+        for entry in fs::read_dir(profiles)? {
+            let path = entry?.path();
+            let metadata = fs::symlink_metadata(&path)?;
+            storage::reject_link(&metadata)?;
+            if metadata.is_dir() {
+                dirs.insert(path);
+            }
+        }
+        let mut pending = false;
+        for dir in dirs {
+            let profile = ProfileState { dir };
+            // An inactive or pending-enrollment directory can still have a ledger.
+            // Validate both documents even when the profile is not active.
+            profile.active_profile()?;
+            let ledger = profile.ledger()?;
+            pending |= if upgrading {
+                ledger.blocks_upgrade()
+            } else {
+                ledger.has_pending_recovery()
+            };
+        }
+        Ok(!pending)
+    }
+
+    /// Run the supported forward migration pass for config, profiles and ledgers.
+    /// The first on-disk schema is v1, which already has the current shape. Future
+    /// versions migrate older documents here before normal startup opens them.
+    /// # Errors
+    /// Rejects unsafe, invalid or future state.
+    pub fn migrate_upgrade_state(&self) -> StateResult<()> {
+        self.config()?;
+        for alias in self.profiles()? {
+            self.profile(&alias)?.ledger()?;
+        }
+        Ok(())
     }
 
     /// Open and verify an already enrolled profile by its local alias.
@@ -335,6 +625,22 @@ fn user_home() -> StateResult<PathBuf> {
     std::env::var_os("HOME")
         .map(PathBuf::from)
         .ok_or(StateError::HomeUnavailable)
+}
+
+#[cfg(windows)]
+#[derive(Deserialize, Serialize)]
+struct PipeEndpoint {
+    nonce: Uuid,
+}
+
+#[derive(Deserialize, Serialize)]
+struct ServiceManifest {
+    path: PathBuf,
+}
+
+#[derive(Default, Deserialize, Serialize)]
+struct DaemonLog {
+    entries: Vec<String>,
 }
 
 /// Private storage for one profile. Root and profile locks are never unlinked.

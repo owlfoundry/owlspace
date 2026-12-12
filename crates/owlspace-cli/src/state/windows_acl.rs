@@ -5,7 +5,9 @@ use std::{
 
 const ACL_POLICY: &str = r"
 $ErrorActionPreference = 'Stop'
-$sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
+$identity = [System.Security.Principal.WindowsIdentity]::GetCurrent()
+$sid = $identity.User
+$tokenOwner = $identity.Owner
 $path = $env:OWLSPACE_PRIVATE_PATH
 $mode = $env:OWLSPACE_PRIVATE_ACTION
 $full = [System.Security.AccessControl.FileSystemRights]::FullControl
@@ -25,7 +27,8 @@ if ($mode -eq 'create') {
     $item.Create($acl)
 }
 $acl = $item.GetAccessControl()
-if ($acl.GetOwner([System.Security.Principal.SecurityIdentifier]) -ne $sid) { exit 1 }
+$owner = $acl.GetOwner([System.Security.Principal.SecurityIdentifier])
+if ($owner -ne $sid -and $owner -ne $tokenOwner) { exit 1 }
 $rules = @($acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]))
 if ($rules.Count -ne 1) { exit 1 }
 $rule = $rules[0]
@@ -35,6 +38,24 @@ if ($mode -ne 'file') {
 }
 exit 0
 ";
+
+/// Strip the Windows verbatim drive prefix (`\\?\C:\...` -> `C:\...`) that
+/// `std::fs::canonicalize()` returns but .NET Framework `DirectoryInfo`/`FileInfo` rejects.
+fn normalize_powershell_path(path: &Path) -> std::borrow::Cow<'_, std::ffi::OsStr> {
+    if let Some(raw) = path.to_str()
+        && let Some(rest) = raw.strip_prefix(r"\\?\")
+    {
+        let bytes = rest.as_bytes();
+        if bytes.len() >= 3
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && bytes[2] == b'\\'
+        {
+            return std::borrow::Cow::Owned(std::ffi::OsString::from(rest));
+        }
+    }
+    std::borrow::Cow::Borrowed(path.as_os_str())
+}
 
 fn command(executable: &Path, path: &Path, action: &'static str) -> Command {
     let mut command = Command::new(executable);
@@ -46,7 +67,7 @@ fn command(executable: &Path, path: &Path, action: &'static str) -> Command {
             "-Command",
             ACL_POLICY,
         ])
-        .env("OWLSPACE_PRIVATE_PATH", path)
+        .env("OWLSPACE_PRIVATE_PATH", normalize_powershell_path(path))
         .env("OWLSPACE_PRIVATE_ACTION", action)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -110,4 +131,31 @@ fn fixed_policy_checks_owner_and_inheritable_dacl_without_interpolating_path() {
     assert!(ACL_POLICY.contains("$rules.Count -ne 1"));
     assert!(ACL_POLICY.contains("$rule.IdentityReference -ne $sid"));
     assert!(ACL_POLICY.contains("ContainerInherit -bor"));
+    assert_eq!(
+        normalize_powershell_path(Path::new(r"\\?\C:\Users\runner\state")),
+        OsStr::new(r"C:\Users\runner\state")
+    );
+    assert_eq!(
+        normalize_powershell_path(Path::new(r"\\?\UNC\server\share")),
+        OsStr::new(r"\\?\UNC\server\share")
+    );
+}
+
+#[cfg(all(windows, test))]
+#[test]
+fn powershell_acl_creates_protected_directory_and_rejects_unowned_policy() {
+    let scratch = tempfile::tempdir().unwrap();
+    let base = scratch.path().canonicalize().unwrap();
+    let private = base.join("private with spaces");
+    create(&private).unwrap();
+    verify(&private, true).unwrap();
+    let file = private.join("inherits the protected dacl.txt");
+    std::fs::write(&file, "private fixture").unwrap();
+    verify(&file, false).unwrap();
+    let inherited = base.join("unprotected");
+    std::fs::create_dir(&inherited).unwrap();
+    assert!(matches!(
+        verify(&inherited, true),
+        Err(super::StateError::PrivatePermissions)
+    ));
 }

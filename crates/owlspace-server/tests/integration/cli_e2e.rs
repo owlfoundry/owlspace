@@ -1,5 +1,8 @@
 //! Exercise the installed BSD CLI over the real combined HTTP/WS adapter and PostgreSQL.
 
+#[cfg(unix)]
+mod daemon;
+
 use std::{
     env, fs,
     io::Write as _,

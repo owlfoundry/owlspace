@@ -22,11 +22,13 @@ clap = { version = "4.5.54", features = ["derive", "string"] }
 owlspace-client = { version = "=0.0.0-dev", path = "../owlspace-client" }
 owlspace-types = { version = "=0.0.0-dev", path = "../owlspace-types" }
 serde_json = "1.0.151"
-tokio = { version = "1.53.1", features = ["macros", "rt-multi-thread"] }
+tokio = { version = "1.53.1", features = ["io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 hex = "0.4.3"
 rpassword = "7.5.5"
 serde = { version = "1.0.230", features = ["derive"] }
 sha2 = "0.11.3"
+semver = { version = "1.0.28", features = ["serde"] }
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls"] }
 tempfile = "3.27.0"
 thiserror = "2.0.18"
 toml = "1.2.3"
@@ -36,7 +38,13 @@ uuid = { version = "1.29.3", features = ["v4"] }
 keyring = { version = "3.6.3", default-features = false, features = ["apple-native"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
+claude-ide-windows = "=0.2.0"
 keyring = { version = "3.6.3", default-features = false, features = ["windows-native"] }
 
+[target.'cfg(windows)'.dependencies]
+zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+
 [target.'cfg(unix)'.dependencies]
+flate2 = { version = "1.1.11", default-features = false, features = ["rust_backend"] }
+tar = { version = "0.4.46", default-features = false }
 rustix = { version = "1.1.6", features = ["fs", "process"] }
