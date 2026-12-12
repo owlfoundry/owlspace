@@ -233,6 +233,7 @@ async fn pass_one(
         board_id: d.board_id,
         channel_id: d.channel_id,
         thread_epoch: d.thread_epoch,
+        automation_run_id: d.schedule_run_id.or(d.trigger_run_id),
         route,
     };
     let result = send_offer(

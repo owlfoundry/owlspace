@@ -177,6 +177,12 @@ pub(super) fn lock(path: &Path) -> StateResult<Lock> {
 }
 
 pub(super) fn read(path: &Path) -> StateResult<Option<String>> {
+    read_bytes(path)?
+        .map(|bytes| String::from_utf8(bytes).map_err(|_| StateError::InvalidState))
+        .transpose()
+}
+
+pub(super) fn read_bytes(path: &Path) -> StateResult<Option<Vec<u8>>> {
     check_parent(path)?;
     let Some(metadata) = inspect(path)? else {
         return Ok(None);
@@ -186,12 +192,23 @@ pub(super) fn read(path: &Path) -> StateResult<Option<String>> {
     }
     let mut file = options().read(true).open(path)?;
     verify_file(path, &metadata, &file)?;
-    let mut value = String::new();
-    file.read_to_string(&mut value)?;
+    let mut value = Vec::new();
+    file.read_to_end(&mut value)?;
     Ok(Some(value))
 }
 
 pub(super) fn write(path: &Path, bytes: &[u8], replace: bool) -> StateResult<()> {
+    write_checked(path, bytes, replace, || Ok(true)).map(|_| ())
+}
+
+/// Stage and flush bytes before the owner's final check. The check and the rename
+/// are serialized by the caller's lock with other OwlSpace writers.
+pub(super) fn write_checked(
+    path: &Path,
+    bytes: &[u8],
+    replace: bool,
+    check: impl FnOnce() -> StateResult<bool>,
+) -> StateResult<bool> {
     check_parent(path)?;
     if let Some(metadata) = inspect(path)? {
         if !replace {
@@ -209,6 +226,9 @@ pub(super) fn write(path: &Path, bytes: &[u8], replace: bool) -> StateResult<()>
     verify_file(file.path(), &file.as_file().metadata()?, file.as_file())?;
     file.write_all(bytes)?;
     file.as_file().sync_all()?;
+    if !check()? {
+        return Ok(false);
+    }
     let result = if replace {
         file.persist(path)
     } else {
@@ -218,20 +238,32 @@ pub(super) fn write(path: &Path, bytes: &[u8], replace: bool) -> StateResult<()>
         io::ErrorKind::AlreadyExists => StateError::AlreadyExists,
         _ => error.error.into(),
     })?;
-    sync_parent(path)
+    sync_parent(path)?;
+    Ok(true)
 }
 
 pub(super) fn remove(path: &Path) -> StateResult<()> {
+    remove_checked(path, || Ok(true)).map(|_| ())
+}
+
+pub(super) fn remove_checked(
+    path: &Path,
+    check: impl FnOnce() -> StateResult<bool>,
+) -> StateResult<bool> {
     check_parent(path)?;
     let Some(metadata) = inspect(path)? else {
-        return Ok(());
+        return Ok(false);
     };
     if !metadata.is_file() {
         return Err(StateError::UnsafePath);
     }
     verify_file(path, &metadata, &options().read(true).open(path)?)?;
+    if !check()? {
+        return Ok(false);
+    }
     fs::remove_file(path)?;
-    sync_parent(path)
+    sync_parent(path)?;
+    Ok(true)
 }
 
 fn sync_parent(path: &Path) -> StateResult<()> {

@@ -150,7 +150,7 @@ Persist receipts by `(workspace_id, delivery_id, attempt_generation)` within the
 | `terminal_unreported`              | Replay the typed result with the same operation ID or reconcile its commit.                                                   |
 | `lease_expired`                    | Stop new input and writes, reconcile the old invocation, and let Core settle the expired lease.                               |
 
-Store unsent reports in a durable, secret-free `terminal_report_queue` associated with the ledger. Persist only typed outcomes, correlation IDs, and stable operation identity; obtain credentials from the active store. A stale result settles the local report as superseded and cannot change its successor. Exit zero or a native terminal event cannot fabricate Card success. Prune settled history after its replay window. If unresolved evidence exhausts local bounds, refuse new admissions rather than lose required evidence.
+Store unsent reports in a durable, secret-free `terminal_report_queue` associated with the ledger. Persist only typed outcomes, correlation IDs, and stable operation identity; obtain credentials from the active store. A stale result settles the local report as superseded and cannot change its successor. Exit zero or a native terminal event cannot fabricate Card success. Retain settled attempts for a 24-hour replay window. Each profile admits at most 128 unresolved attempts; refuse new admissions at the limit and keep reconciling existing attempts. Retention never removes unresolved attempts or pending terminal outcomes.
 
 ## Stop and fresh rebuild
 

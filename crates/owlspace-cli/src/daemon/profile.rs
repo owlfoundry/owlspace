@@ -1,7 +1,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::PathBuf,
-    sync::{Arc, atomic::AtomicBool},
+    sync::{Arc, Mutex, atomic::AtomicBool},
     time::Duration,
 };
 
@@ -9,7 +9,7 @@ use owlspace_client::{MachineClient, MachineCredential, OwlSpaceClient};
 use owlspace_types::fleet::MachineBindingSnapshot;
 use sha2::{Digest, Sha256};
 use tokio::{
-    sync::watch,
+    sync::{mpsc, watch},
     task::JoinHandle,
     time::{self, Instant},
 };
@@ -22,7 +22,7 @@ use crate::state::{
 use super::{
     CarrierStatus, ProfileCondition, ProfileStatus,
     carrier::{Carrier, unauthorized},
-    projects,
+    orchestrator, projects,
     report::{self, Report, Settings},
 };
 
@@ -125,7 +125,7 @@ struct Worker {
 }
 
 type Workers = BTreeMap<Uuid, Worker>;
-type Epochs = BTreeMap<Uuid, watch::Receiver<Option<i64>>>;
+pub(super) type Epochs = BTreeMap<Uuid, watch::Receiver<Option<i64>>>;
 
 pub(super) struct Running {
     pub installation_id: Uuid,
@@ -152,21 +152,42 @@ impl Running {
         let (revoked, revoke) = watch::channel(false);
         let (reports, report_rx) = watch::channel(None);
         let draining = Arc::new(AtomicBool::new(false));
+        let (offers, incoming) = mpsc::channel(32);
         let carrier = Carrier {
             machine: prepared.machine.clone(),
             machine_id: prepared.identity.machine_id,
             generation,
             refresh: refresh.clone(),
-            applied: applied_rx,
+            applied: applied_rx.clone(),
             revoked: revoked.clone(),
-            draining: draining.clone(),
-            state: state.clone(),
+            offers,
         };
         let identity = prepared.identity.clone();
         let credential = prepared.credential;
         let (epoch_tx, epochs) = watch::channel(Epochs::new());
-        let (status_tx, status) =
-            watch::channel(ProfileStatus::new(alias, ProfileCondition::Connecting));
+        let (status_tx, status) = watch::channel(ProfileStatus::new(
+            alias.clone(),
+            ProfileCondition::Connecting,
+        ));
+        let (stop_deliveries, delivery_stop) = watch::channel(false);
+        let serial = Arc::new(Mutex::new(()));
+        let delivery = orchestrator::Context {
+            profile: identity.clone(),
+            state: state.clone(),
+            serial: serial.clone(),
+            alias,
+            settings: updates.clone(),
+            applied: applied_rx,
+            refresh: refresh.clone(),
+            epochs: epochs.clone(),
+            draining: draining.clone(),
+            stop: delivery_stop.clone(),
+        };
+        let deliveries = Task(tokio::spawn(orchestrator::run(
+            delivery,
+            incoming,
+            delivery_stop,
+        )));
         let task = ProfileLoop {
             prepared,
             updates,
@@ -181,6 +202,9 @@ impl Running {
             status: status_tx,
             epochs: epoch_tx,
             workers: Workers::new(),
+            deliveries,
+            stop_deliveries,
+            serial,
         };
         Self {
             installation_id,
@@ -247,6 +271,9 @@ struct ProfileLoop {
     status: watch::Sender<ProfileStatus>,
     workers: Workers,
     epochs: watch::Sender<Epochs>,
+    deliveries: Task,
+    stop_deliveries: watch::Sender<bool>,
+    serial: Arc<Mutex<()>>,
 }
 
 impl ProfileLoop {
@@ -258,6 +285,8 @@ impl ProfileLoop {
             self.revoked.clone(),
         )));
         let result = self.coordinate().await;
+        self.stop_deliveries.send_replace(true);
+        let _ = (&mut self.deliveries.0).await;
         // The control command may remove credentials and state as soon as this task returns.
         reporter.0.abort();
         let _ = (&mut reporter.0).await;
@@ -346,19 +375,22 @@ impl ProfileLoop {
             return None;
         }
         let version = snapshot.binding_version;
-        if !self
-            .prepared
-            .state
-            .sync_agents_pinned(&snapshot, Some(identity.installation_id))
-            .ok()?
-            && self
+        {
+            let _guard = self.serial.lock().ok()?;
+            if !self
                 .prepared
                 .state
-                .synced_agents()
+                .sync_agents_pinned(&snapshot, Some(identity.installation_id))
                 .ok()?
-                .is_some_and(|existing| existing.binding_version > version)
-        {
-            return None;
+                && self
+                    .prepared
+                    .state
+                    .synced_agents()
+                    .ok()?
+                    .is_some_and(|existing| existing.binding_version > version)
+            {
+                return None;
+            }
         }
         let changed = self.applied.borrow().version != Some(version)
             || self.updates.has_changed().unwrap_or(false);

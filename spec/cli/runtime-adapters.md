@@ -10,11 +10,27 @@ Use the [Machine runtime-state report](../09-http-ws-cli-and-mcp-contracts.md#fl
 
 ## Protocol tiers and evidence
 
-`discover` reports detected installations, entry points, versions, and capabilities without launching a session or editing configuration. `connect` previews the profile, Workspace, selected channel, project support, and managed file changes before [registering the Agent](../09-http-ws-cli-and-mcp-contracts.md#machine-enrollment-and-agent-registration). [Harness playbooks](harness-playbooks.md) specify native channels. Harnesses provide their own dependencies; OwlSpace itself does not require Node.js.
+`discover` reports detected installations, entry points, versions, and capabilities without launching a session or editing configuration. `connect` checks live Machine bindings for an [Agent already registered in the PWA](../09-http-ws-cli-and-mcp-contracts.md#machine-enrollment-and-agent-registration) and previews the profile, Workspace, Machine, Agent, selected channel, project support, and managed file changes. It verifies the submitted Agent credential against that registration before storing it. `--dry-run` stops at the preview without reading an Agent secret or changing local state. [Harness playbooks](harness-playbooks.md) specify native channels. Harnesses provide their own dependencies; OwlSpace itself does not require Node.js.
 
 Qualify `native_resume`, `live_steer`, and `confirmed_stop` for the detected installation. Resume identifies the exact thread and its project. A live steer needs evidence that its exact input reached the intended invocation. A confirmed stop establishes which invocation and writers are quiescent. Disable unsupported capabilities and requalify when the installation changes.
 
-For custom `exec`, use a locally selected executable, fixed argument vector, resolved working directory, and bounded invocation. Pass the structured input through the configured channel. Never interpret a server-supplied command line or shell template.
+### Owned `exec` stdio
+
+The daemon starts the locally selected executable and fixed argument vector in the pinned working directory. It removes inherited `OWLSPACE_*` variables. The child receives structured input through stdin and the scoped `owlspace --profile <alias> --workspace <workspace> --agent <agent>` tool entry as argv metadata inside that input. Server data never supplies the executable, command arguments, or a shell template. Pin a hash of the canonical executable path and fixed argument vector in the receipt and native thread binding. A changed identity invalidates unstarted receipts and starts a fresh thread for new work.
+
+Exchange newline-delimited JSON objects tagged by `type`. Each stdin line is at most 256 KiB and each stdout line at most 16 KiB, including its newline. Write diagnostic output to stderr; it is drained separately from protocol evidence.
+
+`turn` and `steer` carry the non-secret delivery fence: `delivery_id`, `attempt_generation`, `claim_generation`, `carrier_epoch`, and `run_fence` when set. A replacement turn inherits the work delivery's fence; live steer supplies the attention delivery's fence. When Channel input has `omitted_after_seq`, call `delivery input` with that cursor, the supplied delivery fence, and the scoped tool entry. Core still checks the Agent credential and current claim.
+
+| Daemon input | Runtime handling                                                                                                                                                          |
+| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `turn`       | Start work for `input_id` and `delivery_id` under the supplied `run_fence`, when present. Read `input`, `tool`, the opaque `invocation.id`, and optional `resume_thread`. |
+| `steer`      | Incorporate the new `input_id` and its scoped input in the active invocation, or reject it with no later incorporation.                                                   |
+| `stop`       | Stop taking input, finish native cleanup, and release the invocation's writers.                                                                                           |
+
+The runtime sends `running` after native execution actually begins. Set `steer: true` to accept live steers. For an interrupt-and-resume replacement, include the exact resumed `input_id` in `running` after incorporating that input. `adopted` identifies the native thread with `native_thread_id`. A `steer_ack` echoes the exact `input_id` and sets `incorporated` to `true` only once applied, or `false` only when the input will never be applied. A missing or mismatched acknowledgement leaves incorporation unknown.
+
+Send `result` with `outcome: "succeeded"` or `"failed"` after execution reaches its explicit disposition; `summary` and `native_thread_id` are optional. Send `intervention` with a `reason` when execution needs human input. Exit status, pipe closure, and acknowledgement of submission are not results. The daemon verifies process-tree quiescence and pipe closure before reusing a thread; a lost process owner cannot prove native incorporation on restart.
 
 ## Local execution
 
@@ -34,6 +50,8 @@ Use a Card comment for discussion, or open a [Blocking Gate](../04-kanban-state-
 
 `owlspace integrate install|diff|doctor|sync|uninstall` copies only OwlSpace-owned embedded `SKILL.md` files (and optional adapter hook files in OwlSpace-managed locations) as described in [runtime integration](../07-daemon-and-agent-integrations.md#runtime-integration). It never mutates shared global harness configuration or user-owned external directories. Reject escaping paths and unsafe symlinks or reparse points.
 
-A simple drift manifest records only the owned OwlSpace file paths and their SHA-256 digests, storing no secrets or external configuration. Stage replacements within the target root and apply atomically per file. `diff`, integration `doctor`, and `uninstall --dry-run` perform no writes. Leave user-modified files in place when drift is detected; `sync` refreshes only unmodified OwlSpace-owned files, and `uninstall` deletes only still-owned, unmodified OwlSpace files.
+Keep the embedded Skill, delivery-input hook, and `integrate.json` under each profile's `integrations/<workspace_id>/<agent_id>/` directory. Ownership is bound to the enrolled installation. The manifest records managed relative paths, SHA-256 digests, and the selected local harness, channel, and optional literal `exec` command. Keep secrets out of arguments and the manifest. Stage changes in the destination directory and apply them atomically per file. The recorded pending digest identifies OwlSpace bytes if a write is interrupted.
+
+`diff`, integration `doctor`, and `uninstall --dry-run` perform no writes. Existing files without a recorded matching digest stay in place and report `skill_drifted`. `sync` refreshes only unmodified OwlSpace-owned files; `install` can restore missing assets. `uninstall` removes only still-owned, unmodified assets and keeps the Agent credential.
 
 [Post-upgrade startup](installation-and-upgrades.md#self-upgrade-and-migrations) automatically runs the same non-destructive `sync` pass over unmodified OwlSpace-owned files and reports drift or sync warnings without blocking startup.

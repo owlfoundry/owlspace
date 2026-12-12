@@ -38,7 +38,7 @@ Serialize replacement under a fixed per-user upgrade lock. Stage the candidate b
 
 Maintain forward-compatible schema and configuration migrations across upgrades: local CLI configuration, profiles, and the receipt/ledger database carry explicit schema versions and migrate forward cleanly on startup without losing profiles, credentials, or unresolved receipts. When restarting the service after replacement, verify compatible IPC, readable profiles and credentials, and ledger access; remote outage alone does not fail local verification. Without a service, verify the binary and local state without registering one.
 
-After local state migration on post-upgrade startup, run the non-destructive [`integrate sync` pass](runtime-adapters.md#managed-assets-and-drift) over tracked managed Skill and hook files. Refresh unmodified OwlSpace-owned files atomically, preserve user edits, and report `skill_drifted` in `status` and `doctor`. Path and permission failures are warnings; they neither block daemon startup nor roll back the binary.
+After local state migration and verification, the promoted executable runs the non-destructive [`integrate sync` pass](runtime-adapters.md#managed-assets-and-drift) using its embedded Skill and hook files. Refresh unmodified OwlSpace-owned files atomically, preserve user edits, and report `skill_drifted` in `status` and `doctor`. Path and permission failures are warnings; they neither block daemon startup nor roll back the binary.
 
 ## Removal
 

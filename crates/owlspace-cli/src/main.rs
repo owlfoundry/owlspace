@@ -4,7 +4,9 @@ mod automation;
 mod cards;
 mod channels;
 mod daemon_command;
+mod delivery;
 mod files;
+mod integrate;
 mod local;
 mod scope;
 mod upgrade;
@@ -49,9 +51,9 @@ struct Options {
     /// Board UUID or unique exact name (Card commands).
     #[arg(long, global = true)]
     board: Option<String>,
-    /// Explicit Channel or DM UUID.
+    /// Channel or DM UUID, or native channel for an integration.
     #[arg(long, global = true)]
-    channel: Option<Uuid>,
+    channel: Option<String>,
     /// Select an Agent identity instead of the human Scoped PAT.
     #[arg(long, global = true, conflicts_with = "pat")]
     agent: Option<Uuid>,
@@ -124,6 +126,12 @@ enum Command {
     /// Show effective runtime settings or export a local template.
     #[command(subcommand)]
     Config(local::Config),
+    /// Discover and manage local Agent runtime integrations.
+    #[command(subcommand)]
+    Integrate(integrate::Command),
+    /// Use a claimed Agent delivery's fenced input.
+    #[command(subcommand)]
+    Delivery(delivery::Command),
     /// Transfer and inspect Space Files and Chat Files.
     #[command(subcommand)]
     Fs(files::Command),
@@ -354,6 +362,8 @@ impl Command {
             Self::Profile(args) => local::profile(context, args).await,
             Self::Project(args) => local::project(context, args).await,
             Self::Config(args) => local::config(context, args).await,
+            Self::Integrate(args) => integrate::run(context, args).await,
+            Self::Delivery(args) => delivery::run(context, args).await,
             Self::Fs(args) => files::run(context, args).await,
             Self::Card(args) => cards::run(context, args).await,
             Self::Channel(args) => channels::run(context, args).await,

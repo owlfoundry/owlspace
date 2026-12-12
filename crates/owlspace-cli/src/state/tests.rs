@@ -1033,3 +1033,198 @@ async fn assert_untrusted_drain_blocks(home: &StateHome) {
     ));
     running.await.unwrap().unwrap();
 }
+
+const TEST_SKILL: &str = "skills/owlspace/SKILL.md";
+const TEST_HOOK: &str = if cfg!(windows) {
+    "hooks/delivery-input.ps1"
+} else {
+    "hooks/delivery-input.sh"
+};
+
+fn integration_selection() -> integrations::IntegrationSelection {
+    integrations::IntegrationSelection {
+        harness: "claude".into(),
+        channel: "headless-stream".into(),
+        exec: None,
+    }
+}
+
+fn integration_root(state: &ProfileState, agent: Uuid) -> PathBuf {
+    state
+        .dir
+        .join("integrations")
+        .join(WORKSPACE.to_string())
+        .join(agent.to_string())
+}
+
+#[test]
+fn integration_assets_remain_owned_only_while_their_digest_matches() {
+    use integrations::AssetState;
+    let (_tmp, home) = home();
+    let state = write_profile(&home, CredentialBackend::File);
+    let alias = "test-profile".parse().unwrap();
+    let target = state.integration(&alias, INSTALLATION, WORKSPACE, AGENT);
+    let root = integration_root(&state, AGENT);
+    assert!(!target.inspect().unwrap().configured);
+    assert!(!state.dir.join("integrations").exists());
+    assert!(!state.dir.join(".state.lock").exists());
+    let installed = target.install(Some(&integration_selection())).unwrap();
+    assert!(
+        installed
+            .files
+            .iter()
+            .all(|asset| asset.state == AssetState::Installed)
+    );
+    let skill = root.join(TEST_SKILL);
+    let hook = root.join(TEST_HOOK);
+    assert!(
+        fs::read_to_string(&skill)
+            .unwrap()
+            .contains("Blocking Gate")
+    );
+    assert!(fs::read_to_string(&hook).unwrap().contains(&format!(
+        "--profile {alias} --workspace {WORKSPACE} --agent {AGENT}"
+    )));
+    let manifest = root.join("integrate.json");
+    let original = fs::read(&manifest).unwrap();
+    let before = fs::metadata(&manifest).unwrap().modified().unwrap();
+    assert!(
+        target
+            .sync()
+            .unwrap()
+            .files
+            .iter()
+            .all(|asset| asset.state == AssetState::Current)
+    );
+    assert_eq!(fs::read(&manifest).unwrap(), original);
+    assert_eq!(fs::metadata(&manifest).unwrap().modified().unwrap(), before);
+    fs::write(&skill, [0xff, 0xfe]).unwrap();
+    assert!(target.install(None).unwrap().skill_drifted);
+    assert!(target.sync().unwrap().skill_drifted);
+    assert!(target.uninstall().unwrap().skill_drifted);
+    assert_eq!(fs::read(&skill).unwrap(), [0xff, 0xfe]);
+    assert!(!hook.exists());
+    assert!(!manifest.exists());
+}
+
+#[test]
+fn integration_rejects_unowned_files_traversal_future_schema_and_installation_reuse() {
+    let (_tmp, home) = home();
+    let state = write_profile(&home, CredentialBackend::File);
+    let alias = "test-profile".parse().unwrap();
+    let target = state.integration(&alias, INSTALLATION, WORKSPACE, AGENT);
+    let root = integration_root(&state, AGENT);
+    let skill = root.join(TEST_SKILL);
+    storage::ensure_parents(skill.parent().unwrap()).unwrap();
+    storage::write(
+        &skill,
+        include_bytes!("../../skills/owlspace/SKILL.md"),
+        false,
+    )
+    .unwrap();
+    assert!(
+        target
+            .install(Some(&integration_selection()))
+            .unwrap()
+            .skill_drifted
+    );
+    let manifest = root.join("integrate.json");
+    let mut doc: serde_json::Value = serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
+    assert!(
+        doc["files"].get(TEST_SKILL).is_none(),
+        "never adopt an unowned file, even when its bytes are canonical"
+    );
+    let different_installation = state.integration(&alias, Uuid::new_v4(), WORKSPACE, AGENT);
+    assert!(matches!(
+        different_installation.selection(),
+        Err(StateError::InvalidState)
+    ));
+    doc["files"]["../../foreign"] = json!("a".repeat(64));
+    fs::write(&manifest, serde_json::to_vec(&doc).unwrap()).unwrap();
+    assert!(matches!(target.inspect(), Err(StateError::InvalidState)));
+    doc["schema_version"] = json!(2);
+    fs::write(&manifest, serde_json::to_vec(&doc).unwrap()).unwrap();
+    assert!(matches!(
+        target.inspect(),
+        Err(StateError::FutureSchema { version: 2 })
+    ));
+    assert!(skill.is_file());
+}
+
+#[cfg(unix)]
+#[test]
+fn integration_rejects_symlink_components_without_writing_other_assets() {
+    use std::os::unix::fs::symlink;
+    let (tmp, home) = home();
+    let state = write_profile(&home, CredentialBackend::File);
+    let alias = "test-profile".parse().unwrap();
+    let target = state.integration(&alias, INSTALLATION, WORKSPACE, AGENT);
+    let root = integration_root(&state, AGENT);
+    storage::ensure_parents(&root).unwrap();
+    symlink(tmp.path(), root.join("hooks")).unwrap();
+    assert!(matches!(target.inspect(), Err(StateError::UnsafePath)));
+    assert!(matches!(
+        target.install(Some(&integration_selection())),
+        Err(StateError::UnsafePath)
+    ));
+    assert!(!root.join(TEST_SKILL).exists());
+    assert!(!root.join("integrate.json").exists());
+    assert!(!tmp.path().join("delivery-input.sh").exists());
+}
+
+#[test]
+fn post_upgrade_sync_refreshes_owned_bytes_and_keeps_edits_and_diagnostics() {
+    use sha2::{Digest, Sha256};
+    let (_tmp, home) = home();
+    let state = write_profile(&home, CredentialBackend::File);
+    let alias = "test-profile".parse().unwrap();
+    let target = state.integration(&alias, INSTALLATION, WORKSPACE, AGENT);
+    target.install(Some(&integration_selection())).unwrap();
+    let root = integration_root(&state, AGENT);
+    let skill = root.join(TEST_SKILL);
+    let hook = root.join(TEST_HOOK);
+    let manifest = root.join("integrate.json");
+    let canonical = fs::read(&skill).unwrap();
+    let old = b"previous OwlSpace release";
+    let mut doc: serde_json::Value = serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
+    let original_digest = doc["files"][TEST_SKILL].clone();
+    doc["files"][TEST_SKILL] = json!(hex::encode(Sha256::digest(old)));
+    fs::write(&manifest, serde_json::to_vec(&doc).unwrap()).unwrap();
+    fs::write(&skill, old).unwrap();
+    fs::write(&hook, b"operator edit").unwrap();
+
+    let other = Uuid::from_u128(6);
+    let other_target = state.integration(&alias, INSTALLATION, WORKSPACE, other);
+    other_target
+        .install(Some(&integration_selection()))
+        .unwrap();
+    let other_manifest = integration_root(&state, other).join("integrate.json");
+    let original_other = fs::read(&other_manifest).unwrap();
+    fs::write(&other_manifest, br#"{"schema_version":42}"#).unwrap();
+
+    let upgrade = home.sync_integrations().unwrap();
+    assert!(upgrade.skill_drifted);
+    assert_eq!(upgrade.warnings.len(), 1);
+    assert_eq!(fs::read(&skill).unwrap(), canonical);
+    assert_eq!(fs::read(&hook).unwrap(), b"operator edit");
+    // An interrupted refresh has both digests recorded when the new bytes land.
+    doc["pending"] = json!({TEST_SKILL: original_digest});
+    fs::write(&manifest, serde_json::to_vec(&doc).unwrap()).unwrap();
+    assert!(
+        target
+            .sync()
+            .unwrap()
+            .files
+            .iter()
+            .any(|file| file.path == TEST_SKILL && file.state == integrations::AssetState::Current)
+    );
+    let persisted: serde_json::Value =
+        serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
+    assert!(persisted.get("pending").is_none());
+    fs::write(&other_manifest, original_other).unwrap();
+    let health = home.integration_health(Some(&alias));
+    assert!(health.skill_drifted);
+    assert_eq!(health.warnings[0].reason, "integration_future_schema");
+    assert!(home.sync_integrations().unwrap().warnings.is_empty());
+    assert!(home.integration_health(Some(&alias)).warnings.is_empty());
+}

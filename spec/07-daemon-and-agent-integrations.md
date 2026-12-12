@@ -35,7 +35,7 @@ Use the [runtime adapter contract](cli/runtime-adapters.md#protocol-tiers-and-ev
 
 ## Native thread bindings
 
-Each executor owns its bindings and durable receipt ledger. Within its Machine and Organization it binds `(workspace_id, scope_id, agent_id)` to the selected adapter, exact native thread, and resolved project directory. `scope_id` is a typed Card or Channel ID. For Channels and DMs the full binding key is `(workspace_id, channel_id, agent_id, thread_epoch)`. Resume only a matching binding. Rebuild a missing or unusable binding, lost state, or changed adapter or project from currently authorized input. Harness-native compaction preserves continuity within a thread. Advancing the Channel's epoch starts a fresh native thread without deleting the timeline.
+Each executor owns its bindings and durable receipt ledger. Within its Machine and Organization it binds `(workspace_id, scope_id, agent_id)` to the selected adapter, exact native thread, and resolved project directory. `scope_id` is a typed Card or Channel ID. For Channels and DMs the full binding key is `(workspace_id, channel_id, agent_id, thread_epoch)`. Resume only a matching binding. Rebuild from currently authorized input when the binding is missing or unusable, state is lost, or the adapter, configured runtime identity, or project changes. Harness-native compaction preserves continuity within a thread. Advancing the Channel's epoch starts a fresh native thread without deleting the timeline.
 
 ## Card thread binding and active updates
 
