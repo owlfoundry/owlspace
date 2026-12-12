@@ -1,6 +1,6 @@
 use axum::{
     Extension, Json, Router,
-    extract::{DefaultBodyLimit, Path, State},
+    extract::{DefaultBodyLimit, Path, State, rejection::JsonRejection},
     http::{HeaderMap, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
     routing::{delete, get, post, put},
@@ -8,7 +8,8 @@ use axum::{
 use owlspace_types::fleet::{
     AgentRegistration, AgentRegistrationRequest, DefaultAgentSelection, DefaultProjectSelection,
     EnrollmentInspection, EnrollmentRedemption, EnrollmentRequest, Instructions,
-    ProjectDirectories, ProjectMapping, WorkspaceProjectName,
+    ProjectDirectories, ProjectMapping, ReportRuntimeState, SetAgentRuntimeConfig,
+    WorkspaceProjectName,
 };
 use serde::Deserialize;
 use time::OffsetDateTime;
@@ -91,6 +92,10 @@ impl AuthService {
                 get(get_agent_instructions).put(set_agent_instructions),
             )
             .route(
+                "/agents/{agent}/runtime-config",
+                put(set_agent_runtime_config),
+            )
+            .route(
                 "/instructions",
                 get(get_machine_instructions).put(set_machine_instructions),
             )
@@ -141,6 +146,10 @@ impl AuthService {
             .route("/api/machine/enrollments/inspect", post(inspect_enrollment))
             .route("/api/machine/enrollments/redeem", post(redeem_enrollment))
             .route("/api/machine/bindings", get(bindings))
+            .route(
+                "/api/machine/runtime-state",
+                put(report_runtime_state).layer(DefaultBodyLimit::max(192 * 1024)),
+            )
             .route(
                 "/api/machine/project-directories",
                 put(publish_directories).layer(DefaultBodyLimit::max(600 * 1024)),
@@ -345,16 +354,12 @@ async fn register_agent(
     BrowserMutation(session): BrowserMutation,
     Path(path): Path<Binding>,
     Json(input): Json<AgentRegistrationRequest>,
-) -> Result<impl IntoResponse> {
+) -> Result<Response> {
     let proof = service.step_up(&session).await?;
-    Ok((
-        StatusCode::CREATED,
-        Json(
-            service
-                .issue_agent(&session, &proof, path.scope(), path.machine, input)
-                .await?,
-        ),
-    ))
+    let (issued, wake) = service
+        .issue_agent(&session, &proof, path.scope(), path.machine, input)
+        .await?;
+    Ok(response((StatusCode::CREATED, Json(issued)), Some(wake)))
 }
 
 async fn replace_agent(
@@ -578,6 +583,36 @@ async fn set_agent_instructions(
             &input.instructions,
         )
         .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn set_agent_runtime_config(
+    State(service): State<AuthService>,
+    BrowserMutation(session): BrowserMutation,
+    Path((org, workspace, machine, agent)): Path<(Uuid, Uuid, Uuid, Uuid)>,
+    input: std::result::Result<Json<SetAgentRuntimeConfig>, JsonRejection>,
+) -> Result<Response> {
+    let Json(input) = input.map_err(|_| AuthError::Invalid)?;
+    let wake = service
+        .set_runtime_config(
+            &session,
+            Workspace { org, workspace }.scope(),
+            machine,
+            agent,
+            input,
+        )
+        .await?;
+    Ok(response(StatusCode::NO_CONTENT, Some(wake)))
+}
+
+async fn report_runtime_state(
+    State(service): State<AuthService>,
+    headers: HeaderMap,
+    input: std::result::Result<Json<ReportRuntimeState>, JsonRejection>,
+) -> Result<StatusCode> {
+    let credential = bearer(&headers)?;
+    let Json(input) = input.map_err(|_| AuthError::Invalid)?;
+    service.report_runtime_state(credential, input).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

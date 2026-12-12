@@ -66,6 +66,12 @@ An [explicit human retry](05-event-bus-wakeup-and-loop-guard.md#human-retry) cre
 
 [Runtime adapters](cli/runtime-adapters.md) bind a runtime selected by the local operator to the authorized Agent. Capabilities determine how the executor supplies input and observes completion. The runtime retains its own tools, credentials, and approvals.
 
+### Runtime configuration and observation
+
+An Agent's desired runtime configuration stores portable adapter settings in Core. The Machine receives the settings with the [versioned binding snapshot](09-http-ws-cli-and-mcp-contracts.md#fleet-runtime-configuration). The executor resolves settings in order: explicit local override, synced desired value, then auto-detection. Clearing the desired settings leaves local selection and auto-detection in control.
+
+A Machine reports its detected runtime capabilities and the effective configuration and source for its attached Agents. Desired and observed values are independent: a successful write records intent; an observation reports what the executor selected. Executables, arguments, paths, and credentials stay local.
+
 ### Embedded thin Skill and managed files
 
 The binary embeds a canonical thin `SKILL.md` from `skills/`, describing OwlSpace coordination and pointing to installed help, authorized instructions, and user documentation. Agents read authorized Workspace, Board, and Channel `instructions` and Space Files directly. The [managed asset contract](cli/runtime-adapters.md#managed-assets-and-drift) governs Skill file copy, SHA-256 drift detection, sync, and uninstall.

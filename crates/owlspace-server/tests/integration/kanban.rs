@@ -224,6 +224,16 @@ impl Fixture {
             )
             .await
             .unwrap();
+        // The synthetic executor starts with the fixture's snapshot already applied.
+        sqlx::query(
+            "UPDATE machines SET acked_binding_version = binding_version, binding_retry_at = NULL
+            WHERE (organization_id,id) = ($1,$2)",
+        )
+        .bind(self.scope.organization_id)
+        .bind(machine)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
         tx.commit().await.unwrap();
         effects.publish(&self.auth).await;
         result

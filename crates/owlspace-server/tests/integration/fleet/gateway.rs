@@ -795,3 +795,237 @@ async fn machine_ack_retry_and_revocation_are_epoch_fenced() {
     );
     server.abort();
 }
+
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "exercise both invalidations over real sockets and assert Workspace isolation"
+)]
+async fn runtime_config_invalidates_machine_bindings_and_runtime_state_hints_the_workspace() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let (f, jobs) = fixture_with_jobs(
+        owlspace_server::ServerBuilder::single_organization(ServerConfig {
+            mode: ServerMode::All,
+            database_url: Some(secret(url)),
+            bootstrap_admin_email: Some("owner@example.test".into()),
+            bootstrap_admin_password: Some(secret(PASSWORD)),
+            internal_shared_secret: Some(secret(MAINTENANCE_KEY)),
+            ..ServerConfig::default()
+        }),
+        &pool,
+    )
+    .await;
+    confirm(&f.app, &f.owner).await;
+    let scope = f.scope;
+    let unrelated = additional_workspace(&f, "Unattached", DefaultAccess::Read).await;
+    let (machine, token) = machine(&f, "local_daemon", &[scope.workspace_id]).await;
+    let (agent, _) = register_agent(&f, scope, machine).await;
+    let before = snapshot(&f, &token).await["binding_version"]
+        .as_i64()
+        .unwrap();
+    hide_human_presence(&pool).await;
+    let listen = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let edge = format!("ws://{}", listen.local_addr().unwrap());
+    let app = f.app.clone();
+    let server = tokio::spawn(async move { axum::serve(listen, app).await.unwrap() });
+    let mut request = format!(
+        "{edge}/api/machine/ws?workspace_id={}&generation={}",
+        scope.workspace_id,
+        Uuid::new_v4()
+    )
+    .into_client_request()
+    .unwrap();
+    request.headers_mut().insert(
+        header::AUTHORIZATION,
+        format!("Bearer {token}").parse().unwrap(),
+    );
+    let (mut machine_socket, response) = connect_async(request).await.unwrap();
+    let epoch = response.headers()["x-owlspace-carrier-epoch"]
+        .to_str()
+        .unwrap()
+        .parse::<i64>()
+        .unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        loop {
+            let is_open: bool = sqlx::query_scalar(
+                "SELECT state = 'open' FROM ws_connections WHERE connection_epoch = $1",
+            )
+            .bind(epoch)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            if is_open {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    jobs.run_due_jobs(None).await.unwrap();
+    let frame = next_frame(&mut machine_socket).await;
+    assert_eq!(
+        serde_json::from_str::<Value>(frame.to_text().unwrap()).unwrap(),
+        json!({"type":"bindings_changed","binding_version":before})
+    );
+
+    machine_socket
+        .send(Message::Text(
+            json!({"type":"binding_ack","binding_version":before})
+                .to_string()
+                .into(),
+        ))
+        .await
+        .unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        loop {
+            if machine_state(&pool, machine).await.1 == before {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+
+    let browser_path = |workspace_id| format!("{edge}/api/browser/ws?workspace_id={workspace_id}");
+    let mut visible = connect_browser(&browser_path(scope.workspace_id), &f.owner).await;
+    let mut invisible = connect_browser(&browser_path(unrelated.workspace_id), &f.owner).await;
+    assert_local_pong(&mut visible).await;
+    assert_local_pong(&mut invisible).await;
+    let set_path = format!("{}/agents/{agent}/runtime-config", binding(scope, machine));
+    let response = call(
+        &f.app,
+        Method::PUT,
+        &set_path,
+        json!({"harness":"codex"}),
+        Some(&f.owner),
+    )
+    .await;
+    expect(response, S::NO_CONTENT).await;
+    let hint = next_frame(&mut visible).await;
+    assert_eq!(
+        serde_json::from_str::<Value>(hint.to_text().unwrap()).unwrap(),
+        json!({"scope":"workspace"})
+    );
+    jobs.run_due_jobs(None).await.unwrap();
+    let frame = next_frame(&mut machine_socket).await;
+    assert_eq!(
+        serde_json::from_str::<Value>(frame.to_text().unwrap()).unwrap(),
+        json!({"type":"bindings_changed","binding_version":before+1})
+    );
+
+    expect(transport(&f.app, Method::PUT, &format!("{M}/runtime-state"), json!({"harnesses":[], "agents":[{
+        "workspace_id":scope.workspace_id,"agent_id":agent,"effective":{"harness":"codex"},"config_source":"remote_desired"
+    }]}), Some(&token)).await, S::NO_CONTENT).await;
+    let hint = next_frame(&mut visible).await;
+    assert_eq!(
+        serde_json::from_str::<Value>(hint.to_text().unwrap()).unwrap(),
+        json!({"scope":"workspace"})
+    );
+    assert_local_pong(&mut invisible).await;
+    assert_eq!(snapshot(&f, &token).await["binding_version"], before + 1);
+    server.abort();
+}
+
+#[tokio::test]
+async fn registering_or_removing_an_agent_invalidates_acknowledged_bindings_once() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let (callback, trusted_url, server) = Callback::start(&pool).await;
+    let f = fleet_fixture(url, &pool, trusted_url).await;
+    confirm(&f.app, &f.owner).await;
+    let scope = f.scope;
+    let (machine, token) = machine(&f, "local_daemon", &[scope.workspace_id]).await;
+    let path = binding(scope, machine);
+    let (default, _) = register_agent(&f, scope, machine).await;
+    expect(
+        call(
+            &f.app,
+            Method::PUT,
+            &format!("{path}/default-agent"),
+            json!({"default_agent_id":default}),
+            Some(&f.owner),
+        )
+        .await,
+        S::NO_CONTENT,
+    )
+    .await;
+    let carrier = open_machine(&f.app, scope.workspace_id, &token).await;
+    let version = machine_state(&pool, machine).await.0;
+    expect(
+        acknowledge(&f.app, &carrier, json!(version)).await,
+        S::NO_CONTENT,
+    )
+    .await;
+
+    let agent = Uuid::new_v4();
+    let added = call(
+        &f.app,
+        Method::POST,
+        &format!("{path}/agents"),
+        json!({"agent_id":agent,"name":"Additional Agent","permissions":["read"]}),
+        Some(&f.owner),
+    )
+    .await;
+    assert!(added.headers().contains_key(NEXT_WAKE_AT_HEADER));
+    expect(added, S::CREATED).await;
+
+    for (advance, removed) in [(1, None), (2, Some(agent)), (3, Some(default))] {
+        if let Some(removed) = removed {
+            let response = call(
+                &f.app,
+                Method::DELETE,
+                &format!("{path}/agents/{removed}"),
+                Value::Null,
+                Some(&f.owner),
+            )
+            .await;
+            assert!(response.headers().contains_key(NEXT_WAKE_AT_HEADER));
+            expect(response, S::NO_CONTENT).await;
+        }
+        let expected = version + advance;
+        let (current, acked, retry) = machine_state(&pool, machine).await;
+        assert_eq!((current, acked), (expected, expected - 1));
+        assert!(retry.is_some());
+        let view = snapshot(&f, &token).await;
+        assert_eq!(view["binding_version"], expected);
+        let binding = &view["bindings"][0];
+        let agents = binding["agents"].as_array().unwrap();
+        assert_eq!(agents.len(), usize::try_from(3 - advance).unwrap());
+        assert_eq!(
+            agents.iter().any(|row| row["agent_id"] == json!(agent)),
+            advance == 1
+        );
+        assert_eq!(
+            binding["default_agent_id"],
+            if advance == 3 {
+                Value::Null
+            } else {
+                json!(default)
+            }
+        );
+
+        callback.writes.lock().unwrap().clear();
+        tick(&f).await;
+        let pushed = callback.writes.lock().unwrap().clone();
+        assert_eq!(pushed.len(), 1);
+        assert_eq!(
+            pushed[0]["frame"],
+            json!({"type":"bindings_changed","binding_version":expected})
+        );
+        expect(
+            acknowledge(&f.app, &carrier, json!(expected)).await,
+            S::NO_CONTENT,
+        )
+        .await;
+        assert_eq!(
+            machine_state(&pool, machine).await,
+            (expected, expected, None)
+        );
+    }
+    server.abort();
+}

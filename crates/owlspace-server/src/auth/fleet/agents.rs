@@ -69,7 +69,8 @@ pub(super) fn fresh(caller: HumanCaller) -> Result<()> {
 
 impl AuthService {
     /// Register a managed Agent under a Machine owned by an already-authorized, freshly
-    /// verified human. The wrapper owns the transaction and may return the secret only after commit.
+    /// verified human. The wrapper owns the transaction. Return the secret and arm
+    /// `FleetEffects::next_wake_at` only after commit.
     /// # Errors
     /// Rejects stale authority, invalid bindings or purposes, and database failures.
     pub async fn register_managed_agent(
@@ -83,12 +84,12 @@ impl AuthService {
         self.authority
             .lock_org(tx, input.scope.organization_id)
             .await?;
-        let credential = self
+        let (credential, wake) = self
             .register_agent(tx, caller, input, MachineKind::ManagedService)
             .await?;
         Ok((
             credential,
-            FleetEffects::new(None, Some(agent_delta(input.scope, 1))),
+            FleetEffects::new(Some(wake), Some(agent_delta(input.scope, 1))),
         ))
     }
 
@@ -99,7 +100,7 @@ impl AuthService {
         scope: WorkspaceScope,
         machine_id: Uuid,
         agent: AgentRegistrationRequest,
-    ) -> Result<AgentCredentialIssued> {
+    ) -> Result<(AgentCredentialIssued, OffsetDateTime)> {
         let mut tx = self.begin().await?;
         let caller = self
             .fence_organization(
@@ -116,7 +117,7 @@ impl AuthService {
             agent,
             delivery_purposes: LOCAL_PURPOSES.to_vec(),
         };
-        let credential = match self
+        let registered = match self
             .register_agent(&mut tx, caller, &input, MachineKind::LocalDaemon)
             .await
         {
@@ -130,7 +131,7 @@ impl AuthService {
         self.recheck_caller(&mut tx, session, Some(proof)).await?;
         tx.commit().await?;
         self.publish_usage(agent_delta(scope, 1)).await;
-        Ok(credential)
+        Ok(registered)
     }
 
     #[expect(
@@ -143,7 +144,7 @@ impl AuthService {
         caller: HumanCaller,
         input: &ManagedAgentRegistration,
         kind: MachineKind,
-    ) -> Result<AgentCredentialIssued> {
+    ) -> Result<(AgentCredentialIssued, OffsetDateTime)> {
         let scope = input.scope;
         let name = input.agent.name.trim();
         check_text(name, 128, false)?;
@@ -240,10 +241,14 @@ impl AuthService {
             AuditOutcome::Fleet("agent.register"),
         )
         .await?;
-        Ok(AgentCredentialIssued {
-            agent_id: id,
-            credential: secret.encode(AGENT_PREFIX),
-        })
+        let wake = bump_bindings(tx, key).await?;
+        Ok((
+            AgentCredentialIssued {
+                agent_id: id,
+                credential: secret.encode(AGENT_PREFIX),
+            },
+            wake,
+        ))
     }
 
     pub(super) async fn replace_agent(
@@ -372,12 +377,12 @@ impl AuthService {
         let mut wake = active.then(OffsetDateTime::now_utc);
         if remove {
             crate::authority::mark_agents_removed(tx, scope, &[agent_id]).await?;
-            if sqlx::query("UPDATE workspace_machines SET default_agent_id = NULL
+            sqlx::query("UPDATE workspace_machines SET default_agent_id = NULL
                WHERE (organization_id, workspace_id, machine_id, default_agent_id) = ($1, $2, $3, $4)")
                 .bind(scope.organization_id).bind(scope.workspace_id).bind(machine.id).bind(agent_id)
-                .execute(&mut **tx).await?.rows_affected() != 0 {
-                wake = Some(bump_bindings(tx, machine).await?);
-            }
+                .execute(&mut **tx).await?;
+            let binding_wake = bump_bindings(tx, machine).await?;
+            wake = Some(wake.map_or(binding_wake, |prior| prior.min(binding_wake)));
         }
         if active || remove {
             let operation = if remove {
