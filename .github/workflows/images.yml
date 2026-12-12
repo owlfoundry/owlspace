@@ -32,6 +32,8 @@ jobs:
     name: Build owlspace-server (linux/${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 25
+    env:
+      RUSTFLAGS: "-C link-arg=-fuse-ld=lld"
     strategy:
       fail-fast: false
       matrix:
@@ -45,6 +47,9 @@ jobs:
         uses: actions/checkout@v7
         with:
           persist-credentials: false
+
+      - name: Install lld linker
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends lld
 
       - name: Install Rust toolchain
         run: rustup show active-toolchain

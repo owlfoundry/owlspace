@@ -28,12 +28,24 @@ incremental = false
 [profile.dev.package."*"]
 debug = false
 
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.blake2]
+opt-level = 3
+
 [profile.test]
 debug = "line-tables-only"
 incremental = false
 
 [profile.test.package."*"]
 debug = false
+
+[profile.test.package.argon2]
+opt-level = 3
+
+[profile.test.package.blake2]
+opt-level = 3
 
 [profile.release]
 lto = "thin"

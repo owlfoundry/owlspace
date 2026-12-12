@@ -42,11 +42,66 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  checks:
+    name: Rust formatting, Clippy, and contract drift
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      RUSTFLAGS: "-C link-arg=-fuse-ld=lld"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install lld linker
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends lld
+
+      - name: Install Rust toolchain
+        run: rustup show active-toolchain
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: owlspace-ci-checks-linux-amd64
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Check formatting and Clippy
+        run: make rust-check
+
+      - name: Set up Node.js for OpenAPI contract verification
+        uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+
+      - name: Enable Corepack pnpm and locate its store
+        id: pnpm
+        working-directory: crates/owlspace-server/web
+        run: |
+          corepack enable pnpm
+          store=$(pnpm store path --silent)
+          printf 'store=%s\n' "$store" >> "$GITHUB_OUTPUT"
+
+      - name: Cache pnpm store
+        uses: actions/cache@v6
+        with:
+          path: ${{ steps.pnpm.outputs.store }}
+          key: pnpm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('crates/owlspace-server/web/pnpm-lock.yaml', 'deploy/cloudflare/worker/pnpm-lock.yaml') }}
+
+      - name: Verify generated TypeScript contracts
+        run: |
+          make web-install
+          make worker-install
+          make contracts-check
+
   rust:
-    name: Rust checks, PostgreSQL 17 tests, and contract drift
+    name: Rust workspace and PostgreSQL 17 tests
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    env:
+      RUSTFLAGS: "-C link-arg=-fuse-ld=lld"
     services:
       postgres:
         image: postgres:17-bookworm
@@ -71,6 +126,9 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Install lld linker
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends lld
+
       - name: Install Rust toolchain
         run: rustup show active-toolchain
 
@@ -80,17 +138,14 @@ jobs:
           shared-key: owlspace-ci-linux-amd64
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      - name: Check formatting and Clippy
-        run: make rust-check
-
-      - name: Set up Node.js for interop and OpenAPI contract verification
+      - name: Set up Node.js for MCP interop tests
         uses: actions/setup-node@v7
         with:
           node-version: "24"
 
       - name: Enable Corepack pnpm and locate its store
         id: pnpm
-        working-directory: crates/owlspace-server/web
+        working-directory: crates/owlspace-server/tests/interop/mcp
         run: |
           corepack enable pnpm
           store=$(pnpm store path --silent)
@@ -100,7 +155,7 @@ jobs:
         uses: actions/cache@v6
         with:
           path: ${{ steps.pnpm.outputs.store }}
-          key: pnpm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('crates/owlspace-server/web/pnpm-lock.yaml', 'deploy/cloudflare/worker/pnpm-lock.yaml', 'crates/owlspace-server/tests/interop/mcp/pnpm-lock.yaml') }}
+          key: pnpm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('crates/owlspace-server/tests/interop/mcp/pnpm-lock.yaml') }}
 
       - name: Install MCP interop SDKs
         run: make mcp-interop-install
@@ -109,12 +164,6 @@ jobs:
         env:
           OWLSPACE_TEST_POSTGRES_URL: postgres://owlspace@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/postgres
         run: make test-pg
-
-      - name: Verify generated TypeScript contracts
-        run: |
-          make web-install
-          make worker-install
-          make contracts-check
 
   deny:
     name: Cargo deny (licenses and advisories)

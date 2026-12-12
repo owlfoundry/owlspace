@@ -452,6 +452,7 @@ async fn prune_terminal_run(
     .await?;
     if organization.is_none() {
         busy_orgs.push(scope.organization_id);
+        tx.rollback().await?;
         return Ok(0);
     }
     let workspace = sqlx::query_scalar::<_, i32>(
@@ -463,6 +464,7 @@ async fn prune_terminal_run(
     .await?;
     if workspace.is_none() {
         busy_workspaces.push(scope.workspace_id);
+        tx.rollback().await?;
         return Ok(0);
     }
     let days = authority
@@ -488,6 +490,7 @@ async fn prune_terminal_run(
     .fetch_optional(&mut *tx)
     .await?;
     if locked.is_none() {
+        tx.rollback().await?;
         return Ok(0);
     }
     // Status publication updates terminal deliveries without taking the Workspace fence.
@@ -498,6 +501,7 @@ async fn prune_terminal_run(
             AND state IN ('succeeded','failed','superseded') FOR UPDATE SKIP LOCKED)")))
         .bind(scope.organization_id).bind(scope.workspace_id).bind(run.id).fetch_one(&mut *tx).await?;
     if !child_ready {
+        tx.rollback().await?;
         return Ok(0);
     }
     sqlx::query(AssertSqlSafe(format!(
