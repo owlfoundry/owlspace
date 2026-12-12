@@ -64,8 +64,14 @@ pub(super) async fn run(context: &mut Context<'_>, command: Command) -> Result {
         context.scope.workspace_id,
         context.scope.agent_id,
     ) {
+        // Windows ACL verification invokes PowerShell per state path before opening the pipe.
+        let ipc_timeout = if cfg!(windows) {
+            std::time::Duration::from_secs(10)
+        } else {
+            std::time::Duration::from_secs(2)
+        };
         let _ = tokio::time::timeout(
-            std::time::Duration::from_millis(250),
+            ipc_timeout,
             ipc::call(
                 &home,
                 &Request::DeliveryInputFetched(DeliveryInputFetched {
