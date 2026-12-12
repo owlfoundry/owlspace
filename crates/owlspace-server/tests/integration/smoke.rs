@@ -123,6 +123,40 @@ async fn appended_migration_preserves_core_history_for_rolling_verification() {
 }
 
 #[tokio::test]
+async fn runtime_config_migration_upgrades_the_four_migration_baseline() {
+    let Some((_db, url, admin)) = postgres_empty().await else {
+        return;
+    };
+    let baseline =
+        Migrator::with_migrations(CORE_MIGRATOR.iter().take(4).cloned().collect::<Vec<_>>());
+    baseline.run(&admin).await.unwrap();
+    assert!(matches!(
+        migrations::verify(&admin).await,
+        Err(MigrationError::MissingVersion(20_261_212_000_005))
+    ));
+
+    migrations::apply(&inline(&url)).await.unwrap();
+    assert_baseline(&admin).await;
+    let columns: Vec<String> = sqlx::query_scalar(
+        "SELECT column_name FROM information_schema.columns
+         WHERE table_schema = 'public' AND table_name IN ('agents', 'machines')
+           AND column_name IN ('desired_runtime_config', 'observed_runtime_capabilities', 'observed_runtime_state')
+           AND data_type = 'jsonb' AND is_nullable = 'YES' ORDER BY column_name",
+    )
+    .fetch_all(&admin)
+    .await
+    .unwrap();
+    assert_eq!(
+        columns,
+        [
+            "desired_runtime_config",
+            "observed_runtime_capabilities",
+            "observed_runtime_state"
+        ]
+    );
+}
+
+#[tokio::test]
 async fn migrate_only_needs_only_the_direct_secret_and_exits() {
     let Some((_db, url, admin)) = postgres_empty().await else {
         return;
@@ -286,7 +320,8 @@ async fn assert_baseline(pool: &PgPool) {
             20_261_212_000_001,
             20_261_212_000_002,
             20_261_212_000_003,
-            20_261_212_000_004
+            20_261_212_000_004,
+            20_261_212_000_005,
         ]
     );
     migrations::verify(pool).await.unwrap();

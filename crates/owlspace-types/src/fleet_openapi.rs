@@ -6,8 +6,8 @@ use crate::{
         DefaultProjectSelection, EnrollmentApproval, EnrollmentInspection, EnrollmentIssued,
         EnrollmentRedemption, EnrollmentRequest, Instructions, MachineBindingSnapshot,
         MachineCredentialIssued, MachineProjectDirectories, MachineRegistration,
-        ProjectDirectories, ProjectMapping, WorkspaceMachine, WorkspaceProject,
-        WorkspaceProjectName, WorkspaceProjects,
+        ProjectDirectories, ProjectMapping, ReportRuntimeState, SetAgentRuntimeConfig,
+        WorkspaceMachine, WorkspaceProject, WorkspaceProjectName, WorkspaceProjects,
     },
 };
 use utoipa::{
@@ -82,6 +82,15 @@ endpoint!(set_agent_instructions, put "/api/browser/organizations/{org}/workspac
     request_body (content = Instructions),
     params(("org" = Uuid, Path), ("workspace" = Uuid, Path), ("machine" = Uuid, Path), ("agent" = Uuid, Path)),
     security(("browser_session" = [], "origin" = [], "csrf" = [])));
+#[utoipa::path(put, path = "/api/browser/organizations/{org}/workspaces/{workspace}/machines/{machine}/agents/{agent}/runtime-config",
+    request_body(content = SetAgentRuntimeConfig, description = "Desired overrides; null or an empty object clears them"),
+    params(("org" = Uuid, Path), ("workspace" = Uuid, Path), ("machine" = Uuid, Path), ("agent" = Uuid, Path)),
+    security(("browser_session" = [], "origin" = [], "csrf" = [])),
+    responses((status = 204, description = "Agent runtime configuration saved",
+        headers(("X-OwlSpace-Next-Wake-At" = String, description = "Binding invalidation wake time"))),
+        (status = "default", body = AuthFailure)))]
+#[allow(dead_code)]
+pub(crate) fn set_agent_runtime_config() {}
 json_endpoint!(get_machine_instructions, get "/api/browser/organizations/{org}/workspaces/{workspace}/machines/{machine}/instructions", 200 "Machine scheduling instructions in this Workspace" => Instructions,
     params(("org" = Uuid, Path), ("workspace" = Uuid, Path), ("machine" = Uuid, Path)),
     security(("browser_session" = [])));
@@ -144,6 +153,9 @@ json_endpoint!(binding_snapshot, get "/api/machine/bindings", 200 "Versioned aut
     security(("machine_bearer" = [])));
 endpoint!(publish_directories, put "/api/machine/project-directories", 204 "Machine directory list replaced",
     request_body (content = ProjectDirectories),
+    security(("machine_bearer" = [])));
+endpoint!(report_runtime_state, put "/api/machine/runtime-state", 204 "Machine capabilities and supplied Agent observations recorded atomically",
+    request_body (content = ReportRuntimeState),
     security(("machine_bearer" = [])));
 json_endpoint!(agent_workspace_instructions, get "/api/machine/organizations/{org}/workspaces/{workspace}/instructions", 200 "Workspace instructions for an Agent or all-surface Scoped PAT" => Instructions,
     params(("org" = Uuid, Path), ("workspace" = Uuid, Path)),

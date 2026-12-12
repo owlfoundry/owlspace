@@ -1860,6 +1860,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/browser/organizations/{org}/workspaces/{workspace}/machines/{machine}/agents/{agent}/runtime-config": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put: operations["set_agent_runtime_config"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/browser/organizations/{org}/workspaces/{workspace}/machines/{machine}/default-agent": {
         parameters: {
             query?: never;
@@ -2566,7 +2582,9 @@ export interface components {
             agent_id: string;
             credential_active: boolean;
             delivery_purposes: components["schemas"]["DeliveryPurpose"][];
+            desired_runtime_config?: components["schemas"]["AgentRuntimeConfig"] | null;
             name: string;
+            observed_runtime_state?: components["schemas"]["ObservedAgentRuntimeState"] | null;
             owner_can_write: boolean;
             presence: components["schemas"]["AgentPresence"];
         };
@@ -2578,6 +2596,15 @@ export interface components {
             agent_id: string;
             name: string;
             permissions: components["schemas"]["AgentPermission"][];
+        };
+        /** @description Path-free adapter settings. Omitted fields defer to the next configuration source. */
+        AgentRuntimeConfig: {
+            channel?: string | null;
+            harness?: string | null;
+            /** Format: int32 */
+            max_concurrent_turns?: number | null;
+            model?: string | null;
+            reasoning_effort?: string | null;
         };
         /** @description Neutral API extension descriptor shared by Browser and Machine discovery. */
         ApiCapability: {
@@ -3261,6 +3288,11 @@ export interface components {
             /** @description Severity of the banner. */
             severity: string;
         };
+        DetectedHarness: {
+            available_channels: string[];
+            harness: string;
+            version?: string | null;
+        };
         DispatchCard: {
             /** Format: int64 */
             expected_revision: number;
@@ -3565,6 +3597,7 @@ export interface components {
             /** Format: uuid */
             machine_id: string;
             name: string;
+            observed_runtime_capabilities?: components["schemas"]["ObservedMachineRuntimeCapabilities"] | null;
             /** Format: uuid */
             organization_id: string;
         };
@@ -3765,6 +3798,17 @@ export interface components {
         };
         /** @enum {string} */
         OAuthRegistrationMethod: "cimd" | "dcr";
+        ObservedAgentRuntimeState: {
+            config_source: components["schemas"]["RuntimeConfigSource"];
+            effective: components["schemas"]["AgentRuntimeConfig"];
+            /** Format: date-time */
+            reported_at: string;
+        };
+        ObservedMachineRuntimeCapabilities: {
+            harnesses: components["schemas"]["DetectedHarness"][];
+            /** Format: date-time */
+            reported_at: string;
+        };
         OpenBlockingGate: {
             /** Format: int64 */
             expected_revision: number;
@@ -3964,6 +4008,8 @@ export interface components {
         };
         /** @enum {string} */
         RouteResolution: "greenfield_fallback";
+        /** @enum {string} */
+        RuntimeConfigSource: "local_override" | "remote_desired" | "auto_detected";
         SavedView: {
             /** Format: uuid */
             board_id: string | null;
@@ -4155,6 +4201,7 @@ export interface components {
             /** Format: uuid */
             workspace_id: string;
         };
+        SetAgentRuntimeConfig: components["schemas"]["AgentRuntimeConfig"] | null;
         SetAutoArchivePolicy: {
             /** Format: int32 */
             days: number | null;
@@ -10965,6 +11012,44 @@ export interface operations {
                 content?: never;
             };
             /** @description Authentication or action failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    set_agent_runtime_config: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                agent: string;
+                machine: string;
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        /** @description Desired overrides; null or an empty object clears them */
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SetAgentRuntimeConfig"];
+            };
+        };
+        responses: {
+            /** @description Agent runtime configuration saved */
+            204: {
+                headers: {
+                    /** @description Binding invalidation wake time */
+                    "X-OwlSpace-Next-Wake-At"?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             default: {
                 headers: {
                     [name: string]: unknown;

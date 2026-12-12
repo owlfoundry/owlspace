@@ -22,6 +22,9 @@ use crate::{
     kanban::{Fixture, fixture, human, rev},
 };
 
+// The synthetic Machine starts empty and registers one Agent in Fixture::agent.
+const FIXTURE_BINDING_VERSION: i64 = 1;
+
 fn account(f: &Fixture) -> HumanCaller {
     HumanCaller {
         account_id: f.owner,

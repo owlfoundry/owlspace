@@ -2,6 +2,12 @@
 
 The daemon starts and owns the configured runtime process tree and translates its native signals into delivery evidence. Use the harness's supported subprocess, app-server, ACP, PTY, or custom `exec` channel. Qualify a supported fallback before accepting a receipt; once accepted, keep the selected channel, Agent, and project pinned. Reconcile an uncertain native input before retrying it.
 
+## Settings and local precedence
+
+Resolve portable Agent runtime settings from explicit local overrides, the desired values in the versioned Machine binding snapshot, and auto-detection, in that order. Keep executable paths, command arguments, working directories, and credentials in local configuration. An empty desired configuration falls through to local selection and detection.
+
+Use the [Machine runtime-state report](../09-http-ws-cli-and-mcp-contracts.md#fleet-runtime-configuration) to publish bounded harness identifiers, available channels, optional versions, and each supplied Agent's effective settings and source. Report the selection actually in use, including a local override when it wins over the synced value.
+
 ## Protocol tiers and evidence
 
 `discover` reports detected installations, entry points, versions, and capabilities without launching a session or editing configuration. `connect` previews the profile, Workspace, selected channel, project support, and managed file changes before [registering the Agent](../09-http-ws-cli-and-mcp-contracts.md#machine-enrollment-and-agent-registration). [Harness playbooks](harness-playbooks.md) specify native channels. Harnesses provide their own dependencies; OwlSpace itself does not require Node.js.

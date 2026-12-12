@@ -169,7 +169,7 @@ async fn delivery_routes_reject_other_credentials_and_recheck_agent_revocation_u
         offer.attempt.attempt_generation,
         offer.carrier_epoch,
     );
-    let claim = api.claim(0, S::OK).await;
+    let claim = api.claim(FIXTURE_BINDING_VERSION, S::OK).await;
     let fence = api.fence(&claim);
     let mut complete = fence.clone();
     complete["terminal_operation_id"] = json!(Uuid::new_v4());
@@ -178,7 +178,7 @@ async fn delivery_routes_reject_other_credentials_and_recheck_agent_revocation_u
         (
             Method::POST,
             "claim".into(),
-            json!({"attempt_generation":api.attempt,"carrier_epoch":api.epoch,"applied_binding_version":0}),
+            json!({"attempt_generation":api.attempt,"carrier_epoch":api.epoch,"applied_binding_version":FIXTURE_BINDING_VERSION}),
         ),
         (
             Method::GET,
@@ -689,10 +689,10 @@ async fn work_claim_recovers_card_context_and_settles_once_over_http() {
         epoch,
     );
     assert_eq!(
-        api.claim(-1, S::CONFLICT).await,
-        json!({"code":"binding_stale","current_binding_version":0})
+        api.claim(FIXTURE_BINDING_VERSION - 1, S::CONFLICT).await,
+        json!({"code":"binding_stale","current_binding_version":FIXTURE_BINDING_VERSION})
     );
-    let claim = api.claim(0, S::OK).await;
+    let claim = api.claim(FIXTURE_BINDING_VERSION, S::OK).await;
     assert_eq!(claim["status"], "held");
     let _ = uid(&claim["run_fence"]);
     let input = &claim["input"];
@@ -885,7 +885,10 @@ async fn work_claim_recovers_card_context_and_settles_once_over_http() {
         offer.attempt.attempt_generation,
         epoch,
     );
-    assert_eq!(api.claim(0, S::CONFLICT).await["code"], "routing_stale");
+    assert_eq!(
+        api.claim(FIXTURE_BINDING_VERSION, S::CONFLICT).await["code"],
+        "routing_stale"
+    );
     jobs.run_due_jobs(None).await.unwrap();
     jobs.run_due_jobs(None).await.unwrap();
     let replacement: Uuid =
@@ -904,7 +907,7 @@ async fn work_claim_recovers_card_context_and_settles_once_over_http() {
         offer.attempt.attempt_generation,
         epoch,
     );
-    let claim = api.claim(0, S::OK).await;
+    let claim = api.claim(FIXTURE_BINDING_VERSION, S::OK).await;
     let mut failure = api.fence(&claim);
     failure["terminal_operation_id"] = json!(Uuid::new_v4());
     failure["outcome"] = json!("failed");
@@ -926,7 +929,7 @@ async fn work_claim_recovers_card_context_and_settles_once_over_http() {
         offer.attempt.attempt_generation,
         epoch,
     );
-    let running = api.claim(0, S::OK).await;
+    let running = api.claim(FIXTURE_BINDING_VERSION, S::OK).await;
     api.post("report", api.fence(&running), S::NO_CONTENT).await;
     let card_path = format!("{browser_root}/cards/{}", card.id);
     let before = expect(get(&card_path).await, S::OK).await;
@@ -947,7 +950,7 @@ async fn work_claim_recovers_card_context_and_settles_once_over_http() {
         offer.attempt.attempt_generation,
         epoch,
     );
-    let running = api.claim(0, S::OK).await;
+    let running = api.claim(FIXTURE_BINDING_VERSION, S::OK).await;
     api.post("report", api.fence(&running), S::NO_CONTENT).await;
     let card_path = format!("{browser_root}/cards/{}", card.id);
     let before = expect(get(&card_path).await, S::OK).await;
@@ -1129,7 +1132,7 @@ async fn channel_and_dm_claims_recover_fixed_paginated_input_with_live_visibilit
             offer.attempt.attempt_generation,
             epoch,
         );
-        let claim = api.claim(0, S::OK).await;
+        let claim = api.claim(FIXTURE_BINDING_VERSION, S::OK).await;
         assert_eq!(claim["status"], "held");
         assert!(claim.get("run_fence").is_none());
         let input = &claim["input"];
@@ -1298,7 +1301,7 @@ async fn channel_and_dm_claims_recover_fixed_paginated_input_with_live_visibilit
         )
     };
     edit("@target edited before claim", 1).await;
-    let claimed = api.claim(0, S::OK).await;
+    let claimed = api.claim(FIXTURE_BINDING_VERSION, S::OK).await;
     assert_eq!(claimed["input"]["source"]["revision"], 1);
     assert_eq!(
         claimed["input"]["triggering_comment"],
@@ -1405,8 +1408,8 @@ async fn suspended_organization_masks_unauthorized_delivery_writes_and_allows_re
         ));
     }
     let [settled, held, pending] = offers.try_into().ok().unwrap();
-    let first_claim = settled.claim(0, S::OK).await;
-    let running = held.claim(0, S::OK).await;
+    let first_claim = settled.claim(FIXTURE_BINDING_VERSION, S::OK).await;
+    let running = held.claim(FIXTURE_BINDING_VERSION, S::OK).await;
     let operation = Uuid::new_v4();
     let mut first_complete = settled.fence(&first_claim);
     first_complete["terminal_operation_id"] = json!(operation);
@@ -1428,7 +1431,7 @@ async fn suspended_organization_masks_unauthorized_delivery_writes_and_allows_re
         .await
         .unwrap();
     assert_eq!(
-        pending.claim(0, S::FORBIDDEN).await["code"],
+        pending.claim(FIXTURE_BINDING_VERSION, S::FORBIDDEN).await["code"],
         "organization_suspended"
     );
     complete["terminal_operation_id"] = json!(Uuid::new_v4());
@@ -1457,7 +1460,10 @@ async fn suspended_organization_masks_unauthorized_delivery_writes_and_allows_re
         token: &other.credential,
         ..pending
     };
-    assert_eq!(wrong.claim(0, S::NOT_FOUND).await["code"], "not_found");
+    assert_eq!(
+        wrong.claim(FIXTURE_BINDING_VERSION, S::NOT_FOUND).await["code"],
+        "not_found"
+    );
     sqlx::query("UPDATE agent_credentials SET revoked_at=clock_timestamp() WHERE agent_id=$1")
         .bind(target.agent_id)
         .execute(&f.pool)
@@ -1541,7 +1547,7 @@ async fn claim_waits_for_and_rechecks_the_human_authorizing_another_owners_agent
             .unwrap();
         tx.commit().await.unwrap();
     };
-    let (denied, ()) = tokio::join!(api.claim(0, S::NOT_FOUND), revoke);
+    let (denied, ()) = tokio::join!(api.claim(FIXTURE_BINDING_VERSION, S::NOT_FOUND), revoke);
     assert_eq!(denied["code"], "not_found");
     assert_eq!(f.state(card.id).await.0, Category::Ready);
 }

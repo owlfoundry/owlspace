@@ -95,6 +95,7 @@ pub struct MachineRegistration {
     pub name: String,
     pub kind: MachineKind,
     pub credential_active: bool,
+    pub observed_runtime_capabilities: Option<ObservedMachineRuntimeCapabilities>,
 }
 
 #[derive(Serialize, Deserialize, ToSchema)]
@@ -127,6 +128,8 @@ pub struct AgentRegistration {
     pub presence: AgentPresence,
     pub credential_active: bool,
     pub owner_can_write: bool,
+    pub desired_runtime_config: Option<AgentRuntimeConfig>,
+    pub observed_runtime_state: Option<ObservedAgentRuntimeState>,
 }
 
 #[derive(Serialize, Deserialize, ToSchema)]
@@ -143,6 +146,80 @@ pub struct WorkspaceMachine {
 pub struct Instructions {
     #[schema(max_length = 16000)]
     pub instructions: String,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RuntimeConfigSource {
+    LocalOverride,
+    RemoteDesired,
+    AutoDetected,
+}
+
+/// Path-free adapter settings. Omitted fields defer to the next configuration source.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AgentRuntimeConfig {
+    #[schema(min_length = 1, max_length = 64)]
+    pub harness: Option<String>,
+    #[schema(min_length = 1, max_length = 64)]
+    pub channel: Option<String>,
+    #[schema(min_length = 1, max_length = 128)]
+    pub model: Option<String>,
+    #[schema(min_length = 1, max_length = 32)]
+    pub reasoning_effort: Option<String>,
+    #[schema(minimum = 1, maximum = 64)]
+    pub max_concurrent_turns: Option<u32>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DetectedHarness {
+    #[schema(min_length = 1, max_length = 64)]
+    pub harness: String,
+    #[schema(max_items = 16)]
+    pub available_channels: Vec<String>,
+    #[schema(min_length = 1, max_length = 128)]
+    pub version: Option<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct ObservedMachineRuntimeCapabilities {
+    #[schema(max_items = 16)]
+    pub harnesses: Vec<DetectedHarness>,
+    #[schema(value_type = String, format = DateTime)]
+    pub reported_at: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct ObservedAgentRuntimeState {
+    pub effective: AgentRuntimeConfig,
+    pub config_source: RuntimeConfigSource,
+    #[schema(value_type = String, format = DateTime)]
+    pub reported_at: String,
+}
+
+/// Null or an empty configuration clears the desired override.
+#[derive(Serialize, Deserialize, ToSchema)]
+#[serde(transparent)]
+pub struct SetAgentRuntimeConfig(pub Option<AgentRuntimeConfig>);
+
+#[derive(Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReportRuntimeState {
+    #[schema(max_items = 16)]
+    pub harnesses: Vec<DetectedHarness>,
+    #[schema(max_items = 256)]
+    pub agents: Vec<ReportAgentRuntimeState>,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReportAgentRuntimeState {
+    pub workspace_id: Uuid,
+    pub agent_id: Uuid,
+    pub effective: AgentRuntimeConfig,
+    pub config_source: RuntimeConfigSource,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, ToSchema)]
@@ -219,6 +296,14 @@ pub struct MachineBinding {
     pub default_agent_id: Option<Uuid>,
     pub default_project: Option<WorkspaceProject>,
     pub project_mappings: Vec<MappedProject>,
+    #[serde(default)]
+    pub agents: Vec<MachineBindingAgent>,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct MachineBindingAgent {
+    pub agent_id: Uuid,
+    pub desired_runtime_config: Option<AgentRuntimeConfig>,
 }
 
 #[derive(Serialize, Deserialize, ToSchema)]

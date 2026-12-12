@@ -357,7 +357,11 @@ async fn direct_claim_preserves_selection_and_transport_refusal_cannot_overwrite
         lease,
         input: DeliveryInput::Card(input),
     } = d
-        .claim(&target.credential, transport.attempt, Some(0))
+        .claim(
+            &target.credential,
+            transport.attempt,
+            Some(FIXTURE_BINDING_VERSION),
+        )
         .await
         .unwrap()
     else {
@@ -892,7 +896,11 @@ async fn durable_receipt_and_held_claim_survive_carrier_reconnect() {
     );
     assert!(d.not_accepted(transport, Refusal::Capacity).await.is_err());
     let Claim::Held { lease, .. } = d
-        .claim(&target.credential, transport.attempt, Some(0))
+        .claim(
+            &target.credential,
+            transport.attempt,
+            Some(FIXTURE_BINDING_VERSION),
+        )
         .await
         .unwrap()
     else {
@@ -948,7 +956,7 @@ async fn refusal_receipt_and_claim_serialize_on_the_same_offer() {
     let t = from_offer(&f, id).await;
     let d = jobs.dispatch();
     let (claim, receipt, refusal) = tokio::join!(
-        d.claim(&target.credential, t.attempt, Some(0)),
+        d.claim(&target.credential, t.attempt, Some(FIXTURE_BINDING_VERSION)),
         d.receipt(t),
         d.not_accepted(t, Refusal::Draining)
     );
@@ -1029,7 +1037,7 @@ async fn work_claim_returns_current_card_context_and_routes_never_retarget() {
     jobs.run_due_jobs(None).await.unwrap();
     assert!(matches!(
         jobs.dispatch()
-            .claim(&target.credential, t.attempt, Some(0))
+            .claim(&target.credential, t.attempt, Some(FIXTURE_BINDING_VERSION))
             .await,
         Err(DeliveryError::RoutingStale)
     ));
@@ -1046,7 +1054,7 @@ async fn work_claim_returns_current_card_context_and_routes_never_retarget() {
         ..
     } = jobs
         .dispatch()
-        .claim(&target.credential, t.attempt, Some(0))
+        .claim(&target.credential, t.attempt, Some(FIXTURE_BINDING_VERSION))
         .await
         .unwrap()
     else {
@@ -1095,7 +1103,7 @@ async fn coalesced_status_hints_only_reach_current_browser_sessions() {
     let t = from_offer(&f, id).await;
     let d = jobs.dispatch();
     let Claim::Held { lease, .. } = d
-        .claim(&target.credential, t.attempt, Some(0))
+        .claim(&target.credential, t.attempt, Some(FIXTURE_BINDING_VERSION))
         .await
         .unwrap()
     else {
@@ -1171,7 +1179,7 @@ async fn private_attention_is_busy_only_for_readers_who_can_see_it() {
     let attempt = from_offer(&f, id).await.attempt;
     assert!(matches!(
         jobs.dispatch()
-            .claim(&target.credential, attempt, Some(0))
+            .claim(&target.credential, attempt, Some(FIXTURE_BINDING_VERSION))
             .await
             .unwrap(),
         Claim::Held { .. }
