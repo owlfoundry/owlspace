@@ -2312,7 +2312,14 @@ export interface components {
         };
         AuthFailure: {
             code: string;
+            /** Format: int64 */
+            current?: number | null;
+            /** Format: int64 */
+            limit?: number | null;
+            manage_url?: string | null;
             message?: string | null;
+            metric?: string | null;
+            scope?: string | null;
         };
         AutoArchivePolicy: {
             /** Format: int32 */
@@ -2329,16 +2336,10 @@ export interface components {
             /** Format: int64 */
             current_revision: number;
             message: string;
-        } | {
+        } | (components["schemas"]["QuotaExceeded"] & {
             /** @enum {string} */
             code: "quota_exceeded";
-            /** Format: int64 */
-            current?: number | null;
-            /** Format: int64 */
-            limit: number;
-            metric: string;
-            scope: string;
-        };
+        });
         AutomationFence: {
             /** Format: int64 */
             expected_revision: number;
@@ -2623,6 +2624,28 @@ export interface components {
         };
         /** @enum {string} */
         ChannelVisibility: "public" | "private";
+        ChatFileUsage: {
+            attachment_cap: number;
+            /**
+             * Format: int64
+             * @description Organization-wide capacity of each of the live and staging pools.
+             */
+            limit: number;
+            /** Format: int64 */
+            max_file_size_bytes: number;
+            /**
+             * Format: int64
+             * @description Bytes reserved by the caller's visible, live upload intents.
+             */
+            reserved: number;
+            /** Format: int64 */
+            retention_seconds?: number | null;
+            /**
+             * Format: int64
+             * @description Bytes charged to attachments visible to the caller at the requested scope.
+             */
+            used: number;
+        };
         ClaimCard: {
             /**
              * Format: uuid
@@ -2972,37 +2995,14 @@ export interface components {
             /** @description Stable identifier of the extension surface. */
             surface_id: string;
         };
-        FileUsageLimits: {
-            chat_attachment_cap: number;
-            /** Format: int64 */
-            chat_files_pool_bytes: number;
-            /** Format: int64 */
-            chat_retention_seconds?: number | null;
-            /** Format: int64 */
-            max_chat_file_size_bytes: number;
-            /** Format: int64 */
-            max_file_size_bytes: number;
-            /** Format: int64 */
-            space_files_organization_bytes?: number | null;
-            /** Format: int64 */
-            space_files_workspace_bytes?: number | null;
-        };
         FileUsageResponse: {
-            /**
-             * Format: int64
-             * @description Bytes charged to attachments visible to the caller.
-             */
-            chat_files_bytes: number;
-            /**
-             * Format: int64
-             * @description Bytes reserved by upload intents visible to the caller.
-             */
-            chat_files_reserved_bytes: number;
-            limits: components["schemas"]["FileUsageLimits"];
-            /** Format: int64 */
-            space_files_bytes: number;
-            /** Format: int64 */
-            space_files_reserved_bytes: number;
+            /** Format: int32 */
+            audit_retention_days?: number | null;
+            chat_files: components["schemas"]["ChatFileUsage"];
+            manage_url?: string | null;
+            /** Format: int32 */
+            replay_retention_days: number;
+            space_files: components["schemas"]["StorageUsage"];
         };
         /** @enum {string} */
         FollowState: "following" | "unfollowed";
@@ -3371,6 +3371,16 @@ export interface components {
             /** Format: uuid */
             gate_id: string;
         };
+        OrganizationUsageResponse: components["schemas"]["FileUsageResponse"] & {
+            agents: components["schemas"]["ResourceUsage"];
+            /** Format: int64 */
+            event_triggers: number;
+            machines: components["schemas"]["ResourceUsage"];
+            /** Format: int64 */
+            schedules: number;
+            seats: components["schemas"]["ResourceUsage"];
+            workspaces: components["schemas"]["ResourceUsage"];
+        };
         /** @description One Organization default or Workspace webhook. Signing keys are write-only. */
         OutboundWebhook: {
             /** Format: date-time */
@@ -3490,6 +3500,16 @@ export interface components {
         PushSubscriptionsResponse: {
             subscriptions: components["schemas"]["PushSubscriptionReceipt"][];
         };
+        /** @description Details common to quota rejections on every transport. */
+        QuotaExceeded: {
+            /** Format: int64 */
+            current?: number | null;
+            /** Format: int64 */
+            limit: number;
+            manage_url?: string | null;
+            metric: string;
+            scope: string;
+        };
         ReplaceAssignees: components["schemas"]["CardRevision"] & {
             execution: components["schemas"]["ExecutionSelection"];
             principal_ids: string[];
@@ -3505,6 +3525,12 @@ export interface components {
             id: string;
             /** Format: int64 */
             revision: number;
+        };
+        ResourceUsage: {
+            /** Format: int64 */
+            limit?: number | null;
+            /** Format: int64 */
+            used: number;
         };
         RetireColumn: components["schemas"]["ColumnRevisions"] & {
             migration?: components["schemas"]["ColumnMigration"] | null;
@@ -3701,16 +3727,10 @@ export interface components {
             expected: boolean;
             inherit_org_webhooks: boolean;
         };
-        SpaceFileConflict: {
+        SpaceFileConflict: (components["schemas"]["QuotaExceeded"] & {
             /** @enum {string} */
             code: "quota_exceeded";
-            /** Format: int64 */
-            current?: number | null;
-            /** Format: int64 */
-            limit: number;
-            metric: string;
-            scope: string;
-        } | {
+        }) | {
             /** @enum {string} */
             code: "revision_conflict";
             /** Format: int64 */
@@ -3783,6 +3803,16 @@ export interface components {
             size_bytes: number;
             /** Format: uuid */
             version_id: string;
+        };
+        StorageUsage: {
+            /** Format: int64 */
+            limit?: number | null;
+            /** Format: int64 */
+            max_file_size_bytes: number;
+            /** Format: int64 */
+            reserved: number;
+            /** Format: int64 */
+            used: number;
         };
         /** @enum {string} */
         SubCardsMode: "flat" | "hide_sub_cards" | "collapse_under_parent";
@@ -4016,6 +4046,18 @@ export interface components {
         };
         WorkspaceProjectName: {
             name: string;
+        };
+        WorkspaceUsageResponse: components["schemas"]["FileUsageResponse"] & {
+            /** Format: int64 */
+            agents: number;
+            /** Format: int32 */
+            automation_run_retention_days: number;
+            event_triggers: components["schemas"]["ResourceUsage"];
+            /** Format: int64 */
+            machines: number;
+            /** Format: int64 */
+            min_schedule_interval_seconds: number;
+            schedules: components["schemas"]["ResourceUsage"];
         };
         WriteComment: {
             body: string;
@@ -5049,7 +5091,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["FileUsageResponse"];
+                    "application/json": components["schemas"]["OrganizationUsageResponse"];
                 };
             };
             default: {
@@ -11187,7 +11229,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["FileUsageResponse"];
+                    "application/json": components["schemas"]["WorkspaceUsageResponse"];
                 };
             };
             default: {

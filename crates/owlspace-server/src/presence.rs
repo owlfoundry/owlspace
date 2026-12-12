@@ -130,11 +130,8 @@ impl Changes {
     /// Returns the database error if the commit fails.
     pub async fn commit(self, tx: Transaction<'_, Postgres>) -> sqlx::Result<()> {
         tx.commit().await?;
-        if !self.0.is_empty()
-            && let Ok(jobs) = REQUEST_JOBS.try_with(Clone::clone)
-        {
-            // Callback latency must not hold open the request (in particular WsOpen).
-            tokio::spawn(async move { self.publish(&jobs).await });
+        if !self.0.is_empty() {
+            spawn_after_commit(move |jobs| async move { self.publish(&jobs).await });
         }
         Ok(())
     }
@@ -150,10 +147,31 @@ impl Changes {
                 organization_id,
                 workspace_id,
             };
-            if let Err(error) = jobs.push_presence_hint(scope).await {
+            if let Err(error) = jobs
+                .auth()
+                .push_workspace_hint(
+                    scope,
+                    owlspace_types::BrowserWsHint {
+                        scope: "workspace".into(),
+                        seq: None,
+                    },
+                )
+                .await
+            {
                 tracing::warn!(%error, "could not publish Workspace presence invalidation");
             }
         }
+    }
+}
+
+// Callback latency must not hold open the request (in particular WsOpen).
+pub(crate) fn spawn_after_commit<F, Fut>(work: F)
+where
+    F: FnOnce(JobRunner) -> Fut,
+    Fut: std::future::Future<Output = ()> + Send + 'static,
+{
+    if let Ok(jobs) = REQUEST_JOBS.try_with(Clone::clone) {
+        tokio::spawn(work(jobs));
     }
 }
 

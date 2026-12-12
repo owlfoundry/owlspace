@@ -48,6 +48,7 @@ pub enum FileError {
     OperationConflict,
     #[error("quota_exceeded: {limit}")]
     Quota {
+        manage_url: Option<String>,
         limit: &'static str,
         max: i64,
         current: Option<i64>,
@@ -60,6 +61,94 @@ pub enum FileError {
     Database(#[from] sqlx::Error),
     #[error("payload operation failed")]
     Store(#[from] StoreError),
+}
+
+impl FileError {
+    pub(crate) fn quota_details(&self) -> Option<owlspace_types::auth::QuotaExceeded> {
+        match self {
+            Self::Quota {
+                limit,
+                max,
+                current,
+                manage_url,
+            } => Some(owlspace_types::auth::QuotaExceeded {
+                scope: quota_scope(limit).into(),
+                metric: (*limit).into(),
+                limit: *max,
+                current: *current,
+                manage_url: manage_url.clone(),
+            }),
+            Self::Authority(AuthorityError::QuotaExceeded { details, .. }) => {
+                Some(details.as_ref().clone())
+            }
+            _ => None,
+        }
+    }
+}
+
+/// Capture only when metering is installed, and emit only net changes after commit.
+#[derive(Default)]
+pub(crate) struct StorageChanges(Vec<(WorkspaceScope, WorkspaceUsage)>);
+
+impl StorageChanges {
+    pub(crate) async fn capture(
+        db: &mut PgConnection,
+        authority: &Authority,
+        scopes: impl IntoIterator<Item = WorkspaceScope> + Send,
+    ) -> sqlx::Result<Self> {
+        let mut changes = Self::default();
+        if authority.usage.enabled() {
+            for scope in scopes {
+                changes.0.push((scope, workspace_usage(db, scope).await?));
+            }
+        }
+        Ok(changes)
+    }
+
+    pub(crate) async fn deltas(
+        self,
+        db: &mut PgConnection,
+    ) -> sqlx::Result<Vec<crate::UsageEvent>> {
+        let mut events = Vec::new();
+        for (scope, before) in self.0 {
+            let after = workspace_usage(db, scope).await?;
+            for (pool, used, reserved) in [
+                (
+                    crate::StoragePool::SpaceFiles,
+                    after.space_files_bytes - before.space_files_bytes,
+                    after.space_files_reserved_bytes - before.space_files_reserved_bytes,
+                ),
+                (
+                    crate::StoragePool::ChatFiles,
+                    after.chat_files_bytes - before.chat_files_bytes,
+                    after.chat_files_reserved_bytes - before.chat_files_reserved_bytes,
+                ),
+            ] {
+                if (used, reserved) != (0, 0) {
+                    events.push(crate::UsageEvent::StorageDelta {
+                        scope,
+                        pool,
+                        used,
+                        reserved,
+                    });
+                }
+            }
+        }
+        Ok(events)
+    }
+
+    pub(crate) async fn commit(
+        self,
+        mut tx: Transaction<'_, Postgres>,
+        authority: &Authority,
+    ) -> Result<()> {
+        let events = self.deltas(&mut tx).await?;
+        tx.commit().await?;
+        for event in events {
+            authority.usage.record(event).await;
+        }
+        Ok(())
+    }
 }
 
 /// Deployment limits resolved on the active Organization transaction before Workspace locks.
@@ -379,12 +468,19 @@ impl SpaceFiles {
         scope: WorkspaceScope,
         access: Access,
     ) -> Result<(Tx, FileActor, FileLimits)> {
-        self.fenced_with_source(caller, scope, access, None, None)
-            .await
+        let (tx, actor, limits, _) = self
+            .fenced_with_source(caller, scope, access, None, None, false, None)
+            .await?;
+        Ok((tx, actor, limits))
     }
 
     // Resolve account lock IDs on the same transaction, then recheck all credentials and
     // Workspace permissions after acquiring the fences. Attachments can add owner checks there.
+    #[expect(
+        clippy::too_many_arguments,
+        clippy::too_many_lines,
+        reason = "Keep the account, Organization, and ordered Workspace fences together"
+    )]
     async fn fenced_with_source(
         &self,
         caller: FileCaller<'_>,
@@ -392,7 +488,9 @@ impl SpaceFiles {
         access: Access,
         source: Option<WorkspaceScope>,
         chat_owner: Option<&dyn chat::ChatOwner>,
-    ) -> Result<(Tx, FileActor, FileLimits)> {
+        replay: bool,
+        mut evictions: Option<&mut chat::ChatEvictions>,
+    ) -> Result<(Tx, FileActor, FileLimits, Duration)> {
         if source.is_some_and(|s| s.organization_id != scope.organization_id) {
             return Err(AuthorityError::Denied.into());
         }
@@ -403,7 +501,7 @@ impl SpaceFiles {
             } else {
                 WorkspaceAction::FileWrite
             };
-            let (account, _) = caller
+            let (account, actor) = caller
                 .authorize(&self.authority, &mut tx, scope, action)
                 .await?;
             let source_account = if let Some(s) = source {
@@ -440,13 +538,32 @@ impl SpaceFiles {
                     }
                 }
             };
-            let other = source.filter(|s| *s != scope);
-            if let Some(s) = other.filter(|s| s.workspace_id < scope.workspace_id) {
-                lock_workspace(&mut tx, s).await?;
+            let replay_ttl = if replay {
+                self.authority.workspace_replay_ttl(&mut tx, scope).await?
+            } else {
+                events::DEFAULT_REPLAY_TTL
+            };
+            let mut workspace_ids = std::collections::BTreeSet::from([scope.workspace_id]);
+            workspace_ids.extend(source.map(|s| s.workspace_id));
+            if let (Some(plan), Some(owner), true, Ok(limits)) = (
+                evictions.as_deref_mut(),
+                chat_owner,
+                admission.is_ok(),
+                limits.as_ref(),
+            ) {
+                plan.preselect(&mut tx, scope, actor, owner, *limits)
+                    .await?;
+                workspace_ids.extend(&plan.workspaces);
             }
-            lock_workspace(&mut tx, scope).await?;
-            if let Some(s) = other.filter(|s| s.workspace_id > scope.workspace_id) {
-                lock_workspace(&mut tx, s).await?;
+            for workspace_id in workspace_ids {
+                lock_workspace(
+                    &mut tx,
+                    WorkspaceScope {
+                        workspace_id,
+                        ..scope
+                    },
+                )
+                .await?;
             }
             if let Some(owner) = chat_owner
                 && owner
@@ -480,9 +597,38 @@ impl SpaceFiles {
                     .authorize_before_admission_error(&mut tx, scope)
                     .await?;
             }
-            admission?;
-            return Ok((tx, actor, limits?));
+            if let Err(error) = admission {
+                return Err(self.rollback_file_error(tx, scope, error.into()).await);
+            }
+            return Ok((tx, actor, limits?, replay_ttl));
         }
+    }
+
+    async fn rollback_file_error(
+        &self,
+        mut tx: Tx,
+        scope: WorkspaceScope,
+        mut error: FileError,
+    ) -> FileError {
+        if let FileError::Quota { manage_url, .. } = &mut error {
+            match self.authority.limits(&mut tx, scope.organization_id).await {
+                Ok(limits) => *manage_url = limits.manage_url,
+                Err(error) => tracing::warn!(%error, "failed to resolve quota management URL"),
+            }
+        }
+        if let Err(rollback) = tx.rollback().await {
+            tracing::warn!(%rollback, "failed to roll back file operation");
+        } else if let Some(quota) = error.quota_details() {
+            self.authority
+                .usage
+                .record(crate::UsageEvent::QuotaRejected {
+                    organization_id: scope.organization_id,
+                    workspace_id: Some(scope.workspace_id),
+                    quota,
+                })
+                .await;
+        }
+        error
     }
 
     pub async fn create_upload_intent(
@@ -525,7 +671,8 @@ impl SpaceFiles {
     ) -> Result<UploadIntent> {
         upload.validate()?;
         let (mut tx, actor, limits) = self.fenced(caller, scope, Access::Write).await?;
-        let intent = Self::reserve_space(
+        let changes = StorageChanges::capture(&mut tx, &self.authority, [scope]).await?;
+        let reservation = Self::reserve_space(
             &mut tx,
             scope,
             actor,
@@ -534,10 +681,14 @@ impl SpaceFiles {
             expected_revision,
             upload,
         )
-        .await?;
+        .await;
+        let intent = match reservation {
+            Ok(intent) => intent,
+            Err(error) => return Err(self.rollback_file_error(tx, scope, error).await),
+        };
         let now = intents::now(&mut tx).await?;
         intent.check_live(now, "pending")?;
-        tx.commit().await?;
+        changes.commit(tx, &self.authority).await?;
         self.upload_target(intent, now)
     }
 
@@ -711,6 +862,7 @@ impl SpaceFiles {
     ) -> Result<()> {
         let (mut tx, actor, _) = self.fenced(caller, scope, Access::Reclaim).await?;
         intents::usage(&mut tx, scope).await?;
+        let changes = StorageChanges::capture(&mut tx, &self.authority, [scope]).await?;
         let intent = intents::locked(&mut tx, scope, id).await?;
         intent.check_owner(actor, pool)?;
         if let Some(owner) = owner {
@@ -720,7 +872,7 @@ impl SpaceFiles {
             let now = intents::now(&mut tx).await?;
             intents::finish(&mut tx, scope, &intent, Outcome::Cancel, now).await?;
         }
-        tx.commit().await?;
+        changes.commit(tx, &self.authority).await?;
         Ok(())
     }
 
@@ -759,9 +911,19 @@ impl SpaceFiles {
         tx.commit().await?;
         let result = async {
             let blob = self.copy_claim(scope, &claim, &claim.stage_key).await?;
-            let (mut tx, actor, limits) = self.fenced(caller, scope, Access::Write).await?;
-            let version = Self::commit_space(&mut tx, scope, actor, limits, &claim, blob).await?;
-            tx.commit().await?;
+            let (mut tx, actor, limits, replay_ttl) = self
+                .fenced_with_source(caller, scope, Access::Write, None, None, true, None)
+                .await?;
+            let changes = StorageChanges::capture(&mut tx, &self.authority, [scope]).await?;
+            let (version, replay) =
+                match Self::commit_space(&mut tx, scope, actor, limits, &claim, blob, replay_ttl)
+                    .await
+                {
+                    Ok(result) => result,
+                    Err(error) => return Err(self.rollback_file_error(tx, scope, error).await),
+                };
+            changes.commit(tx, &self.authority).await?;
+            replay.committed(scope);
             Ok(version)
         }
         .await;
@@ -822,12 +984,13 @@ impl SpaceFiles {
         let mut tx = self.begin().await?;
         lock_workspace(&mut tx, scope).await?;
         intents::usage(&mut tx, scope).await?;
+        let changes = StorageChanges::capture(&mut tx, &self.authority, [scope]).await?;
         let current = intents::locked(&mut tx, scope, claim.intent_id).await?;
         if current.status == "publishing" && current.claim_generation == claim.claim_generation {
             let now = intents::now(&mut tx).await?;
             intents::finish(&mut tx, scope, &current, Outcome::Fail, now).await?;
         }
-        tx.commit().await?;
+        changes.commit(tx, &self.authority).await?;
         Ok(())
     }
 
@@ -838,7 +1001,8 @@ impl SpaceFiles {
         limits: FileLimits,
         claim: &UploadRow,
         blob: VerifiedBlob,
-    ) -> Result<SpaceVersion> {
+        replay_ttl: Duration,
+    ) -> Result<(SpaceVersion, events::ReplayEffects)> {
         let usage = intents::usage(tx, scope).await?;
         let intent = intents::locked(tx, scope, claim.intent_id).await?;
         intent.check_owner(actor, Pool::SpaceFiles)?;
@@ -883,7 +1047,7 @@ impl SpaceFiles {
             now,
         )
         .await?;
-        append(
+        let replay = append(
             tx,
             scope,
             actor,
@@ -894,9 +1058,10 @@ impl SpaceFiles {
                 "space_file.published"
             },
             now,
+            replay_ttl,
         )
         .await?;
-        Ok(version)
+        Ok((version, replay))
     }
 
     pub async fn get_path(
@@ -956,7 +1121,7 @@ impl SpaceFiles {
         caller
             .authorize(&self.authority, &mut tx, scope, WorkspaceAction::FileRead)
             .await?;
-        workspace_usage(&mut tx, scope).await
+        Ok(workspace_usage(&mut tx, scope).await?)
     }
 
     pub async fn delete_path(
@@ -983,8 +1148,11 @@ impl SpaceFiles {
         lookup: PathLookup<'_>,
         expected_revision: i64,
     ) -> Result<SpacePath> {
-        let (mut tx, actor, _) = self.fenced(caller, scope, Access::Reclaim).await?;
+        let (mut tx, actor, _, replay_ttl) = self
+            .fenced_with_source(caller, scope, Access::Reclaim, None, None, true, None)
+            .await?;
         intents::usage(&mut tx, scope).await?;
+        let changes = StorageChanges::capture(&mut tx, &self.authority, [scope]).await?;
         let path = lookup.find(&mut tx, scope).await?;
         revision(expected_revision, path.revision)?;
         if path.current_version_id.is_none() {
@@ -1006,8 +1174,18 @@ impl SpaceFiles {
         .execute(&mut *tx)
         .await?;
         self.retire_versions(&mut tx, scope, versions, now).await?;
-        append(&mut tx, scope, actor, &path, "space_file.deleted", now).await?;
-        tx.commit().await?;
+        let replay = append(
+            &mut tx,
+            scope,
+            actor,
+            &path,
+            "space_file.deleted",
+            now,
+            replay_ttl,
+        )
+        .await?;
+        changes.commit(tx, &self.authority).await?;
+        replay.committed(scope);
         crate::jobs::record_committed_wake(now);
         Ok(path)
     }
@@ -1146,6 +1324,8 @@ async fn check_space_quota(
 pub(crate) fn quota_scope(metric: &str) -> &'static str {
     match metric {
         "space_files_organization_bytes"
+        | "chat_files_reserved_bytes"
+        | "chat_files_pool_bytes"
         | "chat_pending_per_actor"
         | "chat_issuance_per_window"
         | "chat_admitted_bytes_per_window" => "organization",
@@ -1156,6 +1336,7 @@ pub(crate) fn quota_scope(metric: &str) -> &'static str {
 fn quota(limit: &'static str, max: i64, current: i64, add: i64) -> Result<()> {
     if current.checked_add(add).is_none_or(|sum| sum > max) {
         return Err(FileError::Quota {
+            manage_url: None,
             limit,
             max,
             current: (quota_scope(limit) == "workspace").then_some(current),
@@ -1208,7 +1389,7 @@ pub(crate) async fn list_active_paths(
 pub(crate) async fn workspace_usage(
     db: &mut PgConnection,
     scope: WorkspaceScope,
-) -> Result<WorkspaceUsage> {
+) -> sqlx::Result<WorkspaceUsage> {
     Ok(sqlx::query_as(
         "SELECT * FROM workspace_usage WHERE (organization_id, workspace_id) = ($1, $2)",
     )
@@ -1284,18 +1465,19 @@ async fn append(
     path: &SpacePath,
     kind: &str,
     now: OffsetDateTime,
-) -> Result<()> {
+    replay_ttl: Duration,
+) -> Result<events::ReplayEffects> {
     let (actor_kind, actor_id) = match actor {
         FileActor::Account(id) => ("human", id),
         FileActor::Agent(id) => ("agent", id),
     };
-    events::append(tx, scope, WorkspaceEventInput {
+    let entry = events::append_with_wake(tx, scope, WorkspaceEventInput {
         event_id: Uuid::new_v4(), event_type: kind.to_owned(), resource_kind: "space_file".to_owned(), resource_id: path.path_id,
         resource_revision: Some(path.revision), actor_kind: actor_kind.to_owned(), actor_id: Some(actor_id), audit_event_id: None,
         correlation_id: None, causation_id: None, payload: serde_json::json!({"path": path.canonical_path, "version_id": path.current_version_id}),
-        occurred_at: now, expires_at: None,
-    }).await?;
-    Ok(())
+        occurred_at: now,
+    }, now + replay_ttl).await?;
+    Ok(events::ReplayEffects::one(None, entry))
 }
 
 fn revision(expected: i64, current: i64) -> Result<()> {

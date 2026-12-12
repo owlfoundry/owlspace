@@ -12,7 +12,7 @@ use crate::{
 
 use super::{
     ChannelInput, DeliveryInput, ObserverEffects, input,
-    store::{self, Admission, AnchorState, Delivery, Key},
+    store::{self, Admission, AdmissionPolicy, AnchorState, Delivery, Key, Policy},
 };
 
 const RUN_LEASE: Duration = Duration::minutes(2);
@@ -45,6 +45,12 @@ pub enum DeliveryError {
     Card(#[from] KanbanError),
     #[error(transparent)]
     Channel(#[from] crate::channels::ChannelError),
+}
+
+impl From<crate::idempotency::Error> for DeliveryError {
+    fn from(error: crate::idempotency::Error) -> Self {
+        KanbanError::from(error).into()
+    }
 }
 
 pub(super) type Result<T> = std::result::Result<T, DeliveryError>;
@@ -212,7 +218,7 @@ impl Dispatch {
         refusal: Option<Refusal>,
     ) -> Result<TransportDisposition> {
         let key = attempt.key();
-        let (mut tx, d, _) = self.agent_tx(caller, key, false).await?;
+        let (mut tx, d, _) = self.agent_tx(caller, key, Policy::Read).await?;
         if d.attempt_generation != attempt.attempt_generation
             || !store::authority(&self.auth, &mut tx, key, &d).await?
         {
@@ -315,6 +321,10 @@ impl Dispatch {
         .await
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "keep claim fences and claim effects in the owning transaction"
+    )]
     pub(super) async fn claim_as(
         &self,
         caller: Executor<'_>,
@@ -323,7 +333,9 @@ impl Dispatch {
         expected_epoch: Option<i64>,
     ) -> Result<Claim> {
         let k = attempt.key();
-        let (mut tx, d, admission) = self.agent_tx(caller, k, true).await?;
+        let (mut tx, d, admission) = self
+            .agent_tx(caller, k, Policy::Replay { check_write: true })
+            .await?;
         if !store::authority(&self.auth, &mut tx, k, &d).await? {
             return Err(DeliveryError::NotFound);
         }
@@ -335,7 +347,7 @@ impl Dispatch {
         }
         let now = store::now(&mut tx).await?;
         if d.route_superseded() {
-            admission?;
+            admission.write?;
             self.refresh_route(&mut tx, k, &d).await?;
             tx.commit().await?;
             self.committed(Some(now));
@@ -344,7 +356,7 @@ impl Dispatch {
         if !d.claimable(now) {
             return Err(DeliveryError::Stale);
         }
-        admission?;
+        admission.write?;
         let current_epoch = d.retry_of_delivery_id.is_none() || sqlx::query_scalar(
             "SELECT EXISTS (SELECT 1 FROM channels WHERE (organization_id,workspace_id,id,thread_epoch)=($1,$2,$3,$4))"
         ).bind(k.scope.organization_id).bind(k.scope.workspace_id).bind(d.channel_id).bind(d.thread_epoch)
@@ -401,7 +413,10 @@ impl Dispatch {
                 d.card_id.expect("work Card"),
                 k.id,
                 d.target_agent_id,
-                (d.authorizer_account_id, d.authorizer_principal_id),
+                (
+                    (d.authorizer_account_id, d.authorizer_principal_id),
+                    admission.replay_ttl?,
+                ),
             )
             .await?;
             (Some(fence), effects)
@@ -434,7 +449,7 @@ impl Dispatch {
         attempt: AttemptFence,
     ) -> Result<Reconciliation> {
         let k = attempt.key();
-        let (mut tx, d, _) = self.agent_tx(caller, k, false).await?;
+        let (mut tx, d, _) = self.agent_tx(caller, k, Policy::Read).await?;
         if !store::authority(&self.auth, &mut tx, k, &d).await? {
             return Err(DeliveryError::NotFound);
         }
@@ -539,7 +554,17 @@ impl Dispatch {
         outcome: CompletionOutcome,
     ) -> Result<Completion> {
         let k = fence.attempt.key();
-        let (mut tx, d, admission) = self.agent_tx(caller, k, true).await?;
+        let (mut tx, d, admission) = self
+            .agent_tx(
+                caller,
+                k,
+                if outcome == CompletionOutcome::Failed {
+                    Policy::Replay { check_write: true }
+                } else {
+                    Policy::Write
+                },
+            )
+            .await?;
         if !store::authority(&self.auth, &mut tx, k, &d).await? {
             return Err(DeliveryError::NotFound);
         }
@@ -575,7 +600,7 @@ impl Dispatch {
         if !d.claimed(now) {
             return Err(DeliveryError::Stale);
         }
-        admission?;
+        admission.write?;
         let (gate_id, effects) = if outcome == CompletionOutcome::Failed {
             self.fail(
                 &mut tx,
@@ -583,7 +608,7 @@ impl Dispatch {
                 &d,
                 &anchor,
                 "executor_failed",
-                Some(d.target_agent_id),
+                (Some(d.target_agent_id), admission.replay_ttl),
             )
             .await?
         } else {
@@ -699,9 +724,9 @@ impl Dispatch {
         &self,
         caller: Executor<'_>,
         k: Key,
-        check_write: bool,
-    ) -> Result<(Transaction<'_, Postgres>, Delivery, Admission)> {
-        let (mut tx, d, admission) = store::lock_with_admission(&self.auth, k, false, check_write)
+        policy: Policy,
+    ) -> Result<(Transaction<'_, Postgres>, Delivery, AdmissionPolicy)> {
+        let (mut tx, d, admission) = store::lock_with_policy(&self.auth, k, false, policy)
             .await?
             .ok_or(DeliveryError::NotFound)?;
         match caller {
@@ -737,7 +762,17 @@ impl Dispatch {
         check_write: bool,
     ) -> Result<(Transaction<'_, Postgres>, Delivery, Admission)> {
         let k = fence.attempt.key();
-        let (mut tx, d, admission) = self.agent_tx(caller, k, check_write).await?;
+        let (mut tx, d, admission) = self
+            .agent_tx(
+                caller,
+                k,
+                if check_write {
+                    Policy::Write
+                } else {
+                    Policy::Read
+                },
+            )
+            .await?;
         if !store::authority(&self.auth, &mut tx, k, &d).await? {
             return Err(DeliveryError::NotFound);
         }
@@ -754,7 +789,7 @@ impl Dispatch {
         if !d.claimed(now) {
             return Err(DeliveryError::Stale);
         }
-        Ok((tx, d, admission))
+        Ok((tx, d, admission.write))
     }
 
     pub(super) async fn live_anchor(
@@ -799,7 +834,7 @@ impl Dispatch {
         d: &Delivery,
         anchor: &AnchorState,
         reason: &str,
-        opener: Option<Uuid>,
+        (opener, replay_ttl): (Option<Uuid>, std::result::Result<Duration, AuthorityError>),
     ) -> Result<(Option<Uuid>, kanban::DeliveryEffects)> {
         store::terminal(tx, k, "failed", reason).await?;
         if d.work() {
@@ -810,6 +845,7 @@ impl Dispatch {
                 d.card_id.expect("work Card"),
                 reason,
                 opener,
+                replay_ttl?,
             )
             .await?;
             return Ok((Some(gate), effects));
@@ -828,8 +864,9 @@ impl Dispatch {
         now: OffsetDateTime,
         effects: kanban::DeliveryEffects,
     ) {
-        let (recipients, wake) = effects;
-        self.committed(Some(wake.map_or(now, |wake| wake.min(now))));
+        let (recipients, replay) = effects;
+        self.committed(Some(replay.next_wake_at.map_or(now, |wake| wake.min(now))));
+        replay.publish_detached(scope, &self.auth);
         self.auth.inbox_hints(scope, recipients).await;
     }
 }

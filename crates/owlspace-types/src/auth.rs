@@ -176,6 +176,56 @@ pub struct AuthFailure {
     pub code: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub metric: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limit: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub current: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub manage_url: Option<String>,
+}
+
+impl AuthFailure {
+    #[must_use]
+    pub fn new(code: impl Into<String>, message: Option<String>) -> Self {
+        Self {
+            code: code.into(),
+            message,
+            scope: None,
+            metric: None,
+            limit: None,
+            current: None,
+            manage_url: None,
+        }
+    }
+}
+
+/// Details common to quota rejections on every transport.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct QuotaExceeded {
+    pub scope: String,
+    pub metric: String,
+    pub limit: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub current: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub manage_url: Option<String>,
+}
+
+impl From<QuotaExceeded> for AuthFailure {
+    fn from(quota: QuotaExceeded) -> Self {
+        Self {
+            scope: Some(quota.scope),
+            metric: Some(quota.metric),
+            limit: Some(quota.limit),
+            current: quota.current,
+            manage_url: quota.manage_url,
+            ..Self::new("quota_exceeded", None)
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize, ToSchema)]

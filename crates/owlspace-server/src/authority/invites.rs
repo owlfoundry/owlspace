@@ -41,6 +41,7 @@ pub struct InviteRedemption {
     pub id: Uuid,
     pub scope: InviteScope,
     pub applied: bool,
+    pub added_billable_seat: bool,
 }
 
 #[derive(sqlx::FromRow)]
@@ -213,15 +214,18 @@ impl Authority {
             }
         }
         let id = valid_invite(tx, scope, verifier.as_slice()).await?;
-        let redemption = InviteRedemption {
-            id,
-            scope,
-            applied: true,
-        };
         let org_grant = match scope {
             InviteScope::Organization(_) => as_org_role(invite.role),
             InviteScope::Workspace(_) if invite.role == WorkspaceRole::Viewer => OrgRole::Viewer,
             InviteScope::Workspace(_) => OrgRole::Member,
+        };
+        let added_billable_seat =
+            org_grant > OrgRole::Viewer && planned.is_none_or(|role| role == OrgRole::Viewer);
+        let redemption = InviteRedemption {
+            id,
+            scope,
+            applied: true,
+            added_billable_seat,
         };
         let already_granted = match scope {
             InviteScope::Organization(_) => planned.is_some_and(|current| current >= org_grant),
@@ -242,9 +246,9 @@ impl Authority {
             ));
         }
         self.quota.check_write_access(tx, org).await?;
-        if org_grant > OrgRole::Viewer && planned.is_none_or(|role| role == OrgRole::Viewer) {
+        if added_billable_seat {
             let limits = self.quota.limits(tx, org).await?;
-            check_seat(tx, org, limits).await?;
+            check_seat(tx, org, &limits).await?;
         }
         if let InviteScope::Workspace(scope) = scope {
             lock_workspace(tx, scope).await?;

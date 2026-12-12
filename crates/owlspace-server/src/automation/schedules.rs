@@ -438,7 +438,17 @@ impl Config for Schedules<'_> {
             let old = old.expect("a resumed schedule exists");
             (old.timing(), old.timezone.as_str())
         };
-        let calendar = Calendar::new(&timing, timezone, limits.min_schedule_interval_seconds)?;
+        let calendar = Calendar::new(&timing, timezone, 0)?;
+        if let Timing::Interval { interval_seconds } = timing
+            && interval_seconds.unsigned_abs() < limits.min_schedule_interval_seconds
+        {
+            return Err(AutomationError::QuotaExceeded {
+                metric: "min_schedule_interval_seconds",
+                limit: i64::try_from(limits.min_schedule_interval_seconds).unwrap_or(i64::MAX),
+                current: interval_seconds,
+                manage_url: None,
+            });
+        }
         let next_run_at =
             if change == Change::Update && old.is_some_and(|row| row.state == State::Paused) {
                 None

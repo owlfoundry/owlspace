@@ -7,8 +7,8 @@ use axum::{
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use owlspace_server::config::S3Storage;
 use owlspace_types::files::{
-    FileUsageResponse, SpaceFileDetails, SpaceFileDownload, SpaceFileUploadIntent,
-    SpaceFileUploadTarget, SpaceFileVersion, SpaceFilesResponse,
+    OrganizationUsageResponse, SpaceFileDetails, SpaceFileDownload, SpaceFileUploadIntent,
+    SpaceFileUploadTarget, SpaceFileVersion, SpaceFilesResponse, WorkspaceUsageResponse,
 };
 use ring::hmac;
 use serde::de::DeserializeOwned;
@@ -309,7 +309,7 @@ async fn local_http_streams_and_replays_browser_and_machine_publications() {
     let first = f
         .create(owner, &root, upload(path, 0, "browser-first", &binary))
         .await;
-    let usage: FileUsageResponse = read(
+    let usage: WorkspaceUsageResponse = read(
         call(
             &f.app,
             owner,
@@ -321,8 +321,8 @@ async fn local_http_streams_and_replays_browser_and_machine_publications() {
         S::OK,
     )
     .await;
-    assert_eq!(usage.space_files_reserved_bytes, 96 * 1024);
-    assert_eq!(usage.limits.max_file_size_bytes, 128 * 1024);
+    assert_eq!(usage.files.space_files.reserved, 96 * 1024);
+    assert_eq!(usage.files.space_files.max_file_size_bytes, 128 * 1024);
     let oversized = Bytes::from(vec![0; binary.len() + 1]);
     let wrong = Bytes::from(vec![0; binary.len()]);
     for chunk in [oversized, wrong, binary.slice(..1)] {
@@ -624,13 +624,13 @@ async fn file_http_authority_proof_quota_and_reclamation() {
     sqlx::query("UPDATE workspace_usage SET chat_files_bytes = 123, chat_files_reserved_bytes = 456 WHERE (organization_id, workspace_id) = ($1, $2)")
         .bind(f.org).bind(f.workspace).execute(&pool).await.unwrap();
     let viewer = Who::Browser(&viewer);
-    let usage: FileUsageResponse = serde_json::from_value(
+    let usage: WorkspaceUsageResponse = serde_json::from_value(
         f.status(viewer, Method::GET, &format!("{root}/usage"), S::OK)
             .await,
     )
     .unwrap();
     assert_eq!(
-        (usage.chat_files_bytes, usage.chat_files_reserved_bytes),
+        (usage.files.chat_files.used, usage.files.chat_files.reserved),
         (0, 0)
     );
     for path in [
@@ -649,14 +649,14 @@ async fn file_http_authority_proof_quota_and_reclamation() {
     f.status(viewer, Method::DELETE, &delete, S::FORBIDDEN)
         .await;
     let org_usage = f.org_usage(BROWSER);
-    let usage: FileUsageResponse = read(
+    let usage: OrganizationUsageResponse = read(
         call(&f.app, owner, Method::GET, &org_usage, Value::Null).await,
         S::OK,
     )
     .await;
-    assert_eq!(usage.space_files_bytes, 4);
+    assert_eq!(usage.files.space_files.used, 4);
     assert_eq!(
-        (usage.chat_files_bytes, usage.chat_files_reserved_bytes),
+        (usage.files.chat_files.used, usage.files.chat_files.reserved),
         (0, 0)
     );
     f.status(viewer, Method::GET, &org_usage, S::FORBIDDEN)
@@ -760,13 +760,16 @@ async fn file_http_authority_proof_quota_and_reclamation() {
         .await
         .unwrap();
     f.status(owner, Method::DELETE, &delete, S::OK).await;
-    let usage: FileUsageResponse = read(
+    let usage: OrganizationUsageResponse = read(
         call(&f.app, owner, Method::GET, &org_usage, Value::Null).await,
         S::OK,
     )
     .await;
     assert_eq!(
-        (usage.space_files_bytes, usage.space_files_reserved_bytes),
+        (
+            usage.files.space_files.used,
+            usage.files.space_files.reserved
+        ),
         (0, 0)
     );
 }

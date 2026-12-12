@@ -624,6 +624,6 @@ async fn schedule_cap_returns_canonical_conflict() {
     .await;
     assert_eq!(
         error,
-        json!({"code":"quota_exceeded", "scope":"workspace", "metric":"max_active_schedules", "limit":1, "current":1})
+        json!({"code":"quota_exceeded", "scope":"workspace", "metric":"max_active_schedules", "limit":1, "current":1, "manage_url":"https://example.test/automation"})
     );
 }

@@ -1,12 +1,15 @@
 //! Temporary payload accounting shared by Card comments and Channel messages.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use sqlx::{PgConnection, Postgres, Transaction};
 use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
 use super::{
     Access, FileActor, FileCaller, FileError, FileFuture, FileLimits, Result, SpaceFiles,
-    SpaceVersion, Upload, UploadIntent, VersionRef, WorkspaceScope, canonical_path, find_path, gc,
+    SpaceVersion, StorageChanges, Upload, UploadIntent, VersionRef, WorkspaceScope, canonical_path,
+    find_path, gc,
     intents::{self, Outcome, Pool, Reservation, UploadRow},
     quota, version_by_ref,
 };
@@ -22,6 +25,25 @@ pub struct ChatFile {
     pub created_at: OffsetDateTime,
     pub visible: bool,
 }
+
+/// Minimal row used by the Organization FIFO; it is not an API projection.
+#[derive(sqlx::FromRow)]
+pub struct ChatVictim {
+    pub workspace_id: Uuid,
+    pub id: Uuid,
+    pub created_at: OffsetDateTime,
+    pub size_bytes: i64,
+}
+
+/// Bytes actually tombstoned for one attachment.
+#[derive(sqlx::FromRow)]
+pub struct ChatTombstone {
+    pub storage_key: String,
+    pub size_bytes: i64,
+}
+
+const FIFO_PAGE: i64 = 128;
+type FifoCursor = (OffsetDateTime, Uuid, Uuid);
 
 #[derive(Debug, serde::Serialize)]
 pub struct AttachmentUpload {
@@ -74,27 +96,25 @@ pub trait ChatOwner: Send + Sync {
         actor: FileActor,
         owner_operation: &'a str,
     ) -> FileFuture<'a, usize>;
-    /// Enumerate live attachments across BOTH owner types, including currently hidden rows.
-    fn live<'a>(
+    /// Read one bounded Organization FIFO page across both discussion owner types.
+    fn fifo_page<'a>(
         &'a self,
         db: &'a mut PgConnection,
-        scope: WorkspaceScope,
-        _actor: FileActor,
-    ) -> FileFuture<'a, Vec<ChatFile>> {
-        Box::pin(crate::kanban::attachments::live(db, scope))
+        org: Uuid,
+        after: Option<FifoCursor>,
+        limit: i64,
+    ) -> FileFuture<'a, Vec<ChatVictim>> {
+        Box::pin(crate::kanban::attachments::fifo_page(db, org, after, limit))
     }
-    /// Tombstone the selected attachment IDs, taking row locks in ID order.
+    /// Tombstone selected rows in their original Workspace and return what changed.
     fn tombstone<'a>(
         &'a self,
         db: &'a mut PgConnection,
         scope: WorkspaceScope,
         ids: &'a [Uuid],
         at: OffsetDateTime,
-    ) -> FileFuture<'a, ()> {
-        Box::pin(async move {
-            crate::kanban::attachments::tombstone(db, scope, ids, at).await?;
-            Ok(())
-        })
+    ) -> FileFuture<'a, Vec<ChatTombstone>> {
+        Box::pin(crate::kanban::attachments::tombstone(db, scope, ids, at))
     }
     /// Create or update the owner and associate all published attachments atomically.
     fn attach<'a>(
@@ -123,6 +143,22 @@ pub trait ChatOwner: Send + Sync {
     ) -> FileFuture<'a, ()> {
         Box::pin(std::future::ready(Ok(())))
     }
+    /// Whether finalizing the owner also appends to public Workspace replay.
+    fn uses_workspace_replay(&self) -> bool {
+        false
+    }
+
+    /// Flush the owner's projections with the replay TTL resolved before the Workspace lock.
+    fn finish_with_replay<'a>(
+        &'a self,
+        tx: &'a mut Transaction<'_, Postgres>,
+        scope: WorkspaceScope,
+        actor: FileActor,
+        _replay_ttl: Duration,
+    ) -> FileFuture<'a, ()> {
+        self.finish(tx, scope, actor)
+    }
+
     /// Return a live attachment only after checking current read access to its owner.
     fn readable<'a>(
         &'a self,
@@ -145,14 +181,16 @@ impl SpaceFiles {
     ) -> Result<UploadIntent> {
         upload.validate()?;
         validate_operation(owner_operation)?;
-        let (mut tx, actor, limits) = self
-            .fenced_with_source(caller, scope, Access::Write, None, Some(owner))
+        let (mut tx, actor, limits, _) = self
+            .fenced_with_source(caller, scope, Access::Write, None, Some(owner), false, None)
             .await?;
+        let changes = StorageChanges::capture(&mut tx, &self.authority, [scope]).await?;
+        let result = async {
         let existing = owner
             .check_attach(&mut tx, scope, actor, owner_operation)
             .await?;
         check_count(limits, existing, 1)?;
-        let usage = intents::usage(&mut tx, scope).await?;
+        intents::usage(&mut tx, scope).await?;
         let now = intents::now(&mut tx).await?;
         let intent = if let Some(prior) =
             intents::by_operation(&mut tx, scope, actor, Pool::ChatFiles, upload.operation_id)
@@ -170,13 +208,13 @@ impl SpaceFiles {
                 upload.size_bytes,
             )?;
             // Other actors' pending reservations are not visible to this caller.
-            if usage
-                .chat_files_reserved_bytes
-                .checked_add(upload.size_bytes)
-                .is_none_or(|reserved| reserved > limits.chat_files_pool_bytes)
-            {
+            let fits: bool = sqlx::query_scalar("SELECT COALESCE(sum(chat_files_reserved_bytes), 0) <= $2
+                FROM workspace_usage WHERE organization_id = $1")
+                .bind(scope.organization_id).bind(limits.chat_files_pool_bytes - upload.size_bytes)
+                .fetch_one(&mut *tx).await?;
+            if !fits {
                 return Err(FileError::Quota {
-                    limit: "chat_files_reserved_bytes",
+                    manage_url: None, limit: "chat_files_reserved_bytes",
                     max: limits.chat_files_pool_bytes,
                     current: None,
                 });
@@ -216,7 +254,13 @@ impl SpaceFiles {
             .await?
         };
         intent.check_live(now, "pending")?;
-        tx.commit().await?;
+        Ok((intent, now))
+        }.await;
+        let (intent, now) = match result {
+            Ok(result) => result,
+            Err(error) => return Err(self.rollback_file_error(tx, scope, error).await),
+        };
+        changes.commit(tx, &self.authority).await?;
         self.upload_target(intent, now)
     }
 
@@ -257,8 +301,8 @@ impl SpaceFiles {
         ids: &[Uuid],
     ) -> Result<Vec<ChatFile>> {
         validate_operation(owner_operation)?;
-        let (mut tx, actor, limits) = self
-            .fenced_with_source(caller, scope, Access::Write, None, Some(owner))
+        let (mut tx, actor, limits, _) = self
+            .fenced_with_source(caller, scope, Access::Write, None, Some(owner), false, None)
             .await?;
         if owner.replay(&mut tx, scope, actor).await? {
             return Ok(Vec::new());
@@ -268,7 +312,9 @@ impl SpaceFiles {
             .check_attach(&mut tx, scope, actor, owner_operation)
             .await?;
         intents::usage(&mut tx, scope).await?;
-        check_count(limits, existing, ids.len())?;
+        if let Err(error) = check_count(limits, existing, ids.len()) {
+            return Err(self.rollback_file_error(tx, scope, error).await);
+        }
         let mut sorted = ids.to_vec();
         sorted.sort_unstable();
         if sorted.windows(2).any(|pair| pair[0] == pair[1]) {
@@ -298,6 +344,10 @@ impl SpaceFiles {
         result
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Keep publication, quota, eviction, and effects in one transaction"
+    )]
     async fn admit_chat_uploads(
         &self,
         caller: FileCaller<'_>,
@@ -313,75 +363,101 @@ impl SpaceFiles {
         for claim in claims {
             blobs.push(self.copy_claim(scope, claim, &claim.stage_key).await?);
         }
-        let (mut tx, actor, limits) = self
-            .fenced_with_source(caller, scope, Access::Write, None, Some(owner))
+        let mut evictions =
+            ChatEvictions::new(blobs.iter().map(|blob| i128::from(blob.size_bytes)).sum());
+        let (mut tx, actor, limits, replay_ttl) = self
+            .fenced_with_source(
+                caller,
+                scope,
+                Access::Write,
+                None,
+                Some(owner),
+                owner.uses_workspace_replay(),
+                Some(&mut evictions),
+            )
             .await?;
         if owner.replay(&mut tx, scope, actor).await? {
             return Ok(Vec::new());
         }
-        validate_limits(limits)?;
-        let existing = owner.check_attach(&mut tx, scope, actor, operation).await?;
-        let usage = intents::usage(&mut tx, scope).await?;
-        check_count(limits, existing, claims.len())?;
-        let now = intents::now(&mut tx).await?;
-        let mut intents = Vec::with_capacity(claims.len());
-        let mut files = Vec::with_capacity(claims.len());
-        let mut new_bytes = 0_i128;
-        for (claim, blob) in claims.iter().zip(blobs) {
-            let current = intents::locked(&mut tx, scope, claim.intent_id).await?;
-            current.check_owner(actor, Pool::ChatFiles)?;
-            check_operation(&current, operation)?;
-            intents::confirm(&mut tx, scope, &current, claim).await?;
-            quota(
-                "max_chat_file_size_bytes",
-                limits.max_chat_file_size_bytes,
-                0,
-                blob.size_bytes,
-            )?;
-            new_bytes += i128::from(blob.size_bytes);
-            files.push(ChatFile {
-                attachment_id: Uuid::new_v4(),
-                storage_key: blob.storage_key,
-                size_bytes: blob.size_bytes,
-                sha256: blob.sha256,
-                content_type: current.content_type.clone(),
-                created_at: now,
-                visible: true,
-            });
-            intents.push(current);
+        let changes = if self.authority.usage.enabled() {
+            let scopes: Vec<_> = std::iter::once(scope)
+                .chain(
+                    evictions
+                        .workspaces
+                        .iter()
+                        .copied()
+                        .filter(|id| *id != scope.workspace_id)
+                        .map(|workspace_id| WorkspaceScope {
+                            workspace_id,
+                            ..scope
+                        }),
+                )
+                .collect();
+            StorageChanges::capture(&mut tx, &self.authority, scopes).await?
+        } else {
+            StorageChanges::default()
+        };
+        let result = async {
+            validate_limits(limits)?;
+            let existing = owner.check_attach(&mut tx, scope, actor, operation).await?;
+            intents::usage(&mut tx, scope).await?;
+            check_count(limits, existing, claims.len())?;
+            let now = intents::now(&mut tx).await?;
+            let mut intents = Vec::with_capacity(claims.len());
+            let mut files = Vec::with_capacity(claims.len());
+            for (claim, blob) in claims.iter().zip(blobs) {
+                let current = intents::locked(&mut tx, scope, claim.intent_id).await?;
+                current.check_owner(actor, Pool::ChatFiles)?;
+                check_operation(&current, operation)?;
+                intents::confirm(&mut tx, scope, &current, claim).await?;
+                quota(
+                    "max_chat_file_size_bytes",
+                    limits.max_chat_file_size_bytes,
+                    0,
+                    blob.size_bytes,
+                )?;
+                files.push(ChatFile {
+                    attachment_id: Uuid::new_v4(),
+                    storage_key: blob.storage_key,
+                    size_bytes: blob.size_bytes,
+                    sha256: blob.sha256,
+                    content_type: current.content_type.clone(),
+                    created_at: now,
+                    visible: true,
+                });
+                intents.push(current);
+            }
+            if let Some(error) = evictions.rejection.take() {
+                return Err(error);
+            }
+            let new_bytes = checked_batch_size(limits, evictions.bytes)?;
+            check_admitted(&mut tx, scope, actor, limits, now, new_bytes).await?;
+            evictions
+                .release(
+                    &mut tx,
+                    scope,
+                    owner,
+                    limits.chat_files_pool_bytes - new_bytes,
+                    now,
+                )
+                .await?;
+            owner
+                .attach(&mut tx, scope, actor, operation, &files)
+                .await?;
+            for intent in &intents {
+                intents::finish(&mut tx, scope, intent, Outcome::Admit(None), now).await?;
+            }
+            owner
+                .finish_with_replay(&mut tx, scope, actor, replay_ttl)
+                .await?;
+            Ok((files, now))
         }
-        let mut available = owner.live(&mut tx, scope, actor).await?;
-        let new_bytes = i64::try_from(new_bytes)
-            .ok()
-            .filter(|bytes| *bytes <= limits.chat_files_pool_bytes)
-            .ok_or(FileError::Quota {
-                limit: "chat_files_pool_bytes",
-                max: limits.chat_files_pool_bytes,
-                current: None,
-            })?;
-        check_admitted(&mut tx, scope, actor, limits, now, new_bytes).await?;
-        available.sort_unstable_by_key(|file| (file.created_at, file.attachment_id));
-        let victims = eviction_plan(available, now, limits, usage.chat_files_bytes, new_bytes)?;
-        let mut ids: Vec<_> = victims.iter().map(|victim| victim.attachment_id).collect();
-        ids.sort_unstable();
-        if !ids.is_empty() {
-            owner.tombstone(&mut tx, scope, &ids, now).await?;
-        }
-        owner
-            .attach(&mut tx, scope, actor, operation, &files)
-            .await?;
-        let released = victims.iter().map(|file| file.size_bytes).sum::<i64>();
-        intents::adjust(&mut tx, scope, Pool::ChatFiles, -released, 0).await?;
-        for intent in &intents {
-            intents::finish(&mut tx, scope, intent, Outcome::Admit(None), now).await?;
-        }
-        let mut victims = victims;
-        victims.sort_unstable_by(|a, b| a.storage_key.cmp(&b.storage_key));
-        for victim in victims {
-            gc::enqueue(&mut tx, scope, &victim.storage_key, now).await?;
-        }
-        owner.finish(&mut tx, scope, actor).await?;
-        tx.commit().await?;
+        .await;
+        let (files, now) = match result {
+            Ok(result) => result,
+            Err(error) => return Err(self.rollback_file_error(tx, scope, error).await),
+        };
+        changes.commit(tx, &self.authority).await?;
         crate::jobs::record_committed_wake(now);
         Ok(files)
     }
@@ -435,6 +511,14 @@ impl SpaceFiles {
                     }),
             },
         )?;
+        self.authority
+            .usage
+            .record(crate::UsageEvent::Egress {
+                scope: source.scope,
+                pool: crate::StoragePool::ChatFiles,
+                bytes: file.size_bytes,
+            })
+            .await;
         Ok((target, ttl))
     }
 
@@ -474,8 +558,16 @@ impl SpaceFiles {
         request: Promotion<'_>,
     ) -> Result<SpaceVersion> {
         validate_operation(request.operation_id)?;
-        let (mut tx, actor, limits) = self
-            .fenced_with_source(caller, target, Access::Write, Some(source.scope), None)
+        let (mut tx, actor, limits, _) = self
+            .fenced_with_source(
+                caller,
+                target,
+                Access::Write,
+                Some(source.scope),
+                None,
+                false,
+                None,
+            )
             .await?;
         let file = read_source(&mut tx, owner, actor, source, limits).await?;
         let upload = Upload {
@@ -485,7 +577,8 @@ impl SpaceFiles {
             sha256: &file.sha256,
         };
         upload.validate()?;
-        let intent = Self::reserve_space(
+        let changes = StorageChanges::capture(&mut tx, &self.authority, [target]).await?;
+        let reservation = Self::reserve_space(
             &mut tx,
             target,
             actor,
@@ -494,7 +587,11 @@ impl SpaceFiles {
             request.expected_revision,
             upload,
         )
-        .await?;
+        .await;
+        let intent = match reservation {
+            Ok(intent) => intent,
+            Err(error) => return Err(self.rollback_file_error(tx, target, error).await),
+        };
         if let Some(version_id) = intent.result_version_id {
             let row = find_path(&mut tx, target, &path)
                 .await?
@@ -510,19 +607,30 @@ impl SpaceFiles {
             .await;
         }
         let claim = intents::claim(&mut tx, target, intent).await?;
-        tx.commit().await?;
+        changes.commit(tx, &self.authority).await?;
         crate::jobs::record_committed_wake(claim.expires_at);
         let result = async {
             let blob = self.copy_claim(target, &claim, &file.storage_key).await?;
-            let (mut tx, actor, limits) = self
-                .fenced_with_source(caller, target, Access::Write, Some(source.scope), None)
+            let (mut tx, actor, limits, replay_ttl) = self
+                .fenced_with_source(
+                    caller,
+                    target,
+                    Access::Write,
+                    Some(source.scope),
+                    None,
+                    true,
+                    None,
+                )
                 .await?;
             let live = read_source(&mut tx, owner, actor, source, limits).await?;
             if live.storage_key != file.storage_key {
                 return Err(FileError::NotFound);
             }
-            let version = Self::commit_space(&mut tx, target, actor, limits, &claim, blob).await?;
+            let (version, replay) =
+                Self::commit_space(&mut tx, target, actor, limits, &claim, blob, replay_ttl)
+                    .await?;
             tx.commit().await?;
+            replay.committed(target);
             Ok(version)
         }
         .await;
@@ -613,6 +721,7 @@ fn check_count(limits: FileLimits, existing: usize, new: usize) -> Result<()> {
         .is_none_or(|total| total > limits.chat_attachment_cap)
     {
         return Err(FileError::Quota {
+            manage_url: None,
             limit: "chat_attachment_cap",
             max: i64::try_from(limits.chat_attachment_cap).unwrap_or(i64::MAX),
             current: None,
@@ -646,31 +755,150 @@ fn expired(file: &ChatFile, now: OffsetDateTime, ttl: Option<Duration>) -> bool 
     ttl.is_some_and(|ttl| now - file.created_at >= ttl)
 }
 
-fn eviction_plan(
-    files: Vec<ChatFile>,
-    now: OffsetDateTime,
-    limits: FileLimits,
-    mut used: i64,
-    needed: i64,
-) -> Result<Vec<ChatFile>> {
-    let (mut victims, live): (Vec<_>, Vec<_>) = files
-        .into_iter()
-        .partition(|file| expired(file, now, limits.chat_retention));
-    let max = limits.chat_files_pool_bytes;
-    used -= victims.iter().map(|file| file.size_bytes).sum::<i64>();
-    for file in live {
-        if used <= max - needed {
-            break;
+pub(super) struct ChatEvictions {
+    bytes: i128,
+    pub(super) workspaces: BTreeSet<Uuid>,
+    rejection: Option<FileError>,
+}
+
+impl ChatEvictions {
+    fn new(bytes: i128) -> Self {
+        Self {
+            bytes,
+            workspaces: BTreeSet::new(),
+            rejection: None,
         }
-        used -= file.size_bytes;
-        victims.push(file);
     }
-    if used > max - needed {
-        return Err(FileError::Quota {
+
+    pub(super) async fn preselect(
+        &mut self,
+        db: &mut PgConnection,
+        scope: WorkspaceScope,
+        actor: FileActor,
+        owner: &dyn ChatOwner,
+        limits: FileLimits,
+    ) -> Result<()> {
+        self.workspaces.clear();
+        self.rejection = None;
+        validate_limits(limits)?;
+        let result = async {
+            let bytes = checked_batch_size(limits, self.bytes)?;
+            let now = intents::now(db).await?;
+            check_admitted(db, scope, actor, limits, now, bytes).await?;
+            Ok(bytes)
+        }
+        .await;
+        let bytes = match result {
+            Ok(bytes) => bytes,
+            Err(error @ FileError::Quota { .. }) => {
+                // Finish authorization and idempotency under the target Workspace fence first.
+                self.rejection = Some(error);
+                return Ok(());
+            }
+            Err(error) => return Err(error),
+        };
+        let mut deficit = live_deficit(
+            db,
+            scope.organization_id,
+            limits.chat_files_pool_bytes - bytes,
+        )
+        .await?;
+        let mut cursor = None;
+        while deficit > 0 {
+            let page = owner
+                .fifo_page(db, scope.organization_id, cursor, FIFO_PAGE)
+                .await?;
+            if page.is_empty() {
+                break;
+            }
+            for row in page {
+                cursor = Some((row.created_at, row.id, row.workspace_id));
+                self.workspaces.insert(row.workspace_id);
+                deficit -= i128::from(row.size_bytes);
+                if deficit <= 0 {
+                    break;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    async fn release(
+        &self,
+        db: &mut PgConnection,
+        scope: WorkspaceScope,
+        owner: &dyn ChatOwner,
+        max_existing: i64,
+        now: OffsetDateTime,
+    ) -> Result<()> {
+        // Organization serialization fences all increases. Concurrent deletes before Workspace
+        // locking can only shorten the remaining prefix, never add another victim Workspace.
+        let mut deficit = live_deficit(db, scope.organization_id, max_existing).await?;
+        let mut cursor = None;
+        while deficit > 0 {
+            let mut pending = deficit;
+            let mut by_workspace: BTreeMap<Uuid, Vec<Uuid>> = BTreeMap::new();
+            let page = owner
+                .fifo_page(db, scope.organization_id, cursor, FIFO_PAGE)
+                .await?;
+            if page.is_empty() {
+                return Err(FileError::Invalid("Chat File usage is inconsistent"));
+            }
+            for row in page {
+                if !self.workspaces.contains(&row.workspace_id) {
+                    return Err(FileError::Invalid("Chat File usage is inconsistent"));
+                }
+                cursor = Some((row.created_at, row.id, row.workspace_id));
+                by_workspace
+                    .entry(row.workspace_id)
+                    .or_default()
+                    .push(row.id);
+                pending -= i128::from(row.size_bytes);
+                if pending <= 0 {
+                    break;
+                }
+            }
+            for (workspace_id, ids) in by_workspace {
+                let victim_scope = WorkspaceScope {
+                    workspace_id,
+                    ..scope
+                };
+                let mut rows = owner.tombstone(db, victim_scope, &ids, now).await?;
+                rows.sort_unstable_by(|a, b| a.storage_key.cmp(&b.storage_key));
+                let released = rows.iter().map(|row| row.size_bytes).sum::<i64>();
+                intents::adjust(db, victim_scope, Pool::ChatFiles, -released, 0).await?;
+                for row in rows {
+                    gc::enqueue(db, victim_scope, &row.storage_key, now).await?;
+                }
+                deficit -= i128::from(released);
+            }
+        }
+        Ok(())
+    }
+}
+
+fn checked_batch_size(limits: FileLimits, bytes: i128) -> Result<i64> {
+    i64::try_from(bytes)
+        .ok()
+        .filter(|bytes| *bytes <= limits.chat_files_pool_bytes)
+        .ok_or(FileError::Quota {
+            manage_url: None,
             limit: "chat_files_pool_bytes",
-            max,
+            max: limits.chat_files_pool_bytes,
             current: None,
-        });
-    }
-    Ok(victims)
+        })
+}
+
+async fn live_deficit(db: &mut PgConnection, org: Uuid, max_existing: i64) -> Result<i128> {
+    let deficit: String = sqlx::query_scalar(
+        "SELECT (coalesce(sum(chat_files_bytes), 0) - $2)::text
+        FROM workspace_usage WHERE organization_id = $1",
+    )
+    .bind(org)
+    .bind(max_existing)
+    .fetch_one(db)
+    .await?;
+    deficit
+        .parse()
+        .map_err(|_| FileError::Invalid("Chat File usage is inconsistent"))
 }

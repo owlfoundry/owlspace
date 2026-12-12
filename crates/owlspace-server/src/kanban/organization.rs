@@ -136,6 +136,11 @@ impl Kanban<'_> {
         change: DefinitionChange<MilestoneFields>,
     ) -> Result<DefinitionMutation<Milestone>> {
         let mut tx = self.auth.begin().await?;
+        let replay_ttl = self
+            .auth
+            .authority()
+            .workspace_replay_ttl(&mut tx, scope)
+            .await?;
         let actor = self
             .authorize_mutation(&mut tx, scope, caller, None)
             .await?;
@@ -172,10 +177,13 @@ impl Kanban<'_> {
             }
         };
         let (id, revision) = (row.id, row.revision);
-        let mut op = self.operation(&mut tx, scope, actor);
+        let mut op = self
+            .operation(&mut tx, scope, actor)
+            .with_replay_ttl(replay_ttl);
         op.definition_event("milestone", event, id, revision);
-        op.flush(self.observer).await?;
+        let (_, replay) = op.flush(self.observer).await?;
         tx.commit().await?;
+        replay.committed(scope);
         Ok(DefinitionMutation::new(read, row, id, revision))
     }
 
@@ -225,6 +233,11 @@ impl Kanban<'_> {
         change: DefinitionChange<LabelFields>,
     ) -> Result<DefinitionMutation<Label>> {
         let mut tx = self.auth.begin().await?;
+        let replay_ttl = self
+            .auth
+            .authority()
+            .workspace_replay_ttl(&mut tx, scope)
+            .await?;
         let actor = self
             .authorize_mutation(&mut tx, scope, caller, None)
             .await?;
@@ -268,10 +281,13 @@ impl Kanban<'_> {
             }
         };
         let (id, revision) = (row.id, row.revision);
-        let mut op = self.operation(&mut tx, scope, actor);
+        let mut op = self
+            .operation(&mut tx, scope, actor)
+            .with_replay_ttl(replay_ttl);
         op.definition_event("label", event, id, revision);
-        op.flush(self.observer).await?;
+        let (_, replay) = op.flush(self.observer).await?;
         tx.commit().await?;
+        replay.committed(scope);
         Ok(DefinitionMutation::new(read, row, id, revision))
     }
 

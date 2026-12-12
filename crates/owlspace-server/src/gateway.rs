@@ -29,6 +29,7 @@ use serde::Deserialize;
 use tokio::sync::{mpsc, oneshot};
 use tower::ServiceExt as _;
 use url::Url;
+use uuid::Uuid;
 
 use crate::{
     NEXT_WAKE_AT_HEADER,
@@ -301,7 +302,17 @@ pub(crate) fn internal_routes(sockets: Sockets, secret: &SecretValue) -> Router 
     )
 }
 
-async fn push(State(sockets): State<Sockets>, Json(body): Json<GatewayPushRequest>) -> Response {
+async fn push(
+    State(sockets): State<Sockets>,
+    Json(mut body): Json<GatewayPushRequest>,
+) -> Response {
+    let workspace_id = match &mut body {
+        GatewayPushRequest::Browser { workspace_id, .. }
+        | GatewayPushRequest::Machine { workspace_id, .. } => workspace_id,
+    };
+    if normalize_workspace(workspace_id).is_none() {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
     let (status, result) = sockets.push(body).await;
     if status == StatusCode::BAD_REQUEST {
         return status.into_response();
@@ -312,13 +323,14 @@ async fn push(State(sockets): State<Sockets>, Json(body): Json<GatewayPushReques
     }
 }
 
-async fn kick(
-    State(sockets): State<Sockets>,
-    Json(carrier): Json<WsCarrier>,
-) -> Json<GatewayPushResponse> {
+async fn kick(State(sockets): State<Sockets>, Json(mut carrier): Json<WsCarrier>) -> Response {
+    if normalize_workspace(&mut carrier.workspace_id).is_none() {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
     Json(GatewayPushResponse {
         delivered: u32::from(sockets.kick(&carrier)),
     })
+    .into_response()
 }
 
 #[derive(Deserialize)]
@@ -381,16 +393,25 @@ async fn machine(
         .await
 }
 
+fn normalize_workspace(value: &mut String) -> Option<Uuid> {
+    let id = Uuid::parse_str(value).ok()?;
+    *value = id.to_string();
+    Some(id)
+}
+
 impl Gateway {
     async fn upgrade(
         self,
         upgrade: WebSocketUpgrade,
-        input: WsAuthRequest,
+        mut input: WsAuthRequest,
         headers: HeaderMap,
     ) -> Response {
-        let expected = match &input {
+        let (kind, workspace) = match &mut input {
             WsAuthRequest::Browser { workspace_id } => (CarrierKind::Browser, workspace_id),
             WsAuthRequest::Machine { workspace_id, .. } => (CarrierKind::Machine, workspace_id),
+        };
+        let Some(workspace) = normalize_workspace(workspace) else {
+            return StatusCode::BAD_REQUEST.into_response();
         };
         let Ok(reply) = self.control("/internal/v1/ws/auth", &input, headers).await else {
             return StatusCode::SERVICE_UNAVAILABLE.into_response();
@@ -401,11 +422,11 @@ impl Gateway {
         let Ok(bytes) = axum::body::to_bytes(reply.into_body(), 2048).await else {
             return StatusCode::BAD_GATEWAY.into_response();
         };
-        let Ok(carrier) = serde_json::from_slice::<WsCarrier>(&bytes) else {
+        let Ok(mut carrier) = serde_json::from_slice::<WsCarrier>(&bytes) else {
             return StatusCode::BAD_GATEWAY.into_response();
         };
-        if carrier.kind != expected.0
-            || carrier.workspace_id != *expected.1
+        if carrier.kind != kind
+            || normalize_workspace(&mut carrier.workspace_id) != Some(workspace)
             || carrier.epoch <= 0
             || (carrier.machine_id.is_some() != (carrier.kind == CarrierKind::Machine))
         {

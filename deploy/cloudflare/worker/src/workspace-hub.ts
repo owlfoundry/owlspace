@@ -16,7 +16,7 @@ const MAX_FRAME = 16 * 1024;
 const MAX_PENDING_FRAMES = 8;
 
 // Match the UUID forms accepted by Core and forward the canonical representation.
-function parseUuid(value: unknown): string | null {
+export function parseUuid(value: unknown): string | null {
   if (typeof value !== "string") return null;
   let uuid = value;
   if (/^[a-f0-9]{32}$/i.test(value)) {
@@ -138,8 +138,14 @@ export class WorkspaceHubDO extends DurableObject<GatewayEnv> {
         return new Response(null, { status: 401 });
       const input = (await request.json().catch(() => null)) as
         Push | Carrier | null;
-      if (input === null || input.workspace_id !== this.ctx.id.name)
+      const workspace = parseUuid(input?.workspace_id);
+      if (
+        input === null ||
+        workspace === null ||
+        workspace !== this.ctx.id.name
+      )
         return new Response(null, { status: 400 });
+      input.workspace_id = workspace;
       return url.pathname.endsWith("push")
         ? this.push(input as Push)
         : this.kick(input as Carrier);
@@ -150,8 +156,8 @@ export class WorkspaceHubDO extends DurableObject<GatewayEnv> {
     ) {
       return new Response(null, { status: 426 });
     }
-    const workspace = url.searchParams.get("workspace_id");
-    if (!workspace || workspace !== this.ctx.id.name)
+    const workspace = parseUuid(url.searchParams.get("workspace_id"));
+    if (workspace === null || workspace !== this.ctx.id.name)
       return new Response(null, { status: 400 });
     const headers = new Headers();
     let auth: Auth;
@@ -178,7 +184,7 @@ export class WorkspaceHubDO extends DurableObject<GatewayEnv> {
     const carrier = result.data;
     if (
       !carrier ||
-      carrier.workspace_id !== workspace ||
+      parseUuid(carrier.workspace_id) !== workspace ||
       carrier.kind !== auth.kind ||
       !Number.isSafeInteger(carrier.epoch) ||
       carrier.epoch <= 0 ||
@@ -190,6 +196,7 @@ export class WorkspaceHubDO extends DurableObject<GatewayEnv> {
     ) {
       return new Response(null, { status: 502 });
     }
+    carrier.workspace_id = workspace;
     const attachment: Attachment = { carrier, state: "pending" };
     if (
       new TextEncoder().encode(JSON.stringify(attachment)).length >=

@@ -58,8 +58,10 @@ async fn appear_offline_toggles_publish_hints_to_an_archived_workspace() {
         .authority()
         .set_workspace_lifecycle(&mut tx, caller, scope, WorkspaceLifecycle::Archive)
         .await
+        .unwrap()
+        .commit(tx, f.auth.authority())
+        .await
         .unwrap();
-    tx.commit().await.unwrap();
 
     let who = Credential::Browser(&owner);
     let preferences = format!("{BROWSER}/notification-preferences");

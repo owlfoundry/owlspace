@@ -91,10 +91,43 @@ impl FileReferences for References {
     }
 }
 
-pub(crate) async fn live(db: &mut PgConnection, scope: WorkspaceScope) -> Result<Vec<ChatFile>> {
-    Ok(sqlx::query_as("SELECT id AS attachment_id, storage_key, size_bytes, sha256, content_type, created_at, true AS visible
-        FROM attachments WHERE (organization_id,workspace_id) = ($1,$2) AND deleted_at IS NULL")
-        .bind(scope.organization_id).bind(scope.workspace_id).fetch_all(db).await?)
+pub(crate) async fn fifo_page(
+    db: &mut PgConnection,
+    org: Uuid,
+    after: Option<(OffsetDateTime, Uuid, Uuid)>,
+    limit: i64,
+) -> crate::files::Result<Vec<crate::files::chat::ChatVictim>> {
+    macro_rules! select {
+        ($seek:literal, $limit:literal) => {
+            concat!(
+                "SELECT workspace_id, id, created_at, size_bytes FROM attachments
+            WHERE organization_id = $1 AND deleted_at IS NULL ",
+                $seek,
+                " ORDER BY created_at, id, workspace_id LIMIT ",
+                $limit
+            )
+        };
+    }
+    let rows = if let Some((at, id, workspace)) = after {
+        sqlx::query_as(select!(
+            "AND (created_at, id, workspace_id) > ($2, $3, $4)",
+            "$5"
+        ))
+        .bind(org)
+        .bind(at)
+        .bind(id)
+        .bind(workspace)
+        .bind(limit)
+        .fetch_all(db)
+        .await?
+    } else {
+        sqlx::query_as(select!("", "$2"))
+            .bind(org)
+            .bind(limit)
+            .fetch_all(db)
+            .await?
+    };
+    Ok(rows)
 }
 
 pub(super) async fn read_comment(
@@ -114,18 +147,12 @@ pub(super) async fn read_comment(
         .bind(scope.organization_id).bind(scope.workspace_id).bind(attachment).fetch_optional(db).await?)
 }
 
-#[derive(sqlx::FromRow)]
-pub(crate) struct Tombstone {
-    pub storage_key: String,
-    pub size_bytes: i64,
-}
-
 pub(crate) async fn tombstone(
     db: &mut PgConnection,
     scope: WorkspaceScope,
     ids: &[Uuid],
     at: OffsetDateTime,
-) -> Result<Vec<Tombstone>> {
+) -> Result<Vec<crate::files::chat::ChatTombstone>> {
     if ids.is_empty() {
         return Ok(Vec::new());
     }

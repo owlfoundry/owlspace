@@ -18,6 +18,30 @@ use crate::authority::{
 };
 
 pub use agents::{AgentAuthority, ManagedAgentRegistration};
+pub use enrollment::ManagedMachineRegistration;
+
+/// Effects owned by the caller of a managed Fleet transaction.
+#[must_use = "publish effects only after the transaction commits"]
+pub struct FleetEffects {
+    pub next_wake_at: Option<OffsetDateTime>,
+    usage: Option<crate::UsageEvent>,
+}
+
+impl FleetEffects {
+    const fn new(next_wake_at: Option<OffsetDateTime>, usage: Option<crate::UsageEvent>) -> Self {
+        Self {
+            next_wake_at,
+            usage,
+        }
+    }
+
+    /// Publish the committed resource change. Arm `next_wake_at` on the wrapper's scheduler.
+    pub async fn publish(self, auth: &AuthService) {
+        if let Some(event) = self.usage {
+            auth.publish_usage(event).await;
+        }
+    }
+}
 
 const MACHINE_PREFIX: &str = "owls_machine_";
 

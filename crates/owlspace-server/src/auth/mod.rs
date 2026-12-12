@@ -50,13 +50,29 @@ pub(crate) use delegated::{McpCaller, McpPrincipal};
 pub(crate) use feed::CursorCodec;
 pub(crate) use fleet::bindings::read_fleet_instructions;
 pub(crate) use fleet::http::bearer as parse_bearer;
-pub use fleet::{AgentAuthority, ManagedAgentRegistration};
+pub use fleet::{
+    AgentAuthority, FleetEffects, ManagedAgentRegistration, ManagedMachineRegistration,
+};
 pub use http::{BrowserMutation, ExactOrigin};
 pub(crate) use kanban::parse_card_id;
 pub(crate) use kanban::read::{board_rows, card_snapshot, cards_with_tasks, column_rows};
 pub(crate) use oauth::MCP_PATH;
 pub use owlauth::OwnerSelector;
 pub use session::{StepUpProof, VerifiedSession};
+
+#[derive(Clone, Copy)]
+pub enum Caller<'a> {
+    Human(crate::authority::HumanCaller),
+    Session(&'a VerifiedSession),
+    Agent(&'a str),
+    Delegated(&'a str, BearerSurface),
+}
+
+impl From<crate::authority::HumanCaller> for Caller<'_> {
+    fn from(human: crate::authority::HumanCaller) -> Self {
+        Self::Human(human)
+    }
+}
 
 pub(crate) type Result<T> = std::result::Result<T, AuthError>;
 pub(crate) const ISOLATION: &str = "BEGIN ISOLATION LEVEL READ COMMITTED";
@@ -112,7 +128,7 @@ impl IntoResponse for AuthError {
             Self::Authority(A::OrganizationSuspended) => {
                 (StatusCode::FORBIDDEN, "organization_suspended")
             }
-            Self::Authority(A::SeatLimit) => (StatusCode::CONFLICT, "seat_limit"),
+            Self::Authority(A::QuotaExceeded { details, .. }) => return quota_response(*details),
             Self::Authority(A::LastOrgOwner) => (StatusCode::CONFLICT, "last_org_owner"),
             Self::Authority(A::Denied) => (StatusCode::FORBIDDEN, "forbidden"),
             Self::Authority(A::InvalidInvite) => (StatusCode::BAD_REQUEST, "invalid_invite"),
@@ -133,10 +149,7 @@ impl IntoResponse for AuthError {
             ),
             _ => (StatusCode::INTERNAL_SERVER_ERROR, "internal_error"),
         };
-        let body = AuthFailure {
-            code: code.into(),
-            message: None,
-        };
+        let body = AuthFailure::new(code, None);
         let mut response = if code == "organization_suspended" {
             error_with_details(status, body)
         } else {
@@ -148,6 +161,15 @@ impl IntoResponse for AuthError {
         );
         response
     }
+}
+
+pub(crate) fn quota_response(quota: owlspace_types::auth::QuotaExceeded) -> Response {
+    let mut response = error_with_details(StatusCode::CONFLICT, AuthFailure::from(quota));
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        header::HeaderValue::from_static("no-store"),
+    );
+    response
 }
 
 /// Carry the same caller-visible domain payload through non-HTTP adapters.
@@ -180,6 +202,58 @@ pub struct AuthService {
 }
 
 impl AuthService {
+    /// Publish an explicit usage effect from a wrapper-owned transaction after commit.
+    /// For `QuotaRejected`, publish only after successful rollback instead.
+    pub async fn publish_usage(&self, event: crate::UsageEvent) {
+        self.authority.usage.record(event).await;
+    }
+
+    async fn publish_seat_added(&self, organization_id: Uuid) {
+        self.publish_usage(crate::UsageEvent::ResourceDelta {
+            organization_id,
+            workspace_id: None,
+            resource: crate::UsageResource::Seat,
+            delta: 1,
+        })
+        .await;
+    }
+
+    async fn publish_organization_created(&self, org: crate::authority::Organization) {
+        self.publish_seat_added(org.organization_id).await;
+        self.publish_usage(crate::UsageEvent::ResourceDelta {
+            organization_id: org.organization_id,
+            workspace_id: Some(org.default_workspace_id),
+            resource: crate::UsageResource::Workspace,
+            delta: 1,
+        })
+        .await;
+    }
+
+    /// Roll back a wrapper-owned operation and report a quota rejection only after release.
+    pub async fn rollback_authority_error(
+        &self,
+        tx: Transaction<'_, Postgres>,
+        workspace_id: Option<Uuid>,
+        error: AuthError,
+    ) -> AuthError {
+        let released = tx.rollback().await;
+        if let Err(error) = released {
+            tracing::warn!(%error, "failed to roll back authority operation");
+        } else if let AuthError::Authority(AuthorityError::QuotaExceeded {
+            organization_id,
+            details,
+        }) = &error
+        {
+            self.publish_usage(crate::UsageEvent::QuotaRejected {
+                organization_id: *organization_id,
+                workspace_id,
+                quota: details.as_ref().clone(),
+            })
+            .await;
+        }
+        error
+    }
+
     pub(crate) fn new(
         pool: PgPool,
         authority: Authority,
@@ -224,6 +298,23 @@ impl AuthService {
                 .transpose()?
                 .map(Arc::new),
         })
+    }
+
+    pub(crate) async fn push_workspace_hint(
+        &self,
+        scope: crate::authority::WorkspaceScope,
+        hint: owlspace_types::BrowserWsHint,
+    ) -> Result<()> {
+        if let Some(gateway) = &self.carrier_gateway {
+            let carriers = self
+                .authorized_browser_carriers(scope, None)
+                .await?
+                .into_iter()
+                .map(|row| (row.gateway_url, row.principal_id, row.connection_epoch))
+                .collect();
+            gateway.send_browser(scope, carriers, hint).await;
+        }
+        Ok(())
     }
 
     pub(crate) async fn inbox_hints(

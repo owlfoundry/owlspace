@@ -81,40 +81,71 @@ pub struct SpaceFileDownload {
 }
 
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
-pub struct FileUsageResponse {
-    pub space_files_bytes: i64,
-    pub space_files_reserved_bytes: i64,
-    /// Bytes charged to attachments visible to the caller.
-    pub chat_files_bytes: i64,
-    /// Bytes reserved by upload intents visible to the caller.
-    pub chat_files_reserved_bytes: i64,
-    pub limits: FileUsageLimits,
+pub struct StorageUsage {
+    pub used: i64,
+    pub reserved: i64,
+    pub limit: Option<i64>,
+    pub max_file_size_bytes: i64,
 }
 
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
-pub struct FileUsageLimits {
-    pub space_files_workspace_bytes: Option<i64>,
-    pub space_files_organization_bytes: Option<i64>,
+pub struct ChatFileUsage {
+    /// Bytes charged to attachments visible to the caller at the requested scope.
+    pub used: i64,
+    /// Bytes reserved by the caller's visible, live upload intents.
+    pub reserved: i64,
+    /// Organization-wide capacity of each of the live and staging pools.
+    pub limit: i64,
     pub max_file_size_bytes: i64,
-    pub chat_files_pool_bytes: i64,
-    pub max_chat_file_size_bytes: i64,
-    pub chat_attachment_cap: usize,
-    pub chat_retention_seconds: Option<i64>,
+    pub attachment_cap: usize,
+    pub retention_seconds: Option<i64>,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct FileUsageResponse {
+    pub space_files: StorageUsage,
+    pub chat_files: ChatFileUsage,
+    pub replay_retention_days: u32,
+    pub audit_retention_days: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub manage_url: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct ResourceUsage {
+    pub used: i64,
+    pub limit: Option<i64>,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct WorkspaceUsageResponse {
+    #[serde(flatten)]
+    pub files: FileUsageResponse,
+    pub machines: i64,
+    pub agents: i64,
+    pub schedules: ResourceUsage,
+    pub event_triggers: ResourceUsage,
+    pub min_schedule_interval_seconds: u64,
+    pub automation_run_retention_days: u32,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct OrganizationUsageResponse {
+    #[serde(flatten)]
+    pub files: FileUsageResponse,
+    pub seats: ResourceUsage,
+    pub workspaces: ResourceUsage,
+    pub machines: ResourceUsage,
+    pub agents: ResourceUsage,
+    pub schedules: i64,
+    pub event_triggers: i64,
 }
 
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
 #[serde(tag = "code", rename_all = "snake_case")]
 pub enum SpaceFileConflict {
-    QuotaExceeded {
-        scope: String,
-        metric: String,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        current: Option<i64>,
-        limit: i64,
-    },
-    RevisionConflict {
-        current_revision: i64,
-    },
+    QuotaExceeded(crate::auth::QuotaExceeded),
+    RevisionConflict { current_revision: i64 },
     IntentUnavailable,
     OperationConflict,
     PayloadUnavailable,

@@ -7,9 +7,7 @@ use time::Duration;
 use uuid::Uuid;
 
 use crate::{
-    authority::{
-        AuthorityError, HumanCaller, WorkspaceAction, WorkspaceScope, lock_accounts, lock_workspace,
-    },
+    authority::{HumanCaller, WorkspaceAction, WorkspaceScope, lock_accounts, lock_workspace},
     inbox::{self, NotificationCategory, NotificationInput},
 };
 
@@ -223,14 +221,7 @@ impl super::Operation<'_, '_> {
     }
 }
 
-pub(crate) struct Idempotency<'a> {
-    scope: WorkspaceScope,
-    account: Option<Uuid>,
-    principal: Option<Uuid>,
-    operation: &'static str,
-    key: &'a str,
-    hash: [u8; 32],
-}
+pub(crate) use crate::idempotency::Idempotency;
 
 impl<'a> Idempotency<'a> {
     pub(super) fn new(
@@ -240,44 +231,13 @@ impl<'a> Idempotency<'a> {
         key: &'a str,
         request: &impl serde::Serialize,
     ) -> Result<Self> {
-        Self::new_for_ids(scope, (actor.human, actor.agent()), operation, key, request)
-    }
-
-    pub(crate) fn new_for_ids(
-        scope: WorkspaceScope,
-        (account, principal): (Option<Uuid>, Option<Uuid>),
-        operation: &'static str,
-        key: &'a str,
-        request: &impl serde::Serialize,
-    ) -> Result<Self> {
-        use sha2::{Digest as _, Sha256};
-        if !(1..=255).contains(&key.len()) {
-            return Err(KanbanError::Invalid("invalid idempotency key length"));
-        }
-        let bytes = serde_json::to_vec(request)
-            .map_err(|_| KanbanError::Invalid("invalid idempotency input"))?;
-        Ok(Self {
+        Ok(Self::new_for_ids(
             scope,
-            account,
-            principal,
+            (actor.human, actor.agent()),
             operation,
             key,
-            hash: Sha256::digest(bytes).into(),
-        })
-    }
-
-    pub(crate) async fn replay(&self, db: &mut PgConnection) -> Result<Option<Uuid>> {
-        let prior: Option<(Uuid, Vec<u8>)> = sqlx::query_as("SELECT result_id, request_hash FROM idempotency_records
-            WHERE (organization_id,workspace_id,operation,key) = ($1,$2,$3,$4)
-            AND actor_account_id IS NOT DISTINCT FROM $5 AND actor_principal_id IS NOT DISTINCT FROM $6
-            AND expires_at > clock_timestamp()")
-            .bind(self.scope.organization_id).bind(self.scope.workspace_id).bind(self.operation).bind(self.key)
-            .bind(self.account).bind(self.principal).fetch_optional(db).await?;
-        match prior {
-            Some((id, hash)) if hash == self.hash => Ok(Some(id)),
-            Some(_) => Err(AuthorityError::IdempotencyConflict.into()),
-            None => Ok(None),
-        }
+            request,
+        )?)
     }
 
     pub(crate) async fn admit_notify(
@@ -300,9 +260,9 @@ impl<'a> Idempotency<'a> {
              AND operation IN ('card.notify','automation.notify')
              AND created_at > clock_timestamp() - $4 * interval '1 millisecond'",
         )
-        .bind(self.scope.organization_id)
-        .bind(self.scope.workspace_id)
-        .bind(self.principal)
+        .bind(self.scope().organization_id)
+        .bind(self.scope().workspace_id)
+        .bind(self.principal())
         .bind(i64::try_from(limit.window.whole_milliseconds()).unwrap_or(86_400_000))
         .fetch_one(db)
         .await?;
@@ -310,16 +270,5 @@ impl<'a> Idempotency<'a> {
             return Err(KanbanError::NotifyBurstLimit);
         }
         Ok(None)
-    }
-
-    pub(crate) async fn record(&self, db: &mut PgConnection, id: Uuid) -> Result<()> {
-        sqlx::query("INSERT INTO idempotency_records (organization_id,workspace_id,actor_account_id,actor_principal_id,operation,key,request_hash,result_id,expires_at)
-            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,clock_timestamp() + interval '24 hours')
-            ON CONFLICT (organization_id,workspace_id,actor_account_id,actor_principal_id,operation,key)
-            DO UPDATE SET request_hash = EXCLUDED.request_hash, result_id = EXCLUDED.result_id,
-                          expires_at = EXCLUDED.expires_at, created_at = EXCLUDED.created_at")
-            .bind(self.scope.organization_id).bind(self.scope.workspace_id).bind(self.account).bind(self.principal)
-            .bind(self.operation).bind(self.key).bind(self.hash.as_slice()).bind(id).execute(db).await?;
-        Ok(())
     }
 }

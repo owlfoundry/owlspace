@@ -2,7 +2,7 @@ use std::collections::HashSet;
 
 use owlspace_types::fleet::{ProjectDirectories, ProjectDirectory, WorkspaceProject};
 use sqlx::{PgConnection, Postgres, Transaction};
-use time::{Duration, OffsetDateTime};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 use super::{Machine, attached, bump_bindings, check_text, lock_machine};
@@ -14,8 +14,6 @@ use crate::{
     },
     events::{self, WorkspaceEventInput},
 };
-
-const PROJECT_REPLAY_RETENTION: Duration = Duration::days(30);
 
 impl AuthService {
     pub(super) async fn publish_directories(
@@ -42,6 +40,9 @@ impl AuthService {
         }
         let mut tx = self.begin().await?;
         let machine = self.fence_machine_credential(&mut tx, bearer).await?;
+        self.authority()
+            .check_write_access(&mut tx, machine.organization_id)
+            .await?;
         sqlx::query("DELETE FROM machine_project_directories WHERE (organization_id, machine_id) = ($1, $2)")
             .bind(machine.organization_id).bind(machine.id).execute(&mut *tx).await?;
         sqlx::query("INSERT INTO machine_project_directories (organization_id, machine_id, name, path, slot)
@@ -98,6 +99,10 @@ impl AuthService {
         let name = name.trim();
         check_text(name, 128, false)?;
         let mut tx = self.begin().await?;
+        let replay_ttl = self
+            .authority()
+            .workspace_replay_ttl(&mut tx, scope)
+            .await?;
         let actor = self.project_mutation(&mut tx, session, scope).await?;
         let project_id = Uuid::new_v4();
         let inserted = sqlx::query(
@@ -127,7 +132,7 @@ impl AuthService {
             name: name.to_owned(),
         };
         let occurred_at = OffsetDateTime::now_utc();
-        events::append(
+        let entry = events::append_with_wake(
             &mut tx,
             scope,
             WorkspaceEventInput {
@@ -143,11 +148,12 @@ impl AuthService {
                 causation_id: None,
                 payload: serde_json::to_value(&project).map_err(|_| AuthError::Internal)?,
                 occurred_at,
-                expires_at: Some(occurred_at + PROJECT_REPLAY_RETENTION),
             },
+            occurred_at + replay_ttl,
         )
         .await?;
         tx.commit().await?;
+        events::ReplayEffects::one(None, entry).committed(scope);
         Ok(project)
     }
 

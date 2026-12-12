@@ -82,6 +82,10 @@ pub(super) async fn archive_terminal(
             }
             Err(error) => return Err(KanbanError::from(error).into()),
         }
+        let replay_ttl = authority
+            .workspace_replay_ttl(&mut tx, scope)
+            .await
+            .map_err(KanbanError::from)?;
         let locked = sqlx::query_scalar::<_, Uuid>("SELECT w.id FROM workspaces w
             WHERE (w.organization_id,w.id)=($1,$2) AND w.status='active' FOR UPDATE OF w SKIP LOCKED")
             .bind(scope.organization_id).bind(scope.workspace_id).fetch_optional(&mut *tx).await?;
@@ -90,25 +94,21 @@ pub(super) async fn archive_terminal(
             tx.rollback().await?;
             continue;
         }
-        let changed =
-            auto_archive_card(&mut tx, scope, candidate.id, authority.authorizer()).await?;
+        let replay = auto_archive_card(
+            &mut tx,
+            scope,
+            candidate.id,
+            authority.authorizer(),
+            replay_ttl,
+        )
+        .await?;
         tx.commit().await?;
-        archived += u64::from(changed);
+        if let Some(replay) = replay {
+            archived += 1;
+            replay.committed(scope);
+        }
     }
     Ok(archived)
-}
-
-// Recover Workspaces created by older Core processes after the Channels migration.
-pub(super) async fn backfill_general(pool: &PgPool) -> Result<u64, sqlx::Error> {
-    Ok(sqlx::query(
-        "INSERT INTO channels (organization_id, workspace_id, id, kind, name, is_default, posting_policy)
-         SELECT organization_id, id, gen_random_uuid(), 'public', 'general', true, 'all_members'
-         FROM workspaces WHERE status <> 'deleted'
-         ON CONFLICT DO NOTHING",
-    )
-    .execute(pool)
-    .await?
-    .rows_affected())
 }
 
 pub(super) async fn files(files: &SpaceFiles) -> u64 {
@@ -127,7 +127,9 @@ async fn prune_sessions(
     limit: i64,
     refresh: bool,
 ) -> sqlx::Result<u64> {
-    let cutoff = OffsetDateTime::now_utc();
+    let cutoff: OffsetDateTime = sqlx::query_scalar("SELECT clock_timestamp()")
+        .fetch_one(pool)
+        .await?;
     let mut changes = presence::Changes::default();
     let mut processed = 0;
     let (mut after_at, mut after_id) = (None, None);
@@ -254,7 +256,16 @@ pub(super) async fn prune(
     }
     tx.commit().await?;
     processed += prune_oauth(pool, limit).await?;
-    processed += events::prune(pool, batch_size).await?;
+    let replay_start = std::time::Instant::now();
+    for _ in 0..4 {
+        let removed = events::prune(pool, batch_size).await?;
+        processed += removed;
+        if removed < u64::from(batch_size)
+            || replay_start.elapsed() >= std::time::Duration::from_secs(1)
+        {
+            break;
+        }
+    }
     processed += inbox::prune(pool, batch_size).await?;
     processed += prune_automation(pool, authority, batch_size).await?;
     Ok(processed)

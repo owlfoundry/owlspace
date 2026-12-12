@@ -75,7 +75,7 @@ async fn job_routes_are_private_and_external_owns_no_core_timers() {
         .build_server()
         .await
         .unwrap();
-    assert!(local.scheduler.is_some());
+    assert!(local.scheduler.is_some() && local.drain_worker.is_some());
     let (passes, mut observed) = mpsc::unbounded_channel();
     setup_jobs(&pool).await;
     let external = ServerBuilder::single_organization(ServerConfig {
@@ -90,7 +90,7 @@ async fn job_routes_are_private_and_external_owns_no_core_timers() {
     .build_server()
     .await
     .unwrap();
-    assert!(external.scheduler.is_none());
+    assert!(external.scheduler.is_none() && external.drain_worker.is_none());
     assert!(timeout(IDLE_WINDOW, observed.recv()).await.is_err());
 
     for path in [TICK, MAINTENANCE] {

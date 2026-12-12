@@ -44,6 +44,94 @@ fn text(body: &str) -> Value {
 }
 
 #[tokio::test]
+async fn suspension_keeps_existing_human_dm_and_personal_read_state_available() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let f = fixture(url, pool, None).await;
+    let owner = f.owner_browser().await;
+    let who = Credential::Browser(&owner);
+    let (peer, peer_browser) = f.person("peer@example.test", "member").await;
+    let (new_peer, _) = f.person("new-peer@example.test", "member").await;
+    for account in [peer, new_peer] {
+        f.local_role(account, Some(WorkspaceRole::Member)).await;
+    }
+    let read = Credential::Browser(&peer_browser);
+    let dm = f.human_dm(&owner, peer).await;
+    let public = f.post_channel(who, "public", "Personal state").await;
+    let root = f.root(BROWSER);
+    let channel = format!("{root}/channels/{public}");
+    f.send(
+        who,
+        Method::POST,
+        &format!("{channel}/messages"),
+        json!({"body":"Mention","expected_thread_epoch":1,"mentioned_account_ids":[peer]}),
+        S::CREATED,
+    )
+    .await;
+    let board = f.board().await;
+    let card = f
+        .card(f.owner, board, "Follow me", (None, None))
+        .await
+        .unwrap();
+
+    f.suspend().await;
+    assert_eq!(f.human_dm(&owner, peer).await["id"], dm["id"]);
+    assert_eq!(f.human_dm(&peer_browser, f.owner).await["id"], dm["id"]);
+    assert_eq!(
+        f.send(
+            who,
+            Method::PUT,
+            &format!("{root}/human-dms/{new_peer}"),
+            Value::Null,
+            S::FORBIDDEN
+        )
+        .await["code"],
+        "organization_suspended"
+    );
+    let cursor = f
+        .send(
+            read,
+            Method::PUT,
+            &format!("{channel}/read-cursor"),
+            json!({"last_read_message_seq":1}),
+            S::OK,
+        )
+        .await;
+    assert_eq!(cursor["last_read_message_seq"], 1);
+    let followed = f
+        .send(
+            read,
+            Method::PUT,
+            &format!("{root}/cards/{}/follow", card.card_number),
+            json!({"state":"following"}),
+            S::OK,
+        )
+        .await;
+    assert_eq!(followed["state"], "following");
+    let notices = f
+        .send(
+            read,
+            Method::GET,
+            &format!("{root}/inbox/notices?anchor_kind=channel&anchor_id={public}"),
+            Value::Null,
+            S::OK,
+        )
+        .await;
+    let notice = uid(&notices["notices"][0]["id"]);
+    for action in ["read", "done", "reopen"] {
+        f.send(
+            read,
+            Method::POST,
+            &format!("{root}/inbox/{action}"),
+            json!({"notification_ids":[notice]}),
+            S::NO_CONTENT,
+        )
+        .await;
+    }
+}
+
+#[tokio::test]
 #[allow(clippy::too_many_lines)]
 async fn human_dm_converges_and_retains_history_without_admin_or_agent_access() {
     let Some((_db, url, pool)) = common::postgres_migrated().await else {
@@ -271,7 +359,7 @@ async fn human_dm_converges_and_retains_history_without_admin_or_agent_access() 
                 S::OK,
             )
             .await;
-        assert_eq!(usage["chat_files_bytes"], 0);
+        assert_eq!(usage["chat_files"]["used"], 0);
         let hidden = f
             .send(
                 actor,

@@ -12,6 +12,7 @@ COPY crates/owlspace-cli crates/owlspace-cli
 COPY crates/owlspace-server/Cargo.toml crates/owlspace-server/build.rs crates/owlspace-server/
 COPY crates/owlspace-server/src crates/owlspace-server/src
 COPY crates/owlspace-server/migrations crates/owlspace-server/migrations
+COPY crates/owlspace-server/skills crates/owlspace-server/skills
 
 RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,target=/usr/local/cargo/git,sharing=locked \

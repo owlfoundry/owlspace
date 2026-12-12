@@ -214,31 +214,8 @@ impl JobRunner {
         }
     }
 
-    pub(crate) async fn push_presence_hint(
-        &self,
-        scope: WorkspaceScope,
-    ) -> Result<(), crate::auth::AuthError> {
-        if let Some(gateway) = &self.carrier_gateway {
-            let carriers = self
-                .dispatch
-                .auth
-                .authorized_browser_carriers(scope, None)
-                .await?
-                .into_iter()
-                .map(|row| (row.gateway_url, row.principal_id, row.connection_epoch))
-                .collect();
-            gateway
-                .send_browser(
-                    scope,
-                    carriers,
-                    BrowserWsHint {
-                        scope: "workspace".into(),
-                        seq: None,
-                    },
-                )
-                .await;
-        }
-        Ok(())
+    pub(crate) fn auth(&self) -> &AuthService {
+        &self.dispatch.auth
     }
 
     pub(crate) async fn push_channel_hints(
@@ -306,11 +283,14 @@ impl JobRunner {
         claim_deadline: Instant,
     ) -> Result<DueJobOutcome, JobError> {
         let automation = crate::automation::runner::run_due(self, &self.pool, batch).await?;
-        let mut outcome = crate::dispatch::run(
-            &self.dispatch,
-            &self.pool,
-            self.carrier_gateway.as_ref(),
-            batch,
+        let mut outcome = crate::presence::with_request_jobs(
+            self.clone(),
+            crate::dispatch::run(
+                &self.dispatch,
+                &self.pool,
+                self.carrier_gateway.as_ref(),
+                batch,
+            ),
         )
         .await?;
         outcome.merge(automation.outcome(&self.pool).await?);
@@ -328,7 +308,7 @@ impl JobRunner {
         Ok(outcome)
     }
 
-    /// Prune one bounded batch per Core retention rule, run extension maintenance, then sweep due work.
+    /// Prune bounded batches per Core retention rule, run extension maintenance, then sweep due work.
     /// Failing maintenance hooks wait for the next maintenance pass and do not stop the sweep.
     ///
     /// # Errors
@@ -338,13 +318,15 @@ impl JobRunner {
         max_batch_size: Option<u32>,
     ) -> Result<DueJobRun, JobError> {
         let batch = batch_size(max_batch_size)?;
-        let mut processed = maintenance::backfill_general(&self.pool).await?;
-        processed = processed
-            .saturating_add(maintenance::prune_notification_deliveries(&self.pool, batch).await?);
+        let mut processed = maintenance::prune_notification_deliveries(&self.pool, batch).await?;
         processed = processed
             .saturating_add(maintenance::prune(&self.pool, self, &self.authority, batch).await?);
         processed = processed.saturating_add(
-            maintenance::archive_terminal(&self.pool, &self.authority, batch).await?,
+            crate::presence::with_request_jobs(
+                self.clone(),
+                maintenance::archive_terminal(&self.pool, &self.authority, batch),
+            )
+            .await?,
         );
         if let Some(files) = &self.files {
             processed = processed.saturating_add(maintenance::files(files).await);

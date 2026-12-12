@@ -87,10 +87,16 @@ impl AuthService {
             return Err(AuthError::NotFound);
         }
         let account = register(&mut tx, &email, &input.display_name, &password, false).await?;
-        self.authority
+        let org = match self
+            .authority
             .bootstrap_single(&mut tx, account, "OwlSpace")
-            .await?;
+            .await
+        {
+            Ok(org) => org,
+            Err(error) => return Err(self.rollback_authority_error(tx, None, error.into()).await),
+        };
         tx.commit().await?;
+        self.publish_organization_created(org).await;
         Ok(account)
     }
 
@@ -156,7 +162,7 @@ impl AuthService {
             lock_accounts(&mut tx, &[prior_account]).await?;
         }
         let account = register(&mut tx, &email, &input.display_name, &password, false).await?;
-        if let Some(token) = invite {
+        let admission = if let Some(token) = invite {
             self.authority
                 .redeem_invite(
                     &mut tx,
@@ -166,15 +172,24 @@ impl AuthService {
                     },
                     token,
                 )
-                .await?;
+                .await
+                .map(|result| result.added_billable_seat)
         } else {
             self.authority
                 .admit_local_member(&mut tx, org.organization_id, account)
-                .await?;
-        }
+                .await
+                .map(|()| true)
+        };
+        let added_billable_seat = match admission {
+            Ok(added) => added,
+            Err(error) => return Err(self.rollback_authority_error(tx, None, error.into()).await),
+        };
         let session = insert_session(&mut tx, account, 1, false).await?;
         clear_replaced_push(&mut tx, prior).await?;
         tx.commit().await?;
+        if added_billable_seat {
+            self.publish_seat_added(org.organization_id).await;
+        }
         Ok(session)
     }
 
@@ -183,11 +198,22 @@ impl AuthService {
             .check("invite-accept", session.account_id(), 10)?;
         let mut tx = self.begin().await?;
         let caller = self.fence_session(&mut tx, session, None).await?;
-        let (result, changes) = self
+        let (result, changes) = match self
             .authority
             .redeem_invite_with_presence(&mut tx, caller, token)
-            .await?;
+            .await
+        {
+            Ok(result) => result,
+            Err(error) => return Err(self.rollback_authority_error(tx, None, error.into()).await),
+        };
         changes.commit(tx).await?;
+        if result.added_billable_seat {
+            self.publish_seat_added(match result.scope {
+                InviteScope::Workspace(scope) => scope.organization_id,
+                InviteScope::Organization(org) => org,
+            })
+            .await;
+        }
         if result.applied && matches!(result.scope, InviteScope::Workspace(_)) {
             record_committed_wake(OffsetDateTime::now_utc());
         }
@@ -221,10 +247,15 @@ impl AuthService {
         self.authority.lock_org(&mut tx, org).await?;
         let caller = self.recheck_caller(&mut tx, session, None).await?;
         self.require_owner(&mut tx, caller, org).await?;
-        self.authority
+        if let Err(error) = self
+            .authority
             .admit_local_member(&mut tx, org, account)
-            .await?;
+            .await
+        {
+            return Err(self.rollback_authority_error(tx, None, error.into()).await);
+        }
         tx.commit().await?;
+        self.publish_seat_added(org).await;
         Ok(account)
     }
 

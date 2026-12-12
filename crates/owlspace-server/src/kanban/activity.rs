@@ -24,6 +24,7 @@ impl Operation<'_, '_> {
     ) -> Uuid {
         let first = self.events.is_empty();
         let event_id = if first { self.source } else { Uuid::new_v4() };
+        let occurred_at = OffsetDateTime::now_utc();
         self.events.push(WorkspaceEventInput {
             event_id,
             event_type: event.into(),
@@ -36,21 +37,21 @@ impl Operation<'_, '_> {
             correlation_id: Some(self.source),
             causation_id: (!first).then_some(self.source),
             payload,
-            occurred_at: OffsetDateTime::now_utc(),
-            expires_at: None,
+            occurred_at,
         });
         event_id
     }
 
-    pub(super) async fn activity(
+    async fn project_activity_events(
         &mut self,
         card: &Card,
         operation: &str,
-        summary: Value,
+        summary: &Value,
     ) -> Result<Uuid> {
         let mut payload =
             json!({"card_id": card.id, "board_id": card.board_id, "revision": card.revision});
         if let Some(location) = summary.get("location") {
+            self.cross_board |= location["from"]["board_id"] != location["to"]["board_id"];
             payload["from_category"] = location["from"]["category"].clone();
             payload["to_category"] = location["to"]["category"].clone();
             payload["from_column_id"] = location["from"]["column_id"].clone();
@@ -73,6 +74,34 @@ impl Operation<'_, '_> {
         {
             payload["parent_card_id"] = json!(parent);
         }
+        if let Some(parent) = payload.get("parent_card_id")
+            && !self.cross_board
+        {
+            // Parent counts include children on other Boards. Reparenting can change
+            // the derived counts of both the old and the new parent.
+            let parents = if parent.is_object() {
+                [Some(&parent["from"]), Some(&parent["to"])]
+            } else {
+                [Some(parent), None]
+            };
+            let parents: Vec<Uuid> = parents
+                .into_iter()
+                .flatten()
+                .filter_map(|id| Uuid::parse_str(id.as_str()?).ok())
+                .collect();
+            if !parents.is_empty() {
+                self.cross_board = sqlx::query_scalar(
+                    "SELECT EXISTS(SELECT 1 FROM cards
+                    WHERE (organization_id,workspace_id)=($1,$2) AND id=ANY($3) AND board_id<>$4)",
+                )
+                .bind(self.scope.organization_id)
+                .bind(self.scope.workspace_id)
+                .bind(&parents)
+                .bind(card.board_id)
+                .fetch_one(&mut **self.tx)
+                .await?;
+            }
+        }
         let move_projection =
             (operation != "moved" && summary.get("location").is_some()).then(|| payload.clone());
         let event_operation = if operation == "comment_attachment_deleted" {
@@ -87,6 +116,21 @@ impl Operation<'_, '_> {
             &format!("card.{event_operation}"),
             payload,
         );
+        if let Some(payload) = move_projection {
+            self.event("card", card.id, card.revision, "card.moved", payload);
+        }
+        Ok(event)
+    }
+
+    pub(super) async fn activity(
+        &mut self,
+        card: &Card,
+        operation: &str,
+        summary: Value,
+    ) -> Result<Uuid> {
+        let event = self
+            .project_activity_events(card, operation, &summary)
+            .await?;
         if matches!(
             operation,
             "commented"
@@ -120,9 +164,6 @@ impl Operation<'_, '_> {
                 .and_then(|id| Uuid::parse_str(id).ok())
                 .unwrap_or(event);
             self.substantive_input = Some((input, event));
-        }
-        if let Some(payload) = move_projection {
-            self.event("card", card.id, card.revision, "card.moved", payload);
         }
         sqlx::query(
             "INSERT INTO card_activity
@@ -309,7 +350,7 @@ impl Operation<'_, '_> {
     pub(super) async fn flush(
         mut self,
         observer: Option<&dyn WorkflowObserver>,
-    ) -> Result<(BTreeSet<Uuid>, Option<OffsetDateTime>)> {
+    ) -> Result<(BTreeSet<Uuid>, events::ReplayEffects)> {
         for row in std::mem::take(&mut self.relabeled_cards) {
             self.activity(
                 &row.card,
@@ -375,12 +416,29 @@ impl Operation<'_, '_> {
         if let Some(wake) = recorded.next_wake_at {
             effects.wake(wake);
         }
+        let mut replay = events::ReplayEffects::default();
+        replay.next_wake_at = effects.next_wake_at;
         for event in self.events {
-            let (_, wake) = events::append_with_wake(self.tx, self.scope, event).await?;
-            if let Some(wake) = wake {
-                effects.wake(wake);
-            }
+            let board = if self.cross_board {
+                None
+            } else if event.resource_kind == "board" {
+                Some(event.resource_id)
+            } else {
+                let field = if event.event_type.starts_with("saved_view") {
+                    "anchor"
+                } else {
+                    "board_id"
+                };
+                event.payload[field]
+                    .as_str()
+                    .and_then(|id| Uuid::parse_str(id).ok())
+            };
+            let expires_at = event.occurred_at + self.replay_ttl;
+            replay.record(
+                board,
+                events::append_with_wake(self.tx, self.scope, event, expires_at).await?,
+            );
         }
-        Ok((recipients, effects.next_wake_at))
+        Ok((recipients, replay))
     }
 }

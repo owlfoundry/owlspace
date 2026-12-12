@@ -546,7 +546,8 @@ impl AuthService {
         }) {
             return Err(AuthError::Unauthorized);
         }
-        let account = if let Some(account) = bound_account(&mut tx, provider, subject).await? {
+        let bound = bound_account(&mut tx, provider, subject).await?;
+        let (account, created_org) = if let Some(account) = bound {
             lock_accounts(&mut tx, &[account, prior.map_or(account, |(id, _)| id)]).await?;
             crate::authority::active_account(&mut tx, account)
                 .await
@@ -557,14 +558,14 @@ impl AuthService {
             if revision.is_none_or(|(revision, _)| profile.revision > revision) {
                 update_attributes(&mut tx, account, &profile.fields).await?;
             }
-            account
+            (account, None)
         } else {
-            if self.local_enabled {
-                advisory(&mut tx, BOOTSTRAP_LOCK).await?;
-            }
             if let Some((prior_account, _)) = prior {
                 // The account created below is private to this transaction.
                 lock_accounts(&mut tx, &[prior_account]).await?;
+            }
+            if self.local_enabled {
+                advisory(&mut tx, BOOTSTRAP_LOCK).await?;
             }
             let (email, name) = attributes(&profile.fields);
             let account = Authority::register_account(&mut tx, email.as_deref(), name).await?;
@@ -576,8 +577,9 @@ impl AuthService {
             .bind(account)
             .execute(&mut *tx)
             .await?;
-            if self.tenancy == TenancyMode::MultiOrganization {
-                self.authority
+            let org = if self.tenancy == TenancyMode::MultiOrganization {
+                match self
+                    .authority
                     .create_organization(
                         &mut tx,
                         HumanCaller {
@@ -586,9 +588,17 @@ impl AuthService {
                         },
                         name,
                     )
-                    .await?;
-            }
-            account
+                    .await
+                {
+                    Ok(org) => Some(org),
+                    Err(error) => {
+                        return Err(self.rollback_authority_error(tx, None, error.into()).await);
+                    }
+                }
+            } else {
+                None
+            };
+            (account, org)
         };
         record_projection(&mut tx, provider, subject, profile.revision, false).await?;
         let secret = Secret::mint()?;
@@ -600,6 +610,9 @@ impl AuthService {
             .execute(&mut *tx).await?;
         clear_replaced_push(&mut tx, prior).await?;
         tx.commit().await?;
+        if let Some(org) = created_org {
+            self.publish_organization_created(org).await;
+        }
         Ok(NewSession {
             secret,
             account_id: account,

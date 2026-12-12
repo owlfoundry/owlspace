@@ -23,7 +23,7 @@ use owlspace_types::{
     fleet::{AgentCredentialIssued, DeliveryPurpose},
 };
 use serde_json::{Value, json};
-use sqlx::{PgConnection, PgPool, migrate::Migrator};
+use sqlx::{PgConnection, PgPool};
 use time::{Duration, OffsetDateTime, macros::datetime};
 use uuid::Uuid;
 
@@ -43,7 +43,10 @@ impl QuotaPolicy for Limits {
         _: &'a mut PgConnection,
         _: Uuid,
     ) -> AuthorityFuture<'a, AuthorityLimits> {
-        Box::pin(std::future::ready(Ok(AuthorityLimits::default())))
+        Box::pin(std::future::ready(Ok(AuthorityLimits {
+            manage_url: Some("https://example.test/automation".into()),
+            ..AuthorityLimits::default()
+        })))
     }
 
     fn automation_limits<'a>(
@@ -266,7 +269,10 @@ async fn schedule_revisions_replay_original_result_and_mask_hidden_anchors() {
     };
     assert!(matches!(
         s.create(f.scope, caller, &short, "minimum").await,
-        Err(AutomationError::Calendar(_))
+        Err(AutomationError::QuotaExceeded {
+            metric: "min_schedule_interval_seconds",
+            ..
+        })
     ));
     let (a, b) = tokio::join!(
         s.create(f.scope, caller, &fields, "create"),
@@ -596,7 +602,7 @@ struct Legacy {
     card: Uuid,
 }
 
-async fn seed_pre_automation(pool: &PgPool) -> Legacy {
+async fn seed_dispatch_fixture(pool: &PgPool) -> Legacy {
     let [owner, machine, agent, board, column, card] = [(); 6].map(|()| Uuid::new_v4());
     let mut tx = pool.begin().await.unwrap();
     sqlx::query("INSERT INTO accounts (id,display_name) VALUES ($1,'Owner')")
@@ -605,7 +611,7 @@ async fn seed_pre_automation(pool: &PgPool) -> Legacy {
         .await
         .unwrap();
     let org = Authority::new(TenancyMode::SingleOrganization)
-        .bootstrap_single(&mut tx, owner, "Upgrade fixture")
+        .bootstrap_single(&mut tx, owner, "Dispatch fixture")
         .await
         .unwrap();
     let scope = WorkspaceScope {
@@ -660,9 +666,9 @@ fn constraint(error: &sqlx::Error, name: &str) {
 #[tokio::test]
 #[expect(
     clippy::too_many_lines,
-    reason = "the old rows and new constraints must be checked in the same forward-upgraded database"
+    reason = "work, attention, and automation rows must exercise the same v1 delivery constraints"
 )]
-async fn pg17_upgrade_preserves_deliveries_and_fences_automation_shape() {
+async fn pg17_baseline_preserves_delivery_kinds_and_fences_automation_shape() {
     let Some((_db, _, pool)) = common::postgres_empty().await else {
         return;
     };
@@ -671,12 +677,8 @@ async fn pg17_upgrade_preserves_deliveries_and_fences_automation_shape() {
         .await
         .unwrap();
     assert!(version.starts_with("17"), "{version}");
-    Migrator::with_migrations(CORE_MIGRATOR.iter().take(8).cloned().collect::<Vec<_>>())
-        .run(&pool)
-        .await
-        .unwrap();
-    let old = seed_pre_automation(&pool).await;
     CORE_MIGRATOR.run(&pool).await.unwrap();
+    let old = seed_dispatch_fixture(&pool).await;
     let kinds: Vec<(String, String)> =
         sqlx::query_as("SELECT purpose,input_kind FROM deliveries ORDER BY purpose")
             .fetch_all(&pool)

@@ -22,7 +22,7 @@ use crate::{
         records::{AuditActor, AuditOutcome, audit},
     },
     events::{self, WorkspaceEventInput},
-    kanban::{Idempotency, KanbanError},
+    idempotency::{self, Idempotency},
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -38,8 +38,9 @@ pub enum AutomationError {
     #[error("active automation limit reached")]
     QuotaExceeded {
         metric: &'static str,
-        limit: u32,
+        limit: i64,
         current: i64,
+        manage_url: Option<String>,
     },
     #[error("{0}")]
     Invalid(&'static str),
@@ -47,6 +48,57 @@ pub enum AutomationError {
     Calendar(#[from] calendar::CalendarError),
     #[error("automation database operation failed")]
     Database(#[from] sqlx::Error),
+}
+
+impl AutomationError {
+    pub(crate) fn quota_details(&self) -> Option<owlspace_types::auth::QuotaExceeded> {
+        if let Self::QuotaExceeded {
+            metric,
+            limit,
+            current,
+            manage_url,
+        } = self
+        {
+            Some(owlspace_types::auth::QuotaExceeded {
+                scope: "workspace".into(),
+                metric: (*metric).into(),
+                limit: *limit,
+                current: Some(*current),
+                manage_url: manage_url.clone(),
+            })
+        } else {
+            None
+        }
+    }
+}
+
+async fn rollback_automation_error(
+    auth: &AuthService,
+    mut tx: Tx<'_>,
+    scope: WorkspaceScope,
+    mut error: AutomationError,
+) -> AutomationError {
+    if let AutomationError::QuotaExceeded { manage_url, .. } = &mut error {
+        match auth
+            .authority()
+            .limits(&mut tx, scope.organization_id)
+            .await
+        {
+            Ok(limits) => *manage_url = limits.manage_url,
+            Err(error) => tracing::warn!(%error, "failed to resolve quota management URL"),
+        }
+    }
+    if let Err(rollback) = tx.rollback().await {
+        tracing::warn!(%rollback, "failed to roll back automation operation");
+    } else if let Some(quota) = error.quota_details() {
+        auth.publish_usage(crate::UsageEvent::QuotaRejected {
+            organization_id: scope.organization_id,
+            workspace_id: Some(scope.workspace_id),
+            quota,
+        })
+        .await;
+    }
+    error
 }
 
 impl From<AuthError> for AutomationError {
@@ -58,12 +110,13 @@ impl From<AuthError> for AutomationError {
     }
 }
 
-fn idempotency_error(error: KanbanError) -> AutomationError {
-    match error {
-        KanbanError::Authority(error) => error.into(),
-        KanbanError::Database(error) => error.into(),
-        KanbanError::Invalid(reason) => AutomationError::Invalid(reason),
-        _ => unreachable!("idempotency only returns authority, database, or invalid-input errors"),
+impl From<idempotency::Error> for AutomationError {
+    fn from(error: idempotency::Error) -> Self {
+        match error {
+            idempotency::Error::Authority(error) => error.into(),
+            idempotency::Error::Database(error) => error.into(),
+            idempotency::Error::Invalid(reason) => Self::Invalid(reason),
+        }
     }
 }
 
@@ -400,8 +453,9 @@ impl Resource {
             if active >= i64::from(cap) {
                 return Err(AutomationError::QuotaExceeded {
                     metric,
-                    limit: cap,
+                    limit: i64::from(cap),
                     current: active,
+                    manage_url: None,
                 });
             }
         }
@@ -762,8 +816,8 @@ async fn record_change(
     revision: Revision,
     (resource, op): (Resource, &'static str),
     changed_fields: &[&'static str],
-    now: OffsetDateTime,
-) -> Result<Uuid> {
+    (now, expires_at): (OffsetDateTime, OffsetDateTime),
+) -> Result<(Uuid, (i64, Option<OffsetDateTime>))> {
     let audit_id = audit(
         tx,
         InviteScope::Workspace(scope),
@@ -777,14 +831,14 @@ async fn record_change(
     )
     .await?;
     let (account, principal) = actor.ids();
-    events::append(tx, scope, WorkspaceEventInput {
+    let entry = events::append_with_wake(tx, scope, WorkspaceEventInput {
         event_id: Uuid::new_v4(), event_type: op.into(), resource_kind: resource.kind().into(),
         resource_id: revision.id, resource_revision: Some(revision.revision), actor_kind: actor.kind().into(),
         actor_id: principal.or(account), audit_event_id: Some(audit_id), correlation_id: None, causation_id: None,
         payload: json!({"principal_kind": actor.kind(), "revision": revision.revision, "changed_fields": changed_fields}),
-        occurred_at: now, expires_at: None,
-    }).await?;
-    Ok(audit_id)
+        occurred_at: now,
+    }, expires_at).await?;
+    Ok((audit_id, entry))
 }
 
 async fn authorize_config<'a>(
@@ -834,7 +888,7 @@ async fn replay_mutation(
     db: &mut PgConnection,
     idempotency: &Idempotency<'_>,
 ) -> Result<Option<Revision>> {
-    let Some(audit_id) = idempotency.replay(db).await.map_err(idempotency_error)? else {
+    let Some(audit_id) = idempotency.replay(db).await? else {
         return Ok(None);
     };
     Ok(Some(sqlx::query_as("SELECT target_id AS id, (details->>'revision')::bigint AS revision FROM audit_events WHERE id = $1")
@@ -852,6 +906,10 @@ async fn mutate<C: Config>(
     mutation: Mutation<'_, C>,
 ) -> Result<Revision> {
     let mut tx = auth.begin().await?;
+    let replay_ttl = auth
+        .authority()
+        .workspace_replay_ttl(&mut tx, scope)
+        .await?;
     let request = mutation.fields.map(C::requested);
     let (actor, old, admission) = lock_mutation(
         auth,
@@ -897,19 +955,23 @@ async fn mutate<C: Config>(
         op,
         mutation.key,
         &(mutation.fence, mutation.fields),
-    )
-    .map_err(idempotency_error)?;
+    )?;
     if let Some(result) = replay_mutation(&mut tx, &idempotency).await? {
         return Ok(result);
     }
     check_fence(current, mutation.fence, mutation.change)?;
-    capacity?;
+    if let Err(error) = capacity {
+        return Err(rollback_automation_error(auth, tx, scope, error).await);
+    }
     let now = calendar::utc_micros(
         sqlx::query_scalar("SELECT clock_timestamp()")
             .fetch_one(&mut *tx)
             .await?,
     );
-    let validated = C::validate(mutation.fields, old.as_ref(), mutation.change, limits, now)?;
+    let validated = match C::validate(mutation.fields, old.as_ref(), mutation.change, limits, now) {
+        Ok(validated) => validated,
+        Err(error) => return Err(rollback_automation_error(auth, tx, scope, error).await),
+    };
     let revision = C::write(
         &mut tx,
         scope,
@@ -942,20 +1004,17 @@ async fn mutate<C: Config>(
             .await?;
     }
     let fields = C::changed_fields(mutation.fields, old.as_ref(), mutation.change);
-    let audit_id = record_change(
+    let (audit_id, entry) = record_change(
         &mut tx,
         scope,
         actor.audit,
         revision,
         (resource, op),
         &fields,
-        now,
+        (now, now + replay_ttl),
     )
     .await?;
-    idempotency
-        .record(&mut tx, audit_id)
-        .await
-        .map_err(idempotency_error)?;
+    idempotency.record(&mut tx, audit_id).await?;
     let deadline: Option<OffsetDateTime> =
         if matches!(resource, Resource::Schedule) && state == State::Active {
             sqlx::query_scalar(
@@ -969,7 +1028,13 @@ async fn mutate<C: Config>(
         } else {
             None
         };
+    let board = match (current, request) {
+        (Some(before), Some((after, _))) if before.anchor.board != after.board => None,
+        (Some(before), _) => before.anchor.board,
+        (None, after) => after.and_then(|(anchor, _)| anchor.board),
+    };
     tx.commit().await?;
+    events::ReplayEffects::one(board, entry).committed(scope);
     if let Some(deadline) = deadline {
         crate::jobs::record_committed_wake(deadline);
         auth.dispatch_wake.arm_earlier(deadline);

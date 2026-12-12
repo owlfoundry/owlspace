@@ -13,7 +13,7 @@ import WebSocket from "ws";
 const secret = "gateway-contract-fixture-key";
 const bearer = `Bearer ${secret}`;
 const origin = "https://owlspace.test";
-const workspace = "57000000-0000-4000-8000-000000000008";
+const workspace = "57000000-0000-4000-8000-000000000a08";
 const machineId = "57000000-0000-4000-8000-000000000009";
 const memberId = "member-id";
 const taggedId = "account:admin-id";
@@ -354,6 +354,27 @@ for (const mode of ["rust", "wrangler"]) {
       );
       await rejectSocket(
         address,
+        browserPath.replace(workspace, "not-a-uuid"),
+        browserHeaders(memberId),
+        400,
+      );
+      await rejectSocket(
+        address,
+        machinePath("first").replace(workspace, "not-a-uuid"),
+        machineHeaders,
+        400,
+      );
+      await result(
+        await command(privateAddress, "push", {
+          kind: "browser",
+          workspace_id: "not-a-uuid",
+          member_ids: [memberId],
+          hint: { scope: "workspace" },
+        }),
+        400,
+      );
+      await rejectSocket(
+        address,
         browserPath,
         browserHeaders(memberId, "https://other.test"),
         403,
@@ -372,7 +393,10 @@ for (const mode of ["rust", "wrangler"]) {
       );
       await rejectSocket(
         address,
-        machinePath("first").replace(workspace, "other"),
+        machinePath("first").replace(
+          workspace,
+          "57000000-0000-4000-8000-000000000bad",
+        ),
         machineHeaders,
         403,
       );
@@ -382,7 +406,7 @@ for (const mode of ["rust", "wrangler"]) {
       const first = await connect(
         t,
         address,
-        machinePath("first"),
+        machinePath("first").replace(workspace, workspace.toUpperCase()),
         machineHeaders,
       );
       const firstCarrier = await newestOpen(state, "machine");
@@ -614,7 +638,7 @@ for (const mode of ["rust", "wrangler"]) {
       const browser = await connect(
         t,
         address,
-        browserPath,
+        browserPath.replace(workspace, workspace.toUpperCase()),
         browserHeaders(memberId),
       );
       const browserCarrier = await newestOpen(state, "browser");
@@ -707,7 +731,7 @@ for (const mode of ["rust", "wrangler"]) {
         privateAddress,
         {
           kind: "browser",
-          workspace_id: workspace,
+          workspace_id: workspace.toUpperCase(),
           member_ids: [memberId],
           hint,
         },

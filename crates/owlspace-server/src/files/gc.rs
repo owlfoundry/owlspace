@@ -231,6 +231,7 @@ impl SpaceFiles {
                 continue;
             }
             intents::usage(&mut tx, scope).await?;
+            let changes = super::StorageChanges::capture(&mut tx, &self.authority, [scope]).await?;
             let now = intents::now(&mut tx).await?;
             let expired: Vec<UploadRow> = sqlx::query_as("SELECT * FROM upload_intents WHERE (organization_id, workspace_id) = ($1,$2)
                 AND expires_at <= $3 AND status IN ('pending', 'publishing') ORDER BY intent_id LIMIT $4 FOR UPDATE")
@@ -238,7 +239,7 @@ impl SpaceFiles {
             for intent in &expired {
                 intents::finish(&mut tx, scope, intent, Outcome::Expire, now).await?;
             }
-            tx.commit().await?;
+            changes.commit(tx, &self.authority).await?;
             remaining -= i64::try_from(expired.len()).unwrap_or(remaining);
         }
         Ok((limit - remaining).cast_unsigned())
@@ -307,15 +308,22 @@ impl SpaceFiles {
             .authority
             .file_limits(&mut tx, scope.organization_id)
             .await?;
-        if locked_workspace_deleted(&mut tx, scope).await? != Some(false) {
+        let Some(deleted) = locked_workspace_deleted(&mut tx, scope).await? else {
             return Ok(());
+        };
+        let now = intents::now(&mut tx).await?;
+        // Operation outcomes are retained at least through the configured churn window.
+        let cutoff = now - limits.chat_churn_window.max(Duration::days(1));
+        if deleted {
+            tx.commit().await?;
+            return self.prune_intents(scope, cutoff).await;
         }
         intents::usage(&mut tx, scope).await?;
+        let changes = super::StorageChanges::capture(&mut tx, &self.authority, [scope]).await?;
         let versions: Vec<SpaceVersion> = sqlx::query_as("SELECT * FROM space_file_versions
             WHERE (organization_id, workspace_id) = ($1,$2) AND retirement_requested_at IS NOT NULL AND deleted_at IS NULL
             ORDER BY path_id, version_id FOR UPDATE")
             .bind(scope.organization_id).bind(scope.workspace_id).fetch_all(&mut *tx).await?;
-        let now = intents::now(&mut tx).await?;
         let mut expired_chat = if let Some(retention) = limits.chat_retention {
             self.references
                 .expire_chat(&mut tx, scope, now - retention, 1000)
@@ -339,9 +347,7 @@ impl SpaceFiles {
         for key in expired_chat {
             enqueue(&mut tx, scope, &key, now).await?;
         }
-        // Operation outcomes are retained at least through the configured churn window.
-        let cutoff = now - limits.chat_churn_window.max(Duration::days(1));
-        tx.commit().await?;
+        changes.commit(tx, &self.authority).await?;
         self.prune_intents(scope, cutoff).await?;
         Ok(())
     }

@@ -10,8 +10,8 @@ use super::{Machine, MachineKindExt, attached, bump_bindings, check_text, denied
 use crate::{
     auth::{AuthError, AuthService, Result, VerifiedSession},
     authority::{
-        AuthorityError, AuthorizedHuman, InviteScope, OrgRole, WorkspaceAction, WorkspaceScope,
-        group_machine_grant, lock_workspace,
+        AuthorityError, AuthorizedHuman, HumanCaller, InviteScope, OrgAction, OrgRole,
+        WorkspaceAction, WorkspaceScope, group_machine_grant, lock_accounts, lock_workspace,
         records::{AuditOutcome, audit},
     },
 };
@@ -33,6 +33,51 @@ pub(super) async fn attach(db: &mut PgConnection, scope: WorkspaceScope, id: Uui
 }
 
 impl AuthService {
+    /// Attach an owned, active managed Machine under the wrapper's transaction.
+    /// Publish the returned scheduler wake only after commit.
+    ///
+    /// # Errors
+    /// Rejects stale authority, suspension, a missing binding scope, or an ineligible Machine.
+    pub async fn attach_managed_machine(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        caller: HumanCaller,
+        scope: WorkspaceScope,
+        machine_id: Uuid,
+    ) -> Result<Option<OffsetDateTime>> {
+        super::agents::fresh(caller)?;
+        lock_accounts(tx, &[caller.account_id]).await?;
+        self.authority.lock_org(tx, scope.organization_id).await?;
+        self.fleet_role(tx, caller, scope.organization_id, OrgAction::Discover)
+            .await?;
+        let actor = self
+            .lock_write_workspace(tx, caller, scope, WorkspaceAction::Write)
+            .await?;
+        let machine = Machine {
+            organization_id: scope.organization_id,
+            id: machine_id,
+        };
+        let row = super::lock_machine(tx, machine).await?;
+        if row.owner_account_id != caller.account_id
+            || row.kind != MachineKind::ManagedService.as_str()
+            || !row.credential_active
+        {
+            return Err(denied());
+        }
+        if !attach(tx, scope, machine_id).await? {
+            return Ok(None);
+        }
+        audit(
+            tx,
+            InviteScope::Workspace(scope),
+            actor,
+            machine_id,
+            AuditOutcome::Fleet("machine.attach"),
+        )
+        .await?;
+        Ok(Some(bump_bindings(tx, machine).await?))
+    }
+
     pub(super) async fn change_attachment(
         &self,
         session: &VerifiedSession,
@@ -56,15 +101,15 @@ impl AuthService {
             .lock_owned_machine(&mut tx, machine, caller, role)
             .await?
             .owner_account_id;
-        let changed = if should_attach {
+        let removed_agents = if should_attach {
             if owner != caller.account_id {
                 return Err(denied());
             }
-            attach(&mut tx, scope, machine.id).await?
+            attach(&mut tx, scope, machine.id).await?.then_some(0)
         } else {
             crate::authority::detach_binding(&mut tx, scope, machine.id).await?
         };
-        let wake = if changed {
+        let wake = if removed_agents.is_some() {
             let operation = if should_attach {
                 "machine.attach"
             } else {
@@ -89,6 +134,10 @@ impl AuthService {
             None
         };
         tx.commit().await?;
+        if let Some(removed) = removed_agents.filter(|&count| count > 0) {
+            self.publish_usage(super::agents::agent_delta(scope, -removed))
+                .await;
+        }
         Ok(wake)
     }
 

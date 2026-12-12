@@ -11,6 +11,7 @@ import {
 import type { GatewayEnv } from "./transport";
 import type { components } from "./generated/internal-api";
 import { authenticated } from "./transport";
+import { parseUuid } from "./workspace-hub";
 
 export { createInternalCoreClient } from "./transport";
 export type { GatewayEnv } from "./transport";
@@ -38,9 +39,8 @@ async function fetchPublic(
   const forward = new Request(request);
   stripClientRouting(forward.headers);
   if (url.pathname === BROWSER_WS || url.pathname === MACHINE_WS) {
-    const workspace = url.searchParams.get("workspace_id");
-    if (workspace === null || !workspace || workspace.length > 64)
-      return new Response(null, { status: 400 });
+    const workspace = parseUuid(url.searchParams.get("workspace_id"));
+    if (workspace === null) return new Response(null, { status: 400 });
     return env.WORKSPACE_HUB.get(env.WORKSPACE_HUB.idFromName(workspace)).fetch(
       forward,
     );
@@ -85,16 +85,11 @@ async function fetchPrivate(
     .clone()
     .json()
     .catch(() => null)) as { workspace_id?: unknown } | null;
-  if (
-    typeof route?.workspace_id !== "string" ||
-    !route.workspace_id ||
-    route.workspace_id.length > 64
-  ) {
-    return new Response(null, { status: 400 });
-  }
-  return env.WORKSPACE_HUB.get(
-    env.WORKSPACE_HUB.idFromName(route.workspace_id),
-  ).fetch(request);
+  const workspace = parseUuid(route?.workspace_id);
+  if (workspace === null) return new Response(null, { status: 400 });
+  return env.WORKSPACE_HUB.get(env.WORKSPACE_HUB.idFromName(workspace)).fetch(
+    request,
+  );
 }
 
 /** Compose these handlers behind downstream edge routes, assets, or private ingress. */

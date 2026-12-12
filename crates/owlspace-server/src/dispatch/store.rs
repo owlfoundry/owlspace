@@ -1,5 +1,5 @@
 use sqlx::{AssertSqlSafe, Postgres, Transaction};
-use time::OffsetDateTime;
+use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
 use crate::{
@@ -111,22 +111,34 @@ impl Delivery {
 // immutable for the referenced Agent and Machine. Every writer shares the Workspace fence.
 pub(super) type Admission = std::result::Result<(), AuthorityError>;
 
+#[derive(Clone, Copy)]
+pub(super) enum Policy {
+    Read,
+    Write,
+    Replay { check_write: bool },
+}
+
+pub(super) struct AdmissionPolicy {
+    pub write: Admission,
+    pub replay_ttl: std::result::Result<Duration, AuthorityError>,
+}
+
 pub(super) async fn lock(
     auth: &AuthService,
     key: Key,
     skip: bool,
 ) -> Result<Option<(Transaction<'_, Postgres>, Delivery)>> {
-    Ok(lock_with_admission(auth, key, skip, false)
+    Ok(lock_with_policy(auth, key, skip, Policy::Read)
         .await?
         .map(|(tx, row, _)| (tx, row)))
 }
 
-pub(super) async fn lock_with_admission(
+pub(super) async fn lock_with_policy(
     auth: &AuthService,
     key: Key,
     skip: bool,
-    check_write: bool,
-) -> Result<Option<(Transaction<'_, Postgres>, Delivery, Admission)>> {
+    policy: Policy,
+) -> Result<Option<(Transaction<'_, Postgres>, Delivery, AdmissionPolicy)>> {
     loop {
         let mut tx = auth.begin().await?;
         let s = key.scope;
@@ -135,12 +147,17 @@ pub(super) async fn lock_with_admission(
             return Ok(None);
         }
         lock_accounts(&mut tx, &accounts).await?;
-        let admission = if check_write {
+        let write = if matches!(policy, Policy::Write | Policy::Replay { check_write: true }) {
             auth.authority()
                 .check_write_access(&mut tx, s.organization_id)
                 .await
         } else {
             Ok(())
+        };
+        let replay_ttl = if matches!(policy, Policy::Replay { .. }) {
+            auth.authority().workspace_replay_ttl(&mut tx, s).await
+        } else {
+            Ok(crate::events::DEFAULT_REPLAY_TTL)
         };
         lock_workspace(&mut tx, s).await?;
         // An unoffered mention or DM coalesce can replace the recorded actor. A
@@ -165,7 +182,7 @@ pub(super) async fn lock_with_admission(
             .bind(key.id)
             .fetch_optional(&mut *tx)
             .await?;
-        return Ok(row.map(|row| (tx, row, admission)));
+        return Ok(row.map(|row| (tx, row, AdmissionPolicy { write, replay_ttl })));
     }
 }
 
@@ -598,5 +615,8 @@ pub(super) async fn attention_failure(
             created_at: None,
         });
     let batch = record_batch(tx, s, notices).await?;
-    Ok((recipients.into_iter().collect(), batch.next_wake_at))
+    Ok((
+        recipients.into_iter().collect(),
+        crate::events::ReplayEffects::with_wake(batch.next_wake_at),
+    ))
 }

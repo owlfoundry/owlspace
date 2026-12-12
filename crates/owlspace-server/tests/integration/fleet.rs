@@ -7,9 +7,7 @@ use axum::{
     http::{Method, Request, StatusCode as S, header},
     response::Response,
 };
-use browser::{
-    BROWSER, Browser, PASSWORD, build, call, expect, login, registration, secret, session,
-};
+use browser::{BROWSER, Browser, PASSWORD, call, expect, login, registration, secret, session};
 use owlspace_server::{
     NEXT_WAKE_AT_HEADER, ServerConfig, ServerMode,
     auth::{AuthError, AuthService, ManagedAgentRegistration},
@@ -44,17 +42,34 @@ async fn fixture(url: String, pool: &PgPool) -> Fixture {
 }
 
 async fn fleet_fixture(url: String, pool: &PgPool, gateway_url: String) -> Fixture {
-    let (app, auth) = build(ServerConfig {
-        mode: ServerMode::Core,
-        gateway_url: Some(gateway_url),
-        database_url: Some(secret(url)),
-        auth_local_signup_enabled: true,
-        bootstrap_admin_email: Some("owner@example.test".into()),
-        bootstrap_admin_password: Some(secret(PASSWORD)),
-        internal_shared_secret: Some(secret(MAINTENANCE_KEY)),
-        ..ServerConfig::default()
-    })
-    .await;
+    fixture_from_builder(
+        owlspace_server::ServerBuilder::single_organization(ServerConfig {
+            mode: ServerMode::Core,
+            gateway_url: Some(gateway_url),
+            database_url: Some(secret(url)),
+            auth_local_signup_enabled: true,
+            bootstrap_admin_email: Some("owner@example.test".into()),
+            bootstrap_admin_password: Some(secret(PASSWORD)),
+            internal_shared_secret: Some(secret(MAINTENANCE_KEY)),
+            ..ServerConfig::default()
+        }),
+        pool,
+    )
+    .await
+}
+
+async fn fixture_from_builder(builder: owlspace_server::ServerBuilder, pool: &PgPool) -> Fixture {
+    let slot = std::sync::Arc::new(std::sync::OnceLock::new());
+    let target = slot.clone();
+    let app = builder
+        .with_extension_routes(move |auth| {
+            assert!(target.set(auth).is_ok());
+            Router::new()
+        })
+        .build()
+        .await
+        .unwrap();
+    let auth = slot.get().unwrap().clone();
     let (organization_id, workspace_id) =
         sqlx::query_as("SELECT id, default_workspace_id FROM organizations WHERE kind = 'fixed'")
             .fetch_one(pool)
@@ -821,12 +836,13 @@ async fn dispatch_grants_follow_live_policy_and_agent_authority_intersects_owner
             },
             delivery_purposes: vec![DeliveryPurpose::Attention, DeliveryPurpose::Automation],
         };
-        let agent = f
+        let (agent, effects) = f
             .auth
             .register_managed_agent(&mut tx, f.caller, &request)
             .await
             .unwrap();
         tx.commit().await.unwrap();
+        effects.publish(&f.auth).await;
         agents.push(agent);
         let fleet = expect(
             call(
@@ -1542,8 +1558,10 @@ async fn owner_losing_private_workspace_access_retires_the_binding_and_advances_
             owlspace_server::authority::WorkspaceLifecycle::Delete,
         )
         .await
+        .unwrap()
+        .commit(tx, f.auth.authority())
+        .await
         .unwrap();
-    tx.commit().await.unwrap();
     let view = snapshot(&f, &token).await;
     assert_eq!(view["binding_version"], 4);
     assert_eq!(view["bindings"].as_array().unwrap().len(), 1);
@@ -2149,4 +2167,701 @@ async fn fleet_reads_do_not_wait_for_row_locks_and_machine_writes_do_not_lock_th
         expect(response, S::OK).await;
     }
     locks.rollback().await.unwrap();
+}
+
+const PLAN_URL: &str = "https://example.test/manage";
+
+struct FleetPlan;
+
+impl owlspace_server::authority::QuotaPolicy for FleetPlan {
+    fn limits<'a>(
+        &'a self,
+        _: &'a mut sqlx::PgConnection,
+        _: Uuid,
+    ) -> owlspace_server::authority::AuthorityFuture<'a, owlspace_server::authority::AuthorityLimits>
+    {
+        Box::pin(std::future::ready(Ok(
+            owlspace_server::authority::AuthorityLimits {
+                billable_seats: Some(7),
+                workspaces: Some(8),
+                max_machines: Some(1),
+                max_agents: Some(1),
+                replay_retention_days: 14,
+                audit_retention_days: Some(60),
+                manage_url: Some(PLAN_URL.into()),
+            },
+        )))
+    }
+
+    fn automation_limits<'a>(
+        &'a self,
+        _: &'a mut sqlx::PgConnection,
+        _: WorkspaceScope,
+    ) -> owlspace_server::authority::AuthorityFuture<'a, owlspace_server::authority::AutomationLimits>
+    {
+        Box::pin(std::future::ready(Ok(
+            owlspace_server::authority::AutomationLimits {
+                max_active_schedules: Some(2),
+                min_schedule_interval_seconds: 90,
+                max_active_event_triggers: Some(5),
+                automation_run_retention_days: 21,
+            },
+        )))
+    }
+}
+
+fn planned_server(url: String) -> owlspace_server::ServerBuilder {
+    owlspace_server::ServerBuilder::single_organization(ServerConfig {
+        mode: ServerMode::Core,
+        gateway_url: Some("http://127.0.0.1:9".into()),
+        database_url: Some(secret(url)),
+        bootstrap_admin_email: Some("owner@example.test".into()),
+        bootstrap_admin_password: Some(secret(PASSWORD)),
+        internal_shared_secret: Some(secret(MAINTENANCE_KEY)),
+        ..ServerConfig::default()
+    })
+    .with_quota_policy(FleetPlan)
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn organization_fleet_cap_serializes_machine_and_agent_admission_and_projects_limits() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let f = fixture_from_builder(planned_server(url), &pool).await;
+    confirm(&f.app, &f.owner).await;
+    let second = additional_workspace(&f, "Second", DefaultAccess::Write).await;
+    let workspaces = [f.scope.workspace_id, second.workspace_id];
+    let a = issue(&f, "local_daemon", &workspaces, None).await;
+    let b = issue(&f, "local_daemon", &workspaces, None).await;
+    let (left, right) = tokio::join!(
+        redeem(
+            &f.app,
+            redemption(f.scope, text(&a, "code"), Uuid::new_v4(), Uuid::new_v4())
+        ),
+        redeem(
+            &f.app,
+            redemption(f.scope, text(&b, "code"), Uuid::new_v4(), Uuid::new_v4())
+        ),
+    );
+    let (created, rejected) = if left.status() == S::CREATED {
+        (left, right)
+    } else {
+        (right, left)
+    };
+    let created = expect(created, S::CREATED).await;
+    let machine = id(&created, "machine_id");
+    let rejected = expect(rejected, S::CONFLICT).await;
+    assert_eq!(
+        rejected,
+        json!({"code":"quota_exceeded","scope":"organization","metric":"max_machines","limit":1,"manage_url":PLAN_URL})
+    );
+    assert_eq!(
+        snapshot(&f, text(&created, "credential")).await["bindings"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+
+    let a = format!("{}/agents", binding(f.scope, machine));
+    let b = format!("{}/agents", binding(second, machine));
+    let mut registration =
+        json!({"agent_id":Uuid::new_v4(), "name":"First", "permissions":["read"]});
+    let (left, right) = tokio::join!(
+        call(
+            &f.app,
+            Method::POST,
+            &a,
+            registration.clone(),
+            Some(&f.owner)
+        ),
+        call(
+            &f.app,
+            Method::POST,
+            &b,
+            json!({"agent_id":Uuid::new_v4(), "name":"Second", "permissions":["read"]}),
+            Some(&f.owner)
+        ),
+    );
+    let (created, rejected, winner) = if left.status() == S::CREATED {
+        (left, right, &a)
+    } else {
+        (right, left, &b)
+    };
+    let agent = expect(created, S::CREATED).await;
+    let rejected = expect(rejected, S::CONFLICT).await;
+    assert_eq!(
+        rejected,
+        json!({"code":"quota_exceeded","scope":"organization","metric":"max_agents","limit":1,"manage_url":PLAN_URL})
+    );
+    registration["agent_id"] = agent["agent_id"].clone();
+    let duplicate = expect(
+        call(&f.app, Method::POST, winner, registration, Some(&f.owner)).await,
+        S::CONFLICT,
+    )
+    .await;
+    assert_eq!(duplicate["code"], "conflict");
+
+    let org = expect(
+        call(
+            &f.app,
+            Method::GET,
+            &format!("{BROWSER}/organizations/{}/usage", f.scope.organization_id),
+            Value::Null,
+            Some(&f.owner),
+        )
+        .await,
+        S::OK,
+    )
+    .await;
+    assert_eq!(org["machines"], json!({"used":1,"limit":1}));
+    assert_eq!(org["agents"], json!({"used":1,"limit":1}));
+    assert_eq!(org["seats"], json!({"used":1,"limit":7}));
+    assert_eq!(org["workspaces"], json!({"used":2,"limit":8}));
+    assert_eq!(org["event_triggers"], 0);
+    assert_eq!(org["replay_retention_days"], 14);
+    assert_eq!(org["audit_retention_days"], 60);
+    assert_eq!(org["manage_url"], PLAN_URL);
+    assert!(org.get("automation_run_retention_days").is_none());
+    let usage = expect(
+        call(
+            &f.app,
+            Method::GET,
+            &format!("{}/usage", ws(f.scope)),
+            Value::Null,
+            Some(&f.owner),
+        )
+        .await,
+        S::OK,
+    )
+    .await;
+    assert_eq!(usage["machines"], 1);
+    assert_eq!(usage["schedules"], json!({"used":0,"limit":2}));
+    assert_eq!(usage["event_triggers"], json!({"used":0,"limit":5}));
+    assert_eq!(usage["min_schedule_interval_seconds"], 90);
+    assert_eq!(usage["automation_run_retention_days"], 21);
+    assert_eq!(usage["manage_url"], PLAN_URL);
+    let project = expect(
+        call(
+            &f.app,
+            Method::POST,
+            &format!("{}/projects", ws(f.scope)),
+            json!({"name":"Retention"}),
+            Some(&f.owner),
+        )
+        .await,
+        S::CREATED,
+    )
+    .await;
+    let retained: bool = sqlx::query_scalar("SELECT expires_at - occurred_at = interval '14 days' FROM workspace_events WHERE resource_id = $1")
+        .bind(id(&project, "project_id")).fetch_one(&pool).await.unwrap();
+    assert!(retained);
+}
+
+#[derive(Clone)]
+struct CheckingSink {
+    pool: PgPool,
+    records: std::sync::Arc<std::sync::Mutex<Vec<(owlspace_server::UsageEvent, i64)>>>,
+}
+
+impl owlspace_server::UsageSink for CheckingSink {
+    fn record(&self, event: owlspace_server::UsageEvent) -> owlspace_server::UsageFuture<'_> {
+        Box::pin(async move {
+            use owlspace_server::UsageEvent;
+            let organization_id = match &event {
+                UsageEvent::ResourceDelta {
+                    organization_id, ..
+                }
+                | UsageEvent::QuotaRejected {
+                    organization_id, ..
+                } => *organization_id,
+                UsageEvent::ScheduleRun { scope, run_id } => {
+                    let committed: bool = sqlx::query_scalar(
+                        "SELECT EXISTS (SELECT 1 FROM schedule_runs WHERE id = $1)",
+                    )
+                    .bind(run_id)
+                    .fetch_one(&self.pool)
+                    .await?;
+                    if !committed {
+                        return Err(std::io::Error::other("run is not committed").into());
+                    }
+                    scope.organization_id
+                }
+                _ => return Ok(()),
+            };
+            let mut check = self.pool.begin().await?;
+            sqlx::query("SELECT id FROM organizations WHERE id = $1 FOR UPDATE NOWAIT")
+                .bind(organization_id)
+                .fetch_one(&mut *check)
+                .await?;
+            let active: i64 = sqlx::query_scalar("SELECT count(*) FROM machine_credentials WHERE organization_id = $1 AND revoked_at IS NULL")
+                .bind(organization_id).fetch_one(&mut *check).await?;
+            check.rollback().await?;
+            self.records.lock().unwrap().push((event, active));
+            Err(std::io::Error::other("test sink failure").into())
+        })
+    }
+}
+
+#[derive(Clone)]
+struct WorkspaceDeletionSink {
+    pool: PgPool,
+    records: std::sync::Arc<std::sync::Mutex<Vec<(owlspace_server::UsageEvent, bool)>>>,
+}
+
+impl owlspace_server::UsageSink for WorkspaceDeletionSink {
+    fn record(&self, event: owlspace_server::UsageEvent) -> owlspace_server::UsageFuture<'_> {
+        Box::pin(async move {
+            use owlspace_server::UsageEvent;
+            let scope = match event {
+                UsageEvent::ResourceDelta {
+                    organization_id,
+                    workspace_id: Some(workspace_id),
+                    ..
+                } => Some(WorkspaceScope {
+                    organization_id,
+                    workspace_id,
+                }),
+                UsageEvent::StorageDelta { scope, .. } => Some(scope),
+                _ => None,
+            };
+            let committed = if let Some(scope) = scope {
+                sqlx::query_scalar(
+                    "SELECT w.status = 'deleted' AND u.space_files_bytes = 0
+                            AND u.space_files_reserved_bytes = 0 AND u.chat_files_bytes = 0
+                            AND u.chat_files_reserved_bytes = 0
+                     FROM workspaces w JOIN workspace_usage u
+                        ON (w.organization_id, w.id) = (u.organization_id, u.workspace_id)
+                     WHERE (w.organization_id, w.id) = ($1, $2)",
+                )
+                .bind(scope.organization_id)
+                .bind(scope.workspace_id)
+                .fetch_optional(&self.pool)
+                .await?
+                .unwrap_or(false)
+            } else {
+                false
+            };
+            self.records.lock().unwrap().push((event, committed));
+            Ok(())
+        })
+    }
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn workspace_delete_meters_active_agents_and_both_storage_ledgers_once_after_commit() {
+    use owlspace_server::{
+        StoragePool, UsageEvent, UsageResource,
+        auth::ManagedMachineRegistration,
+        authority::{AuthorityLimits, WorkspaceLifecycle},
+    };
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let sink = WorkspaceDeletionSink {
+        pool: pool.clone(),
+        records: std::sync::Arc::default(),
+    };
+    let f = fixture_from_builder(
+        planned_server(url)
+            .with_quota_policy(AuthorityLimits::default())
+            .with_usage_sink(sink.clone()),
+        &pool,
+    )
+    .await;
+    let scope = additional_workspace(&f, "Retire", DefaultAccess::None).await;
+    let managed = ManagedMachineRegistration {
+        organization_id: scope.organization_id,
+        machine_id: Uuid::new_v4(),
+        installation_id: Uuid::new_v4(),
+        name: "Managed".into(),
+        workspace_ids: vec![f.scope.workspace_id, scope.workspace_id],
+    };
+    let authority = f.auth.authority();
+    let mut tx = f.auth.begin().await.unwrap();
+    let (_, effects) = f
+        .auth
+        .register_managed_machine(&mut tx, f.caller, &managed)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    effects.publish(&f.auth).await;
+    for (workspace, remove) in [
+        (scope, false),
+        (scope, false),
+        (scope, true),
+        (f.scope, false),
+    ] {
+        let agent = ManagedAgentRegistration {
+            scope: workspace,
+            machine_id: managed.machine_id,
+            agent: AgentRegistrationRequest {
+                agent_id: Uuid::new_v4(),
+                name: "Agent".into(),
+                permissions: vec![AgentPermission::Read],
+            },
+            delivery_purposes: vec![DeliveryPurpose::Work],
+        };
+        let mut tx = f.auth.begin().await.unwrap();
+        let (issued, effects) = f
+            .auth
+            .register_managed_agent(&mut tx, f.caller, &agent)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        effects.publish(&f.auth).await;
+        if remove {
+            let mut tx = f.auth.begin().await.unwrap();
+            let effects = f
+                .auth
+                .disable_agent(
+                    &mut tx,
+                    f.caller,
+                    scope,
+                    managed.machine_id,
+                    issued.agent_id,
+                )
+                .await
+                .unwrap();
+            tx.commit().await.unwrap();
+            effects.publish(&f.auth).await;
+        }
+    }
+    sqlx::query(
+        "INSERT INTO workspace_usage (organization_id, workspace_id, space_files_bytes,
+             space_files_reserved_bytes, chat_files_bytes, chat_files_reserved_bytes)
+         VALUES ($1, $2, 13, 3, 29, 5)
+         ON CONFLICT (organization_id, workspace_id) DO UPDATE
+         SET space_files_bytes = 13, space_files_reserved_bytes = 3,
+             chat_files_bytes = 29, chat_files_reserved_bytes = 5",
+    )
+    .bind(scope.organization_id)
+    .bind(scope.workspace_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sink.records.lock().unwrap().clear();
+
+    let mut tx = f.auth.begin().await.unwrap();
+    let effects = authority
+        .set_workspace_lifecycle(&mut tx, f.caller, scope, WorkspaceLifecycle::Delete)
+        .await
+        .unwrap();
+    assert!(sink.records.lock().unwrap().is_empty());
+    tx.rollback().await.unwrap();
+    drop(effects);
+    assert!(sink.records.lock().unwrap().is_empty());
+
+    let mut tx = f.auth.begin().await.unwrap();
+    let effects = authority
+        .set_workspace_lifecycle(&mut tx, f.caller, scope, WorkspaceLifecycle::Delete)
+        .await
+        .unwrap();
+    assert!(sink.records.lock().unwrap().is_empty());
+    effects.commit(tx, authority).await.unwrap();
+    let resource = |resource, delta| UsageEvent::ResourceDelta {
+        organization_id: scope.organization_id,
+        workspace_id: Some(scope.workspace_id),
+        resource,
+        delta,
+    };
+    assert_eq!(
+        *sink.records.lock().unwrap(),
+        [
+            (resource(UsageResource::Workspace, -1), true),
+            (resource(UsageResource::Agent, -2), true),
+            (
+                UsageEvent::StorageDelta {
+                    scope,
+                    pool: StoragePool::SpaceFiles,
+                    used: -13,
+                    reserved: -3
+                },
+                true
+            ),
+            (
+                UsageEvent::StorageDelta {
+                    scope,
+                    pool: StoragePool::ChatFiles,
+                    used: -29,
+                    reserved: -5
+                },
+                true
+            ),
+        ]
+    );
+    sink.records.lock().unwrap().clear();
+
+    let mut tx = f.auth.begin().await.unwrap();
+    authority
+        .set_workspace_lifecycle(&mut tx, f.caller, scope, WorkspaceLifecycle::Delete)
+        .await
+        .unwrap()
+        .commit(tx, authority)
+        .await
+        .unwrap();
+    assert!(sink.records.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn managed_fleet_effects_are_explicit_and_meter_only_settled_transactions() {
+    use owlspace_server::{
+        UsageEvent, UsageResource,
+        auth::ManagedMachineRegistration,
+        automation::{
+            Caller,
+            calendar::Timing,
+            schedules::{ScheduleFields, Schedules},
+        },
+    };
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let sink = CheckingSink {
+        pool: pool.clone(),
+        records: std::sync::Arc::default(),
+    };
+    let f = fixture_from_builder(planned_server(url).with_usage_sink(sink.clone()), &pool).await;
+    {
+        let mut rows = sink.records.lock().unwrap();
+        assert!(matches!(rows.as_slice(), [
+            (UsageEvent::ResourceDelta { organization_id, resource: UsageResource::Seat, delta: 1, .. }, 0),
+            (UsageEvent::ResourceDelta { workspace_id: Some(workspace_id), resource: UsageResource::Workspace, delta: 1, .. }, 0)
+        ] if *organization_id == f.scope.organization_id && *workspace_id == f.scope.workspace_id));
+        rows.clear();
+    }
+    confirm(&f.app, &f.owner).await;
+    let managed = ManagedMachineRegistration {
+        organization_id: f.scope.organization_id,
+        machine_id: Uuid::new_v4(),
+        installation_id: Uuid::new_v4(),
+        name: "Managed".into(),
+        workspace_ids: Vec::new(),
+    };
+    let mut tx = f.auth.begin().await.unwrap();
+    let rollback = f
+        .auth
+        .register_managed_machine(&mut tx, f.caller, &managed)
+        .await
+        .unwrap();
+    tx.rollback().await.unwrap();
+    assert!(sink.records.lock().unwrap().is_empty());
+    // Discard the effects from the rolled-back transaction.
+    drop(rollback);
+    let mut tx = f.auth.begin().await.unwrap();
+    let (machine, effects) = f
+        .auth
+        .register_managed_machine(&mut tx, f.caller, &managed)
+        .await
+        .unwrap();
+    assert!(sink.records.lock().unwrap().is_empty());
+    tx.commit().await.unwrap();
+    effects.publish(&f.auth).await;
+    let mut tx = f.auth.begin().await.unwrap();
+    assert!(
+        f.auth
+            .attach_managed_machine(&mut tx, f.caller, f.scope, managed.machine_id)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    tx.commit().await.unwrap();
+    let agent = ManagedAgentRegistration {
+        scope: f.scope,
+        machine_id: managed.machine_id,
+        agent: AgentRegistrationRequest {
+            agent_id: Uuid::new_v4(),
+            name: "Agent".into(),
+            permissions: vec![AgentPermission::Read],
+        },
+        delivery_purposes: vec![DeliveryPurpose::Work, DeliveryPurpose::Automation],
+    };
+    let mut tx = f.auth.begin().await.unwrap();
+    let (issued, effects) = f
+        .auth
+        .register_managed_agent(&mut tx, f.caller, &agent)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    effects.publish(&f.auth).await;
+
+    let enrollment = issue(&f, "local_daemon", &[], None).await;
+    expect(
+        redeem(
+            &f.app,
+            redemption(
+                f.scope,
+                text(&enrollment, "code"),
+                Uuid::new_v4(),
+                Uuid::new_v4(),
+            ),
+        )
+        .await,
+        S::CONFLICT,
+    )
+    .await;
+    assert!(
+        matches!(&sink.records.lock().unwrap()[2], (UsageEvent::QuotaRejected { quota, .. }, 1) if quota.metric == "max_machines")
+    );
+    Schedules::new(&f.auth)
+        .create(
+            f.scope,
+            Caller::Human(f.caller),
+            &ScheduleFields {
+                name: "test usage after firing".into(),
+                timing: Timing::Once {
+                    once_at: OffsetDateTime::UNIX_EPOCH,
+                },
+                timezone: "UTC".into(),
+                prompt: "Record run".into(),
+                board_id: None,
+                card_id: None,
+                target_agent_ids: vec![issued.agent_id],
+                failure_limit: 5,
+            },
+            "usage-after-firing",
+        )
+        .await
+        .unwrap();
+    expect(
+        transport(
+            &f.app,
+            Method::POST,
+            "/internal/v1/jobs/tick",
+            json!({}),
+            Some(MAINTENANCE_KEY),
+        )
+        .await,
+        S::OK,
+    )
+    .await;
+    assert!(matches!(
+        sink.records.lock().unwrap()[3].0,
+        UsageEvent::ScheduleRun { .. }
+    ));
+    let mut tx = f.auth.begin().await.unwrap();
+    let effects = f
+        .auth
+        .disable_agent(
+            &mut tx,
+            f.caller,
+            f.scope,
+            managed.machine_id,
+            issued.agent_id,
+        )
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    effects.publish(&f.auth).await;
+
+    let replacement = ManagedAgentRegistration {
+        agent: AgentRegistrationRequest {
+            agent_id: Uuid::new_v4(),
+            ..agent.agent
+        },
+        ..agent
+    };
+    let mut tx = f.auth.begin().await.unwrap();
+    let (_, effects) = f
+        .auth
+        .register_managed_agent(&mut tx, f.caller, &replacement)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    effects.publish(&f.auth).await;
+    let path = binding(f.scope, managed.machine_id);
+    for _ in 0..2 {
+        expect(
+            call(&f.app, Method::DELETE, &path, Value::Null, Some(&f.owner)).await,
+            S::NO_CONTENT,
+        )
+        .await;
+    }
+
+    let mut tx = f.auth.begin().await.unwrap();
+    let effects = f
+        .auth
+        .disable_managed_machine(
+            &mut tx,
+            f.caller,
+            f.scope.organization_id,
+            managed.machine_id,
+        )
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    effects.publish(&f.auth).await;
+    expect(
+        transport(
+            &f.app,
+            Method::GET,
+            &format!("{M}/bindings"),
+            Value::Null,
+            Some(&machine.credential),
+        )
+        .await,
+        S::UNAUTHORIZED,
+    )
+    .await;
+    let rows = sink.records.lock().unwrap();
+    assert!(matches!(
+        rows[0],
+        (
+            UsageEvent::ResourceDelta {
+                resource: UsageResource::Machine,
+                delta: 1,
+                ..
+            },
+            1
+        )
+    ));
+    assert!(matches!(
+        rows[1],
+        (
+            UsageEvent::ResourceDelta {
+                resource: UsageResource::Agent,
+                delta: 1,
+                ..
+            },
+            1
+        )
+    ));
+    assert!(matches!(
+        rows[4],
+        (
+            UsageEvent::ResourceDelta {
+                resource: UsageResource::Agent,
+                delta: -1,
+                ..
+            },
+            1
+        )
+    ));
+    assert!(matches!(
+        rows[6],
+        (
+            UsageEvent::ResourceDelta {
+                resource: UsageResource::Agent,
+                delta: -1,
+                ..
+            },
+            1
+        )
+    ));
+    assert_eq!(rows.len(), 8);
+    assert!(matches!(
+        rows[7],
+        (
+            UsageEvent::ResourceDelta {
+                resource: UsageResource::Machine,
+                delta: -1,
+                ..
+            },
+            0
+        )
+    ));
 }

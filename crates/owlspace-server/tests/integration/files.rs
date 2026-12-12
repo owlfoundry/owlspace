@@ -561,7 +561,8 @@ async fn permanent_versions_are_immutable_billed_and_replayable_until_tombstoned
         Err(FileError::Quota {
             limit: "space_files_organization_bytes",
             max: 13,
-            current: None
+            current: None,
+            ..
         })
     ));
     let cancellable = reserve(files, caller, other, "cancel", 0, "cancel", b"1111").await;
@@ -926,15 +927,22 @@ impl ChatOwner for Discussion {
             Ok(usize::try_from(count).unwrap())
         })
     }
-    fn live<'a>(
+    fn fifo_page<'a>(
         &'a self,
         db: &'a mut PgConnection,
-        scope: WorkspaceScope,
-        _actor: FileActor,
-    ) -> FileFuture<'a, Vec<ChatFile>> {
+        org: Uuid,
+        after: Option<(OffsetDateTime, Uuid, Uuid)>,
+        limit: i64,
+    ) -> FileFuture<'a, Vec<owlspace_server::files::chat::ChatVictim>> {
         Box::pin(async move {
-            Ok(sqlx::query_as::<_, AttachmentRow>("SELECT * FROM fixture_attachments WHERE (organization_id, workspace_id) = ($1,$2) AND removed_at IS NULL")
-                .bind(scope.organization_id).bind(scope.workspace_id).fetch_all(db).await?.into_iter().map(ChatFile::from).collect())
+            let (at, id, workspace) = after.map_or((None, None, None), |(at, id, workspace)| {
+                (Some(at), Some(id), Some(workspace))
+            });
+            Ok(sqlx::query_as("SELECT workspace_id, attachment_id AS id, created_at, size_bytes
+                FROM fixture_attachments WHERE organization_id = $1 AND removed_at IS NULL
+                AND ($2::timestamptz IS NULL OR (created_at, attachment_id, workspace_id) > ($2, $3, $4))
+                ORDER BY created_at, attachment_id, workspace_id LIMIT $5")
+                .bind(org).bind(at).bind(id).bind(workspace).bind(limit).fetch_all(db).await?)
         })
     }
     fn tombstone<'a>(
@@ -943,13 +951,12 @@ impl ChatOwner for Discussion {
         scope: WorkspaceScope,
         ids: &'a [Uuid],
         at: OffsetDateTime,
-    ) -> FileFuture<'a, ()> {
+    ) -> FileFuture<'a, Vec<owlspace_server::files::chat::ChatTombstone>> {
         Box::pin(async move {
-            sqlx::query("WITH locked AS (SELECT attachment_id FROM fixture_attachments WHERE (organization_id, workspace_id) = ($1,$2)
-                  AND attachment_id = ANY($3) ORDER BY attachment_id FOR UPDATE)
-                UPDATE fixture_attachments SET removed_at = $4 WHERE attachment_id IN (SELECT attachment_id FROM locked)")
-                .bind(scope.organization_id).bind(scope.workspace_id).bind(ids).bind(at).execute(db).await?;
-            Ok(())
+            Ok(sqlx::query_as("UPDATE fixture_attachments SET removed_at = $4
+                WHERE (organization_id, workspace_id) = ($1,$2) AND attachment_id = ANY($3) AND removed_at IS NULL
+                RETURNING storage_key, size_bytes")
+                .bind(scope.organization_id).bind(scope.workspace_id).bind(ids).bind(at).fetch_all(db).await?)
         })
     }
     fn attach<'a>(
@@ -1315,7 +1322,8 @@ async fn chat_rejects_batch_and_churn_limits_before_eviction_without_leaking_hid
         Err(FileError::Quota {
             limit: "chat_files_pool_bytes",
             max: 11,
-            current: None
+            current: None,
+            ..
         })
     ));
     let churn = local_service(
@@ -1591,8 +1599,10 @@ async fn soft_deleted_workspace_reclaims_org_quota_and_collects_all_payloads() {
     f.authority
         .set_workspace_lifecycle(&mut tx, stepped_up, other, WorkspaceLifecycle::Delete)
         .await
+        .unwrap()
+        .commit(tx, &f.authority)
+        .await
         .unwrap();
-    tx.commit().await.unwrap();
     let (used, reserved): (i64, i64) = sqlx::query_as("SELECT space_files_bytes, space_files_reserved_bytes FROM workspace_usage WHERE (organization_id, workspace_id) = ($1,$2)")
         .bind(other.organization_id).bind(other.workspace_id).fetch_one(&pool).await.unwrap();
     assert_eq!((used, reserved), (0, 0));
@@ -1618,4 +1628,90 @@ async fn soft_deleted_workspace_reclaims_org_quota_and_collects_all_payloads() {
         );
     }
     assert!(root.path().join(&reused.storage_key).exists());
+}
+
+struct NoFifoScan;
+
+impl ChatOwner for NoFifoScan {
+    fn check_attach<'a>(
+        &'a self,
+        tx: &'a mut sqlx::Transaction<'_, sqlx::Postgres>,
+        scope: WorkspaceScope,
+        actor: FileActor,
+        operation: &'a str,
+    ) -> FileFuture<'a, usize> {
+        Discussion.check_attach(tx, scope, actor, operation)
+    }
+
+    fn attach<'a>(
+        &'a self,
+        tx: &'a mut sqlx::Transaction<'_, sqlx::Postgres>,
+        scope: WorkspaceScope,
+        actor: FileActor,
+        operation: &'a str,
+        files: &'a [ChatFile],
+    ) -> FileFuture<'a, ()> {
+        Discussion.attach(tx, scope, actor, operation, files)
+    }
+
+    fn readable<'a>(
+        &'a self,
+        tx: &'a mut sqlx::Transaction<'_, sqlx::Postgres>,
+        scope: WorkspaceScope,
+        actor: FileActor,
+        id: Uuid,
+    ) -> FileFuture<'a, Option<ChatFile>> {
+        Discussion.readable(tx, scope, actor, id)
+    }
+
+    fn fifo_page<'a>(
+        &'a self,
+        _: &'a mut PgConnection,
+        _: Uuid,
+        _: Option<(OffsetDateTime, Uuid, Uuid)>,
+        _: i64,
+    ) -> FileFuture<'a, Vec<owlspace_server::files::chat::ChatVictim>> {
+        panic!("an upload with capacity must not consult the eviction index")
+    }
+}
+
+#[tokio::test]
+async fn chat_publication_with_available_capacity_skips_every_eviction_page() {
+    let Some((_db, _, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let limits = chat_policy();
+    let fixture = fixture(&pool, limits).await;
+    chat_fixture(&pool).await;
+    let root = tempfile::tempdir().unwrap();
+    let files = local_service(&pool, root.path(), limits);
+    for operation in ["first", "second"] {
+        let stage = reserve_chat(
+            &files,
+            &fixture,
+            root.path(),
+            operation,
+            operation,
+            b"123456",
+        )
+        .await;
+        files
+            .publish_chat_uploads(
+                fixture.caller(),
+                fixture.scope,
+                &NoFifoScan,
+                operation,
+                &[stage.intent_id],
+            )
+            .await
+            .unwrap();
+    }
+    assert_eq!(
+        files
+            .usage(fixture.caller(), fixture.scope)
+            .await
+            .unwrap()
+            .chat_files_bytes,
+        12
+    );
 }

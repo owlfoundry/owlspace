@@ -269,9 +269,9 @@ async fn http_local_comment_upload_edit_download_promote_delete_and_usage() {
         S::OK,
     )
     .await;
-    assert_eq!(usage["space_files_bytes"], bytes.len());
-    assert_eq!(usage["chat_files_bytes"], bytes.len());
-    assert_eq!(usage["chat_files_reserved_bytes"], 0);
+    assert_eq!(usage["space_files"]["used"], bytes.len());
+    assert_eq!(usage["chat_files"]["used"], bytes.len());
+    assert_eq!(usage["chat_files"]["reserved"], 0);
     let second = b"new version of discussion";
     let binding = json!({"comment_id":comment["id"],"revision":comment["revision"]});
     let intent = upload(
@@ -370,7 +370,7 @@ async fn http_local_comment_upload_edit_download_promote_delete_and_usage() {
         S::OK,
     )
     .await;
-    assert_eq!(usage["chat_files_bytes"], 0);
+    assert_eq!(usage["chat_files"]["used"], 0);
     send(
         &f.app,
         pat,
@@ -416,9 +416,9 @@ async fn http_local_comment_upload_edit_download_promote_delete_and_usage() {
         S::OK,
     )
     .await;
-    assert_eq!(usage["chat_files_bytes"], 0);
-    assert_eq!(usage["chat_files_reserved_bytes"], 0);
-    assert_eq!(usage["space_files_bytes"], bytes.len());
+    assert_eq!(usage["chat_files"]["used"], 0);
+    assert_eq!(usage["chat_files"]["reserved"], 0);
+    assert_eq!(usage["space_files"]["used"], bytes.len());
 }
 
 #[tokio::test]
@@ -718,8 +718,8 @@ async fn chat_usage_aggregates_visible_workspaces_without_leaking_actor_quota_cu
         S::OK,
     )
     .await;
-    assert_eq!(workspace["chat_files_bytes"], 5);
-    assert_eq!(workspace["chat_files_reserved_bytes"], 2);
+    assert_eq!(workspace["chat_files"]["used"], 5);
+    assert_eq!(workspace["chat_files"]["reserved"], 2);
     let org = send(
         &f.app,
         owner,
@@ -729,6 +729,6 @@ async fn chat_usage_aggregates_visible_workspaces_without_leaking_actor_quota_cu
         S::OK,
     )
     .await;
-    assert_eq!(org["chat_files_bytes"], 9);
-    assert_eq!(org["chat_files_reserved_bytes"], 5);
+    assert_eq!(org["chat_files"]["used"], 9);
+    assert_eq!(org["chat_files"]["reserved"], 5);
 }

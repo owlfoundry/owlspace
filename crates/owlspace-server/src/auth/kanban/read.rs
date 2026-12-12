@@ -321,7 +321,7 @@ pub(super) async fn comments(ctx: Context) -> Result<Response> {
                     title: link.target_card_title,
                     column_category: category_dto(link.target_category),
                     board_id: link.target_board_id,
-                    archived: false,
+                    archived: link.target_archived,
                     sources: Vec::new(),
                 })
                 .sources

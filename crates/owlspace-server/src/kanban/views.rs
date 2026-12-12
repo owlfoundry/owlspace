@@ -91,6 +91,11 @@ impl Kanban<'_> {
         change: ViewChange,
     ) -> Result<DefinitionMutation<SavedView>> {
         let mut tx = self.auth.begin().await?;
+        let replay_ttl = self
+            .auth
+            .authority()
+            .workspace_replay_ttl(&mut tx, scope)
+            .await?;
         // A Browser reader can mutate their own personal views. Machine writers
         // can operate on shared views without a read grant.
         let browser = matches!(caller, Caller::Session(_));
@@ -166,12 +171,17 @@ impl Kanban<'_> {
         };
         let read = browser || self.can_read(&mut tx, scope, caller).await?;
         let (id, revision) = (row.id, row.revision);
-        if row.owner_account_id.is_none() {
-            let mut op = self.operation(&mut tx, scope, actor);
+        let replay = if row.owner_account_id.is_none() {
+            let mut op = self
+                .operation(&mut tx, scope, actor)
+                .with_replay_ttl(replay_ttl);
             op.view_event("saved_view", event, id, row.board_id, revision);
-            op.flush(self.observer).await?;
-        }
+            op.flush(self.observer).await?.1
+        } else {
+            crate::events::ReplayEffects::default()
+        };
         tx.commit().await?;
+        replay.committed(scope);
         Ok(DefinitionMutation::new(read, row, id, revision))
     }
 
@@ -223,6 +233,11 @@ impl Kanban<'_> {
             return Err(AuthorityError::Denied.into());
         }
         let mut tx = self.auth.begin().await?;
+        let replay_ttl = self
+            .auth
+            .authority()
+            .workspace_replay_ttl(&mut tx, scope)
+            .await?;
         let action = match owner {
             DefaultOwner::Personal => WorkspaceAction::Read,
             DefaultOwner::Workspace => WorkspaceAction::ManagePolicy,
@@ -250,6 +265,7 @@ impl Kanban<'_> {
                 current: current_id,
             });
         }
+        let mut replay = crate::events::ReplayEffects::default();
         if target != current_id {
             let (id, revision, event) = if let Some(id) = target {
                 let view = visible_view(&mut tx, scope, id, account).await?;
@@ -277,12 +293,15 @@ impl Kanban<'_> {
                 (id, revision, "saved_view_default.cleared")
             };
             if matches!(owner, DefaultOwner::Workspace) {
-                let mut op = self.operation(&mut tx, scope, actor);
+                let mut op = self
+                    .operation(&mut tx, scope, actor)
+                    .with_replay_ttl(replay_ttl);
                 op.view_event("saved_view_default", event, id, board, revision);
-                op.flush(self.observer).await?;
+                replay = op.flush(self.observer).await?.1;
             }
         }
         tx.commit().await?;
+        replay.committed(scope);
         Ok(())
     }
 

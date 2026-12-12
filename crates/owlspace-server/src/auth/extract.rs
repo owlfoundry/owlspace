@@ -35,10 +35,7 @@ impl<S: Send + Sync, T: DeserializeOwned> FromRequestParts<S> for ApiQuery<T> {
 pub(super) fn invalid_request(status: StatusCode, message: String) -> Response {
     (
         status,
-        Json(AuthFailure {
-            code: "invalid_request".into(),
-            message: Some(message),
-        }),
+        Json(AuthFailure::new("invalid_request", Some(message))),
     )
         .into_response()
 }

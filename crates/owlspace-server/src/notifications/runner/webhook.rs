@@ -94,7 +94,7 @@ impl WebhookRunner {
                     .post(attempt.url, headers, attempt.raw_body)
                     .await;
                 let (state, code, retry) = super::http_outcome(status, attempt.count);
-                sqlx::query("UPDATE notification_deliveries SET state = $5, attempt_token = NULL,
+                let settled = sqlx::query("UPDATE notification_deliveries SET state = $5, attempt_token = NULL,
                             lease_until = NULL, retry_at = clock_timestamp() + make_interval(secs => $7::int),
                             finished_at = CASE WHEN $7 IS NULL THEN clock_timestamp() END,
                             outcome_code = NULLIF($6, ''), last_http_status = $8
@@ -103,7 +103,19 @@ impl WebhookRunner {
                         .bind(candidate.organization_id).bind(candidate.workspace_id).bind(candidate.id)
                         .bind(attempt.token).bind(state).bind(code).bind(retry)
                         .bind(status.map(|status: StatusCode| status.as_u16().cast_signed()))
-                        .execute(pool).await?;
+                        .execute(pool).await;
+                auth.publish_usage(crate::UsageEvent::Delivery {
+                    scope: WorkspaceScope {
+                        organization_id: candidate.organization_id,
+                        workspace_id: candidate.workspace_id,
+                    },
+                    kind: crate::UsageDelivery::Webhook {
+                        token: attempt.token,
+                    },
+                    delivery_id: candidate.id,
+                })
+                .await;
+                settled?;
                 Ok(1)
             }
         }

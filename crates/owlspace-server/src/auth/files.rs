@@ -13,9 +13,10 @@ use axum::{
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use futures_util::TryStreamExt as _;
 use owlspace_types::files::{
-    CreateSpaceFileUpload, FileUsageLimits, FileUsageResponse, SpaceFileConflict, SpaceFileDetails,
-    SpaceFileDownload, SpaceFilePath, SpaceFileUploadIntent, SpaceFileUploadTarget,
-    SpaceFileVersion, SpaceFilesResponse,
+    ChatFileUsage, CreateSpaceFileUpload, FileUsageResponse, OrganizationUsageResponse,
+    ResourceUsage, SpaceFileConflict, SpaceFileDetails, SpaceFileDownload, SpaceFilePath,
+    SpaceFileUploadIntent, SpaceFileUploadTarget, SpaceFileVersion, SpaceFilesResponse,
+    StorageUsage, WorkspaceUsageResponse,
 };
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use ring::hmac;
@@ -30,7 +31,7 @@ use super::{
     fleet::{agents::AGENT_PREFIX, http::bearer},
 };
 use crate::{
-    authority::{OrgAction, WorkspaceAction, WorkspaceScope},
+    authority::{AuthorityLimits, OrgAction, WorkspaceAction, WorkspaceScope},
     config::SecretValue,
     files::{
         self, FileCaller, FileError, FileLimits, PathLookup, SpaceFiles, SpacePath, SpaceVersion,
@@ -483,7 +484,7 @@ async fn workspace_usage(
     State(auth): State<AuthService>,
     cred: Credential,
     Path(path): Path<ScopePath>,
-) -> Result<Json<FileUsageResponse>> {
+) -> Result<Json<WorkspaceUsageResponse>> {
     let scope = path.scope();
     let mut tx = auth.begin_read().await?;
     let (_, actor) = cred
@@ -492,6 +493,8 @@ async fn workspace_usage(
         .await?;
     let mut usage = files::workspace_usage(&mut tx, scope).await?;
     let limits = auth.authority.file_limits(&mut tx, path.org).await?;
+    let authority = auth.authority.limits(&mut tx, path.org).await?;
+    let automation = auth.authority.automation_limits(&mut tx, scope).await?;
     (usage.chat_files_bytes, usage.chat_files_reserved_bytes) =
         crate::kanban::attachments::visible_chat_usage(
             &mut tx,
@@ -502,15 +505,42 @@ async fn workspace_usage(
             limits.chat_retention,
         )
         .await?;
+    let (machines, agents): (i64, i64) = sqlx::query_as("SELECT (SELECT count(*) FROM workspace_machines b
+        JOIN machines m ON (m.organization_id, m.id) = (b.organization_id, b.machine_id)
+        JOIN machine_credentials c ON (c.organization_id, c.machine_id, c.credential_version) = (m.organization_id, m.id, m.credential_version)
+        WHERE (b.organization_id, b.workspace_id) = ($1, $2) AND b.detached_at IS NULL AND c.revoked_at IS NULL),
+        (SELECT count(*) FROM agents WHERE (organization_id, workspace_id) = ($1, $2) AND removed_at IS NULL)")
+        .bind(scope.organization_id).bind(scope.workspace_id).fetch_one(&mut *tx).await?;
+    let (schedules, event_triggers) =
+        automation_usage(&mut tx, scope.organization_id, Some(scope.workspace_id)).await?;
     tx.commit().await?;
-    Ok(Json(usage_dto(usage, limits)))
+    Ok(Json(WorkspaceUsageResponse {
+        files: usage_dto(
+            usage,
+            limits,
+            &authority,
+            limits.space_files_workspace_bytes,
+        ),
+        machines,
+        agents,
+        schedules: ResourceUsage {
+            used: schedules,
+            limit: automation.max_active_schedules.map(i64::from),
+        },
+        event_triggers: ResourceUsage {
+            used: event_triggers,
+            limit: automation.max_active_event_triggers.map(i64::from),
+        },
+        min_schedule_interval_seconds: automation.min_schedule_interval_seconds,
+        automation_run_retention_days: automation.automation_run_retention_days,
+    }))
 }
 
 async fn organization_usage(
     State(auth): State<AuthService>,
     session: VerifiedSession,
     Path(org): Path<Uuid>,
-) -> Result<Json<FileUsageResponse>> {
+) -> Result<Json<OrganizationUsageResponse>> {
     let mut tx = auth.begin_read().await?;
     let caller = auth.recheck_caller(&mut tx, &session, None).await?;
     auth.authority
@@ -518,6 +548,7 @@ async fn organization_usage(
         .organization(&mut tx, caller, org, OrgAction::ReadUsage)
         .await?;
     let limits = auth.authority.file_limits(&mut tx, org).await?;
+    let authority = auth.authority.limits(&mut tx, org).await?;
     let usage = files::organization_usage(
         &mut tx,
         auth.authority.authorizer(),
@@ -526,8 +557,57 @@ async fn organization_usage(
         limits.chat_retention,
     )
     .await?;
+    let (seats, workspaces): (i64, i64) = sqlx::query_as("SELECT
+        (SELECT count(*) FROM organization_members WHERE organization_id = $1 AND active AND role <> 'viewer'),
+        (SELECT count(*) FROM workspaces WHERE organization_id = $1 AND status <> 'deleted')")
+        .bind(org).fetch_one(&mut *tx).await?;
+    let machines = crate::authority::active_machines(&mut tx, org)
+        .await
+        .map_err(AuthError::from)?;
+    let agents = crate::authority::active_agents(&mut tx, org)
+        .await
+        .map_err(AuthError::from)?;
+    let (schedules, event_triggers) = automation_usage(&mut tx, org, None).await?;
     tx.commit().await?;
-    Ok(Json(usage_dto(usage, limits)))
+    Ok(Json(OrganizationUsageResponse {
+        files: usage_dto(
+            usage,
+            limits,
+            &authority,
+            limits.space_files_organization_bytes,
+        ),
+        seats: ResourceUsage {
+            used: seats,
+            limit: authority.billable_seats,
+        },
+        workspaces: ResourceUsage {
+            used: workspaces,
+            limit: authority.workspaces,
+        },
+        machines: ResourceUsage {
+            used: machines,
+            limit: authority.max_machines,
+        },
+        agents: ResourceUsage {
+            used: agents,
+            limit: authority.max_agents,
+        },
+        schedules,
+        event_triggers,
+    }))
+}
+
+async fn automation_usage(
+    db: &mut sqlx::PgConnection,
+    org: Uuid,
+    workspace: Option<Uuid>,
+) -> Result<(i64, i64)> {
+    Ok(sqlx::query_as("SELECT
+        (SELECT count(*) FROM schedules s JOIN workspaces w ON (w.organization_id, w.id) = (s.organization_id, s.workspace_id)
+         WHERE s.organization_id = $1 AND ($2::uuid IS NULL OR s.workspace_id = $2) AND s.state = 'active' AND w.status <> 'deleted'),
+        (SELECT count(*) FROM event_triggers t JOIN workspaces w ON (w.organization_id, w.id) = (t.organization_id, t.workspace_id)
+         WHERE t.organization_id = $1 AND ($2::uuid IS NULL OR t.workspace_id = $2) AND t.state = 'active' AND w.status <> 'deleted')")
+        .bind(org).bind(workspace).fetch_one(db).await?)
 }
 
 async fn download(
@@ -579,14 +659,21 @@ pub(crate) async fn space_download(
             preview: None,
         },
     )?;
-    signer.response(
+    let download = signer.response(
         target,
         scope,
         version.version_id,
         disposition,
         now,
         DOWNLOAD_TTL,
-    )
+    )?;
+    auth.publish_usage(crate::UsageEvent::Egress {
+        scope,
+        pool: crate::StoragePool::SpaceFiles,
+        bytes: version.size_bytes,
+    })
+    .await;
+    Ok(download)
 }
 
 pub(crate) fn attachment(path: &str) -> String {
@@ -747,24 +834,30 @@ pub(crate) fn version_dto(version: SpaceVersion) -> SpaceFileVersion {
     }
 }
 
-const fn usage_dto(usage: WorkspaceUsage, limits: FileLimits) -> FileUsageResponse {
+fn usage_dto(
+    usage: WorkspaceUsage,
+    limits: FileLimits,
+    authority: &AuthorityLimits,
+    space_limit: Option<i64>,
+) -> FileUsageResponse {
     FileUsageResponse {
-        space_files_bytes: usage.space_files_bytes,
-        space_files_reserved_bytes: usage.space_files_reserved_bytes,
-        chat_files_bytes: usage.chat_files_bytes,
-        chat_files_reserved_bytes: usage.chat_files_reserved_bytes,
-        limits: FileUsageLimits {
-            space_files_workspace_bytes: limits.space_files_workspace_bytes,
-            space_files_organization_bytes: limits.space_files_organization_bytes,
+        space_files: StorageUsage {
+            used: usage.space_files_bytes,
+            reserved: usage.space_files_reserved_bytes,
+            limit: space_limit,
             max_file_size_bytes: limits.max_file_size_bytes,
-            chat_files_pool_bytes: limits.chat_files_pool_bytes,
-            max_chat_file_size_bytes: limits.max_chat_file_size_bytes,
-            chat_attachment_cap: limits.chat_attachment_cap,
-            chat_retention_seconds: match limits.chat_retention {
-                Some(duration) => Some(duration.whole_seconds()),
-                None => None,
-            },
         },
+        chat_files: ChatFileUsage {
+            used: usage.chat_files_bytes,
+            reserved: usage.chat_files_reserved_bytes,
+            limit: limits.chat_files_pool_bytes,
+            max_file_size_bytes: limits.max_chat_file_size_bytes,
+            attachment_cap: limits.chat_attachment_cap,
+            retention_seconds: limits.chat_retention.map(time::Duration::whole_seconds),
+        },
+        replay_retention_days: authority.replay_retention_days,
+        audit_retention_days: authority.audit_retention_days,
+        manage_url: authority.manage_url.clone(),
     }
 }
 
@@ -781,20 +874,8 @@ impl IntoResponse for FileError {
                 current_revision: current,
             },
             Self::ChatThreadEpoch { current } => return super::channels::epoch_conflict(current),
-            Self::Quota {
-                limit,
-                max,
-                current,
-            } => {
-                return super::error_with_details(
-                    StatusCode::CONFLICT,
-                    SpaceFileConflict::QuotaExceeded {
-                        scope: files::quota_scope(limit).to_owned(),
-                        metric: limit.to_owned(),
-                        current,
-                        limit: max,
-                    },
-                );
+            quota @ Self::Quota { .. } => {
+                return super::quota_response(quota.quota_details().expect("quota details"));
             }
             Self::IntentUnavailable => SpaceFileConflict::IntentUnavailable,
             Self::OperationConflict => SpaceFileConflict::OperationConflict,

@@ -654,8 +654,9 @@ pub(crate) async fn auto_archive_card(
     scope: WorkspaceScope,
     id: Uuid,
     authorizer: Authorizer,
-) -> Result<bool> {
-    let mut op = Operation::new(tx, scope, Actor::SYSTEM, authorizer);
+    replay_ttl: time::Duration,
+) -> Result<Option<crate::events::ReplayEffects>> {
+    let mut op = Operation::new(tx, scope, Actor::SYSTEM, authorizer).with_replay_ttl(replay_ttl);
     op.lock_resources(&[], &[id]).await?;
     let eligible = auto_archive_predicate();
     let Some((completed_at, threshold_days)) = sqlx::query_as(AssertSqlSafe(format!(
@@ -663,7 +664,7 @@ pub(crate) async fn auto_archive_card(
          WHERE (c.organization_id,c.workspace_id,c.id)=($1,$2,$3) AND {eligible}"
     )))
         .bind(scope.organization_id).bind(scope.workspace_id).bind(id).fetch_optional(&mut **op.tx).await?
-    else { return Ok(false) };
+    else { return Ok(None) };
     let mut card = op.card(id).await?;
     op.archive_card(
         &mut card,
@@ -673,8 +674,7 @@ pub(crate) async fn auto_archive_card(
         },
     )
     .await?;
-    op.flush(Some(&crate::dispatch::PRODUCTION)).await?;
-    Ok(true)
+    Ok(Some(op.flush(Some(&crate::dispatch::PRODUCTION)).await?.1))
 }
 
 fn check_title(title: &str) -> Result<()> {

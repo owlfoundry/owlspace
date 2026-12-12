@@ -70,19 +70,9 @@ impl IntoResponse for AutomationError {
                 }),
             )
                 .into_response(),
-            Self::QuotaExceeded {
-                metric,
-                limit,
-                current,
-            } => crate::auth::error_with_details(
-                StatusCode::CONFLICT,
-                dto::AutomationConflict::QuotaExceeded {
-                    scope: "workspace".into(),
-                    metric: metric.into(),
-                    limit: i64::from(limit),
-                    current: Some(current),
-                },
-            ),
+            quota @ Self::QuotaExceeded { .. } => {
+                crate::auth::quota_response(quota.quota_details().expect("quota details"))
+            }
             Self::Invalid(_) | Self::Calendar(_) => {
                 super::invalid_request(StatusCode::BAD_REQUEST, self.to_string())
             }

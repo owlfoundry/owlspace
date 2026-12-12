@@ -280,8 +280,15 @@ async fn assert_baseline(pool: &PgPool) {
             .fetch_all(pool)
             .await
             .unwrap();
-    assert_eq!(versions.first(), Some(&baseline_version()));
-    assert_eq!(versions.len(), CORE_MIGRATOR.iter().count());
+    assert_eq!(
+        versions,
+        [
+            20_261_212_000_001,
+            20_261_212_000_002,
+            20_261_212_000_003,
+            20_261_212_000_004
+        ]
+    );
     migrations::verify(pool).await.unwrap();
 }
 
@@ -458,28 +465,17 @@ async fn json_body(response: axum::response::Response) -> Value {
 }
 
 #[tokio::test]
-async fn remote_mcp_oauth_migration_appends_to_deployed_history() {
-    const OAUTH_VERSION: i64 = 20_261_211_120_000;
+async fn core_v1_identity_includes_remote_mcp_oauth_tables() {
     let Some((_db, url, pool)) = postgres_empty().await else {
         return;
     };
-    let previous: Vec<_> = CORE_MIGRATOR
-        .iter()
-        .filter(|migration| migration.version < OAUTH_VERSION)
-        .cloned()
-        .collect();
-    assert_eq!(previous.len(), 10);
-    Migrator::with_migrations(previous)
-        .run(&pool)
-        .await
-        .unwrap();
     let before: Option<String> = sqlx::query_scalar("SELECT to_regclass('oauth_grants')::text")
         .fetch_one(&pool)
         .await
         .unwrap();
     assert_eq!(before, None);
     migrations::apply(&inline(&url)).await.unwrap();
-    migrations::verify(&pool).await.unwrap();
+    assert_baseline(&pool).await;
     for table in [
         "oauth_clients",
         "oauth_grants",

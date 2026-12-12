@@ -202,21 +202,13 @@ fn identifier(text: &str) -> Result<Uuid, ErrorData> {
 pub(super) fn card_ref(text: &str) -> Result<kanban::links::CardReference, ErrorData> {
     parse_card_id(text.strip_prefix('#').unwrap_or(text)).map_err(failure)
 }
-pub(super) fn kanban_caller(caller: &McpCaller) -> kanban::Caller<'_> {
+pub(super) fn workspace_caller(caller: &McpCaller) -> crate::auth::Caller<'_> {
     if caller.is_agent {
-        kanban::Caller::Agent(caller.token.expose())
+        crate::auth::Caller::Agent(caller.token.expose())
     } else {
-        kanban::Caller::Delegated(caller.token.expose(), BearerSurface::Mcp)
+        crate::auth::Caller::Delegated(caller.token.expose(), BearerSurface::Mcp)
     }
 }
-pub(super) fn channel_caller(caller: &McpCaller) -> channels::Caller<'_> {
-    if caller.is_agent {
-        channels::Caller::Agent(caller.token.expose())
-    } else {
-        channels::Caller::Delegated(caller.token.expose(), BearerSurface::Mcp)
-    }
-}
-
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Workspaces {
@@ -637,7 +629,7 @@ impl Server {
                     .map_err(failure)?;
                 let channels = channels::Channels::new(&self.auth);
                 let visibility = channels
-                    .mcp_visibility(&mut tx, scope, channel_caller(caller))
+                    .mcp_visibility(&mut tx, scope, workspace_caller(caller))
                     .await
                     .map_err(failure)?;
                 let binding = self
@@ -651,7 +643,7 @@ impl Server {
                     .await?;
                 let after = self.position(&binding, args.cursor.as_deref())?;
                 let rows = channels
-                    .mcp_list(&mut tx, scope, channel_caller(caller), after, limit + 1)
+                    .mcp_list(&mut tx, scope, workspace_caller(caller), after, limit + 1)
                     .await
                     .map_err(failure)?;
                 tx.commit().await.map_err(database)?;
@@ -687,7 +679,7 @@ impl Server {
                     .mcp_history(
                         &mut tx,
                         scope,
-                        channel_caller(caller),
+                        workspace_caller(caller),
                         args.channel_id,
                         after,
                         limit + 1,
@@ -788,7 +780,7 @@ impl Server {
             &self.auth,
             &mut tx,
             scope,
-            kanban_caller(caller),
+            workspace_caller(caller),
             card_ref(reference)?,
             true,
             true,
@@ -922,7 +914,12 @@ impl Server {
             }
             ["channels", channel, "instructions"] => {
                 let channel = channels::Channels::new(&self.auth)
-                    .mcp_channel(&mut tx, scope, channel_caller(caller), identifier(channel)?)
+                    .mcp_channel(
+                        &mut tx,
+                        scope,
+                        workspace_caller(caller),
+                        identifier(channel)?,
+                    )
                     .await
                     .map_err(failure)?;
                 (channel.instructions, "text/plain")

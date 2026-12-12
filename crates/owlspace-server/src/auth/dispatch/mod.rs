@@ -86,14 +86,7 @@ pub(super) fn resume_key(headers: &HeaderMap) -> Result<String, AuthError> {
 }
 
 fn error(status: StatusCode, code: &str, message: Option<String>) -> Response {
-    (
-        status,
-        Json(AuthFailure {
-            code: code.to_owned(),
-            message,
-        }),
-    )
-        .into_response()
+    (status, Json(AuthFailure::new(code, message))).into_response()
 }
 
 impl IntoResponse for PolicyError {

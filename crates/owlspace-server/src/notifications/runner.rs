@@ -103,7 +103,19 @@ impl PushRunner {
             Claim::Updated => Ok(1),
             Claim::Send(attempt) => {
                 let outcome = self.send(&candidate, &attempt).await;
-                settle(pool, &candidate, &attempt, outcome).await?;
+                let settled = settle(pool, &candidate, &attempt, outcome).await;
+                auth.publish_usage(crate::UsageEvent::Delivery {
+                    scope: WorkspaceScope {
+                        organization_id: candidate.organization_id,
+                        workspace_id: candidate.workspace_id,
+                    },
+                    kind: crate::UsageDelivery::WebPush {
+                        token: attempt.token,
+                    },
+                    delivery_id: candidate.id,
+                })
+                .await;
+                settled?;
                 Ok(1)
             }
         }

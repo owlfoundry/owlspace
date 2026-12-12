@@ -1309,8 +1309,10 @@ async fn oauth_refresh_keeps_archived_read_bindings_and_rejects_archived_write_b
         .authority()
         .set_workspace_lifecycle(&mut tx, f.actor, archive, WorkspaceLifecycle::Archive)
         .await
+        .unwrap()
+        .commit(tx, f.auth.authority())
+        .await
         .unwrap();
-    tx.commit().await.unwrap();
 
     let rotated = expect(
         refresh(&f.app, &client, as_token(&read, "refresh_token"), None).await,
@@ -1644,7 +1646,7 @@ async fn mcp_writes_preserve_structured_authorized_quota_and_suspension_errors()
     assert_eq!(capped["result"]["isError"], true);
     assert_eq!(
         *structured(&capped),
-        json!({"code":"quota_exceeded","scope":"workspace","metric":"max_active_schedules","limit":1,"current":1})
+        json!({"code":"quota_exceeded","scope":"workspace","metric":"max_active_schedules","limit":1,"current":1,"manage_url":"https://example.test/automation"})
     );
     sqlx::query("UPDATE organizations SET name = 'Suspended' WHERE id = $1")
         .bind(f.scope.organization_id)

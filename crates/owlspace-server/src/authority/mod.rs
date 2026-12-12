@@ -15,8 +15,8 @@ pub(crate) use fleet::{
     revoke_agents,
 };
 pub use invites::{InviteBounds, InviteMint, InviteRedemption, MintedInvite};
-pub use membership::{GroupChange, WorkspaceLifecycle};
-use owlspace_types::TenancyMode;
+pub use membership::{GroupChange, WorkspaceLifecycle, WorkspaceLifecycleEffects};
+use owlspace_types::{TenancyMode, auth::QuotaExceeded, fleet::MachineKind};
 use sqlx::{PgConnection, Postgres, Transaction};
 use thiserror::Error;
 use uuid::Uuid;
@@ -34,10 +34,11 @@ pub enum AuthorityError {
     StepUpRequired,
     #[error("organization_suspended")]
     OrganizationSuspended,
-    #[error("billable seat limit reached")]
-    SeatLimit,
-    #[error("workspace limit reached")]
-    WorkspaceLimit,
+    #[error("quota_exceeded: {}", .details.metric)]
+    QuotaExceeded {
+        organization_id: Uuid,
+        details: Box<QuotaExceeded>,
+    },
     #[error("operation is not allowed in this tenancy mode")]
     Tenancy,
     #[error("fixed organization is already initialized")]
@@ -136,10 +137,64 @@ pub(crate) mod records;
 pub type AuthorityFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T>> + Send + 'a>>;
 
 /// Effective Organization limits. `None` means unlimited.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct AuthorityLimits {
     pub billable_seats: Option<i64>,
     pub workspaces: Option<i64>,
+    pub max_machines: Option<i64>,
+    pub max_agents: Option<i64>,
+    pub replay_retention_days: u32,
+    pub audit_retention_days: Option<u32>,
+    pub manage_url: Option<String>,
+}
+
+impl Default for AuthorityLimits {
+    fn default() -> Self {
+        Self {
+            billable_seats: None,
+            workspaces: None,
+            max_machines: None,
+            max_agents: None,
+            replay_retention_days: 30,
+            audit_retention_days: None,
+            manage_url: None,
+        }
+    }
+}
+
+impl AuthorityLimits {
+    pub(crate) fn rejection(
+        &self,
+        organization_id: Uuid,
+        metric: &str,
+        limit: i64,
+        current: Option<i64>,
+    ) -> AuthorityError {
+        AuthorityError::QuotaExceeded {
+            organization_id,
+            details: Box::new(QuotaExceeded {
+                scope: "organization".into(),
+                metric: metric.into(),
+                limit,
+                current,
+                manage_url: self.manage_url.clone(),
+            }),
+        }
+    }
+}
+
+/// Prospective active fleet resource, evaluated before the Workspace lock.
+#[derive(Clone, Copy, Debug)]
+pub enum FleetAddition {
+    Machine {
+        machine_id: Uuid,
+        kind: MachineKind,
+    },
+    Agent {
+        workspace_id: Uuid,
+        agent_id: Uuid,
+        kind: MachineKind,
+    },
 }
 
 /// Effective Workspace automation limits. `None` means no active-count cap.
@@ -188,6 +243,17 @@ pub trait QuotaPolicy: Send + Sync + 'static {
         Box::pin(std::future::ready(Ok(AutomationLimits::default())))
     }
 
+    /// Return the quota-charged count for this prospective addition, or `None` when exempt.
+    /// The default counts all active Machines and Agents, including managed services.
+    fn fleet_quota_count<'a>(
+        &'a self,
+        db: &'a mut PgConnection,
+        org: Uuid,
+        addition: FleetAddition,
+    ) -> AuthorityFuture<'a, Option<i64>> {
+        Box::pin(async move { Ok(Some(fleet_count(db, org, addition).await?)) })
+    }
+
     /// Resolve storage limits before taking Workspace locks.
     fn file_limits<'a>(
         &'a self,
@@ -211,7 +277,7 @@ impl QuotaPolicy for AuthorityLimits {
         _db: &'a mut PgConnection,
         _org: Uuid,
     ) -> AuthorityFuture<'a, AuthorityLimits> {
-        Box::pin(std::future::ready(Ok(*self)))
+        Box::pin(std::future::ready(Ok(self.clone())))
     }
 }
 
@@ -251,6 +317,7 @@ pub trait OrganizationCreated: Send + Sync + 'static {
 pub struct Authority {
     tenancy: TenancyMode,
     quota: Arc<dyn QuotaPolicy>,
+    pub(crate) usage: crate::usage::UsageReporter,
     created: Option<Arc<dyn OrganizationCreated>>,
 }
 
@@ -261,6 +328,7 @@ impl Authority {
         Self {
             tenancy,
             quota: Arc::new(AuthorityLimits::default()),
+            usage: crate::usage::UsageReporter::default(),
             created: None,
         }
     }
@@ -382,8 +450,8 @@ impl Authority {
             hook.created(db, organization).await?;
         }
         let limits = self.write_limits(db, scope.organization_id).await?;
-        check_seat(db, scope.organization_id, limits).await?;
-        check_workspace_limit(db, scope.organization_id, limits).await?;
+        check_seat(db, scope.organization_id, &limits).await?;
+        check_workspace_limit(db, scope.organization_id, &limits).await?;
         membership::put_org_member(db, scope.organization_id, account, OrgRole::Owner).await?;
         create_workspace_rows(db, scope, "default", DefaultAccess::Write, account).await?;
         audit(
@@ -417,7 +485,7 @@ impl Authority {
             .organization(tx, caller, org, OrgAction::ManageWorkspaces)
             .await?;
         let limits = self.write_limits(tx, org).await?;
-        check_workspace_limit(tx, org, limits).await?;
+        check_workspace_limit(tx, org, &limits).await?;
         let scope = WorkspaceScope {
             organization_id: org,
             workspace_id: Uuid::new_v4(),
@@ -461,7 +529,7 @@ impl Authority {
         lock_accounts(tx, &[account]).await?;
         self.lock_org(tx, org).await?;
         let limits = self.write_limits(tx, org).await?;
-        check_seat(tx, org, limits).await?;
+        check_seat(tx, org, &limits).await?;
         put_org_member(tx, org, account, OrgRole::Member).await
     }
 
@@ -481,12 +549,59 @@ impl Authority {
         self.quota.automation_limits(db, scope).await
     }
 
+    /// Resolve the replay retention on the active transaction before locking any Workspace.
+    ///
+    /// # Errors
+    /// Returns a policy error or rejects a nonpositive retention window.
+    pub async fn workspace_replay_ttl(
+        &self,
+        db: &mut PgConnection,
+        scope: WorkspaceScope,
+    ) -> Result<time::Duration> {
+        let ttl = time::Duration::days(i64::from(
+            self.limits(db, scope.organization_id)
+                .await?
+                .replay_retention_days,
+        ));
+        if ttl < time::Duration::microseconds(1) {
+            return Err(AuthorityError::Invalid(
+                "Workspace replay TTL must be positive",
+            ));
+        }
+        Ok(ttl)
+    }
+
     pub(crate) async fn file_limits(
         &self,
         db: &mut PgConnection,
         org: Uuid,
     ) -> Result<crate::files::FileLimits> {
         self.quota.file_limits(db, org).await
+    }
+
+    pub(crate) async fn limits(&self, db: &mut PgConnection, org: Uuid) -> Result<AuthorityLimits> {
+        self.quota.limits(db, org).await
+    }
+
+    pub(crate) async fn check_fleet_addition(
+        &self,
+        db: &mut PgConnection,
+        org: Uuid,
+        addition: FleetAddition,
+    ) -> Result<()> {
+        self.check_write_access(db, org).await?;
+        let limits = self.limits(db, org).await?;
+        let (limit, metric) = match addition {
+            FleetAddition::Machine { .. } => (limits.max_machines, "max_machines"),
+            FleetAddition::Agent { .. } => (limits.max_agents, "max_agents"),
+        };
+        if let Some(limit) = limit
+            && let Some(current) = self.quota.fleet_quota_count(db, org, addition).await?
+            && current >= limit
+        {
+            return Err(limits.rejection(org, metric, limit, None));
+        }
+        Ok(())
     }
 
     async fn write_limits(&self, db: &mut PgConnection, org: Uuid) -> Result<AuthorityLimits> {
@@ -588,12 +703,37 @@ pub(crate) fn visible_workspace_resource(
     )
 }
 
-async fn check_seat(db: &mut PgConnection, org: Uuid, limits: AuthorityLimits) -> Result<()> {
+pub(crate) async fn active_machines(db: &mut PgConnection, org: Uuid) -> Result<i64> {
+    Ok(sqlx::query_scalar("SELECT count(*) FROM machines m
+        WHERE m.organization_id = $1 AND EXISTS (SELECT 1 FROM machine_credentials c
+        WHERE (c.organization_id, c.machine_id, c.credential_version) = (m.organization_id, m.id, m.credential_version)
+        AND c.revoked_at IS NULL)").bind(org).fetch_one(db).await?)
+}
+
+pub(crate) async fn active_agents(db: &mut PgConnection, org: Uuid) -> Result<i64> {
+    Ok(sqlx::query_scalar(
+        "SELECT count(*) FROM agents a JOIN workspaces w
+        ON (w.organization_id, w.id) = (a.organization_id, a.workspace_id)
+        WHERE a.organization_id = $1 AND a.removed_at IS NULL AND w.status <> 'deleted'",
+    )
+    .bind(org)
+    .fetch_one(db)
+    .await?)
+}
+
+async fn fleet_count(db: &mut PgConnection, org: Uuid, addition: FleetAddition) -> Result<i64> {
+    match addition {
+        FleetAddition::Machine { .. } => active_machines(db, org).await,
+        FleetAddition::Agent { .. } => active_agents(db, org).await,
+    }
+}
+
+async fn check_seat(db: &mut PgConnection, org: Uuid, limits: &AuthorityLimits) -> Result<()> {
     if let Some(limit) = limits.billable_seats {
         let count: i64 = sqlx::query_scalar("SELECT count(*) FROM organization_members WHERE organization_id = $1 AND active AND role <> 'viewer'")
             .bind(org).fetch_one(db).await?;
         if count >= limit {
-            return Err(AuthorityError::SeatLimit);
+            return Err(limits.rejection(org, "billable_seats", limit, None));
         }
     }
     Ok(())
@@ -602,7 +742,7 @@ async fn check_seat(db: &mut PgConnection, org: Uuid, limits: AuthorityLimits) -
 async fn check_workspace_limit(
     db: &mut PgConnection,
     org: Uuid,
-    limits: AuthorityLimits,
+    limits: &AuthorityLimits,
 ) -> Result<()> {
     if let Some(limit) = limits.workspaces {
         let count: i64 = sqlx::query_scalar(
@@ -612,7 +752,7 @@ async fn check_workspace_limit(
         .fetch_one(db)
         .await?;
         if count >= limit {
-            return Err(AuthorityError::WorkspaceLimit);
+            return Err(limits.rejection(org, "workspaces", limit, None));
         }
     }
     Ok(())
