@@ -108,12 +108,25 @@ impl DeliveryLedger {
         self.workspaces.values().map(BTreeMap::len).sum()
     }
 
-    pub(super) fn has_pending_recovery(&self) -> bool {
+    pub(crate) fn has_pending_recovery(&self) -> bool {
         self.workspaces
             .values()
             .flat_map(BTreeMap::values)
             .flat_map(|record| record.attempts.values())
             .any(|attempt| !attempt.is_settled() || attempt.pending_outcome().is_some())
+    }
+
+    // Receipt-only attempts can be carried across a restart. Claims and unresolved
+    // outcomes cannot be treated as idle until their durable fence is settled.
+    pub(crate) fn blocks_upgrade(&self) -> bool {
+        self.workspaces
+            .values()
+            .flat_map(BTreeMap::values)
+            .flat_map(|record| record.attempts.values())
+            .any(|attempt| {
+                (!attempt.is_settled() && attempt.fence().is_some())
+                    || attempt.pending_outcome().is_some()
+            })
     }
 
     fn record(&self, key: AttemptKey) -> Option<&DeliveryRecord> {

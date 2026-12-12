@@ -111,3 +111,22 @@ fn fixed_policy_checks_owner_and_inheritable_dacl_without_interpolating_path() {
     assert!(ACL_POLICY.contains("$rule.IdentityReference -ne $sid"));
     assert!(ACL_POLICY.contains("ContainerInherit -bor"));
 }
+
+#[cfg(all(windows, test))]
+#[test]
+fn powershell_acl_creates_protected_directory_and_rejects_unowned_policy() {
+    let scratch = tempfile::tempdir().unwrap();
+    let base = scratch.path().canonicalize().unwrap();
+    let private = base.join("private with spaces");
+    create(&private).unwrap();
+    verify(&private, true).unwrap();
+    let file = private.join("inherits the protected dacl.txt");
+    std::fs::write(&file, "private fixture").unwrap();
+    verify(&file, false).unwrap();
+    let inherited = base.join("unprotected");
+    std::fs::create_dir(&inherited).unwrap();
+    assert!(matches!(
+        verify(&inherited, true),
+        Err(super::StateError::PrivatePermissions)
+    ));
+}

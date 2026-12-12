@@ -3,9 +3,11 @@
 mod automation;
 mod cards;
 mod channels;
+mod daemon_command;
 mod files;
 mod local;
 mod scope;
+mod upgrade;
 
 use std::{
     fs::File,
@@ -96,6 +98,16 @@ enum Command {
     /// Redeem a one-time human Scoped PAT code.
     #[command(subcommand)]
     Auth(local::Auth),
+    /// Run or control the per-user Machine daemon.
+    Daemon(daemon_command::Daemon),
+    /// Check for or install a SHA-256 verified OwlSpace release.
+    Upgrade(upgrade::Upgrade),
+    /// Remove an owned standalone OwlSpace installation.
+    Uninstall {
+        /// Explicitly purge local profile data, keeping project directories and external runtimes.
+        #[arg(long)]
+        purge_data: bool,
+    },
     /// Read the local profile, credentials and daemon status without network requests.
     Status,
     /// Diagnose local readiness; probe Core only when requested.
@@ -334,11 +346,14 @@ impl Command {
             Self::Health { url } => local::health(context, &url).await,
             Self::Enroll(args) => local::enroll(context, args).await,
             Self::Auth(args) => local::auth(context, args).await,
+            Self::Daemon(args) => daemon_command::run(args).await,
+            Self::Upgrade(args) => upgrade::run(args, context).await,
+            Self::Uninstall { purge_data } => daemon_command::uninstall(context, purge_data).await,
             Self::Status => local::diagnose(context, false, false).await,
             Self::Doctor { probe } => local::diagnose(context, true, probe).await,
-            Self::Profile(args) => local::profile(context, args),
+            Self::Profile(args) => local::profile(context, args).await,
             Self::Project(args) => local::project(context, args).await,
-            Self::Config(args) => local::config(context, args),
+            Self::Config(args) => local::config(context, args).await,
             Self::Fs(args) => files::run(context, args).await,
             Self::Card(args) => cards::run(context, args).await,
             Self::Channel(args) => channels::run(context, args).await,
@@ -360,7 +375,7 @@ async fn main() -> ExitCode {
         .skip(1)
         .take_while(|arg| *arg != "--")
         .any(|arg| arg == "--json");
-    let cli = match Cli::try_parse_from(args) {
+    let cli = match Cli::try_parse_from(args.iter().cloned()) {
         Ok(cli) => cli,
         Err(err)
             if matches!(
@@ -386,6 +401,9 @@ async fn main() -> ExitCode {
             );
         }
     };
+    if matches!(&cli.command, Command::Upgrade(upgrade) if upgrade.needs_helper()) {
+        return upgrade::run_helper(args, json_output).await;
+    }
     let mut context = Context {
         options: &cli.options,
         scope: Scope::default(),
