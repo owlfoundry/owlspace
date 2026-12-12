@@ -47,16 +47,29 @@ pub const HARNESS_CHANNELS: &[(&str, &[&str])] = &[
     ("claude", &["headless-stream", "interactive-pty"]),
     ("codex", &["app-server"]),
     ("a13n-harness-ui", &["acp"]),
+    ("antigravity", &["acp"]),
     ("agy", &["acp"]),
     ("opencode", &["acp"]),
     ("gemini", &["acp"]),
     ("cursor", &["acp"]),
     ("pi", &["rpc"]),
-    ("openclaw", &["gateway", "one-shot"]),
+    ("openclaw", &["gateway-ws", "one-shot", "gateway"]),
     ("exec", &["exec"]),
 ];
 
 impl IntegrationSelection {
+    /// Normalize aliases preserved for existing local manifests.
+    #[must_use]
+    pub fn canonical(mut self) -> Self {
+        if self.harness == "agy" {
+            self.harness = "antigravity".into();
+        }
+        if self.harness == "openclaw" && self.channel == "gateway" {
+            self.channel = "gateway-ws".into();
+        }
+        self
+    }
+
     /// Check that the local selection uses a known channel and a literal custom command.
     /// # Errors
     /// Rejects invalid harness selections and OwlSpace credentials in exec arguments.

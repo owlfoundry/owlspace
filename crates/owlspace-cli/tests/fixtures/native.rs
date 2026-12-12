@@ -1,0 +1,494 @@
+// Standalone std-only executable shared by adapter and real-daemon tests.
+// Invoked directly as a native process, including under Windows ConPTY.
+use std::{
+    env, fs,
+    io::{self, BufRead, Write},
+    path::Path,
+    process::Command,
+    thread,
+    time::Duration,
+};
+
+fn read() -> String {
+    let mut line = String::new();
+    io::stdin().lock().read_line(&mut line).unwrap();
+    line
+}
+
+fn send(line: impl AsRef<str>) {
+    let mut stdout = io::stdout().lock();
+    writeln!(stdout, "{}", line.as_ref()).unwrap();
+    stdout.flush().unwrap();
+}
+
+fn expect(line: &str, fields: &[&str]) {
+    for field in fields {
+        assert!(line.contains(field), "expected {field:?} in {line:?}");
+    }
+}
+
+// Compact JSON scalar values emitted by the adapter. Keep them encoded when echoing
+// them back so platform-specific path separators and quoting round-trip unchanged.
+fn field<'a>(line: &'a str, key: &str) -> &'a str {
+    let mut chars = line
+        .split_once(&format!("\"{key}\":"))
+        .unwrap()
+        .1
+        .char_indices();
+    let cutoff = if chars.next().unwrap().1 == '"' {
+        loop {
+            match chars.next().unwrap() {
+                (i, '"') => break i + 1,
+                (_, '\\') => {
+                    chars.next().unwrap();
+                }
+                _ => (),
+            }
+        }
+    } else {
+        chars.find(|&(_, c)| c == ',' || c == '}').unwrap().0
+    };
+    &line.split_once(&format!("\"{key}\":")).unwrap().1[..cutoff]
+}
+
+fn q(value: &str) -> String {
+    let mut quoted = String::from("\"");
+    for c in value.chars() {
+        match c {
+            '\\' => quoted.push_str("\\\\"),
+            '"' => quoted.push_str("\\\""),
+            '\n' => quoted.push_str("\\n"),
+            '\r' => quoted.push_str("\\r"),
+            '\t' => quoted.push_str("\\t"),
+            c if c.is_control() => quoted.push_str(&format!("\\u{:04x}", u32::from(c))),
+            c => quoted.push(c),
+        }
+    }
+    quoted.push('"');
+    quoted
+}
+
+fn cwd() -> String {
+    q(env::current_dir()
+        .unwrap()
+        .canonicalize()
+        .unwrap()
+        .to_str()
+        .unwrap())
+}
+
+fn reply(request: &str, result: &str) {
+    let id = field(request, "id");
+    send(format!(
+        r#"{{"jsonrpc":"2.0","id":{id},"result":{result}}}"#
+    ));
+}
+
+fn argument<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
+    args.windows(2)
+        .find(|pair| pair[0] == flag)
+        .map(|pair| pair[1].as_str())
+}
+
+fn session(mode: &str, requested: Option<&str>) -> String {
+    if let Some(requested) = requested {
+        let id = requested.trim_matches('"');
+        assert!(Path::new(id).is_file(), "resume an existing session");
+        return id.into();
+    }
+    let number = fs::read_dir(".").unwrap().count();
+    let id = format!("fixture-{mode}-{number}");
+    fs::write(&id, "session").unwrap();
+    id
+}
+
+fn cancel_trial() -> bool {
+    // Success, exact resume, then explicit interruption of a running trial.
+    let count = fs::read_to_string(".trial-count")
+        .ok()
+        .and_then(|n| n.parse::<u32>().ok())
+        .unwrap_or(0)
+        + 1;
+    fs::write(".trial-count", count.to_string()).unwrap();
+    count == 3
+}
+
+fn claude(mode: &str, args: &[String]) {
+    let new = argument(args, "--session-id");
+    let id = new.or_else(|| argument(args, "--resume")).unwrap();
+    if mode == "claude-pty" {
+        locator(args, "--");
+        return;
+    }
+    if new.is_some() {
+        fs::write(id, "session").unwrap();
+    } else {
+        assert!(Path::new(id).is_file());
+    }
+    let line = read();
+    expect(
+        &line,
+        &[r#""type":"user""#, &format!(r#""session_id":"{id}""#)],
+    );
+    let input = field(&line, "uuid");
+    send(format!(
+        r#"{{"type":"user","session_id":"{id}","uuid":{input},"isReplay":true}}"#
+    ));
+    if mode == "claude-lost" {
+        return;
+    }
+    send(format!(
+        r#"{{"type":"result","session_id":"00000000-0000-0000-0000-000000000000","user_message_uuid":{input},"is_error":true,"subtype":"error_during_execution"}}"#
+    ));
+    if line.contains("local protocol check") && cancel_trial() {
+        send(format!(
+            r#"{{"type":"assistant","session_id":"{id}","parent_tool_use_id":null}}"#
+        ));
+        let interrupt = read();
+        expect(&interrupt, &["interrupt"]);
+        send(format!(
+            r#"{{"type":"result","session_id":"{id}","user_message_uuid":{input},"is_error":true,"terminal_reason":"aborted_streaming"}}"#
+        ));
+    } else if mode == "claude-permission" {
+        send(
+            r#"{"type":"control_request","request_id":"permission","request":{"subtype":"can_use_tool","tool_name":"AskUserQuestion"}}"#,
+        );
+        expect(
+            &read(),
+            &[r#""request_id":"permission""#, r#""behavior":"deny""#],
+        );
+        fs::write("trace", "verified").unwrap();
+    } else if mode == "claude-error" {
+        send(format!(
+            r#"{{"type":"result","session_id":"{id}","user_message_uuid":{input},"is_error":true,"subtype":"error_during_execution"}}"#
+        ));
+    } else {
+        hold();
+        send(format!(
+            r#"{{"type":"result","session_id":"{id}","user_message_uuid":{input},"is_error":false,"subtype":"success","stop_reason":"end_turn","num_turns":1}}"#
+        ));
+    }
+}
+
+fn acp(mode: &str) {
+    let init = read();
+    expect(
+        &init,
+        &[r#""method":"initialize""#, r#""protocolVersion":1"#],
+    );
+    let http = matches!(mode, "acp-http" | "acp-http-rejected");
+    reply(
+        &init,
+        &format!(
+            r#"{{"protocolVersion":1,"agentCapabilities":{{"loadSession":true,"mcpCapabilities":{{"http":{http}}}}}}}"#
+        ),
+    );
+    let establish = read();
+    expect(&establish, &[&format!(r#""cwd":{}"#, cwd())]);
+    let load = establish.contains("session/load");
+    expect(
+        &establish,
+        &[if load { "session/load" } else { "session/new" }],
+    );
+    if mode == "acp-http" {
+        let url = fs::read_to_string(".fixture-mcp-url").unwrap();
+        expect(
+            &establish,
+            &[
+                &format!(r#""url":{}"#, q(&url)),
+                r#""type":"http"#,
+                &format!(
+                    r#""name":"Authorization","value":"Bearer {}""#,
+                    "owls_agent_fixture"
+                ),
+            ],
+        );
+    } else {
+        expect(&establish, &[r#""mcpServers":[]"#]);
+    }
+    let id = session("acp", load.then(|| field(&establish, "sessionId")));
+    if load {
+        send(format!(
+            r#"{{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"{id}","update":{{"sessionUpdate":"agent_message_chunk","content":{{"type":"text","text":"replayed"}}}}}}}}"#
+        ));
+    }
+    reply(&establish, &format!(r#"{{"sessionId":"{id}"}}"#));
+    let prompt = read();
+    expect(
+        &prompt,
+        &["session/prompt", &format!(r#""sessionId":"{id}""#)],
+    );
+    if mode == "acp-permission" {
+        send(format!(
+            r#"{{"jsonrpc":"2.0","id":"permission","method":"session/request_permission","params":{{"sessionId":"{id}"}}}}"#
+        ));
+        expect(
+            &read(),
+            &[r#""id":"permission""#, r#""outcome":"cancelled""#],
+        );
+        expect(&read(), &["session/cancel", &id]);
+        fs::write("trace", "verified").unwrap();
+        reply(&prompt, r#"{"stopReason":"cancelled"}"#);
+    } else {
+        send(format!(
+            r#"{{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"{id}","update":{{"sessionUpdate":"agent_message_chunk","content":{{"type":"text","text":"working"}}}}}}}}"#
+        ));
+        if prompt.contains("local protocol check") && cancel_trial() {
+            expect(&read(), &["session/cancel", &id]);
+            reply(&prompt, r#"{"stopReason":"cancelled"}"#);
+        } else {
+            hold();
+            reply(&prompt, r#"{"stopReason":"end_turn"}"#);
+        }
+    }
+}
+
+fn codex(mode: &str) {
+    let init = read();
+    expect(&init, &[r#""method":"initialize""#]);
+    reply(&init, r#"{"userAgent":"fixture"}"#);
+    expect(&read(), &[r#""method":"initialized""#]);
+    let establish = read();
+    let resume = establish.contains("thread/resume");
+    expect(
+        &establish,
+        &[
+            if resume {
+                "thread/resume"
+            } else {
+                "thread/start"
+            },
+            &format!(r#""cwd":{}"#, cwd()),
+        ],
+    );
+    let id = session("codex", resume.then(|| field(&establish, "threadId")));
+    reply(
+        &establish,
+        &format!(
+            r#"{{"thread":{{"id":"{id}","cwd":{},"status":{{"type":"idle"}}}}}}"#,
+            cwd()
+        ),
+    );
+    let start = read();
+    expect(&start, &["turn/start", r#""text_elements":[]"#, &id]);
+    reply(&start, r#"{"turn":{"id":"pinned"}}"#);
+    let turn_event = |kind: &str, turn: &str, status: &str| {
+        send(format!(
+            r#"{{"method":"turn/{kind}","params":{{"threadId":"{id}","turn":{{"id":"{turn}","status":"{status}","error":null}}}}}}"#
+        ))
+    };
+    turn_event("completed", "stale", "failed");
+    turn_event("started", "pinned", "inProgress");
+    if mode == "codex-permission" {
+        send(r#"{"id":"approval","method":"item/commandExecution/requestApproval","params":{}}"#);
+        expect(&read(), &[r#""id":"approval""#, r#""decision":"decline""#]);
+        expect(&read(), &["turn/interrupt", &id, "pinned"]);
+        turn_event("completed", "pinned", "interrupted");
+    } else if mode == "codex-steer"
+        || (start.contains("local protocol check") && cancel_trial())
+        || Path::new(".fixture-steer").exists()
+    {
+        let steer = read();
+        expect(&steer, &["turn/steer", &id, "pinned"]);
+        let client = field(&steer, "clientUserMessageId");
+        reply(&steer, r#"{"turnId":"pinned"}"#);
+        send(format!(
+            r#"{{"method":"item/completed","params":{{"threadId":"{id}","turnId":"stale","item":{{"type":"userMessage","clientId":{client}}}}}}}"#
+        ));
+        if mode == "codex-steer" {
+            while !Path::new("incorporate").exists() {
+                thread::sleep(Duration::from_millis(10));
+            }
+        }
+        send(format!(
+            r#"{{"method":"item/completed","params":{{"threadId":"{id}","turnId":"pinned","item":{{"type":"userMessage","clientId":{client}}}}}}}"#
+        ));
+        if Path::new(".fixture-steer").exists() {
+            hold();
+            turn_event("completed", "pinned", "completed");
+        } else {
+            expect(&read(), &["turn/interrupt", &id, "pinned"]);
+            turn_event("completed", "pinned", "interrupted");
+        }
+    } else {
+        hold();
+        turn_event("completed", "pinned", "completed");
+    }
+}
+
+fn pi(mode: &str) {
+    let path = env::current_dir().unwrap().join("fixture.jsonl");
+    fs::write(
+        &path,
+        format!(r#"{{"type":"session","id":"fixture-id","cwd":{}}}"#, cwd()) + "\n",
+    )
+    .unwrap();
+    let state = |request: &str| {
+        expect(request, &["get_state"]);
+        send(format!(
+            r#"{{"type":"response","command":"get_state","id":{},"success":true,"data":{{"sessionId":"fixture-id","sessionFile":{},"isStreaming":false,"isCompacting":false,"pendingMessageCount":0}}}}"#,
+            field(request, "id"),
+            q(path.to_str().unwrap())
+        ));
+    };
+    let request = read();
+    if request.contains("switch_session") {
+        expect(
+            &request,
+            &[&format!(
+                "\"sessionPath\":{}",
+                q(path.canonicalize().unwrap().to_str().unwrap())
+            )],
+        );
+        send(format!(
+            r#"{{"type":"response","command":"switch_session","id":{},"success":true,"data":{{"cancelled":false}}}}"#,
+            field(&request, "id")
+        ));
+        state(&read());
+    } else {
+        state(&request);
+    }
+    let request = read();
+    expect(&request, &[r#""type":"prompt""#]);
+    let respond = |command: &str, line: &str| {
+        send(format!(
+            r#"{{"type":"response","command":"{command}","id":{},"success":true}}"#,
+            field(line, "id")
+        ))
+    };
+    respond("prompt", &request);
+    if mode == "pi-steer" {
+        send(r#"{"type":"agent_end"}"#);
+        let await_file = |file: &str| {
+            let started = std::time::Instant::now();
+            while !Path::new(file).exists() && started.elapsed() < Duration::from_secs(6) {
+                thread::sleep(Duration::from_millis(10));
+            }
+            assert!(Path::new(file).exists());
+        };
+        let message = |request: &str| {
+            send(format!(
+                r#"{{"type":"message_end","message":{{"role":"user","content":{}}}}}"#,
+                field(request, "message")
+            ))
+        };
+        await_file("prompt-active");
+        message(&request);
+        let steer = read();
+        expect(&steer, &[r#""type":"steer""#]);
+        respond("steer", &steer);
+        message(&request);
+        await_file("steer-active");
+        message(&steer);
+        send(r#"{"type":"message_end","message":{"role":"assistant","stopReason":"stop"}}"#);
+        send(r#"{"type":"agent_settled","aborted":false}"#);
+        state(&read());
+        return;
+    }
+    send(r#"{"type":"extension_ui_request","method":"confirm","id":"permission"}"#);
+    expect(
+        &read(),
+        &["permission", "extension_ui_response", r#""cancelled":true"#],
+    );
+    let request = read();
+    expect(&request, &["clear_queue"]);
+    respond("clear_queue", &request);
+    let request = read();
+    expect(&request, &[r#""type":"abort""#]);
+    fs::write("trace", "verified").unwrap();
+    respond("abort", &request);
+}
+
+fn locator(args: &[String], flag: &str) {
+    let message = argument(args, flag).unwrap_or_else(|| args.last().unwrap());
+    let start = message
+        .find("owlspace --profile ")
+        .expect("bare short locator");
+    let parts = message[start..].split_whitespace().collect::<Vec<_>>();
+    assert!(parts.contains(&"--claim-generation") && !message.contains("owls_agent_"));
+    if let Ok(cli) = fs::read_to_string(".fixture-cli") {
+        let home = fs::read_to_string(".fixture-home").unwrap();
+        let result = Command::new(cli)
+            .args(&parts[1..])
+            .env("OWLSPACE_HOME", home)
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        fs::write(".fixture-fetched", result.stdout).unwrap();
+    }
+    if flag == "--" {
+        // Fill the terminal pipe, allowing the test to verify that it is drained.
+        for _ in 0..64 {
+            send("fixture terminal output ".repeat(32));
+        }
+    }
+    hold();
+}
+
+fn hold() {
+    if Path::new(".fixture-hold").exists() {
+        let started = std::time::Instant::now();
+        while !Path::new(".fixture-release").exists() && started.elapsed() < Duration::from_secs(10)
+        {
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
+
+fn main() {
+    std::panic::set_hook(Box::new(|failure| {
+        let _ = fs::write(".fixture-error", failure.to_string());
+    }));
+    let args = env::args().collect::<Vec<_>>();
+    let program = Path::new(&args[0]).file_stem().unwrap().to_str().unwrap();
+    if args.get(1).is_some_and(|arg| arg == "--version") {
+        let version = fs::read_to_string(Path::new(&args[0]).with_extension("version"))
+            .unwrap_or_else(|_| "9.8.7".into());
+        send(format!("{program} {version}"));
+        return;
+    }
+    let mode = match program {
+        "claude" if !args.iter().any(|arg| arg == "-p") => "claude-pty",
+        "claude" | "codex" | "pi" => program,
+        "openclaw" if args.get(1).is_some_and(|arg| arg == "agent") => "openclaw-one-shot",
+        "openclaw" if args.get(1).is_some_and(|arg| arg == "config") => "config",
+        "a13n-harness-ui" | "agy" | "opencode" | "gemini" | "cursor-agent" => "acp",
+        _ => args.get(1).map_or("", String::as_str),
+    };
+    match mode {
+        "claude" | "claude-error" | "claude-lost" | "claude-pty" | "claude-permission" => {
+            claude(mode, &args)
+        }
+        "codex" | "codex-steer" | "codex-permission" => codex(mode),
+        "acp" | "acp-permission" | "acp-http" | "acp-http-rejected" => acp(mode),
+        "pi" | "pi-steer" => pi(mode),
+        "config" => send(format!(r#"{{"defaults":{{"workspace":{}}}}}"#, cwd())),
+        "openclaw-one-shot" if args.get(1).is_some_and(|arg| arg == "config") => {
+            send(format!(r#"{{"defaults":{{"workspace":{}}}}}"#, cwd()))
+        }
+        "openclaw-one-shot" => {
+            let id = argument(&args, "--session-id").unwrap();
+            assert_eq!(id.len(), 36);
+            locator(&args, "--message");
+            send(format!(
+                r#"{{"meta":{{"agentMeta":{{"sessionId":"{id}"}},"aborted":false,"stopReason":"stop"}},"payloads":[]}}"#
+            ));
+        }
+        "pty-child" => {
+            for _ in 0..128 {
+                send("private terminal output ".repeat(64));
+            }
+            fs::write(".pty-child-ready", "ready").unwrap();
+            hold();
+        }
+        "hold" => {
+            send("fixture PTY output");
+            thread::sleep(Duration::from_secs(10));
+        }
+        _ => panic!("unknown fixture mode {mode:?}"),
+    }
+}

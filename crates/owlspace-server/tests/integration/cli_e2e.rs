@@ -89,8 +89,16 @@ struct Cli {
 }
 
 impl Cli {
+    fn fixture_path(&self) -> Option<PathBuf> {
+        let bin = self.home.parent()?.join("fixture-bin");
+        bin.is_dir().then_some(bin)
+    }
+
     async fn run(&self, args: &[&str], stdin: Option<&str>, expected_exit: i32) -> Value {
         let mut command = Command::new(&self.binary);
+        if let Some(bin) = self.fixture_path() {
+            command.env("PATH", bin);
+        }
         command
             .env("OWLSPACE_HOME", &self.home)
             .args(["--json", "--non-interactive"])

@@ -1,4 +1,8 @@
 use clap::Subcommand;
+use owlspace_cli::{
+    daemon::ipc::{self, DeliveryInputFetched, Request},
+    state::StateHome,
+};
 use owlspace_client::DeliveryInputQuery;
 use uuid::Uuid;
 
@@ -38,17 +42,45 @@ pub(super) async fn run(context: &mut Context<'_>, command: Command) -> Result {
             "Delivery input requires the claimed Agent's credential.",
         ));
     };
-    encode(
-        client
-            .delivery_input(
-                delivery,
-                &DeliveryInputQuery {
+    let input = client
+        .delivery_input(
+            delivery,
+            &DeliveryInputQuery {
+                attempt_generation,
+                claim_generation,
+                carrier_epoch,
+                cursor,
+            },
+        )
+        .await?;
+    if let (Ok(home), Some(alias), Some(installation_id), Some(workspace_id), Some(agent_id)) = (
+        StateHome::discover_read_only(),
+        context
+            .scope
+            .profile
+            .as_deref()
+            .and_then(|alias| alias.parse().ok()),
+        context.installation_id,
+        context.scope.workspace_id,
+        context.scope.agent_id,
+    ) {
+        let _ = tokio::time::timeout(
+            std::time::Duration::from_millis(250),
+            ipc::call(
+                &home,
+                &Request::DeliveryInputFetched(DeliveryInputFetched {
+                    alias,
+                    installation_id,
+                    workspace_id,
+                    agent_id,
+                    delivery_id: delivery,
                     attempt_generation,
                     claim_generation,
                     carrier_epoch,
-                    cursor,
-                },
-            )
-            .await?,
-    )
+                }),
+            ),
+        )
+        .await;
+    }
+    encode(input)
 }

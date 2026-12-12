@@ -1,0 +1,120 @@
+use std::io;
+
+use serde_json::{Value, json};
+
+use super::{StopEvidence, native::invalid, stdio::Stdio};
+
+pub(super) struct Rpc {
+    io: Stdio,
+    next_id: u64,
+    versioned: bool,
+}
+
+impl Rpc {
+    pub(super) fn new(io: Stdio, versioned: bool) -> Self {
+        Self {
+            io,
+            next_id: 1,
+            versioned,
+        }
+    }
+
+    async fn send(&mut self, mut frame: Value) -> io::Result<()> {
+        if self.versioned {
+            frame["jsonrpc"] = json!("2.0");
+        }
+        self.io.send(&frame).await
+    }
+
+    pub(super) async fn request(&mut self, method: &str, params: Value) -> io::Result<u64> {
+        let id = self.next_id;
+        self.next_id += 1;
+        self.send(json!({"id":id,"method":method,"params":params}))
+            .await?;
+        Ok(id)
+    }
+
+    pub(super) async fn notify(&mut self, method: &str, params: Option<Value>) -> io::Result<()> {
+        let mut frame = json!({"method":method});
+        if let Some(params) = params {
+            frame["params"] = params;
+        }
+        self.send(frame).await
+    }
+
+    pub(super) async fn respond(&mut self, id: &Value, result: Option<Value>) -> io::Result<()> {
+        let frame = if let Some(result) = result {
+            json!({"id":id,"result":result})
+        } else {
+            json!({"id":id,"error":{"code":-32601,"message":"Unsupported client request"}})
+        };
+        self.send(frame).await
+    }
+
+    pub(super) async fn next(&mut self) -> io::Result<Value> {
+        let frame: Value = self.io.next().await?.ok_or(io::ErrorKind::UnexpectedEof)?;
+        if !frame.is_object() || self.versioned && frame["jsonrpc"].as_str() != Some("2.0") {
+            return Err(invalid());
+        }
+        Ok(frame)
+    }
+
+    pub(super) async fn reply(
+        &mut self,
+        id: u64,
+        decline: fn(&str) -> Option<Value>,
+    ) -> io::Result<Value> {
+        loop {
+            let frame = self.next().await?;
+            if let Some(request) = server_request(&frame) {
+                self.respond(request.0, decline(request.1)).await?;
+                return Err(io::ErrorKind::PermissionDenied.into());
+            }
+            if let Some(result) = result(&frame, id) {
+                return result.cloned();
+            }
+        }
+    }
+
+    pub(super) async fn finish(self) -> StopEvidence {
+        self.io.finish().await
+    }
+}
+
+pub(super) fn server_request(frame: &Value) -> Option<(&Value, &str)> {
+    let id = frame.get("id")?;
+    if !id.is_string() && !id.is_number() {
+        return None;
+    }
+    Some((id, frame["method"].as_str()?))
+}
+
+pub(super) fn result(frame: &Value, id: u64) -> Option<io::Result<&Value>> {
+    if frame.get("method").is_some() || frame["id"].as_u64() != Some(id) {
+        return None;
+    }
+    let response = match (frame.get("result"), frame.get("error")) {
+        (Some(result), None) => Ok(result),
+        (None, Some(error)) if error["code"].as_i64() == Some(-32000) => {
+            Err(io::ErrorKind::PermissionDenied.into())
+        }
+        _ => Err(invalid()),
+    };
+    Some(response)
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    #[test]
+    fn server_request_and_stale_response_do_not_complete_client_request() {
+        assert!(super::result(&json!({"id":2,"result":{}}), 1).is_none());
+        assert!(super::result(&json!({"id":1,"method":"ask","params":{}}), 1).is_none());
+        assert!(
+            super::result(&json!({"id":1,"result":null}), 1)
+                .unwrap()
+                .is_ok()
+        );
+    }
+}

@@ -31,7 +31,7 @@ use super::{
     pinning,
     profile::{Applied, Epochs, Refresh},
     report::Settings,
-    runtime::{Exec, RuntimeAdapter},
+    runtime::RuntimeAdapter,
 };
 
 mod job;
@@ -104,8 +104,11 @@ impl Context {
             .and_then(|status| *status.borrow())
     }
 
-    fn integration(&self, offer: &WakeupOffer) -> Option<IntegrationSelection> {
-        let selection = self
+    fn integration(
+        &self,
+        offer: &WakeupOffer,
+    ) -> Option<(IntegrationSelection, Box<dyn RuntimeAdapter>)> {
+        let manifest = self
             .state
             .integration(
                 &self.alias,
@@ -114,8 +117,18 @@ impl Context {
                 offer.target_agent_id,
             )
             .selection()
-            .ok()??;
-        (selection.channel == "exec" && selection.exec.is_some()).then_some(selection)
+            .ok()?;
+        let snapshot = self.state.synced_agents().ok()??;
+        if self.applied.borrow().version != Some(snapshot.binding_version) {
+            return None;
+        }
+        let key = AgentKey {
+            workspace_id: offer.workspace_id,
+            agent_id: offer.target_agent_id,
+        };
+        let settings = self.settings.borrow();
+        let remote = snapshot.configs.get(key)?;
+        settings.select(key, Some(remote), manifest).1
     }
 
     // Verify the same snapshot that the Profile loop has published as applied.
@@ -153,13 +166,13 @@ impl Context {
         Some((version, mapping, limit))
     }
 
-    fn revalidate(&self, plan: &AttemptPlan, exec: &Exec) -> Option<i64> {
+    fn revalidate(&self, plan: &AttemptPlan, adapter: &dyn RuntimeAdapter) -> Option<i64> {
         let (version, mapping, _) = self.binding(&plan.offer)?;
-        let selection = self.integration(&plan.offer)?;
+        let (selection, resolved) = self.integration(&plan.offer)?;
         (selection.harness == plan.adapter
             && selection.channel == plan.channel
-            && selection.exec.as_ref() == Some(&exec.0)
-            && exec.probe()? == plan.runtime_identity
+            && resolved.probe()? == plan.runtime_identity
+            && adapter.probe()? == plan.runtime_identity
             && pinning::project_still_pinned(
                 &plan.offer,
                 &self.settings.borrow().directories,
@@ -176,8 +189,7 @@ struct Limits {
     profile: Arc<Semaphore>,
     receipts: Arc<Semaphore>,
     controls: Arc<Semaphore>,
-    // Exec is currently the only selectable runtime implementation.
-    exec: Arc<Semaphore>,
+    runtime: Arc<Semaphore>,
 }
 
 struct Execution {
@@ -192,7 +204,7 @@ impl Limits {
             profile: Arc::new(Semaphore::new(PROFILE_EXECUTIONS)),
             receipts: Arc::new(Semaphore::new(OUTSTANDING)),
             controls: Arc::new(Semaphore::new(CONTROLS)),
-            exec: Arc::new(Semaphore::new(PROFILE_EXECUTIONS)),
+            runtime: Arc::new(Semaphore::new(PROFILE_EXECUTIONS)),
         }
     }
 
@@ -210,7 +222,7 @@ impl Limits {
     }
 
     fn try_runtime(&self, limit: usize) -> Option<OwnedSemaphorePermit> {
-        self.exec
+        self.runtime
             .clone()
             .try_acquire_many_owned(Self::required_runtime_slots(limit))
             .ok()?
@@ -219,7 +231,7 @@ impl Limits {
 
     async fn wait_execution(&self, limit: usize) -> Option<Execution> {
         let runtime = self
-            .exec
+            .runtime
             .clone()
             .acquire_many_owned(Self::required_runtime_slots(limit))
             .await
@@ -378,13 +390,10 @@ impl Engine {
         let Some((version, _, limit)) = self.context.binding(&envelope) else {
             return refusal(WakeupRefusalReason::Incompatible, None);
         };
-        let Some(selection) = self.context.integration(&envelope) else {
+        let Some((selection, adapter)) = self.context.integration(&envelope) else {
             return refusal(WakeupRefusalReason::Incompatible, None);
         };
-        let Some(exec) = selection.exec.map(Exec) else {
-            return refusal(WakeupRefusalReason::Incompatible, None);
-        };
-        let Some(runtime_identity) = exec.probe() else {
+        let Some(runtime_identity) = adapter.probe() else {
             return refusal(WakeupRefusalReason::Incompatible, None);
         };
         let Ok(client) = self
@@ -446,7 +455,7 @@ impl Engine {
         self.launch(
             key,
             plan,
-            Some(exec),
+            Some(adapter),
             client,
             receipt,
             execution,
@@ -631,11 +640,15 @@ impl Engine {
                 .context
                 .binding(&plan.offer)
                 .map_or(RUNTIME_EXECUTIONS, |(_, _, limit)| limit);
-            let exec = self
+            let adapter = self
                 .context
                 .integration(&plan.offer)
-                .and_then(|selection| selection.exec.map(Exec))
-                .filter(|exec| exec.probe().as_deref() == Some(&plan.runtime_identity));
+                .and_then(|(selection, adapter)| {
+                    (selection.harness == plan.adapter
+                        && selection.channel == plan.channel
+                        && adapter.probe().as_deref() == Some(&plan.runtime_identity))
+                    .then_some(adapter)
+                });
             let capacity =
                 if attempt.invocation_ref.is_some() || attempt.pending_outcome().is_some() {
                     Some((None, None, None))
@@ -664,7 +677,7 @@ impl Engine {
                 };
             if let Some((execution, control, blocker)) = capacity {
                 self.launch(
-                    key, plan, exec, client, receipt, execution, control, blocker, None,
+                    key, plan, adapter, client, receipt, execution, control, blocker, None,
                 );
             }
         }
@@ -689,7 +702,7 @@ impl Engine {
         &mut self,
         key: AttemptKey,
         plan: AttemptPlan,
-        exec: Option<Exec>,
+        adapter: Option<Box<dyn RuntimeAdapter>>,
         client: AgentClient,
         receipt: Permits,
         execution: Option<Execution>,
@@ -715,7 +728,7 @@ impl Engine {
         let job = Job {
             key,
             plan,
-            exec,
+            adapter,
             client,
             context: self.context.clone(),
             limits: self.limits.clone(),

@@ -1,10 +1,3 @@
-use std::{
-    ffi::OsStr,
-    path::{Path, PathBuf},
-    process::Stdio,
-    time::Duration,
-};
-
 use clap::{Args, Subcommand};
 use owlspace_cli::state::{
     CredentialIdentity, StateHome,
@@ -14,7 +7,6 @@ use owlspace_cli::state::{
 };
 use owlspace_client::{AgentCredential, ClientError};
 use serde_json::json;
-use tokio::{io::AsyncReadExt, process::Command as Process, task::JoinSet, time::timeout};
 use uuid::Uuid;
 
 use crate::{Failure, Result, daemon_command, encode, read_secret, scope::Context};
@@ -30,6 +22,17 @@ pub(super) enum Command {
         /// Preview the live registration and managed paths without provisioning.
         #[arg(long)]
         dry_run: bool,
+        /// Exercise synthetic turns with the configured provider (may incur usage).
+        #[arg(long, conflicts_with = "dry_run")]
+        exercise_turn: bool,
+    },
+    /// Inspect cached evidence or explicitly exercise a local channel.
+    Qualify {
+        #[command(flatten)]
+        selection: SelectionArgs,
+        /// Run bounded synthetic turns in a temporary working directory (may incur usage).
+        #[arg(long)]
+        exercise_turn: bool,
     },
     /// Install the scoped Skill and hook files; preserve unowned assets.
     Install(SelectionArgs),
@@ -101,9 +104,40 @@ impl SelectionArgs {
 
 pub(super) async fn run(context: &mut Context<'_>, command: Command) -> Result {
     let command = match command {
-        Command::Discover => return discover().await,
-        Command::Connect { selection, dry_run } => {
-            return connect(context, selection, dry_run).await;
+        Command::Discover => {
+            return Ok(
+                owlspace_cli::daemon::discover_harnesses(&StateHome::discover_read_only()?).await?,
+            );
+        }
+        Command::Qualify {
+            selection,
+            exercise_turn,
+        } => {
+            let selection = required_selection(selection, context.options.channel.as_deref())?;
+            let home = if exercise_turn {
+                StateHome::discover()?
+            } else {
+                StateHome::discover_read_only()?
+            };
+            let evidence =
+                owlspace_cli::daemon::qualify_harness(&home, selection, exercise_turn).await?;
+            if exercise_turn {
+                let _ = owlspace_cli::daemon::ipc::call(
+                    &home,
+                    &owlspace_cli::daemon::ipc::Request::Reload {
+                        cancel_removal: None,
+                    },
+                )
+                .await;
+            }
+            return Ok(evidence);
+        }
+        Command::Connect {
+            selection,
+            dry_run,
+            exercise_turn,
+        } => {
+            return connect(context, selection, dry_run, exercise_turn).await;
         }
         command => command,
     };
@@ -157,7 +191,7 @@ pub(super) async fn run(context: &mut Context<'_>, command: Command) -> Result {
             return report_result(&report, data, false);
         }
         Command::Diff | Command::Doctor => target.inspect()?,
-        Command::Connect { .. } | Command::Discover => unreachable!(),
+        Command::Connect { .. } | Command::Discover | Command::Qualify { .. } => unreachable!(),
     };
     let mut data = encode(&report)?;
     if let Some(selection) = target.selection()? {
@@ -223,21 +257,30 @@ fn report_result(report: &IntegrationReport, data: serde_json::Value, doctor: bo
     Ok(data)
 }
 
-async fn connect(context: &mut Context<'_>, args: SelectionArgs, dry_run: bool) -> Result {
+fn required_selection(args: SelectionArgs, channel: Option<&str>) -> Result<IntegrationSelection> {
+    args.resolve(channel)?
+        .map(IntegrationSelection::canonical)
+        .ok_or_else(|| {
+            Failure::input(
+                "harness_required",
+                "Specify --harness from owlspace integrate discover.",
+            )
+        })
+}
+
+async fn connect(
+    context: &mut Context<'_>,
+    args: SelectionArgs,
+    dry_run: bool,
+    exercise_turn: bool,
+) -> Result {
     if context.options.agent_secret_env.is_some() {
         return Err(Failure::input(
             "unsupported_secret_source",
             "Use the hidden prompt or --agent-secret-stdin to provision an Agent credential.",
         ));
     }
-    let selection = args
-        .resolve(context.options.channel.as_deref())?
-        .ok_or_else(|| {
-            Failure::input(
-                "harness_required",
-                "Specify --harness from owlspace integrate discover.",
-            )
-        })?;
+    let selection = required_selection(args, context.options.channel.as_deref())?;
     let home = StateHome::discover_read_only()?;
     let profile = context.profile(&home, !dry_run)?;
     let agent = agent_id(context)?;
@@ -251,11 +294,13 @@ async fn connect(context: &mut Context<'_>, args: SelectionArgs, dry_run: bool) 
         agent,
     );
     let report = target.inspect()?;
+    let evidence = owlspace_cli::daemon::qualify_harness(&home, selection.clone(), false).await?;
     let mut data = json!({
+        "qualification": evidence,
         "dry_run": dry_run,
         "harness": selection.harness,
         "channel": selection.channel,
-        "project_support": {"working_directory": true, "runtime_qualified": false, "mapped_projects": binding.project_mappings.len(), "default_project": binding.default_project.is_some()},
+        "project_support": {"working_directory": true, "runtime_qualified": evidence["qualified_for_unattended"], "mapped_projects": binding.project_mappings.len(), "default_project": binding.default_project.is_some()},
         "managed_root": format!("profiles/{}/integrations/{workspace}/{agent}", profile.alias),
         "manifest": "integrate.json",
         "assets": report,
@@ -289,6 +334,12 @@ async fn connect(context: &mut Context<'_>, args: SelectionArgs, dry_run: bool) 
         )
         .agent_instructions(profile.identity.machine_id, agent)
         .await?;
+    if exercise_turn {
+        let evidence =
+            owlspace_cli::daemon::qualify_harness(&home, selection.clone(), true).await?;
+        data["project_support"]["runtime_qualified"] = evidence["qualified_for_unattended"].clone();
+        data["qualification"] = evidence;
+    }
     profile.credentials().put(
         CredentialIdentity::Agent {
             workspace_id: workspace,
@@ -356,116 +407,6 @@ async fn registered_binding(
         },
         write,
     )
-}
-
-fn paths(harness: &str) -> Option<PathBuf> {
-    let names: &[&str] = if harness == "cursor" {
-        &["cursor-agent", "cursor"]
-    } else {
-        &[harness]
-    };
-    let path = std::env::var_os("PATH")?;
-    for dir in std::env::split_paths(&path).filter(|dir| dir.is_absolute()) {
-        for name in names {
-            let candidate = dir.join(name);
-            let candidates = if cfg!(windows) {
-                vec![
-                    candidate.with_extension("exe"),
-                    candidate.with_extension("cmd"),
-                    candidate.with_extension("bat"),
-                ]
-            } else {
-                vec![candidate]
-            };
-            if let Some(path) = candidates.into_iter().find(|path| executable(path)) {
-                return Some(path);
-            }
-        }
-    }
-    None
-}
-
-fn executable(path: &Path) -> bool {
-    path.metadata().is_ok_and(|metadata| {
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            metadata.is_file() && metadata.permissions().mode() & 0o111 != 0
-        }
-        #[cfg(not(unix))]
-        metadata.is_file()
-    })
-}
-
-async fn version(path: &Path) -> Option<String> {
-    // Do not run a batch script through Win32's implicit cmd.exe command-line parser.
-    if cfg!(windows)
-        && !path
-            .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case(OsStr::new("exe")))
-    {
-        return None;
-    }
-    timeout(Duration::from_secs(2), async {
-        let mut child = Process::new(path)
-            .arg("--version")
-            .stdin(Stdio::null())
-            .stderr(Stdio::null())
-            .stdout(Stdio::piped())
-            .kill_on_drop(true)
-            .spawn()
-            .ok()?;
-        let mut bytes = Vec::new();
-        child
-            .stdout
-            .take()?
-            .take(512)
-            .read_to_end(&mut bytes)
-            .await
-            .ok()?;
-        child.wait().await.ok()?.success().then_some(())?;
-        String::from_utf8_lossy(&bytes)
-            .split_whitespace()
-            .find_map(|token| {
-                let token = token.trim_start_matches('v');
-                let digits = token.split_once('-').map_or(token, |(digits, _)| digits);
-                (digits.len() <= 32
-                    && digits.split('.').count() >= 2
-                    && digits.split('.').all(|part| {
-                        !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit())
-                    }))
-                .then(|| digits.to_owned())
-            })
-    })
-    .await
-    .ok()
-    .flatten()
-}
-
-async fn discover() -> Result {
-    let mut probes = JoinSet::new();
-    for &(harness, channels) in HARNESS_CHANNELS {
-        probes.spawn(async move {
-            let entry = (harness != "exec").then(|| paths(harness)).flatten();
-            let version = match &entry {
-                Some(entry) => version(entry).await,
-                None => None,
-            };
-            (harness, json!({"harness": harness, "installed": entry.is_some(), "entry_point": entry, "version": version, "candidate_channels": channels, "custom": harness == "exec"}))
-        });
-    }
-    let mut results = Vec::new();
-    while let Some(result) = probes.join_next().await {
-        results.push(result.map_err(|_| {
-            Failure::new(
-                4,
-                "discovery_interrupted",
-                "A local harness probe did not complete.",
-            )
-        })?);
-    }
-    results.sort_unstable_by_key(|(name, _)| *name);
-    Ok(json!({"harnesses": results.into_iter().map(|(_, value)| value).collect::<Vec<_>>() }))
 }
 
 pub(super) fn sync_all_profiles(home: &StateHome) -> Result {

@@ -16,7 +16,8 @@ use tokio::{
 use uuid::Uuid;
 
 use crate::state::{
-    CredentialIdentity, Profile, ProfileAlias, ProfileState, StateError, StateHome, StateResult,
+    AgentKey, CredentialIdentity, Profile, ProfileAlias, ProfileState, StateError, StateHome,
+    StateResult,
 };
 
 use super::{
@@ -24,6 +25,7 @@ use super::{
     carrier::{Carrier, unauthorized},
     orchestrator, projects,
     report::{self, Report, Settings},
+    runtime::qualification::Inventory,
 };
 
 const MAX_BACKOFF: Duration = Duration::from_secs(60);
@@ -70,6 +72,7 @@ impl Prepared {
         home: &StateHome,
         alias: &ProfileAlias,
         roots: &[PathBuf],
+        inventory: Inventory,
     ) -> StateResult<Self> {
         let state = home.profile(alias)?;
         let identity = state.profile()?;
@@ -85,7 +88,7 @@ impl Prepared {
         let settings = Settings {
             overrides: state.local_agents()?.unwrap_or_default(),
             directories: projects::discover(&state.projects()?, roots),
-            harnesses: report::detect(),
+            inventory,
         };
         let stored_version = state
             .synced_agents()?
@@ -142,6 +145,16 @@ pub(super) struct Running {
 }
 
 impl Running {
+    pub(super) fn accepts_fetch(&self, fetch: &super::ipc::DeliveryInputFetched) -> bool {
+        fetch.installation_id == self.installation_id
+            && !self.draining.load(std::sync::atomic::Ordering::Acquire)
+            && self
+                .epochs
+                .borrow()
+                .get(&fetch.workspace_id)
+                .is_some_and(|epoch| *epoch.borrow() == Some(fetch.carrier_epoch))
+    }
+
     pub(super) fn start(alias: ProfileAlias, generation: Uuid, prepared: Prepared) -> Self {
         let state = prepared.state.clone();
         let installation_id = prepared.identity.installation_id;
@@ -175,7 +188,7 @@ impl Running {
             profile: identity.clone(),
             state: state.clone(),
             serial: serial.clone(),
-            alias,
+            alias: alias.clone(),
             settings: updates.clone(),
             applied: applied_rx,
             refresh: refresh.clone(),
@@ -189,6 +202,7 @@ impl Running {
             delivery_stop,
         )));
         let task = ProfileLoop {
+            alias,
             prepared,
             updates,
             applied,
@@ -243,6 +257,18 @@ impl Running {
         Refresh::trigger(&self.refresh, None);
     }
 
+    pub(super) fn refresh_inventory(&self, inventory: &Inventory) {
+        if self.settings.send_if_modified(|settings| {
+            if settings.inventory == *inventory {
+                return false;
+            }
+            settings.inventory = inventory.clone();
+            true
+        }) {
+            Refresh::trigger(&self.refresh, None);
+        }
+    }
+
     pub(super) fn same_credential(&self, prepared: &Prepared) -> bool {
         self.installation_id == prepared.identity.installation_id
             && self.identity.machine_id == prepared.identity.machine_id
@@ -258,6 +284,7 @@ impl Running {
 }
 
 struct ProfileLoop {
+    alias: ProfileAlias,
     prepared: Prepared,
     updates: watch::Receiver<Settings>,
     applied: watch::Sender<Applied>,
@@ -351,6 +378,7 @@ impl ProfileLoop {
 
     async fn apply(&mut self, snapshot: MachineBindingSnapshot, ticket: u64) -> Option<i64> {
         let identity = &self.prepared.identity;
+        let installation_id = identity.installation_id;
         if snapshot.organization_id != identity.organization_id
             || snapshot.machine_id != identity.machine_id
         {
@@ -410,7 +438,17 @@ impl ProfileLoop {
             };
         });
         if changed {
-            let report = self.updates.borrow_and_update().report(&snapshot);
+            let report = self
+                .updates
+                .borrow_and_update()
+                .report(&snapshot, |key: AgentKey| {
+                    self.prepared
+                        .state
+                        .integration(&self.alias, installation_id, key.workspace_id, key.agent_id)
+                        .selection()
+                        .ok()
+                        .flatten()
+                });
             self.status
                 .send_modify(|status| status.unavailable_agents = report.unavailable);
             self.reports.send_replace(Some(Arc::new(report)));

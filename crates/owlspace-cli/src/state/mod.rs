@@ -5,13 +5,14 @@ mod enrollment;
 pub mod integrations;
 mod ledger;
 mod profiles;
+pub(crate) mod qualifications;
 mod runtime;
 mod storage;
 #[cfg(any(windows, test))]
 mod windows_acl;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use std::{
     fmt, fs, io,

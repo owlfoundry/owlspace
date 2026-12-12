@@ -1,20 +1,28 @@
-use std::{path::Path, time::Duration};
+use std::time::Duration;
 
 use owlspace_client::MachineClient;
 use owlspace_types::fleet::{
-    AgentRuntimeConfig, DetectedHarness, MachineBindingSnapshot, ProjectDirectories,
-    ProjectDirectory, ReportAgentRuntimeState, ReportRuntimeState,
+    AgentRuntimeConfig, MachineBindingSnapshot, ProjectDirectories, ProjectDirectory,
+    ReportAgentRuntimeState, ReportRuntimeState,
 };
 use tokio::{sync::watch, time};
 
-use crate::state::{AgentConfigs, AgentKey, merge_runtime_config};
+use crate::state::{
+    AgentConfigs, AgentKey, EffectiveRuntimeConfig, integrations::IntegrationSelection,
+    merge_runtime_config,
+};
 
-use super::carrier::unauthorized;
+use super::{
+    carrier::unauthorized,
+    runtime::{self, RuntimeAdapter, qualification::Inventory},
+};
+
+type Selection = Option<(IntegrationSelection, Box<dyn RuntimeAdapter>)>;
 
 #[derive(Clone)]
 pub(super) struct Settings {
     pub overrides: AgentConfigs,
-    pub harnesses: Vec<DetectedHarness>,
+    pub inventory: Inventory,
     pub directories: Vec<ProjectDirectory>,
 }
 
@@ -22,47 +30,6 @@ pub(super) struct Report {
     pub runtime: Vec<ReportRuntimeState>,
     pub directories: Vec<ProjectDirectory>,
     pub unavailable: usize,
-}
-
-pub(super) fn detect() -> Vec<DetectedHarness> {
-    const KNOWN: &[(&str, &str, &[&str])] = &[
-        ("codex", "codex", &["exec", "app_server"]),
-        ("claude-code", "claude", &["print"]),
-        ("a13n-harness-ui", "a13n-harness-ui", &["acp"]),
-        ("opencode", "opencode", &["acp"]),
-        ("gemini", "gemini", &["acp"]),
-        ("pi", "pi", &["rpc"]),
-        ("openclaw", "openclaw", &["gateway"]),
-    ];
-    let paths = std::env::var_os("PATH").unwrap_or_default();
-    let paths = std::env::split_paths(&paths)
-        .filter(|path| path.is_absolute())
-        .collect::<Vec<_>>();
-    KNOWN
-        .iter()
-        .filter(|(_, binary, _)| paths.iter().any(|path| executable(path, binary)))
-        .map(|(harness, _, channels)| DetectedHarness {
-            harness: (*harness).into(),
-            available_channels: channels.iter().map(|channel| (*channel).into()).collect(),
-            version: None,
-        })
-        .collect()
-}
-
-fn executable(path: &Path, binary: &str) -> bool {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        path.join(binary)
-            .metadata()
-            .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-    }
-    #[cfg(windows)]
-    {
-        ["exe", "cmd", "bat"]
-            .iter()
-            .any(|ext| path.join(binary).with_extension(ext).is_file())
-    }
 }
 
 fn valid_field(value: &mut Option<String>, max: usize, extra: &[u8]) -> bool {
@@ -89,7 +56,7 @@ fn valid_field(value: &mut Option<String>, max: usize, extra: &[u8]) -> bool {
     true
 }
 
-fn sanitize(config: &mut AgentRuntimeConfig) -> bool {
+pub(super) fn sanitize(config: &mut AgentRuntimeConfig) -> bool {
     let mut valid = true;
     for (value, max, extra) in [
         (&mut config.harness, 64, &b""[..]),
@@ -112,8 +79,111 @@ fn sanitize(config: &mut AgentRuntimeConfig) -> bool {
     valid
 }
 
+fn canonical_harness(harness: &str) -> &str {
+    if harness == "agy" {
+        "antigravity"
+    } else {
+        harness
+    }
+}
+
 impl Settings {
-    pub(super) fn report(&self, snapshot: &MachineBindingSnapshot) -> Report {
+    pub(super) fn select(
+        &self,
+        key: AgentKey,
+        remote: Option<&AgentRuntimeConfig>,
+        manifest: Option<IntegrationSelection>,
+    ) -> (EffectiveRuntimeConfig, Selection) {
+        let manifest = manifest.map(IntegrationSelection::canonical);
+        let mut local = self.overrides.get(key).cloned().unwrap_or_default();
+        if let Some(manifest) = &manifest
+            && local
+                .harness
+                .as_deref()
+                .is_none_or(|harness| canonical_harness(harness) == manifest.harness)
+        {
+            local
+                .harness
+                .get_or_insert_with(|| manifest.harness.clone());
+            local
+                .channel
+                .get_or_insert_with(|| manifest.channel.clone());
+        }
+        let mut desired =
+            merge_runtime_config(Some(&local), remote, &AgentRuntimeConfig::default());
+        let selection = self.adapter(&mut desired.config, manifest);
+        if selection.is_none() {
+            // The wire contract has no availability flag; unset effective runtime fields
+            // rather than claiming the desired (but unusable) selection is executing.
+            desired.config = AgentRuntimeConfig::default();
+        }
+        (desired, selection)
+    }
+
+    fn adapter(
+        &self,
+        config: &mut AgentRuntimeConfig,
+        manifest: Option<IntegrationSelection>,
+    ) -> Selection {
+        if !sanitize(config) {
+            return None;
+        }
+        if let Some(harness) = &mut config.harness {
+            *harness = canonical_harness(harness).to_owned();
+        }
+        if config.harness.as_deref() == Some("openclaw")
+            && config.channel.as_deref() == Some("gateway")
+        {
+            config.channel = Some("gateway-ws".into());
+        }
+        if config.harness.as_deref() != Some("exec") {
+            let harnesses = self.inventory.report();
+            let (harness, channel) = harnesses
+                .iter()
+                .filter(|item| {
+                    config
+                        .harness
+                        .as_ref()
+                        .is_none_or(|name| *name == item.harness)
+                })
+                .find_map(|item| {
+                    item.available_channels
+                        .iter()
+                        .find(|channel| config.channel.as_ref().is_none_or(|name| name == *channel))
+                        .map(|channel| (item.harness.clone(), channel.clone()))
+                })?;
+            config.harness = Some(harness);
+            config.channel = Some(channel);
+        } else if config.channel.is_none() {
+            config.channel = Some("exec".into());
+        }
+        let selection = IntegrationSelection {
+            harness: config.harness.clone()?,
+            channel: config.channel.clone()?,
+            exec: manifest
+                .and_then(|item| item.exec)
+                .filter(|_| config.harness.as_deref() == Some("exec")),
+        };
+        selection.validate().ok()?;
+        let adapter = runtime::resolve(&selection, config)?;
+        adapter.probe()?;
+        let adapter = if selection.harness == "exec" {
+            adapter
+        } else {
+            let capabilities = self
+                .inventory
+                .capabilities(&selection.harness, &selection.channel)?
+                .clone();
+            runtime::qualified(adapter, capabilities)
+        };
+        Some((selection, adapter))
+    }
+
+    pub(super) fn report(
+        &self,
+        snapshot: &MachineBindingSnapshot,
+        mut manifest: impl FnMut(AgentKey) -> Option<IntegrationSelection>,
+    ) -> Report {
         let mut agents = Vec::new();
         let mut unavailable = 0;
         for binding in &snapshot.bindings {
@@ -122,43 +192,9 @@ impl Settings {
                     workspace_id: binding.workspace_id,
                     agent_id: agent.agent_id,
                 };
-                let local = self.overrides.get(key);
-                let remote = agent.desired_runtime_config.as_ref();
-                let preferred_harness = local
-                    .and_then(|c| c.harness.as_deref())
-                    .or_else(|| remote.and_then(|c| c.harness.as_deref()));
-                let preferred_channel = local
-                    .and_then(|c| c.channel.as_deref())
-                    .or_else(|| remote.and_then(|c| c.channel.as_deref()));
-                let detected =
-                    self.harnesses
-                        .iter()
-                        .find(|h| match (preferred_harness, preferred_channel) {
-                            (Some(name), _) => h.harness == name.trim(),
-                            (None, Some(channel)) => h
-                                .available_channels
-                                .iter()
-                                .any(|available| available == channel.trim()),
-                            (None, None) => true,
-                        });
-                let guess =
-                    detected.map_or_else(AgentRuntimeConfig::default, |h| AgentRuntimeConfig {
-                        harness: Some(h.harness.clone()),
-                        channel: h.available_channels.first().cloned(),
-                        ..Default::default()
-                    });
-                let mut effective = merge_runtime_config(local, remote, &guess);
-                let valid = sanitize(&mut effective.config);
-                let available = valid
-                    && self.harnesses.iter().any(|h| {
-                        effective.config.harness.as_ref() == Some(&h.harness)
-                            && effective
-                                .config
-                                .channel
-                                .as_ref()
-                                .is_some_and(|c| h.available_channels.contains(c))
-                    });
-                unavailable += usize::from(!available);
+                let (effective, selected) =
+                    self.select(key, agent.desired_runtime_config.as_ref(), manifest(key));
+                unavailable += usize::from(selected.is_none());
                 agents.push(ReportAgentRuntimeState {
                     workspace_id: key.workspace_id,
                     agent_id: key.agent_id,
@@ -173,7 +209,7 @@ impl Settings {
         // An empty batch still replaces the Machine's harness list.
         loop {
             runtime.push(ReportRuntimeState {
-                harnesses: self.harnesses.clone(),
+                harnesses: self.inventory.report(),
                 agents: agents.by_ref().take(256).collect(),
             });
             if agents.peek().is_none() {
@@ -280,11 +316,7 @@ fn runtime_report_preserves_field_precedence_and_bounds_each_batch() {
     };
     let settings = Settings {
         overrides,
-        harnesses: vec![DetectedHarness {
-            harness: "codex".into(),
-            available_channels: vec!["app_server".into(), "exec".into()],
-            version: None,
-        }],
+        inventory: Inventory::default(),
         directories: vec![],
     };
     let remote = AgentRuntimeConfig {
@@ -319,14 +351,14 @@ fn runtime_report_preserves_field_precedence_and_bounds_each_batch() {
                 .collect(),
         }],
     };
-    let report = settings.report(&snapshot);
+    let report = settings.report(&snapshot, |_| None);
     let sizes: Vec<_> = report
         .runtime
         .iter()
         .map(|batch| batch.agents.len())
         .collect();
     assert_eq!(sizes, [256, 1]);
-    assert_eq!(report.unavailable, 1);
+    assert_eq!(report.unavailable, 257);
     assert!(
         report
             .runtime
@@ -336,9 +368,7 @@ fn runtime_report_preserves_field_precedence_and_bounds_each_batch() {
     let agent = &report.runtime[0].agents[0];
     assert_eq!(agent.agent_id, first);
     assert_eq!(agent.config_source, RuntimeConfigSource::LocalOverride);
-    assert_eq!(agent.effective.channel.as_deref(), Some("exec"));
-    assert_eq!(agent.effective.max_concurrent_turns, Some(9));
-    assert_eq!(agent.effective.model.as_deref(), Some("remote-model"));
+    assert_eq!(agent.effective, AgentRuntimeConfig::default());
     assert_eq!(
         report.runtime[1].agents[0].config_source,
         RuntimeConfigSource::RemoteDesired

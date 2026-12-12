@@ -1,0 +1,208 @@
+use std::io;
+
+use serde_json::{Value, json};
+use tokio::time;
+use uuid::Uuid;
+
+use super::{
+    ActiveInvocation, InvocationRef, PinnedTurn, RuntimeAdapter, SteerResult, TurnOutcome,
+    native::{Driver, Launch, STOP_GRACE, explicit, intervention, invalid},
+    stdio::{START, Stdio},
+};
+
+pub(super) struct Claude(pub Launch);
+
+impl RuntimeAdapter for Claude {
+    fn probe(&self) -> Option<String> {
+        self.0.identity()
+    }
+
+    fn start(&self, turn: PinnedTurn) -> io::Result<ActiveInvocation> {
+        let mut command = self.0.command(&turn)?;
+        let session = if let Some(session) = &turn.input.resume_thread {
+            let id = Uuid::parse_str(session).map_err(|_| invalid())?;
+            command.arg("--resume").arg(id.to_string());
+            id
+        } else {
+            let id = Uuid::new_v4();
+            command.arg("--session-id").arg(id.to_string());
+            id
+        };
+        if self.0.channel == "interactive-pty" {
+            return super::pty::start(command, turn, session);
+        }
+        let io = Stdio::spawn(command)?;
+        let (active, driver) = Driver::open(&turn);
+        tokio::spawn(own(io, turn, session, driver));
+        Ok(active)
+    }
+
+    fn reconcile(&self, _: &InvocationRef, _: Uuid) -> SteerResult {
+        SteerResult::Unknown
+    }
+}
+
+fn matching_result(frame: &Value, session: Uuid, input: Uuid) -> bool {
+    fn is_id(value: &Value, id: Uuid) -> bool {
+        value.as_str().and_then(|x| Uuid::parse_str(x).ok()) == Some(id)
+    }
+    frame["type"] == "result"
+        && is_id(&frame["session_id"], session)
+        && (is_id(&frame["user_message_uuid"], input)
+            || frame["user_message_uuids"]
+                .as_array()
+                .is_some_and(|a| a.iter().any(|value| is_id(value, input))))
+}
+
+fn terminal(frame: &Value) -> TurnOutcome {
+    if frame["startup_failure_reason"].is_string()
+        || frame["permission_denials"]
+            .as_array()
+            .is_some_and(|denials| !denials.is_empty())
+    {
+        return intervention("claude_execution_policy_or_login");
+    }
+    match (
+        frame["subtype"].as_str(),
+        frame["is_error"].as_bool(),
+        frame["terminal_reason"].as_str(),
+        frame["stop_reason"].as_str(),
+    ) {
+        (_, _, Some("aborted_streaming" | "aborted_tools"), _) => TurnOutcome::Interrupted,
+        (
+            _,
+            _,
+            Some("hook_stopped" | "stop_hook_prevented" | "tool_deferred" | "background_requested"),
+            _,
+        ) => intervention("claude_turn_not_settled"),
+        (
+            Some("success"),
+            Some(false),
+            None | Some("completed"),
+            Some("end_turn" | "stop_sequence"),
+        ) if frame["num_turns"].as_u64().is_some_and(|n| n > 0) => explicit(true),
+        (
+            Some(
+                "error_max_turns"
+                | "error_during_execution"
+                | "error_max_budget_usd"
+                | "error_max_structured_output_retries",
+            ),
+            Some(true),
+            _,
+            _,
+        )
+        | (Some("success"), Some(false), _, Some("max_tokens" | "refusal")) => explicit(false),
+        _ => TurnOutcome::Uncertain,
+    }
+}
+
+fn decline(frame: &Value) -> Option<Value> {
+    if frame["type"] != "control_request" {
+        return None;
+    }
+    let id = frame["request_id"].as_str()?;
+    let response = if frame["request"]["subtype"] == "can_use_tool" {
+        json!({"subtype":"success","request_id":id,"response":{"behavior":"deny","message":"No operator is available for approval.","interrupt":true}})
+    } else {
+        json!({"subtype":"error","request_id":id,"error":"Unsupported unattended request"})
+    };
+    Some(json!({"type":"control_response","response":response}))
+}
+
+async fn own(mut io: Stdio, turn: PinnedTurn, session: Uuid, mut driver: Driver) {
+    let outcome = run(&mut io, &turn, session, &mut driver)
+        .await
+        .unwrap_or(TurnOutcome::Uncertain);
+    driver.finish(outcome, io.finish().await).await;
+}
+
+async fn run(
+    io: &mut Stdio,
+    turn: &PinnedTurn,
+    session: Uuid,
+    driver: &mut Driver,
+) -> io::Result<TurnOutcome> {
+    io.send(
+        &json!({"type":"user","uuid":turn.input.input_id,"session_id":session,
+        "message":{"role":"user","content":turn.input.prompt()},"parent_tool_use_id":null}),
+    )
+    .await?;
+    let mut running = false;
+    let deadline = time::sleep(START);
+    tokio::pin!(deadline);
+    let session_id = session.to_string();
+    loop {
+        let frame: Value = tokio::select! {
+            () = driver.stop() => {
+                let id = Uuid::new_v4();
+                let _ = time::timeout(STOP_GRACE, async {
+                    io.send(&json!({"type":"control_request","request_id":id,"request":{"subtype":"interrupt"}})).await?;
+                    while let Some(frame) = io.next::<Value>().await? {
+                        if let Some(reply) = decline(&frame) { io.send(&reply).await?; }
+                        if matching_result(&frame, session, turn.input.input_id) { break; }
+                    }
+                    Ok::<_, io::Error>(())
+                }).await;
+                return Ok(TurnOutcome::Interrupted);
+            }
+            () = &mut deadline, if !running => return Ok(intervention("claude_run_start_unconfirmed")),
+            frame = io.next() => match frame? { Some(frame) => frame, None => return Ok(TurnOutcome::Uncertain) },
+        };
+        if let Some(reply) = decline(&frame) {
+            io.send(&reply).await?;
+            return Ok(intervention("claude_interactive_request_declined"));
+        }
+        if !running
+            && frame["type"] == "result"
+            && frame["session_id"] == session_id
+            && frame["startup_failure_reason"].is_string()
+        {
+            return Ok(intervention("claude_execution_policy_or_login"));
+        }
+        let result = matching_result(&frame, session, turn.input.input_id);
+        let activity = frame["session_id"] == session_id
+            && frame["type"] == "assistant"
+            && frame["parent_tool_use_id"].is_null();
+        if !running
+            && (activity
+                || result && matches!(terminal(&frame), TurnOutcome::ExplicitResult { .. }))
+        {
+            driver.adopt(session_id.clone())?;
+            driver.running(&turn.input, false)?;
+            running = true;
+        }
+        if result {
+            return Ok(terminal(&frame));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::daemon::runtime::TurnOutcome;
+    use serde_json::json;
+    use uuid::Uuid;
+
+    #[test]
+    fn unsupported_approval_is_denied_without_a_fabricated_answer() {
+        let reply = super::decline(&json!({"type":"control_request","request_id":"exact","request":{"subtype":"can_use_tool","tool_name":"AskUserQuestion"}})).unwrap();
+        assert_eq!(reply["response"]["request_id"], "exact");
+        assert_eq!(reply["response"]["response"]["behavior"], "deny");
+        assert_eq!(reply["response"]["response"]["interrupt"], true);
+    }
+
+    #[test]
+    fn result_requires_the_submitted_input_and_no_hook_short_circuit() {
+        let (session, input) = (Uuid::new_v4(), Uuid::new_v4());
+        let frame = json!({"type":"result","subtype":"success","session_id":session,"user_message_uuid":input,"num_turns":0,"is_error":false,"stop_reason":null});
+        assert!(super::matching_result(&frame, session, input));
+        assert!(!super::matching_result(&frame, session, Uuid::new_v4()));
+        assert!(matches!(super::terminal(&frame), TurnOutcome::Uncertain));
+        assert!(!super::matching_result(
+            &json!({"type":"user","session_id":session,"uuid":input}),
+            session,
+            input
+        ));
+    }
+}

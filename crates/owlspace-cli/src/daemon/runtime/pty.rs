@@ -1,0 +1,229 @@
+#[cfg(unix)]
+use std::time::Duration;
+use std::{ffi::OsString, io};
+
+use portable_pty::{CommandBuilder, PtySize, native_pty_system};
+use tokio::{process::Command, sync::oneshot, time};
+use uuid::Uuid;
+
+use super::{
+    ActiveInvocation, PinnedTurn, StopEvidence, TurnOutcome,
+    fetch::FetchNotice,
+    native::{Driver, intervention, owlspace_key},
+    stdio::START,
+};
+
+pub(super) fn start(
+    mut command: Command,
+    turn: PinnedTurn,
+    session: Uuid,
+) -> io::Result<ActiveInvocation> {
+    command.arg("--").arg(format!(
+        "Fetch and handle the claimed OwlSpace delivery by running: {}",
+        turn.input.input_locator()
+    ));
+    let mut args = vec![command.as_std().get_program().to_owned()];
+    args.extend(command.as_std().get_args().map(OsString::from));
+    let (notice, fetched) = FetchNotice::register(&turn)?;
+    let (active, mut driver) = Driver::open(&turn);
+    let mut pty = OwnedPty::open(args, &turn.cwd)?;
+    tokio::spawn(async move {
+        let mut started = false;
+        let start = time::sleep(START);
+        tokio::pin!(start, fetched);
+        let outcome = loop {
+            tokio::select! {
+                () = driver.stop() => break TurnOutcome::Interrupted,
+                observed = &mut fetched, if !started => {
+                    if observed.is_err() || driver.adopt(session.to_string()).is_err() || driver.running(&turn.input, false).is_err() {
+                        break TurnOutcome::Uncertain;
+                    }
+                    started = true;
+                }
+                () = &mut start, if !started => break intervention("claude_pty_fetch_unconfirmed"),
+                () = pty.exit() => break if started { TurnOutcome::Uncertain } else { intervention("claude_pty_intervention_required") },
+            }
+        };
+        drop(notice);
+        driver.finish(outcome, pty.stop().await).await;
+    });
+    Ok(active)
+}
+
+struct Terminal {
+    child: Box<dyn portable_pty::Child + Send + Sync>,
+    _master: Box<dyn portable_pty::MasterPty + Send>,
+    drain: oneshot::Receiver<io::Result<()>>,
+}
+
+impl Terminal {
+    fn open(args: Vec<OsString>, cwd: &std::path::Path) -> io::Result<Self> {
+        let mut command = CommandBuilder::from_argv(args);
+        command.cwd(cwd);
+        for (key, _) in std::env::vars_os() {
+            if owlspace_key(&key) {
+                command.env_remove(key);
+            }
+        }
+        let pair = native_pty_system()
+            .openpty(PtySize {
+                rows: 28,
+                cols: 100,
+                pixel_width: 0,
+                pixel_height: 0,
+            })
+            .map_err(io::Error::other)?;
+        let mut reader = pair.master.try_clone_reader().map_err(io::Error::other)?;
+        let (tx, drain) = oneshot::channel();
+        std::thread::Builder::new()
+            .name("owlspace-pty-drain".into())
+            .spawn(move || {
+                // A fixed-size discard buffer; PTY text is never parsed, logged, or retained.
+                let mut bytes = [0u8; 8192];
+                let eof = loop {
+                    match reader.read(&mut bytes) {
+                        Ok(0) => break Ok(()),
+                        Ok(_) => (),
+                        Err(e) if e.kind() == io::ErrorKind::Interrupted => (),
+                        #[cfg(unix)]
+                        Err(e)
+                            if e.raw_os_error() == Some(rustix::io::Errno::IO.raw_os_error()) =>
+                        {
+                            break Ok(());
+                        }
+                        Err(e) => break Err(e),
+                    }
+                };
+                let _ = tx.send(eof);
+            })?;
+        let child = pair
+            .slave
+            .spawn_command(command)
+            .map_err(io::Error::other)?;
+        drop(pair.slave);
+        Ok(Self {
+            child,
+            _master: pair.master,
+            drain,
+        })
+    }
+}
+
+#[cfg(unix)]
+struct OwnedPty {
+    terminal: Terminal,
+    group: rustix::process::Pid,
+    reaped: bool,
+    drained: Option<bool>,
+}
+
+#[cfg(unix)]
+impl OwnedPty {
+    fn open(args: Vec<OsString>, cwd: &std::path::Path) -> io::Result<Self> {
+        let terminal = Terminal::open(args, cwd)?;
+        // portable-pty Unix spawn makes the direct child the session/process group leader.
+        let group = terminal
+            .child
+            .process_id()
+            .and_then(|id| i32::try_from(id).ok())
+            .filter(|&id| id > 1)
+            .and_then(rustix::process::Pid::from_raw)
+            .ok_or(io::ErrorKind::InvalidData)?;
+        Ok(Self {
+            terminal,
+            group,
+            reaped: false,
+            drained: None,
+        })
+    }
+
+    async fn exit(&mut self) {
+        // PTY closure triggers owned cleanup; do not reap the session leader
+        // before addressing remaining members of its process group.
+        self.drained = Some(matches!((&mut self.terminal.drain).await, Ok(Ok(()))));
+    }
+
+    async fn stop(mut self) -> StopEvidence {
+        use rustix::{
+            io::Errno,
+            process::{Signal, kill_process_group, test_kill_process_group},
+        };
+        let _ = kill_process_group(self.group, Signal::TERM);
+        time::sleep(Duration::from_millis(150)).await;
+        let _ = kill_process_group(self.group, Signal::KILL);
+        let stopped = time::timeout(Duration::from_millis(1200), async {
+            loop {
+                if !self.reaped {
+                    self.reaped = self
+                        .terminal
+                        .child
+                        .try_wait()
+                        .is_ok_and(|event| event.is_some());
+                }
+                if self.reaped && test_kill_process_group(self.group) == Err(Errno::SRCH) {
+                    return;
+                }
+                time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .is_ok();
+        let drained = if let Some(drained) = self.drained {
+            drained
+        } else {
+            matches!(
+                time::timeout(Duration::from_millis(600), &mut self.terminal.drain).await,
+                Ok(Ok(Ok(())))
+            )
+        };
+        if stopped && drained {
+            StopEvidence::Quiescent
+        } else {
+            StopEvidence::Unknown
+        }
+    }
+}
+
+#[cfg(unix)]
+impl Drop for OwnedPty {
+    fn drop(&mut self) {
+        if !self.reaped {
+            let _ = rustix::process::kill_process_group(self.group, rustix::process::Signal::KILL);
+        }
+    }
+}
+
+#[cfg(windows)]
+struct OwnedPty(super::stdio::Stdio);
+
+#[cfg(windows)]
+impl OwnedPty {
+    fn open(args: Vec<OsString>, cwd: &std::path::Path) -> io::Result<Self> {
+        let mut helper = Command::new(std::env::current_exe()?);
+        helper.arg("__pty-helper").args(args).current_dir(cwd);
+        super::native::scrub(&mut helper);
+        Ok(Self(super::stdio::Stdio::spawn(helper)?))
+    }
+
+    async fn exit(&mut self) {
+        // The private helper emits no terminal output on its protocol pipe.
+        let _ = self.0.next::<serde_json::Value>().await;
+    }
+
+    async fn stop(self) -> StopEvidence {
+        self.0.finish().await
+    }
+}
+
+#[cfg(windows)]
+pub(in crate::daemon) fn helper(args: Vec<OsString>) -> io::Result<()> {
+    if args.is_empty() || !std::path::Path::new(&args[0]).is_absolute() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    // The parent launched this process suspended, assigned it to the Job, and
+    // resumed it before ConPTY calls CreateProcessW. Descendants inherit the Job.
+    let mut terminal = Terminal::open(args, &std::env::current_dir()?)?;
+    terminal.child.wait()?;
+    let _ = terminal.drain.try_recv();
+    Ok(())
+}

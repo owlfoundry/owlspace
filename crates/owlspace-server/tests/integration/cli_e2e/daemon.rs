@@ -55,8 +55,9 @@ async fn wait_for_binding(
         .await;
         let observed = &response["observed_runtime_state"];
         (ack == expected
-            && observed["effective"]["model"] == model
-            && observed["effective"]["channel"] == "exec"
+            && response["desired_runtime_config"]["model"] == model
+            && observed["effective"]["model"].is_null()
+            && observed["effective"]["channel"].is_null()
             && observed["config_source"] == "local_override")
             .then_some(expected)
     })

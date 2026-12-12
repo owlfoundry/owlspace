@@ -63,6 +63,10 @@ impl Tree {
         }
     }
 
+    pub(super) fn leader(&self) -> Option<u32> {
+        self.child.id()
+    }
+
     pub(super) fn pipes(&mut self) -> (ChildStdin, ChildStdout, ChildStderr) {
         #[cfg(unix)]
         let (stdin, stdout, stderr) = (

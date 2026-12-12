@@ -2,9 +2,9 @@ use std::{collections::BTreeMap, path::Path, time::Duration};
 
 use futures_util::{SinkExt, StreamExt};
 use owlspace_client::{
-    AgentCredential, ChatFileUpload, ChatUploadTarget, ClientError, MachineCredential,
-    MachineWsClientMessage, MachineWsEvent, MachineWsServerMessage, OwlSpaceClient, SpaceFileList,
-    SpaceFileUpload,
+    AgentCredential, ChatFileUpload, ChatUploadTarget, ClientError, DeliveryInputQuery,
+    MachineCredential, MachineWsClientMessage, MachineWsEvent, MachineWsServerMessage,
+    OwlSpaceClient, SpaceFileList, SpaceFileUpload,
 };
 use owlspace_types::{
     auth::PatExchange, channels::MessageUploadTarget, files::SpaceFileVersion,
@@ -141,6 +141,46 @@ fn agent(origin: &str) -> owlspace_client::WorkspaceClient<AgentCredential> {
             WS,
             AgentCredential::new("agent-secret").expect("credential"),
         )
+}
+
+#[tokio::test]
+async fn fenced_delivery_input_requires_exact_ok_status() {
+    let (origin, server) = mock_http(2, |index, request| {
+        assert!(
+            request
+                .line
+                .contains("/deliveries/00000000-0000-0000-0000-000000000003/input?")
+        );
+        assert!(request.line.contains("attempt_generation=1"));
+        assert!(
+            request
+                .line
+                .contains("claim_generation=00000000-0000-0000-0000-000000000001")
+        );
+        assert!(request.line.contains("carrier_epoch=2"));
+        assert_eq!(request.header("authorization"), Some("Bearer agent-secret"));
+        Some(Reply::json(
+            if index == 0 { 206 } else { 200 },
+            &json!({
+                "kind":"automation","schedule_id":ORG,"schedule_run_id":WS,
+                "scheduled_for":"2026-01-01T00:00:00Z","config_revision":1,"prompt":"fixture"
+            }),
+        ))
+    })
+    .await;
+    let client = agent(&origin);
+    let query = DeliveryInputQuery {
+        attempt_generation: 1,
+        claim_generation: ORG,
+        carrier_epoch: 2,
+        cursor: None,
+    };
+    assert!(matches!(
+        client.delivery_input(INTENT, &query).await,
+        Err(ClientError::Protocol)
+    ));
+    assert!(client.delivery_input(INTENT, &query).await.is_ok());
+    server.await.unwrap();
 }
 
 #[test]

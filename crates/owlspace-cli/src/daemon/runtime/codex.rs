@@ -1,0 +1,289 @@
+use std::{io, path::Path, time::Duration};
+
+use serde_json::{Value, json};
+use tokio::{
+    sync::oneshot,
+    time::{self, Instant},
+};
+use uuid::Uuid;
+
+use super::{
+    ActiveInvocation, Command, InvocationRef, PinnedTurn, RuntimeAdapter, SteerResult, TurnInput,
+    TurnOutcome,
+    native::{Driver, Launch, STOP_GRACE, explicit, intervention, invalid, required_str},
+    rpc::{Rpc, result, server_request},
+    stdio::{START, Stdio},
+};
+
+pub(super) struct Codex(pub Launch);
+
+impl RuntimeAdapter for Codex {
+    fn probe(&self) -> Option<String> {
+        self.0.identity()
+    }
+
+    fn start(&self, turn: PinnedTurn) -> io::Result<ActiveInvocation> {
+        let io = Stdio::spawn(self.0.command(&turn)?)?;
+        let (active, driver) = Driver::open(&turn);
+        let (model, effort) = (self.0.model.clone(), self.0.effort.clone());
+        tokio::spawn(own(Rpc::new(io, false), turn, driver, model, effort));
+        Ok(active)
+    }
+
+    fn reconcile(&self, _: &InvocationRef, _: Uuid) -> SteerResult {
+        SteerResult::Unknown
+    }
+}
+
+fn decline(method: &str) -> Option<Value> {
+    Some(match method {
+        "item/commandExecution/requestApproval" | "item/fileChange/requestApproval" => {
+            json!({"decision":"decline"})
+        }
+        "applyPatchApproval" | "execCommandApproval" => json!({"decision":"abort"}),
+        "item/permissions/requestApproval" => json!({"permissions":{},"scope":"turn"}),
+        "item/tool/requestUserInput" => json!({"answers":{}}),
+        "mcpServer/elicitation/request" => json!({"action":"decline","content":null}),
+        _ => return None,
+    })
+}
+
+async fn setup(rpc: &mut Rpc, turn: &PinnedTurn) -> io::Result<String> {
+    let id = rpc.request("initialize", json!({"clientInfo":{"name":"owlspace","version":env!("CARGO_PKG_VERSION")},"capabilities":null})).await?;
+    let initialized = rpc.reply(id, decline).await?;
+    required_str(&initialized["userAgent"])?;
+    rpc.notify("initialized", None).await?;
+    let mut params = json!({"cwd":turn.cwd.to_str().ok_or_else(invalid)?});
+    let method = if let Some(thread) = &turn.input.resume_thread {
+        params["threadId"] = json!(thread);
+        "thread/resume"
+    } else {
+        "thread/start"
+    };
+    let id = rpc.request(method, params).await?;
+    let response = rpc.reply(id, decline).await?;
+    let thread = &response["thread"];
+    let thread_id = required_str(&thread["id"])?;
+    if turn
+        .input
+        .resume_thread
+        .as_deref()
+        .is_some_and(|id| id != thread_id)
+        || Path::new(required_str(&thread["cwd"])?).canonicalize()? != turn.cwd
+        || thread["status"]["type"] == "active"
+    {
+        return Err(invalid());
+    }
+    Ok(thread_id.to_owned())
+}
+
+async fn own(
+    mut rpc: Rpc,
+    turn: PinnedTurn,
+    mut driver: Driver,
+    model: Option<String>,
+    effort: Option<String>,
+) {
+    let setup = tokio::select! {
+        () = driver.stop() => None,
+        result = time::timeout(START, setup(&mut rpc, &turn)) => Some(result),
+    };
+    let outcome = match setup {
+        Some(Ok(Ok(thread))) => run(&mut rpc, &turn, &mut driver, &thread, model, effort)
+            .await
+            .unwrap_or(TurnOutcome::Uncertain),
+        None => TurnOutcome::Interrupted,
+        _ => intervention("codex_thread_unavailable"),
+    };
+    driver.finish(outcome, rpc.finish().await).await;
+}
+
+fn input(input: &TurnInput) -> Value {
+    json!([{"type":"text","text":input.prompt(),"text_elements":[]}])
+}
+
+fn turn_event<'a>(frame: &'a Value, thread: &str, turn: &str, method: &str) -> Option<&'a Value> {
+    let params = &frame["params"];
+    (frame["method"] == method && params["threadId"] == thread && params["turn"]["id"] == turn)
+        .then_some(&params["turn"])
+}
+
+fn observed_input(frame: &Value, thread: &str, turn: &str, input: Uuid) -> bool {
+    let params = &frame["params"];
+    frame["method"] == "item/completed"
+        && params["threadId"] == thread
+        && params["turnId"] == turn
+        && params["item"]["type"] == "userMessage"
+        && params["item"]["clientId"]
+            .as_str()
+            .and_then(|id| Uuid::parse_str(id).ok())
+            == Some(input)
+}
+
+fn terminal(turn: &Value) -> TurnOutcome {
+    let status = turn["status"].as_str();
+    match status {
+        Some("completed") if turn.get("error").is_none_or(Value::is_null) => explicit(true),
+        Some("failed") => explicit(false),
+        Some("interrupted") => TurnOutcome::Interrupted,
+        _ => TurnOutcome::Uncertain,
+    }
+}
+
+struct Pending {
+    input: Uuid,
+    request: u64,
+    reply: oneshot::Sender<SteerResult>,
+    deadline: Instant,
+}
+
+async fn run(
+    rpc: &mut Rpc,
+    pinned: &PinnedTurn,
+    driver: &mut Driver,
+    thread: &str,
+    model: Option<String>,
+    effort: Option<String>,
+) -> io::Result<TurnOutcome> {
+    let id = rpc.request("turn/start", json!({"threadId":thread,"clientUserMessageId":pinned.input.input_id,"input":input(&pinned.input),"model":model,"effort":effort})).await?;
+    let mut native = None::<String>;
+    let mut started = None::<String>;
+    let mut completed = None::<(String, TurnOutcome)>;
+    let mut running = false;
+    let mut pending = None::<Pending>;
+    let deadline = time::sleep(START);
+    tokio::pin!(deadline);
+    let outcome = loop {
+        let ack_deadline = pending.as_ref().map(|p| p.deadline);
+        let frame = tokio::select! {
+            command = driver.commands.recv() => match command {
+                Some(Command::Steer(turn, reply)) => {
+                    if let Some(native) = native.as_ref().filter(|_| running && pending.is_none()) {
+                        match rpc.request("turn/steer", json!({"threadId":thread,"expectedTurnId":native,"clientUserMessageId":turn.input_id,"input":input(&turn)})).await {
+                            Ok(request) => pending = Some(Pending { input: turn.input_id, request, reply, deadline: Instant::now() + Duration::from_secs(2) }),
+                            Err(error) => { let _ = reply.send(SteerResult::Unknown); return Err(error); }
+                        }
+                    } else {
+                        let _ = reply.send(SteerResult::NotIncorporatedNoLateArrival);
+                    }
+                    continue;
+                }
+                Some(Command::Stop) | None => break TurnOutcome::Interrupted,
+            },
+            () = &mut deadline, if !running => break intervention("codex_turn_start_unconfirmed"),
+            () = async { if let Some(at) = ack_deadline { time::sleep_until(at).await; } }, if ack_deadline.is_some() => {
+                if let Some(pending) = pending.take() { let _ = pending.reply.send(SteerResult::Unknown); }
+                continue;
+            },
+            frame = rpc.next() => frame?,
+        };
+        if let Some((id, method)) = server_request(&frame) {
+            rpc.respond(id, decline(method)).await?;
+            break intervention("codex_interactive_request_declined");
+        }
+        if let Some(response) = result(&frame, id) {
+            let response = response?;
+            native = Some(required_str(&response["turn"]["id"])?.to_owned());
+        }
+        if frame["params"]["threadId"] == thread {
+            if frame["method"] == "turn/started" {
+                started = Some(required_str(&frame["params"]["turn"]["id"])?.to_owned());
+            }
+            if frame["method"] == "turn/completed" {
+                let turn = &frame["params"]["turn"];
+                completed = Some((required_str(&turn["id"])?.to_owned(), terminal(turn)));
+            }
+        }
+        if let Some(native) = native.as_deref() {
+            if !running
+                && (started.as_deref() == Some(native)
+                    || completed.as_ref().is_some_and(|(id, _)| id == native))
+            {
+                driver.adopt(thread.to_owned())?;
+                driver.running(&pinned.input, true)?;
+                running = true;
+            }
+            if let Some(steer) = pending.as_ref() {
+                if observed_input(&frame, thread, native, steer.input) {
+                    let steer = pending.take().expect("pending steer");
+                    let _ = steer.reply.send(SteerResult::Incorporated(steer.input));
+                } else if let Some(response) = result(&frame, steer.request)
+                    && !matches!(response, Ok(response) if response["turnId"] == native)
+                {
+                    let steer = pending.take().expect("pending steer");
+                    let _ = steer.reply.send(SteerResult::Unknown);
+                }
+            }
+            if completed.as_ref().is_some_and(|(id, _)| id == native) {
+                return Ok(completed.expect("matching completion").1);
+            }
+        }
+    };
+    if let Some(native) = native {
+        let _ = time::timeout(STOP_GRACE, interrupt(rpc, thread, &native)).await;
+    }
+    Ok(outcome)
+}
+
+async fn interrupt(rpc: &mut Rpc, thread: &str, turn: &str) -> io::Result<()> {
+    rpc.request("turn/interrupt", json!({"threadId":thread,"turnId":turn}))
+        .await?;
+    loop {
+        let frame = rpc.next().await?;
+        if let Some((id, method)) = server_request(&frame) {
+            rpc.respond(id, decline(method)).await?;
+        }
+        if turn_event(&frame, thread, turn, "turn/completed")
+            .is_some_and(|turn| !matches!(terminal(turn), TurnOutcome::Uncertain))
+        {
+            return Ok(());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+    use uuid::Uuid;
+
+    use super::{decline, observed_input, turn_event};
+
+    #[test]
+    fn steer_ack_is_not_incorporation_and_other_turns_are_ignored() {
+        let input = Uuid::new_v4();
+        assert!(!observed_input(
+            &json!({"id":7,"result":{"turnId":"turn"}}),
+            "thread",
+            "turn",
+            input
+        ));
+        let frame = json!({"method":"item/completed","params":{"threadId":"thread","turnId":"turn","item":{"type":"userMessage","clientId":input}}});
+        assert!(!observed_input(&frame, "thread", "other", input));
+        assert!(observed_input(&frame, "thread", "turn", input));
+        assert!(
+            turn_event(
+                &json!({"id":8,"result":{}}),
+                "thread",
+                "turn",
+                "turn/completed"
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn declines_permissions_without_broadening_runtime_policy() {
+        assert_eq!(
+            decline("item/commandExecution/requestApproval"),
+            Some(json!({"decision":"decline"}))
+        );
+        assert_eq!(
+            decline("item/permissions/requestApproval"),
+            Some(json!({"permissions":{},"scope":"turn"}))
+        );
+        assert_eq!(
+            decline("item/tool/requestUserInput"),
+            Some(json!({"answers":{}}))
+        );
+    }
+}
