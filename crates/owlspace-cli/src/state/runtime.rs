@@ -1,0 +1,186 @@
+use std::collections::BTreeMap;
+
+use owlspace_types::fleet::{AgentRuntimeConfig, MachineBindingSnapshot, RuntimeConfigSource};
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use super::{
+    ProfileState, StateError, StateResult,
+    storage::{self, Format},
+};
+
+const LOCAL: &str = "agents.local.toml";
+const SYNCED: &str = "agents.synced.toml";
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct AgentKey {
+    pub workspace_id: Uuid,
+    pub agent_id: Uuid,
+}
+
+/// Path-free runtime overrides, grouped by Workspace UUID and then Agent UUID.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+pub struct AgentConfigs {
+    #[serde(default)]
+    pub workspaces: BTreeMap<Uuid, BTreeMap<Uuid, AgentRuntimeConfig>>,
+}
+
+impl AgentConfigs {
+    #[must_use]
+    pub fn get(&self, key: AgentKey) -> Option<&AgentRuntimeConfig> {
+        self.workspaces.get(&key.workspace_id)?.get(&key.agent_id)
+    }
+}
+
+/// A daemon-owned binding projection and its version fence.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+pub struct BindingConfig {
+    pub binding_version: i64,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub workspace_names: BTreeMap<Uuid, String>,
+    #[serde(flatten)]
+    pub configs: AgentConfigs,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct EffectiveRuntimeConfig {
+    pub config: AgentRuntimeConfig,
+    pub source: RuntimeConfigSource,
+}
+
+/// Resolve each portable field independently. A layer contributes only when it supplies a field.
+#[must_use]
+pub fn merge_runtime_config(
+    local: Option<&AgentRuntimeConfig>,
+    remote: Option<&AgentRuntimeConfig>,
+    auto: &AgentRuntimeConfig,
+) -> EffectiveRuntimeConfig {
+    let mut source = RuntimeConfigSource::AutoDetected;
+    macro_rules! field {
+        ($name:ident) => {
+            if let Some(value) = local.and_then(|config| config.$name.clone()) {
+                source = RuntimeConfigSource::LocalOverride;
+                Some(value)
+            } else if let Some(value) = remote.and_then(|config| config.$name.clone()) {
+                if source != RuntimeConfigSource::LocalOverride {
+                    source = RuntimeConfigSource::RemoteDesired;
+                }
+                Some(value)
+            } else {
+                auto.$name.clone()
+            }
+        };
+    }
+    let config = AgentRuntimeConfig {
+        harness: field!(harness),
+        channel: field!(channel),
+        model: field!(model),
+        reasoning_effort: field!(reasoning_effort),
+        max_concurrent_turns: {
+            if let Some(value) = local.and_then(|config| config.max_concurrent_turns) {
+                source = RuntimeConfigSource::LocalOverride;
+                Some(value)
+            } else if let Some(value) = remote.and_then(|config| config.max_concurrent_turns) {
+                if source != RuntimeConfigSource::LocalOverride {
+                    source = RuntimeConfigSource::RemoteDesired;
+                }
+                Some(value)
+            } else {
+                auto.max_concurrent_turns
+            }
+        },
+    };
+    EffectiveRuntimeConfig { config, source }
+}
+
+impl ProfileState {
+    /// Load daemon-managed desired runtime configuration, if present.
+    /// # Errors
+    /// Rejects unsafe, invalid or future state.
+    pub fn synced_agents(&self) -> StateResult<Option<BindingConfig>> {
+        storage::load(&self.dir.join(SYNCED), Format::Toml)
+    }
+
+    /// Load user-owned runtime overrides, if present.
+    /// # Errors
+    /// Rejects unsafe, invalid or future state.
+    pub fn local_agents(&self) -> StateResult<Option<AgentConfigs>> {
+        storage::load(&self.dir.join(LOCAL), Format::Toml)
+    }
+
+    /// Apply desired config from a newer binding snapshot; never write the user-owned file.
+    /// # Errors
+    /// Rejects a mismatched Machine, lock contention and storage/errors.
+    pub fn sync_agents(&self, snapshot: &MachineBindingSnapshot) -> StateResult<bool> {
+        let _lock = self.lock()?;
+        let profile = self.profile()?;
+        if snapshot.organization_id != profile.organization_id
+            || snapshot.machine_id != profile.machine_id
+            || snapshot.binding_version < 0
+        {
+            return Err(StateError::InvalidState);
+        }
+        if self
+            .synced_agents()?
+            .is_some_and(|current| current.binding_version >= snapshot.binding_version)
+        {
+            return Ok(false);
+        }
+        let mut configs = AgentConfigs::default();
+        let mut workspace_names = BTreeMap::new();
+        for binding in &snapshot.bindings {
+            workspace_names.insert(binding.workspace_id, binding.workspace_name.clone());
+            let agents = configs.workspaces.entry(binding.workspace_id).or_default();
+            for agent in &binding.agents {
+                agents.insert(
+                    agent.agent_id,
+                    agent.desired_runtime_config.clone().unwrap_or_default(),
+                );
+            }
+        }
+        storage::save(
+            &self.dir.join(SYNCED),
+            Format::Toml,
+            &BindingConfig {
+                binding_version: snapshot.binding_version,
+                workspace_names,
+                configs,
+            },
+            true,
+        )?;
+        Ok(true)
+    }
+
+    /// Export the desired settings as a user-owned template. Without force this never clobbers.
+    /// # Errors
+    /// Returns an existing-file error without force and rejects unsafe or incompatible state.
+    pub fn export_local_agents(&self, force: bool) -> StateResult<()> {
+        let _lock = self.lock()?;
+        if force {
+            self.local_agents()?;
+        }
+        let configs = self
+            .synced_agents()?
+            .map_or_else(AgentConfigs::default, |synced| synced.configs);
+        storage::save(&self.dir.join(LOCAL), Format::Toml, &configs, force)
+    }
+
+    /// Compose the user's override, daemon-synced desired values and detected defaults.
+    /// # Errors
+    /// Propagates either config file's storage or schema errors.
+    pub fn effective_runtime(
+        &self,
+        agent: AgentKey,
+        detected: &AgentRuntimeConfig,
+    ) -> StateResult<EffectiveRuntimeConfig> {
+        let local = self.local_agents()?;
+        let synced = self.synced_agents()?;
+        Ok(merge_runtime_config(
+            local.as_ref().and_then(|configs| configs.get(agent)),
+            synced
+                .as_ref()
+                .and_then(|binding| binding.configs.get(agent)),
+            detected,
+        ))
+    }
+}

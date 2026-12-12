@@ -2,6 +2,7 @@ mod auth;
 mod authority;
 mod automation;
 mod channels;
+mod cli_e2e;
 mod common;
 mod dispatch;
 mod feeds;
