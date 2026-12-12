@@ -1,6 +1,9 @@
 use std::collections::HashSet;
 
-use owlspace_types::fleet::{ProjectDirectories, ProjectDirectory, WorkspaceProject};
+use owlspace_types::fleet::{
+    MachineProjectDirectories, MachineProjectMapping, ProjectDirectories, ProjectDirectory,
+    WorkspaceProject, WorkspaceProjects,
+};
 use sqlx::{PgConnection, Postgres, Transaction};
 use time::OffsetDateTime;
 use uuid::Uuid;
@@ -54,11 +57,12 @@ impl AuthService {
 
     pub(super) async fn project_directories(
         &self,
+        replay: &feed::Feed,
         session: &VerifiedSession,
         scope: WorkspaceScope,
         id: Uuid,
-    ) -> Result<ProjectDirectories> {
-        let mut tx = self.begin_read().await?;
+    ) -> Result<(MachineProjectDirectories, String)> {
+        let (mut tx, admission) = feed::read(self, session, scope).await?;
         self.fleet_read(&mut tx, session, scope, id).await?;
         let rows: Vec<(String, String)> = sqlx::query_as(
             "SELECT name, path FROM machine_project_directories
@@ -68,13 +72,38 @@ impl AuthService {
         .bind(id)
         .fetch_all(&mut *tx)
         .await?;
+        let mappings: Vec<(Uuid, String)> = sqlx::query_as(
+            "SELECT project_id, path FROM workspace_project_machines
+            WHERE (organization_id, workspace_id, machine_id) = ($1, $2, $3) ORDER BY project_id",
+        )
+        .bind(scope.organization_id)
+        .bind(scope.workspace_id)
+        .bind(id)
+        .fetch_all(&mut *tx)
+        .await?;
+        let cursor = replay
+            .snapshot_cursor(
+                &mut tx,
+                scope,
+                session.account_id(),
+                admission,
+                Some("project"),
+            )
+            .await?;
         tx.commit().await?;
-        Ok(ProjectDirectories {
-            directories: rows
-                .into_iter()
-                .map(|(name, path)| ProjectDirectory { name, path })
-                .collect(),
-        })
+        Ok((
+            MachineProjectDirectories {
+                directories: rows
+                    .into_iter()
+                    .map(|(name, path)| ProjectDirectory { name, path })
+                    .collect(),
+                mappings: mappings
+                    .into_iter()
+                    .map(|(project_id, path)| MachineProjectMapping { project_id, path })
+                    .collect(),
+            },
+            cursor,
+        ))
     }
 
     async fn project_mutation(
@@ -173,8 +202,15 @@ impl AuthService {
         replay: &feed::Feed,
         session: &VerifiedSession,
         scope: WorkspaceScope,
-    ) -> Result<(Vec<WorkspaceProject>, String)> {
+    ) -> Result<(WorkspaceProjects, String)> {
         let (mut tx, admission) = feed::read(self, session, scope).await?;
+        let default_project_id = sqlx::query_scalar(
+            "SELECT default_project_id FROM workspaces WHERE (organization_id, id) = ($1, $2)",
+        )
+        .bind(scope.organization_id)
+        .bind(scope.workspace_id)
+        .fetch_one(&mut *tx)
+        .await?;
         let rows: Vec<(Uuid, String)> = sqlx::query_as(
             "SELECT id, name FROM workspace_projects
             WHERE (organization_id, workspace_id) = ($1, $2) ORDER BY name, id",
@@ -194,9 +230,13 @@ impl AuthService {
             .await?;
         tx.commit().await?;
         Ok((
-            rows.into_iter()
-                .map(|(project_id, name)| WorkspaceProject { project_id, name })
-                .collect(),
+            WorkspaceProjects {
+                projects: rows
+                    .into_iter()
+                    .map(|(project_id, name)| WorkspaceProject { project_id, name })
+                    .collect(),
+                default_project_id,
+            },
             cursor,
         ))
     }

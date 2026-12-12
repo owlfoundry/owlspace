@@ -21,7 +21,9 @@ mod access;
 mod attachments;
 pub(crate) mod links;
 pub(crate) mod management;
+mod posting;
 mod timeline;
+pub(crate) use posting::PostingReader;
 mod visibility;
 
 pub use attachments::{MessageEdit, MessageTarget, MessageUpload};
@@ -697,46 +699,37 @@ impl<'a> Channels<'a> {
         caller: Caller<'_>,
     ) -> Result<Vec<ChannelSummary>> {
         let mut tx = self.auth.begin_read().await?;
-        let channels = self.snapshot_list(&mut tx, scope, caller).await?;
+        let actor = self
+            .resolve(&mut tx, scope, caller, WorkspaceAction::Read)
+            .await?;
+        let channels = Self::snapshot_list(&mut tx, scope, actor).await?;
         tx.commit().await?;
         Ok(channels)
     }
 
     pub(crate) async fn snapshot_list(
-        &self,
         tx: &mut Transaction<'_, Postgres>,
         scope: WorkspaceScope,
-        caller: Caller<'_>,
+        actor: Reader,
     ) -> Result<Vec<ChannelSummary>> {
-        let actor = self
-            .resolve(tx, scope, caller, WorkspaceAction::Read)
-            .await?;
         timeline::list(tx, scope, actor, None).await
     }
 
     pub(crate) async fn mcp_visibility(
-        &self,
         tx: &mut Transaction<'_, Postgres>,
         scope: WorkspaceScope,
-        caller: Caller<'_>,
+        reader: Reader,
     ) -> Result<Vec<u8>> {
-        let reader = self
-            .resolve(tx, scope, caller, WorkspaceAction::Read)
-            .await?;
         Ok(visibility::mcp_digest(tx, scope, reader).await?)
     }
 
     pub(crate) async fn mcp_list(
-        &self,
         tx: &mut Transaction<'_, Postgres>,
         scope: WorkspaceScope,
-        caller: Caller<'_>,
+        reader: Reader,
         after: Option<Uuid>,
         limit: i64,
     ) -> Result<Vec<ChannelSummary>> {
-        let reader = self
-            .resolve(tx, scope, caller, WorkspaceAction::Read)
-            .await?;
         timeline::list(tx, scope, reader, Some((after, limit))).await
     }
 
@@ -784,13 +777,12 @@ impl<'a> Channels<'a> {
     }
 
     pub(crate) async fn snapshot_channel(
-        &self,
         tx: &mut Transaction<'_, Postgres>,
         scope: WorkspaceScope,
-        caller: Caller<'_>,
+        reader: Reader,
         channel_id: Uuid,
     ) -> Result<(Channel, Vec<Membership>)> {
-        let channel = self.readable_channel(tx, scope, caller, channel_id).await?;
+        let channel = visibility::load(tx, scope, channel_id, reader).await?;
         Ok((channel, management::members(tx, scope, channel_id).await?))
     }
 
@@ -860,9 +852,10 @@ impl<'a> Channels<'a> {
         channel_id: Uuid,
     ) -> Result<Vec<Membership>> {
         let mut tx = self.auth.begin_read().await?;
-        let (_, rows) = self
-            .snapshot_channel(&mut tx, scope, caller, channel_id)
+        let actor = self
+            .resolve(&mut tx, scope, caller, WorkspaceAction::Read)
             .await?;
+        let (_, rows) = Self::snapshot_channel(&mut tx, scope, actor, channel_id).await?;
         tx.commit().await?;
         Ok(rows)
     }

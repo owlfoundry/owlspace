@@ -51,16 +51,26 @@ impl QuotaPolicy for TestLimits {
         org: Uuid,
     ) -> AuthorityFuture<'a, ()> {
         Box::pin(async move {
-            let suspended: bool =
-                sqlx::query_scalar("SELECT name = 'Suspended' FROM organizations WHERE id = $1")
-                    .bind(org)
-                    .fetch_one(db)
-                    .await?;
-            if suspended {
+            if self.organization_suspended(db, org).await? {
                 Err(AuthorityError::OrganizationSuspended)
             } else {
                 Ok(())
             }
+        })
+    }
+
+    fn organization_suspended<'a>(
+        &'a self,
+        db: &'a mut PgConnection,
+        org: Uuid,
+    ) -> AuthorityFuture<'a, bool> {
+        Box::pin(async move {
+            Ok(
+                sqlx::query_scalar("SELECT name = 'Suspended' FROM organizations WHERE id = $1")
+                    .bind(org)
+                    .fetch_one(db)
+                    .await?,
+            )
         })
     }
 }

@@ -3,21 +3,29 @@ use axum::response::Response;
 use super::extract::ApiQuery;
 
 use super::{Context, Result, WorkspaceAction, dto, feed};
-use crate::channels::{self, Channel, Membership, Message};
+use crate::channels::{self, Channel, Channels, Membership, Message};
 
 pub(super) async fn list(ctx: Context) -> Result<Response> {
-    let (mut tx, cursor) = ctx.read(WorkspaceAction::Read).await?;
-    let rows = ctx
+    let (mut tx, cursor, caller) = ctx.read_posting().await?;
+    let rows = Channels::snapshot_list(&mut tx, ctx.scope, caller.reader).await?;
+    let posting = ctx
         .service()
-        .snapshot_list(&mut tx, ctx.scope, ctx.caller())
+        .dm_posting(
+            &mut tx,
+            ctx.scope,
+            &caller,
+            rows.iter().map(|row| &row.channel),
+        )
         .await?;
     let summaries = rows
         .into_iter()
         .map(|row| {
+            let can_send = posting.can_send(&caller, &row.channel);
             Ok(dto::ChannelSummary {
                 channel: channel_dto(row.channel)?,
                 has_unread: row.has_unread,
                 has_unread_mention: row.has_unread_mention,
+                can_send,
             })
         })
         .collect::<Result<Vec<_>>>()?;
@@ -25,11 +33,18 @@ pub(super) async fn list(ctx: Context) -> Result<Response> {
 }
 
 pub(super) async fn channel(ctx: Context) -> Result<Response> {
-    let (mut tx, cursor) = ctx.read(WorkspaceAction::Read).await?;
-    let (channel, members) = ctx
+    channel_snapshot(&ctx, ctx.channel()?).await
+}
+
+pub(super) async fn channel_snapshot(ctx: &Context, id: uuid::Uuid) -> Result<Response> {
+    let (mut tx, cursor, caller) = ctx.read_posting().await?;
+    let (channel, members) =
+        Channels::snapshot_channel(&mut tx, ctx.scope, caller.reader, id).await?;
+    let posting = ctx
         .service()
-        .snapshot_channel(&mut tx, ctx.scope, ctx.caller(), ctx.channel()?)
+        .dm_posting(&mut tx, ctx.scope, &caller, [&channel])
         .await?;
+    let can_send = posting.can_send(&caller, &channel);
     let agent_activities = if channel.kind == channels::Kind::HumanDm {
         Vec::new()
     } else {
@@ -71,6 +86,7 @@ pub(super) async fn channel(ctx: Context) -> Result<Response> {
             channel,
             members: members.into_iter().map(member_dto).collect(),
             agent_activities,
+            can_send,
         },
     )
     .await?)

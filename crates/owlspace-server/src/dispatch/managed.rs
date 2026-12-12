@@ -134,7 +134,7 @@ impl ManagedClaim {
     /// Returns a stale claim, live authority, or persistence error.
     pub async fn renew(&self, generation: Uuid, running: bool) -> Result<HeldClaim> {
         self.dispatch
-            .observe(self.caller(), self.fence(generation), true, running)
+            .observe(self.caller(), self.fence(generation), true, running, None)
             .await
     }
 
@@ -142,7 +142,7 @@ impl ManagedClaim {
     /// Returns a stale claim, live authority, or persistence error.
     pub async fn report(&self, generation: Uuid) -> Result<()> {
         self.dispatch
-            .observe(self.caller(), self.fence(generation), false, true)
+            .observe(self.caller(), self.fence(generation), false, true, None)
             .await
             .map(|_| ())
     }

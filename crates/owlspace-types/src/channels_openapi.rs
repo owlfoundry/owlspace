@@ -55,7 +55,7 @@ macro_rules! endpoint {
 }
 
 macro_rules! routes {
-    ([$($read:tt)*], [$($write:tt)*] $(, [$($extra:ident),+], [$($cursor:tt)*])?) => {
+    ([$($read:tt)*], [$($write:tt)*] $(, [$($extra:ident),+])? $(, cursor [$($cursor:tt)*])?) => {
         use utoipa::OpenApi;
         use super::{AuthFailure, KanbanConflict, MessageWriteConflict, Payload, SpaceFileConflict, dto};
         use crate::{files::SpaceFileUploadIntent, kanban::Attachment};
@@ -105,9 +105,15 @@ macro_rules! routes {
     };
 }
 
-pub(crate) mod browser {
-    use super::dto::ThreadEpochConflict;
+macro_rules! reset_thread {
+    ([$($security:tt)*]) => {
+        endpoint!(reset_channel_thread, post "/channels/{channel}/reset-thread", ($($security)*), (("channel" = Uuid, Path)),
+            ((status = 200, body = dto::MessageMutation), (status = 409, body = dto::ThreadEpochConflict), (status = "default", body = AuthFailure)),
+            request_body (content = dto::ExpectedThreadEpoch));
+    };
+}
 
+pub(crate) mod browser {
     routes!(
         [("browser_session" = [])],
         [("browser_session" = [], "csrf" = [], "origin" = [])],
@@ -123,7 +129,7 @@ pub(crate) mod browser {
             get_channel_creation_policy,
             set_channel_creation_policy
         ],
-        [(
+        cursor[(
             "x-owlspace-replay-cursor" = String,
             description = "Unfiltered, same-snapshot Browser replay cursor"
         )]
@@ -145,8 +151,7 @@ pub(crate) mod browser {
         ((status = 204, description = "Membership removed"), (status = "default", body = AuthFailure)));
     browser_write!(advance_channel_read_cursor, put "/channels/{channel}/read-cursor", (("channel" = Uuid, Path)),
         ((status = 200, body = dto::ChannelReadCursor), (status = "default", body = AuthFailure)), request_body (content = dto::ChannelReadCursor));
-    browser_write!(reset_channel_thread, post "/channels/{channel}/reset-thread", (("channel" = Uuid, Path)),
-        ((status = 200, body = dto::MessageMutation), (status = 409, body = ThreadEpochConflict), (status = "default", body = AuthFailure)), request_body (content = dto::ExpectedThreadEpoch));
+    reset_thread!([("browser_session" = [], "csrf" = [], "origin" = [])]);
     browser_write!(open_agent_dm, put "/agent-dms/{agent}", (("agent" = Uuid, Path)),
         ((status = 200, body = dto::Channel), (status = "default", body = AuthFailure)));
     browser_write!(open_human_dm, put "/human-dms/{account}", (("account" = Uuid, Path)),
@@ -164,6 +169,8 @@ pub(crate) mod browser {
 pub(crate) mod machine {
     routes!(
         [("scoped_pat" = []), ("agent_bearer" = [])],
-        [("scoped_pat" = []), ("agent_bearer" = [])]
+        [("scoped_pat" = []), ("agent_bearer" = [])],
+        [reset_channel_thread]
     );
+    reset_thread!([("scoped_pat" = [])]);
 }

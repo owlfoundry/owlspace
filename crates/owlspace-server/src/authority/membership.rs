@@ -19,18 +19,35 @@ use super::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WorkspaceLifecycle {
     Archive,
+    Reopen,
     Delete,
 }
 
-/// Presence and usage changes owned by the Workspace lifecycle transaction caller.
+/// Presence and usage changes owned by the authority transaction caller.
 #[derive(Debug, Default)]
 #[must_use = "publish effects only after the transaction commits"]
-pub struct WorkspaceLifecycleEffects {
+pub struct AuthorityEffects {
     presence: Changes,
     usage: Vec<UsageEvent>,
 }
 
-impl WorkspaceLifecycleEffects {
+pub type WorkspaceLifecycleEffects = AuthorityEffects;
+
+impl AuthorityEffects {
+    fn membership(presence: Changes, organization_id: Uuid, seat_delta: i64) -> Self {
+        let usage = if seat_delta == 0 {
+            Vec::new()
+        } else {
+            vec![UsageEvent::ResourceDelta {
+                organization_id,
+                workspace_id: None,
+                resource: UsageResource::Seat,
+                delta: seat_delta,
+            }]
+        };
+        Self { presence, usage }
+    }
+
     /// Commit the mutation, queue request-scoped presence invalidations, and publish usage.
     /// Outside a Core request, commit and call [`Self::publish`] instead.
     ///
@@ -61,6 +78,13 @@ impl WorkspaceLifecycleEffects {
 #[derive(Clone, Copy, Debug)]
 pub enum GroupChange<'a> {
     Create(&'a str),
+    Rename {
+        group: Uuid,
+        name: &'a str,
+    },
+    Delete {
+        group: Uuid,
+    },
     Membership {
         group: Uuid,
         principal: Uuid,
@@ -74,7 +98,7 @@ impl GroupChange<'_> {
         let org = scope.organization_id;
         let ws = scope.workspace_id;
         match self {
-            Self::Create(_) => Ok(true),
+            Self::Create(_) | Self::Rename { .. } => Ok(true),
             Self::Membership {
                 group,
                 principal,
@@ -89,7 +113,7 @@ impl GroupChange<'_> {
             .bind(principal)
             .fetch_one(db)
             .await?),
-            Self::Membership { present: false, .. } => Ok(false),
+            Self::Delete { .. } | Self::Membership { present: false, .. } => Ok(false),
         }
     }
 }
@@ -124,6 +148,20 @@ impl Authority {
         account: Uuid,
         role: Option<OrgRole>,
     ) -> Result<Changes> {
+        Ok(self
+            .change_organization_member(tx, caller, org, account, role)
+            .await?
+            .presence)
+    }
+
+    pub(crate) async fn change_organization_member(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        caller: HumanCaller,
+        org: Uuid,
+        account: Uuid,
+        role: Option<OrgRole>,
+    ) -> Result<AuthorityEffects> {
         lock_accounts(tx, &[caller.account_id, account]).await?;
         self.lock_org(tx, org).await?;
         let actor = self
@@ -145,7 +183,7 @@ impl Authority {
             return Err(AuthorityError::Denied);
         }
         if role == current {
-            return Ok(Changes::default());
+            return Ok(AuthorityEffects::default());
         }
         if current == Some(OrgRole::Owner) {
             ensure_other_org_owner(tx, org, account).await?;
@@ -185,7 +223,7 @@ impl Authority {
                 .bind(org).bind(account).execute(&mut **tx).await?;
             AuditOutcome::OrganizationMemberRemoved
         };
-        let changes = if narrowing {
+        let mut changes = if narrowing {
             let changes = crate::carriers::kick_browser(tx, account, None, Some(org), None).await?;
             super::fleet::detach_inaccessible(tx, org, None, Some(account)).await?;
             for workspace_id in affected {
@@ -206,7 +244,10 @@ impl Authority {
             Changes::default()
         };
         audit(tx, InviteScope::Organization(org), actor, account, outcome).await?;
-        Ok(changes)
+        changes.extend(self.organization_changes(tx, org).await?);
+        let seat_delta =
+            i64::from(role > Some(OrgRole::Viewer)) - i64::from(current > Some(OrgRole::Viewer));
+        Ok(AuthorityEffects::membership(changes, org, seat_delta))
     }
 
     /// Add, change, or remove a human Workspace membership.
@@ -238,6 +279,20 @@ impl Authority {
         account: Uuid,
         role: Option<WorkspaceRole>,
     ) -> Result<Changes> {
+        Ok(self
+            .change_workspace_member(tx, caller, scope, account, role)
+            .await?
+            .presence)
+    }
+
+    pub(crate) async fn change_workspace_member(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        caller: HumanCaller,
+        scope: WorkspaceScope,
+        account: Uuid,
+        role: Option<WorkspaceRole>,
+    ) -> Result<AuthorityEffects> {
         lock_accounts(tx, &[caller.account_id, account]).await?;
         self.lock_org(tx, scope.organization_id).await?;
         // The Organization lock fences membership changes while comparing roles.
@@ -267,7 +322,7 @@ impl Authority {
             .lock_workspace_actor(tx, caller, scope, WorkspaceAction::ManageMembers, false)
             .await?;
         if role == current_role && !promote_viewer {
-            return Ok(Changes::default());
+            return Ok(AuthorityEffects::default());
         }
         if promote_viewer {
             put_org_member(tx, scope.organization_id, account, OrgRole::Member).await?;
@@ -280,7 +335,7 @@ impl Authority {
             )
             .await?;
         }
-        let changes = if role == current_role {
+        let mut changes = if role == current_role {
             Changes::default()
         } else {
             kick_workspace_browser(tx, scope, account).await?
@@ -290,7 +345,11 @@ impl Authority {
             (principal, AuditOutcome::WorkspaceMemberSet(role))
         } else {
             let Some(principal) = remove_workspace_member(tx, scope, account).await? else {
-                return Ok(changes);
+                return Ok(AuthorityEffects::membership(
+                    changes,
+                    scope.organization_id,
+                    0,
+                ));
             };
             super::fleet::detach_inaccessible(
                 tx,
@@ -315,7 +374,16 @@ impl Authority {
             .await?;
         }
         audit(tx, InviteScope::Workspace(scope), actor, target, outcome).await?;
-        Ok(changes)
+        if promote_viewer {
+            changes.extend(self.organization_changes(tx, scope.organization_id).await?);
+        } else {
+            changes.include(scope);
+        }
+        Ok(AuthorityEffects::membership(
+            changes,
+            scope.organization_id,
+            i64::from(promote_viewer),
+        ))
     }
 
     /// Archive or delete an additional Workspace and return its post-commit effects.
@@ -331,7 +399,7 @@ impl Authority {
         change: WorkspaceLifecycle,
     ) -> Result<WorkspaceLifecycleEffects> {
         let keys = if change == WorkspaceLifecycle::Delete {
-            self.lock_workspace_accounts(tx, scope, caller.account_id, true)
+            self.lock_workspace_accounts(tx, scope, caller, true)
                 .await?
         } else {
             lock_accounts(tx, &[caller.account_id]).await?;
@@ -344,6 +412,11 @@ impl Authority {
                 "archived",
                 AuditOutcome::WorkspaceArchived,
             ),
+            WorkspaceLifecycle::Reopen => (
+                OrgAction::ManageWorkspaces,
+                "active",
+                AuditOutcome::WorkspaceReopened,
+            ),
             WorkspaceLifecycle::Delete => (
                 OrgAction::DeleteWorkspace,
                 "deleted",
@@ -354,7 +427,7 @@ impl Authority {
             .authorizer()
             .organization(tx, caller, scope.organization_id, action)
             .await?;
-        if change == WorkspaceLifecycle::Archive {
+        if change != WorkspaceLifecycle::Delete {
             self.quota
                 .check_write_access(tx, scope.organization_id)
                 .await?;
@@ -371,47 +444,26 @@ impl Authority {
                 "the default Workspace must remain active",
             ));
         }
-        let updated = sqlx::query("UPDATE workspaces SET status = $3 WHERE organization_id = $1 AND id = $2 AND status NOT IN ('deleted', $3)")
+        let updated = sqlx::query("UPDATE workspaces SET status = $3 WHERE organization_id = $1 AND id = $2
+            AND CASE WHEN $3 = 'active' THEN status = 'archived' ELSE status NOT IN ('deleted', $3) END")
             .bind(scope.organization_id).bind(scope.workspace_id).bind(state).execute(&mut **tx).await?;
+        if change == WorkspaceLifecycle::Reopen && updated.rows_affected() == 0 {
+            return Err(AuthorityError::Invalid(
+                "only archived Workspaces can be reopened",
+            ));
+        }
         let mut effects = WorkspaceLifecycleEffects::default();
         if updated.rows_affected() != 0 {
             if change == WorkspaceLifecycle::Delete {
-                if self.usage.enabled() {
-                    let active_agents: i64 = sqlx::query_scalar(
-                        "SELECT count(*) FROM agents WHERE (organization_id, workspace_id) = ($1, $2)
-                         AND removed_at IS NULL",
-                    )
-                    .bind(scope.organization_id)
-                    .bind(scope.workspace_id)
-                    .fetch_one(&mut **tx)
-                    .await?;
-                    for (resource, count) in [
-                        (UsageResource::Workspace, 1),
-                        (UsageResource::Agent, active_agents),
-                    ] {
-                        if count != 0 {
-                            effects.usage.push(UsageEvent::ResourceDelta {
-                                organization_id: scope.organization_id,
-                                workspace_id: Some(scope.workspace_id),
-                                resource,
-                                delta: -count,
-                            });
-                        }
-                    }
-                }
-                let storage = StorageChanges::capture(tx, self, [scope]).await?;
-                revoke_workspace_oauth(tx, scope, None, false).await?;
-                let before = presence::Before::capture(tx, keys).await?;
-                sqlx::query("UPDATE ws_connections SET kick_requested_at = statement_timestamp(), kick_retry_at = statement_timestamp()
-                    WHERE (organization_id, workspace_id) = ($1, $2) AND kick_requested_at IS NULL")
-                    .bind(scope.organization_id).bind(scope.workspace_id).execute(&mut **tx).await?;
-                effects.presence = before.changes(tx).await?;
-                super::bump_workspace_bindings(tx, scope).await?;
-                crate::files::gc::retire_deleted_workspace(tx, scope).await?;
-                effects.usage.extend(storage.deltas(tx).await?);
+                effects = self.retire_workspace(tx, scope, keys).await?;
             }
-            crate::dispatch::supersede_unauthorized(tx, self.authorizer(), scope, None, None)
-                .await?;
+            if change != WorkspaceLifecycle::Reopen {
+                crate::dispatch::supersede_unauthorized(tx, self.authorizer(), scope, None, None)
+                    .await?;
+            }
+            effects
+                .presence
+                .extend(self.organization_changes(tx, scope.organization_id).await?);
             audit(
                 tx,
                 InviteScope::Organization(scope.organization_id),
@@ -421,6 +473,49 @@ impl Authority {
             )
             .await?;
         }
+        Ok(effects)
+    }
+
+    async fn retire_workspace(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        scope: WorkspaceScope,
+        keys: Vec<presence::Key>,
+    ) -> Result<WorkspaceLifecycleEffects> {
+        let mut effects = WorkspaceLifecycleEffects::default();
+        if self.usage.enabled() {
+            let active_agents: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM agents WHERE (organization_id, workspace_id) = ($1, $2)
+                 AND removed_at IS NULL",
+            )
+            .bind(scope.organization_id)
+            .bind(scope.workspace_id)
+            .fetch_one(&mut **tx)
+            .await?;
+            for (resource, count) in [
+                (UsageResource::Workspace, 1),
+                (UsageResource::Agent, active_agents),
+            ] {
+                if count != 0 {
+                    effects.usage.push(UsageEvent::ResourceDelta {
+                        organization_id: scope.organization_id,
+                        workspace_id: Some(scope.workspace_id),
+                        resource,
+                        delta: -count,
+                    });
+                }
+            }
+        }
+        let storage = StorageChanges::capture(tx, self, [scope]).await?;
+        revoke_workspace_oauth(tx, scope, None, false).await?;
+        let before = presence::Before::capture(tx, keys).await?;
+        sqlx::query("UPDATE ws_connections SET kick_requested_at = statement_timestamp(), kick_retry_at = statement_timestamp()
+            WHERE (organization_id, workspace_id) = ($1, $2) AND kick_requested_at IS NULL")
+            .bind(scope.organization_id).bind(scope.workspace_id).execute(&mut **tx).await?;
+        effects.presence = before.changes(tx).await?;
+        super::bump_workspace_bindings(tx, scope).await?;
+        crate::files::gc::retire_deleted_workspace(tx, scope).await?;
+        effects.usage.extend(storage.deltas(tx).await?);
         Ok(effects)
     }
 
@@ -451,25 +546,67 @@ impl Authority {
         scope: WorkspaceScope,
         default_access: DefaultAccess,
     ) -> Result<Changes> {
-        let keys = if default_access == DefaultAccess::None {
-            self.lock_workspace_accounts(tx, scope, caller.account_id, false)
-                .await?
+        self.update_workspace(tx, caller, scope, None, Some(default_access))
+            .await
+    }
+
+    pub(crate) async fn update_workspace(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        caller: HumanCaller,
+        scope: WorkspaceScope,
+        new_name: Option<&str>,
+        default_access: Option<DefaultAccess>,
+    ) -> Result<Changes> {
+        let new_name = new_name.map(name).transpose()?;
+        if new_name.is_none() && default_access.is_none() {
+            return Err(AuthorityError::Invalid("no Workspace fields supplied"));
+        }
+        let (keys, actor) = if default_access == Some(DefaultAccess::None) {
+            let keys = self
+                .lock_workspace_accounts(tx, scope, caller, false)
+                .await?;
+            let actor = self
+                .authorizer()
+                .workspace(tx, caller, scope, WorkspaceAction::ManagePolicy)
+                .await?;
+            (keys, actor)
         } else {
             lock_accounts(tx, &[caller.account_id]).await?;
             self.lock_org(tx, scope.organization_id).await?;
-            Vec::new()
+            let actor = self
+                .lock_workspace_actor(tx, caller, scope, WorkspaceAction::ManagePolicy, true)
+                .await?;
+            (Vec::new(), actor)
         };
-        let actor = self
-            .lock_workspace_actor(tx, caller, scope, WorkspaceAction::ManagePolicy, true)
-            .await?;
+        let mut changes = Changes::default();
+        if let Some(new_name) = new_name {
+            let updated = sqlx::query("UPDATE workspaces SET name = $3 WHERE (organization_id, id) = ($1, $2) AND name <> $3")
+                .bind(scope.organization_id).bind(scope.workspace_id).bind(new_name).execute(&mut **tx).await?;
+            if updated.rows_affected() != 0 {
+                super::bump_workspace_bindings(tx, scope).await?;
+                changes.include(scope);
+                audit(
+                    tx,
+                    InviteScope::Workspace(scope),
+                    actor,
+                    scope.workspace_id,
+                    AuditOutcome::WorkspaceRenamed,
+                )
+                .await?;
+            }
+        }
+        let Some(default_access) = default_access else {
+            return Ok(changes);
+        };
         let updated = sqlx::query("UPDATE workspaces SET default_access = $3 WHERE organization_id = $1 AND id = $2 AND default_access <> $3")
             .bind(scope.organization_id)
             .bind(scope.workspace_id)
             .bind(default_access)
             .execute(&mut **tx)
             .await?;
-        let mut changes = Changes::default();
         if updated.rows_affected() != 0 {
+            changes.include(scope);
             if default_access == DefaultAccess::None {
                 let before = presence::Before::capture(tx, keys).await?;
                 sqlx::query("UPDATE ws_connections c SET kick_requested_at = statement_timestamp(), kick_retry_at = statement_timestamp()
@@ -477,7 +614,7 @@ impl Authority {
                     AND (c.organization_id, c.workspace_id) = ($1, $2) AND c.kind = 'browser' AND c.kick_requested_at IS NULL
                     AND om.role NOT IN ('owner', 'admin') AND c.principal_id = 'account:' || c.account_id::text")
                     .bind(scope.organization_id).bind(scope.workspace_id).execute(&mut **tx).await?;
-                changes = before.changes(tx).await?;
+                changes.extend(before.changes(tx).await?);
                 super::fleet::detach_inaccessible(
                     tx,
                     scope.organization_id,
@@ -508,7 +645,7 @@ impl Authority {
         &self,
         tx: &mut Transaction<'_, Postgres>,
         scope: WorkspaceScope,
-        caller: Uuid,
+        caller: HumanCaller,
         revoke_oauth: bool,
     ) -> Result<Vec<presence::Key>> {
         loop {
@@ -518,13 +655,21 @@ impl Authority {
                 .into_iter()
                 .map(|key| key.account)
                 .collect();
-            accounts.push(caller);
+            accounts.push(caller.account_id);
             if revoke_oauth {
                 accounts.extend(workspace_oauth_accounts(&mut locks, scope).await?);
             }
             accounts.sort_unstable();
             lock_accounts(&mut locks, &accounts).await?;
             self.lock_org(&mut locks, scope.organization_id).await?;
+            if !revoke_oauth {
+                self.authorizer()
+                    .workspace(&mut locks, caller, scope, WorkspaceAction::ManagePolicy)
+                    .await?;
+                self.quota
+                    .check_write_access(&mut locks, scope.organization_id)
+                    .await?;
+            }
             lock_workspace(&mut locks, scope).await?;
             let keys = presence::workspace_keys(&mut locks, scope).await?;
             let oauth_accounts = if revoke_oauth {
@@ -557,6 +702,19 @@ impl Authority {
         scope: WorkspaceScope,
         change: GroupChange<'_>,
     ) -> Result<Uuid> {
+        let (id, _) = self
+            .change_group_with_presence(tx, caller, scope, change)
+            .await?;
+        Ok(id)
+    }
+
+    pub(crate) async fn change_group_with_presence(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        caller: HumanCaller,
+        scope: WorkspaceScope,
+        change: GroupChange<'_>,
+    ) -> Result<(Uuid, Changes)> {
         lock_accounts(tx, &[caller.account_id]).await?;
         self.lock_org(tx, scope.organization_id).await?;
         let broadens = change.broadens(tx, scope).await?;
@@ -564,14 +722,19 @@ impl Authority {
             .lock_workspace_actor(tx, caller, scope, WorkspaceAction::ManagePolicy, broadens)
             .await?;
         let (group, outcome) = apply_group_change(tx, scope, change).await?;
+        let mut changes = Changes::default();
         if let Some(outcome) = outcome {
-            if matches!(change, GroupChange::Membership { present: false, .. }) {
+            if matches!(
+                change,
+                GroupChange::Membership { present: false, .. } | GroupChange::Delete { .. }
+            ) {
                 crate::dispatch::supersede_unauthorized(tx, self.authorizer(), scope, None, None)
                     .await?;
             }
+            changes.include(scope);
             audit(tx, InviteScope::Workspace(scope), actor, group, outcome).await?;
         }
-        Ok(group)
+        Ok((group, changes))
     }
 
     async fn lock_workspace_actor(
@@ -759,12 +922,61 @@ async fn apply_group_change(
 ) -> Result<(Uuid, Option<AuditOutcome<'static>>)> {
     let org = scope.organization_id;
     let ws = scope.workspace_id;
+    if let GroupChange::Rename { group, .. }
+    | GroupChange::Delete { group }
+    | GroupChange::Membership {
+        group,
+        present: true,
+        ..
+    } = change
+    {
+        let existing_name: String = sqlx::query_scalar(
+            "SELECT name FROM groups WHERE (organization_id, workspace_id, id) = ($1, $2, $3)",
+        )
+        .bind(org)
+        .bind(ws)
+        .bind(group)
+        .fetch_optional(&mut *db)
+        .await?
+        .ok_or(AuthorityError::Denied)?;
+        if existing_name == "default"
+            && matches!(
+                change,
+                GroupChange::Rename { .. } | GroupChange::Delete { .. }
+            )
+        {
+            return Err(AuthorityError::Invalid(
+                "the default Group cannot be renamed or deleted",
+            ));
+        }
+    }
     let (group, changed, outcome) = match change {
         GroupChange::Create(group_name) => {
+            let group_name = custom_group_name(group_name)?;
             let group = Uuid::new_v4();
             let changed = sqlx::query("INSERT INTO groups (organization_id, workspace_id, id, name) VALUES ($1, $2, $3, $4)")
-                .bind(org).bind(ws).bind(group).bind(name(group_name)?).execute(db).await?;
+                .bind(org).bind(ws).bind(group).bind(group_name).execute(db).await?;
             (group, changed, AuditOutcome::GroupCreated)
+        }
+        GroupChange::Rename { group, name } => {
+            let changed = sqlx::query("UPDATE groups SET name = $4 WHERE (organization_id, workspace_id, id) = ($1, $2, $3) AND name <> $4")
+                .bind(org).bind(ws).bind(group).bind(custom_group_name(name)?).execute(db).await?;
+            (group, changed, AuditOutcome::GroupRenamed)
+        }
+        GroupChange::Delete { group } => {
+            sqlx::query("DELETE FROM group_principals WHERE (organization_id, workspace_id, group_id) = ($1, $2, $3)")
+                .bind(org).bind(ws).bind(group).execute(&mut *db).await?;
+            sqlx::query("DELETE FROM group_machines WHERE (organization_id, workspace_id, group_id) = ($1, $2, $3)")
+                .bind(org).bind(ws).bind(group).execute(&mut *db).await?;
+            let changed = sqlx::query(
+                "DELETE FROM groups WHERE (organization_id, workspace_id, id) = ($1, $2, $3)",
+            )
+            .bind(org)
+            .bind(ws)
+            .bind(group)
+            .execute(db)
+            .await?;
+            (group, changed, AuditOutcome::GroupDeleted)
         }
         GroupChange::Membership {
             group,
@@ -794,6 +1006,16 @@ async fn apply_group_change(
         }
     };
     Ok((group, (changed.rows_affected() != 0).then_some(outcome)))
+}
+
+fn custom_group_name(input: &str) -> Result<&str> {
+    let input = name(input)?;
+    if input == "default" {
+        return Err(AuthorityError::Invalid(
+            "the default Group name is reserved",
+        ));
+    }
+    Ok(input)
 }
 
 async fn workspace_oauth_accounts(

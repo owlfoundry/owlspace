@@ -136,6 +136,10 @@ impl Changes {
         Ok(())
     }
 
+    pub(crate) fn include(&mut self, scope: WorkspaceScope) {
+        self.0.insert((scope.workspace_id, scope.organization_id));
+    }
+
     pub(crate) fn extend(&mut self, other: Self) {
         self.0.extend(other.0);
     }

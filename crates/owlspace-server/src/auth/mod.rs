@@ -1,5 +1,6 @@
 //! Core human authentication; extracts browser proof and fences credential use in PostgreSQL.
 
+mod administration;
 pub(crate) mod channels;
 mod delegated;
 mod dispatch;
@@ -48,7 +49,6 @@ pub(crate) use channels::read::{channel_dto, message_dto};
 pub use delegated::BearerSurface;
 pub(crate) use delegated::{McpCaller, McpPrincipal};
 pub(crate) use feed::CursorCodec;
-pub(crate) use fleet::bindings::read_fleet_instructions;
 pub(crate) use fleet::http::bearer as parse_bearer;
 pub use fleet::{
     AgentAuthority, FleetEffects, ManagedAgentRegistration, ManagedMachineRegistration,
@@ -139,6 +139,9 @@ impl IntoResponse for AuthError {
             Self::CursorExpired => (StatusCode::GONE, "cursor_expired"),
             Self::NotFound => (StatusCode::NOT_FOUND, "not_found"),
             Self::Conflict => (StatusCode::CONFLICT, "conflict"),
+            Self::Authority(A::IdempotencyConflict) => {
+                (StatusCode::CONFLICT, "idempotency_conflict")
+            }
             Self::RateLimited => (StatusCode::TOO_MANY_REQUESTS, "rate_limited"),
             Self::WebhooksUnconfigured => {
                 (StatusCode::SERVICE_UNAVAILABLE, "webhooks_unconfigured")

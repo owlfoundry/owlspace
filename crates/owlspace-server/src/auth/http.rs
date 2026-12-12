@@ -11,8 +11,8 @@ use axum::{
 };
 use owlspace_types::auth::{
     HumanAccount, InviteAcceptance, InviteRegistration, LocalRegistration, OwlAuthLogin,
-    PasswordChange, PasswordConfirmation, PasswordLogin, PasswordResetCompletion, PatExchange,
-    PatRequest,
+    OwlAuthLoginRequest, PasswordChange, PasswordConfirmation, PasswordLogin,
+    PasswordResetCompletion, PatExchange, PatRequest,
 };
 use uuid::Uuid;
 
@@ -139,7 +139,11 @@ impl AuthService {
         use super::files::{self as file_http, DownloadSigner, Surface};
         let download_signer = DownloadSigner::new(secret);
         let mut browser = super::oauth::browser_routes()
-            .route("/auth/session", get(read_session).delete(logout))
+            .route(
+                "/auth/session",
+                get(super::administration::read_session).delete(logout),
+            )
+            .merge(super::administration::routes(self.tenancy))
             .route("/auth/invite", post(accept_invite))
             .route(
                 "/organizations/{org}/pat-credentials",
@@ -179,7 +183,7 @@ impl AuthService {
         }
         if self.local_enabled {
             browser = browser
-                .route("/setup", get(setup_available))
+                .route("/setup", get(setup_available).post(setup))
                 .route("/auth/login", post(login))
                 .route("/auth/signup", post(signup))
                 .route("/auth/invite-registration", post(invite_registration))
@@ -189,10 +193,6 @@ impl AuthService {
                 .route("/accounts", post(owner_create))
                 .route("/accounts/{account}/password-reset", post(issue_reset))
                 .route("/accounts/{account}/disable", post(disable));
-            routes = routes.route(
-                &format!("{}setup", self.base_path),
-                get(setup_available).post(setup),
-            );
         }
         if self.owlauth.is_some() {
             browser = browser.route("/auth/owlauth/login", post(start_owlauth));
@@ -302,13 +302,6 @@ async fn accept_invite(
 ) -> Result<StatusCode> {
     service.accept_invite(&session, &input.token).await?;
     Ok(StatusCode::NO_CONTENT)
-}
-
-async fn read_session(
-    State(service): State<AuthService>,
-    headers: HeaderMap,
-) -> Result<impl IntoResponse> {
-    Ok(Json(service.authenticate(&headers).await?.browser_view()))
 }
 
 async fn logout(
@@ -445,9 +438,11 @@ async fn start_owlauth(
     State(service): State<AuthService>,
     _: ExactOrigin,
     source: Source,
+    input: Option<Json<OwlAuthLoginRequest>>,
 ) -> Result<impl IntoResponse> {
     service.limiter.check("owlauth-start", source.0, 30)?;
-    let (hosted_url, pending) = service.start_owlauth().await?;
+    let return_to = input.and_then(|Json(input)| input.return_to);
+    let (hosted_url, pending) = service.start_owlauth(return_to.as_deref()).await?;
     let mut headers = HeaderMap::new();
     set_cookie(&mut headers, OWLAUTH_PENDING, &pending, 600)?;
     Ok((headers, Json(OwlAuthLogin { hosted_url })))
@@ -463,7 +458,7 @@ async fn owlauth_callback(
         service.limiter.check("owlauth-callback", source.0, 60)?;
         let pending = cookie(&headers, OWLAUTH_PENDING).ok_or(AuthError::Unauthorized)?;
         let prior = service.replaced_session(&headers).await?;
-        let new = service
+        let (new, return_to) = service
             .finish_owlauth(
                 pending,
                 query.as_deref().ok_or(AuthError::Unauthorized)?,
@@ -477,7 +472,7 @@ async fn owlauth_callback(
             &new.secret.encode(""),
             7 * 24 * 60 * 60,
         )?;
-        Ok::<_, AuthError>((headers, Redirect::to(&service.base_path)).into_response())
+        Ok::<_, AuthError>((headers, Redirect::to(&return_to)).into_response())
     }
     .await;
     let mut response = finish.unwrap_or_else(IntoResponse::into_response);

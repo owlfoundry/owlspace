@@ -1,5 +1,7 @@
 //! Canonical HTTP DTOs, WebSocket frame schemas, and OpenAPI contracts for OwlSpace.
 
+pub mod administration;
+mod administration_openapi;
 pub mod auth;
 mod auth_openapi;
 pub mod automation;
@@ -559,7 +561,34 @@ mod openapi_paths {
         openapi_paths::notification_preferences, openapi_paths::update_notification_preferences,
         openapi_paths::push_subscriptions, openapi_paths::put_push_subscription, openapi_paths::delete_push_subscription,
         openapi_paths::workspace_human_roster,
-        auth_openapi::setup, auth_openapi::setup_available, auth_openapi::setup_page_available,
+        administration_openapi::update_profile,
+        administration_openapi::create_organization,
+        administration_openapi::rename_organization,
+        administration_openapi::list_organization_members,
+        administration_openapi::set_organization_member,
+        administration_openapi::remove_organization_member,
+        administration_openapi::create_workspace,
+        administration_openapi::update_workspace,
+        administration_openapi::archive_workspace,
+        administration_openapi::reopen_workspace,
+        administration_openapi::delete_workspace,
+        administration_openapi::list_workspace_memberships,
+        administration_openapi::set_workspace_membership,
+        administration_openapi::remove_workspace_membership,
+        administration_openapi::list_workspace_groups,
+        administration_openapi::create_workspace_group,
+        administration_openapi::rename_workspace_group,
+        administration_openapi::delete_workspace_group,
+        administration_openapi::add_group_principal,
+        administration_openapi::remove_group_principal,
+        administration_openapi::list_organization_invites,
+        administration_openapi::revoke_organization_invite,
+        administration_openapi::mint_organization_invite,
+        administration_openapi::list_workspace_invites,
+        administration_openapi::revoke_workspace_invite,
+        administration_openapi::mint_workspace_invite,
+        administration_openapi::preview_invite,
+        auth_openapi::setup, auth_openapi::setup_available,
         auth_openapi::local_login, auth_openapi::local_signup, auth_openapi::register_with_invite,
         auth_openapi::accept_invite, auth_openapi::read_session, auth_openapi::logout,
         auth_openapi::confirm_password, auth_openapi::change_password, auth_openapi::complete_password_reset,
@@ -570,6 +599,8 @@ mod openapi_paths {
         auth_openapi::prepare_oauth_consent, auth_openapi::decide_oauth_consent,
         auth_openapi::list_oauth_grants, auth_openapi::revoke_oauth_grant,
         fleet_openapi::issue_enrollment,
+        fleet_openapi::list_organization_machines,
+        fleet_openapi::list_workspace_machines,
         fleet_openapi::get_machine,
         fleet_openapi::revoke_machine,
         fleet_openapi::get_binding,
@@ -615,6 +646,7 @@ mod openapi_paths {
     modifiers(&BrowserProofSchemes),
     components(schemas(
         channels::ChannelMemberKind,
+        kanban::AttachmentOwnerKind,
         TenancyMode,
         HealthResponse,
         ApiCapability,
@@ -652,6 +684,8 @@ pub struct BrowserOpenApi;
         fleet_openapi::binding_snapshot,
         fleet_openapi::publish_directories,
         fleet_openapi::agent_workspace_instructions,
+        fleet_openapi::bearer_machine_instructions,
+        fleet_openapi::bearer_agent_instructions,
     ),
     nest((path = "/api/machine/organizations/{org}/workspaces/{workspace}", api = files_openapi::machine::WorkspaceFiles),
         (path = "/api/machine/organizations/{org}/workspaces/{workspace}", api = kanban_openapi::machine::WorkspaceKanban),
@@ -790,6 +824,41 @@ mod tests {
             .as_object()
             .expect("schemas object");
         assert!(schemas.contains_key("BrowserWsHint"));
+    }
+
+    #[test]
+    fn browser_setup_and_consent_contracts_describe_the_api_not_the_spa() {
+        let document = browser_openapi_json();
+        let paths = document["paths"].as_object().unwrap();
+        assert!(!paths.contains_key("/setup"));
+        assert!(
+            paths["/api/browser/setup"]["get"]["responses"]
+                .get("404")
+                .is_some()
+        );
+        assert!(
+            paths["/api/browser/setup"]["post"]["responses"]
+                .get("201")
+                .is_some()
+        );
+        let parameters = paths["/api/browser/oauth/consent"]["get"]["parameters"]
+            .as_array()
+            .unwrap();
+        assert_eq!(parameters.len(), 8);
+        for p in parameters {
+            let optional = matches!(p["name"].as_str().unwrap(), "scope" | "state");
+            assert_eq!(
+                p["required"].as_bool().unwrap_or(false),
+                !optional,
+                "{}",
+                p["name"]
+            );
+        }
+        assert_eq!(
+            paths["/api/browser/auth/session"]["get"]["responses"]["200"]["content"]["application/json"]
+                ["schema"]["$ref"],
+            "#/components/schemas/SessionContext"
+        );
     }
 
     #[test]

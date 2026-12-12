@@ -279,7 +279,8 @@ async fn mark_offered(
     // Replaying the same offer does not create a new observable status generation.
     sqlx::query("UPDATE deliveries SET state='offered',attempt_generation=$4,offer_epoch=$5,
         first_offered_at=COALESCE(first_offered_at,$6),claim_by=$7,attempt_lease_until=$8,retry_at=NULL,
-        receipted_at=NULL,status_dirty_generation=status_dirty_generation+(attempt_generation<>$4)::int,
+        receipted_at=NULL,route_resolution=CASE WHEN attempt_generation<>$4 THEN NULL ELSE route_resolution END,
+        status_dirty_generation=status_dirty_generation+(attempt_generation<>$4)::int,
         status_dirty_at=CASE WHEN attempt_generation<>$4 THEN clock_timestamp() ELSE status_dirty_at END,updated_at=$6
         WHERE (organization_id,workspace_id,id)=($1,$2,$3)")
         .bind(k.scope.organization_id)

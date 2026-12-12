@@ -84,7 +84,7 @@ pub(super) fn routes() -> Router<AuthService> {
 
 // Bind the cursor with associated data instead of exposing identity or filter details in it.
 // JSON tuple ordering is fixed and length-delimited; selectors from one endpoint cannot cross over.
-fn binding(
+pub(super) fn binding(
     scope: WorkspaceScope,
     account_id: Uuid,
     admission: WorkspaceAdmission,
@@ -290,7 +290,7 @@ struct ReplayQuery {
     limit: Option<u16>,
 }
 
-fn page_limit(limit: Option<u16>) -> Result<i64> {
+pub(super) fn page_limit(limit: Option<u16>) -> Result<i64> {
     match limit {
         None => Ok(50),
         Some(limit @ 1..=100) => Ok(i64::from(limit)),

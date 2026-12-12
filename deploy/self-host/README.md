@@ -1,6 +1,6 @@
 # Self-host OwlSpace
 
-These manifests run `ghcr.io/owlfoundry/owlspace` and PostgreSQL 17. Core serves human authentication and scoped credential APIs alongside health, readiness, and capability discovery. The Gateway owns Browser and Machine sockets and proxies HTTP to Core. Remote MCP and the PWA authentication screens are planned features.
+These manifests run `ghcr.io/owlfoundry/owlspace` and PostgreSQL 17. Core serves human authentication and scoped credential APIs alongside health, readiness, and capability discovery. The Gateway owns Browser and Machine sockets and proxies HTTP to Core. PWA authentication screens are planned.
 
 ## Image tags
 

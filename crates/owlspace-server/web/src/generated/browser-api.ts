@@ -228,6 +228,38 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/browser/invites/{token}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["preview_invite"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/browser/me": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch: operations["update_profile"];
+        trace?: never;
+    };
     "/api/browser/notification-preferences": {
         parameters: {
             query?: never;
@@ -255,6 +287,70 @@ export interface paths {
         put?: never;
         post: operations["decide_oauth_consent"];
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/browser/organizations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["create_organization"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/browser/organizations/{org}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch: operations["rename_organization"];
+        trace?: never;
+    };
+    "/api/browser/organizations/{org}/invites": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_organization_invites"];
+        put?: never;
+        post: operations["mint_organization_invite"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/browser/organizations/{org}/invites/{invite}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete: operations["revoke_organization_invite"];
         options?: never;
         head?: never;
         patch?: never;
@@ -292,6 +388,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/browser/organizations/{org}/machines": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_organization_machines"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/browser/organizations/{org}/machines/{machine}": {
         parameters: {
             query?: never;
@@ -319,6 +431,38 @@ export interface paths {
         put?: never;
         post?: never;
         delete: operations["revoke_machine"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/browser/organizations/{org}/members": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_organization_members"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/browser/organizations/{org}/members/{account}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put: operations["set_organization_member"];
+        post?: never;
+        delete: operations["remove_organization_member"];
         options?: never;
         head?: never;
         patch?: never;
@@ -468,6 +612,38 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/browser/organizations/{org}/workspaces": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["create_workspace"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/browser/organizations/{org}/workspaces/{workspace}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete: operations["delete_workspace"];
+        options?: never;
+        head?: never;
+        patch: operations["update_workspace"];
+        trace?: never;
+    };
     "/api/browser/organizations/{org}/workspaces/{workspace}/agent-dms/{agent}": {
         parameters: {
             query?: never;
@@ -477,6 +653,38 @@ export interface paths {
         };
         get?: never;
         put: operations["open_agent_dm"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/browser/organizations/{org}/workspaces/{workspace}/archive": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["archive_workspace"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/browser/organizations/{org}/workspaces/{workspace}/attachments": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_workspace_attachments"];
+        put?: never;
         post?: never;
         delete?: never;
         options?: never;
@@ -1300,6 +1508,38 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/browser/organizations/{org}/workspaces/{workspace}/groups": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_workspace_groups"];
+        put?: never;
+        post: operations["create_workspace_group"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/browser/organizations/{org}/workspaces/{workspace}/groups/{group}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete: operations["delete_workspace_group"];
+        options?: never;
+        head?: never;
+        patch: operations["rename_workspace_group"];
+        trace?: never;
+    };
     "/api/browser/organizations/{org}/workspaces/{workspace}/groups/{group}/machines/{machine}": {
         parameters: {
             query?: never;
@@ -1311,6 +1551,22 @@ export interface paths {
         put: operations["grant_group_machine"];
         post?: never;
         delete: operations["remove_group_machine"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/browser/organizations/{org}/workspaces/{workspace}/groups/{group}/principals/{principal}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put: operations["add_group_principal"];
+        post?: never;
+        delete: operations["remove_group_principal"];
         options?: never;
         head?: never;
         patch?: never;
@@ -1428,6 +1684,38 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/browser/organizations/{org}/workspaces/{workspace}/invites": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_workspace_invites"];
+        put?: never;
+        post: operations["mint_workspace_invite"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/browser/organizations/{org}/workspaces/{workspace}/invites/{invite}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete: operations["revoke_workspace_invite"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/browser/organizations/{org}/workspaces/{workspace}/labels": {
         parameters: {
             query?: never;
@@ -1469,6 +1757,22 @@ export interface paths {
         };
         get: operations["get_workspace_loop_guard"];
         put: operations["set_workspace_loop_guard"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/browser/organizations/{org}/workspaces/{workspace}/machines": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_workspace_machines"];
+        put?: never;
         post?: never;
         delete?: never;
         options?: never;
@@ -1620,6 +1924,38 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/browser/organizations/{org}/workspaces/{workspace}/memberships": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_workspace_memberships"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/browser/organizations/{org}/workspaces/{workspace}/memberships/{account}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put: operations["set_workspace_membership"];
+        post?: never;
+        delete: operations["remove_workspace_membership"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/browser/organizations/{org}/workspaces/{workspace}/milestones": {
         parameters: {
             query?: never;
@@ -1678,6 +2014,22 @@ export interface paths {
         get?: never;
         put: operations["set_project_mapping"];
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/browser/organizations/{org}/workspaces/{workspace}/reopen": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["reopen_workspace"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2157,7 +2509,7 @@ export interface paths {
         };
         get: operations["setup_available"];
         put?: never;
-        post?: never;
+        post: operations["setup"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2190,22 +2542,6 @@ export interface paths {
         get: operations["healthz"];
         put?: never;
         post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/setup": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get: operations["setup_page_available"];
-        put?: never;
-        post: operations["setup"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2308,6 +2644,12 @@ export interface components {
             /** @enum {string} */
             owner_kind: "channel_message";
         };
+        /** @enum {string} */
+        AttachmentOwnerKind: "card_comment" | "channel_message";
+        AttachmentPage: {
+            items: components["schemas"]["Attachment"][];
+            next_cursor?: string | null;
+        };
         AuthFailure: {
             code: string;
             /** Format: int64 */
@@ -2319,6 +2661,8 @@ export interface components {
             metric?: string | null;
             scope?: string | null;
         };
+        /** @enum {string} */
+        AuthProvider: "local_password" | "owlauth";
         AutoArchivePolicy: {
             /** Format: int32 */
             days: number | null;
@@ -2614,9 +2958,11 @@ export interface components {
         ChannelRole: "manager" | "member";
         ChannelSnapshot: components["schemas"]["Channel"] & {
             agent_activities: components["schemas"]["ChannelAgentActivity"][];
+            can_send?: boolean | null;
             members: components["schemas"]["ChannelMember"][];
         };
         ChannelSummary: components["schemas"]["Channel"] & {
+            can_send?: boolean | null;
             has_unread: boolean;
             has_unread_mention: boolean;
         };
@@ -2762,6 +3108,26 @@ export interface components {
             operation_id: string;
             sha256: string;
         };
+        CreatedGroup: {
+            /** Format: uuid */
+            group_id: string;
+        };
+        CreatedInvite: {
+            /** Format: uuid */
+            invite_id: string;
+            /** @description Shown only on the original successful mint; an idempotent retry returns no token. */
+            token?: string | null;
+        };
+        CreatedOrganization: {
+            /** Format: uuid */
+            default_workspace_id: string;
+            /** Format: uuid */
+            organization_id: string;
+        };
+        CreatedWorkspace: {
+            /** Format: uuid */
+            workspace_id: string;
+        };
         CreateMessage: components["schemas"]["MessageFields"] & {
             /** Format: int64 */
             expected_thread_epoch: number;
@@ -2805,6 +3171,8 @@ export interface components {
         };
         /** @enum {string} */
         CreationPolicy: "members_and_admins" | "admins_only";
+        /** @enum {string} */
+        DefaultAccess: "none" | "read" | "write";
         DefaultAgentSelection: {
             /** Format: uuid */
             default_agent_id?: string | null;
@@ -3004,6 +3372,11 @@ export interface components {
         };
         /** @enum {string} */
         FollowState: "following" | "unfollowed";
+        GroupMachineGrant: {
+            automatic: boolean;
+            /** Format: uuid */
+            machine_id: string;
+        };
         /** @description Health or readiness probe response. */
         HealthResponse: {
             /** @description Active server mode (`gateway`, `core`, or `all`). */
@@ -3066,9 +3439,33 @@ export interface components {
         InviteAcceptance: {
             token: string;
         };
+        InviteCreate: {
+            /** Format: date-time */
+            expires_at?: string | null;
+            /** Format: int32 */
+            max_uses?: number | null;
+            role: components["schemas"]["WorkspaceRole"];
+        };
+        InvitePreview: {
+            auth_providers: components["schemas"]["AuthProvider"][];
+            organization_name: string;
+            role: components["schemas"]["WorkspaceRole"];
+            workspace_name?: string | null;
+        };
         InviteRegistration: {
             registration: components["schemas"]["LocalRegistration"];
             token: string;
+        };
+        InviteSummary: {
+            /** Format: date-time */
+            expires_at?: string | null;
+            /** Format: uuid */
+            invite_id: string;
+            /** Format: int32 */
+            max_uses?: number | null;
+            role: components["schemas"]["WorkspaceRole"];
+            /** Format: int32 */
+            uses_count: number;
         };
         IssuedExchangeCode: {
             code: string;
@@ -3153,6 +3550,15 @@ export interface components {
         };
         /** @enum {string} */
         MachineKind: "local_daemon" | "managed_service";
+        MachineProjectDirectories: {
+            directories: components["schemas"]["ProjectDirectory"][];
+            mappings: components["schemas"]["MachineProjectMapping"][];
+        };
+        MachineProjectMapping: {
+            path: string;
+            /** Format: uuid */
+            project_id: string;
+        };
         MachineRegistration: {
             credential_active: boolean;
             kind: components["schemas"]["MachineKind"];
@@ -3369,6 +3775,8 @@ export interface components {
             /** Format: uuid */
             gate_id: string;
         };
+        /** @enum {string} */
+        OrganizationKind: "fixed" | "team";
         OrganizationUsageResponse: components["schemas"]["FileUsageResponse"] & {
             agents: components["schemas"]["ResourceUsage"];
             /** Format: int64 */
@@ -3379,6 +3787,17 @@ export interface components {
             seats: components["schemas"]["ResourceUsage"];
             workspaces: components["schemas"]["ResourceUsage"];
         };
+        OrgMembership: {
+            /** Format: uuid */
+            account_id: string;
+            display_name: string;
+            role: components["schemas"]["OrgRole"];
+        };
+        OrgMembershipUpdate: {
+            role: components["schemas"]["OrgRole"];
+        };
+        /** @enum {string} */
+        OrgRole: "viewer" | "member" | "admin" | "owner";
         /** @description One Organization default or Workspace webhook. Signing keys are write-only. */
         OutboundWebhook: {
             /** Format: date-time */
@@ -3407,6 +3826,9 @@ export interface components {
         };
         OwlAuthLogin: {
             hosted_url: string;
+        };
+        OwlAuthLoginRequest: {
+            return_to?: string | null;
         };
         PasswordChange: {
             current_password: string;
@@ -3466,8 +3888,8 @@ export interface components {
         PostingPolicy: "all_members" | "writers_only" | "managers_only";
         /** @enum {string} */
         Priority: "none" | "low" | "medium" | "high" | "urgent";
-        ProjectDirectories: {
-            directories: components["schemas"]["ProjectDirectory"][];
+        ProfileUpdate: {
+            display_name: string;
         };
         ProjectDirectory: {
             name: string;
@@ -3518,6 +3940,9 @@ export interface components {
             expected_revision: number;
             note?: string | null;
         };
+        ResourceName: {
+            name: string;
+        };
         ResourceRevision: {
             /** Format: uuid */
             id: string;
@@ -3537,6 +3962,8 @@ export interface components {
             /** Format: uuid */
             delivery_id: string;
         };
+        /** @enum {string} */
+        RouteResolution: "greenfield_fallback";
         SavedView: {
             /** Format: uuid */
             board_id: string | null;
@@ -3701,6 +4128,33 @@ export interface components {
             /** @enum {string} */
             kind: "cron";
         };
+        SessionContext: {
+            /** Format: uuid */
+            account_id: string;
+            csrf_token: string;
+            display_name: string;
+            email: string | null;
+            must_change_password: boolean;
+            organizations: components["schemas"]["SessionOrganization"][];
+        };
+        SessionOrganization: {
+            kind: components["schemas"]["OrganizationKind"];
+            name: string;
+            /** Format: uuid */
+            organization_id: string;
+            role: components["schemas"]["OrgRole"];
+            suspended: boolean;
+            workspaces: components["schemas"]["SessionWorkspace"][];
+        };
+        SessionWorkspace: {
+            default_access: components["schemas"]["DefaultAccess"];
+            effective_role: components["schemas"]["WorkspaceRole"];
+            is_default: boolean;
+            lifecycle: components["schemas"]["WorkspaceStatus"];
+            name: string;
+            /** Format: uuid */
+            workspace_id: string;
+        };
         SetAutoArchivePolicy: {
             /** Format: int32 */
             days: number | null;
@@ -3824,6 +4278,7 @@ export interface components {
             delivery_id: string;
             /** Format: date-time */
             observed_at?: string | null;
+            route_resolution?: components["schemas"]["RouteResolution"] | null;
             status: components["schemas"]["TaskStatus"];
         };
         /** @enum {string} */
@@ -3983,6 +4438,10 @@ export interface components {
         WebhookInheritance: {
             inherit_org_webhooks: boolean;
         };
+        WorkspaceCreate: {
+            default_access?: components["schemas"]["DefaultAccess"] | null;
+            name: string;
+        };
         /** @description A replayable, Workspace-authorized event. */
         WorkspaceEvent: {
             /** Format: uuid */
@@ -4017,6 +4476,13 @@ export interface components {
             pruned_before_seq: number;
             snapshot_cursor: string;
         };
+        WorkspaceGroup: {
+            /** Format: uuid */
+            group_id: string;
+            machine_grants: components["schemas"]["GroupMachineGrant"][];
+            name: string;
+            principal_ids: string[];
+        };
         WorkspaceHuman: {
             /** Format: uuid */
             account_id: string;
@@ -4037,6 +4503,17 @@ export interface components {
             machine_id: string;
             name: string;
         };
+        WorkspaceMembership: {
+            /** Format: uuid */
+            account_id: string;
+            display_name: string;
+            /** Format: uuid */
+            principal_id: string;
+            role: components["schemas"]["WorkspaceRole"];
+        };
+        WorkspaceMembershipUpdate: {
+            role: components["schemas"]["WorkspaceRole"];
+        };
         WorkspaceProject: {
             name: string;
             /** Format: uuid */
@@ -4044,6 +4521,19 @@ export interface components {
         };
         WorkspaceProjectName: {
             name: string;
+        };
+        WorkspaceProjects: {
+            /** Format: uuid */
+            default_project_id?: string | null;
+            projects: components["schemas"]["WorkspaceProject"][];
+        };
+        /** @enum {string} */
+        WorkspaceRole: "viewer" | "member" | "admin";
+        /** @enum {string} */
+        WorkspaceStatus: "active" | "archived" | "deleted";
+        WorkspaceUpdate: {
+            default_access?: components["schemas"]["DefaultAccess"] | null;
+            name?: string | null;
         };
         WorkspaceUsageResponse: components["schemas"]["FileUsageResponse"] & {
             /** Format: int64 */
@@ -4363,7 +4853,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description BFF session cookie set; redirects to the app entry */
+            /** @description BFF session cookie set; redirects to the validated app path */
             303: {
                 headers: {
                     /** @description no-store */
@@ -4390,7 +4880,11 @@ export interface operations {
             path?: never;
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["OwlAuthLoginRequest"] | null;
+            };
+        };
         responses: {
             /** @description OwlAuth Hosted Auth URL; sets a pending handoff cookie */
             200: {
@@ -4456,7 +4950,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Live local session and CSRF proof */
+            /** @description Live session, account profile, and authorized scope discovery */
             200: {
                 headers: {
                     /** @description no-store */
@@ -4464,7 +4958,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["BrowserSession"];
+                    "application/json": components["schemas"]["SessionContext"];
                 };
             };
             /** @description Authentication or action failed */
@@ -4562,6 +5056,90 @@ export interface operations {
             };
         };
     };
+    preview_invite: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                token: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Invite preview; does not redeem the token */
+            200: {
+                headers: {
+                    /** @description no-store */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InvitePreview"];
+                };
+            };
+            /** @description Invite unavailable */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+            /** @description Preview rate limit reached */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+            /** @description Invite preview failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    update_profile: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ProfileUpdate"];
+            };
+        };
+        responses: {
+            /** @description Display name updated */
+            204: {
+                headers: {
+                    /** @description no-store */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication or action failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
     notification_preferences: {
         parameters: {
             query?: never;
@@ -4632,11 +5210,11 @@ export interface operations {
         parameters: {
             query: {
                 client_id: string;
-                code_challenge?: string;
-                code_challenge_method?: string;
+                code_challenge: string;
+                code_challenge_method: string;
                 redirect_uri: string;
-                resource?: string;
-                response_type?: string;
+                resource: string;
+                response_type: string;
                 scope?: string;
                 state?: string;
             };
@@ -4700,6 +5278,191 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["OAuthConsentRedirect"];
                 };
+            };
+            /** @description Authentication or action failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    create_organization: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ResourceName"];
+            };
+        };
+        responses: {
+            /** @description Team Organization created (multi-Organization only) */
+            201: {
+                headers: {
+                    /** @description no-store */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CreatedOrganization"];
+                };
+            };
+            /** @description Authentication or action failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    rename_organization: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ResourceName"];
+            };
+        };
+        responses: {
+            /** @description Organization renamed */
+            204: {
+                headers: {
+                    /** @description no-store */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication or action failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    list_organization_invites: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Active invites without secrets */
+            200: {
+                headers: {
+                    /** @description no-store */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InviteSummary"][];
+                };
+            };
+            /** @description Authentication or action failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    mint_organization_invite: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: string | null;
+            };
+            path: {
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["InviteCreate"];
+            };
+        };
+        responses: {
+            /** @description Idempotent replay without a token */
+            200: {
+                headers: {
+                    /** @description no-store */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CreatedInvite"];
+                };
+            };
+            /** @description Invite minted; token revealed once */
+            201: {
+                headers: {
+                    /** @description no-store */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CreatedInvite"];
+                };
+            };
+            /** @description Authentication or action failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    revoke_organization_invite: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                invite: string;
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Invite revoked at the selected scope */
+            204: {
+                headers: {
+                    /** @description no-store */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Authentication or action failed */
             default: {
@@ -4845,6 +5608,39 @@ export interface operations {
             };
         };
     };
+    list_organization_machines: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Machines owned by the caller, or all Organization Machines for an administrator */
+            200: {
+                headers: {
+                    /** @description no-store */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MachineRegistration"][];
+                };
+            };
+            /** @description Authentication or action failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
     get_machine: {
         parameters: {
             query?: never;
@@ -4892,6 +5688,107 @@ export interface operations {
         requestBody?: never;
         responses: {
             /** @description Machine Credential revoked */
+            204: {
+                headers: {
+                    /** @description no-store */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication or action failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    list_organization_members: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Active Organization memberships */
+            200: {
+                headers: {
+                    /** @description no-store */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OrgMembership"][];
+                };
+            };
+            /** @description Authentication or action failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    set_organization_member: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                account: string;
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OrgMembershipUpdate"];
+            };
+        };
+        responses: {
+            /** @description Organization membership set; owner changes require fresh step-up */
+            204: {
+                headers: {
+                    /** @description no-store */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication or action failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    remove_organization_member: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                account: string;
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Organization membership removed; owner changes require fresh step-up */
             204: {
                 headers: {
                     /** @description no-store */
@@ -5315,6 +6212,111 @@ export interface operations {
             };
         };
     };
+    create_workspace: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WorkspaceCreate"];
+            };
+        };
+        responses: {
+            /** @description Workspace and default Channel created */
+            201: {
+                headers: {
+                    /** @description no-store */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CreatedWorkspace"];
+                };
+            };
+            /** @description Authentication or action failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    delete_workspace: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Additional Workspace deleted; fresh step-up required */
+            204: {
+                headers: {
+                    /** @description no-store */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication or action failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    update_workspace: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WorkspaceUpdate"];
+            };
+        };
+        responses: {
+            /** @description Workspace name and baseline access updated atomically */
+            204: {
+                headers: {
+                    /** @description no-store */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication or action failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
     open_agent_dm: {
         parameters: {
             query?: never;
@@ -5334,6 +6336,74 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Channel"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    archive_workspace: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Additional Workspace archived */
+            204: {
+                headers: {
+                    /** @description no-store */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication or action failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    list_workspace_attachments: {
+        parameters: {
+            query?: {
+                cursor?: string;
+                /** @description Page size from 1 to 100; defaults to 50 */
+                limit?: number;
+                owner_kind?: components["schemas"]["AttachmentOwnerKind"];
+            };
+            header?: never;
+            path: {
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Page of visible Card comment and Channel message attachment metadata */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AttachmentPage"];
                 };
             };
             default: {
@@ -8443,6 +9513,148 @@ export interface operations {
             };
         };
     };
+    list_workspace_groups: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Groups, explicit principals, and Machine grants */
+            200: {
+                headers: {
+                    /** @description no-store */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkspaceGroup"][];
+                };
+            };
+            /** @description Authentication or action failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    create_workspace_group: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ResourceName"];
+            };
+        };
+        responses: {
+            /** @description Workspace Group created */
+            201: {
+                headers: {
+                    /** @description no-store */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CreatedGroup"];
+                };
+            };
+            /** @description Authentication or action failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    delete_workspace_group: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                group: string;
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Workspace Group and its assignments removed */
+            204: {
+                headers: {
+                    /** @description no-store */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication or action failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    rename_workspace_group: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                group: string;
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ResourceName"];
+            };
+        };
+        responses: {
+            /** @description Workspace Group renamed */
+            204: {
+                headers: {
+                    /** @description no-store */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication or action failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
     grant_group_machine: {
         parameters: {
             query?: never;
@@ -8492,6 +9704,74 @@ export interface operations {
         requestBody?: never;
         responses: {
             /** @description Workspace Machine dispatch grant removed */
+            204: {
+                headers: {
+                    /** @description no-store */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication or action failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    add_group_principal: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                group: string;
+                org: string;
+                principal: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Principal granted Group membership */
+            204: {
+                headers: {
+                    /** @description no-store */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication or action failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    remove_group_principal: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                group: string;
+                org: string;
+                principal: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Principal removed from Group */
             204: {
                 headers: {
                     /** @description no-store */
@@ -8860,6 +10140,124 @@ export interface operations {
             };
         };
     };
+    list_workspace_invites: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Active invites without secrets */
+            200: {
+                headers: {
+                    /** @description no-store */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InviteSummary"][];
+                };
+            };
+            /** @description Authentication or action failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    mint_workspace_invite: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: string | null;
+            };
+            path: {
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["InviteCreate"];
+            };
+        };
+        responses: {
+            /** @description Idempotent replay without a token */
+            200: {
+                headers: {
+                    /** @description no-store */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CreatedInvite"];
+                };
+            };
+            /** @description Invite minted; token revealed once */
+            201: {
+                headers: {
+                    /** @description no-store */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CreatedInvite"];
+                };
+            };
+            /** @description Authentication or action failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    revoke_workspace_invite: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                invite: string;
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Invite revoked at the selected scope */
+            204: {
+                headers: {
+                    /** @description no-store */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication or action failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
     list_labels: {
         parameters: {
             query?: never;
@@ -9150,6 +10548,40 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["LoopGuardPolicyConflict"];
+                };
+            };
+        };
+    };
+    list_workspace_machines: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Attached Machines visible to the caller */
+            200: {
+                headers: {
+                    /** @description no-store */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MachineRegistration"][];
+                };
+            };
+            /** @description Authentication or action failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
                 };
             };
         };
@@ -9665,18 +11097,17 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Authorized Machine directory list */
+            /** @description Authorized Machine directories and Workspace project mappings */
             200: {
                 headers: {
-                    /** @description no-store */
-                    "Cache-Control"?: string;
+                    /** @description Start Workspace replay with resource_kind=project after this snapshot */
+                    "x-owlspace-replay-cursor"?: string;
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ProjectDirectories"];
+                    "application/json": components["schemas"]["MachineProjectDirectories"];
                 };
             };
-            /** @description Authentication or action failed */
             default: {
                 headers: {
                     [name: string]: unknown;
@@ -9729,6 +11160,110 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+        };
+    };
+    list_workspace_memberships: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Explicit Workspace memberships */
+            200: {
+                headers: {
+                    /** @description no-store */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkspaceMembership"][];
+                };
+            };
+            /** @description Authentication or action failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    set_workspace_membership: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                account: string;
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WorkspaceMembershipUpdate"];
+            };
+        };
+        responses: {
+            /** @description Explicit Workspace role set */
+            204: {
+                headers: {
+                    /** @description no-store */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication or action failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    remove_workspace_membership: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                account: string;
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Explicit Workspace membership removed */
+            204: {
+                headers: {
+                    /** @description no-store */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication or action failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
             };
         };
     };
@@ -9948,7 +11483,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["WorkspaceProject"][];
+                    "application/json": components["schemas"]["WorkspaceProjects"];
                 };
             };
             /** @description Authentication or action failed */
@@ -10019,6 +11554,38 @@ export interface operations {
         };
         responses: {
             /** @description Project mapping on this Machine updated */
+            204: {
+                headers: {
+                    /** @description no-store */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication or action failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    reopen_workspace: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Archived Workspace reopened */
             204: {
                 headers: {
                     /** @description no-store */
@@ -11736,6 +13303,50 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description Setup is unavailable */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+            /** @description Setup availability check failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    setup: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LocalRegistration"];
+            };
+        };
+        responses: {
+            /** @description Fixed Organization and its owner created */
+            201: {
+                headers: {
+                    /** @description no-store */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HumanAccount"];
+                };
+            };
             /** @description Authentication or action failed */
             default: {
                 headers: {
@@ -11807,70 +13418,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HealthResponse"];
-                };
-            };
-        };
-    };
-    setup_page_available: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description First-run setup available at the default PWA mount path */
-            204: {
-                headers: {
-                    /** @description no-store */
-                    "Cache-Control"?: string;
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description Authentication or action failed */
-            default: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["AuthFailure"];
-                };
-            };
-        };
-    };
-    setup: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["LocalRegistration"];
-            };
-        };
-        responses: {
-            /** @description Fixed Organization and its owner created */
-            201: {
-                headers: {
-                    /** @description no-store */
-                    "Cache-Control"?: string;
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HumanAccount"];
-                };
-            };
-            /** @description Authentication or action failed */
-            default: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["AuthFailure"];
                 };
             };
         };

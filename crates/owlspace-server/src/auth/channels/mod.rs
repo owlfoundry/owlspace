@@ -18,8 +18,8 @@ use super::{
     fleet::agents::AGENT_PREFIX,
 };
 use crate::{
-    authority::{AuthorityError, WorkspaceAction, WorkspaceScope},
-    channels::{Caller, ChannelError, Channels, Command, Committed},
+    authority::{AuthorityError, WorkspaceAction, WorkspaceAdmission, WorkspaceScope},
+    channels::{Caller, ChannelError, Channels, Command, Committed, PostingReader},
     files::SpaceFiles,
 };
 
@@ -36,6 +36,7 @@ pub(super) fn routes(surface: Surface, files: Option<&SpaceFiles>) -> Router<Aut
     let mut routes = Router::new()
         .route("/channels", get(read::list))
         .route("/channels/{channel}", get(read::channel))
+        .route("/channels/{channel}/reset-thread", post(write::reset))
         .route(
             "/channels/{channel}/loop-guard/resume",
             post(write::resume_guard),
@@ -57,7 +58,6 @@ pub(super) fn routes(surface: Surface, files: Option<&SpaceFiles>) -> Router<Aut
                 put(write::put_member).delete(write::remove_member),
             )
             .route("/channels/{channel}/read-cursor", put(write::mark_read))
-            .route("/channels/{channel}/reset-thread", post(write::reset))
             .route("/agent-dms/{agent}", put(write::open_dm))
             .route("/human-dms/{account}", put(write::open_human_dm))
             .route(
@@ -147,6 +147,29 @@ impl Context {
         &self,
         action: WorkspaceAction,
     ) -> Result<(Transaction<'_, Postgres>, Option<String>)> {
+        let (tx, cursor, _) = self.read_with_admission(action).await?;
+        Ok((tx, cursor))
+    }
+
+    async fn read_posting(
+        &self,
+    ) -> Result<(Transaction<'_, Postgres>, Option<String>, PostingReader)> {
+        let (mut tx, cursor, admission) = self.read_with_admission(WorkspaceAction::Read).await?;
+        let caller = self
+            .service()
+            .posting_reader(&mut tx, self.scope, self.caller(), admission)
+            .await?;
+        Ok((tx, cursor, caller))
+    }
+
+    async fn read_with_admission(
+        &self,
+        action: WorkspaceAction,
+    ) -> Result<(
+        Transaction<'_, Postgres>,
+        Option<String>,
+        Option<WorkspaceAdmission>,
+    )> {
         if let Credential::Browser(session) = &self.credential {
             let (mut tx, admission) =
                 feed::read_action(&self.auth, session, self.scope, action).await?;
@@ -154,9 +177,9 @@ impl Context {
                 .feed
                 .snapshot_cursor(&mut tx, self.scope, session.account_id(), admission, None)
                 .await?;
-            Ok((tx, Some(cursor)))
+            Ok((tx, Some(cursor), Some(admission)))
         } else {
-            Ok((self.auth.begin_read().await?, None))
+            Ok((self.auth.begin_read().await?, None, None))
         }
     }
 

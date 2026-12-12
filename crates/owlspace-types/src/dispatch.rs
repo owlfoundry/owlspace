@@ -94,6 +94,14 @@ pub struct TaskObservation {
         skip_serializing_if = "Option::is_none"
     )]
     pub observed_at: Option<OffsetDateTime>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub route_resolution: Option<RouteResolution>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RouteResolution {
+    GreenfieldFallback,
 }
 
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
@@ -124,6 +132,15 @@ pub struct ReadDeliveryInput {
     pub carrier_epoch: i64,
     /// Omit to re-read the first page of the same fixed range.
     pub cursor: Option<i64>,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DeliveryReportRequest {
+    #[serde(flatten)]
+    pub fence: DeliveryClaimFence,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub route_resolution: Option<RouteResolution>,
 }
 
 #[derive(Debug, Serialize, Deserialize, ToSchema)]

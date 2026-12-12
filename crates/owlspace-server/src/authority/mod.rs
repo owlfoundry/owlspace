@@ -8,7 +8,7 @@ use std::{future::Future, pin::Pin, sync::Arc};
 pub use authorize::{AuthorizedHuman, Authorizer, DispatchAction, OrgAction, WorkspaceAction};
 pub(crate) use authorize::{
     DispatchTarget, WorkspaceAdmission, dispatch_target_owner, group_machine_grant,
-    workspace_authority_sql,
+    group_machine_grants, workspace_authority_sql,
 };
 pub(crate) use fleet::{
     bump_machine_bindings, bump_workspace_bindings, detach_binding, mark_agents_removed,
@@ -16,7 +16,7 @@ pub(crate) use fleet::{
 };
 pub use invites::{InviteBounds, InviteMint, InviteRedemption, MintedInvite};
 pub use membership::{GroupChange, WorkspaceLifecycle, WorkspaceLifecycleEffects};
-use owlspace_types::{TenancyMode, auth::QuotaExceeded, fleet::MachineKind};
+use owlspace_types::{TenancyMode, administration as dto, auth::QuotaExceeded, fleet::MachineKind};
 use sqlx::{PgConnection, Postgres, Transaction};
 use thiserror::Error;
 use uuid::Uuid;
@@ -110,6 +110,18 @@ macro_rules! text_enum {
         #[serde(rename_all = "snake_case")]
         #[sqlx(type_name = "text", rename_all = "snake_case")]
         pub enum $name { $($variant),+ }
+
+        impl From<dto::$name> for $name {
+            fn from(value: dto::$name) -> Self {
+                match value { $(dto::$name::$variant => Self::$variant),+ }
+            }
+        }
+
+        impl From<$name> for dto::$name {
+            fn from(value: $name) -> Self {
+                match value { $($name::$variant => Self::$variant),+ }
+            }
+        }
     };
 }
 
@@ -126,6 +138,7 @@ text_enum! {
     pub enum DefaultAccess { None, Read, Write }
 }
 
+mod administration;
 mod authorize;
 mod fleet;
 mod invites;
@@ -232,6 +245,15 @@ pub trait QuotaPolicy: Send + Sync + 'static {
         _org: Uuid,
     ) -> AuthorityFuture<'a, ()> {
         Box::pin(std::future::ready(Ok(())))
+    }
+
+    /// Project Organization suspension in a read-only snapshot, without taking write locks.
+    fn organization_suspended<'a>(
+        &'a self,
+        _db: &'a mut PgConnection,
+        _org: Uuid,
+    ) -> AuthorityFuture<'a, bool> {
+        Box::pin(std::future::ready(Ok(false)))
     }
 
     /// Resolve automation policy for the selected Workspace in the admission transaction.
@@ -535,6 +557,14 @@ impl Authority {
 
     pub(crate) async fn check_write_access(&self, db: &mut PgConnection, org: Uuid) -> Result<()> {
         self.quota.check_write_access(db, org).await
+    }
+
+    pub(crate) async fn organization_suspended(
+        &self,
+        db: &mut PgConnection,
+        org: Uuid,
+    ) -> Result<bool> {
+        self.quota.organization_suspended(db, org).await
     }
 
     /// Resolve the selected Workspace's effective automation policy.

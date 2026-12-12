@@ -79,6 +79,11 @@ pub struct BrowserSession {
 }
 
 #[derive(Serialize, Deserialize, ToSchema)]
+pub struct OwlAuthLoginRequest {
+    pub return_to: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
 pub struct OwlAuthLogin {
     pub hosted_url: String,
 }
@@ -266,8 +271,7 @@ pub struct OwlAuthProjectionEvent {
 }
 
 /// Standard authorization parameters accepted by OwlSpace's OAuth consent API.
-#[derive(Clone, Serialize, Deserialize, ToSchema, utoipa::IntoParams)]
-#[into_params(parameter_in = Query)]
+#[derive(Clone, Serialize, Deserialize, ToSchema)]
 pub struct OAuthAuthorizationQuery {
     pub client_id: String,
     pub redirect_uri: String,

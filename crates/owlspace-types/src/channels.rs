@@ -106,6 +106,8 @@ pub struct ChannelSummary {
     pub channel: Channel,
     pub has_unread: bool,
     pub has_unread_mention: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub can_send: Option<bool>,
 }
 
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
@@ -114,6 +116,8 @@ pub struct ChannelSnapshot {
     pub channel: Channel,
     pub members: Vec<ChannelMember>,
     pub agent_activities: Vec<ChannelAgentActivity>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub can_send: Option<bool>,
 }
 
 #[derive(Debug, Serialize, Deserialize, ToSchema)]

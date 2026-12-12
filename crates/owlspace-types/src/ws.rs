@@ -192,7 +192,8 @@ pub(crate) fn machine_socket() {}
 
 #[utoipa::path(post, path = "/internal/ws/auth", tag = "internal",
     request_body = WsAuthRequest, security(("internal_bearer" = [])),
-    responses((status = 200, body = WsCarrier, description = "Pending carrier reserved"),
+    responses((status = 200, body = WsCarrier, description = "Pending carrier reserved",
+        headers(("X-OwlSpace-Next-Wake-At" = OffsetDateTime, description = "Optional next scheduler wake in RFC 3339 format"))),
         (status = 401, description = "Invalid internal or client credentials"),
         (status = 403, description = "Origin or Workspace denied"),
         (status = 503, description = "Core unavailable")))]
@@ -201,7 +202,8 @@ pub(crate) fn auth() {}
 
 #[utoipa::path(post, path = "/internal/ws/event", tag = "internal",
     request_body = WsEventRequest, security(("internal_bearer" = [])),
-    responses((status = 204, description = "Event accepted"),
+    responses((status = 204, description = "Event accepted",
+        headers(("X-OwlSpace-Next-Wake-At" = OffsetDateTime, description = "Optional next scheduler wake in RFC 3339 format"))),
         (status = 401, description = "Invalid internal credentials"),
         (status = 403, description = "Event denied"),
         (status = 410, description = "Carrier no longer authoritative"),

@@ -1,3 +1,5 @@
+use std::collections::{HashMap, HashSet};
+
 use owlspace_types::TenancyMode;
 use sqlx::{PgConnection, Postgres, Transaction};
 use uuid::Uuid;
@@ -12,18 +14,33 @@ macro_rules! workspace_authority_sql {
     ($account:literal, $fixed:literal) => { workspace_authority_sql!($account, $fixed, "$2") };
     ($account:literal, $fixed:literal, $workspace:literal) => { workspace_authority_sql!($account, $fixed, $workspace, "$1") };
     ($account:literal, $fixed:literal, $workspace:literal, $organization:literal) => {
-        concat!("SELECT p.id AS principal_id, CASE WHEN p.id IS NOT NULL THEN m.role END AS workspace_role, om.role AS org_role, w.status = 'active' AS active, w.default_access
+        workspace_authority_sql!(@select $account, $fixed, "", " AND w.organization_id = ", $organization, " AND w.id = ", $workspace)
+    };
+    (@select $account:literal, $fixed:literal, $extra:literal, $($filter:literal),+) => {
+        concat!("SELECT p.id AS principal_id, CASE WHEN p.id IS NOT NULL THEN m.role END AS workspace_role, om.role AS org_role, w.status = 'active' AS active, w.default_access", $extra, "
              FROM workspaces w
              JOIN organizations o ON o.id = w.organization_id
              JOIN organization_members om ON om.organization_id = o.id AND om.account_id = ", $account, "
              JOIN accounts a ON a.id = om.account_id
              LEFT JOIN members m ON (m.organization_id, m.workspace_id, m.account_id) = (w.organization_id, w.id, a.id) AND m.active
              LEFT JOIN principals p ON (p.organization_id, p.workspace_id, p.member_id) = (m.organization_id, m.workspace_id, m.id) AND p.kind = 'member'
-             WHERE w.organization_id = ", $organization, " AND w.id = ", $workspace, " AND w.status <> 'deleted'
-               AND (o.kind = 'fixed') = ", $fixed, " AND om.active AND a.status = 'active'")
+             WHERE w.status <> 'deleted' AND (o.kind = 'fixed') = ", $fixed, " AND om.active AND a.status = 'active'", $($filter),+)
     };
 }
 pub(crate) use workspace_authority_sql;
+
+// Single-target dispatch and snapshot projections agree on attachment and credential liveness.
+macro_rules! dispatch_targets_sql {
+    ($target:literal, $filter:literal) => {
+        concat!("SELECT a.id, a.machine_id, a.owner_account_id, a.permissions FROM workspace_machines b
+            JOIN agents a USING (organization_id, workspace_id, machine_id)
+            WHERE (b.organization_id, b.workspace_id) = ($1, $2)
+              AND b.detached_at IS NULL AND a.removed_at IS NULL
+              AND EXISTS (SELECT 1 FROM agent_credentials c WHERE
+                  (c.organization_id, c.workspace_id, c.agent_id, c.credential_version) = (a.organization_id, a.workspace_id, a.id, a.credential_version)
+                  AND c.revoked_at IS NULL) AND ", $target, $filter)
+    };
+}
 
 /// Actions in the Organization permission plane.
 #[derive(Clone, Copy, Debug)]
@@ -161,6 +178,36 @@ impl Authorizer {
             .ok_or(AuthorityError::Denied)
     }
 
+    pub(crate) async fn workspace_admissions(
+        &self,
+        db: &mut PgConnection,
+        scope: WorkspaceScope,
+        accounts: &[Uuid],
+    ) -> Result<HashMap<Uuid, WorkspaceAdmission>> {
+        #[derive(sqlx::FromRow)]
+        struct Admission {
+            account_id: Uuid,
+            #[sqlx(flatten)]
+            workspace: WorkspaceAdmission,
+        }
+        if accounts.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let rows: Vec<Admission> = sqlx::query_as(workspace_authority_sql!(@select
+            "ANY($3)", "$4", ", a.id AS account_id", " AND (w.organization_id, w.id) = ($1, $2)"
+        ))
+        .bind(scope.organization_id)
+        .bind(scope.workspace_id)
+        .bind(accounts)
+        .bind(self.single_organization())
+        .fetch_all(db)
+        .await?;
+        Ok(rows
+            .into_iter()
+            .map(|row| (row.account_id, row.workspace))
+            .collect())
+    }
+
     /// Admission for a durable reminder in an already scoped Workspace transaction.
     /// A source mutation has admitted the Workspace; a background worker supplies deployment tenancy.
     pub(crate) async fn notification_admission(
@@ -225,19 +272,36 @@ impl Authorizer {
             .await?;
         self.check_dispatch_group(tx, scope, actor.principal_id, action.machine_id)
             .await?;
-        let target: DispatchTarget = sqlx::query_as("SELECT a.id, a.owner_account_id, a.permissions FROM workspace_machines b
-            JOIN agents a ON (a.organization_id, a.workspace_id, a.machine_id, a.id) =
-                (b.organization_id, b.workspace_id, b.machine_id, COALESCE($4, b.default_agent_id))
-            WHERE (b.organization_id, b.workspace_id, b.machine_id) = ($1, $2, $3)
-              AND b.detached_at IS NULL AND a.removed_at IS NULL
-              AND EXISTS (SELECT 1 FROM agent_credentials c WHERE
-                  (c.organization_id, c.workspace_id, c.agent_id, c.credential_version) = (a.organization_id, a.workspace_id, a.id, a.credential_version)
-                  AND c.revoked_at IS NULL)")
-            .bind(scope.organization_id).bind(scope.workspace_id).bind(action.machine_id).bind(action.agent_id)
-            .fetch_optional(&mut **tx).await?.ok_or(AuthorityError::Denied)?;
+        let target: DispatchTarget = sqlx::query_as(dispatch_targets_sql!(
+            "a.id = COALESCE($4, b.default_agent_id)",
+            " AND b.machine_id = $3"
+        ))
+        .bind(scope.organization_id)
+        .bind(scope.workspace_id)
+        .bind(action.machine_id)
+        .bind(action.agent_id)
+        .fetch_optional(&mut **tx)
+        .await?
+        .ok_or(AuthorityError::Denied)?;
         self.agent_owner(tx, scope, target.owner_account_id, WorkspaceAction::Write)
             .await?;
         Ok(target)
+    }
+
+    pub(crate) async fn live_dispatch_targets(
+        db: &mut PgConnection,
+        scope: WorkspaceScope,
+        agents: &[Uuid],
+    ) -> Result<Vec<DispatchTarget>> {
+        if agents.is_empty() {
+            return Ok(Vec::new());
+        }
+        Ok(sqlx::query_as(dispatch_targets_sql!("a.id = ANY($3)", ""))
+            .bind(scope.organization_id)
+            .bind(scope.workspace_id)
+            .bind(agents)
+            .fetch_all(db)
+            .await?)
     }
 
     // Agent authority is capped by the same live Workspace policy as its human owner.
@@ -253,11 +317,9 @@ impl Authorizer {
             account_id: owner,
             step_up: StepUp::Absent,
         };
-        let owner = self.workspace(tx, caller, scope, action).await?;
-        if owner.organization_role < OrgRole::Member {
-            return Err(AuthorityError::Denied);
-        }
-        Ok(owner)
+        self.workspace_admission(tx, caller, scope)
+            .await?
+            .authorize_agent_owner(owner, action)
     }
 
     pub(crate) async fn check_dispatch_group(
@@ -292,7 +354,8 @@ impl Authorizer {
 #[derive(sqlx::FromRow)]
 pub(crate) struct DispatchTarget {
     pub id: Uuid,
-    owner_account_id: Uuid,
+    pub machine_id: Uuid,
+    pub owner_account_id: Uuid,
     pub permissions: Vec<String>,
 }
 
@@ -306,6 +369,22 @@ pub(crate) struct WorkspaceAdmission {
 }
 
 impl WorkspaceAdmission {
+    pub(crate) fn rostered(self) -> bool {
+        self.active && (self.org_role >= OrgRole::Admin || self.workspace_role.is_some())
+    }
+
+    pub(crate) fn authorize_agent_owner(
+        self,
+        account: Uuid,
+        action: WorkspaceAction,
+    ) -> Result<AuthorizedHuman> {
+        let owner = self.authorize(account, action)?;
+        if owner.organization_role < OrgRole::Member {
+            return Err(AuthorityError::Denied);
+        }
+        Ok(owner)
+    }
+
     pub(crate) fn administrator(self) -> bool {
         self.org_role >= OrgRole::Admin
             || (self.org_role != OrgRole::Viewer
@@ -318,6 +397,30 @@ impl WorkspaceAdmission {
                 || self.workspace_role == Some(WorkspaceRole::Viewer))
     }
 
+    fn data_access(self) -> DefaultAccess {
+        let local = match self.workspace_role {
+            None => DefaultAccess::None,
+            Some(WorkspaceRole::Viewer) => DefaultAccess::Read,
+            Some(WorkspaceRole::Member | WorkspaceRole::Admin) => DefaultAccess::Write,
+        };
+        let access = self.default_access.max(local);
+        if self.viewer() {
+            access.min(DefaultAccess::Read)
+        } else {
+            access
+        }
+    }
+
+    pub(super) fn effective_role(self) -> WorkspaceRole {
+        if self.administrator() {
+            WorkspaceRole::Admin
+        } else if self.data_access() == DefaultAccess::Write {
+            WorkspaceRole::Member
+        } else {
+            WorkspaceRole::Viewer
+        }
+    }
+
     pub(crate) fn authorize(
         self,
         account_id: Uuid,
@@ -325,10 +428,9 @@ impl WorkspaceAdmission {
     ) -> Result<AuthorizedHuman> {
         let Self {
             principal_id,
-            workspace_role: role,
             org_role,
             active,
-            default_access: baseline,
+            ..
         } = self;
         if !active
             && matches!(
@@ -342,17 +444,7 @@ impl WorkspaceAdmission {
             return Err(AuthorityError::Denied);
         }
         if !self.administrator() {
-            let local = match role {
-                None => DefaultAccess::None,
-                Some(WorkspaceRole::Viewer) => DefaultAccess::Read,
-                Some(WorkspaceRole::Member | WorkspaceRole::Admin) => DefaultAccess::Write,
-            };
-            let effective = baseline.max(local);
-            let effective = if self.viewer() {
-                effective.min(DefaultAccess::Read)
-            } else {
-                effective
-            };
+            let effective = self.data_access();
             match action {
                 WorkspaceAction::Discover | WorkspaceAction::Read | WorkspaceAction::FileRead
                     if effective >= DefaultAccess::Read => {}
@@ -387,24 +479,61 @@ pub(crate) async fn dispatch_target_owner(
     .ok_or(AuthorityError::Denied)
 }
 
+macro_rules! group_machine_grant_sql {
+    ($machine:literal, $principal:literal) => {
+        // Explicit Members and Agents follow their recorded Group membership. Humans with
+        // baseline access only use the default Group when the Workspace is open.
+        concat!("SELECT 1 FROM group_machines gm
+        JOIN groups g ON (g.organization_id, g.workspace_id, g.id) = (gm.organization_id, gm.workspace_id, gm.group_id)
+        JOIN workspaces w ON (w.organization_id, w.id) = (gm.organization_id, gm.workspace_id)
+        JOIN workspace_machines b ON (b.organization_id, b.workspace_id, b.machine_id) = (gm.organization_id, gm.workspace_id, gm.machine_id)
+        LEFT JOIN group_principals gp ON (gp.organization_id, gp.workspace_id, gp.group_id, gp.principal_id) =
+            (gm.organization_id, gm.workspace_id, gm.group_id, ", $principal, ")
+        WHERE (gm.organization_id, gm.workspace_id, gm.machine_id) = ($1, $2, ", $machine, ") AND b.detached_at IS NULL
+          AND ((gp.principal_id IS NOT NULL AND (NOT gm.automatic OR w.default_access = 'write'))
+            OR (", $principal, "::uuid IS NULL AND w.default_access = 'write' AND g.name = 'default'))")
+    };
+}
+
 pub(crate) async fn group_machine_grant(
     db: &mut PgConnection,
     scope: WorkspaceScope,
     principal: Option<Uuid>,
     machine: Uuid,
 ) -> Result<bool> {
-    // Explicit Members and Agents follow their recorded Group membership. Humans with
-    // baseline access only use the default Group when the Workspace is open.
-    Ok(sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM group_machines gm
-        JOIN groups g ON (g.organization_id, g.workspace_id, g.id) = (gm.organization_id, gm.workspace_id, gm.group_id)
-        JOIN workspaces w ON (w.organization_id, w.id) = (gm.organization_id, gm.workspace_id)
-        JOIN workspace_machines b ON (b.organization_id, b.workspace_id, b.machine_id) = (gm.organization_id, gm.workspace_id, gm.machine_id)
-        LEFT JOIN group_principals gp ON (gp.organization_id, gp.workspace_id, gp.group_id, gp.principal_id) =
-            (gm.organization_id, gm.workspace_id, gm.group_id, $4)
-        WHERE (gm.organization_id, gm.workspace_id, gm.machine_id) = ($1, $2, $3) AND b.detached_at IS NULL
-          AND ((gp.principal_id IS NOT NULL AND (NOT gm.automatic OR w.default_access = 'write'))
-            OR ($4::uuid IS NULL AND w.default_access = 'write' AND g.name = 'default')))")
-        .bind(scope.organization_id).bind(scope.workspace_id).bind(machine).bind(principal).fetch_one(db).await?)
+    Ok(sqlx::query_scalar(concat!(
+        "SELECT EXISTS (",
+        group_machine_grant_sql!("$3", "$4"),
+        ")"
+    ))
+    .bind(scope.organization_id)
+    .bind(scope.workspace_id)
+    .bind(machine)
+    .bind(principal)
+    .fetch_one(db)
+    .await?)
+}
+
+pub(crate) async fn group_machine_grants(
+    db: &mut PgConnection,
+    scope: WorkspaceScope,
+    candidates: HashSet<(Uuid, Option<Uuid>)>,
+) -> Result<HashSet<(Uuid, Option<Uuid>)>> {
+    if candidates.is_empty() {
+        return Ok(HashSet::new());
+    }
+    let (machines, principals): (Vec<_>, Vec<_>) = candidates.into_iter().unzip();
+    let grants = sqlx::query_as(concat!(
+        "SELECT candidate.* FROM unnest($3::uuid[], $4::uuid[]) AS candidate(machine, principal) WHERE EXISTS (",
+        group_machine_grant_sql!("candidate.machine", "candidate.principal"), ")"
+    ))
+    .bind(scope.organization_id)
+    .bind(scope.workspace_id)
+    .bind(machines)
+    .bind(principals)
+    .fetch_all(db)
+    .await?;
+    Ok(grants.into_iter().collect())
 }
 
 fn require_step_up(caller: HumanCaller) -> Result<()> {

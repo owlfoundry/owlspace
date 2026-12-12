@@ -15,7 +15,6 @@ use crate::{
     auth::{
         AuthError, BearerSurface, McpCaller, McpPrincipal, board_rows, card_snapshot,
         cards_with_tasks, channel_dto, column_rows, message_dto, parse_card_id,
-        read_fleet_instructions,
     },
     authority::{AuthorityError, HumanCaller, StepUp, WorkspaceAction, WorkspaceScope},
     automation::{schedules::Schedules, triggers::EventTriggers},
@@ -628,8 +627,11 @@ impl Server {
                     .await
                     .map_err(failure)?;
                 let channels = channels::Channels::new(&self.auth);
-                let visibility = channels
-                    .mcp_visibility(&mut tx, scope, workspace_caller(caller))
+                let actor = channels
+                    .posting_reader(&mut tx, scope, workspace_caller(caller), None)
+                    .await
+                    .map_err(failure)?;
+                let visibility = channels::Channels::mcp_visibility(&mut tx, scope, actor.reader)
                     .await
                     .map_err(failure)?;
                 let binding = self
@@ -642,25 +644,28 @@ impl Server {
                     )
                     .await?;
                 let after = self.position(&binding, args.cursor.as_deref())?;
-                let rows = channels
-                    .mcp_list(&mut tx, scope, workspace_caller(caller), after, limit + 1)
+                let rows =
+                    channels::Channels::mcp_list(&mut tx, scope, actor.reader, after, limit + 1)
+                        .await
+                        .map_err(failure)?;
+                let posting = channels
+                    .dm_posting(&mut tx, scope, &actor, rows.iter().map(|row| &row.channel))
                     .await
                     .map_err(failure)?;
+                let mut summaries = Vec::with_capacity(rows.len());
+                for row in rows {
+                    let can_send = posting.can_send(&actor, &row.channel);
+                    summaries.push(ChannelSummary {
+                        channel: channel_dto(row.channel).map_err(failure)?,
+                        has_unread: row.has_unread,
+                        has_unread_mention: row.has_unread_mention,
+                        can_send,
+                    });
+                }
                 tx.commit().await.map_err(database)?;
-                let rows = rows
-                    .into_iter()
-                    .map(|row| {
-                        Ok(ChannelSummary {
-                            channel: channel_dto(row.channel)?,
-                            has_unread: row.has_unread,
-                            has_unread_mention: row.has_unread_mention,
-                        })
-                    })
-                    .collect::<Result<Vec<_>, channels::ChannelError>>()
-                    .map_err(failure)?;
                 (
                     "Visible Channels and Agent DMs",
-                    serialized(self.page(&binding, rows, limit, |row| row.channel.id)?)?,
+                    serialized(self.page(&binding, summaries, limit, |row| row.channel.id)?)?,
                 )
             }
             "get_channel_messages" => {
@@ -954,27 +959,8 @@ impl Server {
         machine: Uuid,
         agent: Option<Uuid>,
     ) -> Result<String, ErrorData> {
-        match principal {
-            McpPrincipal::Human(actor) => self
-                .auth
-                .fleet_read_actor(
-                    tx,
-                    scope,
-                    machine,
-                    HumanCaller {
-                        account_id: actor.account_id,
-                        step_up: StepUp::Absent,
-                    },
-                    actor,
-                )
-                .await
-                .map_err(failure)?,
-            McpPrincipal::Agent(actor)
-                if actor.machine_id == machine
-                    && agent.is_none_or(|agent| actor.agent_id == agent) => {}
-            McpPrincipal::Agent(_) => return Err(hidden()),
-        }
-        read_fleet_instructions(tx, scope, machine, agent)
+        self.auth
+            .fleet_instructions_for(tx, scope, principal, machine, agent)
             .await
             .map_err(failure)
     }

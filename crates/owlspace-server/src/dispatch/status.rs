@@ -1,9 +1,9 @@
 use std::collections::{HashMap, HashSet};
 
 use futures_util::{StreamExt as _, stream};
-use owlspace_types::BrowserWsHint;
 pub use owlspace_types::fleet::AgentPresence;
-use sqlx::{AssertSqlSafe, PgConnection, PgPool};
+use owlspace_types::{BrowserWsHint, dispatch::RouteResolution};
+use sqlx::{AssertSqlSafe, PgConnection, PgPool, types::Json};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
@@ -35,6 +35,7 @@ pub struct TaskObservation {
     pub delivery_id: Uuid,
     pub status: TaskStatus,
     pub observed_at: Option<OffsetDateTime>,
+    pub route_resolution: Option<RouteResolution>,
 }
 
 impl Dispatch {
@@ -273,29 +274,41 @@ pub(crate) async fn card_tasks(
     scope: WorkspaceScope,
     cards: &[Uuid],
 ) -> std::result::Result<Vec<(Uuid, TaskObservation)>, sqlx::Error> {
+    #[derive(sqlx::FromRow)]
+    struct CardTask {
+        card_id: Uuid,
+        delivery_id: Uuid,
+        status: TaskStatus,
+        observed_at: Option<OffsetDateTime>,
+        route_resolution: Option<Json<RouteResolution>>,
+    }
     if cards.is_empty() {
         return Ok(Vec::new());
     }
-    let rows: Vec<(Uuid, Uuid, TaskStatus, Option<OffsetDateTime>)> = sqlx::query_as("SELECT DISTINCT ON (d.card_id) d.card_id, d.id,
+    let rows: Vec<CardTask> = sqlx::query_as("SELECT DISTINCT ON (d.card_id) d.card_id, d.id AS delivery_id,
         CASE WHEN d.state IN ('succeeded','failed','superseded') THEN d.state
             WHEN d.state IN ('pending','offered','receipted') AND COALESCE(d.claim_by,d.reserved_at+interval '5 minutes')>statement_timestamp() THEN 'queued'
             WHEN d.state='claimed' AND d.lease_until>statement_timestamp() AND d.task_observed_at>statement_timestamp()-interval '2 minutes'
                 AND (d.task_carrier_epoch IS NULL OR EXISTS (SELECT 1 FROM ws_connections c
                    WHERE (c.organization_id,c.workspace_id,c.machine_id,c.connection_epoch)=(d.organization_id,d.workspace_id,d.machine_id,d.task_carrier_epoch)
-                   AND c.state='open' AND c.kick_requested_at IS NULL)) THEN COALESCE(d.task_status,'unknown') ELSE 'unknown' END,
-        COALESCE(d.task_observed_at,d.reserved_at) FROM deliveries d
+                   AND c.state='open' AND c.kick_requested_at IS NULL)) THEN COALESCE(d.task_status,'unknown') ELSE 'unknown' END AS status,
+        COALESCE(d.task_observed_at,d.reserved_at) AS observed_at,
+        to_jsonb(d.route_resolution) AS route_resolution FROM deliveries d
         WHERE (d.organization_id,d.workspace_id)=($1,$2) AND d.card_id=ANY($3) AND d.purpose='work'
         ORDER BY d.card_id,d.reserved_at DESC,d.id DESC")
         .bind(scope.organization_id).bind(scope.workspace_id).bind(cards).fetch_all(db).await?;
     Ok(rows
         .into_iter()
-        .map(|(card, delivery_id, status, observed_at)| {
+        .map(|row| {
             (
-                card,
+                row.card_id,
                 TaskObservation {
-                    delivery_id,
-                    status,
-                    observed_at: observed_at.filter(|_| status != TaskStatus::Unknown),
+                    delivery_id: row.delivery_id,
+                    status: row.status,
+                    observed_at: row
+                        .observed_at
+                        .filter(|_| row.status != TaskStatus::Unknown),
+                    route_resolution: row.route_resolution.map(|Json(value)| value),
                 },
             )
         })

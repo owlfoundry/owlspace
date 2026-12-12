@@ -1252,7 +1252,8 @@ async fn binding_changes_coalesce_and_project_paths_stay_machine_scoped() {
         S::OK,
     )
     .await;
-    assert_eq!(view, report);
+    assert_eq!(view["directories"], report["directories"]);
+    assert_eq!(view["mappings"], json!([]));
     let project = expect(
         call(
             &f.app,
@@ -1305,6 +1306,41 @@ async fn binding_changes_coalesce_and_project_paths_stay_machine_scoped() {
         )
         .await;
     }
+    let directory_response = call(
+        &f.app,
+        Method::GET,
+        &format!("{path}/project-directories"),
+        Value::Null,
+        Some(&f.owner),
+    )
+    .await;
+    assert!(
+        directory_response
+            .headers()
+            .contains_key("x-owlspace-replay-cursor")
+    );
+    let view = expect(directory_response, S::OK).await;
+    assert_eq!(
+        view["mappings"],
+        json!([{"project_id":project,"path":root}])
+    );
+    let projects = expect(
+        call(
+            &f.app,
+            Method::GET,
+            &format!("{}/projects", ws(f.scope)),
+            Value::Null,
+            Some(&f.owner),
+        )
+        .await,
+        S::OK,
+    )
+    .await;
+    assert_eq!(projects["default_project_id"], json!(project));
+    assert_eq!(
+        projects["projects"],
+        json!([{"project_id":project,"name":"hello"}])
+    );
     let agent = expect(
         call(
             &f.app,
@@ -2167,6 +2203,64 @@ async fn fleet_reads_do_not_wait_for_row_locks_and_machine_writes_do_not_lock_th
         expect(response, S::OK).await;
     }
     locks.rollback().await.unwrap();
+    let (sibling, _) = register_agent(&f, scope, machine).await;
+    let machine_path = path.replacen(BROWSER, M, 1);
+    for (suffix, label) in [
+        ("instructions".to_owned(), "Machine"),
+        (format!("agents/{agent}/instructions"), "Agent"),
+    ] {
+        expect(
+            call(
+                &f.app,
+                Method::PUT,
+                &format!("{path}/{suffix}"),
+                json!({"instructions":label}),
+                Some(&f.owner),
+            )
+            .await,
+            S::NO_CONTENT,
+        )
+        .await;
+        for bearer in [&agent_token, text(&pat, "token")] {
+            let response = expect(
+                transport(
+                    &f.app,
+                    Method::GET,
+                    &format!("{machine_path}/{suffix}"),
+                    Value::Null,
+                    Some(bearer),
+                )
+                .await,
+                S::OK,
+            )
+            .await;
+            assert_eq!(response["instructions"], label);
+        }
+        expect(
+            transport(
+                &f.app,
+                Method::GET,
+                &format!("{machine_path}/{suffix}"),
+                Value::Null,
+                Some(&token),
+            )
+            .await,
+            S::UNAUTHORIZED,
+        )
+        .await;
+    }
+    expect(
+        transport(
+            &f.app,
+            Method::GET,
+            &format!("{machine_path}/agents/{sibling}/instructions"),
+            Value::Null,
+            Some(&agent_token),
+        )
+        .await,
+        S::NOT_FOUND,
+    )
+    .await;
 }
 
 const PLAN_URL: &str = "https://example.test/manage";
@@ -2864,4 +2958,91 @@ async fn managed_fleet_effects_are_explicit_and_meter_only_settled_transactions(
             0
         )
     ));
+}
+
+#[tokio::test]
+async fn machine_directories_apply_organization_ownership_and_workspace_attachment() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let f = fixture(url, &pool).await;
+    confirm(&f.app, &f.owner).await;
+    let (attached, _) = machine(&f, "local_daemon", &[f.scope.workspace_id]).await;
+    let (unattached, _) = machine(&f, "local_daemon", &[]).await;
+    let (member, _) = session(
+        call(
+            &f.app,
+            Method::POST,
+            &format!("{BROWSER}/auth/signup"),
+            registration("fleet-reader@example.test"),
+            None,
+        )
+        .await,
+    )
+    .await;
+    let org = format!(
+        "{BROWSER}/organizations/{}/machines",
+        f.scope.organization_id
+    );
+    let workspace = format!("{}/machines", ws(f.scope));
+    let listed = expect(
+        call(&f.app, Method::GET, &org, Value::Null, Some(&f.owner)).await,
+        S::OK,
+    )
+    .await;
+    let ids: std::collections::BTreeSet<_> = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| id(row, "machine_id"))
+        .collect();
+    assert_eq!(ids, [attached, unattached].into_iter().collect());
+    let listed = expect(
+        call(&f.app, Method::GET, &org, Value::Null, Some(&member)).await,
+        S::OK,
+    )
+    .await;
+    assert_eq!(listed, json!([]));
+    let listed = expect(
+        call(&f.app, Method::GET, &workspace, Value::Null, Some(&f.owner)).await,
+        S::OK,
+    )
+    .await;
+    let entries = listed.as_array().unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(id(&entries[0], "machine_id"), attached);
+    assert!(
+        entries[0].get("bindings").is_none()
+            && entries[0].get("agents").is_none()
+            && entries[0].get("credential").is_none()
+    );
+
+    let foreign = Uuid::new_v4();
+    expect(
+        call(
+            &f.app,
+            Method::GET,
+            &format!("{BROWSER}/organizations/{foreign}/machines"),
+            Value::Null,
+            Some(&f.owner),
+        )
+        .await,
+        S::FORBIDDEN,
+    )
+    .await;
+    expect(
+        call(
+            &f.app,
+            Method::GET,
+            &format!(
+                "{BROWSER}/organizations/{foreign}/workspaces/{}/machines",
+                f.scope.workspace_id
+            ),
+            Value::Null,
+            Some(&f.owner),
+        )
+        .await,
+        S::FORBIDDEN,
+    )
+    .await;
 }

@@ -162,6 +162,24 @@ pub struct ProjectDirectories {
 }
 
 #[derive(Serialize, Deserialize, ToSchema)]
+pub struct MachineProjectDirectories {
+    pub directories: Vec<ProjectDirectory>,
+    pub mappings: Vec<MachineProjectMapping>,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct MachineProjectMapping {
+    pub project_id: Uuid,
+    pub path: String,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct WorkspaceProjects {
+    pub projects: Vec<WorkspaceProject>,
+    pub default_project_id: Option<Uuid>,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct WorkspaceProjectName {
     #[schema(min_length = 1, max_length = 128)]
@@ -197,6 +215,7 @@ pub struct MappedProject {
 #[derive(Serialize, Deserialize, ToSchema)]
 pub struct MachineBinding {
     pub workspace_id: Uuid,
+    pub workspace_name: String,
     pub default_agent_id: Option<Uuid>,
     pub default_project: Option<WorkspaceProject>,
     pub project_mappings: Vec<MappedProject>,

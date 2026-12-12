@@ -189,6 +189,11 @@ macro_rules! workspace_paths {
 }
 
 pub(crate) mod browser {
+    endpoint!(list_workspace_attachments, get "/attachments", (("browser_session" = [])),
+        (("limit" = Option<u16>, Query, description = "Page size from 1 to 100; defaults to 50"),
+         ("cursor" = Option<String>, Query), ("owner_kind" = Option<dto::AttachmentOwnerKind>, Query)),
+        ((status = 200, body = dto::AttachmentPage, description = "Page of visible Card comment and Channel message attachment metadata"),
+         (status = "default", body = AuthFailure)));
     workspace_paths!(
         [("browser_session" = [])],
         [("browser_session" = [], "csrf" = [], "origin" = [])],
@@ -199,7 +204,8 @@ pub(crate) mod browser {
             clear_personal_saved_view_default,
             set_workspace_saved_view_default,
             clear_workspace_saved_view_default,
-            set_auto_archive_policy
+            set_auto_archive_policy,
+            list_workspace_attachments
         ],
         [(
             "x-owlspace-replay-cursor" = String,

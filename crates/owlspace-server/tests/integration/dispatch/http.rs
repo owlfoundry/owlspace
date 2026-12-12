@@ -739,9 +739,47 @@ async fn work_claim_recovers_card_context_and_settles_once_over_http() {
     };
     assert!(deadline(&renewed) > deadline(&claim));
     api.post("report", fence.clone(), S::NO_CONTENT).await;
+    let mut report = fence.clone();
+    report["route_resolution"] = json!("/not-a-resolution");
+    api.post("report", report.clone(), S::UNPROCESSABLE_ENTITY)
+        .await;
+    report["route_resolution"] = json!("greenfield_fallback");
+    let mut path = report.clone();
+    path["path"] = json!("/private/path");
+    api.post("report", path, S::UNPROCESSABLE_ENTITY).await;
+    let mut stale = report.clone();
+    stale["claim_generation"] = json!(Uuid::new_v4());
+    assert_eq!(
+        api.post("report", stale, S::CONFLICT).await["code"],
+        "stale_delivery"
+    );
+    let observation_row = || {
+        sqlx::query_as::<_, (i64, Option<String>)>(
+            "SELECT status_dirty_generation, route_resolution FROM deliveries WHERE id=$1",
+        )
+        .bind(id)
+        .fetch_one(&f.pool)
+    };
+    let previous = observation_row().await.unwrap();
+    assert_eq!(previous.1, None);
+    api.post("report", report, S::NO_CONTENT).await;
+    assert_eq!(
+        observation_row().await.unwrap(),
+        (previous.0 + 1, Some("greenfield_fallback".into()))
+    );
+    api.post("report", fence.clone(), S::NO_CONTENT).await;
+    let renewed = api.post("renew", fence.clone(), S::OK).await;
+    assert_eq!(
+        observation_row().await.unwrap(),
+        (previous.0 + 1, Some("greenfield_fallback".into()))
+    );
     let running = expect(get(&card_path).await, S::OK).await;
     assert_eq!(running["revision"], revision);
     assert_eq!(running["task_status"]["status"], "running");
+    assert_eq!(
+        running["task_status"]["route_resolution"],
+        "greenfield_fallback"
+    );
     let listing = expect(get(&board_cards).await, S::OK).await;
     assert_eq!(
         listing

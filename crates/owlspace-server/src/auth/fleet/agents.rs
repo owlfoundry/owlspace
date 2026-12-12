@@ -460,6 +460,34 @@ impl AuthService {
             .await
     }
 
+    pub(crate) async fn agent_channel_reader(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        bearer: &str,
+        scope: WorkspaceScope,
+    ) -> Result<(Uuid, bool)> {
+        let row = load_agent(tx, scope, &Secret::parse(bearer, AGENT_PREFIX)?).await?;
+        let owner = self
+            .authority
+            .authorizer()
+            .workspace_admission(
+                tx,
+                HumanCaller {
+                    account_id: row.owner_account_id,
+                    step_up: StepUp::Absent,
+                },
+                scope,
+            )
+            .await?;
+        owner.authorize_agent_owner(row.owner_account_id, WorkspaceAction::Read)?;
+        row.require_permission(AgentPermission::Read)?;
+        let can_write = owner
+            .authorize_agent_owner(row.owner_account_id, WorkspaceAction::Write)
+            .is_ok()
+            && row.require_permission(AgentPermission::Write).is_ok();
+        Ok((row.id, can_write))
+    }
+
     /// Authorize Agent dispatch through both the Agent and its owner's current fleet grants.
     /// # Errors
     /// Rejects stale credentials, absent grants, unavailable targets, and SQL failures.
@@ -576,13 +604,7 @@ impl AuthService {
             .authorizer()
             .agent_owner(tx, scope, row.owner_account_id, action)
             .await?;
-        if !row
-            .permissions
-            .iter()
-            .any(|grant| grant == permission(required))
-        {
-            return Err(denied());
-        }
+        row.require_permission(required)?;
         Ok(AgentAuthority {
             agent_id: row.id,
             principal_id: row.id,
@@ -608,6 +630,20 @@ struct AgentAdmission {
     permissions: Vec<String>,
     verifier: Vec<u8>,
     owner_account_id: Uuid,
+}
+
+impl AgentAdmission {
+    fn require_permission(&self, required: AgentPermission) -> Result<()> {
+        if self
+            .permissions
+            .iter()
+            .any(|grant| grant == permission(required))
+        {
+            Ok(())
+        } else {
+            Err(denied())
+        }
+    }
 }
 
 async fn load_agent(

@@ -10,7 +10,7 @@ use axum::{
 };
 use futures_util::TryStreamExt as _;
 use owlspace_types::files::{SpaceFileDownload, SpaceFileUploadIntent, SpaceFileVersion};
-use sqlx::PgConnection;
+use sqlx::{AssertSqlSafe, PgConnection};
 use time::OffsetDateTime;
 use url::Url;
 
@@ -21,8 +21,11 @@ use super::{
     write::{revision, revision_dto},
 };
 use crate::{
-    auth::{AuthError, AuthService, channels as channel_http, files as file_http},
-    channels::{ChannelError, Channels, Command},
+    auth::{
+        AuthError, AuthService, channels as channel_http, extract::ApiQuery, feed,
+        files as file_http,
+    },
+    channels::{ChannelError, Channels, Command, Reader, read_sql},
     files::{
         SpaceFiles, Upload, UploadOwner,
         chat::{ChatDownload, ChatSource, Promotion},
@@ -228,6 +231,93 @@ async fn cancel_upload(
     Ok(StatusCode::NO_CONTENT)
 }
 
+// Share the owner visibility and availability rules with individual metadata reads.
+macro_rules! attachment_metadata {
+    () => { "SELECT a.id, cc.card_id, a.comment_id, m.channel_id, a.message_id,
+            COALESCE(cc.revision, m.revision) AS owner_revision, a.filename, a.size_bytes, a.content_type, a.created_at,
+            (a.deleted_at IS NULL AND cc.deleted_at IS NULL AND m.deleted_at IS NULL
+                AND ($3::timestamptz IS NULL OR a.created_at > $3)) AS available
+        FROM attachments a
+        LEFT JOIN card_comments cc ON (cc.organization_id, cc.workspace_id, cc.id) = (a.organization_id, a.workspace_id, a.comment_id)
+        LEFT JOIN cards c ON (c.organization_id, c.workspace_id, c.id) = (cc.organization_id, cc.workspace_id, cc.card_id)
+        LEFT JOIN boards b ON (b.organization_id, b.workspace_id, b.id) = (c.organization_id, c.workspace_id, c.board_id)
+        LEFT JOIN columns col ON (col.organization_id, col.workspace_id, col.board_id, col.id) = (c.organization_id, c.workspace_id, c.board_id, c.column_id)
+        LEFT JOIN channel_messages m ON (m.organization_id, m.workspace_id, m.id) = (a.organization_id, a.workspace_id, a.message_id)
+        LEFT JOIN channels ch ON (ch.organization_id, ch.workspace_id, ch.id) = (m.organization_id, m.workspace_id, m.channel_id)
+        WHERE (a.organization_id, a.workspace_id) = ($1, $2)
+          AND ((c.id IS NOT NULL AND b.id IS NOT NULL AND col.id IS NOT NULL
+                AND c.archived_at IS NULL AND b.archived_at IS NULL AND col.archived_at IS NULL)
+               OR ch.id IS NOT NULL)" };
+}
+
+#[derive(serde::Deserialize)]
+pub(super) struct AttachmentQuery {
+    limit: Option<u16>,
+    cursor: Option<String>,
+    owner_kind: Option<dto::AttachmentOwnerKind>,
+}
+
+pub(super) async fn workspace_list(
+    ctx: Context,
+    ApiQuery(query): ApiQuery<AttachmentQuery>,
+) -> Result<Json<dto::AttachmentPage>> {
+    let super::Credential::Browser(session) = &ctx.credential else {
+        return Err(AuthError::Unauthorized.into());
+    };
+    let limit = feed::page_limit(query.limit)?;
+    let (mut tx, admission) = feed::read(&ctx.auth, session, ctx.scope).await?;
+    let reader = Reader::human(session.account_id(), admission);
+    let binding = feed::binding(
+        ctx.scope,
+        reader.id,
+        admission,
+        &("attachments", query.owner_kind),
+    )?;
+    let position: Option<(OffsetDateTime, Uuid)> = query
+        .cursor
+        .as_deref()
+        .map(|cursor| ctx.feed.verify(&binding, cursor))
+        .transpose()?;
+    let cutoff = cutoff(&ctx.auth, &mut tx, ctx.scope).await?;
+    let predicate = read_sql("ch", "$6", "$7");
+    let mut rows: Vec<Metadata> = sqlx::query_as(AssertSqlSafe(format!(
+        concat!(
+            attachment_metadata!(),
+            " AND ($4::timestamptz IS NULL OR (a.created_at, a.id) < ($4, $5))
+          AND ($8::boolean IS NULL OR (a.comment_id IS NOT NULL) = $8)
+          AND (a.message_id IS NULL OR {predicate})
+          ORDER BY a.created_at DESC, a.id DESC LIMIT $9"
+        ),
+        predicate = predicate
+    )))
+    .bind(ctx.scope.organization_id)
+    .bind(ctx.scope.workspace_id)
+    .bind(cutoff)
+    .bind(position.map(|(created, _)| created))
+    .bind(position.map(|(_, id)| id))
+    .bind(reader.id)
+    .bind(reader.kind)
+    .bind(
+        query
+            .owner_kind
+            .map(|kind| matches!(kind, dto::AttachmentOwnerKind::CardComment)),
+    )
+    .bind(limit + 1)
+    .fetch_all(&mut *tx)
+    .await?;
+    let next_cursor = if i64::try_from(rows.len()).unwrap_or(i64::MAX) > limit {
+        rows.pop();
+        rows.last()
+            .map(|row| ctx.feed.sign(&binding, (row.created_at, row.id)))
+            .transpose()?
+    } else {
+        None
+    };
+    let items = rows.into_iter().map(Metadata::dto).collect::<Result<_>>()?;
+    tx.commit().await?;
+    Ok(Json(dto::AttachmentPage { items, next_cursor }))
+}
+
 async fn list(ctx: Context) -> Result<Response> {
     let (mut tx, cursor) = ctx.read(WorkspaceAction::FileRead).await?;
     let card = resolve_card(&mut tx, ctx.scope, ctx.card_ref()?).await?;
@@ -262,7 +352,7 @@ async fn details(ctx: Context) -> Result<Response> {
     let id = required_id(ctx.path.id)?;
     let (mut tx, cursor) = ctx.read(WorkspaceAction::FileRead).await?;
     let meta = readable_metadata(&ctx, &mut tx, id).await?;
-    snapshot(tx, cursor, meta.dto(id)?).await
+    snapshot(tx, cursor, meta.dto()?).await
 }
 
 async fn remove(ctx: Context, Query(body): Query<dto::ExpectedRevision>) -> Result<StatusCode> {
@@ -476,6 +566,7 @@ async fn cutoff(
 
 #[derive(sqlx::FromRow)]
 pub(crate) struct Metadata {
+    id: Uuid,
     card_id: Option<Uuid>,
     comment_id: Option<Uuid>,
     channel_id: Option<Uuid>,
@@ -514,10 +605,10 @@ impl Metadata {
         }
     }
 
-    fn dto(self, id: Uuid) -> Result<dto::Attachment> {
+    fn dto(self) -> Result<dto::Attachment> {
         let owner = self.owner()?;
         Ok(dto::Attachment {
-            id,
+            id: self.id,
             filename: self.filename,
             size_bytes: self.size_bytes,
             content_type: self.content_type,
@@ -597,22 +688,14 @@ async fn metadata_row(
     id: Uuid,
     cutoff: Option<OffsetDateTime>,
 ) -> Result<Metadata> {
-    sqlx::query_as("SELECT cc.card_id,a.comment_id,NULL::uuid AS channel_id,NULL::uuid AS message_id,
-            cc.revision AS owner_revision,a.filename,a.size_bytes,a.content_type,a.created_at,
-            (a.deleted_at IS NULL AND cc.deleted_at IS NULL AND ($4::timestamptz IS NULL OR a.created_at > $4)) AS available
-        FROM attachments a
-        JOIN card_comments cc ON (cc.organization_id,cc.workspace_id,cc.id)=(a.organization_id,a.workspace_id,a.comment_id)
-        JOIN cards c ON (c.organization_id,c.workspace_id,c.id)=(cc.organization_id,cc.workspace_id,cc.card_id)
-        JOIN boards b ON (b.organization_id,b.workspace_id,b.id)=(c.organization_id,c.workspace_id,c.board_id)
-        JOIN columns col ON (col.organization_id,col.workspace_id,col.board_id,col.id)=(c.organization_id,c.workspace_id,c.board_id,c.column_id)
-        WHERE (a.organization_id,a.workspace_id,a.id)=($1,$2,$3) AND c.archived_at IS NULL AND b.archived_at IS NULL AND col.archived_at IS NULL
-        UNION ALL
-        SELECT NULL,NULL,m.channel_id,a.message_id,m.revision,a.filename,a.size_bytes,a.content_type,a.created_at,
-            (a.deleted_at IS NULL AND m.deleted_at IS NULL AND ($4::timestamptz IS NULL OR a.created_at > $4))
-        FROM attachments a
-        JOIN channel_messages m ON (m.organization_id,m.workspace_id,m.id)=(a.organization_id,a.workspace_id,a.message_id)
-        WHERE (a.organization_id,a.workspace_id,a.id)=($1,$2,$3)")
-        .bind(scope.organization_id).bind(scope.workspace_id).bind(id).bind(cutoff).fetch_optional(db).await?.ok_or(KanbanError::NotFound)
+    sqlx::query_as(concat!(attachment_metadata!(), " AND a.id = $4"))
+        .bind(scope.organization_id)
+        .bind(scope.workspace_id)
+        .bind(cutoff)
+        .bind(id)
+        .fetch_optional(db)
+        .await?
+        .ok_or(KanbanError::NotFound)
 }
 
 fn channel_error(error: ChannelError) -> KanbanError {

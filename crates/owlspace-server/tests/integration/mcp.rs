@@ -892,6 +892,17 @@ async fn mcp_hides_private_conversations_and_fences_cross_replica_card_cursors()
     let args = json!({"workspace_id":workspace_id});
     let owner_list = call_read(&http, &a, &owner_token, "list_channels", args.clone()).await;
     assert!(has(&owner_list, &private) && has(&owner_list, &dm) && !has(&owner_list, &human_dm));
+    let write_token = pat_for(&f, &f.owner, "mcp_only", &[(workspace_id, "write")]).await;
+    let write_list = call_read(&http, &a, &write_token, "list_channels", args.clone()).await;
+    for (listed, expected) in [(&owner_list, false), (&write_list, true)] {
+        let row = listed["result"]["structuredContent"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == dm)
+            .unwrap();
+        assert_eq!(row["can_send"], expected);
+    }
     let peer_list = call_read(&http, &b, &member_token, "list_channels", args.clone()).await;
     assert!(!has(&peer_list, &private) && !has(&peer_list, &dm) && !has(&peer_list, &human_dm));
     for (token, id) in [

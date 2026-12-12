@@ -96,9 +96,9 @@ pub(super) fn routes(
             post(write::resolve_gate),
         );
     routes = match surface {
-        Surface::Browser => {
-            routes.route("/cards/{card}/follow", get(read::follow).put(write::follow))
-        }
+        Surface::Browser => routes
+            .route("/cards/{card}/follow", get(read::follow).put(write::follow))
+            .route("/attachments", get(attachments::workspace_list)),
         Surface::Machine => routes.route("/notify", post(write::notify)),
     };
     if let Some(files) = files {

@@ -213,10 +213,28 @@ async fn hot_drain_and_recovery_share_offer_deadline_and_transport_dispositions(
     assert_eq!(fields["target_agent_id"], target.agent_id.to_string());
     assert_eq!(fields["route"], json!({"mode":"greenfield"}));
     assert!(!body.to_string().contains("PRIVATE"));
+    // Model retained observation metadata at the offer boundary to exercise both
+    // same-generation retry and generation advance on this exact delivery row.
+    sqlx::query("UPDATE deliveries SET route_resolution='greenfield_fallback' WHERE id=$1")
+        .bind(id)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    let resolution = || {
+        sqlx::query_scalar::<_, Option<String>>(
+            "SELECT route_resolution FROM deliveries WHERE id=$1",
+        )
+        .bind(id)
+        .fetch_one(&f.pool)
+    };
     gateway.status.store(503, Ordering::Relaxed);
     due(&f, id).await;
     assert_eq!(jobs.run_due_jobs(None).await.unwrap().processed, 1);
     assert_eq!(row(&f, id).await, (before.clone(), generation, deadline));
+    assert_eq!(
+        resolution().await.unwrap().as_deref(),
+        Some("greenfield_fallback")
+    );
     gateway.status.store(410, Ordering::Relaxed);
     due(&f, id).await;
     jobs.run_due_jobs(None).await.unwrap();
@@ -228,7 +246,13 @@ async fn hot_drain_and_recovery_share_offer_deadline_and_transport_dispositions(
     .await
     .unwrap();
     assert!(gone);
-    assert_eq!(row(&f, id).await, (before, generation, deadline));
+    assert_eq!(row(&f, id).await, (before.clone(), generation, deadline));
+    gateway.status.store(200, Ordering::Relaxed);
+    open_carrier(&f, target.agent_id, &gateway, true).await;
+    due(&f, id).await;
+    jobs.run_due_jobs(None).await.unwrap();
+    assert_eq!(row(&f, id).await, (before, generation + 1, deadline));
+    assert_eq!(resolution().await.unwrap(), None);
 }
 
 #[tokio::test]
@@ -382,7 +406,7 @@ async fn direct_claim_preserves_selection_and_transport_refusal_cannot_overwrite
             .await,
         Err(DeliveryError::TerminalConflict)
     ));
-    assert!(d.report(&target.credential, fence).await.is_err());
+    assert!(d.report(&target.credential, fence, None).await.is_err());
     let (system_opened, opener): (bool, Option<Uuid>) =
         sqlx::query_as("SELECT system_opened,opener_principal_id FROM blocking_gates WHERE id=$1")
             .bind(done.gate_id)
@@ -1082,8 +1106,8 @@ async fn coalesced_status_hints_only_reach_current_browser_sessions() {
         claim_generation: lease.claim_generation,
         carrier_epoch: Some(t.carrier_epoch),
     };
-    d.report(&target.credential, fence).await.unwrap();
-    d.report(&target.credential, fence).await.unwrap();
+    d.report(&target.credential, fence, None).await.unwrap();
+    d.report(&target.credential, fence, None).await.unwrap();
     jobs.run_due_jobs(None).await.unwrap();
     jobs.run_due_jobs(None).await.unwrap();
     let pushes = gateway.pushes.lock().unwrap();

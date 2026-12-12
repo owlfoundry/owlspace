@@ -105,7 +105,8 @@ pub(super) mod machine {
          (status = 409, body = AuthFailure)));
     workspace_operation!(reconcile_delivery, post "/deliveries/{delivery}/reconcile", (("agent_bearer" = [])), (("delivery" = Uuid, Path)),
         ((status = 200, body = dto::DeliveryReconciliation, description = "Current disposition of the addressed attempt"),
-         (status = 400, body = AuthFailure), (status = 401, body = AuthFailure), (status = 404, body = AuthFailure)), request_body (content = dto::ReconcileDelivery));
+         (status = 400, body = AuthFailure), (status = 401, body = AuthFailure), (status = 404, body = AuthFailure),
+         (status = 409, description = "stale_delivery", body = AuthFailure)), request_body (content = dto::ReconcileDelivery));
     workspace_operation!(renew_delivery, post "/deliveries/{delivery}/renew", (("agent_bearer" = [])), (("delivery" = Uuid, Path)),
         ((status = 200, body = dto::DeliveryLease, description = "Renewed execution lease"),
          (status = 400, body = AuthFailure), (status = 401, body = AuthFailure), (status = 403, body = AuthFailure), (status = 404, body = AuthFailure),
@@ -113,7 +114,7 @@ pub(super) mod machine {
     workspace_operation!(report_delivery, post "/deliveries/{delivery}/report", (("agent_bearer" = [])), (("delivery" = Uuid, Path)),
         ((status = 204, description = "Advisory running observation recorded"),
          (status = 400, body = AuthFailure), (status = 401, body = AuthFailure), (status = 403, body = AuthFailure), (status = 404, body = AuthFailure),
-         (status = 409, body = AuthFailure)), request_body (content = dto::DeliveryClaimFence));
+         (status = 409, body = AuthFailure), (status = 422, body = AuthFailure)), request_body (content = dto::DeliveryReportRequest));
     workspace_operation!(complete_delivery, post "/deliveries/{delivery}/complete", (("agent_bearer" = [])), (("delivery" = Uuid, Path)),
         ((status = 200, body = dto::DeliveryCompletion, description = "Committed or replayed terminal disposition"),
          (status = 400, body = AuthFailure), (status = 401, body = AuthFailure), (status = 403, body = AuthFailure), (status = 404, body = AuthFailure),
