@@ -337,6 +337,8 @@ Redemption compares the expected Organization and intended Machine ID, rechecks 
 
 An authorized human uses the BFF with fresh step-up to register an Agent directly beneath a Machine attached to the requested Workspace. Core checks the caller's live Machine and Workspace authority, records the scoped Agent principal with its supported delivery purposes, and returns its long-lived revocable Agent Credential once with `Cache-Control: no-store`. Store the returned credential on the Machine. The Machine Credential authorizes transport and configuration publication, not issuance of data-bearing Agent credentials. A managed extension uses the same scoped registration and authorization boundary. To replace a lost Agent credential, revoke it and explicitly issue a new one; do not replay registration to recover the secret.
 
+Registering or removing an Agent advances the Machine's [binding version](05-event-bus-wakeup-and-loop-guard.md#binding-invalidations) once in the same transaction, even when the Agent is not the default. Removing the default Agent clears the selection in that same version. Revoking a credential without removing the Agent leaves the binding snapshot unchanged.
+
 ## Deployment and API capability discovery
 
 Both `GET /api/browser/capabilities` (for the embedded PWA) and `GET /api/machine/capabilities` (for `owlspace-client` and `owlspace-cli`) return a shared neutral deployment capability document. Wrappers contribute extension descriptors through [`CapabilitiesProvider`](10-pwa-ui-operations-and-tech-stack.md#extension-seams):
@@ -378,7 +380,7 @@ Every mutating Core route, including internal WS routes and MCP tool calls, retu
 
 All scheduler paths use one atomic earlier-only arm operation: set the alarm if none is pending or if the requested time is earlier. There is no clear-alarm RPC. A tick returning `null` leaves any alarm armed concurrently in place. If the alarm handoff is lost after a commit, or a timed-out mutation commits after its fallback tick reads the schedule, the periodic maintenance sweep (`POST /internal/jobs/maintenance`, default every 6 hours) bounds recovery by sweeping due work and re-arming any remaining deadline.
 
-`GET /api/machine/bindings` authenticates the Machine and returns its authoritative Workspace binding set with each `workspace_name`, applicable project mappings and Workspace defaults, and a monotonically increasing binding version scoped to the Organization and Machine. The `bindings_changed` frame contains the target version, with no binding list or credential. The snapshot and its version come from one authoritative read. The Machine sends `{ "type": "binding_ack", "binding_version": … }` over a current authenticated carrier for that same Machine; Core validates the epoch, version, and identity. Duplicate or lower ACKs do not clear a newer pending version. [Binding invalidations](05-event-bus-wakeup-and-loop-guard.md#binding-invalidations) own durability and retry.
+`GET /api/machine/bindings` authenticates the Machine and returns its authoritative Workspace binding set with each `workspace_name`, applicable project mappings and Workspace defaults, Agent IDs and their desired runtime settings, and a monotonically increasing binding version scoped to the Organization and Machine. The `bindings_changed` frame contains the target version, with no binding list or credential. The snapshot and its version come from one authoritative read. The Machine sends `{ "type": "binding_ack", "binding_version": … }` over a current authenticated carrier for that same Machine; Core validates the epoch, version, and identity. Duplicate or lower ACKs do not clear a newer pending version. [Binding invalidations](05-event-bus-wakeup-and-loop-guard.md#binding-invalidations) own durability and retry.
 
 One shared contract suite runs against Rust `--mode gateway` and local `wrangler dev` with a controllable Core fixture. Cover auth, rejected scopes, edge keepalives without Core traffic, successful and stale-epoch pushes, reconnect, duplicate events, pending-open/revocation races, targeted Browser invalidations, and close/kick isolation. Core integration tests exercise the same contract with PostgreSQL.
 
@@ -389,6 +391,14 @@ Browser `GET /organizations/{org}/machines` (relative to `/api/browser`) lists t
 Workspace `GET /projects` returns `projects` and `default_project_id`. `GET /machines/{machine}/project-directories` returns the reported directories and `mappings` (`project_id`, `path`) for the attached Machine, under the per-Machine Fleet read authority. Both Browser reads supply a same-snapshot `X-OwlSpace-Replay-Cursor` for `resource_kind=project`.
 
 Under the Machine Workspace prefix, `GET /machines/{machine}/instructions` and `GET /machines/{machine}/agents/{agent}/instructions` return `{ instructions }`. A human `all` Scoped PAT needs Workspace Read and Fleet read authority. An Agent with Read may read only its own instructions or its parent Machine’s instructions. The Machine transport credential cannot read instructions.
+
+### Fleet runtime configuration
+
+Browser `PUT /api/browser/organizations/{org}/workspaces/{workspace}/machines/{machine}/agents/{agent}/runtime-config` replaces the [Agent's desired runtime settings](07-daemon-and-agent-integrations.md#runtime-configuration-and-observation). It uses the Agent instructions write authority, exact Origin, and CSRF, with no step-up. The body is a settings object; `null` or an empty object clears it. The `204` response carries `X-OwlSpace-Next-Wake-At` for the committed `bindings_changed` invalidation.
+
+`PUT /api/machine/runtime-state` requires the Machine Credential. A report atomically replaces the Machine's detected harness list and updates each supplied Agent's effective settings and source (`local_override`, `remote_desired`, or `auto_detected`). Omitted Agents keep their last observation. Core stamps the report time and accepts Agents only from the reporting Machine's live Workspace bindings. The route returns `204`; suspended Organizations receive `403 organization_suspended`, and invalid settings or report bounds return `400`.
+
+Both operations accept bounded, path-free adapter metadata and emit a content-free Workspace `BrowserWsHint` after commit. Existing Fleet reads expose `observed_runtime_capabilities` on Machine registrations and `desired_runtime_config` and `observed_runtime_state` on Agent registrations, subject to their existing read authority.
 
 ### Browser invalidation hints
 

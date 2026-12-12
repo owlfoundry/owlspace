@@ -5,9 +5,10 @@ pub(super) mod bindings;
 mod enrollment;
 pub(super) mod http;
 mod projects;
+mod runtime;
 
-use owlspace_types::fleet::{MachineKind, MachineRegistration};
-use sqlx::{PgConnection, Postgres, Transaction};
+use owlspace_types::fleet::{MachineKind, MachineRegistration, ObservedMachineRuntimeCapabilities};
+use sqlx::{PgConnection, Postgres, Transaction, types::Json};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
@@ -59,6 +60,7 @@ struct MachineRow {
     installation_id: Uuid,
     credential_active: bool,
     credential_version: i64,
+    observed_runtime_capabilities: Option<Json<ObservedMachineRuntimeCapabilities>>,
 }
 
 impl MachineKindExt for MachineKind {
@@ -103,7 +105,7 @@ async fn lock_machine(db: &mut PgConnection, machine: Machine) -> Result<Machine
 
 async fn load_machine(db: &mut PgConnection, machine: Machine, lock: bool) -> Result<MachineRow> {
     macro_rules! lookup {
-        ($locking:literal) => { concat!("SELECT m.owner_account_id, m.kind, m.name, m.installation_id, m.credential_version,
+        ($locking:literal) => { concat!("SELECT m.owner_account_id, m.kind, m.name, m.installation_id, m.credential_version, m.observed_runtime_capabilities,
             EXISTS (SELECT 1 FROM machine_credentials c
                WHERE (c.organization_id, c.machine_id, c.credential_version) = (m.organization_id, m.id, m.credential_version)
                  AND c.revoked_at IS NULL) AS credential_active
@@ -121,16 +123,25 @@ async fn load_machine(db: &mut PgConnection, machine: Machine, lock: bool) -> Re
     .ok_or(AuthError::NotFound)
 }
 
+#[derive(sqlx::FromRow)]
+struct MachineRegistrationRow {
+    id: Uuid,
+    name: String,
+    kind: String,
+    credential_active: bool,
+    observed_runtime_capabilities: Option<Json<ObservedMachineRuntimeCapabilities>>,
+}
+
 async fn machine_registrations(
     db: &mut PgConnection,
     org: Uuid,
     owner: Option<Uuid>,
     workspace: Option<Uuid>,
 ) -> Result<Vec<MachineRegistration>> {
-    let rows: Vec<(Uuid, String, String, bool)> = sqlx::query_as("SELECT m.id, m.name, m.kind,
+    let rows: Vec<MachineRegistrationRow> = sqlx::query_as("SELECT m.id, m.name, m.kind,
         EXISTS (SELECT 1 FROM machine_credentials c
             WHERE (c.organization_id, c.machine_id, c.credential_version) = (m.organization_id, m.id, m.credential_version)
-              AND c.revoked_at IS NULL)
+              AND c.revoked_at IS NULL) AS credential_active, m.observed_runtime_capabilities
         FROM machines m WHERE m.organization_id = $1
           AND ($2::uuid IS NULL OR m.owner_account_id = $2)
           AND ($3::uuid IS NULL OR EXISTS (SELECT 1 FROM workspace_machines b
@@ -138,13 +149,16 @@ async fn machine_registrations(
                 AND b.detached_at IS NULL)) ORDER BY m.name, m.id")
         .bind(org).bind(owner).bind(workspace).fetch_all(db).await?;
     rows.into_iter()
-        .map(|(machine_id, name, kind, credential_active)| {
+        .map(|row| {
             Ok(MachineRegistration {
                 organization_id: org,
-                machine_id,
-                name,
-                kind: MachineKind::from_text(&kind)?,
-                credential_active,
+                machine_id: row.id,
+                name: row.name,
+                kind: MachineKind::from_text(&row.kind)?,
+                credential_active: row.credential_active,
+                observed_runtime_capabilities: row
+                    .observed_runtime_capabilities
+                    .map(|value| value.0),
             })
         })
         .collect()
@@ -318,13 +332,20 @@ impl AuthService {
         bearer: &str,
     ) -> Result<Machine> {
         let secret = Secret::parse(bearer, MACHINE_PREFIX)?;
-        let (machine, owner) = load_machine_credential(tx, &secret).await?;
-        // Membership/account mutations lock the owner account. Revocation also takes
-        // the Machine lock. Neither handshake needs to serialize the whole Organization.
-        lock_accounts(tx, &[owner]).await?;
-        self.check_machine_owner(tx, machine, owner).await?;
+        let machine = self.lock_machine_credential_owner(tx, &secret).await?;
         lock_machine(tx, machine).await?;
         load_machine_credential(tx, &secret).await?;
+        Ok(machine)
+    }
+
+    async fn lock_machine_credential_owner(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        secret: &Secret,
+    ) -> Result<Machine> {
+        let (machine, owner) = load_machine_credential(tx, secret).await?;
+        lock_accounts(tx, &[owner]).await?;
+        self.check_machine_owner(tx, machine, owner).await?;
         Ok(machine)
     }
 

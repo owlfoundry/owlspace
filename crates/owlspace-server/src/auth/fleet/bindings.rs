@@ -1,6 +1,7 @@
 use owlspace_types::fleet::{
-    AgentRegistration, Instructions, MachineBinding, MachineBindingSnapshot, MachineKind,
-    MachineRegistration, WorkspaceMachine,
+    AgentRegistration, AgentRuntimeConfig, DeliveryPurpose, Instructions, MachineBinding,
+    MachineBindingSnapshot, MachineKind, MachineRegistration, ObservedAgentRuntimeState,
+    WorkspaceMachine,
 };
 use sqlx::{PgConnection, Postgres, Transaction, types::Json};
 use time::OffsetDateTime;
@@ -267,7 +268,11 @@ impl AuthService {
                     'project', jsonb_build_object('project_id', mp.id, 'name', mp.name), 'path', mm.path) ORDER BY mp.id)
                     FROM workspace_project_machines mm JOIN workspace_projects mp
                       ON (mp.organization_id, mp.workspace_id, mp.id) = (mm.organization_id, mm.workspace_id, mm.project_id)
-                    WHERE (mm.organization_id, mm.workspace_id, mm.machine_id) = (b.organization_id, b.workspace_id, b.machine_id)), '[]'::jsonb)
+                    WHERE (mm.organization_id, mm.workspace_id, mm.machine_id) = (b.organization_id, b.workspace_id, b.machine_id)), '[]'::jsonb),
+                'agents', COALESCE((SELECT jsonb_agg(jsonb_build_object(
+                    'agent_id', a.id, 'desired_runtime_config', a.desired_runtime_config) ORDER BY a.id)
+                    FROM agents a WHERE (a.organization_id, a.workspace_id, a.machine_id) =
+                        (b.organization_id, b.workspace_id, b.machine_id) AND a.removed_at IS NULL), '[]'::jsonb)
                 ) ORDER BY b.workspace_id)
                 FROM workspace_machines b
                 JOIN workspaces w ON (w.organization_id, w.id) = (b.organization_id, b.workspace_id)
@@ -386,10 +391,11 @@ impl AuthService {
             Err(AuthorityError::Denied) => false,
             Err(error) => return Err(error.into()),
         };
-        let rows = sqlx::query_as::<_, (Uuid, String, Json<Vec<owlspace_types::fleet::DeliveryPurpose>>, bool)>(
-            "SELECT a.id, a.name, to_jsonb(a.delivery_purposes), EXISTS
+        let rows = sqlx::query_as::<_, AgentRegistrationRow>(
+            "SELECT a.id, a.name, to_jsonb(a.delivery_purposes) AS delivery_purposes, EXISTS
                     (SELECT 1 FROM agent_credentials c WHERE (c.organization_id, c.workspace_id, c.agent_id, c.credential_version) =
-                     (a.organization_id, a.workspace_id, a.id, a.credential_version) AND c.revoked_at IS NULL) AS credential_active
+                     (a.organization_id, a.workspace_id, a.id, a.credential_version) AND c.revoked_at IS NULL) AS credential_active,
+                    a.desired_runtime_config, a.observed_runtime_state
              FROM agents a
              WHERE (a.organization_id, a.workspace_id, a.machine_id) = ($1, $2, $3) AND a.removed_at IS NULL AND ($4::uuid IS NULL OR a.id = $4) ORDER BY a.id")
             .bind(scope.organization_id).bind(scope.workspace_id).bind(id).bind(agent).fetch_all(&mut *tx).await?;
@@ -401,7 +407,7 @@ impl AuthService {
             .workspace_admission(&mut tx, caller, scope)
             .await?;
         let reader = crate::channels::Reader::human(caller.account_id, admission);
-        let agent_ids = rows.iter().map(|(id, ..)| *id).collect::<Vec<_>>();
+        let agent_ids = rows.iter().map(|row| row.id).collect::<Vec<_>>();
         let presence = crate::dispatch::binding_presence(
             &mut tx,
             scope,
@@ -427,16 +433,16 @@ impl AuthService {
             .await;
         let agents = rows
             .into_iter()
-            .map(
-                |(agent_id, name, Json(delivery_purposes), credential_active)| AgentRegistration {
-                    agent_id,
-                    name,
-                    delivery_purposes,
-                    presence: presence[&agent_id],
-                    credential_active,
-                    owner_can_write,
-                },
-            )
+            .map(|row| AgentRegistration {
+                agent_id: row.id,
+                name: row.name,
+                delivery_purposes: row.delivery_purposes.0,
+                presence: presence[&row.id],
+                credential_active: row.credential_active,
+                owner_can_write,
+                desired_runtime_config: row.desired_runtime_config.map(|value| value.0),
+                observed_runtime_state: row.observed_runtime_state.map(|value| value.0),
+            })
             .collect();
         Ok(WorkspaceMachine {
             machine_id: id,
@@ -571,17 +577,8 @@ impl AuthService {
     ) -> Result<()> {
         check_text(text, 16000, true)?;
         let mut tx = self.begin().await?;
-        let caller = self
-            .fence_organization(
-                &mut tx,
-                session,
-                None,
-                scope.organization_id,
-                OrgRole::Member,
-            )
-            .await?;
-        let actor = self
-            .lock_write_workspace(&mut tx, caller, scope, WorkspaceAction::Write)
+        let (caller, actor) = self
+            .lock_settings_workspace(&mut tx, session, scope)
             .await?;
         let (query, target_id, operation) = match target {
             InstructionTarget::Workspace => (
@@ -607,17 +604,8 @@ impl AuthService {
         let query = match target {
             InstructionTarget::Workspace => query,
             InstructionTarget::Machine(id) | InstructionTarget::Agent(id, _) => {
-                self.lock_owned_machine(
-                    &mut tx,
-                    Machine {
-                        organization_id: scope.organization_id,
-                        id,
-                    },
-                    caller,
-                    actor.organization_role,
-                )
-                .await?;
-                attached(&mut tx, scope, id).await?;
+                self.lock_settings_machine(&mut tx, scope, id, caller, actor.organization_role)
+                    .await?;
                 if let InstructionTarget::Agent(_, agent) = target {
                     query.bind(id).bind(agent)
                 } else {
@@ -639,6 +627,47 @@ impl AuthService {
         tx.commit().await?;
         Ok(())
     }
+    pub(super) async fn lock_settings_workspace(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        session: &VerifiedSession,
+        scope: WorkspaceScope,
+    ) -> Result<(HumanCaller, AuthorizedHuman)> {
+        let caller = self
+            .fence_organization(tx, session, None, scope.organization_id, OrgRole::Member)
+            .await?;
+        let actor = self
+            .lock_write_workspace(tx, caller, scope, WorkspaceAction::Write)
+            .await?;
+        Ok((caller, actor))
+    }
+
+    pub(super) async fn lock_settings_machine(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        scope: WorkspaceScope,
+        id: Uuid,
+        caller: HumanCaller,
+        role: OrgRole,
+    ) -> Result<Machine> {
+        let machine = Machine {
+            organization_id: scope.organization_id,
+            id,
+        };
+        self.lock_owned_machine(tx, machine, caller, role).await?;
+        attached(tx, scope, id).await?;
+        Ok(machine)
+    }
+}
+
+#[derive(sqlx::FromRow)]
+struct AgentRegistrationRow {
+    id: Uuid,
+    name: String,
+    delivery_purposes: Json<Vec<DeliveryPurpose>>,
+    credential_active: bool,
+    desired_runtime_config: Option<Json<AgentRuntimeConfig>>,
+    observed_runtime_state: Option<Json<ObservedAgentRuntimeState>>,
 }
 
 #[derive(Clone, Copy)]

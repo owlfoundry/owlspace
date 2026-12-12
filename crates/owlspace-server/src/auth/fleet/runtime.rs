@@ -1,0 +1,240 @@
+use owlspace_types::fleet::{
+    AgentRuntimeConfig, ObservedAgentRuntimeState, ObservedMachineRuntimeCapabilities,
+    ReportRuntimeState, SetAgentRuntimeConfig,
+};
+use sqlx::types::Json;
+use time::{OffsetDateTime, format_description::well_known::Rfc3339};
+use uuid::Uuid;
+
+use super::{MACHINE_PREFIX, bump_bindings, load_machine_credential, lock_machine};
+use crate::{
+    auth::{AuthError, AuthService, Result, Secret, VerifiedSession},
+    authority::{
+        InviteScope, WorkspaceScope,
+        records::{AuditOutcome, audit},
+    },
+    presence::Changes,
+};
+
+impl AuthService {
+    pub(super) async fn set_runtime_config(
+        &self,
+        session: &VerifiedSession,
+        scope: WorkspaceScope,
+        machine_id: Uuid,
+        agent_id: Uuid,
+        SetAgentRuntimeConfig(mut config): SetAgentRuntimeConfig,
+    ) -> Result<OffsetDateTime> {
+        if let Some(config) = &mut config {
+            normalize_config(config)?;
+        }
+        let config = config.filter(|value| *value != AgentRuntimeConfig::default());
+        let mut tx = self.begin().await?;
+        let (caller, actor) = self
+            .lock_settings_workspace(&mut tx, session, scope)
+            .await?;
+        let machine = self
+            .lock_settings_machine(&mut tx, scope, machine_id, caller, actor.organization_role)
+            .await?;
+        let updated = sqlx::query(
+            "UPDATE agents SET desired_runtime_config = $5
+             WHERE (organization_id, workspace_id, machine_id, id) = ($1, $2, $3, $4)
+               AND removed_at IS NULL",
+        )
+        .bind(scope.organization_id)
+        .bind(scope.workspace_id)
+        .bind(machine_id)
+        .bind(agent_id)
+        .bind(config.map(Json))
+        .execute(&mut *tx)
+        .await?;
+        if updated.rows_affected() == 0 {
+            return Err(AuthError::NotFound);
+        }
+        let wake = bump_bindings(&mut tx, machine).await?;
+        audit(
+            &mut tx,
+            InviteScope::Workspace(scope),
+            actor,
+            agent_id,
+            AuditOutcome::Fleet("agent.runtime_config.set"),
+        )
+        .await?;
+        let mut changes = Changes::default();
+        changes.include(scope);
+        changes.commit(tx).await?;
+        Ok(wake)
+    }
+
+    pub(super) async fn report_runtime_state(
+        &self,
+        bearer: &str,
+        mut input: ReportRuntimeState,
+    ) -> Result<()> {
+        normalize_report(&mut input)?;
+        let mut workspaces: Vec<_> = input
+            .agents
+            .iter()
+            .map(|agent| agent.workspace_id)
+            .collect();
+        workspaces.dedup();
+
+        let mut tx = self.begin().await?;
+        let secret = Secret::parse(bearer, MACHINE_PREFIX)?;
+        let machine = self.lock_machine_credential_owner(&mut tx, &secret).await?;
+        self.authority
+            .lock_org(&mut tx, machine.organization_id)
+            .await?;
+        self.authority
+            .check_write_access(&mut tx, machine.organization_id)
+            .await?;
+        let attached: Vec<Uuid> = sqlx::query_scalar(
+            "SELECT w.id FROM workspaces w JOIN workspace_machines b
+               ON (b.organization_id, b.workspace_id) = (w.organization_id, w.id)
+             WHERE w.organization_id = $1 AND b.machine_id = $2 AND w.id = ANY($3)
+               AND b.detached_at IS NULL AND w.status <> 'deleted'
+             ORDER BY w.id FOR UPDATE OF w",
+        )
+        .bind(machine.organization_id)
+        .bind(machine.id)
+        .bind(&workspaces)
+        .fetch_all(&mut *tx)
+        .await?;
+        lock_machine(&mut tx, machine).await?;
+        load_machine_credential(&mut tx, &secret).await?;
+        if attached.len() != workspaces.len() {
+            return Err(AuthError::NotFound);
+        }
+        let now: OffsetDateTime = sqlx::query_scalar("SELECT clock_timestamp()")
+            .fetch_one(&mut *tx)
+            .await?;
+        let reported_at = now.format(&Rfc3339).map_err(|_| AuthError::Internal)?;
+        sqlx::query(
+            "UPDATE machines SET observed_runtime_capabilities = $3
+             WHERE (organization_id, id) = ($1, $2)",
+        )
+        .bind(machine.organization_id)
+        .bind(machine.id)
+        .bind(Json(ObservedMachineRuntimeCapabilities {
+            harnesses: input.harnesses,
+            reported_at: reported_at.clone(),
+        }))
+        .execute(&mut *tx)
+        .await?;
+        for agent in input.agents {
+            let updated = sqlx::query(
+                "UPDATE agents SET observed_runtime_state = $5
+                 WHERE (organization_id, workspace_id, machine_id, id) = ($1, $2, $3, $4)
+                   AND removed_at IS NULL",
+            )
+            .bind(machine.organization_id)
+            .bind(agent.workspace_id)
+            .bind(machine.id)
+            .bind(agent.agent_id)
+            .bind(Json(ObservedAgentRuntimeState {
+                effective: agent.effective,
+                config_source: agent.config_source,
+                reported_at: reported_at.clone(),
+            }))
+            .execute(&mut *tx)
+            .await?;
+            if updated.rows_affected() == 0 {
+                return Err(AuthError::NotFound);
+            }
+        }
+
+        // Machine capabilities are visible in every attached Workspace's Machine list.
+        let affected: Vec<Uuid> = sqlx::query_scalar(
+            "SELECT b.workspace_id FROM workspace_machines b JOIN workspaces w
+               ON (w.organization_id, w.id) = (b.organization_id, b.workspace_id)
+             WHERE (b.organization_id, b.machine_id) = ($1, $2)
+               AND b.detached_at IS NULL AND w.status <> 'deleted'",
+        )
+        .bind(machine.organization_id)
+        .bind(machine.id)
+        .fetch_all(&mut *tx)
+        .await?;
+        let mut changes = Changes::default();
+        for workspace_id in affected {
+            changes.include(WorkspaceScope {
+                organization_id: machine.organization_id,
+                workspace_id,
+            });
+        }
+        changes.commit(tx).await?;
+        Ok(())
+    }
+}
+
+fn normalize_report(input: &mut ReportRuntimeState) -> Result<()> {
+    if input.harnesses.len() > 16 || input.agents.len() > 256 {
+        return Err(AuthError::Invalid);
+    }
+    for harness in &mut input.harnesses {
+        if harness.available_channels.len() > 16 {
+            return Err(AuthError::Invalid);
+        }
+        normalize_identifier(&mut harness.harness, 64, b"")?;
+        for channel in &mut harness.available_channels {
+            normalize_identifier(channel, 64, b"")?;
+        }
+        if let Some(version) = &mut harness.version {
+            normalize_identifier(version, 128, b".+")?;
+        }
+    }
+    let key = |agent: &owlspace_types::fleet::ReportAgentRuntimeState| {
+        (agent.workspace_id, agent.agent_id)
+    };
+    input.agents.sort_unstable_by_key(key);
+    if input
+        .agents
+        .windows(2)
+        .any(|pair| key(&pair[0]) == key(&pair[1]))
+    {
+        return Err(AuthError::Invalid);
+    }
+    for agent in &mut input.agents {
+        normalize_config(&mut agent.effective)?;
+    }
+    Ok(())
+}
+
+fn normalize_config(config: &mut AgentRuntimeConfig) -> Result<()> {
+    for (value, max, extra) in [
+        (&mut config.harness, 64, &b""[..]),
+        (&mut config.channel, 64, &b""[..]),
+        (&mut config.model, 128, &b".+"[..]),
+        (&mut config.reasoning_effort, 32, &b""[..]),
+    ] {
+        if let Some(value) = value {
+            normalize_identifier(value, max, extra)?;
+        }
+    }
+    if config
+        .max_concurrent_turns
+        .is_some_and(|turns| !(1..=64).contains(&turns))
+    {
+        return Err(AuthError::Invalid);
+    }
+    Ok(())
+}
+
+fn normalize_identifier(value: &mut String, max: usize, extra: &[u8]) -> Result<()> {
+    let trimmed = value.trim();
+    if value.chars().any(char::is_control)
+        || trimmed.len() > max
+        || !trimmed
+            .as_bytes()
+            .first()
+            .is_some_and(u8::is_ascii_alphanumeric)
+        || !trimmed
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || extra.contains(&b))
+    {
+        return Err(AuthError::Invalid);
+    }
+    if trimmed.len() != value.len() {
+        *value = trimmed.to_owned();
+    }
+    Ok(())
+}

@@ -418,6 +418,7 @@ impl AuthService {
             name: row.name,
             kind: MachineKind::from_text(&row.kind)?,
             credential_active: row.credential_active,
+            observed_runtime_capabilities: row.observed_runtime_capabilities.map(|value| value.0),
         })
     }
 
