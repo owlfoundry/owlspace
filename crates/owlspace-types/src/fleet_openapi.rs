@@ -5,8 +5,9 @@ use crate::{
         AgentCredentialIssued, AgentRegistration, AgentRegistrationRequest, DefaultAgentSelection,
         DefaultProjectSelection, EnrollmentApproval, EnrollmentInspection, EnrollmentIssued,
         EnrollmentRedemption, EnrollmentRequest, Instructions, MachineBindingSnapshot,
-        MachineCredentialIssued, MachineRegistration, ProjectDirectories, ProjectMapping,
-        WorkspaceMachine, WorkspaceProject, WorkspaceProjectName,
+        MachineCredentialIssued, MachineProjectDirectories, MachineRegistration,
+        ProjectDirectories, ProjectMapping, WorkspaceMachine, WorkspaceProject,
+        WorkspaceProjectName, WorkspaceProjects,
     },
 };
 use utoipa::{
@@ -32,6 +33,10 @@ json_endpoint!(issue_enrollment, post "/api/browser/organizations/{org}/machine-
     request_body (content = EnrollmentRequest),
     params(("org" = Uuid, Path)),
     security(("browser_session" = [], "origin" = [], "csrf" = [])));
+json_endpoint!(list_organization_machines, get "/api/browser/organizations/{org}/machines", 200 "Machines owned by the caller, or all Organization Machines for an administrator" => Vec<MachineRegistration>,
+    params(("org" = Uuid, Path)), security(("browser_session" = [])));
+json_endpoint!(list_workspace_machines, get "/api/browser/organizations/{org}/workspaces/{workspace}/machines", 200 "Attached Machines visible to the caller" => Vec<MachineRegistration>,
+    params(("org" = Uuid, Path), ("workspace" = Uuid, Path)), security(("browser_session" = [])));
 json_endpoint!(get_machine, get "/api/browser/organizations/{org}/machines/{machine}", 200 "Organization Machine metadata without credentials" => MachineRegistration,
     params(("org" = Uuid, Path), ("machine" = Uuid, Path)),
     security(("browser_session" = [])));
@@ -97,9 +102,14 @@ endpoint!(set_workspace_instructions, put "/api/browser/organizations/{org}/work
     request_body (content = Instructions),
     params(("org" = Uuid, Path), ("workspace" = Uuid, Path)),
     security(("browser_session" = [], "origin" = [], "csrf" = [])));
-json_endpoint!(get_project_directories, get "/api/browser/organizations/{org}/workspaces/{workspace}/machines/{machine}/project-directories", 200 "Authorized Machine directory list" => ProjectDirectories,
+#[utoipa::path(get, path = "/api/browser/organizations/{org}/workspaces/{workspace}/machines/{machine}/project-directories",
     params(("org" = Uuid, Path), ("workspace" = Uuid, Path), ("machine" = Uuid, Path)),
-    security(("browser_session" = [])));
+    security(("browser_session" = [])),
+    responses((status = 200, description = "Authorized Machine directories and Workspace project mappings", body = MachineProjectDirectories,
+        headers(("x-owlspace-replay-cursor" = String, description = "Start Workspace replay with resource_kind=project after this snapshot"))),
+        (status = "default", body = AuthFailure)))]
+#[allow(dead_code)]
+pub(crate) fn get_project_directories() {}
 #[utoipa::path(
     get,
     path = "/api/browser/organizations/{org}/workspaces/{workspace}/projects",
@@ -107,7 +117,7 @@ json_endpoint!(get_project_directories, get "/api/browser/organizations/{org}/wo
     params(("org" = Uuid, Path), ("workspace" = Uuid, Path)),
     security(("browser_session" = [])),
     responses(
-        (status = 200, description = "Workspace logical projects", body = Vec<WorkspaceProject>,
+        (status = 200, description = "Workspace logical projects", body = WorkspaceProjects,
          headers(("x-owlspace-replay-cursor" = String, description = "Start Workspace replay with resource_kind=project after this snapshot"))),
         (status = "default", description = "Authentication or action failed", body = AuthFailure)
     )
@@ -137,4 +147,10 @@ endpoint!(publish_directories, put "/api/machine/project-directories", 204 "Mach
     security(("machine_bearer" = [])));
 json_endpoint!(agent_workspace_instructions, get "/api/machine/organizations/{org}/workspaces/{workspace}/instructions", 200 "Workspace instructions for an Agent or all-surface Scoped PAT" => Instructions,
     params(("org" = Uuid, Path), ("workspace" = Uuid, Path)),
+    security(("agent_bearer" = []), ("scoped_pat" = [])));
+json_endpoint!(bearer_machine_instructions, get "/api/machine/organizations/{org}/workspaces/{workspace}/machines/{machine}/instructions", 200 "Machine instructions for an authorized human or an Agent of this Machine" => Instructions,
+    params(("org" = Uuid, Path), ("workspace" = Uuid, Path), ("machine" = Uuid, Path)),
+    security(("agent_bearer" = []), ("scoped_pat" = [])));
+json_endpoint!(bearer_agent_instructions, get "/api/machine/organizations/{org}/workspaces/{workspace}/machines/{machine}/agents/{agent}/instructions", 200 "Agent instructions for an authorized human or the addressed Agent" => Instructions,
+    params(("org" = Uuid, Path), ("workspace" = Uuid, Path), ("machine" = Uuid, Path), ("agent" = Uuid, Path)),
     security(("agent_bearer" = []), ("scoped_pat" = [])));

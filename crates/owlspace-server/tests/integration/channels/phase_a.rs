@@ -58,6 +58,7 @@ async fn suspension_keeps_existing_human_dm_and_personal_read_state_available() 
     }
     let read = Credential::Browser(&peer_browser);
     let dm = f.human_dm(&owner, peer).await;
+    assert_eq!(dm["can_send"], true);
     let public = f.post_channel(who, "public", "Personal state").await;
     let root = f.root(BROWSER);
     let channel = format!("{root}/channels/{public}");
@@ -76,7 +77,9 @@ async fn suspension_keeps_existing_human_dm_and_personal_read_state_available() 
         .unwrap();
 
     f.suspend().await;
-    assert_eq!(f.human_dm(&owner, peer).await["id"], dm["id"]);
+    let suspended = f.human_dm(&owner, peer).await;
+    assert_eq!(suspended["id"], dm["id"]);
+    assert_eq!(suspended["can_send"], false);
     assert_eq!(f.human_dm(&peer_browser, f.owner).await["id"], dm["id"]);
     assert_eq!(
         f.send(
@@ -174,6 +177,7 @@ async fn human_dm_converges_and_retains_history_without_admin_or_agent_access() 
     let (a, b) = tokio::join!(f.human_dm(&owner, viewer_id), f.human_dm(&viewer, f.owner));
     assert_eq!(a, b);
     assert_eq!(a["kind"], "human_dm");
+    assert_eq!(a["can_send"], true);
     assert_eq!(a["members"], json!([]));
     assert_eq!(a["thread_epoch"], 1);
     assert_eq!(a["human_low_account_id"], json!(f.owner.min(viewer_id)));
@@ -427,6 +431,10 @@ async fn human_dm_converges_and_retains_history_without_admin_or_agent_access() 
     // Admission must hide suspension from a writer whose attachment publication is no longer
     // authorized.
     f.local_role(viewer_id, None).await;
+    let retained = f
+        .send(owner_auth, Method::GET, &detail, Value::Null, S::OK)
+        .await;
+    assert_eq!(retained["can_send"], false);
     f.suspend().await;
     let attachment_write = json!({
         "expected_thread_epoch":1,"body":"No payload access","upload_intent_ids":[Uuid::new_v4()]

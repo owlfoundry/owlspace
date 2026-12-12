@@ -92,7 +92,7 @@ async fn fixed_organization_without_local_credentials_keeps_setup_closed() {
     .unwrap();
     let response = tower::ServiceExt::oneshot(
         app,
-        axum::http::Request::get("/setup")
+        axum::http::Request::get("/api/browser/setup")
             .body(axum::body::Body::empty())
             .unwrap(),
     )

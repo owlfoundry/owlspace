@@ -62,6 +62,34 @@ impl AuthService {
         scope: WorkspaceScope,
         action: WorkspaceAction,
     ) -> Result<AuthorizedHuman> {
+        self.load_delegated(tx, bearer, surface, scope)
+            .await?
+            .authorize(action)
+    }
+
+    pub(crate) async fn delegated_channel_reader(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        bearer: &str,
+        surface: BearerSurface,
+        scope: WorkspaceScope,
+    ) -> Result<(Uuid, WorkspaceAdmission, bool)> {
+        let row = self.load_delegated(tx, bearer, surface, scope).await?;
+        row.authorize(WorkspaceAction::Read)?;
+        Ok((
+            row.account_id,
+            row.workspace()?,
+            row.authorize(WorkspaceAction::Write).is_ok(),
+        ))
+    }
+
+    async fn load_delegated(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        bearer: &str,
+        surface: BearerSurface,
+        scope: WorkspaceScope,
+    ) -> Result<DelegatedAdmission> {
         let (secret, selector, sql) =
             if surface == BearerSurface::Mcp && bearer.starts_with(oauth::ACCESS_PREFIX) {
                 (
@@ -86,7 +114,7 @@ impl AuthService {
         if !matches_digest(&row.verifier, &secret.verifier()) {
             return Err(AuthError::Unauthorized);
         }
-        row.authorize(action)
+        Ok(row)
     }
 }
 
@@ -120,8 +148,8 @@ struct DelegatedAdmission {
 }
 
 impl DelegatedAdmission {
-    fn authorize(self, action: WorkspaceAction) -> Result<AuthorizedHuman> {
-        let scope = self.scope.ok_or(AuthorityError::Denied)?;
+    fn authorize(&self, action: WorkspaceAction) -> Result<AuthorizedHuman> {
+        let scope = self.scope.as_deref().ok_or(AuthorityError::Denied)?;
         match action {
             WorkspaceAction::Read | WorkspaceAction::Discover | WorkspaceAction::FileRead => {}
             WorkspaceAction::Write
@@ -130,14 +158,17 @@ impl DelegatedAdmission {
                 if scope == "write" => {}
             _ => return Err(AuthorityError::Denied.into()),
         }
-        let workspace = WorkspaceAdmission {
+        Ok(self.workspace()?.authorize(self.account_id, action)?)
+    }
+
+    fn workspace(&self) -> Result<WorkspaceAdmission> {
+        Ok(WorkspaceAdmission {
             principal_id: self.principal_id,
             workspace_role: self.workspace_role,
             org_role: self.org_role.ok_or(AuthorityError::Denied)?,
             active: self.active.ok_or(AuthorityError::Denied)?,
             default_access: self.default_access.ok_or(AuthorityError::Denied)?,
-        };
-        Ok(workspace.authorize(self.account_id, action)?)
+        })
     }
 }
 

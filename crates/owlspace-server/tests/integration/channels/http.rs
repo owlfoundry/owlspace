@@ -1030,3 +1030,324 @@ async fn configured_pwa_prefix_scopes_card_links_in_messages_and_comments() {
     .unwrap();
     assert_eq!(links, vec![(prefix.id, "body_ref".into())]);
 }
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn machine_thread_reset_requires_human_write_and_live_dm_exchange() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let f = fixture(url, pool, None).await;
+    let owner = f.owner_browser().await;
+    let browser = Credential::Browser(&owner);
+    let (_, agent) = f
+        .agent(vec![AgentPermission::Read, AgentPermission::Write])
+        .await;
+    let dm = uid(&f.dm(&owner, agent.agent_id).await["id"]);
+    let public = f.post_channel(browser, "public", "One context").await;
+    let (peer, _) = f.person("peer@example.test", "member").await;
+    f.local_role(
+        peer,
+        Some(owlspace_server::authority::WorkspaceRole::Member),
+    )
+    .await;
+    let human_dm = uid(&f.human_dm(&owner, peer).await["id"]);
+    let detail = format!("/channels/{dm}");
+    let listed = f.get(&owner, "/channels").await;
+    let listed = |id| {
+        listed
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == json!(id))
+            .unwrap()
+    };
+    assert_eq!(listed(dm)["can_send"], true); // No Machine carrier is open.
+    assert!(listed(public).get("can_send").is_none());
+    assert_eq!(f.get(&owner, &detail).await["can_send"], true);
+
+    let all = f.mint_pat(&owner).await;
+    let mcp = expect(call(&f.app, Method::POST, &format!("{BROWSER}/pats"), json!({
+        "organization_id": f.scope.organization_id, "workspaces":[{"workspace_id":f.scope.workspace_id,"scope":"write"}],
+        "label":"MCP only", "surface":"mcp_only",
+    }), Some(&owner)).await, S::CREATED).await;
+    let root = f.root(MACHINE);
+    let machine_detail = format!("{root}{detail}");
+    let reset = |id| format!("{root}/channels/{id}/reset-thread");
+    let epoch = json!({"expected_thread_epoch":1});
+    for (token, id, status) in [
+        (mcp["token"].as_str().unwrap(), dm, S::UNAUTHORIZED),
+        (agent.credential.as_str(), dm, S::FORBIDDEN),
+        (all.as_str(), human_dm, S::FORBIDDEN),
+    ] {
+        f.send(
+            Credential::Bearer(token),
+            Method::POST,
+            &reset(id),
+            epoch.clone(),
+            status,
+        )
+        .await;
+    }
+    for id in [dm, public] {
+        let divider = f
+            .send(
+                Credential::Bearer(&all),
+                Method::POST,
+                &reset(id),
+                epoch.clone(),
+                S::OK,
+            )
+            .await;
+        assert_eq!(divider["message"]["thread_epoch"], 2);
+        let conflict = f
+            .send(
+                Credential::Bearer(&all),
+                Method::POST,
+                &reset(id),
+                epoch.clone(),
+                S::CONFLICT,
+            )
+            .await;
+        assert_eq!(
+            conflict,
+            json!({"code":"stale_thread_epoch","current_thread_epoch":2})
+        );
+    }
+
+    let agent_view = || {
+        f.send(
+            Credential::Bearer(&agent.credential),
+            Method::GET,
+            &machine_detail,
+            Value::Null,
+            S::OK,
+        )
+    };
+    assert_eq!(agent_view().await["can_send"], true);
+    sqlx::query("UPDATE agents SET permissions = ARRAY['read'] WHERE id = $1")
+        .bind(agent.agent_id)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    assert_eq!(agent_view().await["can_send"], false);
+
+    sqlx::query("UPDATE agent_credentials SET revoked_at = clock_timestamp() WHERE agent_id = $1")
+        .bind(agent.agent_id)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    assert_eq!(f.get(&owner, &detail).await["can_send"], false);
+    f.send(
+        Credential::Bearer(&all),
+        Method::POST,
+        &reset(dm),
+        json!({"expected_thread_epoch":2}),
+        S::FORBIDDEN,
+    )
+    .await;
+}
+
+/// Capture queries on this request future only; other tests and service tasks share the database.
+async fn channel_list_with_query_count(f: &Fixture, browser: &Browser) -> (Value, usize) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tracing::{Event, instrument::WithSubscriber};
+    use tracing_subscriber::{
+        Registry,
+        layer::{Context, SubscriberExt},
+    };
+
+    struct QueryCount(Arc<AtomicUsize>);
+    impl tracing_subscriber::Layer<Registry> for QueryCount {
+        fn on_event(&self, event: &Event<'_>, _: Context<'_, Registry>) {
+            if event.metadata().target().starts_with("sqlx::postgres") {
+                self.0.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
+
+    let count = Arc::new(AtomicUsize::new(0));
+    let body = f
+        .get(browser, "/channels")
+        .with_subscriber(Registry::default().with(QueryCount(count.clone())))
+        .await;
+    (body, count.load(Ordering::Relaxed))
+}
+
+async fn assert_dm_posting(
+    f: &Fixture,
+    credential: Credential<'_>,
+    plane: &str,
+    listed: &Value,
+    expected: &[(Uuid, bool)],
+) {
+    let mut actual: Vec<_> = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|row| {
+            row.get("can_send")
+                .map(|flag| (uid(&row["id"]), flag.as_bool().unwrap()))
+        })
+        .collect();
+    actual.sort_unstable();
+    let mut expected = expected.to_vec();
+    expected.sort_unstable();
+    assert_eq!(actual, expected);
+    for (id, flag) in expected {
+        let detail = f
+            .send(
+                credential,
+                Method::GET,
+                &format!("{}/channels/{id}", f.root(plane)),
+                Value::Null,
+                S::OK,
+            )
+            .await;
+        assert_eq!(detail["can_send"], flag, "Channel {id}");
+    }
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn dm_posting_matches_detail_with_constant_list_queries() {
+    use owlspace_server::authority::WorkspaceRole;
+
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    // Runtime connections deliberately disable SQLx statement logging. Have the
+    // isolated PostgreSQL test database send a notice for each statement instead.
+    let name: String = sqlx::query_scalar("SELECT quote_ident(current_database())")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "ALTER DATABASE {name} SET log_parameter_max_length = 0;
+         ALTER DATABASE {name} SET client_min_messages = 'log';
+         ALTER DATABASE {name} SET log_statement = 'all'"
+    )))
+    .execute(&pool)
+    .await
+    .unwrap();
+    let f = fixture(url, pool, None).await;
+    let owner = f.owner_browser().await;
+    let (peer, peer_browser) = f.person("peer@example.test", "member").await;
+    f.local_role(peer, Some(WorkspaceRole::Member)).await;
+    let human_dm = uid(&f.human_dm(&owner, peer).await["id"]);
+    let (_, live) = f
+        .agent(vec![AgentPermission::Read, AgentPermission::Write])
+        .await;
+    let agent_dm = uid(&f.dm(&owner, live.agent_id).await["id"]);
+    let (small, small_queries) = channel_list_with_query_count(&f, &owner).await;
+    let browser = Credential::Browser(&owner);
+    assert_dm_posting(
+        &f,
+        browser,
+        BROWSER,
+        &small,
+        &[(human_dm, true), (agent_dm, true)],
+    )
+    .await;
+
+    let (viewer, viewer_browser) = f.person("viewer@example.test", "viewer").await;
+    let (departed, _) = f.person("departed@example.test", "member").await;
+    f.local_role(viewer, Some(WorkspaceRole::Viewer)).await;
+    f.local_role(departed, Some(WorkspaceRole::Member)).await;
+    let viewer_dm = uid(&f.human_dm(&owner, viewer).await["id"]);
+    let viewer_peer_dm = uid(&f.human_dm(&viewer_browser, peer).await["id"]);
+    let departed_dm = uid(&f.human_dm(&owner, departed).await["id"]);
+    let viewer_departed_dm = uid(&f.human_dm(&viewer_browser, departed).await["id"]);
+    f.local_role(departed, None).await;
+
+    let (_, revoked) = f.agent(vec![AgentPermission::Read]).await;
+    let revoked_dm = uid(&f.dm(&owner, revoked.agent_id).await["id"]);
+    sqlx::query("UPDATE agent_credentials SET revoked_at = clock_timestamp() WHERE agent_id = $1")
+        .bind(revoked.agent_id)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    let (machine, ungranted) = f.agent(vec![AgentPermission::Read]).await;
+    let ungranted_dm = uid(&f.dm(&owner, ungranted.agent_id).await["id"]);
+    sqlx::query("DELETE FROM group_machines WHERE (organization_id, workspace_id, machine_id) = ($1, $2, $3)")
+        .bind(f.scope.organization_id).bind(f.scope.workspace_id).bind(machine).execute(&f.pool).await.unwrap();
+
+    // Each request has one roster batch, one Agent target batch, and one dispatch grant batch.
+    // Query count on the complete HTTP request stays fixed when both kinds of DM grow.
+    let (large, large_queries) = channel_list_with_query_count(&f, &owner).await;
+    assert!(
+        small_queries > 0,
+        "PostgreSQL statement tracing did not capture queries"
+    );
+    assert_eq!(small_queries, large_queries);
+    eprintln!("Channel list SQL statements: {small_queries} for 2 DMs, {large_queries} for 6 DMs");
+    let owner_expected = [
+        (human_dm, true),
+        (agent_dm, true),
+        (viewer_dm, true),
+        (departed_dm, false),
+        (revoked_dm, false),
+        (ungranted_dm, false),
+    ];
+    assert_dm_posting(&f, browser, BROWSER, &large, &owner_expected).await;
+    let viewer_expected = [
+        (viewer_dm, true),
+        (viewer_peer_dm, true),
+        (viewer_departed_dm, false),
+    ];
+    let viewer_list = f.get(&viewer_browser, "/channels").await;
+    assert_dm_posting(
+        &f,
+        Credential::Browser(&viewer_browser),
+        BROWSER,
+        &viewer_list,
+        &viewer_expected,
+    )
+    .await;
+
+    // The same Agent sees both DMs, but only the human with a Group grant can exchange.
+    let peer_dm = uid(&f.dm(&peer_browser, live.agent_id).await["id"]);
+    sqlx::query("DELETE FROM group_principals gp USING principals p, members m
+        WHERE (gp.organization_id, gp.workspace_id, gp.principal_id) = (p.organization_id, p.workspace_id, p.id)
+          AND (p.organization_id, p.workspace_id, p.member_id) = (m.organization_id, m.workspace_id, m.id)
+          AND (m.organization_id, m.workspace_id, m.account_id) = ($1, $2, $3)")
+        .bind(f.scope.organization_id).bind(f.scope.workspace_id).bind(peer).execute(&f.pool).await.unwrap();
+    let agent = Credential::Bearer(&live.credential);
+    let agent_list = f
+        .send(
+            agent,
+            Method::GET,
+            &format!("{}/channels", f.root(MACHINE)),
+            Value::Null,
+            S::OK,
+        )
+        .await;
+    assert_dm_posting(
+        &f,
+        agent,
+        MACHINE,
+        &agent_list,
+        &[(agent_dm, true), (peer_dm, false)],
+    )
+    .await;
+
+    f.suspend().await;
+    let suspended = f.get(&owner, "/channels").await;
+    assert_dm_posting(
+        &f,
+        browser,
+        BROWSER,
+        &suspended,
+        &owner_expected.map(|(id, _)| (id, false)),
+    )
+    .await;
+    let suspended_viewer = f.get(&viewer_browser, "/channels").await;
+    assert_dm_posting(
+        &f,
+        Credential::Browser(&viewer_browser),
+        BROWSER,
+        &suspended_viewer,
+        &viewer_expected.map(|(id, _)| (id, false)),
+    )
+    .await;
+}

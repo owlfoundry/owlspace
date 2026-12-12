@@ -706,6 +706,37 @@ async fn machine_ack_retry_and_revocation_are_epoch_fenced() {
     .await;
     assert_eq!(machine_state(&pool, id).await, (version, version, None));
 
+    let rename = call(
+        &f.app,
+        Method::PATCH,
+        &ws(f.scope),
+        json!({"name":"Renamed carrier workspace"}),
+        Some(&f.owner),
+    )
+    .await;
+    assert!(rename.headers().contains_key(NEXT_WAKE_AT_HEADER));
+    expect(rename, S::NO_CONTENT).await;
+    let updated = snapshot(&f, &token).await;
+    assert_eq!(updated["binding_version"], version + 1);
+    let renamed = updated["bindings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|binding| binding["workspace_id"] == json!(f.scope.workspace_id))
+        .unwrap();
+    assert_eq!(renamed["workspace_name"], "Renamed carrier workspace");
+    tick(&f).await;
+    assert_eq!(
+        callback.writes.lock().unwrap().last().unwrap()["frame"],
+        json!({"type":"bindings_changed","binding_version":version+1})
+    );
+    expect(
+        acknowledge(&f.app, &replacement, json!(version + 1)).await,
+        S::NO_CONTENT,
+    )
+    .await;
+    let version = version + 1;
+
     let pending = reserve_machine(&f.app, f.scope.workspace_id, &token).await;
     let survivor = open_machine(&f.app, extra.workspace_id, &token).await;
     // Back off a pending binding before detach. The immediate kick must win the wake hint.

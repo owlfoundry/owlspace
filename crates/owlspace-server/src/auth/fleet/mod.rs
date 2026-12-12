@@ -6,7 +6,7 @@ mod enrollment;
 pub(super) mod http;
 mod projects;
 
-use owlspace_types::fleet::MachineKind;
+use owlspace_types::fleet::{MachineKind, MachineRegistration};
 use sqlx::{PgConnection, Postgres, Transaction};
 use time::OffsetDateTime;
 use uuid::Uuid;
@@ -119,6 +119,35 @@ async fn load_machine(db: &mut PgConnection, machine: Machine, lock: bool) -> Re
     .fetch_optional(db)
     .await?
     .ok_or(AuthError::NotFound)
+}
+
+async fn machine_registrations(
+    db: &mut PgConnection,
+    org: Uuid,
+    owner: Option<Uuid>,
+    workspace: Option<Uuid>,
+) -> Result<Vec<MachineRegistration>> {
+    let rows: Vec<(Uuid, String, String, bool)> = sqlx::query_as("SELECT m.id, m.name, m.kind,
+        EXISTS (SELECT 1 FROM machine_credentials c
+            WHERE (c.organization_id, c.machine_id, c.credential_version) = (m.organization_id, m.id, m.credential_version)
+              AND c.revoked_at IS NULL)
+        FROM machines m WHERE m.organization_id = $1
+          AND ($2::uuid IS NULL OR m.owner_account_id = $2)
+          AND ($3::uuid IS NULL OR EXISTS (SELECT 1 FROM workspace_machines b
+              WHERE (b.organization_id, b.workspace_id, b.machine_id) = (m.organization_id, $3, m.id)
+                AND b.detached_at IS NULL)) ORDER BY m.name, m.id")
+        .bind(org).bind(owner).bind(workspace).fetch_all(db).await?;
+    rows.into_iter()
+        .map(|(machine_id, name, kind, credential_active)| {
+            Ok(MachineRegistration {
+                organization_id: org,
+                machine_id,
+                name,
+                kind: MachineKind::from_text(&kind)?,
+                credential_active,
+            })
+        })
+        .collect()
 }
 
 async fn bump_bindings(db: &mut PgConnection, machine: Machine) -> Result<OffsetDateTime> {

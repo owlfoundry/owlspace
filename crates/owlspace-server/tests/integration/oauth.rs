@@ -291,6 +291,81 @@ async fn revoke(app: &Router, client: &str, token: &str) {
     .await;
 }
 
+async fn assert_authorize_handoff(f: &Fixture, base: &str, client: &str) {
+    let authorize = |q| format!("{base}oauth/authorize?{q}");
+    for (id, redir) in [
+        ("not-a-client", REDIRECT),
+        (client, "https://wrong.example/callback"),
+    ] {
+        let resp = call(
+            &f.app,
+            Method::GET,
+            &authorize(query(id, redir, "not-supported")),
+            Value::Null,
+            None,
+        )
+        .await;
+        assert_eq!(resp.status(), S::BAD_REQUEST);
+        assert!(!resp.headers().contains_key(header::LOCATION));
+    }
+    let valid = query(client, REDIRECT, "mcp");
+    let bad_resource = valid.replace(
+        &form(&[("resource", RESOURCE)]),
+        &form(&[("resource", &format!("{ORIGIN}/wrong"))]),
+    );
+    let missing_response_type = valid
+        .replace("response_type=code&", "")
+        .replace("&response_type=code", "");
+    for (input, error) in [
+        (query(client, REDIRECT, "mcp write"), "invalid_scope"),
+        (bad_resource, "invalid_target"),
+        (missing_response_type, "invalid_request"),
+        (format!("{valid}&response_type=token"), "invalid_request"),
+    ] {
+        let response = call(&f.app, Method::GET, &authorize(input), Value::Null, None).await;
+        assert_eq!(response.status(), S::SEE_OTHER);
+        let location = response.headers()[header::LOCATION].to_str().unwrap();
+        assert!(location.starts_with(REDIRECT));
+        let params = redirect_params(location);
+        assert_eq!(params["error"], error);
+        assert_eq!(params["state"], "opaque + state");
+        assert_eq!(params["iss"], ORIGIN);
+        assert_eq!(params["existing"], "one");
+    }
+    let mut locations = Vec::new();
+    for session in [None, Some(&f.owner)] {
+        let response = call(
+            &f.app,
+            Method::GET,
+            &authorize(format!("{valid}&ignored=value")),
+            Value::Null,
+            session,
+        )
+        .await;
+        assert_eq!(response.status(), S::SEE_OTHER);
+        let location = response.headers()[header::LOCATION].to_str().unwrap();
+        let (path, query) = location.split_once('?').unwrap();
+        assert_eq!(path, format!("{base}oauth/consent"));
+        assert!(!query.contains("ignored"));
+        let params = redirect_params(&format!("{ORIGIN}{location}"));
+        assert_eq!(params["client_id"], client);
+        assert_eq!(params["redirect_uri"], REDIRECT);
+        assert_eq!(params["state"], "opaque + state");
+        locations.push(location.to_owned());
+    }
+    assert_eq!(locations[0], locations[1]);
+}
+
+#[tokio::test]
+async fn authorization_handoff_at_root() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let f = fixture(url, pool, "/").await;
+    let client = register(&f.app).await;
+    assert_authorize_handoff(&f, "/", &client).await;
+}
+
 #[tokio::test]
 #[expect(
     clippy::too_many_lines,
@@ -300,7 +375,7 @@ async fn oauth_discovery_consent_and_exact_exchange_binding() {
     let Some((_db, url, pool)) = common::postgres_migrated().await else {
         return;
     };
-    let f = fixture(url, pool, "/pwa/").await;
+    let f = fixture(url, pool, "/app/").await;
     for (path, resource) in [
         ("/.well-known/oauth-protected-resource", ORIGIN),
         ("/.well-known/oauth-protected-resource/api/mcp", RESOURCE),
@@ -329,7 +404,7 @@ async fn oauth_discovery_consent_and_exact_exchange_binding() {
     assert_eq!(discovery["issuer"], ORIGIN);
     assert_eq!(
         discovery["authorization_endpoint"],
-        format!("{ORIGIN}/pwa/oauth/authorize")
+        format!("{ORIGIN}/app/oauth/authorize")
     );
     assert_eq!(
         discovery["token_endpoint_auth_methods_supported"],
@@ -352,82 +427,7 @@ async fn oauth_discovery_consent_and_exact_exchange_binding() {
         assert_eq!(error["error"], "invalid_client_metadata");
     }
     let client = register(&f.app).await;
-    let authorize = |q| format!("/pwa/oauth/authorize?{q}");
-    for (id, redir) in [
-        ("not-a-client", REDIRECT),
-        (&client, "https://wrong.example/callback"),
-    ] {
-        let resp = call(
-            &f.app,
-            Method::GET,
-            &authorize(query(id, redir, "mcp")),
-            Value::Null,
-            None,
-        )
-        .await;
-        assert_eq!(resp.status(), S::BAD_REQUEST);
-        assert!(!resp.headers().contains_key(header::LOCATION));
-    }
-    let invalid_scope = call(
-        &f.app,
-        Method::GET,
-        &authorize(query(&client, REDIRECT, "mcp write")),
-        Value::Null,
-        None,
-    )
-    .await;
-    assert_eq!(
-        expect(invalid_scope, S::BAD_REQUEST).await["error"],
-        "invalid_scope"
-    );
-    let q = query(&client, REDIRECT, "mcp");
-    let bad_resource = q.replace(
-        &form(&[("resource", RESOURCE)]),
-        &form(&[("resource", &format!("{ORIGIN}/wrong"))]),
-    );
-    let denied = call(
-        &f.app,
-        Method::GET,
-        &authorize(bad_resource),
-        Value::Null,
-        None,
-    )
-    .await;
-    assert_eq!(denied.status(), S::SEE_OTHER);
-    let params = redirect_params(denied.headers()[header::LOCATION].to_str().unwrap());
-    assert_eq!(params["error"], "invalid_target");
-    assert_eq!(params["state"], "opaque + state");
-    assert_eq!(params["iss"], ORIGIN);
-    let anonymous = call(
-        &f.app,
-        Method::GET,
-        &authorize(q.clone()),
-        Value::Null,
-        None,
-    )
-    .await;
-    assert_eq!(anonymous.status(), S::SEE_OTHER);
-    assert!(
-        anonymous.headers()[header::LOCATION]
-            .to_str()
-            .unwrap()
-            .starts_with("/pwa/?return_to=")
-    );
-    let signed_in = call(
-        &f.app,
-        Method::GET,
-        &authorize(q),
-        Value::Null,
-        Some(&f.owner),
-    )
-    .await;
-    assert_eq!(signed_in.status(), S::SEE_OTHER);
-    assert!(
-        signed_in.headers()[header::LOCATION]
-            .to_str()
-            .unwrap()
-            .starts_with(CONSENT)
-    );
+    assert_authorize_handoff(&f, "/app/", &client).await;
     let prepared = prepare(&f, &f.owner, &client).await;
     assert_eq!(prepared["client"]["identity_host"], "127.0.0.1");
     assert_eq!(prepared["client"]["registration_method"], "dcr");

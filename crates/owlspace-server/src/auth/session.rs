@@ -28,12 +28,8 @@ impl VerifiedSession {
         self.account_id
     }
 
-    pub(super) fn browser_view(&self) -> BrowserSession {
-        BrowserSession {
-            account_id: self.account_id,
-            csrf_token: self.csrf.clone(),
-            must_change_password: self.must_change_password,
-        }
+    pub(super) fn csrf_token(&self) -> &str {
+        &self.csrf
     }
 
     pub(super) fn require_csrf(&self, headers: &HeaderMap) -> Result<()> {
@@ -87,10 +83,17 @@ impl NewSession {
 
 impl AuthService {
     pub(super) async fn authenticate(&self, headers: &HeaderMap) -> Result<VerifiedSession> {
+        self.authenticate_on(&mut *self.pool.acquire().await?, headers)
+            .await
+    }
+
+    pub(super) async fn authenticate_on(
+        &self,
+        db: &mut PgConnection,
+        headers: &HeaderMap,
+    ) -> Result<VerifiedSession> {
         let secret = Secret::parse(cookie(headers, COOKIE).ok_or(AuthError::Unauthorized)?, "")?;
-        let row = self
-            .session_row(&mut *self.pool.acquire().await?, secret.id)
-            .await?;
+        let row = self.session_row(db, secret.id).await?;
         let verifier = secret.verifier();
         if !matches_digest(&row.verifier, &verifier) {
             return Err(AuthError::Unauthorized);

@@ -416,6 +416,8 @@ export interface operations {
             /** @description Pending carrier reserved */
             200: {
                 headers: {
+                    /** @description Optional next scheduler wake in RFC 3339 format */
+                    "X-OwlSpace-Next-Wake-At"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -461,6 +463,8 @@ export interface operations {
             /** @description Event accepted */
             204: {
                 headers: {
+                    /** @description Optional next scheduler wake in RFC 3339 format */
+                    "X-OwlSpace-Next-Wake-At"?: string;
                     [name: string]: unknown;
                 };
                 content?: never;

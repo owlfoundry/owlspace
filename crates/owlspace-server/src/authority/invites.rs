@@ -1,3 +1,4 @@
+use owlspace_types::{TenancyMode, administration as dto};
 use sha2::{Digest, Sha256};
 use sqlx::{PgConnection, Postgres, Transaction};
 use time::OffsetDateTime;
@@ -63,6 +64,28 @@ impl Invite {
             },
         )
     }
+}
+
+#[derive(sqlx::FromRow)]
+struct InviteSummaryRow {
+    id: Uuid,
+    role: WorkspaceRole,
+    max_uses: Option<i32>,
+    uses_count: i32,
+    expires_at: Option<OffsetDateTime>,
+}
+
+macro_rules! usable_invite {
+    () => {
+        "i.revoked_at IS NULL AND (i.expires_at IS NULL OR i.expires_at > statement_timestamp())
+         AND (i.max_uses IS NULL OR i.uses_count < i.max_uses)"
+    };
+}
+
+fn invite_verifier(token: &str) -> Result<[u8; 32]> {
+    let mut secret = [0_u8; 32];
+    hex::decode_to_slice(token, &mut secret).map_err(|_| AuthorityError::InvalidInvite)?;
+    Ok(Sha256::digest(secret).into())
 }
 
 impl Authority {
@@ -136,25 +159,83 @@ impl Authority {
         let (org, workspace) = scope.ids();
         lock_accounts(tx, &[caller.account_id]).await?;
         self.lock_org(tx, org).await?;
-        let actor = match scope {
-            InviteScope::Organization(org) => {
-                self.authorizer()
-                    .organization(tx, caller, org, OrgAction::RevokeInvite)
-                    .await?
-            }
-            InviteScope::Workspace(scope) => {
-                lock_workspace(tx, scope).await?;
-                self.authorizer()
-                    .workspace(tx, caller, scope, WorkspaceAction::RevokeInvite)
-                    .await?
-            }
-        };
+        if let InviteScope::Workspace(scope) = scope {
+            lock_workspace(tx, scope).await?;
+        }
+        let actor = self.manage_invites(tx, caller, scope).await?;
         let changed = sqlx::query("UPDATE invites SET revoked_at = clock_timestamp() WHERE organization_id = $1 AND workspace_id IS NOT DISTINCT FROM $2 AND id = $3 AND revoked_at IS NULL")
             .bind(org).bind(workspace).bind(invite).execute(&mut **tx).await?;
         if changed.rows_affected() != 0 {
             audit(tx, scope, actor, invite, AuditOutcome::InviteRevoked).await?;
         }
         Ok(())
+    }
+
+    async fn manage_invites(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        caller: HumanCaller,
+        scope: InviteScope,
+    ) -> Result<AuthorizedHuman> {
+        match scope {
+            InviteScope::Organization(org) => {
+                self.authorizer()
+                    .organization(tx, caller, org, OrgAction::RevokeInvite)
+                    .await
+            }
+            InviteScope::Workspace(scope) => {
+                self.authorizer()
+                    .workspace(tx, caller, scope, WorkspaceAction::RevokeInvite)
+                    .await
+            }
+        }
+    }
+
+    pub(crate) async fn list_invites(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        caller: HumanCaller,
+        scope: InviteScope,
+    ) -> Result<Vec<dto::InviteSummary>> {
+        self.manage_invites(tx, caller, scope).await?;
+        let (org, workspace) = scope.ids();
+        let rows: Vec<InviteSummaryRow> = sqlx::query_as(concat!(
+            "SELECT i.id, i.role, i.max_uses, i.uses_count, i.expires_at FROM invites i
+             WHERE i.organization_id = $1 AND i.workspace_id IS NOT DISTINCT FROM $2 AND ",
+            usable_invite!(),
+            " ORDER BY i.expires_at NULLS LAST, i.id",
+        ))
+        .bind(org)
+        .bind(workspace)
+        .fetch_all(&mut **tx)
+        .await?;
+        Ok(rows
+            .into_iter()
+            .map(|row| dto::InviteSummary {
+                invite_id: row.id,
+                role: row.role.into(),
+                max_uses: row.max_uses,
+                uses_count: row.uses_count,
+                expires_at: row.expires_at,
+            })
+            .collect())
+    }
+
+    pub(crate) async fn inspect_invite(
+        &self,
+        db: &mut PgConnection,
+        token: &str,
+    ) -> Result<Option<(String, Option<String>, WorkspaceRole)>> {
+        let Ok(verifier) = invite_verifier(token) else {
+            return Ok(None);
+        };
+        Ok(sqlx::query_as(concat!(
+            "SELECT o.name, w.name, i.role FROM invites i
+             JOIN organizations o ON o.id = i.organization_id
+             LEFT JOIN workspaces w ON (w.organization_id, w.id) = (i.organization_id, i.workspace_id)
+             WHERE i.verifier = $1 AND (o.kind = 'fixed') = $2 AND (i.workspace_id IS NULL OR w.status = 'active') AND ",
+            usable_invite!(),
+        )).bind(verifier.as_slice()).bind(self.tenancy == TenancyMode::SingleOrganization).fetch_optional(db).await?)
     }
 
     /// Redeem an invite for an authenticated account. A new account can be provisioned on the same transaction.
@@ -182,9 +263,7 @@ impl Authority {
         caller: HumanCaller,
         token: &str,
     ) -> Result<(InviteRedemption, super::PresenceChanges)> {
-        let mut secret = [0_u8; 32];
-        hex::decode_to_slice(token, &mut secret).map_err(|_| AuthorityError::InvalidInvite)?;
-        let verifier = Sha256::digest(secret);
+        let verifier = invite_verifier(token)?;
         // The verifier is a global lookup key. After resolving the scope, every check and write is scoped.
         let invite: Invite = sqlx::query_as(
             "SELECT organization_id, workspace_id, role FROM invites WHERE verifier = $1",

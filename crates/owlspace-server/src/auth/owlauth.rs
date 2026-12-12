@@ -58,6 +58,8 @@ struct LoginState {
     state: String,
     verifier: String,
     expires: i64,
+    #[serde(default)]
+    return_to: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -239,11 +241,12 @@ impl OwlAuth {
         ))
     }
 
-    async fn start(&self, callback: &str) -> Result<(String, String)> {
+    async fn start(&self, callback: &str, return_to: Option<String>) -> Result<(String, String)> {
         let state = LoginState {
             state: random_text()?,
             verifier: random_text()?,
             expires: OffsetDateTime::now_utc().unix_timestamp() + 600,
+            return_to,
         };
         let challenge = B64.encode(hash(state.verifier.as_bytes()));
         let response: HostedLogin = read_json(self.client.post(self.runtime("login/start")).json(&json!({
@@ -268,8 +271,8 @@ impl OwlAuth {
         callback: &str,
         pending: &str,
         query: &str,
-    ) -> Result<(CheckedTokens, CurrentProjection)> {
-        if pending.len() > 1024 || query.len() > 2048 {
+    ) -> Result<(CheckedTokens, CurrentProjection, Option<String>)> {
+        if pending.len() > 3072 || query.len() > 2048 {
             return Err(AuthError::Unauthorized);
         }
         let pending = B64.decode(pending).map_err(|_| AuthError::Unauthorized)?;
@@ -312,7 +315,7 @@ impl OwlAuth {
         {
             return Err(AuthError::Unauthorized);
         }
-        Ok((checked, user.projection))
+        Ok((checked, user.projection, state.return_to))
     }
 
     async fn verify_tokens(&self, reply: TokenReply) -> Result<CheckedTokens> {
@@ -521,9 +524,33 @@ impl AuthService {
         self.owlauth.as_deref().ok_or(AuthError::NotFound)
     }
 
-    pub(super) async fn start_owlauth(&self) -> Result<(String, String)> {
+    fn owlauth_return_to(&self, target: &str) -> Option<String> {
+        const MAX_RETURN_TO: usize = 2048;
+        if target.len() > MAX_RETURN_TO
+            || target
+                .bytes()
+                .any(|b| !(b'!'..=b'~').contains(&b) || matches!(b, b'\\' | b'#'))
+        {
+            return None;
+        }
+        let relative = target.strip_prefix(self.base_path.as_ref())?;
+        let validated = if relative
+            .strip_prefix("invite/")
+            .is_some_and(|token| token.len() == 64 && token.bytes().all(|b| b.is_ascii_hexdigit()))
+        {
+            target.to_owned()
+        } else {
+            super::oauth::consent_return_to(self, relative)?
+        };
+        (validated.len() <= MAX_RETURN_TO).then_some(validated)
+    }
+
+    pub(super) async fn start_owlauth(&self, return_to: Option<&str>) -> Result<(String, String)> {
         self.provider()?
-            .start(&format!("{}{CALLBACK}", self.origin))
+            .start(
+                &format!("{}{CALLBACK}", self.origin),
+                return_to.and_then(|path| self.owlauth_return_to(path)),
+            )
             .await
     }
 
@@ -532,9 +559,9 @@ impl AuthService {
         pending: &str,
         query: &str,
         prior: Option<PriorSession>,
-    ) -> Result<NewSession> {
+    ) -> Result<(NewSession, String)> {
         let provider = self.provider()?;
-        let (checked, profile) = provider
+        let (checked, profile, return_to) = provider
             .finish(&format!("{}{CALLBACK}", self.origin), pending, query)
             .await?;
         let subject = checked.claims.sub;
@@ -613,11 +640,16 @@ impl AuthService {
         if let Some(org) = created_org {
             self.publish_organization_created(org).await;
         }
-        Ok(NewSession {
-            secret,
-            account_id: account,
-            must_change_password: false,
-        })
+        Ok((
+            NewSession {
+                secret,
+                account_id: account,
+                must_change_password: false,
+            },
+            return_to
+                .and_then(|path| self.owlauth_return_to(&path))
+                .unwrap_or_else(|| self.base_path.to_string()),
+        ))
     }
 
     pub(super) async fn introspect(

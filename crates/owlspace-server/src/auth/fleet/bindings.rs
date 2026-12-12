@@ -1,16 +1,18 @@
 use owlspace_types::fleet::{
     AgentRegistration, Instructions, MachineBinding, MachineBindingSnapshot, MachineKind,
-    WorkspaceMachine,
+    MachineRegistration, WorkspaceMachine,
 };
 use sqlx::{PgConnection, Postgres, Transaction, types::Json};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
-use super::{Machine, MachineKindExt, attached, bump_bindings, check_text, denied};
+use super::{
+    Machine, MachineKindExt, attached, bump_bindings, check_text, denied, machine_registrations,
+};
 use crate::{
-    auth::{AuthError, AuthService, Result, VerifiedSession},
+    auth::{AuthError, AuthService, BearerSurface, McpPrincipal, Result, VerifiedSession},
     authority::{
-        AuthorityError, AuthorizedHuman, HumanCaller, InviteScope, OrgAction, OrgRole,
+        AuthorityError, AuthorizedHuman, HumanCaller, InviteScope, OrgAction, OrgRole, StepUp,
         WorkspaceAction, WorkspaceScope, group_machine_grant, lock_accounts, lock_workspace,
         records::{AuditOutcome, audit},
     },
@@ -259,7 +261,7 @@ impl AuthService {
         let machine = self.read_machine_credential(&mut tx, bearer).await?;
         let (binding_version, Json(bindings)): (i64, Json<Vec<MachineBinding>>) = sqlx::query_as("SELECT m.binding_version,
             COALESCE((SELECT jsonb_agg(jsonb_build_object(
-                'workspace_id', b.workspace_id, 'default_agent_id', b.default_agent_id,
+                'workspace_id', b.workspace_id, 'workspace_name', w.name, 'default_agent_id', b.default_agent_id,
                 'default_project', CASE WHEN p.id IS NULL THEN NULL ELSE jsonb_build_object('project_id', p.id, 'name', p.name) END,
                 'project_mappings', COALESCE((SELECT jsonb_agg(jsonb_build_object(
                     'project', jsonb_build_object('project_id', mp.id, 'name', mp.name), 'path', mm.path) ORDER BY mp.id)
@@ -325,6 +327,40 @@ impl AuthService {
             .workspace(tx, caller, scope, WorkspaceAction::ManagePolicy)
             .await?;
         Ok(())
+    }
+
+    pub(super) async fn workspace_machines(
+        &self,
+        session: &VerifiedSession,
+        scope: WorkspaceScope,
+    ) -> Result<Vec<MachineRegistration>> {
+        let mut tx = self.begin_read().await?;
+        let caller = self.recheck_caller(&mut tx, session, None).await?;
+        let actor = self
+            .authority
+            .authorizer()
+            .workspace(&mut tx, caller, scope, WorkspaceAction::Read)
+            .await?;
+        let machines = machine_registrations(
+            &mut tx,
+            scope.organization_id,
+            None,
+            Some(scope.workspace_id),
+        )
+        .await?;
+        let mut visible = Vec::with_capacity(machines.len());
+        for machine in machines {
+            match self
+                .fleet_read_actor(&mut tx, scope, machine.machine_id, caller, actor)
+                .await
+            {
+                Ok(()) => visible.push(machine),
+                Err(AuthError::Authority(AuthorityError::Denied)) => (),
+                Err(error) => return Err(error),
+            }
+        }
+        tx.commit().await?;
+        Ok(visible)
     }
 
     pub(super) async fn workspace_machine(
@@ -465,6 +501,67 @@ impl AuthService {
         Ok(Instructions { instructions })
     }
 
+    pub(super) async fn bearer_fleet_instructions(
+        &self,
+        bearer: &str,
+        scope: WorkspaceScope,
+        machine: Uuid,
+        agent: Option<Uuid>,
+    ) -> Result<Instructions> {
+        let mut tx = self.begin_read().await?;
+        let principal = if bearer.starts_with(super::agents::AGENT_PREFIX) {
+            McpPrincipal::Agent(
+                self.authorize_agent(&mut tx, bearer, scope, WorkspaceAction::Read)
+                    .await?,
+            )
+        } else {
+            McpPrincipal::Human(
+                self.authorize_bearer(
+                    &mut tx,
+                    bearer,
+                    BearerSurface::Machine,
+                    scope,
+                    WorkspaceAction::Read,
+                )
+                .await?,
+            )
+        };
+        let instructions = self
+            .fleet_instructions_for(&mut tx, scope, principal, machine, agent)
+            .await?;
+        tx.commit().await?;
+        Ok(Instructions { instructions })
+    }
+
+    pub(crate) async fn fleet_instructions_for(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        scope: WorkspaceScope,
+        principal: McpPrincipal,
+        machine: Uuid,
+        agent: Option<Uuid>,
+    ) -> Result<String> {
+        match principal {
+            McpPrincipal::Human(actor) => {
+                self.fleet_read_actor(
+                    tx,
+                    scope,
+                    machine,
+                    HumanCaller {
+                        account_id: actor.account_id,
+                        step_up: StepUp::Absent,
+                    },
+                    actor,
+                )
+                .await?;
+            }
+            McpPrincipal::Agent(actor)
+                if actor.machine_id == machine && agent.is_none_or(|id| actor.agent_id == id) => {}
+            McpPrincipal::Agent(_) => return Err(AuthError::NotFound),
+        }
+        read_fleet_instructions(tx, scope, machine, agent).await
+    }
+
     pub(super) async fn set_instructions(
         &self,
         session: &VerifiedSession,
@@ -551,7 +648,7 @@ pub(super) enum InstructionTarget {
     Agent(Uuid, Uuid),
 }
 
-pub(crate) async fn read_fleet_instructions(
+async fn read_fleet_instructions(
     db: &mut PgConnection,
     scope: WorkspaceScope,
     machine: Uuid,

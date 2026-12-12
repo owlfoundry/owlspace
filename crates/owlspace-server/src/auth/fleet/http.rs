@@ -100,7 +100,12 @@ impl AuthService {
                 "/organizations/{org}/machine-enrollments",
                 post(issue_enrollment),
             )
+            .route("/organizations/{org}/machines", get(organization_machines))
             .route("/organizations/{org}/machines/{machine}", get(get_machine))
+            .route(
+                "/organizations/{org}/workspaces/{workspace}/machines",
+                get(workspace_machines),
+            )
             .route(
                 "/organizations/{org}/machines/{machine}/credential",
                 delete(revoke_machine),
@@ -143,6 +148,14 @@ impl AuthService {
             .route(
                 "/api/machine/organizations/{org}/workspaces/{workspace}/instructions",
                 get(agent_workspace_instructions),
+            )
+            .route(
+                "/api/machine/organizations/{org}/workspaces/{workspace}/machines/{machine}/instructions",
+                get(bearer_machine_instructions),
+            )
+            .route(
+                "/api/machine/organizations/{org}/workspaces/{workspace}/machines/{machine}/agents/{agent}/instructions",
+                get(bearer_agent_instructions),
             )
     }
 }
@@ -202,6 +215,24 @@ async fn redeem_enrollment(
     service.limiter.check("enrollment.redeem", source, 15)?;
     let (body, wake) = service.redeem_enrollment(input).await?;
     Ok(response((StatusCode::CREATED, Json(body)), wake))
+}
+
+async fn organization_machines(
+    State(service): State<AuthService>,
+    session: VerifiedSession,
+    Path(org): Path<Uuid>,
+) -> Result<impl IntoResponse> {
+    Ok(Json(service.organization_machines(&session, org).await?))
+}
+
+async fn workspace_machines(
+    State(service): State<AuthService>,
+    session: VerifiedSession,
+    Path(path): Path<Workspace>,
+) -> Result<impl IntoResponse> {
+    Ok(Json(
+        service.workspace_machines(&session, path.scope()).await?,
+    ))
 }
 
 async fn get_machine(
@@ -441,6 +472,35 @@ async fn agent_workspace_instructions(
     ))
 }
 
+async fn bearer_machine_instructions(
+    State(service): State<AuthService>,
+    Path(path): Path<Binding>,
+    headers: HeaderMap,
+) -> Result<impl IntoResponse> {
+    Ok(Json(
+        service
+            .bearer_fleet_instructions(bearer(&headers)?, path.scope(), path.machine, None)
+            .await?,
+    ))
+}
+
+async fn bearer_agent_instructions(
+    State(service): State<AuthService>,
+    Path((org, workspace, machine, agent)): Path<(Uuid, Uuid, Uuid, Uuid)>,
+    headers: HeaderMap,
+) -> Result<impl IntoResponse> {
+    Ok(Json(
+        service
+            .bearer_fleet_instructions(
+                bearer(&headers)?,
+                Workspace { org, workspace }.scope(),
+                machine,
+                Some(agent),
+            )
+            .await?,
+    ))
+}
+
 async fn get_machine_instructions(
     State(service): State<AuthService>,
     session: VerifiedSession,
@@ -541,14 +601,15 @@ async fn publish_directories(
 
 async fn project_directories(
     State(service): State<AuthService>,
+    Extension(replay): Extension<Feed>,
     session: VerifiedSession,
     Path(path): Path<Binding>,
 ) -> Result<impl IntoResponse> {
-    Ok(Json(
-        service
-            .project_directories(&session, path.scope(), path.machine)
-            .await?,
-    ))
+    let (directories, cursor) = service
+        .project_directories(&replay, &session, path.scope(), path.machine)
+        .await?;
+    let cursor = HeaderValue::from_str(&cursor).map_err(|_| AuthError::Internal)?;
+    Ok(([("x-owlspace-replay-cursor", cursor)], Json(directories)))
 }
 
 async fn workspace_projects(

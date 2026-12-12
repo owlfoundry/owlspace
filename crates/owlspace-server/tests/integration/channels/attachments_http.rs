@@ -372,3 +372,121 @@ async fn versity_s3_message_attachment_upload_download_preview_and_promotion() {
     );
     server.rm().await.unwrap();
 }
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn workspace_attachment_pages_filter_discussion_acl_before_the_page_boundary() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let f = server_fixture(
+        url,
+        pool,
+        None,
+        Some(PayloadStorage::Local(dir.path().into())),
+        FileLimits::default(),
+        "/",
+    )
+    .await;
+    let owner = f.owner_browser().await;
+    let own = Credential::Browser(&owner);
+    let (_, reader) = f.person("reader@example.test", "member").await;
+    let read = Credential::Browser(&reader);
+    let (peer, _) = f.person("peer@example.test", "member").await;
+    f.local_role(
+        peer,
+        Some(owlspace_server::authority::WorkspaceRole::Member),
+    )
+    .await;
+    let (_, agent) = f
+        .agent(vec![AgentPermission::Read, AgentPermission::Write])
+        .await;
+    let public = f.post_channel(own, "public", "Visible").await;
+    let private = f.post_channel(own, "private", "Private").await;
+    let agent_dm = uid(&f.dm(&owner, agent.agent_id).await["id"]);
+    let human_dm = uid(&f.human_dm(&owner, peer).await["id"]);
+    let root = f.root(BROWSER);
+    let board = f.board().await;
+    let card = f
+        .card(f.owner, board, "Card with attachment", (None, None))
+        .await
+        .unwrap();
+    let comment = Uuid::new_v4();
+    sqlx::query("INSERT INTO card_comments (organization_id, workspace_id, card_id, id, author_account_id, body)
+        VALUES ($1, $2, $3, $4, $5, 'Comment with attachment')")
+        .bind(f.scope.organization_id).bind(f.scope.workspace_id).bind(card.id).bind(comment).bind(f.owner)
+        .execute(&f.pool).await.unwrap();
+    let at = time::OffsetDateTime::now_utc();
+    // Use one timestamp to exercise the UUID tie-breaker. Hidden rows cover newest,
+    // interleaved and last positions; the final visible page must not have a cursor.
+    for (index, channel) in [
+        (1, Some(human_dm)),
+        (2, Some(public)),
+        (3, Some(agent_dm)),
+        (4, None),
+        (5, Some(private)),
+        (6, Some(public)),
+    ] {
+        let id = Uuid::from_u128(index);
+        let message = if let Some(channel) = channel {
+            let value = f
+                .send(
+                    own,
+                    Method::POST,
+                    &format!("{root}/channels/{channel}/messages"),
+                    json!({"body":"Attachment owner","expected_thread_epoch":1}),
+                    S::CREATED,
+                )
+                .await;
+            Some(uid(&value["id"]))
+        } else {
+            None
+        };
+        sqlx::query("INSERT INTO attachments (organization_id, workspace_id, id, comment_id, message_id, storage_key,
+            size_bytes, sha256, content_type, filename, created_at, deleted_at)
+            VALUES ($1,$2,$3,$4,$5,$6,5,repeat('a',64),'text/plain','example.txt',$7,$8)")
+            .bind(f.scope.organization_id).bind(f.scope.workspace_id).bind(id)
+            .bind(channel.is_none().then_some(comment)).bind(message).bind(id.to_string())
+            .bind(at).bind((index == 2).then_some(at)).execute(&f.pool).await.unwrap();
+    }
+    let path = format!("{root}/attachments");
+    let mut next = None::<String>;
+    for index in [6, 4, 2] {
+        let path = next.as_ref().map_or_else(
+            || format!("{path}?limit=1"),
+            |cursor| format!("{path}?limit=1&cursor={cursor}"),
+        );
+        let page = f.send(read, Method::GET, &path, Value::Null, S::OK).await;
+        let items = page["items"].as_array().unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0]["id"], json!(Uuid::from_u128(index)));
+        assert_eq!(items[0]["available"], index != 2);
+        next = page["next_cursor"].as_str().map(str::to_owned);
+        assert_eq!(next.is_some(), index != 2);
+    }
+    let filtered = f
+        .send(
+            read,
+            Method::GET,
+            &format!("{path}?owner_kind=card_comment&limit=1"),
+            Value::Null,
+            S::OK,
+        )
+        .await;
+    assert_eq!(filtered["items"][0]["comment_id"], json!(comment));
+    assert!(filtered.get("next_cursor").is_none());
+    let filtered = f
+        .send(
+            read,
+            Method::GET,
+            &format!("{path}?owner_kind=channel_message"),
+            Value::Null,
+            S::OK,
+        )
+        .await;
+    assert_eq!(filtered["items"].as_array().unwrap().len(), 2);
+    assert!(filtered.get("next_cursor").is_none());
+    let all = f.send(own, Method::GET, &path, Value::Null, S::OK).await;
+    assert_eq!(all["items"].as_array().unwrap().len(), 6);
+}

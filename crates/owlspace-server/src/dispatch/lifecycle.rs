@@ -1,3 +1,4 @@
+use owlspace_types::dispatch::RouteResolution;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use sqlx::{Postgres, Transaction};
@@ -475,17 +476,28 @@ impl Dispatch {
     /// # Errors
     /// Returns a masked authority, stale fence, or persistence error.
     pub async fn renew(&self, bearer: &str, fence: ClaimFence, running: bool) -> Result<HeldClaim> {
-        self.observe(Executor::Agent(bearer), fence, true, running)
+        self.observe(Executor::Agent(bearer), fence, true, running, None)
             .await
     }
 
     /// Record evidence that this lease is executing, without extending the lease.
     /// # Errors
     /// Returns a masked authority, stale fence, or persistence error.
-    pub async fn report(&self, bearer: &str, fence: ClaimFence) -> Result<()> {
-        self.observe(Executor::Agent(bearer), fence, false, true)
-            .await
-            .map(|_| ())
+    pub async fn report(
+        &self,
+        bearer: &str,
+        fence: ClaimFence,
+        route_resolution: Option<RouteResolution>,
+    ) -> Result<()> {
+        self.observe(
+            Executor::Agent(bearer),
+            fence,
+            false,
+            true,
+            route_resolution,
+        )
+        .await
+        .map(|_| ())
     }
 
     pub(super) async fn observe(
@@ -494,6 +506,7 @@ impl Dispatch {
         fence: ClaimFence,
         renew: bool,
         running: bool,
+        route_resolution: Option<RouteResolution>,
     ) -> Result<HeldClaim> {
         let k = fence.attempt.key();
         let (mut tx, d, admission) = self.held_tx(caller, fence, true).await?;
@@ -506,16 +519,23 @@ impl Dispatch {
         if renew {
             lease.lease_until = now + RUN_LEASE;
         }
+        let route_resolution = route_resolution.map(|resolution| match resolution {
+            RouteResolution::GreenfieldFallback => "greenfield_fallback",
+        });
         let dirty: bool = sqlx::query_scalar(
-            "UPDATE deliveries SET lease_until=$4,
-            status_dirty_generation=status_dirty_generation+CASE WHEN $5 AND card_id IS NOT NULL AND
-                (task_status IS DISTINCT FROM 'running' OR task_observed_at<$6-interval '2 minutes' OR task_carrier_epoch IS DISTINCT FROM $7) THEN 1 ELSE 0 END,
-            status_dirty_at=CASE WHEN $5 AND card_id IS NOT NULL AND
-                (task_status IS DISTINCT FROM 'running' OR task_observed_at<$6-interval '2 minutes' OR task_carrier_epoch IS DISTINCT FROM $7) THEN $6 ELSE status_dirty_at END,
+            "UPDATE deliveries d SET lease_until=$4,
+            status_dirty_generation=status_dirty_generation+change.dirty::int,
+            status_dirty_at=CASE WHEN change.dirty THEN $6 ELSE status_dirty_at END,
+            route_resolution=COALESCE($8, d.route_resolution),
             task_status=CASE WHEN $5 THEN 'running' ELSE task_status END,
             task_observed_at=CASE WHEN $5 THEN $6 ELSE task_observed_at END,
             task_carrier_epoch=CASE WHEN $5 THEN $7 ELSE task_carrier_epoch END,updated_at=$6
-            WHERE (organization_id,workspace_id,id)=($1,$2,$3)
+            FROM (SELECT ($5 AND card_id IS NOT NULL AND (
+                      task_status IS DISTINCT FROM 'running' OR task_observed_at<$6-interval '2 minutes'
+                      OR task_carrier_epoch IS DISTINCT FROM $7))
+                  OR ($8::text IS NOT NULL AND route_resolution IS DISTINCT FROM $8) AS dirty
+                  FROM deliveries WHERE (organization_id,workspace_id,id)=($1,$2,$3)) change
+            WHERE (d.organization_id,d.workspace_id,d.id)=($1,$2,$3)
             RETURNING status_dirty_generation>status_notified_generation",
         )
         .bind(k.scope.organization_id)
@@ -525,6 +545,7 @@ impl Dispatch {
         .bind(running)
         .bind(now)
         .bind(fence.carrier_epoch)
+        .bind(route_resolution)
         .fetch_one(&mut *tx)
         .await?;
         tx.commit().await?;

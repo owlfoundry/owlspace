@@ -266,7 +266,10 @@ async fn project_creation_replays_after_the_browser_snapshot() {
         .to_str()
         .unwrap()
         .to_owned();
-    assert_eq!(expect(snapshot, S::OK).await, json!([]));
+    assert_eq!(
+        expect(snapshot, S::OK).await,
+        json!({"projects":[],"default_project_id":null})
+    );
     let created = expect(
         call(
             &app,
@@ -354,7 +357,10 @@ async fn resources_resume_replay_from_their_own_snapshot() {
         .to_str()
         .unwrap()
         .to_owned();
-    assert_eq!(expect(before, S::OK).await, json!([]));
+    assert_eq!(
+        expect(before, S::OK).await,
+        json!({"projects":[],"default_project_id":null})
+    );
     sqlx::query("DELETE FROM audit_events WHERE id = $1")
         .bind(audit)
         .execute(&pool)
@@ -381,7 +387,7 @@ async fn resources_resume_replay_from_their_own_snapshot() {
         replay["next_cursor"].as_str().unwrap()
     );
     assert_eq!(
-        expect(current, S::OK).await[0]["project_id"],
+        expect(current, S::OK).await["projects"][0]["project_id"],
         json!(project)
     );
 }

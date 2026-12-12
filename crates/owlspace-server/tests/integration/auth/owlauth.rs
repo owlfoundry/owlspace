@@ -193,11 +193,21 @@ async fn hosted_replacing(
     wrong_state: bool,
     prior: Option<&Browser>,
 ) -> axum::response::Response {
+    hosted_with_input(app, p, wrong_state, prior, Value::Null).await
+}
+
+async fn hosted_with_input(
+    app: &Router,
+    p: &Provider,
+    wrong_state: bool,
+    prior: Option<&Browser>,
+    input: Value,
+) -> axum::response::Response {
     let handoff = call(
         app,
         Method::POST,
         &format!("{BROWSER}/auth/owlauth/login"),
-        Value::Null,
+        input,
         None,
     )
     .await;
@@ -426,6 +436,85 @@ async fn owlauth_callback_replaces_the_verified_cookie_subscription() {
 }
 
 #[tokio::test]
+async fn owlauth_callback_resumes_only_allowed_spa_paths() {
+    let Some((_db, url, _pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let (provider, server) = mock().await;
+    let app = ServerBuilder::multi_organization(ServerConfig {
+        pwa_base_path: "/app".into(),
+        ..config(&provider, secret(url))
+    })
+    .build()
+    .await
+    .unwrap();
+    let invite = format!("/app/invite/{}", "a".repeat(64));
+    let registration = expect(call(&app, Method::POST, "/api/oauth/register", json!({
+        "client_name":"Test client", "redirect_uris":["http://127.0.0.1:8000/callback"], "token_endpoint_auth_method":"none"
+    }), None).await, S::CREATED).await;
+    let query = url::form_urlencoded::Serializer::new(String::new())
+        .extend_pairs([
+            ("client_id", registration["client_id"].as_str().unwrap()),
+            ("redirect_uri", "http://127.0.0.1:8000/callback"),
+            ("response_type", "code"),
+            (
+                "code_challenge",
+                "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk",
+            ),
+            ("code_challenge_method", "S256"),
+            ("resource", "http://localhost:8080/api/mcp"),
+            ("state", r"opaque + state\tail"),
+        ])
+        .finish();
+    let authorize = call(
+        &app,
+        Method::GET,
+        &format!("/app/oauth/authorize?{query}"),
+        Value::Null,
+        None,
+    )
+    .await;
+    assert_eq!(authorize.status(), S::SEE_OTHER);
+    let consent = authorize.headers()[header::LOCATION]
+        .to_str()
+        .unwrap()
+        .to_owned();
+    assert!(consent.starts_with("/app/oauth/consent?"));
+    assert!(consent.ends_with("state=opaque+%2B+state%5Ctail"));
+    for path in [&invite, &consent] {
+        let callback =
+            hosted_with_input(&app, &provider, false, None, json!({"return_to":path})).await;
+        assert_eq!(callback.headers()[header::LOCATION], path.as_str());
+        expect(callback, S::SEE_OTHER).await;
+    }
+    let long = format!("{consent}{}", "a".repeat(2048));
+    let extra = format!("{consent}&return_to=other");
+    let malformed = format!("{consent}%0A");
+    for path in [
+        "https://other.example/app/oauth/consent",
+        "//other.example/app/oauth/consent",
+        "/app//other.example",
+        "/app/\\other.example",
+        "/app/%2e%2e/oauth/consent",
+        "/app/%2foauth/consent",
+        "/app/oauth/consent?state=incomplete",
+        "/application/invite/token",
+        "/oauth/consent?state=outside",
+        &long,
+        &extra,
+        &malformed,
+    ] {
+        let callback =
+            hosted_with_input(&app, &provider, false, None, json!({"return_to":path})).await;
+        assert_eq!(callback.headers()[header::LOCATION], "/app/");
+        expect(callback, S::SEE_OTHER).await;
+    }
+    let callback = hosted(&app, &provider, false).await;
+    assert_eq!(callback.headers()[header::LOCATION], "/app/");
+    server.abort();
+}
+
+#[tokio::test]
 async fn first_multi_organization_login_creates_one_invitable_team() {
     let Some((_db, url, pool)) = common::postgres_migrated().await else {
         return;
@@ -436,7 +525,7 @@ async fn first_multi_organization_login_creates_one_invitable_team() {
         .build()
         .await
         .unwrap();
-    let (_, account) = hosted_session(&app, &provider).await;
+    let (browser, account) = hosted_session(&app, &provider).await;
     assert_eq!(hosted_session(&app, &provider).await.1, account);
     let rows: Vec<(String, String, String, String)> = sqlx::query_as(
         "SELECT o.kind, om.role, w.name, m.role FROM organizations o
@@ -462,6 +551,66 @@ async fn first_multi_organization_login_creates_one_invitable_team() {
         .await
         .unwrap();
     assert_eq!(count, 1);
+    let created = expect(
+        call(
+            &app,
+            Method::POST,
+            "/api/browser/organizations",
+            json!({"name":"Second team"}),
+            Some(&browser),
+        )
+        .await,
+        S::CREATED,
+    )
+    .await;
+    let org_id: Uuid = serde_json::from_value(created["organization_id"].clone()).unwrap();
+    let route = format!("{BROWSER}/organizations/{org_id}");
+    expect(
+        call(
+            &app,
+            Method::PATCH,
+            &route,
+            json!({"name":"Other team"}),
+            Some(&browser),
+        )
+        .await,
+        S::NO_CONTENT,
+    )
+    .await;
+    let fixed =
+        owlspace_server::authority::Authority::new(owlspace_types::TenancyMode::SingleOrganization);
+    let mut tx = pool.begin().await.unwrap();
+    fixed
+        .bootstrap_single(&mut tx, account, "Hidden fixed tenant")
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let discovery = expect(
+        call(
+            &app,
+            Method::GET,
+            "/api/browser/auth/session",
+            Value::Null,
+            Some(&browser),
+        )
+        .await,
+        S::OK,
+    )
+    .await;
+    let organizations = discovery["organizations"].as_array().unwrap();
+    assert_eq!(organizations.len(), 2);
+    assert!(organizations.iter().all(|org| org["kind"] == "team"));
+    let new_team = organizations
+        .iter()
+        .find(|org| org["organization_id"] == json!(org_id))
+        .unwrap();
+    assert_eq!(new_team["name"], "Other team");
+    assert_eq!(
+        new_team["workspaces"][0]["workspace_id"],
+        created["default_workspace_id"]
+    );
+    assert_eq!(new_team["workspaces"][0]["is_default"], true);
+    assert_eq!(provider.introspections.load(SeqCst), 0);
     server.abort();
 }
 

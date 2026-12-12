@@ -3,13 +3,13 @@ use utoipa::{
     openapi::security::{ApiKey, ApiKeyValue, SecurityScheme},
 };
 
+use crate::administration::SessionContext;
 use crate::auth::{
     AuthFailure, BrowserSession, HumanAccount, InviteAcceptance, InviteRegistration,
-    IssuedExchangeCode, IssuedPat, LocalRegistration, OAuthAuthorizationQuery,
-    OAuthConsentDecision, OAuthConsentRedirect, OAuthConsentResponse, OAuthGrantMetadata,
-    OAuthProtocolFailure, OwlAuthLogin, OwlAuthWebhook, PasswordChange, PasswordConfirmation,
-    PasswordLogin, PasswordResetCompletion, PasswordResetIssued, PatCredentials, PatExchange,
-    PatRequest,
+    IssuedExchangeCode, IssuedPat, LocalRegistration, OAuthConsentDecision, OAuthConsentRedirect,
+    OAuthConsentResponse, OAuthGrantMetadata, OAuthProtocolFailure, OwlAuthLogin,
+    OwlAuthLoginRequest, OwlAuthWebhook, PasswordChange, PasswordConfirmation, PasswordLogin,
+    PasswordResetCompletion, PasswordResetIssued, PatCredentials, PatExchange, PatRequest,
 };
 
 pub(crate) struct BrowserProofSchemes;
@@ -60,9 +60,13 @@ macro_rules! json_endpoint {
 pub(crate) use {endpoint, json_endpoint};
 
 // Request bodies use utoipa's full syntax so the declaration also accepts header/path parameters.
-endpoint!(setup_available, get "/api/browser/setup", 204 "First-run setup available");
-endpoint!(setup_page_available, get "/setup", 204 "First-run setup available at the default PWA mount path");
-json_endpoint!(setup, post "/setup", 201 "Fixed Organization and its owner created" => HumanAccount,
+#[utoipa::path(get, path = "/api/browser/setup", operation_id = "setup_available",
+    responses((status = 204, description = "First-run setup available", headers(("Cache-Control" = String, description = "no-store"))),
+        (status = 404, description = "Setup is unavailable", body = AuthFailure),
+        (status = "default", description = "Setup availability check failed", body = AuthFailure)))]
+#[allow(dead_code)]
+fn setup_available() {}
+json_endpoint!(setup, post "/api/browser/setup", 201 "Fixed Organization and its owner created" => HumanAccount,
     request_body (content = LocalRegistration), security(("origin" = [])));
 json_endpoint!(local_login, post "/api/browser/auth/login", 200 "Local session and CSRF proof" => BrowserSession,
     request_body (content = PasswordLogin), security(("origin" = [])));
@@ -72,7 +76,7 @@ json_endpoint!(register_with_invite, post "/api/browser/auth/invite-registration
     request_body (content = InviteRegistration), security(("origin" = [])));
 endpoint!(accept_invite, post "/api/browser/auth/invite", 204 "Invite accepted",
     request_body (content = InviteAcceptance), security(("browser_session" = [], "origin" = [], "csrf" = [])));
-json_endpoint!(read_session, get "/api/browser/auth/session", 200 "Live local session and CSRF proof" => BrowserSession, security(("browser_session" = [])));
+json_endpoint!(read_session, get "/api/browser/auth/session", 200 "Live session, account profile, and authorized scope discovery" => SessionContext, security(("browser_session" = [])));
 endpoint!(logout, delete "/api/browser/auth/session", 204 "Session revoked",
     security(("browser_session" = [], "origin" = [], "csrf" = [])));
 endpoint!(confirm_password, post "/api/browser/auth/confirm-password", 204 "Password confirmed for ten minutes on this session",
@@ -88,8 +92,8 @@ json_endpoint!(owner_issue_reset, post "/api/browser/accounts/{account}/password
 endpoint!(owner_disable_account, post "/api/browser/accounts/{account}/disable", 204 "Account disabled and credentials revoked; fresh step-up required",
     params(("account" = Uuid, Path)), security(("browser_session" = [], "origin" = [], "csrf" = [])));
 json_endpoint!(owlauth_start, post "/api/browser/auth/owlauth/login", 200 "OwlAuth Hosted Auth URL; sets a pending handoff cookie" => OwlAuthLogin,
-    security(("origin" = [])));
-endpoint!(owlauth_callback, get "/api/browser/auth/owlauth/callback", 303 "BFF session cookie set; redirects to the app entry",
+    request_body (content = Option<OwlAuthLoginRequest>), security(("origin" = [])));
+endpoint!(owlauth_callback, get "/api/browser/auth/owlauth/callback", 303 "BFF session cookie set; redirects to the validated app path",
     params(("state" = String, Query), ("handoff_code" = String, Query)));
 json_endpoint!(mint_pat, post "/api/browser/pats", 201 "PAT secret shown once; fresh step-up required" => IssuedPat,
     request_body (content = PatRequest), security(("browser_session" = [], "origin" = [], "csrf" = [])));
@@ -108,7 +112,11 @@ endpoint!(owlauth_webhook, post "/api/webhooks/owlauth", 204 "Event durably appl
         ("owlauth-webhook-timestamp" = i64, Header), ("owlauth-webhook-signature" = String, Header)));
 
 #[utoipa::path(get, path = "/api/browser/oauth/consent", operation_id = "prepare_oauth_consent",
-    params(OAuthAuthorizationQuery), security(("browser_session" = [])),
+    params(("client_id" = String, Query), ("redirect_uri" = String, Query),
+        ("response_type" = String, Query), ("code_challenge" = String, Query),
+        ("code_challenge_method" = String, Query), ("resource" = String, Query),
+        ("scope" = Option<String>, Query), ("state" = Option<String>, Query)),
+    security(("browser_session" = [])),
     responses((status = 200, description = "Verified client, eligible Workspaces, and a session-bound consent request", body = OAuthConsentResponse,
         headers(("Cache-Control" = String, description = "no-store"))),
         (status = 400, description = "Invalid OAuth authorization request", body = OAuthProtocolFailure),

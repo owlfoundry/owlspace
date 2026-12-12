@@ -8,8 +8,8 @@ use std::sync::Arc;
 
 use axum::{
     Json, Router,
-    extract::{Extension, Query, State, rejection::QueryRejection},
-    http::{HeaderMap, HeaderValue, StatusCode, header},
+    extract::{Extension, RawQuery, State},
+    http::{HeaderValue, StatusCode, header},
     middleware,
     response::{IntoResponse, Redirect, Response},
     routing::{delete, get, post},
@@ -25,7 +25,7 @@ use super::{AuthError, AuthService, B64};
 use crate::{config::SecretValue, outbound::OutboundHttpClient};
 
 pub(crate) const MCP_PATH: &str = "/api/mcp";
-const BROWSER_CONSENT: &str = "/api/browser/oauth/consent";
+const SPA_CONSENT: &str = "oauth/consent";
 const WIRE_SCOPE: &str = "mcp";
 const CODE_PREFIX: &str = "owls_oac_";
 pub(super) const ACCESS_PREFIX: &str = "owls_oat_";
@@ -249,52 +249,126 @@ fn redirect(redirect: &str, origin: &str, state: Option<&str>, name: &str, value
     format!("{redirect}{sep}{}", query.finish())
 }
 
+// Parse the destination independently: duplicate client or redirect fields make it
+// untrusted; malformed remaining fields are reported back to a trusted destination.
+fn authorization_query(raw: &str, strict: bool) -> OAuthResult<(OAuthAuthorizationQuery, bool)> {
+    let mut pairs = std::collections::HashMap::new();
+    let mut invalid = false;
+    for encoded in raw.split('&') {
+        let Some((name, value)) = form_urlencoded::parse(encoded.as_bytes()).next() else {
+            continue;
+        };
+        let name = match name.as_ref() {
+            "client_id" => "client_id",
+            "redirect_uri" => "redirect_uri",
+            "response_type" => "response_type",
+            "code_challenge" => "code_challenge",
+            "code_challenge_method" => "code_challenge_method",
+            "resource" => "resource",
+            "scope" => "scope",
+            "state" => "state",
+            _ => {
+                invalid |= strict;
+                continue;
+            }
+        };
+        let bad_encoding = encoded.as_bytes().iter().enumerate().any(|(i, byte)| {
+            *byte == b'%'
+                && !encoded
+                    .as_bytes()
+                    .get(i + 1..i + 3)
+                    .is_some_and(|digits| digits.iter().all(u8::is_ascii_hexdigit))
+        }) || value.chars().any(|c| c.is_control() || c == '\u{fffd}');
+        if bad_encoding && matches!(name, "client_id" | "redirect_uri") {
+            return Err(OAuthError::Bad("invalid_request"));
+        }
+        invalid |= bad_encoding;
+        match pairs.entry(name) {
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                entry.insert(value.into_owned());
+            }
+            std::collections::hash_map::Entry::Occupied(_) => {
+                if matches!(name, "client_id" | "redirect_uri") {
+                    return Err(OAuthError::Bad("invalid_request"));
+                }
+                invalid = true;
+            }
+        }
+    }
+    Ok((
+        OAuthAuthorizationQuery {
+            client_id: pairs
+                .remove("client_id")
+                .ok_or(OAuthError::Bad("invalid_request"))?,
+            redirect_uri: pairs
+                .remove("redirect_uri")
+                .ok_or(OAuthError::Bad("invalid_request"))?,
+            response_type: pairs.remove("response_type"),
+            code_challenge: pairs.remove("code_challenge"),
+            code_challenge_method: pairs.remove("code_challenge_method"),
+            resource: pairs.remove("resource"),
+            scope: pairs.remove("scope"),
+            state: pairs.remove("state"),
+        },
+        invalid,
+    ))
+}
+
+fn consent_location(auth: &AuthService, query: OAuthAuthorizationQuery) -> String {
+    let mut encoded = form_urlencoded::Serializer::new(String::new());
+    encoded.extend_pairs(
+        [
+            ("client_id", Some(query.client_id)),
+            ("redirect_uri", Some(query.redirect_uri)),
+            ("response_type", query.response_type),
+            ("code_challenge", query.code_challenge),
+            ("code_challenge_method", query.code_challenge_method),
+            ("resource", query.resource),
+            ("scope", query.scope),
+            ("state", query.state),
+        ]
+        .into_iter()
+        .filter_map(|(key, value)| value.map(|v| (key, v))),
+    );
+    format!("{}{SPA_CONSENT}?{}", auth.base_path, encoded.finish())
+}
+
+pub(super) fn consent_return_to(auth: &AuthService, path: &str) -> Option<String> {
+    let (path, raw_query) = path.split_once('?')?;
+    if path != SPA_CONSENT {
+        return None;
+    }
+    let (query, invalid) = authorization_query(raw_query, true).ok()?;
+    if invalid || query.client_id.is_empty() || client::redirect_url(&query.redirect_uri).is_none()
+    {
+        return None;
+    }
+    Authorization::validate(&query, auth).ok()?;
+    Some(consent_location(auth, query))
+}
+
 async fn authorize(
     State(auth): State<AuthService>,
     Extension(oauth): Extension<Arc<OAuth>>,
-    headers: HeaderMap,
-    query: Result<Query<OAuthAuthorizationQuery>, QueryRejection>,
+    RawQuery(raw): RawQuery,
 ) -> OAuthResult<Response> {
-    let Query(query) = query.map_err(|_| OAuthError::Bad("invalid_request"))?;
+    let (query, invalid) = authorization_query(raw.as_deref().unwrap_or_default(), false)?;
     checked_client(&auth, &oauth, &query.client_id, &query.redirect_uri).await?;
-    check_wire_scope(query.scope.as_deref())?;
-    if let Err(OAuthError::Bad(code)) = Authorization::validate(&query, &auth) {
-        return Ok(Redirect::to(&redirect(
+    let validated = if invalid {
+        Err(OAuthError::Bad("invalid_request"))
+    } else {
+        Authorization::validate(&query, &auth)
+    };
+    match validated {
+        Ok(_) => Ok(Redirect::to(&consent_location(&auth, query)).into_response()),
+        Err(OAuthError::Bad(code)) => Ok(Redirect::to(&redirect(
             &query.redirect_uri,
             &auth.origin,
             query.state.as_deref(),
             "error",
             code,
         ))
-        .into_response());
+        .into_response()),
+        Err(error) => Err(error),
     }
-    let encoded = {
-        let mut encoded = form_urlencoded::Serializer::new(String::new());
-        encoded.extend_pairs(
-            [
-                ("client_id", Some(query.client_id)),
-                ("redirect_uri", Some(query.redirect_uri)),
-                ("response_type", query.response_type),
-                ("code_challenge", query.code_challenge),
-                ("code_challenge_method", query.code_challenge_method),
-                ("resource", query.resource),
-                ("scope", query.scope),
-                ("state", query.state),
-            ]
-            .into_iter()
-            .filter_map(|(key, value)| value.map(|v| (key, v))),
-        );
-        encoded.finish()
-    };
-    let location = match auth.authenticate(&headers).await {
-        Ok(session) if !session.must_change_password => format!("{BROWSER_CONSENT}?{encoded}"),
-        Ok(_) | Err(AuthError::Unauthorized) => {
-            let resume = format!("{}oauth/authorize?{encoded}", auth.base_path);
-            let mut query = form_urlencoded::Serializer::new(String::new());
-            query.append_pair("return_to", &resume);
-            format!("{}?{}", auth.base_path, query.finish())
-        }
-        Err(error) => return Err(error.into()),
-    };
-    Ok(Redirect::to(&location).into_response())
 }

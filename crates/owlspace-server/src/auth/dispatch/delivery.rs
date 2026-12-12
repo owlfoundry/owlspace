@@ -206,9 +206,11 @@ pub(super) async fn renew(
 
 pub(super) async fn report(
     ctx: Context,
-    ApiJson(body): ApiJson<dto::DeliveryClaimFence>,
+    ApiJson(body): ApiJson<dto::DeliveryReportRequest>,
 ) -> Result<StatusCode, DeliveryError> {
-    ctx.dispatch.report(&ctx.bearer, ctx.fence(&body)).await?;
+    ctx.dispatch
+        .report(&ctx.bearer, ctx.fence(&body.fence), body.route_resolution)
+        .await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

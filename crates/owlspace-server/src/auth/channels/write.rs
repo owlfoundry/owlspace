@@ -112,7 +112,7 @@ pub(super) async fn open_dm(ctx: Context) -> Result<Json<dto::Channel>> {
     channel_result(committed)
 }
 
-pub(super) async fn open_human_dm(ctx: Context) -> Result<Json<dto::ChannelSnapshot>> {
+pub(super) async fn open_human_dm(ctx: Context) -> Result<axum::response::Response> {
     let super::Credential::Browser(session) = &ctx.credential else {
         return Err(crate::authority::AuthorityError::Denied.into());
     };
@@ -121,11 +121,7 @@ pub(super) async fn open_human_dm(ctx: Context) -> Result<Json<dto::ChannelSnaps
         .open_human_dm(ctx.scope, session, required(ctx.path.account)?)
         .await?;
     committed.hint(&ctx.feed.jobs, &ctx.auth).await;
-    Ok(Json(dto::ChannelSnapshot {
-        channel: channel_result(committed)?.0,
-        members: Vec::new(),
-        agent_activities: Vec::new(),
-    }))
+    super::read::channel_snapshot(&ctx, committed.channel_id).await
 }
 
 pub(super) async fn policies(
@@ -174,6 +170,9 @@ pub(super) async fn reset(
     ctx: Context,
     ApiJson(body): ApiJson<dto::ExpectedThreadEpoch>,
 ) -> Result<Json<dto::MessageMutation>> {
+    if matches!(ctx.caller(), crate::channels::Caller::Agent(_)) {
+        return Err(crate::authority::AuthorityError::Denied.into());
+    }
     let committed = ctx
         .apply(Command::Reset {
             expected_thread_epoch: body.expected_thread_epoch,

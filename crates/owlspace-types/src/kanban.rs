@@ -439,6 +439,20 @@ pub struct Attachment {
 }
 
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct AttachmentPage {
+    pub items: Vec<Attachment>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AttachmentOwnerKind {
+    CardComment,
+    ChannelMessage,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
 #[serde(tag = "owner_kind", rename_all = "snake_case")]
 pub enum AttachmentOwner {
     CardComment {

@@ -125,9 +125,7 @@ impl Channels<'_> {
             .workspace_admission(tx, human(account), scope)
             .await
         {
-            Ok(admission) => Ok(admission.active
-                && (admission.org_role >= crate::authority::OrgRole::Admin
-                    || admission.workspace_role.is_some())),
+            Ok(admission) => Ok(admission.rostered()),
             Err(AuthorityError::Denied) => Ok(false),
             Err(error) => Err(error.into()),
         }

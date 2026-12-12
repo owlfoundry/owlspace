@@ -8,7 +8,7 @@ use uuid::Uuid;
 
 use super::{
     FleetEffects, Machine, MachineKindExt, bump_bindings, check_text, denied, load_machine,
-    lock_machine,
+    lock_machine, machine_registrations,
 };
 use crate::{
     auth::{AuthError, AuthService, Result, Secret, StepUpProof, VerifiedSession, matches_digest},
@@ -374,6 +374,22 @@ impl AuthService {
         tx.commit().await?;
         self.publish_usage(machine_delta(organization_id, 1)).await;
         Ok((credential, wake))
+    }
+
+    pub(super) async fn organization_machines(
+        &self,
+        session: &VerifiedSession,
+        org: Uuid,
+    ) -> Result<Vec<MachineRegistration>> {
+        let mut tx = self.begin_read().await?;
+        let caller = self.recheck_caller(&mut tx, session, None).await?;
+        let role = self
+            .fleet_role(&mut tx, caller, org, OrgAction::Discover)
+            .await?;
+        let owner = (role < OrgRole::Admin).then_some(caller.account_id);
+        let machines = machine_registrations(&mut tx, org, owner, None).await?;
+        tx.commit().await?;
+        Ok(machines)
     }
 
     pub(super) async fn machine_registration(

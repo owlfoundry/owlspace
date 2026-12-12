@@ -1,3 +1,4 @@
+mod administration;
 mod owlauth;
 
 use crate::common::{self, auth as browser};
@@ -98,7 +99,7 @@ async fn startup_bootstraps_from_password_file_and_never_reads_it_again() {
     let (restarted, _) = build(config).await;
     for method in [Method::GET, Method::POST] {
         expect(
-            call(&restarted, method, "/owl/setup", Value::Null, None).await,
+            call(&restarted, method, "/api/browser/setup", Value::Null, None).await,
             S::NOT_FOUND,
         )
         .await;
@@ -110,6 +111,55 @@ async fn startup_bootstraps_from_password_file_and_never_reads_it_again() {
             .unwrap(),
         1
     );
+}
+
+#[tokio::test]
+async fn setup_api_is_independent_of_the_spa_mount() {
+    for base in ["/", "/app/"] {
+        let Some((_db, url, _pool)) = common::postgres_migrated().await else {
+            return;
+        };
+        let (app, _) = build(ServerConfig {
+            database_url: Some(secret(url)),
+            pwa_base_path: base.into(),
+            ..ServerConfig::default()
+        })
+        .await;
+        let page = format!("{base}setup");
+        let input = registration("setup@example.test");
+        for method in [Method::GET, Method::POST] {
+            expect(
+                call(&app, method, &page, input.clone(), None).await,
+                S::NOT_FOUND,
+            )
+            .await;
+        }
+        let api = "/api/browser/setup";
+        expect(
+            call(&app, Method::GET, api, Value::Null, None).await,
+            S::NO_CONTENT,
+        )
+        .await;
+        expect(
+            request(
+                &app,
+                Method::POST,
+                api,
+                input.clone(),
+                None,
+                "https://other.example",
+            )
+            .await,
+            S::FORBIDDEN,
+        )
+        .await;
+        expect(call(&app, Method::POST, api, input, None).await, S::CREATED).await;
+        expect(
+            call(&app, Method::GET, api, Value::Null, None).await,
+            S::NOT_FOUND,
+        )
+        .await;
+    }
 }
 
 #[tokio::test]
@@ -127,23 +177,21 @@ async fn setup_invite_and_password_lifecycle() {
         ..ServerConfig::default()
     })
     .await;
-    for path in ["/setup", "/api/browser/setup"] {
-        let available = call(&app, Method::GET, path, Value::Null, None).await;
-        assert!(!available.headers().contains_key(header::SET_COOKIE));
-        expect(available, S::NO_CONTENT).await;
-    }
+    let available = call(&app, Method::GET, "/api/browser/setup", Value::Null, None).await;
+    assert!(!available.headers().contains_key(header::SET_COOKIE));
+    expect(available, S::NO_CONTENT).await;
     let (a, b) = tokio::join!(
         call(
             &app,
             Method::POST,
-            "/setup",
+            "/api/browser/setup",
             registration("owner@example.test"),
             None
         ),
         call(
             &app,
             Method::POST,
-            "/setup",
+            "/api/browser/setup",
             registration("owner@example.test"),
             None
         ),
@@ -152,7 +200,7 @@ async fn setup_invite_and_password_lifecycle() {
     statuses.sort_unstable();
     assert_eq!(statuses, [S::CREATED, S::NOT_FOUND]);
     expect(
-        call(&app, Method::POST, "/setup", Value::Null, None).await,
+        call(&app, Method::POST, "/api/browser/setup", Value::Null, None).await,
         S::NOT_FOUND,
     )
     .await;
@@ -229,6 +277,36 @@ async fn setup_invite_and_password_lifecycle() {
     let (temporary, account) = login(&app, "created@example.test", PASSWORD).await;
     assert_eq!(account["account_id"], created["account_id"]);
     assert_eq!(account["must_change_password"], true);
+    assert_eq!(account.as_object().unwrap().len(), 3);
+    let context = expect(
+        call(
+            &app,
+            Method::GET,
+            "/api/browser/auth/session",
+            Value::Null,
+            Some(&temporary),
+        )
+        .await,
+        S::OK,
+    )
+    .await;
+    assert_eq!(context["account_id"], created["account_id"]);
+    assert_eq!(context["email"], "created@example.test");
+    assert_eq!(context["display_name"], "Test Account");
+    assert_eq!(context["must_change_password"], true);
+    assert_eq!(context["organizations"], json!([]));
+    expect(
+        call(
+            &app,
+            Method::PATCH,
+            "/api/browser/me",
+            json!({"display_name":"Premature"}),
+            Some(&temporary),
+        )
+        .await,
+        S::FORBIDDEN,
+    )
+    .await;
     let blocked = post(
         &app,
         "/auth/confirm-password",
