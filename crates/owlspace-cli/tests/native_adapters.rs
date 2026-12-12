@@ -193,17 +193,29 @@ fn synthetic_trials_qualify_protocol_evidence_and_exclude_openclaw_gateway() {
         assert_eq!(evidence["confirmed_stop"], true);
         assert_eq!(evidence["qualified_for_unattended"], true);
     }
+    let pty = qualify(&state, &bin, "claude", "interactive-pty");
+    assert_eq!(pty["status"], "qualified", "{pty}");
+    assert_eq!(pty["native_resume"], false);
+    assert_eq!(pty["live_steer"], false);
+    assert_eq!(pty["confirmed_stop"], true);
+    assert_eq!(pty["qualified_for_unattended"], true);
     install(&bin, "openclaw");
-    let evidence = qualify(&state, &bin, "openclaw", "gateway-ws");
-    assert_eq!(evidence["status"], "failed");
-    assert_eq!(
-        discover(&state, &bin, "openclaw")["qualifications"][0]["evidence"],
-        evidence
-    );
-    assert_eq!(evidence["confirmed_stop"], false);
-    assert_eq!(evidence["qualified_for_unattended"], false);
-    assert_eq!(
-        evidence["reasons"][0],
-        "openclaw_remote_writer_quiescence_unproven"
-    );
+    for channel in ["gateway-ws", "one-shot"] {
+        let evidence = qualify(&state, &bin, "openclaw", channel);
+        assert_eq!(evidence["status"], "failed", "{channel}: {evidence}");
+        assert_eq!(evidence["confirmed_stop"], false);
+        assert_eq!(evidence["qualified_for_unattended"], false);
+        assert_eq!(
+            evidence["reasons"][0],
+            "openclaw_remote_writer_quiescence_unproven"
+        );
+    }
+    let discovered = discover(&state, &bin, "openclaw");
+    for item in discovered["qualifications"].as_array().unwrap() {
+        assert_eq!(item["evidence"]["status"], "failed", "{item}");
+        assert_eq!(
+            item["evidence"]["reasons"][0],
+            "openclaw_remote_writer_quiescence_unproven"
+        );
+    }
 }

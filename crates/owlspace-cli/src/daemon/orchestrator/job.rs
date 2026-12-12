@@ -743,6 +743,11 @@ impl Job {
         let mut adopted = turn.resume_thread.clone();
         let Ok(mut active) = adapter.start(PinnedTurn {
             cwd: self.plan.cwd.clone(),
+            state_root: self
+                .context
+                .state
+                .state_root()
+                .map(std::path::Path::to_path_buf),
             runtime_identity: self.plan.runtime_identity.clone(),
             invocation,
             fetched: self.fetch_fence(&turn),
@@ -944,6 +949,11 @@ impl Job {
         };
         if let Ok(next) = adapter.start(PinnedTurn {
             cwd: self.plan.cwd.clone(),
+            state_root: self
+                .context
+                .state
+                .state_root()
+                .map(std::path::Path::to_path_buf),
             runtime_identity: self.plan.runtime_identity.clone(),
             invocation,
             fetched: self.fetch_fence(&turn),

@@ -1,21 +1,30 @@
 use std::{
+    net::Ipv4Addr,
     path::{Path, PathBuf},
     process::Stdio,
     time::{Duration, SystemTime},
 };
 
+use ::time::OffsetDateTime;
 use owlspace_types::{
-    dispatch::DeliveryOutcome,
+    dispatch::{AutomationInput, DeliveryInput, DeliveryOutcome, ScheduleDeliveryInput},
     fleet::{AgentRuntimeConfig, DetectedHarness},
 };
 use serde_json::{Value, json};
-use tokio::{io::AsyncReadExt, process, sync::oneshot, task::JoinSet, time};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::TcpListener,
+    process,
+    sync::oneshot,
+    task::JoinSet,
+    time,
+};
 use uuid::Uuid;
 
 use crate::{
-    daemon::ipc::DeliveryInputFetched,
+    daemon::ipc::{self, DeliveryInputFetched, Request, Response},
     state::{
-        StateHome, StateResult,
+        ProfileAlias, Secret, StateHome, StateResult,
         integrations::{HARNESS_CHANNELS, IntegrationSelection},
         qualifications::{
             BinaryFingerprint, Installation, Qualification, QualificationRecord, Qualifications,
@@ -27,7 +36,7 @@ use super::{
     ActiveInvocation, Command, Event, InvocationRef, PinnedTurn, RuntimeAdapter, SteerResult,
     StopEvidence, TurnInput, TurnOutcome,
     native::{executable, scrub},
-    resolve,
+    observed_fetch, resolve,
 };
 
 fn binary(harness: &str) -> &str {
@@ -324,8 +333,11 @@ pub async fn qualify(
         ));
     }
     let evidence = match selection.channel.as_str() {
-        "gateway-ws" => unsupported("openclaw_remote_writer_quiescence_unproven"),
-        "interactive-pty" | "one-shot" => unsupported("fenced_delivery_required_for_qualification"),
+        "gateway-ws" | "one-shot" => unsupported("openclaw_remote_writer_quiescence_unproven"),
+        "interactive-pty" => match adapter {
+            Some(driver) => trial_pty(driver.as_ref()).await,
+            None => unsupported("adapter_unavailable"),
+        },
         _ => match adapter {
             Some(driver) => trial(driver.as_ref()).await,
             None => unsupported("adapter_unavailable"),
@@ -403,6 +415,7 @@ fn start(
     let active = driver
         .start(PinnedTurn {
             cwd: cwd.to_owned(),
+            state_root: None,
             invocation,
             runtime_identity: driver.probe()?,
             fetched,
@@ -527,5 +540,259 @@ async fn trial(driver: &dyn RuntimeAdapter) -> Qualification {
         confirmed_stop,
         qualified_for_unattended: confirmed_stop,
         reasons,
+    }
+}
+
+struct PtyTrial {
+    _dir: tempfile::TempDir,
+    _daemon_lock: crate::state::Lock,
+    cwd: PathBuf,
+    state_root: PathBuf,
+    fetched: DeliveryInputFetched,
+    input: TurnInput,
+    http_task: tokio::task::JoinHandle<()>,
+    ipc_task: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for PtyTrial {
+    fn drop(&mut self) {
+        self.http_task.abort();
+        self.ipc_task.abort();
+    }
+}
+
+impl PtyTrial {
+    async fn open() -> Result<Self, &'static str> {
+        let dir = tempfile::tempdir().map_err(|_| "trial_directory_unavailable")?;
+        let root = dir
+            .path()
+            .canonicalize()
+            .map_err(|_| "trial_directory_unavailable")?;
+        let cwd = root.join("w");
+        std::fs::create_dir(&cwd).map_err(|_| "trial_directory_unavailable")?;
+        let trial_home =
+            StateHome::open(root.join("h")).map_err(|_| "trial_directory_unavailable")?;
+        let daemon_lock = trial_home
+            .daemon_lock()
+            .map_err(|_| "trial_directory_unavailable")?;
+        let endpoint = ipc::Endpoint::bind(&trial_home).map_err(|_| "trial_ipc_unavailable")?;
+        let http = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .await
+            .map_err(|_| "trial_http_unavailable")?;
+        let port = http
+            .local_addr()
+            .map_err(|_| "trial_http_unavailable")?
+            .port();
+        let alias = "qualification"
+            .parse::<ProfileAlias>()
+            .map_err(|_| "trial_state_unavailable")?;
+        let (org, workspace, agent, delivery, claim) = (
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+        );
+        let token = format!("owls_agent_trial_{}", Uuid::new_v4().simple());
+        let profile = trial_home
+            .create_trial_profile(
+                &alias,
+                &format!("http://127.0.0.1:{port}"),
+                org,
+                workspace,
+                agent,
+                Secret::new(token.clone()),
+            )
+            .map_err(|_| "trial_state_unavailable")?;
+        let target = format!(
+            "/api/machine/organizations/{org}/workspaces/{workspace}/deliveries/{delivery}/input?attempt_generation=1&claim_generation={claim}&carrier_epoch=1"
+        );
+        let http_task = tokio::spawn(serve_trial_delivery(
+            http,
+            target,
+            format!("Bearer {token}"),
+            trial_delivery_body(),
+        ));
+        let ipc_task = spawn_trial_ipc(endpoint);
+        let fetched = DeliveryInputFetched {
+            alias: alias.clone(),
+            installation_id: profile.installation_id,
+            workspace_id: workspace,
+            agent_id: agent,
+            delivery_id: delivery,
+            attempt_generation: 1,
+            claim_generation: claim,
+            carrier_epoch: 1,
+        };
+        let input = TurnInput {
+            input_id: Uuid::new_v4(),
+            delivery_id: delivery,
+            attempt_generation: 1,
+            claim_generation: claim,
+            carrier_epoch: 1,
+            run_fence: None,
+            resume_thread: None,
+            tool: vec![
+                "owlspace".into(),
+                "--profile".into(),
+                alias.to_string(),
+                "--workspace".into(),
+                workspace.to_string(),
+                "--agent".into(),
+                agent.to_string(),
+            ],
+            input: json!({}),
+        };
+        Ok(Self {
+            _dir: dir,
+            _daemon_lock: daemon_lock,
+            cwd,
+            state_root: trial_home.root().to_path_buf(),
+            fetched,
+            input,
+            http_task,
+            ipc_task,
+        })
+    }
+}
+
+async fn trial_pty(driver: &dyn RuntimeAdapter) -> Qualification {
+    let Some(runtime_identity) = driver.probe() else {
+        return unsupported("adapter_unavailable");
+    };
+    let trial = match PtyTrial::open().await {
+        Ok(trial) => trial,
+        Err(reason) => return unsupported(reason),
+    };
+    let Ok(mut active) = driver.start(PinnedTurn {
+        cwd: trial.cwd.clone(),
+        state_root: Some(trial.state_root.clone()),
+        invocation: InvocationRef { id: Uuid::new_v4() },
+        runtime_identity,
+        fetched: trial.fetched.clone(),
+        remote_mcp: None,
+        input: trial.input.clone(),
+    }) else {
+        return unsupported("trial_turn_not_confirmed");
+    };
+    let mut adopted = false;
+    let mut running = false;
+    let deadline = time::Instant::now() + TRIAL_WINDOW;
+    while !(adopted && running) {
+        match time::timeout_at(deadline, active.events.recv()).await {
+            Ok(Some(Event::Adopted { .. })) => adopted = true,
+            Ok(Some(Event::Running {
+                confirmed_input: Some(id),
+                ..
+            })) if id == trial.input.input_id => running = true,
+            Ok(Some(Event::Finished { .. } | Event::Running { .. }) | None) | Err(_) => break,
+        }
+    }
+    let confirmed_stop = if adopted && running {
+        time::timeout(STOP_WINDOW, cancel(&mut active))
+            .await
+            .unwrap_or(false)
+    } else {
+        let _ = time::timeout(STOP_WINDOW, cancel(&mut active)).await;
+        false
+    };
+    if !(adopted && running) {
+        return unsupported("trial_fenced_fetch_unconfirmed");
+    }
+    let mut reasons = vec![
+        "native_resume_unproven".to_owned(),
+        "live_steer_unproven".to_owned(),
+    ];
+    if !confirmed_stop {
+        reasons.push("confirmed_stop_unproven".to_owned());
+    }
+    Qualification {
+        native_resume: false,
+        live_steer: false,
+        confirmed_stop,
+        qualified_for_unattended: confirmed_stop,
+        reasons,
+    }
+}
+
+fn trial_delivery_body() -> Vec<u8> {
+    serde_json::to_vec(&DeliveryInput::Automation(Box::new(
+        AutomationInput::Schedule(ScheduleDeliveryInput {
+            schedule_id: Uuid::new_v4(),
+            schedule_run_id: Uuid::new_v4(),
+            scheduled_for: OffsetDateTime::now_utc(),
+            config_revision: 1,
+            prompt: "Reply with OK. This is a local protocol check. Do not use tools, change files, or ask questions.".into(),
+            anchor: None,
+        }),
+    )))
+    .unwrap_or_default()
+}
+
+fn spawn_trial_ipc(mut endpoint: ipc::Endpoint) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        while let Ok(mut stream) = endpoint.accept().await {
+            tokio::spawn(async move {
+                if let Ok(Request::DeliveryInputFetched(fetched)) = ipc::recv(&mut stream).await {
+                    observed_fetch(&fetched);
+                    let _ = ipc::reply(&mut stream, &Response::FetchObserved).await;
+                }
+            });
+        }
+    })
+}
+
+async fn serve_trial_delivery(
+    listener: TcpListener,
+    expected_target: String,
+    expected_auth: String,
+    body: Vec<u8>,
+) {
+    while let Ok((mut socket, _)) = listener.accept().await {
+        let expected_target = expected_target.clone();
+        let expected_auth = expected_auth.clone();
+        let body = body.clone();
+        tokio::spawn(async move {
+            let mut request = Vec::with_capacity(1024);
+            let mut chunk = [0u8; 1024];
+            while request.len() < 16 * 1024 {
+                match socket.read(&mut chunk).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(read) => {
+                        request.extend_from_slice(&chunk[..read]);
+                        if request.windows(4).any(|window| window == b"\r\n\r\n") {
+                            break;
+                        }
+                    }
+                }
+            }
+            let text = String::from_utf8_lossy(&request);
+            let mut lines = text.lines();
+            let first = lines.next().unwrap_or_default();
+            let mut parts = first.split_whitespace();
+            let method = parts.next().unwrap_or_default();
+            let target = parts.next().unwrap_or_default();
+            let authorized = lines.any(|line| {
+                line.split_once(':').is_some_and(|(name, value)| {
+                    name.eq_ignore_ascii_case("authorization") && value.trim() == expected_auth
+                })
+            });
+            let (status, payload): (&str, &[u8]) = if method == "GET" && target == expected_target {
+                if authorized {
+                    ("200 OK", &body)
+                } else {
+                    ("401 Unauthorized", b"{}")
+                }
+            } else {
+                ("404 Not Found", b"{}")
+            };
+            let header = format!(
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                payload.len()
+            );
+            let _ = socket.write_all(header.as_bytes()).await;
+            let _ = socket.write_all(payload).await;
+            let _ = socket.shutdown().await;
+        });
     }
 }

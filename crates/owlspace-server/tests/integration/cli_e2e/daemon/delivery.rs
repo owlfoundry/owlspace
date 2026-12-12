@@ -29,14 +29,13 @@ send(type='adopted', native_thread_id=native)
 send(type='running', steer=steer, input_id=turn['input_id'])
 cursor = turn['input'].get('omitted_after_seq')
 if cursor is not None:
-    # This fixture configures its local state path explicitly. The daemon never
-    # forwards OWLSPACE_HOME (or any other OWLSPACE_ variable) to the runtime.
-    env = dict(os.environ, OWLSPACE_HOME=str(root / 'home'))
+    # The daemon strips inherited OWLSPACE_* secrets and passes only its trusted
+    # non-secret OWLSPACE_HOME so scoped CLI calls resolve the active state root.
     command = [sys.argv[2], *turn['tool'][1:], '--json', '--non-interactive', 'delivery', 'input']
     for field, flag in [('delivery_id', '--delivery'), ('attempt_generation', '--attempt-generation'),
                         ('claim_generation', '--claim-generation'), ('carrier_epoch', '--carrier-epoch')]:
         command.extend([flag, str(turn[field])])
-    page = json.loads(subprocess.check_output([*command, '--cursor', str(cursor)], env=env, timeout=8))['data']
+    page = json.loads(subprocess.check_output([*command, '--cursor', str(cursor)], timeout=8))['data']
     log(event='page', delivery=turn['delivery_id'], cursor=cursor, kind=page['kind'],
         epoch=page['thread_epoch'], upper=page['to_seq'], seqs=[message['seq'] for message in page['messages']])
 while True:
@@ -503,7 +502,7 @@ async fn pg17_cli_daemon_card_work_renews_and_steers_exact_attention_input() {
                 .join(h.cli.workspace.to_string())
         )
     );
-    assert_eq!(launch["inherited_owlspace"], json!([]));
+    assert_eq!(launch["inherited_owlspace"], json!(["OWLSPACE_HOME"]));
     assert!(launch["turn"]["input"]["description_preview"].is_string());
     let receipt = h.attempt(work, 1);
     assert_eq!(receipt["plan"]["cwd"], launch["cwd"]);

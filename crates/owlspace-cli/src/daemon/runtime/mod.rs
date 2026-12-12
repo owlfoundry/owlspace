@@ -46,6 +46,7 @@ pub(super) struct TurnInput {
 pub(super) struct PinnedTurn {
     pub invocation: InvocationRef,
     pub cwd: PathBuf,
+    pub state_root: Option<PathBuf>,
     pub runtime_identity: String,
     pub fetched: super::ipc::DeliveryInputFetched,
     pub remote_mcp: Option<RemoteMcp>,

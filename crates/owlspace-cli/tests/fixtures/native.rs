@@ -453,13 +453,11 @@ fn locator(args: &[String], flag: &str) {
         .expect("bare short locator");
     let parts = message[start..].split_whitespace().collect::<Vec<_>>();
     assert!(parts.contains(&"--claim-generation") && !message.contains("owls_agent_"));
-    if let Ok(cli) = fs::read_to_string(".fixture-cli") {
-        let home = fs::read_to_string(".fixture-home").unwrap();
-        let result = Command::new(cli)
-            .args(&parts[1..])
-            .env("OWLSPACE_HOME", home)
-            .output()
-            .unwrap();
+    if env::var_os("OWLSPACE_HOME").is_some() {
+        let cli = fs::read_to_string(".fixture-cli")
+            .ok()
+            .unwrap_or_else(|| "owlspace".into());
+        let result = Command::new(cli).args(&parts[1..]).output().unwrap();
         assert!(
             result.status.success(),
             "{}",
@@ -471,6 +469,15 @@ fn locator(args: &[String], flag: &str) {
         // Fill the terminal pipe, allowing the test to verify that it is drained.
         for _ in 0..64 {
             send("fixture terminal output ".repeat(32));
+        }
+        if env::var_os("OWLSPACE_HOME").is_some() {
+            let started = std::time::Instant::now();
+            while !Path::new(".fixture-release").exists()
+                && started.elapsed() < Duration::from_secs(10)
+            {
+                thread::sleep(Duration::from_millis(10));
+            }
+            return;
         }
     }
     hold();

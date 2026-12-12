@@ -50,6 +50,7 @@ pub(super) fn turn(
     };
     PinnedTurn {
         cwd: cwd.canonicalize().unwrap(),
+        state_root: None,
         invocation: InvocationRef { id: Uuid::new_v4() },
         runtime_identity: adapter.probe().unwrap(),
         remote_mcp: None,

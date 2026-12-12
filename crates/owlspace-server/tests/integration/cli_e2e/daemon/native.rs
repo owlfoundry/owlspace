@@ -1,6 +1,4 @@
 //! Real Core/Gateway/daemon boundaries; only the installed harness executable is replaced.
-use std::time::SystemTime;
-
 use super::*;
 
 #[path = "../../../../../owlspace-cli/tests/fixtures/build.rs"]
@@ -41,7 +39,7 @@ impl Channel {
         fs::copy(fixture::native(source), &executable).unwrap();
         fs::copy(fixture::native(source), bin.join("openclaw")).unwrap();
         let agent = agent.to_string();
-        let mut args = vec![
+        let args = [
             "integrate",
             "connect",
             "--harness",
@@ -52,27 +50,8 @@ impl Channel {
             &agent,
             "--yes",
             "--agent-secret-stdin",
+            "--exercise-turn",
         ];
-        if self.channel == PTY.channel {
-            // Bootstrap this controlled fixture as an already qualified installation.
-            // PTY trials need a real claim and cannot qualify from synthetic probe turns.
-            let executable = executable.canonicalize().unwrap();
-            let metadata = executable.metadata().unwrap();
-            let mut cache = fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(0o600)
-                .open(cli.home.join("qualifications.json"))
-                .unwrap();
-            serde_json::to_writer(&mut cache, &json!({"schema_version":1, "records":[{
-                "installation": {"harness":self.harness,"channel":self.channel,"binary_canonical_path":executable,
-                  "binary_fingerprint":{"size":metadata.len(),"mtime":metadata.modified().unwrap(),"version":"claude 9.8.7"}},
-                "qualified_at": SystemTime::now(),
-                "evidence":{"native_resume":false,"live_steer":false,"confirmed_stop":true,"qualified_for_unattended":true,"reasons":[]}
-            }]})).unwrap();
-        } else {
-            args.push("--exercise-turn");
-        }
         let result = cli.scoped(&args, Some(secret), 0).await;
         assert_eq!(
             result["data"]["qualification"]["confirmed_stop"], true,
@@ -226,8 +205,6 @@ async fn pg17_cli_daemon_native_pty_adopts_real_fenced_fetch() {
     };
     let project = h.project_fallback().await;
     fs::write(project.join(".fixture-hold"), "").unwrap();
-    fs::write(project.join(".fixture-cli"), h.cli.binary.to_str().unwrap()).unwrap();
-    fs::write(project.join(".fixture-home"), h.cli.home.to_str().unwrap()).unwrap();
     let (daemon, _) = h.start(0).await;
     let dm = h.dm().await;
     h.post(dm, 1, "Adopt only after the Agent fetches this exact claim")

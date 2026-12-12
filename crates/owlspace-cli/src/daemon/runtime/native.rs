@@ -106,7 +106,7 @@ impl Launch {
         }
         let mut command = process::Command::new(program);
         command.args(&self.args).current_dir(&turn.cwd);
-        scrub(&mut command);
+        scrub_with_home(&mut command, turn.state_root.as_deref());
         Ok(command)
     }
 }
@@ -156,6 +156,33 @@ pub(super) fn scrub(command: &mut process::Command) {
     for (key, _) in env::vars_os() {
         if owlspace_key(&key) {
             command.env_remove(key);
+        }
+    }
+}
+
+pub(super) fn tool_search_path() -> Option<std::ffi::OsString> {
+    let exe = env::current_exe().ok()?;
+    if !exe
+        .file_stem()
+        .is_some_and(|stem| stem.eq_ignore_ascii_case("owlspace"))
+    {
+        return None;
+    }
+    let dir = exe.parent()?.to_path_buf();
+    let mut dirs: Vec<PathBuf> =
+        env::var_os("PATH").map_or_default(|path| env::split_paths(&path).collect());
+    if !dirs.iter().any(|existing| existing == &dir) {
+        dirs.push(dir);
+    }
+    env::join_paths(dirs).ok()
+}
+
+pub(super) fn scrub_with_home(command: &mut process::Command, state_root: Option<&Path>) {
+    scrub(command);
+    if let Some(root) = state_root {
+        command.env("OWLSPACE_HOME", root);
+        if let Some(path) = tool_search_path() {
+            command.env("PATH", path);
         }
     }
 }

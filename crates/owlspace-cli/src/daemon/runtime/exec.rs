@@ -16,7 +16,7 @@ use crate::state::integrations::IntegrationExec;
 use super::{
     ActiveInvocation, Command, Event, InvocationRef, PinnedTurn, RuntimeAdapter, SteerResult,
     StopEvidence, TurnInput, TurnOutcome,
-    native::{executable, scrub},
+    native::{executable, scrub_with_home},
     process::Tree,
     stdio,
 };
@@ -68,7 +68,7 @@ impl RuntimeAdapter for Exec {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        scrub(&mut command);
+        scrub_with_home(&mut command, turn.state_root.as_deref());
         let tree = Tree::spawn(command)?;
         let (commands, rx) = mpsc::channel(4);
         let (tx, events) = mpsc::channel(8);

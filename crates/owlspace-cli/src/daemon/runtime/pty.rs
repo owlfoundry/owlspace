@@ -1,15 +1,17 @@
 #[cfg(unix)]
 use std::time::Duration;
-use std::{ffi::OsString, io};
+use std::{ffi::OsString, io, path::Path};
 
 use portable_pty::{CommandBuilder, PtySize, native_pty_system};
-use tokio::{process::Command, sync::oneshot, time};
+#[cfg(unix)]
+use tokio::sync::oneshot;
+use tokio::{process::Command, time};
 use uuid::Uuid;
 
 use super::{
     ActiveInvocation, PinnedTurn, StopEvidence, TurnOutcome,
     fetch::FetchNotice,
-    native::{Driver, intervention, owlspace_key},
+    native::{Driver, intervention, owlspace_key, tool_search_path},
     stdio::START,
 };
 
@@ -26,7 +28,7 @@ pub(super) fn start(
     args.extend(command.as_std().get_args().map(OsString::from));
     let (notice, fetched) = FetchNotice::register(&turn)?;
     let (active, mut driver) = Driver::open(&turn);
-    let mut pty = OwnedPty::open(args, &turn.cwd)?;
+    let mut pty = OwnedPty::open(args, &turn.cwd, turn.state_root.as_deref())?;
     tokio::spawn(async move {
         let mut started = false;
         let start = time::sleep(START);
@@ -53,13 +55,15 @@ pub(super) fn start(
 struct Terminal {
     child: Box<dyn portable_pty::Child + Send + Sync>,
     _master: Box<dyn portable_pty::MasterPty + Send>,
+    #[cfg(unix)]
     drain: oneshot::Receiver<io::Result<()>>,
 }
 
 impl Terminal {
     fn open(
         #[cfg_attr(not(windows), allow(unused_mut))] mut args: Vec<OsString>,
-        cwd: &std::path::Path,
+        cwd: &Path,
+        state_root: Option<&Path>,
     ) -> io::Result<Self> {
         #[cfg(windows)]
         let cwd_buf = normalize_win32_path(cwd);
@@ -67,13 +71,19 @@ impl Terminal {
         let cwd = cwd_buf.as_path();
         #[cfg(windows)]
         if let Some(program) = args.first_mut() {
-            *program = normalize_win32_path(std::path::Path::new(program)).into_os_string();
+            *program = normalize_win32_path(Path::new(program)).into_os_string();
         }
         let mut command = CommandBuilder::from_argv(args);
         command.cwd(cwd);
         for (key, _) in std::env::vars_os() {
             if owlspace_key(&key) {
                 command.env_remove(key);
+            }
+        }
+        if let Some(root) = state_root {
+            command.env("OWLSPACE_HOME", root);
+            if let Some(path) = tool_search_path() {
+                command.env("PATH", path);
             }
         }
         let pair = native_pty_system()
@@ -85,6 +95,7 @@ impl Terminal {
             })
             .map_err(io::Error::other)?;
         let mut reader = pair.master.try_clone_reader().map_err(io::Error::other)?;
+        #[cfg(unix)]
         let (tx, drain) = oneshot::channel();
         std::thread::Builder::new()
             .name("owlspace-pty-drain".into())
@@ -105,7 +116,10 @@ impl Terminal {
                         Err(e) => break Err(e),
                     }
                 };
+                #[cfg(unix)]
                 let _ = tx.send(eof);
+                #[cfg(not(unix))]
+                let _ = eof;
             })?;
         let child = pair
             .slave
@@ -115,6 +129,7 @@ impl Terminal {
         Ok(Self {
             child,
             _master: pair.master,
+            #[cfg(unix)]
             drain,
         })
     }
@@ -130,8 +145,8 @@ struct OwnedPty {
 
 #[cfg(unix)]
 impl OwnedPty {
-    fn open(args: Vec<OsString>, cwd: &std::path::Path) -> io::Result<Self> {
-        let terminal = Terminal::open(args, cwd)?;
+    fn open(args: Vec<OsString>, cwd: &Path, state_root: Option<&Path>) -> io::Result<Self> {
+        let terminal = Terminal::open(args, cwd, state_root)?;
         // portable-pty Unix spawn makes the direct child the session/process group leader.
         let group = terminal
             .child
@@ -226,13 +241,13 @@ struct OwnedPty(super::stdio::Stdio);
 
 #[cfg(windows)]
 impl OwnedPty {
-    fn open(args: Vec<OsString>, cwd: &std::path::Path) -> io::Result<Self> {
+    fn open(args: Vec<OsString>, cwd: &Path, state_root: Option<&Path>) -> io::Result<Self> {
         let mut helper = Command::new(std::env::current_exe()?);
         helper
             .arg("__pty-helper")
             .args(args)
             .current_dir(normalize_win32_path(cwd));
-        super::native::scrub(&mut helper);
+        super::native::scrub_with_home(&mut helper, state_root);
         Ok(Self(super::stdio::Stdio::spawn(helper)?))
     }
 
@@ -248,12 +263,13 @@ impl OwnedPty {
 
 #[cfg(windows)]
 pub(in crate::daemon) fn helper(args: Vec<OsString>) -> io::Result<()> {
-    if args.is_empty() || !std::path::Path::new(&args[0]).is_absolute() {
+    if args.is_empty() || !Path::new(&args[0]).is_absolute() {
         return Err(io::ErrorKind::InvalidInput.into());
     }
+    let state_root = std::env::var_os("OWLSPACE_HOME").map(std::path::PathBuf::from);
     // The parent launched this process suspended, assigned it to the Job, and
     // resumed it before ConPTY calls CreateProcessW. Descendants inherit the Job.
-    let mut terminal = Terminal::open(args, &std::env::current_dir()?)?;
+    let mut terminal = Terminal::open(args, &std::env::current_dir()?, state_root.as_deref())?;
     terminal.child.wait()?;
     Ok(())
 }
