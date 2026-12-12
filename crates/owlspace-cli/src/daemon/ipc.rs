@@ -411,6 +411,9 @@ async fn windows_private_pipe_accepts_current_user_and_rejects_incompatible_cont
     let running = tokio::spawn(crate::daemon::run(home.clone()));
     let generation = time::timeout(Duration::from_secs(40), async {
         loop {
+            if running.is_finished() {
+                panic!("daemon exited before IPC became ready");
+            }
             if let Some(Response::Status { daemon }) =
                 call(&home, &Request::Status {}).await.unwrap()
             {
