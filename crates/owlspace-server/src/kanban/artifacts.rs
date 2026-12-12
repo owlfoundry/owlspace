@@ -57,6 +57,10 @@ impl Kanban<'_> {
         .await
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "keep artifact admission, writes, and replay in one transaction"
+    )]
     pub(crate) async fn write_artifact(
         &self,
         files: Option<&SpaceFiles>,
@@ -68,6 +72,11 @@ impl Kanban<'_> {
     ) -> Result<super::Committed> {
         let mut tx = self.auth.begin().await?;
         let removing = matches!(change, ArtifactChange::Remove(_));
+        let replay_ttl = self
+            .auth
+            .authority()
+            .workspace_replay_ttl(&mut tx, scope)
+            .await?;
         let actor = self
             .authorize_write(
                 &mut tx,
@@ -83,7 +92,14 @@ impl Kanban<'_> {
             expected: expected_revision,
         }
         .check(row.revision)?;
-        let mut op = self.operation(&mut tx, scope, actor);
+        let mut op = self
+            .operation(&mut tx, scope, actor)
+            .with_replay_ttl(replay_ttl);
+        let storage = if matches!(change, ArtifactChange::Remove(_)) {
+            crate::files::StorageChanges::capture(op.tx, self.auth.authority(), [scope]).await?
+        } else {
+            crate::files::StorageChanges::default()
+        };
         let mut wake = None;
         let (artifact, operation) = match change {
             ArtifactChange::Add { title, target } => {
@@ -142,9 +158,10 @@ impl Kanban<'_> {
         op.activity(&row, operation, json!({"artifact_id": artifact}))
             .await?;
         let source_id = op.source;
-        let (hint_recipients, next_wake_at) = op.flush(self.observer).await?;
-        tx.commit().await?;
-        crate::dispatch::ObserverEffects::committed(next_wake_at);
+        let (hint_recipients, replay) = op.flush(self.observer).await?;
+        let next_wake_at = replay.next_wake_at;
+        storage.commit(tx, self.auth.authority()).await?;
+        replay.committed(scope);
         if let Some(at) = wake {
             crate::jobs::record_committed_wake(at);
         }

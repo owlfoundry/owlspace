@@ -39,11 +39,11 @@ use crate::common::{
 #[path = "mcp.rs"]
 mod mcp;
 
-const TOKEN: &str = "/api/oauth/v1/token";
-const REGISTER: &str = "/api/oauth/v1/register";
-const REVOKE: &str = "/api/oauth/v1/revoke";
-const CONSENT: &str = "/api/browser/v1/oauth/consent";
-const RESOURCE: &str = "http://localhost:8080/api/mcp/v1";
+const TOKEN: &str = "/api/oauth/token";
+const REGISTER: &str = "/api/oauth/register";
+const REVOKE: &str = "/api/oauth/revoke";
+const CONSENT: &str = "/api/browser/oauth/consent";
+const RESOURCE: &str = "http://localhost:8080/api/mcp";
 const REDIRECT: &str = "http://127.0.0.1:42531/callback?existing=one";
 const REGISTERED_REDIRECT: &str = "http://127.0.0.1:8000/callback?existing=one";
 const PKCE: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
@@ -303,7 +303,7 @@ async fn oauth_discovery_consent_and_exact_exchange_binding() {
     let f = fixture(url, pool, "/pwa/").await;
     for (path, resource) in [
         ("/.well-known/oauth-protected-resource", ORIGIN),
-        ("/.well-known/oauth-protected-resource/api/mcp/v1", RESOURCE),
+        ("/.well-known/oauth-protected-resource/api/mcp", RESOURCE),
     ] {
         let doc = expect(
             call(&f.app, Method::GET, path, Value::Null, None).await,
@@ -381,7 +381,10 @@ async fn oauth_discovery_consent_and_exact_exchange_binding() {
         "invalid_scope"
     );
     let q = query(&client, REDIRECT, "mcp");
-    let bad_resource = q.replace("%2Fapi%2Fmcp%2Fv1", "%2Fwrong");
+    let bad_resource = q.replace(
+        &form(&[("resource", RESOURCE)]),
+        &form(&[("resource", &format!("{ORIGIN}/wrong"))]),
+    );
     let denied = call(
         &f.app,
         Method::GET,
@@ -787,7 +790,7 @@ async fn delegated_surface_reaches_core_services_but_not_other_http_routes() {
             S::UNAUTHORIZED
         );
         assert_eq!(
-            bearer_get(&f.app, &format!("/api/machine/v1{path}"), token).await,
+            bearer_get(&f.app, &format!("/api/machine{path}"), token).await,
             S::UNAUTHORIZED
         );
         let caller = Caller::Delegated(token, BearerSurface::Mcp);

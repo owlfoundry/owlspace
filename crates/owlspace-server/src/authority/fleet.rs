@@ -22,11 +22,12 @@ pub(crate) async fn bump_workspace_bindings(
         .bind(scope.organization_id).bind(scope.workspace_id).fetch_one(db).await?)
 }
 
+/// Return the number of removed Agents, or `None` if the binding was already detached.
 pub(crate) async fn detach_binding(
     db: &mut PgConnection,
     scope: WorkspaceScope,
     id: Uuid,
-) -> Result<bool> {
+) -> Result<Option<i64>> {
     let changed = sqlx::query(
         "UPDATE workspace_machines SET detached_at = clock_timestamp(), default_agent_id = NULL
         WHERE (organization_id, workspace_id, machine_id) = ($1, $2, $3) AND detached_at IS NULL",
@@ -51,13 +52,14 @@ pub(crate) async fn detach_binding(
             WHERE (organization_id, workspace_id, machine_id) = ($1, $2, $3) AND removed_at IS NULL ORDER BY id")
             .bind(scope.organization_id).bind(scope.workspace_id).bind(id).fetch_all(&mut *db).await?;
         revoke_agents(db, scope, &agents).await?;
-        mark_agents_removed(db, scope, &agents).await?;
+        let removed = mark_agents_removed(db, scope, &agents).await?;
         sqlx::query("DELETE FROM group_machines WHERE (organization_id, workspace_id, machine_id) = ($1, $2, $3)")
             .bind(scope.organization_id).bind(scope.workspace_id).bind(id).execute(&mut *db).await?;
         sqlx::query("DELETE FROM workspace_project_machines WHERE (organization_id, workspace_id, machine_id) = ($1, $2, $3)")
             .bind(scope.organization_id).bind(scope.workspace_id).bind(id).execute(db).await?;
+        return Ok(Some(removed));
     }
-    Ok(changed)
+    Ok(None)
 }
 
 pub(crate) async fn revoke_agents(
@@ -78,19 +80,21 @@ pub(crate) async fn mark_agents_removed(
     db: &mut PgConnection,
     scope: WorkspaceScope,
     ids: &[Uuid],
-) -> Result<()> {
+) -> Result<i64> {
     sqlx::query("DELETE FROM group_principals WHERE (organization_id, workspace_id) = ($1, $2) AND principal_id = ANY($3)")
         .bind(scope.organization_id).bind(scope.workspace_id).bind(ids).execute(&mut *db).await?;
-    sqlx::query(
-        "UPDATE agents SET removed_at = clock_timestamp()
-        WHERE (organization_id, workspace_id) = ($1, $2) AND id = ANY($3) AND removed_at IS NULL",
+    Ok(sqlx::query_scalar(
+        "WITH removed AS (
+            UPDATE agents SET removed_at = clock_timestamp()
+            WHERE (organization_id, workspace_id) = ($1, $2) AND id = ANY($3) AND removed_at IS NULL
+            RETURNING id
+        ) SELECT count(*) FROM removed",
     )
     .bind(scope.organization_id)
     .bind(scope.workspace_id)
     .bind(ids)
-    .execute(db)
-    .await?;
-    Ok(())
+    .fetch_one(db)
+    .await?)
 }
 
 pub(crate) async fn bump_machine_bindings(
@@ -155,7 +159,7 @@ pub(super) async fn detach_inaccessible(
             organization_id: org,
             workspace_id,
         };
-        if detach_binding(db, scope, machine_id).await? {
+        if detach_binding(db, scope, machine_id).await?.is_some() {
             changed.insert(machine_id);
         }
     }

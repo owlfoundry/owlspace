@@ -7,7 +7,7 @@ use sqlx::{Acquire, PgConnection, Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::{
-    auth::{AuthError, AuthService, BearerSurface, VerifiedSession},
+    auth::{AuthError, AuthService},
     authority::{
         AuthorityError, HumanCaller, WorkspaceAction, WorkspaceScope, lock_accounts, lock_workspace,
     },
@@ -92,21 +92,19 @@ pub enum KanbanError {
     Database(#[from] sqlx::Error),
 }
 
-type Result<T> = std::result::Result<T, KanbanError>;
-
-#[derive(Clone, Copy)]
-pub enum Caller<'a> {
-    Human(HumanCaller),
-    Agent(&'a str),
-    Session(&'a VerifiedSession),
-    Delegated(&'a str, BearerSurface),
-}
-
-impl From<HumanCaller> for Caller<'_> {
-    fn from(human: HumanCaller) -> Self {
-        Self::Human(human)
+impl From<crate::idempotency::Error> for KanbanError {
+    fn from(error: crate::idempotency::Error) -> Self {
+        match error {
+            crate::idempotency::Error::Authority(error) => error.into(),
+            crate::idempotency::Error::Database(error) => error.into(),
+            crate::idempotency::Error::Invalid(reason) => Self::Invalid(reason),
+        }
     }
 }
+
+type Result<T> = std::result::Result<T, KanbanError>;
+
+pub use crate::auth::Caller;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, sqlx::Type)]
 #[sqlx(type_name = "text", rename_all = "snake_case")]
@@ -343,6 +341,11 @@ impl<'a> Kanban<'a> {
         command: Command,
     ) -> Result<Committed> {
         let mut tx = self.auth.begin().await?;
+        let replay_ttl = self
+            .auth
+            .authority()
+            .workspace_replay_ttl(&mut tx, scope)
+            .await?;
         let targets = match &command {
             Command::Card(change) => Some(DispatchAccounts::for_change(change)),
             _ => None,
@@ -373,7 +376,9 @@ impl<'a> Kanban<'a> {
             }
         }
         let board_policy = matches!(command, Command::Board(_));
-        let mut op = self.operation(&mut tx, scope, actor);
+        let mut op = self
+            .operation(&mut tx, scope, actor)
+            .with_replay_ttl(replay_ttl);
         let (id, revision, card, run_fence, gate_id) = match command {
             Command::CreateBoard(fields) => {
                 let (id, revision) = op.create_board(fields).await?;
@@ -398,14 +403,15 @@ impl<'a> Kanban<'a> {
         };
         op.direct_card = card.as_ref().map(|card| card.id);
         let source_id = op.source;
-        let (hint_recipients, next_wake_at) = op.flush(self.observer).await?;
+        let (hint_recipients, replay) = op.flush(self.observer).await?;
+        let next_wake_at = replay.next_wake_at;
         let effective_loop_guard = if board_policy {
             Some(crate::dispatch::effective_guard(&mut tx, scope, Some(id), None).await?)
         } else {
             None
         };
         tx.commit().await?;
-        ObserverEffects::committed(next_wake_at);
+        replay.committed(scope);
         Ok(Committed {
             id,
             revision,
@@ -593,6 +599,11 @@ impl<'a> Kanban<'a> {
 }
 
 impl<'op, 'tx> Operation<'op, 'tx> {
+    fn with_replay_ttl(mut self, ttl: time::Duration) -> Self {
+        self.replay_ttl = ttl;
+        self
+    }
+
     fn new(
         tx: &'op mut Transaction<'tx, Postgres>,
         scope: WorkspaceScope,
@@ -606,6 +617,8 @@ impl<'op, 'tx> Operation<'op, 'tx> {
             authz,
             source: Uuid::new_v4(),
             events: Vec::new(),
+            replay_ttl: crate::events::DEFAULT_REPLAY_TTL,
+            cross_board: false,
             notices: Vec::new(),
             resolved: Vec::new(),
             eligible: Vec::new(),
@@ -685,6 +698,8 @@ struct Operation<'a, 'tx> {
     authz: crate::authority::Authorizer,
     source: Uuid,
     events: Vec<WorkspaceEventInput>,
+    replay_ttl: time::Duration,
+    cross_board: bool,
     notices: Vec<crate::inbox::NotificationInput>,
     resolved: Vec<Uuid>,
     eligible: Vec<Eligibility>,

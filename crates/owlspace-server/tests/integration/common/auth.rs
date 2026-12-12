@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use tower::ServiceExt;
 
 pub const ORIGIN: &str = "http://localhost:8080";
-pub const BROWSER: &str = "/api/browser/v1";
+pub const BROWSER: &str = "/api/browser";
 pub const PASSWORD: &str = "correct horse battery staple";
 
 pub fn secret(value: impl Into<String>) -> SecretSource {

@@ -11,6 +11,7 @@ import {
 import type { GatewayEnv } from "./transport";
 import type { components } from "./generated/internal-api";
 import { authenticated } from "./transport";
+import { parseUuid } from "./workspace-hub";
 
 export { createInternalCoreClient } from "./transport";
 export type { GatewayEnv } from "./transport";
@@ -23,8 +24,8 @@ export type InternalTickRequest = components["schemas"]["InternalTickRequest"];
 export type GatewayPushRequest = components["schemas"]["GatewayPushRequest"];
 export type GatewayPushResponse = components["schemas"]["GatewayPushResponse"];
 
-const BROWSER_WS = "/api/browser/v1/ws";
-const MACHINE_WS = "/api/machine/v1/ws";
+const BROWSER_WS = "/api/browser/ws";
+const MACHINE_WS = "/api/machine/ws";
 
 async function fetchPublic(
   request: Request,
@@ -38,15 +39,14 @@ async function fetchPublic(
   const forward = new Request(request);
   stripClientRouting(forward.headers);
   if (url.pathname === BROWSER_WS || url.pathname === MACHINE_WS) {
-    const workspace = url.searchParams.get("workspace_id");
-    if (workspace === null || !workspace || workspace.length > 64)
-      return new Response(null, { status: 400 });
+    const workspace = parseUuid(url.searchParams.get("workspace_id"));
+    if (workspace === null) return new Response(null, { status: 400 });
     return env.WORKSPACE_HUB.get(env.WORKSPACE_HUB.idFromName(workspace)).fetch(
       forward,
     );
   }
   forward.headers.set("x-owlspace-internal-public-host", url.host);
-  if (url.pathname === "/api/mcp/v1") {
+  if (url.pathname === "/api/mcp") {
     forward.headers.set(
       "x-owlspace-internal-proxy-proof",
       env.INTERNAL_SHARED_SECRET,
@@ -62,7 +62,7 @@ async function fetchPublic(
   ctx.waitUntil(armFrom(env, response, mutating));
   const result = new Response(response.body, response);
   result.headers.delete(NEXT_WAKE);
-  if (url.pathname === "/api/mcp/v1" && request.headers.has("authorization")) {
+  if (url.pathname === "/api/mcp" && request.headers.has("authorization")) {
     result.headers.set("cache-control", "private, no-store");
   }
   return result;
@@ -76,7 +76,7 @@ async function fetchPrivate(
   const path = new URL(request.url).pathname;
   if (
     request.method !== "POST" ||
-    (path !== "/internal/v1/ws/push" && path !== "/internal/v1/ws/kick")
+    (path !== "/internal/ws/push" && path !== "/internal/ws/kick")
   ) {
     return new Response(null, { status: 404 });
   }
@@ -85,16 +85,11 @@ async function fetchPrivate(
     .clone()
     .json()
     .catch(() => null)) as { workspace_id?: unknown } | null;
-  if (
-    typeof route?.workspace_id !== "string" ||
-    !route.workspace_id ||
-    route.workspace_id.length > 64
-  ) {
-    return new Response(null, { status: 400 });
-  }
-  return env.WORKSPACE_HUB.get(
-    env.WORKSPACE_HUB.idFromName(route.workspace_id),
-  ).fetch(request);
+  const workspace = parseUuid(route?.workspace_id);
+  if (workspace === null) return new Response(null, { status: 400 });
+  return env.WORKSPACE_HUB.get(env.WORKSPACE_HUB.idFromName(workspace)).fetch(
+    request,
+  );
 }
 
 /** Compose these handlers behind downstream edge routes, assets, or private ingress. */

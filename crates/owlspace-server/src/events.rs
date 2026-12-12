@@ -1,8 +1,10 @@
 //! Transactional Workspace event log primitives and authenticated replay cursors.
 
-use owlspace_types::WorkspaceEvent;
+use std::collections::BTreeMap;
+
+use owlspace_types::{BrowserWsHint, WorkspaceEvent};
 use sqlx::{AssertSqlSafe, PgConnection, Postgres, Transaction};
-use time::{OffsetDateTime, format_description::well_known::Rfc3339};
+use time::{Duration, OffsetDateTime, format_description::well_known::Rfc3339};
 use uuid::Uuid;
 
 use crate::channels::Reader;
@@ -10,6 +12,71 @@ use crate::channels::Reader;
 use crate::authority::{
     AuthorityError, WorkspaceScope, lock_workspace, visible_workspace_resource,
 };
+
+pub(crate) const DEFAULT_REPLAY_TTL: Duration = Duration::days(30);
+
+/// Best-effort wake and public invalidation data collected in the owning transaction.
+#[derive(Debug, Default)]
+pub(crate) struct ReplayEffects {
+    seqs: BTreeMap<Option<Uuid>, i64>,
+    pub(crate) next_wake_at: Option<OffsetDateTime>,
+}
+
+impl ReplayEffects {
+    pub(crate) fn record(
+        &mut self,
+        board: Option<Uuid>,
+        (seq, wake): (i64, Option<OffsetDateTime>),
+    ) {
+        self.seqs
+            .entry(board)
+            .and_modify(|prior| *prior = (*prior).max(seq))
+            .or_insert(seq);
+        self.next_wake_at = self.next_wake_at.into_iter().chain(wake).min();
+    }
+
+    pub(crate) fn with_wake(wake: Option<OffsetDateTime>) -> Self {
+        Self {
+            next_wake_at: wake,
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn one(board: Option<Uuid>, entry: (i64, Option<OffsetDateTime>)) -> Self {
+        let mut effects = Self::default();
+        effects.record(board, entry);
+        effects
+    }
+
+    pub(crate) fn committed(self, scope: WorkspaceScope) {
+        crate::dispatch::ObserverEffects::committed(self.next_wake_at);
+        if !self.seqs.is_empty() {
+            crate::presence::spawn_after_commit(move |jobs| async move {
+                self.publish(scope, jobs.auth()).await;
+            });
+        }
+    }
+
+    // Managed Agent handles can finish a claim outside the request or drain task.
+    pub(crate) fn publish_detached(self, scope: WorkspaceScope, auth: &crate::auth::AuthService) {
+        if !self.seqs.is_empty() && auth.carrier_gateway.is_some() {
+            let auth = auth.clone();
+            tokio::spawn(async move { self.publish(scope, &auth).await });
+        }
+    }
+
+    async fn publish(self, scope: WorkspaceScope, auth: &crate::auth::AuthService) {
+        for (board, seq) in self.seqs {
+            let hint = BrowserWsHint {
+                scope: board.map_or_else(|| "workspace".into(), |id| format!("board:{id}")),
+                seq: Some(seq.cast_unsigned()),
+            };
+            if let Err(error) = auth.push_workspace_hint(scope, hint).await {
+                tracing::warn!(%error, "could not publish Workspace replay invalidation");
+            }
+        }
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct WorkspaceEventInput {
@@ -25,7 +92,6 @@ pub struct WorkspaceEventInput {
     pub causation_id: Option<Uuid>,
     pub payload: serde_json::Value,
     pub occurred_at: OffsetDateTime,
-    pub expires_at: Option<OffsetDateTime>,
 }
 
 /// Initialize the replay head within the Workspace creation transaction.
@@ -44,22 +110,33 @@ pub(crate) async fn ensure_head(
     Ok(())
 }
 
-/// Allocate the next sequence while holding the Workspace authority lock and append the event.
+/// Append with the retention resolved on this transaction before taking its Workspace lock.
+/// Use [`crate::authority::Authority::workspace_replay_ttl`] once per Workspace in the transaction.
 ///
 /// # Errors
-/// Rejects a missing Workspace, a private stream, or a database failure.
+/// Rejects invalid retention, a missing Workspace, a private stream, or a database failure.
 pub async fn append(
     tx: &mut Transaction<'_, Postgres>,
     scope: WorkspaceScope,
     event: WorkspaceEventInput,
+    replay_ttl: Duration,
 ) -> Result<i64, AuthorityError> {
-    Ok(append_with_wake(tx, scope, event).await?.0)
+    let expires_at = event
+        .occurred_at
+        .checked_add(replay_ttl)
+        .filter(|expires_at| *expires_at > event.occurred_at)
+        .ok_or(AuthorityError::Invalid(
+            "Workspace replay expiry is invalid",
+        ))?;
+    Ok(append_with_wake(tx, scope, event, expires_at).await?.0)
 }
 
+/// Append with the expiry the producer resolved before acquiring its Workspace lock.
 pub(crate) async fn append_with_wake(
     tx: &mut Transaction<'_, Postgres>,
     scope: WorkspaceScope,
     event: WorkspaceEventInput,
+    expires_at: OffsetDateTime,
 ) -> Result<(i64, Option<OffsetDateTime>), AuthorityError> {
     if matches!(
         event.resource_kind.as_str(),
@@ -102,7 +179,7 @@ pub(crate) async fn append_with_wake(
     .bind(event.causation_id)
     .bind(&event.payload)
     .bind(event.occurred_at)
-    .bind(event.expires_at)
+    .bind(expires_at)
     .execute(&mut **tx)
     .await?;
     let wake = crate::notifications::webhooks::enqueue(tx, scope, &event).await?;

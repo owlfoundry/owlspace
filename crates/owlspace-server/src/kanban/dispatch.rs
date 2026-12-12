@@ -4,7 +4,7 @@ use uuid::Uuid;
 
 use crate::{
     authority::WorkspaceScope,
-    dispatch::{ObserverEffects, ReservationResult, require_work_target},
+    dispatch::{ReservationResult, require_work_target},
 };
 
 use super::{
@@ -34,6 +34,11 @@ impl Kanban<'_> {
         key: &str,
     ) -> Result<DispatchReceipt> {
         let mut tx = self.auth.begin().await?;
+        let replay_ttl = self
+            .auth
+            .authority()
+            .workspace_replay_ttl(&mut tx, scope)
+            .await?;
         let targets = DispatchAccounts::direct(CardReference::Id(card.id), [target]);
         let actor = self
             .authorize_mutation(&mut tx, scope, caller, Some(&targets))
@@ -45,7 +50,9 @@ impl Kanban<'_> {
             crate::authority::WorkspaceAction::Read,
         )
         .await?;
-        let mut op = self.operation(&mut tx, scope, actor);
+        let mut op = self
+            .operation(&mut tx, scope, actor)
+            .with_replay_ttl(replay_ttl);
         let request = Idempotency::new(scope, actor, "card_dispatch", key, &(card, target))?;
         if let Some(id) = request.replay(op.tx).await? {
             return Ok(DispatchReceipt {
@@ -102,13 +109,18 @@ impl Kanban<'_> {
             ReservationResult::Suppressed => None,
         };
         op.notices.extend(effects.notices);
-        let (_, other_wake) = op.flush(self.observer).await?;
-        let next_wake_at = effects.next_wake_at.into_iter().chain(other_wake).min();
+        let (_, mut replay) = op.flush(self.observer).await?;
+        let next_wake_at = effects
+            .next_wake_at
+            .into_iter()
+            .chain(replay.next_wake_at)
+            .min();
+        replay.next_wake_at = next_wake_at;
         request
             .record(&mut tx, delivery_id.unwrap_or(Uuid::nil()))
             .await?;
         tx.commit().await?;
-        ObserverEffects::committed(next_wake_at);
+        replay.committed(scope);
         Ok(DispatchReceipt {
             delivery_id,
             next_wake_at,
@@ -118,7 +130,7 @@ impl Kanban<'_> {
 
 pub(crate) type DeliveryEffects = (
     std::collections::BTreeSet<Uuid>,
-    Option<time::OffsetDateTime>,
+    crate::events::ReplayEffects,
 );
 
 pub(crate) async fn claim_delivery_work(
@@ -128,7 +140,7 @@ pub(crate) async fn claim_delivery_work(
     card: Uuid,
     delivery: Uuid,
     agent: Uuid,
-    selection: (Option<Uuid>, Option<Uuid>),
+    (selection, replay_ttl): ((Option<Uuid>, Option<Uuid>), time::Duration),
 ) -> Result<(Uuid, DeliveryEffects)> {
     let actor = super::Actor {
         kind: super::ActorKind::Agent,
@@ -137,7 +149,9 @@ pub(crate) async fn claim_delivery_work(
         human: None,
     };
     let service = Kanban::new(auth);
-    let mut op = service.operation(tx, scope, actor);
+    let mut op = service
+        .operation(tx, scope, actor)
+        .with_replay_ttl(replay_ttl);
     let mut card = op.card(card).await?;
     let (claim, fence) = op.claim_card_as(&mut card, None, Some(selection)).await?;
     sqlx::query(
@@ -160,6 +174,7 @@ pub(crate) async fn fail_delivery_work(
     card: Uuid,
     reason: &str,
     opener: Option<Uuid>,
+    replay_ttl: time::Duration,
 ) -> Result<(Uuid, DeliveryEffects)> {
     let actor = opener.map_or(super::Actor::SYSTEM, |agent| super::Actor {
         kind: super::ActorKind::Agent,
@@ -168,7 +183,9 @@ pub(crate) async fn fail_delivery_work(
         human: None,
     });
     let service = Kanban::new(auth);
-    let mut op = service.operation(tx, scope, actor);
+    let mut op = service
+        .operation(tx, scope, actor)
+        .with_replay_ttl(replay_ttl);
     let mut card = op.card(card).await?;
     let gate = op.open_gate(&mut card, reason).await?;
     let effects = op.flush(service.observer).await?;

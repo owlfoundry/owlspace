@@ -10,7 +10,7 @@ use uuid::Uuid;
 
 use super::{
     Server,
-    read::{self, card_ref, channel_caller, kanban_caller},
+    read::{self, card_ref, workspace_caller},
 };
 use crate::{
     auth::{
@@ -378,7 +378,7 @@ impl Write<'_> {
     async fn channel(&self, channel: Uuid) -> Result<(), ErrorData> {
         let mut tx = self.server.auth.begin_read().await.map_err(failure)?;
         Channels::new(&self.server.auth)
-            .mcp_channel(&mut tx, self.scope, channel_caller(self.caller), channel)
+            .mcp_channel(&mut tx, self.scope, workspace_caller(self.caller), channel)
             .await
             .map_err(failure)?;
         tx.commit().await.map_err(read::database)
@@ -386,7 +386,7 @@ impl Write<'_> {
 
     async fn apply(&self, command: Command) -> Result<kanban::Committed, ErrorData> {
         let committed = Kanban::new(&self.server.auth)
-            .apply(self.scope, kanban_caller(self.caller), command)
+            .apply(self.scope, workspace_caller(self.caller), command)
             .await
             .map_err(failure)?;
         committed.hint(&self.server.jobs).await;
@@ -556,7 +556,7 @@ impl Write<'_> {
             .write_comment(
                 None,
                 self.scope,
-                kanban_caller(self.caller),
+                workspace_caller(self.caller),
                 kanban::CommentEdit {
                     target: kanban::CommentTarget::Create {
                         card: Revision {
@@ -658,7 +658,7 @@ impl Write<'_> {
             .with_link_scope(self.link_scope(&origin, &org, &workspace))
             .apply_command(
                 self.scope,
-                channel_caller(self.caller),
+                workspace_caller(self.caller),
                 channel,
                 command,
                 key,
@@ -674,7 +674,7 @@ impl Write<'_> {
         args: dto::NotifyRequest,
     ) -> Result<dto::NotifyResponse, ErrorData> {
         use crate::dispatch::RunAnchor;
-        let kanban::Caller::Agent(bearer) = kanban_caller(self.caller) else {
+        let kanban::Caller::Agent(bearer) = workspace_caller(self.caller) else {
             return Err(read::hidden());
         };
         let key = self.key()?;
@@ -760,7 +760,7 @@ impl Write<'_> {
         Schedules::new(&self.server.auth)
             .create(
                 self.scope,
-                kanban_caller(self.caller),
+                workspace_caller(self.caller),
                 &self.schedule_fields(args).await?,
                 self.key()?,
             )
@@ -779,7 +779,7 @@ impl Write<'_> {
         Schedules::new(&self.server.auth)
             .update(
                 self.scope,
-                kanban_caller(self.caller),
+                workspace_caller(self.caller),
                 expected,
                 &self.schedule_fields(args.fields).await?,
                 self.key()?,
@@ -797,7 +797,7 @@ impl Write<'_> {
             id: args.schedule_id,
             revision: args.expected_revision,
         };
-        let caller = kanban_caller(self.caller);
+        let caller = workspace_caller(self.caller);
         let key = self.key()?;
         match args.state {
             Transition::Pause => service.pause(self.scope, caller, expected, key).await,
@@ -814,7 +814,7 @@ impl Write<'_> {
         EventTriggers::new(&self.server.auth)
             .create(
                 self.scope,
-                kanban_caller(self.caller),
+                workspace_caller(self.caller),
                 &args.into(),
                 self.key()?,
             )
@@ -833,7 +833,7 @@ impl Write<'_> {
         EventTriggers::new(&self.server.auth)
             .update(
                 self.scope,
-                kanban_caller(self.caller),
+                workspace_caller(self.caller),
                 expected,
                 &args.fields.into(),
                 self.key()?,
@@ -851,7 +851,7 @@ impl Write<'_> {
             id: args.trigger_id,
             revision: args.expected_revision,
         };
-        let caller = kanban_caller(self.caller);
+        let caller = workspace_caller(self.caller);
         let key = self.key()?;
         match args.state {
             Transition::Pause => service.pause(self.scope, caller, expected, key).await,
@@ -927,7 +927,7 @@ impl Write<'_> {
         let meta = mcp_attachment(
             auth,
             self.server.file_caller(self.caller),
-            channel_caller(self.caller),
+            workspace_caller(self.caller),
             source,
             true,
         )
@@ -941,11 +941,11 @@ impl Write<'_> {
         };
         let (target, ttl) = match meta.owner().map_err(failure)? {
             dto::AttachmentOwner::CardComment { .. } => Kanban::new(auth)
-                .download_comment_attachment(files, kanban_caller(self.caller), source, request)
+                .download_comment_attachment(files, workspace_caller(self.caller), source, request)
                 .await
                 .map_err(failure)?,
             dto::AttachmentOwner::ChannelMessage { .. } => Channels::new(auth)
-                .download_message_attachment(files, channel_caller(self.caller), source, request)
+                .download_message_attachment(files, workspace_caller(self.caller), source, request)
                 .await
                 .map_err(failure)?,
         };
@@ -979,7 +979,7 @@ impl Write<'_> {
         let meta = mcp_attachment(
             auth,
             self.server.file_caller(self.caller),
-            channel_caller(self.caller),
+            workspace_caller(self.caller),
             source,
             false,
         )
@@ -994,7 +994,7 @@ impl Write<'_> {
             dto::AttachmentOwner::CardComment { .. } => Kanban::new(auth)
                 .promote_comment_attachment_relative(
                     files,
-                    kanban_caller(self.caller),
+                    workspace_caller(self.caller),
                     source,
                     request,
                 )
@@ -1004,7 +1004,7 @@ impl Write<'_> {
                 let version = Channels::new(auth)
                     .promote_message_attachment_relative(
                         files,
-                        channel_caller(self.caller),
+                        workspace_caller(self.caller),
                         source,
                         request,
                     )

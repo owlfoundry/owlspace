@@ -183,13 +183,7 @@ pub enum AutomationConflict {
         message: String,
         current_revision: i64,
     },
-    QuotaExceeded {
-        scope: String,
-        metric: String,
-        limit: i64,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        current: Option<i64>,
-    },
+    QuotaExceeded(crate::auth::QuotaExceeded),
 }
 
 #[derive(Debug, Default, Deserialize)]

@@ -30,6 +30,12 @@ pub enum PolicyError {
     NotFound,
 }
 
+impl From<crate::idempotency::Error> for PolicyError {
+    fn from(error: crate::idempotency::Error) -> Self {
+        KanbanError::from(error).into()
+    }
+}
+
 type Result<T> = std::result::Result<T, PolicyError>;
 
 pub struct DispatchPolicies<'a> {

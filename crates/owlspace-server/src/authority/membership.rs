@@ -1,7 +1,12 @@
 use sqlx::{Acquire as _, PgConnection, Postgres, Transaction};
 use uuid::Uuid;
 
-use crate::presence::{self, Changes};
+use crate::{
+    UsageEvent, UsageResource,
+    files::StorageChanges,
+    jobs::JobRunner,
+    presence::{self, Changes},
+};
 
 use super::{
     Authority, AuthorityError, DefaultAccess, HumanCaller, InviteScope, OrgAction, OrgRole, Result,
@@ -15,6 +20,41 @@ use super::{
 pub enum WorkspaceLifecycle {
     Archive,
     Delete,
+}
+
+/// Presence and usage changes owned by the Workspace lifecycle transaction caller.
+#[derive(Debug, Default)]
+#[must_use = "publish effects only after the transaction commits"]
+pub struct WorkspaceLifecycleEffects {
+    presence: Changes,
+    usage: Vec<UsageEvent>,
+}
+
+impl WorkspaceLifecycleEffects {
+    /// Commit the mutation, queue request-scoped presence invalidations, and publish usage.
+    /// Outside a Core request, commit and call [`Self::publish`] instead.
+    ///
+    /// # Errors
+    /// Returns the database error if the commit fails.
+    pub async fn commit(
+        self,
+        tx: Transaction<'_, Postgres>,
+        authority: &Authority,
+    ) -> sqlx::Result<()> {
+        self.presence.commit(tx).await?;
+        for event in self.usage {
+            authority.usage.record(event).await;
+        }
+        Ok(())
+    }
+
+    /// Publish this mutation's effects after the caller commits its transaction.
+    pub async fn publish(self, jobs: &JobRunner) {
+        self.presence.publish(jobs).await;
+        for event in self.usage {
+            jobs.auth().publish_usage(event).await;
+        }
+    }
 }
 
 /// Mutations governed by Workspace administration.
@@ -118,7 +158,7 @@ impl Authority {
             let needs_billable_seat = role > OrgRole::Viewer && current <= Some(OrgRole::Viewer);
             if needs_billable_seat {
                 let limits = self.quota.limits(tx, org).await?;
-                check_seat(tx, org, limits).await?;
+                check_seat(tx, org, &limits).await?;
             }
         }
         let narrowing = role < current;
@@ -221,7 +261,7 @@ impl Authority {
         }
         if promote_viewer {
             let limits = self.quota.limits(tx, scope.organization_id).await?;
-            check_seat(tx, scope.organization_id, limits).await?;
+            check_seat(tx, scope.organization_id, &limits).await?;
         }
         let actor = self
             .lock_workspace_actor(tx, caller, scope, WorkspaceAction::ManageMembers, false)
@@ -278,7 +318,8 @@ impl Authority {
         Ok(changes)
     }
 
-    /// Archive or delete an additional Workspace. Deletion preserves its scoped audit history.
+    /// Archive or delete an additional Workspace and return its post-commit effects.
+    /// Deletion preserves its scoped audit history.
     ///
     /// # Errors
     /// Rejects insufficient authority or an attempt to change the default Workspace.
@@ -288,23 +329,7 @@ impl Authority {
         caller: HumanCaller,
         scope: WorkspaceScope,
         change: WorkspaceLifecycle,
-    ) -> Result<()> {
-        self.set_workspace_lifecycle_with_presence(tx, caller, scope, change)
-            .await?;
-        Ok(())
-    }
-
-    /// Apply the authority mutation and return its post-commit presence invalidations.
-    ///
-    /// # Errors
-    /// Returns an authority or database error.
-    pub async fn set_workspace_lifecycle_with_presence(
-        &self,
-        tx: &mut Transaction<'_, Postgres>,
-        caller: HumanCaller,
-        scope: WorkspaceScope,
-        change: WorkspaceLifecycle,
-    ) -> Result<Changes> {
+    ) -> Result<WorkspaceLifecycleEffects> {
         let keys = if change == WorkspaceLifecycle::Delete {
             self.lock_workspace_accounts(tx, scope, caller.account_id, true)
                 .await?
@@ -348,17 +373,42 @@ impl Authority {
         }
         let updated = sqlx::query("UPDATE workspaces SET status = $3 WHERE organization_id = $1 AND id = $2 AND status NOT IN ('deleted', $3)")
             .bind(scope.organization_id).bind(scope.workspace_id).bind(state).execute(&mut **tx).await?;
-        let mut changes = Changes::default();
+        let mut effects = WorkspaceLifecycleEffects::default();
         if updated.rows_affected() != 0 {
             if change == WorkspaceLifecycle::Delete {
+                if self.usage.enabled() {
+                    let active_agents: i64 = sqlx::query_scalar(
+                        "SELECT count(*) FROM agents WHERE (organization_id, workspace_id) = ($1, $2)
+                         AND removed_at IS NULL",
+                    )
+                    .bind(scope.organization_id)
+                    .bind(scope.workspace_id)
+                    .fetch_one(&mut **tx)
+                    .await?;
+                    for (resource, count) in [
+                        (UsageResource::Workspace, 1),
+                        (UsageResource::Agent, active_agents),
+                    ] {
+                        if count != 0 {
+                            effects.usage.push(UsageEvent::ResourceDelta {
+                                organization_id: scope.organization_id,
+                                workspace_id: Some(scope.workspace_id),
+                                resource,
+                                delta: -count,
+                            });
+                        }
+                    }
+                }
+                let storage = StorageChanges::capture(tx, self, [scope]).await?;
                 revoke_workspace_oauth(tx, scope, None, false).await?;
                 let before = presence::Before::capture(tx, keys).await?;
                 sqlx::query("UPDATE ws_connections SET kick_requested_at = statement_timestamp(), kick_retry_at = statement_timestamp()
                     WHERE (organization_id, workspace_id) = ($1, $2) AND kick_requested_at IS NULL")
                     .bind(scope.organization_id).bind(scope.workspace_id).execute(&mut **tx).await?;
-                changes = before.changes(tx).await?;
+                effects.presence = before.changes(tx).await?;
                 super::bump_workspace_bindings(tx, scope).await?;
                 crate::files::gc::retire_deleted_workspace(tx, scope).await?;
+                effects.usage.extend(storage.deltas(tx).await?);
             }
             crate::dispatch::supersede_unauthorized(tx, self.authorizer(), scope, None, None)
                 .await?;
@@ -371,7 +421,7 @@ impl Authority {
             )
             .await?;
         }
-        Ok(changes)
+        Ok(effects)
     }
 
     /// Update baseline Workspace data access.

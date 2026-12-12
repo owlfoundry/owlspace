@@ -203,7 +203,7 @@ impl Fixture {
         sqlx::query("INSERT INTO workspace_machines (organization_id,workspace_id,machine_id) VALUES ($1,$2,$3)")
             .bind(self.scope.organization_id).bind(self.scope.workspace_id).bind(machine).execute(&self.pool).await.unwrap();
         let mut tx = self.auth.begin().await.unwrap();
-        let result = self
+        let (result, effects) = self
             .auth
             .register_managed_agent(
                 &mut tx,
@@ -225,6 +225,7 @@ impl Fixture {
             .await
             .unwrap();
         tx.commit().await.unwrap();
+        effects.publish(&self.auth).await;
         result
     }
 
@@ -1183,6 +1184,12 @@ async fn replay_resolves_board_card_and_comment_in_the_current_workspace() {
     let card = f.create(human(f.owner), board, "Replay card").await;
     let comment = Uuid::new_v4();
     let mut tx = f.pool.begin().await.unwrap();
+    let replay_ttl = f
+        .auth
+        .authority()
+        .workspace_replay_ttl(&mut tx, f.scope)
+        .await
+        .unwrap();
     sqlx::query(
         "INSERT INTO card_comments (organization_id,workspace_id,card_id,id,author_account_id,body)
         VALUES ($1,$2,$3,$4,$5,'Historical comment')",
@@ -1212,8 +1219,8 @@ async fn replay_resolves_board_card_and_comment_in_the_current_workspace() {
                 causation_id: None,
                 payload: Value::Null,
                 occurred_at: time::OffsetDateTime::now_utc(),
-                expires_at: None,
             },
+            replay_ttl,
         )
         .await
         .unwrap();
@@ -1436,13 +1443,12 @@ async fn comments_resolve_and_hydrate_visible_links_and_new_mentions_only() {
     assert_eq!(links.len(), 1);
     assert_eq!(links[0].source, "explicit");
     f.action(owner, &b, CardAction::Archive).await.unwrap();
-    assert!(
-        kanban
-            .list_comment_links(f.scope, owner, a.id)
-            .await
-            .unwrap()
-            .is_empty()
-    );
+    let links = kanban
+        .list_comment_links(f.scope, owner, a.id)
+        .await
+        .unwrap();
+    assert_eq!(links.len(), 1);
+    assert!(links[0].target_archived);
     assert!(matches!(
         kanban.list_comment_links(f.scope, owner, b.id).await,
         Err(KanbanError::NotFound)
@@ -2201,8 +2207,8 @@ async fn comment_chat_publication_is_atomic_and_replayable_with_scoped_usage_and
         StatusCode::OK,
     )
     .await;
-    assert_eq!(usage["chat_files_bytes"], 7);
-    assert_eq!(usage["chat_files_reserved_bytes"], 7);
+    assert_eq!(usage["chat_files"]["used"], 7);
+    assert_eq!(usage["chat_files"]["reserved"], 7);
     let usage = expect(
         call(
             &f.app,
@@ -2215,8 +2221,8 @@ async fn comment_chat_publication_is_atomic_and_replayable_with_scoped_usage_and
         StatusCode::OK,
     )
     .await;
-    assert_eq!(usage["chat_files_bytes"], 7); // Excludes the archived Card's attachment.
-    assert_eq!(usage["chat_files_reserved_bytes"], 7); // Excludes another actor's reservation.
+    assert_eq!(usage["chat_files"]["used"], 7); // Excludes the archived Card's attachment.
+    assert_eq!(usage["chat_files"]["reserved"], 7); // Excludes another actor's reservation.
     assert_eq!(
         files
             .usage(file_caller, f.scope)
@@ -2309,8 +2315,10 @@ async fn comment_chat_publication_is_atomic_and_replayable_with_scoped_usage_and
             WorkspaceLifecycle::Delete,
         )
         .await
+        .unwrap()
+        .commit(tx, f.auth.authority())
+        .await
         .unwrap();
-    tx.commit().await.unwrap();
     let reclaimed: (i64, i64) = sqlx::query_as(
         "SELECT count(*) FILTER(WHERE a.deleted_at IS NOT NULL),count(g.storage_key)
         FROM attachments a LEFT JOIN blob_gc_jobs g USING(storage_key) WHERE a.workspace_id=$1",

@@ -7,7 +7,7 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::{
-    auth::{AuthError, AuthService, BearerSurface, VerifiedSession},
+    auth::{AuthError, AuthService, VerifiedSession},
     authority::{
         AuthorityError, HumanCaller, StepUp, WorkspaceAction, WorkspaceScope, lock_accounts,
         lock_workspace,
@@ -51,13 +51,7 @@ pub enum ChannelError {
 
 type Result<T> = std::result::Result<T, ChannelError>;
 
-#[derive(Clone, Copy)]
-pub enum Caller<'a> {
-    Human(HumanCaller),
-    Session(&'a VerifiedSession),
-    Agent(&'a str),
-    Delegated(&'a str, BearerSurface),
-}
+pub use crate::auth::Caller;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, sqlx::Type)]
 #[sqlx(type_name = "text", rename_all = "snake_case")]
@@ -436,11 +430,17 @@ impl<'a> Channels<'a> {
         let (low, high) = (account.min(peer), account.max(peer));
         let mut tx = self.auth.begin().await?;
         lock_accounts(&mut tx, &[low, high]).await?;
-        let quota = self
-            .auth
-            .authority()
-            .check_write_access(&mut tx, scope.organization_id)
-            .await;
+        // The participant locks serialize creation of this pair. Check policy only for
+        // a new DM and before taking the Workspace authority lock.
+        let existing = management::find_human_dm(&mut tx, scope, low, high).await?;
+        let quota = if existing.is_none() {
+            self.auth
+                .authority()
+                .check_write_access(&mut tx, scope.organization_id)
+                .await
+        } else {
+            Ok(())
+        };
         lock_workspace(&mut tx, scope).await?;
         let caller = Caller::Session(session);
         let actor = self
@@ -449,7 +449,6 @@ impl<'a> Channels<'a> {
         if !self.rostered(&mut tx, scope, account).await? {
             return Err(AuthorityError::Denied.into());
         }
-        let existing = management::find_human_dm(&mut tx, scope, low, high).await?;
         if !self.rostered(&mut tx, scope, peer).await? {
             return Err(if existing.is_some() {
                 AuthorityError::Denied.into()
@@ -457,7 +456,6 @@ impl<'a> Channels<'a> {
                 ChannelError::NotFound
             });
         }
-        quota?;
         let result = if let Some(channel) = existing {
             Committed {
                 channel_id: channel.id,
@@ -472,6 +470,7 @@ impl<'a> Channels<'a> {
                 next_wake_at: None,
             }
         } else {
+            quota?;
             let channel = management::create_human_dm(&mut tx, scope, low, high).await?;
             self.project(&mut tx, scope, actor, Mutation::channel(channel), true)
                 .await?
@@ -661,6 +660,11 @@ impl<'a> Channels<'a> {
         } else {
             None
         };
+        let storage = if delete {
+            crate::files::StorageChanges::capture(&mut tx, self.auth.authority(), [scope]).await?
+        } else {
+            crate::files::StorageChanges::default()
+        };
         let project_policy = command.returns_settings();
         let mutation = op.mutate(&mut tx, channel, command).await?;
         let mut committed = self
@@ -675,7 +679,7 @@ impl<'a> Channels<'a> {
                 .await
                 .map_err(comment_file_error)?;
         }
-        tx.commit().await?;
+        storage.commit(tx, self.auth.authority()).await?;
         ObserverEffects::committed(committed.next_wake_at);
         if delete {
             crate::jobs::record_committed_wake(OffsetDateTime::now_utc());

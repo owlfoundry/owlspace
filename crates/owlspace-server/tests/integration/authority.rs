@@ -402,8 +402,10 @@ async fn archive(svc: &Authority, pool: &PgPool, owner: Uuid, scope: WorkspaceSc
     let mut tx = authority_transaction(pool).await;
     svc.set_workspace_lifecycle(&mut tx, caller(owner), scope, WorkspaceLifecycle::Archive)
         .await
+        .unwrap()
+        .commit(tx, svc)
+        .await
         .unwrap();
-    tx.commit().await.unwrap();
 }
 
 fn invite(scope: InviteScope, role: WorkspaceRole, key: &str, uses: i32) -> InviteMint<'_> {
@@ -575,6 +577,7 @@ async fn billable_role_upgrades_and_invite_redemption_share_the_organization_sea
     let svc = Authority::new(TenancyMode::MultiOrganization).with_quota_policy(AuthorityLimits {
         billable_seats: Some(2),
         workspaces: None,
+        ..AuthorityLimits::default()
     });
     let owner = account(&pool).await;
     let reader = account(&pool).await;
@@ -598,9 +601,9 @@ async fn billable_role_upgrades_and_invite_redemption_share_the_organization_sea
     );
     assert!(matches!(
         (upgrade, redemption),
-        (Ok(()), Err(AuthorityError::SeatLimit))
+        (Ok(()), Err(AuthorityError::QuotaExceeded { .. }))
             | (
-                Err(AuthorityError::SeatLimit),
+                Err(AuthorityError::QuotaExceeded { .. }),
                 Ok(InviteRedemption { applied: true, .. })
             )
     ));
@@ -702,6 +705,7 @@ impl QuotaPolicy for Extension {
             Ok(AuthorityLimits {
                 billable_seats: None,
                 workspaces: Some(limit),
+                ..AuthorityLimits::default()
             })
         })
     }
@@ -746,7 +750,7 @@ async fn authority_hooks_and_quota_share_uncommitted_state_and_delete_remains_av
         .await;
     assert!(matches!(
         finish(tx, result).await,
-        Err(AuthorityError::WorkspaceLimit)
+        Err(AuthorityError::QuotaExceeded { .. })
     ));
     archive(&svc, &pool, owner, additional).await;
     assert!(matches!(
@@ -778,8 +782,10 @@ async fn authority_hooks_and_quota_share_uncommitted_state_and_delete_remains_av
         WorkspaceLifecycle::Delete,
     )
     .await
+    .unwrap()
+    .commit(tx, &svc)
+    .await
     .unwrap();
-    tx.commit().await.unwrap();
     assert!(matches!(
         allow(&svc, &pool, owner, additional, WorkspaceAction::Read).await,
         Err(AuthorityError::Denied)
@@ -1361,8 +1367,10 @@ async fn owner_handoff_and_workspace_delete_require_step_up() {
     ));
     svc.set_workspace_lifecycle(&mut tx, stepped_up(next), ws, WorkspaceLifecycle::Delete)
         .await
+        .unwrap()
+        .commit(tx, &svc)
+        .await
         .unwrap();
-    tx.commit().await.unwrap();
 }
 
 #[tokio::test]
@@ -1557,6 +1565,7 @@ async fn billable_workspace_assignments_and_invites_upgrade_viewers_under_seat_l
     let svc = Authority::new(TenancyMode::MultiOrganization).with_quota_policy(AuthorityLimits {
         billable_seats: Some(2),
         workspaces: None,
+        ..AuthorityLimits::default()
     });
     let owner = account(&pool).await;
     let target = account(&pool).await;
@@ -1584,7 +1593,7 @@ async fn billable_workspace_assignments_and_invites_upgrade_viewers_under_seat_l
                 assert!(redeem(&svc, &pool, target, &token).await.unwrap().applied);
                 assert!(matches!(
                     redeem(&svc, &pool, full, &token).await,
-                    Err(AuthorityError::SeatLimit)
+                    Err(AuthorityError::QuotaExceeded { .. })
                 ));
             } else {
                 set_member(&svc, &pool, owner, ws, target, Some(role))
@@ -1592,7 +1601,7 @@ async fn billable_workspace_assignments_and_invites_upgrade_viewers_under_seat_l
                     .unwrap();
                 assert!(matches!(
                     set_member(&svc, &pool, owner, ws, full, Some(role)).await,
-                    Err(AuthorityError::SeatLimit)
+                    Err(AuthorityError::QuotaExceeded { .. })
                 ));
             }
             assert_eq!(organization_role(&pool, org, target).await, OrgRole::Member);
@@ -1612,6 +1621,7 @@ async fn existing_members_can_redeem_admin_invites_in_either_scope() {
     let svc = Authority::new(TenancyMode::MultiOrganization).with_quota_policy(AuthorityLimits {
         billable_seats: Some(2),
         workspaces: None,
+        ..AuthorityLimits::default()
     });
     let owner = account(&pool).await;
     let member = account(&pool).await;

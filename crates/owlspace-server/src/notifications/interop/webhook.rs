@@ -27,6 +27,7 @@ impl QuotaPolicy for Suspend {
         Box::pin(std::future::ready(Ok(AuthorityLimits {
             billable_seats: None,
             workspaces: None,
+            ..AuthorityLimits::default()
         })))
     }
 
@@ -142,13 +143,22 @@ impl Scenario<'_> {
     async fn event(&self, kind: &str, commit: bool) -> (Uuid, Option<OffsetDateTime>) {
         let event_id = Uuid::new_v4();
         let mut tx = self.fixture.pool.begin().await.unwrap();
+        let ttl = self
+            .fixture
+            .jobs
+            .auth()
+            .authority()
+            .workspace_replay_ttl(&mut tx, self.fixture.scope)
+            .await
+            .unwrap();
+        let now = OffsetDateTime::now_utc();
         let (_, wake) = events::append_with_wake(&mut tx, self.fixture.scope, WorkspaceEventInput {
             event_id, event_type: kind.into(), resource_kind: "card".into(),
             resource_id: Uuid::new_v4(), resource_revision: Some(12), actor_kind: "member".into(),
             actor_id: Some(self.owner.account), audit_event_id: None, correlation_id: None, causation_id: None,
             payload: json!({"board_id": Uuid::new_v4(), "body": "not projected", "secret": "not projected"}),
-            occurred_at: OffsetDateTime::now_utc(), expires_at: None,
-        }).await.unwrap();
+            occurred_at: now,
+        }, now + ttl).await.unwrap();
         if commit {
             tx.commit().await.unwrap();
         } else {

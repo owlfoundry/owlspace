@@ -24,8 +24,8 @@ use url::form_urlencoded;
 use super::{AuthError, AuthService, B64};
 use crate::{config::SecretValue, outbound::OutboundHttpClient};
 
-pub(crate) const MCP_PATH: &str = "/api/mcp/v1";
-const BROWSER_CONSENT: &str = "/api/browser/v1/oauth/consent";
+pub(crate) const MCP_PATH: &str = "/api/mcp";
+const BROWSER_CONSENT: &str = "/api/browser/oauth/consent";
 const WIRE_SCOPE: &str = "mcp";
 const CODE_PREFIX: &str = "owls_oac_";
 pub(super) const ACCESS_PREFIX: &str = "owls_oat_";
@@ -52,7 +52,7 @@ impl OAuth {
 pub(super) fn routes(base_path: &str) -> Router<AuthService> {
     Router::new()
         .route(
-            "/.well-known/oauth-protected-resource/api/mcp/v1",
+            "/.well-known/oauth-protected-resource/api/mcp",
             get(exact_resource),
         )
         .route(
@@ -61,9 +61,9 @@ pub(super) fn routes(base_path: &str) -> Router<AuthService> {
         )
         .route("/.well-known/oauth-authorization-server", get(discovery))
         .route(&format!("{base_path}oauth/authorize"), get(authorize))
-        .route("/api/oauth/v1/register", post(client::register))
+        .route("/api/oauth/register", post(client::register))
         .route(
-            "/api/oauth/v1/token",
+            "/api/oauth/token",
             post(tokens::token).layer(middleware::from_fn(
                 |request: axum::extract::Request, next: middleware::Next| async move {
                     let mut response = next.run(request).await;
@@ -74,7 +74,7 @@ pub(super) fn routes(base_path: &str) -> Router<AuthService> {
                 },
             )),
         )
-        .route("/api/oauth/v1/revoke", post(tokens::revoke))
+        .route("/api/oauth/revoke", post(tokens::revoke))
 }
 
 pub(super) fn browser_routes() -> Router<AuthService> {
@@ -119,9 +119,9 @@ async fn discovery(State(auth): State<AuthService>) -> Json<serde_json::Value> {
     Json(json!({
         "issuer": issuer,
         "authorization_endpoint": format!("{issuer}{}oauth/authorize", auth.base_path),
-        "token_endpoint": format!("{issuer}/api/oauth/v1/token"),
-        "revocation_endpoint": format!("{issuer}/api/oauth/v1/revoke"),
-        "registration_endpoint": format!("{issuer}/api/oauth/v1/register"),
+        "token_endpoint": format!("{issuer}/api/oauth/token"),
+        "revocation_endpoint": format!("{issuer}/api/oauth/revoke"),
+        "registration_endpoint": format!("{issuer}/api/oauth/register"),
         "response_types_supported": ["code"],
         "grant_types_supported": ["authorization_code", "refresh_token"],
         "scopes_supported": [WIRE_SCOPE],

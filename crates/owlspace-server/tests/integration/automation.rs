@@ -23,7 +23,7 @@ use owlspace_types::{
     fleet::{AgentCredentialIssued, DeliveryPurpose},
 };
 use serde_json::{Value, json};
-use sqlx::{PgConnection, PgPool, migrate::Migrator};
+use sqlx::{PgConnection, PgPool};
 use time::{Duration, OffsetDateTime, macros::datetime};
 use uuid::Uuid;
 
@@ -43,7 +43,10 @@ impl QuotaPolicy for Limits {
         _: &'a mut PgConnection,
         _: Uuid,
     ) -> AuthorityFuture<'a, AuthorityLimits> {
-        Box::pin(std::future::ready(Ok(AuthorityLimits::default())))
+        Box::pin(std::future::ready(Ok(AuthorityLimits {
+            manage_url: Some("https://example.test/automation".into()),
+            ..AuthorityLimits::default()
+        })))
     }
 
     fn automation_limits<'a>(
@@ -74,6 +77,44 @@ impl QuotaPolicy for Limits {
             } else {
                 Ok(())
             }
+        })
+    }
+}
+
+struct StoredAutomationPolicy;
+
+impl QuotaPolicy for StoredAutomationPolicy {
+    fn limits<'a>(
+        &'a self,
+        db: &'a mut PgConnection,
+        _: Uuid,
+    ) -> AuthorityFuture<'a, AuthorityLimits> {
+        Box::pin(async move {
+            let replay_retention_days: i32 =
+                sqlx::query_scalar("SELECT replay_retention_days FROM test_automation_policy")
+                    .fetch_one(db)
+                    .await?;
+            Ok(AuthorityLimits {
+                replay_retention_days: u32::try_from(replay_retention_days).unwrap(),
+                ..AuthorityLimits::default()
+            })
+        })
+    }
+
+    fn automation_limits<'a>(
+        &'a self,
+        db: &'a mut PgConnection,
+        _: WorkspaceScope,
+    ) -> AuthorityFuture<'a, AutomationLimits> {
+        Box::pin(async move {
+            let max_active_schedules: i32 =
+                sqlx::query_scalar("SELECT max_active_schedules FROM test_automation_policy")
+                    .fetch_one(db)
+                    .await?;
+            Ok(AutomationLimits {
+                max_active_schedules: Some(u32::try_from(max_active_schedules).unwrap()),
+                ..AutomationLimits::default()
+            })
         })
     }
 }
@@ -135,6 +176,73 @@ async fn issue_pat(f: &Fixture, scope: &str) -> String {
         "organization_id": f.scope.organization_id, "workspaces":[{"workspace_id": f.scope.workspace_id,"scope":scope}]}), Some(&browser)).await,
         StatusCode::CREATED).await;
     result["token"].as_str().unwrap().to_owned()
+}
+
+#[tokio::test]
+async fn schedule_creation_uses_policy_committed_under_organization_lock() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    sqlx::raw_sql(
+        "CREATE TABLE test_automation_policy (max_active_schedules int, replay_retention_days int);
+         INSERT INTO test_automation_policy VALUES (0, 30)",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let (f, _) = server_fixture_with_quota(url, pool, None, StoredAutomationPolicy).await;
+    let fields = definition([target(&f).await.agent_id]);
+    let mut policy = f.pool.begin().await.unwrap();
+    sqlx::query("SELECT id FROM organizations WHERE id = $1 FOR UPDATE")
+        .bind(f.scope.organization_id)
+        .execute(&mut *policy)
+        .await
+        .unwrap();
+    sqlx::query(
+        "UPDATE test_automation_policy SET max_active_schedules = 1, replay_retention_days = 7",
+    )
+    .execute(&mut *policy)
+    .await
+    .unwrap();
+
+    let schedules = Schedules::new(&f.auth);
+    let (created, ()) = tokio::join!(
+        schedules.create(f.scope, human(f.owner), &fields, "policy-switch"),
+        async {
+            // Observe the server connection waiting on this transaction before publishing policy.
+            tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                loop {
+                    let blocked: bool = sqlx::query_scalar(
+                        "SELECT EXISTS (SELECT 1 FROM pg_locks
+                         WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid)))",
+                    )
+                    .fetch_one(&mut *policy)
+                    .await
+                    .unwrap();
+                    if blocked {
+                        break;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                }
+            })
+            .await
+            .expect("schedule creation must wait for the Organization lock");
+            policy.commit().await.unwrap();
+        },
+    );
+    let created = created.expect("the committed policy admits one active schedule");
+    let ttl_seconds: i64 = sqlx::query_scalar(
+        "SELECT extract(epoch FROM expires_at - occurred_at)::bigint FROM workspace_events
+         WHERE (organization_id, workspace_id, resource_id) = ($1, $2, $3)
+           AND event_type = 'schedule.create'",
+    )
+    .bind(f.scope.organization_id)
+    .bind(f.scope.workspace_id)
+    .bind(created.id)
+    .fetch_one(&f.pool)
+    .await
+    .unwrap();
+    assert_eq!(ttl_seconds, Duration::days(7).whole_seconds());
 }
 
 #[tokio::test]
@@ -266,7 +374,10 @@ async fn schedule_revisions_replay_original_result_and_mask_hidden_anchors() {
     };
     assert!(matches!(
         s.create(f.scope, caller, &short, "minimum").await,
-        Err(AutomationError::Calendar(_))
+        Err(AutomationError::QuotaExceeded {
+            metric: "min_schedule_interval_seconds",
+            ..
+        })
     ));
     let (a, b) = tokio::join!(
         s.create(f.scope, caller, &fields, "create"),
@@ -596,7 +707,7 @@ struct Legacy {
     card: Uuid,
 }
 
-async fn seed_pre_automation(pool: &PgPool) -> Legacy {
+async fn seed_dispatch_fixture(pool: &PgPool) -> Legacy {
     let [owner, machine, agent, board, column, card] = [(); 6].map(|()| Uuid::new_v4());
     let mut tx = pool.begin().await.unwrap();
     sqlx::query("INSERT INTO accounts (id,display_name) VALUES ($1,'Owner')")
@@ -605,7 +716,7 @@ async fn seed_pre_automation(pool: &PgPool) -> Legacy {
         .await
         .unwrap();
     let org = Authority::new(TenancyMode::SingleOrganization)
-        .bootstrap_single(&mut tx, owner, "Upgrade fixture")
+        .bootstrap_single(&mut tx, owner, "Dispatch fixture")
         .await
         .unwrap();
     let scope = WorkspaceScope {
@@ -660,9 +771,9 @@ fn constraint(error: &sqlx::Error, name: &str) {
 #[tokio::test]
 #[expect(
     clippy::too_many_lines,
-    reason = "the old rows and new constraints must be checked in the same forward-upgraded database"
+    reason = "work, attention, and automation rows must exercise the same baseline delivery constraints"
 )]
-async fn pg17_upgrade_preserves_deliveries_and_fences_automation_shape() {
+async fn pg17_baseline_preserves_delivery_kinds_and_fences_automation_shape() {
     let Some((_db, _, pool)) = common::postgres_empty().await else {
         return;
     };
@@ -671,12 +782,8 @@ async fn pg17_upgrade_preserves_deliveries_and_fences_automation_shape() {
         .await
         .unwrap();
     assert!(version.starts_with("17"), "{version}");
-    Migrator::with_migrations(CORE_MIGRATOR.iter().take(8).cloned().collect::<Vec<_>>())
-        .run(&pool)
-        .await
-        .unwrap();
-    let old = seed_pre_automation(&pool).await;
     CORE_MIGRATOR.run(&pool).await.unwrap();
+    let old = seed_dispatch_fixture(&pool).await;
     let kinds: Vec<(String, String)> =
         sqlx::query_as("SELECT purpose,input_kind FROM deliveries ORDER BY purpose")
             .fetch_all(&pool)

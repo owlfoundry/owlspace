@@ -8,9 +8,9 @@ use uuid::Uuid;
 use crate::{BrowserWsHint, fleet::DeliveryPurpose};
 
 /// Public socket upgrade route for the Browser adapter.
-pub const BROWSER_WS_PATH: &str = "/api/browser/v1/ws";
+pub const BROWSER_WS_PATH: &str = "/api/browser/ws";
 /// Public socket upgrade route for the Machine adapter.
-pub const MACHINE_WS_PATH: &str = "/api/machine/v1/ws";
+pub const MACHINE_WS_PATH: &str = "/api/machine/ws";
 
 /// Machine upgrade response header naming the assigned carrier epoch.
 pub const MACHINE_CARRIER_EPOCH_HEADER: &str = "x-owlspace-carrier-epoch";
@@ -181,7 +181,7 @@ pub struct GatewayUnavailable {
     pub reason: GatewayUnavailableReason,
 }
 
-#[utoipa::path(get, path = "/api/machine/v1/ws", tag = "fleet",
+#[utoipa::path(get, path = "/api/machine/ws", tag = "fleet",
     params(("workspace_id" = Uuid, Query), ("generation" = Uuid, Query)), security(("machine_bearer" = [])),
     responses((status = 101, description = "Machine socket with the assigned carrier epoch",
         headers(("X-OwlSpace-Carrier-Epoch" = i64, description = "Use this epoch for delivery requests on this carrier"))),
@@ -190,7 +190,7 @@ pub struct GatewayUnavailable {
 #[allow(dead_code)]
 pub(crate) fn machine_socket() {}
 
-#[utoipa::path(post, path = "/internal/v1/ws/auth", tag = "internal",
+#[utoipa::path(post, path = "/internal/ws/auth", tag = "internal",
     request_body = WsAuthRequest, security(("internal_bearer" = [])),
     responses((status = 200, body = WsCarrier, description = "Pending carrier reserved"),
         (status = 401, description = "Invalid internal or client credentials"),
@@ -199,7 +199,7 @@ pub(crate) fn machine_socket() {}
 #[allow(dead_code)] // OpenAPI metadata entrypoint.
 pub(crate) fn auth() {}
 
-#[utoipa::path(post, path = "/internal/v1/ws/event", tag = "internal",
+#[utoipa::path(post, path = "/internal/ws/event", tag = "internal",
     request_body = WsEventRequest, security(("internal_bearer" = [])),
     responses((status = 204, description = "Event accepted"),
         (status = 401, description = "Invalid internal credentials"),
@@ -209,7 +209,7 @@ pub(crate) fn auth() {}
 #[allow(dead_code)] // OpenAPI metadata entrypoint.
 pub(crate) fn event() {}
 
-#[utoipa::path(post, path = "/internal/v1/ws/push", tag = "internal",
+#[utoipa::path(post, path = "/internal/ws/push", tag = "internal",
     request_body = GatewayPushRequest, security(("internal_bearer" = [])),
     responses((status = 200, body = GatewayPushResponse, description = "Frame delivered"),
         (status = 400, description = "Invalid push address or hint"),
@@ -219,7 +219,7 @@ pub(crate) fn event() {}
 #[allow(dead_code)] // OpenAPI metadata entrypoint.
 pub(crate) fn push() {}
 
-#[utoipa::path(post, path = "/internal/v1/ws/kick", tag = "internal",
+#[utoipa::path(post, path = "/internal/ws/kick", tag = "internal",
     request_body = WsCarrier, security(("internal_bearer" = [])),
     responses((status = 200, body = GatewayPushResponse, description = "Carrier kicked or already closed"),
         (status = 401, description = "Invalid internal credentials")))]

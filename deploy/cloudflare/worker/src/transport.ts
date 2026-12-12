@@ -36,19 +36,19 @@ export function createInternalCoreClient(options: CoreClientOptions) {
   });
   return {
     tick(body: components["schemas"]["InternalTickRequest"] = {}) {
-      return client.POST("/internal/v1/jobs/tick", { body });
+      return client.POST("/internal/jobs/tick", { body });
     },
     maintenance() {
-      return client.POST("/internal/v1/jobs/maintenance");
+      return client.POST("/internal/jobs/maintenance");
     },
     auth(
       body: components["schemas"]["WsAuthRequest"],
       headers: Headers = new Headers(),
     ) {
-      return client.POST("/internal/v1/ws/auth", { body, headers });
+      return client.POST("/internal/ws/auth", { body, headers });
     },
     event(body: components["schemas"]["WsEventRequest"]) {
-      return client.POST("/internal/v1/ws/event", { body, parseAs: "text" });
+      return client.POST("/internal/ws/event", { body, parseAs: "text" });
     },
   };
 }
@@ -84,7 +84,7 @@ export function isMutation(method: string): boolean {
 function requestCore(env: GatewayEnv, request: Request): Promise<Response> {
   const url = new URL(request.url);
   const mcp =
-    url.pathname === "/api/mcp/v1" && request.headers.has("authorization");
+    url.pathname === "/api/mcp" && request.headers.has("authorization");
   const init: RequestInit = {
     redirect: "manual",
     ...(mcp ? { cache: "no-store" } : {}),

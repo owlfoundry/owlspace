@@ -3,7 +3,7 @@ use axum::{http::StatusCode as S, response::Response};
 use super::*;
 use crate::common::auth::{ORIGIN, request};
 
-pub(crate) const MACHINE: &str = "/api/machine/v1";
+pub(crate) const MACHINE: &str = "/api/machine";
 const CURSOR: &str = "x-owlspace-replay-cursor";
 
 #[derive(Clone, Copy)]
@@ -848,72 +848,6 @@ async fn card_creation_and_snapshots_filter_discussion_provenance() {
             assert!(!payload.contains(&forbidden.to_string()));
         }
     }
-}
-
-#[tokio::test]
-async fn rolling_upgrade_workspace_accepts_policy_changes_and_maintenance_backfills_general() {
-    let Some((_db, url, pool)) = common::postgres_migrated().await else {
-        return;
-    };
-    let mut f = fixture(url, pool, None).await;
-    f.scope.workspace_id = Uuid::new_v4();
-    sqlx::query(
-        "INSERT INTO workspaces (organization_id, id, name) VALUES ($1, $2, 'Old Core workspace')",
-    )
-    .bind(f.scope.organization_id)
-    .bind(f.scope.workspace_id)
-    .execute(&f.pool)
-    .await
-    .unwrap();
-    let deleted = Uuid::new_v4();
-    sqlx::query("INSERT INTO workspaces (organization_id, id, name, status) VALUES ($1, $2, 'Deleted workspace', 'deleted')")
-        .bind(f.scope.organization_id)
-        .bind(deleted)
-        .execute(&f.pool)
-        .await
-        .unwrap();
-    let owner = f.owner_browser().await;
-    let who = Credential::Browser(&owner);
-    let root = f.root(BROWSER);
-    let channels = format!("{root}/channels");
-    let policy = format!("{root}/channel-creation-policy");
-    let policies = json!({"public":"admins_only","private":"members_and_admins"});
-    assert_eq!(
-        f.send(who, Method::PATCH, &policy, policies.clone(), S::OK)
-            .await,
-        policies
-    );
-    assert_eq!(
-        f.send(who, Method::GET, &policy, Value::Null, S::OK).await,
-        policies
-    );
-    assert_eq!(
-        f.send(who, Method::GET, &channels, Value::Null, S::OK)
-            .await,
-        json!([])
-    );
-    f.jobs.run_maintenance(None).await.unwrap();
-    let listing = f
-        .send(who, Method::GET, &channels, Value::Null, S::OK)
-        .await;
-    assert_eq!(listing.as_array().unwrap().len(), 1);
-    assert_eq!(listing[0]["name"], "general");
-    assert_eq!(listing[0]["kind"], "public");
-    assert_eq!(listing[0]["is_default"], true);
-    let deleted_channels: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM channels WHERE workspace_id = $1")
-            .bind(deleted)
-            .fetch_one(&f.pool)
-            .await
-            .unwrap();
-    assert_eq!(deleted_channels, 0);
-
-    f.jobs.run_maintenance(None).await.unwrap();
-    assert_eq!(
-        f.send(who, Method::GET, &channels, Value::Null, S::OK)
-            .await,
-        listing
-    );
 }
 
 #[tokio::test]

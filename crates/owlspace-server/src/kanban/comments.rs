@@ -102,6 +102,7 @@ pub struct CommentLink {
     pub target_card_title: String,
     pub target_board_id: Uuid,
     pub target_category: super::Category,
+    pub target_archived: bool,
     pub source: String,
 }
 
@@ -137,15 +138,20 @@ impl Kanban<'_> {
             files
                 .publish_chat_uploads(self.file_caller(caller), scope, &adapter, &operation, &ids)
                 .await?;
-            let committed = adapter
+            let (committed, replay) = adapter
                 .result
                 .into_inner()
                 .map_err(|_| KanbanError::Invalid("comment publication failed"))?
                 .ok_or(KanbanError::Invalid("missing comment publication result"))?;
-            crate::dispatch::ObserverEffects::committed(committed.next_wake_at);
+            replay.committed(scope);
             return Ok(committed);
         }
         let mut tx = self.auth.begin().await?;
+        let replay_ttl = self
+            .auth
+            .authority()
+            .workspace_replay_ttl(&mut tx, scope)
+            .await?;
         let actor = self
             .authorize_mutation(
                 &mut tx,
@@ -157,7 +163,9 @@ impl Kanban<'_> {
                 )),
             )
             .await?;
-        let mut op = self.operation(&mut tx, scope, actor);
+        let mut op = self
+            .operation(&mut tx, scope, actor)
+            .with_replay_ttl(replay_ttl);
         let card = op.card(edit.target.card_id()).await?;
         let request = comment_request(scope, actor, &edit)?;
         if let Some(id) = request.replay(op.tx).await? {
@@ -166,10 +174,10 @@ impl Kanban<'_> {
         let previous = op.check_comment_target(&card, edit.target).await?;
         let can_link = self.can_link(op.tx, scope, caller).await?;
         let prepared = op.store_comment(&card, previous, &edit, can_link).await?;
-        let committed = op.project_comment(self.observer, card, prepared).await?;
+        let (committed, replay) = op.project_comment(self.observer, card, prepared).await?;
         request.record(&mut tx, committed.source_id).await?;
         tx.commit().await?;
-        crate::dispatch::ObserverEffects::committed(committed.next_wake_at);
+        replay.committed(scope);
         Ok(committed)
     }
 
@@ -257,6 +265,11 @@ impl Kanban<'_> {
         attachment: Option<Uuid>,
     ) -> Result<()> {
         let mut tx = self.auth.begin().await?;
+        let replay_ttl = self
+            .auth
+            .authority()
+            .workspace_replay_ttl(&mut tx, scope)
+            .await?;
         let actor = self
             .authorize_write(
                 &mut tx,
@@ -269,7 +282,9 @@ impl Kanban<'_> {
                 false,
             )
             .await?;
-        let mut op = self.operation(&mut tx, scope, actor);
+        let mut op = self
+            .operation(&mut tx, scope, actor)
+            .with_replay_ttl(replay_ttl);
         let card = op.card(card_id).await?;
         let row = op.editable_comment(card_id, comment.id).await?;
         if row.deleted_at.is_some() {
@@ -305,11 +320,13 @@ impl Kanban<'_> {
                 json!({"comment_id": comment.id, "attachments_removed": attachments.len()}),
             )
         };
+        let storage =
+            crate::files::StorageChanges::capture(op.tx, self.auth.authority(), [scope]).await?;
         attachments::remove(op.tx, scope, &attachments, now).await?;
         op.activity(&card, kind, summary).await?;
-        let (recipients, next_wake_at) = op.flush(self.observer).await?;
-        tx.commit().await?;
-        crate::dispatch::ObserverEffects::committed(next_wake_at);
+        let (recipients, replay) = op.flush(self.observer).await?;
+        storage.commit(tx, self.auth.authority()).await?;
+        replay.committed(scope);
         self.auth.inbox_hints(scope, recipients).await;
         if !attachments.is_empty() {
             crate::jobs::record_committed_wake(now);
@@ -440,13 +457,13 @@ pub(crate) async fn comment_link_rows(
     card: Uuid,
 ) -> Result<Vec<CommentLink>> {
     Ok(sqlx::query_as("WITH visible AS (
-            SELECT c.id,c.card_number,c.title,c.board_id,col.category FROM cards c
+            SELECT c.id,c.card_number,c.title,c.board_id,col.category,c.archived_at IS NOT NULL AS archived FROM cards c
             JOIN boards b ON (b.organization_id,b.workspace_id,b.id) = (c.organization_id,c.workspace_id,c.board_id)
             JOIN columns col ON (col.organization_id,col.workspace_id,col.board_id,col.id) = (c.organization_id,c.workspace_id,c.board_id,c.column_id)
-            WHERE (c.organization_id,c.workspace_id) = ($1,$2) AND c.archived_at IS NULL AND b.archived_at IS NULL AND col.archived_at IS NULL
+            WHERE (c.organization_id,c.workspace_id) = ($1,$2) AND b.archived_at IS NULL AND col.archived_at IS NULL
         ) SELECT l.comment_id,src.id AS from_card_id,src.card_number AS from_card_number,src.title AS from_card_title,
             dst.id AS target_card_id,dst.card_number AS target_card_number,dst.title AS target_card_title,
-            dst.board_id AS target_board_id,dst.category AS target_category,l.source
+            dst.board_id AS target_board_id,dst.category AS target_category,dst.archived AS target_archived,l.source
         FROM card_comment_card_links l
         JOIN card_comments cc ON (cc.organization_id,cc.workspace_id,cc.id) = (l.organization_id,l.workspace_id,l.comment_id)
         JOIN visible src ON src.id = l.card_id JOIN visible dst ON dst.id = l.target_card_id
@@ -765,7 +782,7 @@ impl Operation<'_, '_> {
         observer: Option<&dyn super::WorkflowObserver>,
         card: Card,
         prepared: Prepared,
-    ) -> Result<Committed> {
+    ) -> Result<(Committed, crate::events::ReplayEffects)> {
         let operation = if prepared.is_create {
             "commented"
         } else {
@@ -810,10 +827,10 @@ impl Operation<'_, '_> {
         }
         let scope = self.scope;
         let source = self.source;
-        let (hints, next_wake_at) = self.flush(observer).await?;
+        let (hints, replay) = self.flush(observer).await?;
         let mut result = committed(scope, prepared.id, prepared.revision, source, hints);
-        result.next_wake_at = next_wake_at;
-        Ok(result)
+        result.next_wake_at = replay.next_wake_at;
+        Ok((result, replay))
     }
 }
 
@@ -823,7 +840,7 @@ struct Owner<'a> {
     mutation: Option<CommentTarget>,
     edit: Option<&'a CommentEdit<'a>>,
     pending: Mutex<Option<(Uuid, Card, Prepared)>>,
-    result: Mutex<Option<Committed>>,
+    result: Mutex<Option<(Committed, crate::events::ReplayEffects)>>,
 }
 
 impl<'a> Owner<'a> {
@@ -991,16 +1008,22 @@ impl ChatOwner for Owner<'_> {
             *self
                 .result
                 .lock()
-                .expect("owner result mutex is not poisoned") = Some(result);
+                .expect("owner result mutex is not poisoned") =
+                Some((result, crate::events::ReplayEffects::default()));
             Ok(true)
         })
     }
 
-    fn finish<'a>(
+    fn uses_workspace_replay(&self) -> bool {
+        true
+    }
+
+    fn finish_with_replay<'a>(
         &'a self,
         tx: &'a mut Transaction<'_, Postgres>,
         scope: WorkspaceScope,
         actor: FileActor,
+        replay_ttl: time::Duration,
     ) -> FileFuture<'a, ()> {
         Box::pin(async move {
             let (source, card, prepared) = self
@@ -1010,7 +1033,10 @@ impl ChatOwner for Owner<'_> {
                 .take()
                 .ok_or(FileError::Invalid("missing comment projection"))?;
             let actor = self.writer(tx, scope, actor).await?;
-            let mut op = self.kanban.operation(tx, scope, actor);
+            let mut op = self
+                .kanban
+                .operation(tx, scope, actor)
+                .with_replay_ttl(replay_ttl);
             op.source = source;
             let result = op
                 .project_comment(self.kanban.observer, card, prepared)
@@ -1041,8 +1067,8 @@ impl ChatOwner for Owner<'_> {
     }
 }
 
-pub(crate) fn file_error(error: KanbanError) -> FileError {
-    match error {
+pub(crate) fn file_error(error: impl Into<KanbanError>) -> FileError {
+    match error.into() {
         KanbanError::Authority(AuthorityError::IdempotencyConflict) => FileError::OperationConflict,
         KanbanError::Authority(error) => FileError::Authority(error),
         KanbanError::Credential(error) => FileError::Auth(error),

@@ -52,8 +52,6 @@ pub struct HealthResponse {
 pub struct ApiCapability {
     /// Stable capability identifier.
     pub id: String,
-    /// Version of the extension API contract.
-    pub api_version: String,
     /// Origin-relative path where the extension API is mounted.
     pub base_path: String,
 }
@@ -114,7 +112,7 @@ pub struct DeploymentCapabilities {
     pub api_capabilities: Vec<ApiCapability>,
 }
 
-/// Browser capability discovery payload (`GET /api/browser/v1/capabilities`).
+/// Browser capability discovery payload (`GET /api/browser/capabilities`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct CapabilitiesResponse {
     /// Neutral deployment capabilities.
@@ -130,7 +128,7 @@ pub struct CapabilitiesResponse {
     pub web_push_vapid_public_key: Option<String>,
 }
 
-/// Machine capability discovery payload (`GET /api/machine/v1/capabilities`).
+/// Machine capability discovery payload (`GET /api/machine/capabilities`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct MachineCapabilitiesResponse {
     /// Neutral deployment capabilities.
@@ -327,7 +325,7 @@ pub struct WorkspaceHumanRoster {
     pub next_cursor: Option<Uuid>,
 }
 
-/// Optional request body for `POST /internal/v1/jobs/tick` and `POST /internal/v1/jobs/maintenance`.
+/// Optional request body for `POST /internal/jobs/tick` and `POST /internal/jobs/maintenance`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct InternalTickRequest {
     /// Per-consumer batch size; defaults to 100 and caps at 1000.
@@ -336,7 +334,7 @@ pub struct InternalTickRequest {
     pub max_batch_size: Option<u32>,
 }
 
-/// Response body for `POST /internal/v1/jobs/tick` and `POST /internal/v1/jobs/maintenance`.
+/// Response body for `POST /internal/jobs/tick` and `POST /internal/jobs/maintenance`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct InternalJobResponse {
     /// Number of items processed during this invocation, including maintenance when applicable.
@@ -357,7 +355,7 @@ mod openapi_paths {
     };
     #[utoipa::path(
         get,
-        path = "/api/browser/v1/organizations/{org}/workspaces/{workspace}/events",
+        path = "/api/browser/organizations/{org}/workspaces/{workspace}/events",
         tag = "browser",
         params(("org" = Uuid, Path, description = "Organization"), ("workspace" = Uuid, Path, description = "Workspace"), ("cursor" = Option<String>, Query), ("since_seq" = Option<u64>, Query), ("limit" = Option<u32>, Query), ("resource_kind" = Option<String>, Query), ("event_type" = Option<String>, Query)),
         security(("browser_session" = [])),
@@ -368,7 +366,7 @@ mod openapi_paths {
 
     #[utoipa::path(
         get,
-        path = "/api/browser/v1/organizations/{org}/workspaces/{workspace}/inbox",
+        path = "/api/browser/organizations/{org}/workspaces/{workspace}/inbox",
         tag = "browser",
         params(("org" = Uuid, Path), ("workspace" = Uuid, Path), ("cursor" = Option<String>, Query), ("done" = Option<bool>, Query), ("category" = Option<NotificationCategory>, Query), ("limit" = Option<u32>, Query)),
         security(("browser_session" = [])),
@@ -379,7 +377,7 @@ mod openapi_paths {
 
     #[utoipa::path(
         get,
-        path = "/api/browser/v1/organizations/{org}/workspaces/{workspace}/inbox/notices",
+        path = "/api/browser/organizations/{org}/workspaces/{workspace}/inbox/notices",
         tag = "browser",
         params(("org" = Uuid, Path), ("workspace" = Uuid, Path), ("anchor_kind" = String, Query), ("anchor_id" = Uuid, Query), ("cursor" = Option<String>, Query), ("done" = Option<bool>, Query), ("category" = Option<NotificationCategory>, Query), ("limit" = Option<u32>, Query)),
         security(("browser_session" = [])),
@@ -390,7 +388,7 @@ mod openapi_paths {
 
     #[utoipa::path(
         post,
-        path = "/api/browser/v1/organizations/{org}/workspaces/{workspace}/inbox/read",
+        path = "/api/browser/organizations/{org}/workspaces/{workspace}/inbox/read",
         tag = "browser",
         params(("org" = Uuid, Path), ("workspace" = Uuid, Path)),
         security(("browser_session" = [], "origin" = [], "csrf" = [])),
@@ -402,7 +400,7 @@ mod openapi_paths {
 
     #[utoipa::path(
         post,
-        path = "/api/browser/v1/organizations/{org}/workspaces/{workspace}/inbox/done",
+        path = "/api/browser/organizations/{org}/workspaces/{workspace}/inbox/done",
         tag = "browser",
         params(("org" = Uuid, Path), ("workspace" = Uuid, Path)),
         security(("browser_session" = [], "origin" = [], "csrf" = [])),
@@ -414,7 +412,7 @@ mod openapi_paths {
 
     #[utoipa::path(
         post,
-        path = "/api/browser/v1/organizations/{org}/workspaces/{workspace}/inbox/reopen",
+        path = "/api/browser/organizations/{org}/workspaces/{workspace}/inbox/reopen",
         tag = "browser",
         params(("org" = Uuid, Path), ("workspace" = Uuid, Path)),
         security(("browser_session" = [], "origin" = [], "csrf" = [])),
@@ -426,7 +424,7 @@ mod openapi_paths {
 
     #[utoipa::path(
         get,
-        path = "/api/browser/v1/notification-preferences",
+        path = "/api/browser/notification-preferences",
         tag = "browser",
         security(("browser_session" = [])),
         responses((status = 200, body = NotificationPreferences), (status = 401), (status = 403))
@@ -435,7 +433,7 @@ mod openapi_paths {
     fn notification_preferences() {}
 
     #[utoipa::path(
-        get, path = "/api/browser/v1/push-subscriptions", tag = "browser",
+        get, path = "/api/browser/push-subscriptions", tag = "browser",
         security(("browser_session" = [])),
         responses((status = 200, body = PushSubscriptionsResponse), (status = 401), (status = 403))
     )]
@@ -443,7 +441,7 @@ mod openapi_paths {
     fn push_subscriptions() {}
 
     #[utoipa::path(
-        put, path = "/api/browser/v1/push-subscriptions", tag = "browser",
+        put, path = "/api/browser/push-subscriptions", tag = "browser",
         security(("browser_session" = [], "origin" = [], "csrf" = [])), request_body = PushSubscriptionRequest,
         responses((status = 200, body = PushSubscriptionReceipt), (status = 400), (status = 401), (status = 403), (status = 404), (status = 409))
     )]
@@ -451,7 +449,7 @@ mod openapi_paths {
     fn put_push_subscription() {}
 
     #[utoipa::path(
-        delete, path = "/api/browser/v1/push-subscriptions", tag = "browser",
+        delete, path = "/api/browser/push-subscriptions", tag = "browser",
         security(("browser_session" = [], "origin" = [], "csrf" = [])), request_body = PushSubscriptionReceipt,
         responses((status = 204), (status = 401), (status = 403))
     )]
@@ -460,7 +458,7 @@ mod openapi_paths {
 
     #[utoipa::path(
         get,
-        path = "/api/browser/v1/organizations/{org}/workspaces/{workspace}/members",
+        path = "/api/browser/organizations/{org}/workspaces/{workspace}/members",
         tag = "browser",
         params(("org" = Uuid, Path), ("workspace" = Uuid, Path), ("limit" = Option<u32>, Query), ("cursor" = Option<Uuid>, Query)),
         security(("browser_session" = [])),
@@ -471,7 +469,7 @@ mod openapi_paths {
 
     #[utoipa::path(
         patch,
-        path = "/api/browser/v1/notification-preferences",
+        path = "/api/browser/notification-preferences",
         tag = "browser",
         security(("browser_session" = [], "origin" = [], "csrf" = [])),
         request_body = NotificationPreferencesPatch,
@@ -493,7 +491,7 @@ mod openapi_paths {
 
     #[utoipa::path(
         get,
-        path = "/api/browser/v1/capabilities",
+        path = "/api/browser/capabilities",
         tag = "browser",
         responses(
             (status = 200, description = "Deployment capabilities", body = CapabilitiesResponse)
@@ -504,7 +502,7 @@ mod openapi_paths {
 
     #[utoipa::path(
         get,
-        path = "/api/machine/v1/capabilities",
+        path = "/api/machine/capabilities",
         tag = "machine",
         responses(
             (status = 200, description = "Deployment capabilities", body = MachineCapabilitiesResponse)
@@ -515,7 +513,7 @@ mod openapi_paths {
 
     #[utoipa::path(
         post,
-        path = "/internal/v1/jobs/tick",
+        path = "/internal/jobs/tick",
         tag = "internal",
         request_body = Option<InternalTickRequest>,
         security(("internal_bearer" = [])),
@@ -532,7 +530,7 @@ mod openapi_paths {
 
     #[utoipa::path(
         post,
-        path = "/internal/v1/jobs/maintenance",
+        path = "/internal/jobs/maintenance",
         tag = "internal",
         request_body = Option<InternalTickRequest>,
         security(("internal_bearer" = [])),
@@ -608,12 +606,12 @@ mod openapi_paths {
         files_openapi::get_organization_usage,
         files_openapi::get_local_space_file_download,
     ),
-    nest((path = "/api/browser/v1/organizations/{org}/workspaces/{workspace}", api = files_openapi::browser::WorkspaceFiles),
-        (path = "/api/browser/v1/organizations/{org}/workspaces/{workspace}", api = kanban_openapi::browser::WorkspaceKanban),
-        (path = "/api/browser/v1/organizations/{org}/workspaces/{workspace}", api = channels_openapi::browser::WorkspaceChannels),
-        (path = "/api/browser/v1/organizations/{org}/workspaces/{workspace}", api = dispatch_openapi::browser::WorkspaceDispatch),
-        (path = "/api/browser/v1/organizations/{org}/workspaces/{workspace}", api = automation_openapi::browser::WorkspaceAutomation),
-        (path = "/api/browser/v1/organizations/{org}/workspaces/{workspace}", api = webhooks_openapi::workspace::WorkspaceWebhooks)),
+    nest((path = "/api/browser/organizations/{org}/workspaces/{workspace}", api = files_openapi::browser::WorkspaceFiles),
+        (path = "/api/browser/organizations/{org}/workspaces/{workspace}", api = kanban_openapi::browser::WorkspaceKanban),
+        (path = "/api/browser/organizations/{org}/workspaces/{workspace}", api = channels_openapi::browser::WorkspaceChannels),
+        (path = "/api/browser/organizations/{org}/workspaces/{workspace}", api = dispatch_openapi::browser::WorkspaceDispatch),
+        (path = "/api/browser/organizations/{org}/workspaces/{workspace}", api = automation_openapi::browser::WorkspaceAutomation),
+        (path = "/api/browser/organizations/{org}/workspaces/{workspace}", api = webhooks_openapi::workspace::WorkspaceWebhooks)),
     modifiers(&BrowserProofSchemes),
     components(schemas(
         channels::ChannelMemberKind,
@@ -655,11 +653,11 @@ pub struct BrowserOpenApi;
         fleet_openapi::publish_directories,
         fleet_openapi::agent_workspace_instructions,
     ),
-    nest((path = "/api/machine/v1/organizations/{org}/workspaces/{workspace}", api = files_openapi::machine::WorkspaceFiles),
-        (path = "/api/machine/v1/organizations/{org}/workspaces/{workspace}", api = kanban_openapi::machine::WorkspaceKanban),
-        (path = "/api/machine/v1/organizations/{org}/workspaces/{workspace}", api = channels_openapi::machine::WorkspaceChannels),
-        (path = "/api/machine/v1/organizations/{org}/workspaces/{workspace}", api = dispatch_openapi::machine::WorkspaceDispatch),
-        (path = "/api/machine/v1/organizations/{org}/workspaces/{workspace}", api = automation_openapi::machine::WorkspaceAutomation)),
+    nest((path = "/api/machine/organizations/{org}/workspaces/{workspace}", api = files_openapi::machine::WorkspaceFiles),
+        (path = "/api/machine/organizations/{org}/workspaces/{workspace}", api = kanban_openapi::machine::WorkspaceKanban),
+        (path = "/api/machine/organizations/{org}/workspaces/{workspace}", api = channels_openapi::machine::WorkspaceChannels),
+        (path = "/api/machine/organizations/{org}/workspaces/{workspace}", api = dispatch_openapi::machine::WorkspaceDispatch),
+        (path = "/api/machine/organizations/{org}/workspaces/{workspace}", api = automation_openapi::machine::WorkspaceAutomation)),
     modifiers(&FleetBearerSchemes),
     components(schemas(
         TenancyMode,
@@ -784,7 +782,7 @@ mod tests {
         let doc = browser_openapi_json();
         assert_eq!(doc["x-owlspace-plane"], "browser");
         let paths = doc["paths"].as_object().expect("paths object");
-        assert!(paths.contains_key("/api/browser/v1/capabilities"));
+        assert!(paths.contains_key("/api/browser/capabilities"));
         assert!(paths.keys().all(|path| !path.starts_with("/internal/")));
         assert!(paths.keys().all(|path| !path.starts_with("/api/machine/")));
 
@@ -800,25 +798,21 @@ mod tests {
         assert_eq!(doc, machine_openapi_json());
         assert_eq!(doc["x-owlspace-plane"], "machine");
         let paths = doc["paths"].as_object().expect("paths object");
-        assert!(
-            paths
-                .keys()
-                .all(|path| path.starts_with("/api/machine/v1/"))
-        );
+        assert!(paths.keys().all(|path| path.starts_with("/api/machine/")));
         assert_eq!(
-            paths["/api/machine/v1/bindings"]["get"]["security"][0],
+            paths["/api/machine/bindings"]["get"]["security"][0],
             serde_json::json!({"machine_bearer": []})
         );
         assert!(
-            paths["/api/machine/v1/organizations/{org}/workspaces/{workspace}/instructions"]["get"]
+            paths["/api/machine/organizations/{org}/workspaces/{workspace}/instructions"]["get"]
                 ["security"]
                 .as_array()
                 .unwrap()
                 .iter()
                 .all(|option| option.get("machine_bearer").is_none())
         );
-        assert!(paths.contains_key("/api/machine/v1/capabilities"));
-        assert!(paths.contains_key("/api/machine/v1/pat-exchange"));
+        assert!(paths.contains_key("/api/machine/capabilities"));
+        assert!(paths.contains_key("/api/machine/pat-exchange"));
         assert_eq!(
             doc["components"]["schemas"]["PatExchange"]["additionalProperties"],
             false
@@ -837,7 +831,7 @@ mod tests {
     fn file_contract_keeps_cookieless_download_and_replay_in_their_own_surfaces() {
         let browser = browser_openapi_json();
         let browser_paths = &browser["paths"];
-        let browser_root = "/api/browser/v1/organizations/{org}/workspaces/{workspace}";
+        let browser_root = "/api/browser/organizations/{org}/workspaces/{workspace}";
         assert_eq!(
             browser_paths["/downloads/{token}"]["get"]["security"],
             serde_json::json!([{}])
@@ -847,7 +841,7 @@ mod tests {
 
         let machine = machine_openapi_json();
         let machine_paths = &machine["paths"];
-        let machine_root = "/api/machine/v1/organizations/{org}/workspaces/{workspace}";
+        let machine_root = "/api/machine/organizations/{org}/workspaces/{workspace}";
         let listing = &machine_paths[format!("{machine_root}/space-files")]["get"];
         assert_eq!(
             listing["security"],
@@ -865,8 +859,8 @@ mod tests {
     fn kanban_contract_separates_browser_and_agent_operations() {
         let browser = browser_openapi_json();
         let machine = machine_openapi_json();
-        let b = "/api/browser/v1/organizations/{org}/workspaces/{workspace}";
-        let m = "/api/machine/v1/organizations/{org}/workspaces/{workspace}";
+        let b = "/api/browser/organizations/{org}/workspaces/{workspace}";
+        let m = "/api/machine/organizations/{org}/workspaces/{workspace}";
         let path = "/cards/{card}";
         let browser_card = &browser["paths"][format!("{b}{path}")];
         let machine_card = &machine["paths"][format!("{m}{path}")];
@@ -907,8 +901,7 @@ mod tests {
             ("machine", machine_openapi_json()),
         ] {
             let browser = surface == "browser";
-            let prefix =
-                format!("/api/{surface}/v1/organizations/{{org}}/workspaces/{{workspace}}");
+            let prefix = format!("/api/{surface}/organizations/{{org}}/workspaces/{{workspace}}");
             for path in ["/cards", "/boards/{board}/cards"] {
                 let get = &doc["paths"][format!("{prefix}{path}")]["get"];
                 let params = get["parameters"].as_array().unwrap();
@@ -959,8 +952,7 @@ mod tests {
             ("browser", browser_openapi_json()),
             ("machine", machine_openapi_json()),
         ] {
-            let prefix =
-                format!("/api/{surface}/v1/organizations/{{org}}/workspaces/{{workspace}}");
+            let prefix = format!("/api/{surface}/organizations/{{org}}/workspaces/{{workspace}}");
             for (method, path) in [
                 ("post", "/cards/{card}/comments"),
                 ("patch", "/cards/{card}/comments/{comment}"),
@@ -987,8 +979,8 @@ mod tests {
     fn channel_contract_separates_credentials_cursors_and_conflict_schemas() {
         let browser = browser_openapi_json();
         let machine = machine_openapi_json();
-        let b = "/api/browser/v1/organizations/{org}/workspaces/{workspace}";
-        let m = "/api/machine/v1/organizations/{org}/workspaces/{workspace}";
+        let b = "/api/browser/organizations/{org}/workspaces/{workspace}";
+        let m = "/api/machine/organizations/{org}/workspaces/{workspace}";
         let timeline = "/channels/{channel}/messages";
         let browser_timeline = &browser["paths"][format!("{b}{timeline}")];
         let machine_timeline = &machine["paths"][format!("{m}{timeline}")];
@@ -1041,7 +1033,7 @@ mod tests {
         assert_eq!(doc["x-owlspace-plane"], "webhook");
         let paths = doc["paths"].as_object().expect("paths object");
         assert_eq!(paths.len(), 1);
-        assert!(paths.contains_key("/api/webhooks/owlauth/v1"));
+        assert!(paths.contains_key("/api/webhooks/owlauth"));
     }
 
     #[test]
@@ -1049,7 +1041,7 @@ mod tests {
         let doc = internal_openapi_json();
         assert_eq!(doc["x-owlspace-plane"], "internal");
         let paths = doc["paths"].as_object().expect("paths object");
-        for path in ["/internal/v1/jobs/tick", "/internal/v1/jobs/maintenance"] {
+        for path in ["/internal/jobs/tick", "/internal/jobs/maintenance"] {
             let route = &paths[path]["post"];
             assert_eq!(
                 route["security"],
@@ -1072,7 +1064,7 @@ mod tests {
             .unwrap(),
             serde_json::json!({ "processed": 0, "next_wake_at": null })
         );
-        assert!(paths.contains_key("/internal/v1/ws/push"));
+        assert!(paths.contains_key("/internal/ws/push"));
         assert!(paths.keys().all(|path| !path.starts_with("/api/browser/")));
     }
 }

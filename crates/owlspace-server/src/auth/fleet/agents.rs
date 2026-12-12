@@ -5,12 +5,15 @@ use sqlx::{PgConnection, Postgres, Transaction};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
-use super::{Machine, MachineKindExt, attached, bump_bindings, check_text, denied, lock_machine};
+use super::{
+    FleetEffects, Machine, MachineKindExt, attached, bump_bindings, check_text, denied,
+    load_machine, lock_machine,
+};
 use crate::{
     auth::{AuthError, AuthService, Result, Secret, StepUpProof, VerifiedSession, matches_digest},
     authority::{
-        AuthorityError, DispatchAction, HumanCaller, InviteScope, OrgRole, StepUp, WorkspaceAction,
-        WorkspaceScope, lock_accounts, lock_workspace,
+        AuthorityError, DispatchAction, FleetAddition, HumanCaller, InviteScope, OrgRole, StepUp,
+        WorkspaceAction, WorkspaceScope, lock_accounts, lock_workspace,
         records::{AuditOutcome, audit},
     },
 };
@@ -74,14 +77,19 @@ impl AuthService {
         tx: &mut Transaction<'_, Postgres>,
         caller: HumanCaller,
         input: &ManagedAgentRegistration,
-    ) -> Result<AgentCredentialIssued> {
+    ) -> Result<(AgentCredentialIssued, FleetEffects)> {
         fresh(caller)?;
         lock_accounts(tx, &[caller.account_id]).await?;
         self.authority
             .lock_org(tx, input.scope.organization_id)
             .await?;
-        self.register_agent(tx, caller, input, MachineKind::ManagedService)
-            .await
+        let credential = self
+            .register_agent(tx, caller, input, MachineKind::ManagedService)
+            .await?;
+        Ok((
+            credential,
+            FleetEffects::new(None, Some(agent_delta(input.scope, 1))),
+        ))
     }
 
     pub(super) async fn issue_agent(
@@ -108,14 +116,27 @@ impl AuthService {
             agent,
             delivery_purposes: LOCAL_PURPOSES.to_vec(),
         };
-        let credential = self
+        let credential = match self
             .register_agent(&mut tx, caller, &input, MachineKind::LocalDaemon)
-            .await?;
+            .await
+        {
+            Ok(credential) => credential,
+            Err(error) => {
+                return Err(self
+                    .rollback_authority_error(tx, Some(scope.workspace_id), error)
+                    .await);
+            }
+        };
         self.recheck_caller(&mut tx, session, Some(proof)).await?;
         tx.commit().await?;
+        self.publish_usage(agent_delta(scope, 1)).await;
         Ok(credential)
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Keep Agent admission, credential issuance, and audit together"
+    )]
     async fn register_agent(
         &self,
         tx: &mut Transaction<'_, Postgres>,
@@ -146,28 +167,50 @@ impl AuthService {
             .collect();
         permissions.sort_unstable();
         permissions.dedup();
-        let actor = self
-            .lock_write_workspace(tx, caller, scope, WorkspaceAction::Write)
-            .await?;
-        if actor.organization_role < OrgRole::Member {
-            return Err(denied());
-        }
-        let machine = lock_machine(
-            tx,
-            Machine {
-                organization_id: scope.organization_id,
-                id: input.machine_id,
-            },
-        )
-        .await?;
-        if machine.owner_account_id != caller.account_id || machine.kind != kind.as_str() {
-            return Err(denied());
-        }
-        attached(tx, scope, input.machine_id).await?;
         let id = input.agent.agent_id;
         if id.is_nil() {
             return Err(AuthError::Invalid);
         }
+        let authorizer = self.authority.authorizer();
+        if authorizer
+            .workspace(tx, caller, scope, WorkspaceAction::Write)
+            .await?
+            .organization_role
+            < OrgRole::Member
+        {
+            return Err(denied());
+        }
+        let key = Machine {
+            organization_id: scope.organization_id,
+            id: input.machine_id,
+        };
+        let machine = load_machine(tx, key, false).await?;
+        if machine.owner_account_id != caller.account_id || machine.kind != kind.as_str() {
+            return Err(denied());
+        }
+        attached(tx, scope, input.machine_id).await?;
+        let existing: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM agents WHERE (organization_id, workspace_id, id) = ($1, $2, $3))")
+            .bind(scope.organization_id).bind(scope.workspace_id).bind(id).fetch_one(&mut **tx).await?;
+        if existing {
+            return Err(AuthError::Conflict);
+        }
+        self.authority
+            .check_fleet_addition(
+                tx,
+                scope.organization_id,
+                FleetAddition::Agent {
+                    workspace_id: scope.workspace_id,
+                    agent_id: id,
+                    kind,
+                },
+            )
+            .await?;
+        lock_workspace(tx, scope).await?;
+        let actor = authorizer
+            .workspace(tx, caller, scope, WorkspaceAction::Write)
+            .await?;
+        lock_machine(tx, key).await?;
+        attached(tx, scope, input.machine_id).await?;
         let secret = Secret::mint()?;
         let inserted = sqlx::query("INSERT INTO agents (organization_id, workspace_id, machine_id, id, owner_account_id, name, delivery_purposes, permissions)
             VALUES ($1, $2, $3, $4, $5, $6, $7, $8) ON CONFLICT (organization_id, workspace_id, id) DO NOTHING")
@@ -254,26 +297,86 @@ impl AuthService {
     ) -> Result<Option<OffsetDateTime>> {
         let mut tx = self.begin().await?;
         let (caller, role) = self.fleet_session(&mut tx, session, None, machine).await?;
-        lock_workspace(&mut tx, scope).await?;
+        let wake = self
+            .retire_agent_in(
+                &mut tx, caller, role, scope, machine.id, agent_id, remove, false,
+            )
+            .await?;
+        tx.commit().await?;
+        if remove {
+            self.publish_usage(agent_delta(scope, -1)).await;
+        }
+        Ok(wake)
+    }
+
+    /// Remove a managed Agent and revoke its credentials under the wrapper's transaction.
+    /// Publish the optional scheduler wake only after commit.
+    ///
+    /// # Errors
+    /// Rejects stale human authority, a non-managed Machine, or a missing Agent.
+    pub async fn disable_agent(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        caller: HumanCaller,
+        scope: WorkspaceScope,
+        machine_id: Uuid,
+        agent_id: Uuid,
+    ) -> Result<FleetEffects> {
+        fresh(caller)?;
+        lock_accounts(tx, &[caller.account_id]).await?;
+        self.authority.lock_org(tx, scope.organization_id).await?;
+        let role = self
+            .fleet_role(
+                tx,
+                caller,
+                scope.organization_id,
+                crate::authority::OrgAction::Discover,
+            )
+            .await?;
+        let wake = self
+            .retire_agent_in(tx, caller, role, scope, machine_id, agent_id, true, true)
+            .await?;
+        Ok(FleetEffects::new(wake, Some(agent_delta(scope, -1))))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn retire_agent_in(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        caller: HumanCaller,
+        role: OrgRole,
+        scope: WorkspaceScope,
+        machine_id: Uuid,
+        agent_id: Uuid,
+        remove: bool,
+        managed_only: bool,
+    ) -> Result<Option<OffsetDateTime>> {
+        let machine = Machine {
+            organization_id: scope.organization_id,
+            id: machine_id,
+        };
+        lock_workspace(tx, scope).await?;
         let actor = self
             .authority
             .authorizer()
-            .workspace(&mut tx, caller, scope, WorkspaceAction::FleetCleanup)
+            .workspace(tx, caller, scope, WorkspaceAction::FleetCleanup)
             .await?;
-        self.lock_owned_machine(&mut tx, machine, caller, role)
-            .await?;
-        let active = live_agent_with_credential(&mut tx, scope, machine.id, agent_id).await?;
+        let row = self.lock_owned_machine(tx, machine, caller, role).await?;
+        if managed_only && row.kind != MachineKind::ManagedService.as_str() {
+            return Err(denied());
+        }
+        let active = live_agent_with_credential(tx, scope, machine.id, agent_id).await?;
         if active {
-            crate::authority::revoke_agents(&mut tx, scope, &[agent_id]).await?;
+            crate::authority::revoke_agents(tx, scope, &[agent_id]).await?;
         }
         let mut wake = active.then(OffsetDateTime::now_utc);
         if remove {
-            crate::authority::mark_agents_removed(&mut tx, scope, &[agent_id]).await?;
+            crate::authority::mark_agents_removed(tx, scope, &[agent_id]).await?;
             if sqlx::query("UPDATE workspace_machines SET default_agent_id = NULL
                WHERE (organization_id, workspace_id, machine_id, default_agent_id) = ($1, $2, $3, $4)")
                 .bind(scope.organization_id).bind(scope.workspace_id).bind(machine.id).bind(agent_id)
-                .execute(&mut *tx).await?.rows_affected() != 0 {
-                wake = Some(bump_bindings(&mut tx, machine).await?);
+                .execute(&mut **tx).await?.rows_affected() != 0 {
+                wake = Some(bump_bindings(tx, machine).await?);
             }
         }
         if active || remove {
@@ -283,7 +386,7 @@ impl AuthService {
                 "agent.credential.revoke"
             };
             audit(
-                &mut tx,
+                tx,
                 InviteScope::Workspace(scope),
                 actor,
                 agent_id,
@@ -291,7 +394,6 @@ impl AuthService {
             )
             .await?;
         }
-        tx.commit().await?;
         Ok(wake)
     }
 
@@ -487,6 +589,15 @@ impl AuthService {
             machine_id: row.machine_id,
             owner_account_id: row.owner_account_id,
         })
+    }
+}
+
+pub(super) fn agent_delta(scope: WorkspaceScope, delta: i64) -> crate::UsageEvent {
+    crate::UsageEvent::ResourceDelta {
+        organization_id: scope.organization_id,
+        workspace_id: Some(scope.workspace_id),
+        resource: crate::UsageResource::Agent,
+        delta,
     }
 }
 

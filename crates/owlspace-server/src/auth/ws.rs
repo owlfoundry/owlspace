@@ -41,8 +41,8 @@ pub(crate) fn routes(
 ) -> Router {
     private_routes(
         Router::new()
-            .route("/internal/v1/ws/auth", post(reserve))
-            .route("/internal/v1/ws/event", post(event))
+            .route("/internal/ws/auth", post(reserve))
+            .route("/internal/ws/event", post(event))
             .with_state(CoreWs {
                 auth,
                 gateway_url,

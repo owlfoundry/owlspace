@@ -11,7 +11,7 @@ use owlspace_server::{
 };
 use owlspace_types::TenancyMode;
 use serde_json::json;
-use sqlx::{AssertSqlSafe, PgConnection, migrate::Migrator};
+use sqlx::{AssertSqlSafe, PgConnection};
 use time::OffsetDateTime;
 
 use super::{
@@ -881,67 +881,6 @@ async fn bare_card(
     ) INSERT INTO cards (organization_id,workspace_id,board_id,column_id,id,title,card_number,position,updated_at)
       SELECT $1,$2,$3,k.id,gen_random_uuid(),'Imported Card',$4,0,'2026-02-01 00:00:00+00' FROM k RETURNING id")
         .bind(scope.organization_id).bind(scope.workspace_id).bind(board).bind(number).bind(category).fetch_one(db).await.unwrap()
-}
-
-#[tokio::test]
-async fn card_organization_upgrade_backfills_latest_terminal_entry_including_archived_cards() {
-    let Some((_db, _url, pool)) = common::postgres_empty().await else {
-        return;
-    };
-    let previous = Migrator::with_migrations(
-        CORE_MIGRATOR
-            .iter()
-            .filter(|step| step.version <= 20_261_210_030_000)
-            .cloned()
-            .collect::<Vec<_>>(),
-    );
-    previous.run(&pool).await.unwrap();
-    let owner: Uuid = sqlx::query_scalar(
-        "INSERT INTO accounts(id,display_name) VALUES(gen_random_uuid(),'Owner') RETURNING id",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    let scope = another_organization(&pool, owner).await;
-    let mut db = pool.acquire().await.unwrap();
-    let board = bare_board(&mut db, scope).await;
-    let done = bare_card(&mut db, scope, board, 1, Category::Done).await;
-    let cancelled = bare_card(&mut db, scope, board, 2, Category::Cancelled).await;
-    let backlog = bare_card(&mut db, scope, board, 3, Category::Backlog).await;
-    sqlx::query("UPDATE cards SET archived_at=clock_timestamp(),revision=9 WHERE id IN ($1,$2)")
-        .bind(done)
-        .bind(cancelled)
-        .execute(&mut *db)
-        .await
-        .unwrap();
-    let newest = OffsetDateTime::from_unix_timestamp(1_760_000_000).unwrap();
-    for (card, from, to, revision, shift) in [
-        (done, "active", "done", 3, 600),
-        (done, "done", "backlog", 4, 100),
-        (done, "review", "done", 6, 0),
-        (done, "done", "done", 8, 900),
-        (backlog, "active", "done", 3, 0),
-    ] {
-        sqlx::query("INSERT INTO card_activity (organization_id,workspace_id,card_id,id,actor_account_id,principal_kind,card_revision,operation,summary,created_at)
-            VALUES ($1,$2,$3,gen_random_uuid(),$4,'member',$5,'moved',$6,$7)")
-            .bind(scope.organization_id).bind(scope.workspace_id).bind(card).bind(owner).bind(revision)
-            .bind(json!({"location":{"from":{"category":from},"to":{"category":to}}}))
-            .bind(newest + time::Duration::seconds(shift)).execute(&mut *db).await.unwrap();
-    }
-    drop(db);
-    CORE_MIGRATOR.run(&pool).await.unwrap();
-    let completions: Vec<Option<OffsetDateTime>> =
-        sqlx::query_scalar("SELECT completed_at FROM cards WHERE board_id=$1 ORDER BY card_number")
-            .bind(board)
-            .fetch_all(&pool)
-            .await
-            .unwrap();
-    let fallback: OffsetDateTime = sqlx::query_scalar("SELECT updated_at FROM cards WHERE id=$1")
-        .bind(cancelled)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert_eq!(completions, [Some(newest), Some(fallback), None]);
 }
 
 async fn archive_age(pool: &PgPool, card: Uuid, days: i32) -> OffsetDateTime {

@@ -1,6 +1,9 @@
 use utoipa::ToSchema;
 
-use crate::{auth::AuthFailure, files::FileUsageResponse};
+use crate::{
+    auth::AuthFailure,
+    files::{OrganizationUsageResponse, WorkspaceUsageResponse},
+};
 
 #[derive(ToSchema)]
 #[schema(value_type = String, format = Binary)]
@@ -22,7 +25,7 @@ macro_rules! endpoint {
 macro_rules! workspace_paths {
     ([$($read:tt)*], [$($write:tt)*] $(, [$($list_headers:tt)*])?) => {
         use utoipa::OpenApi;
-        use super::{AuthFailure, FileUsageResponse, Payload};
+        use super::{AuthFailure, WorkspaceUsageResponse, Payload};
         use crate::files::{CreateSpaceFileUpload, SpaceFileConflict, SpaceFileDetails, SpaceFileDownload,
             SpaceFilePath, SpaceFileUploadIntent, SpaceFileVersion, SpaceFilesResponse};
 
@@ -75,7 +78,7 @@ macro_rules! workspace_paths {
             request_body (content = inline(Payload), content_type = "application/octet-stream"));
         endpoint!(get_workspace_usage, get "/usage", ($($read)*),
             (("org" = Uuid, Path), ("workspace" = Uuid, Path)),
-            ((status = 200, body = FileUsageResponse), (status = "default", body = AuthFailure)));
+            ((status = 200, body = WorkspaceUsageResponse), (status = "default", body = AuthFailure)));
 
         #[derive(OpenApi)]
         #[openapi(paths(list_space_files, get_space_file_by_path, get_space_file, delete_space_file,
@@ -104,9 +107,9 @@ pub(crate) mod machine {
     );
 }
 
-endpoint!(get_organization_usage, get "/api/browser/v1/organizations/{org}/usage",
+endpoint!(get_organization_usage, get "/api/browser/organizations/{org}/usage",
     (("browser_session" = [])), (("org" = Uuid, Path)),
-    ((status = 200, body = FileUsageResponse), (status = "default", body = AuthFailure)));
+    ((status = 200, body = OrganizationUsageResponse), (status = "default", body = AuthFailure)));
 
 endpoint!(get_local_space_file_download, get "/downloads/{token}", (()),
     (("token" = String, Path, description = "Short-lived GET capability issued by Core")),

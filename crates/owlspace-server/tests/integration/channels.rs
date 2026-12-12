@@ -16,7 +16,7 @@ use axum::{
     routing::post,
 };
 use owlspace_server::{
-    CORE_MIGRATOR, ServerBuilder, ServerConfig, ServerMode,
+    ServerBuilder, ServerConfig, ServerMode,
     auth::{AuthService, ManagedAgentRegistration},
     authority::{DefaultAccess, HumanCaller, StepUp, WorkspaceScope},
     channels::{
@@ -40,7 +40,7 @@ use owlspace_types::fleet::{
     AgentCredentialIssued, AgentPermission, AgentRegistrationRequest, DeliveryPurpose,
 };
 use serde_json::{Value, json};
-use sqlx::{PgPool, Postgres, Transaction, migrate::Migrator};
+use sqlx::{PgPool, Postgres, Transaction};
 use tower::ServiceExt as _;
 use uuid::Uuid;
 
@@ -155,7 +155,7 @@ impl Fixture {
             SELECT organization_id, workspace_id, id, $3 FROM groups WHERE (organization_id, workspace_id) = ($1, $2) AND name = 'default'")
             .bind(self.scope.organization_id).bind(self.scope.workspace_id).bind(machine).execute(&self.pool).await.unwrap();
         let mut tx = self.auth.begin().await.unwrap();
-        let agent = self
+        let (agent, effects) = self
             .auth
             .register_managed_agent(
                 &mut tx,
@@ -174,6 +174,7 @@ impl Fixture {
             .await
             .unwrap();
         tx.commit().await.unwrap();
+        effects.publish(&self.auth).await;
         (machine, agent)
     }
 
@@ -257,31 +258,12 @@ fn mention(account: Uuid) -> Content {
 }
 
 #[tokio::test]
-async fn channel_migration_backfills_existing_workspace_and_preserves_default() {
-    let Some((_db, _url, pool)) = common::postgres_empty().await else {
+async fn workspace_provisions_general_and_preserves_default() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
         return;
     };
-    let prior = Migrator::with_migrations(
-        CORE_MIGRATOR
-            .iter()
-            .filter(|m| m.version <= 20_261_209_150_000)
-            .cloned()
-            .collect(),
-    );
-    prior.run(&pool).await.unwrap();
-    let (org, workspace) = (Uuid::new_v4(), Uuid::new_v4());
-    let mut tx = pool.begin().await.unwrap();
-    sqlx::query("INSERT INTO organizations (id, kind, name, default_workspace_id) VALUES ($1, 'fixed', 'Baseline', $2)")
-        .bind(org).bind(workspace).execute(&mut *tx).await.unwrap();
-    sqlx::query("INSERT INTO workspaces (organization_id, id, name) VALUES ($1, $2, 'Baseline')")
-        .bind(org)
-        .bind(workspace)
-        .execute(&mut *tx)
-        .await
-        .unwrap();
-    tx.commit().await.unwrap();
-    CORE_MIGRATOR.run(&pool).await.unwrap();
-    CORE_MIGRATOR.run(&pool).await.unwrap();
+    let f = fixture(url, pool, None).await;
+    let (pool, workspace) = (f.pool, f.scope.workspace_id);
     let defaults: Vec<(String, String, String)> = sqlx::query_as(
         "SELECT name, kind, posting_policy FROM channels WHERE workspace_id = $1 AND is_default",
     )
@@ -967,7 +949,7 @@ async fn channel_timeline_fences_edits_and_epochs_and_separates_inbox_from_curso
         (2, "channel_message", first.id),
     ] {
         sqlx::query("INSERT INTO workspace_events (organization_id, workspace_id, seq, event_id, event_type,
-            resource_kind, resource_id, actor_kind, payload) VALUES ($1, $2, $3, $4, 'fixture.changed', $5, $6, 'system', '{}')")
+            resource_kind, resource_id, actor_kind, payload, expires_at) VALUES ($1, $2, $3, $4, 'fixture.changed', $5, $6, 'system', '{}', clock_timestamp() + interval '30 days')")
             .bind(f.scope.organization_id).bind(f.scope.workspace_id).bind(seq).bind(Uuid::new_v4())
             .bind(kind).bind(id).execute(&mut *tx).await.unwrap();
     }
@@ -1071,7 +1053,7 @@ async fn channel_hints_target_current_browser_epochs_after_commit() {
     let gateway = format!("http://{}", listener.local_addr().unwrap());
     let (send_push, mut pushes) = tokio::sync::mpsc::unbounded_channel::<Value>();
     let callback = Router::new().route(
-        "/internal/v1/ws/push",
+        "/internal/ws/push",
         post(move |Json(body): Json<Value>| {
             let tx = send_push.clone();
             async move {
@@ -1368,7 +1350,7 @@ impl Fixture {
     async fn agent_usage(&self, token: &str) -> Value {
         let request = Request::builder()
             .uri(format!(
-                "/api/machine/v1/organizations/{}/workspaces/{}/usage",
+                "/api/machine/organizations/{}/workspaces/{}/usage",
                 self.scope.organization_id, self.scope.workspace_id
             ))
             .header(header::AUTHORIZATION, format!("Bearer {token}"))
@@ -1679,7 +1661,9 @@ async fn message_card_links_preserve_provenance_and_recheck_both_endpoints() {
         .history(f.scope, owner, private.id, 0, 10)
         .await
         .unwrap();
-    assert!(history[0].linked_cards.is_empty() && history[0].link_locations.is_empty());
+    assert_eq!(history[0].linked_cards.len(), 1);
+    assert!(history[0].linked_cards[0].archived);
+    assert!(!history[0].link_locations.is_empty());
     assert_eq!(history[0].body, format!("#{}", linked.card_number));
     let public = f.create(f.owner, Kind::Public, "Link test").await;
     let writer = Caller::Agent(&write_only.credential);
@@ -1978,16 +1962,19 @@ async fn chat_message_publication_and_usage_preserve_current_discussion_privacy(
     let (dm_message, dm_file) = f.post_file(member, dm, "DM", b"secret").await;
     let (_, other_agent) = f.agent(vec![AgentPermission::Read]).await;
     assert_eq!(
-        f.agent_usage(&agent.credential).await["chat_files_bytes"],
+        f.agent_usage(&agent.credential).await["chat_files"]["used"],
         6
     );
     assert_eq!(
-        f.agent_usage(&other_agent.credential).await["chat_files_bytes"],
+        f.agent_usage(&other_agent.credential).await["chat_files"]["used"],
         0
     );
-    assert_eq!(f.get(&browser, "/usage").await["chat_files_bytes"], 6);
-    assert_eq!(f.get(&admin_browser, "/usage").await["chat_files_bytes"], 0);
-    assert_eq!(f.org_usage(&admin_browser).await["chat_files_bytes"], 0);
+    assert_eq!(f.get(&browser, "/usage").await["chat_files"]["used"], 6);
+    assert_eq!(
+        f.get(&admin_browser, "/usage").await["chat_files"]["used"],
+        0
+    );
+    assert_eq!(f.org_usage(&admin_browser).await["chat_files"]["used"], 0);
     assert!(
         service
             .list_message_attachments(f.scope, third_party, dm, dm_message)
@@ -2057,7 +2044,7 @@ async fn chat_message_publication_and_usage_preserve_current_discussion_privacy(
     assert_eq!(f.chat_bytes().await, 15);
     assert_eq!(f.notice_count().await, notices_before);
     assert_eq!(
-        f.get(&admin_browser, "/usage").await["chat_files_reserved_bytes"],
+        f.get(&admin_browser, "/usage").await["chat_files"]["reserved"],
         0
     );
     let intent = f
@@ -2119,16 +2106,16 @@ async fn chat_message_publication_and_usage_preserve_current_discussion_privacy(
     let usage = f.get(&browser, "/usage").await;
     assert_eq!(
         (
-            usage["chat_files_bytes"].as_i64(),
-            usage["chat_files_reserved_bytes"].as_i64()
+            usage["chat_files"]["used"].as_i64(),
+            usage["chat_files"]["reserved"].as_i64()
         ),
         (Some(16), Some(3))
     );
     let usage = f.get(&outside_browser, "/usage").await;
     assert_eq!(
         (
-            usage["chat_files_bytes"].as_i64(),
-            usage["chat_files_reserved_bytes"].as_i64()
+            usage["chat_files"]["used"].as_i64(),
+            usage["chat_files"]["reserved"].as_i64()
         ),
         (Some(10), Some(0))
     );
@@ -2138,8 +2125,8 @@ async fn chat_message_publication_and_usage_preserve_current_discussion_privacy(
     ] {
         assert_eq!(
             (
-                usage["chat_files_bytes"].as_i64(),
-                usage["chat_files_reserved_bytes"].as_i64()
+                usage["chat_files"]["used"].as_i64(),
+                usage["chat_files"]["reserved"].as_i64()
             ),
             (Some(15), Some(0))
         );
@@ -2268,7 +2255,7 @@ async fn chat_message_publication_and_usage_preserve_current_discussion_privacy(
             .await,
         Err(ChannelError::File(FileError::NotFound))
     ));
-    assert_eq!(f.get(&browser, "/usage").await["chat_files_bytes"], 4);
+    assert_eq!(f.get(&browser, "/usage").await["chat_files"]["used"], 4);
     let mut deleted_keys = Vec::new();
     for id in [first, second] {
         let (key, deleted, queued) = f.file_state(id).await;
@@ -2395,8 +2382,10 @@ async fn mixed_chat_fifo_and_workspace_retirement_collect_both_owner_types() {
             owlspace_server::authority::WorkspaceLifecycle::Delete,
         )
         .await
+        .unwrap()
+        .commit(tx, f.auth.authority())
+        .await
         .unwrap();
-    tx.commit().await.unwrap();
     assert_eq!(f.chat_bytes().await, 0);
     let mut keys = Vec::new();
     for id in [oldest_comment, oldest_message, live_message, live_comment] {
@@ -2499,4 +2488,144 @@ async fn evicted_attachments_still_fill_the_message_and_comment_caps() {
             ..
         }))
     ));
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn organization_fifo_evicts_hidden_attachments_and_serializes_cross_workspace_uploads() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let root = tempfile::tempdir().unwrap();
+    let left = server_fixture(
+        url,
+        pool,
+        None,
+        Some(PayloadStorage::Local(root.path().into())),
+        FileLimits {
+            chat_files_pool_bytes: 8,
+            max_chat_file_size_bytes: 7,
+            ..FileLimits::default()
+        },
+        "/",
+    )
+    .await;
+    let mut tx = left.auth.begin().await.unwrap();
+    let second = left
+        .auth
+        .authority()
+        .create_workspace(
+            &mut tx,
+            human(left.owner),
+            left.scope.organization_id,
+            "Other workspace",
+            DefaultAccess::Write,
+        )
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let right = Fixture {
+        app: left.app.clone(),
+        pool: left.pool.clone(),
+        auth: left.auth.clone(),
+        jobs: left.jobs.clone(),
+        files: left.files.clone(),
+        scope: second,
+        owner: left.owner,
+    };
+    let (reader, browser) = right.person("cross-fifo@example.test", "member").await;
+    let private = left
+        .create(left.owner, Kind::Private, "Hidden oldest")
+        .await
+        .id;
+    let public = right
+        .create(right.owner, Kind::Public, "Pressure destination")
+        .await
+        .id;
+
+    let files = left.files.as_ref().unwrap();
+    let (message, hidden) = left.post_file(left.owner, private, "hidden", b"held").await;
+    let held = left
+        .reserve_message(left.owner, private, APPEND, "hidden-reservation", b"12345")
+        .await;
+    let denial = right
+        .channels()
+        .create_message_upload_intent(
+            files,
+            right.scope,
+            Caller::Human(human(reader)),
+            MessageUpload {
+                channel_id: public,
+                target: APPEND,
+                idempotency_key: "over-org-capacity",
+                upload: upload(
+                    "over-org-capacity",
+                    b"1234",
+                    "0000000000000000000000000000000000000000000000000000000000000000",
+                ),
+            },
+        )
+        .await;
+    assert!(matches!(
+        denial,
+        Err(ChannelError::File(FileError::Quota {
+            limit: "chat_files_reserved_bytes",
+            current: None,
+            ..
+        }))
+    ));
+    assert!(!left.file_state(hidden).await.1);
+    left.channels()
+        .cancel_message_upload_intent(
+            files,
+            left.scope,
+            Caller::Human(human(left.owner)),
+            private,
+            held,
+        )
+        .await
+        .unwrap();
+    let (_, first) = right
+        .post_file(reader, public, "first-visible", b"part")
+        .await;
+    assert!(!left.file_state(hidden).await.1);
+    let (_, second) = right
+        .post_file(reader, public, "second-visible", b"part")
+        .await;
+    let (key, tombstone, queued) = left.file_state(hidden).await;
+    assert!(tombstone && queued);
+    let gc_workspace: Uuid =
+        sqlx::query_scalar("SELECT workspace_id FROM blob_gc_jobs WHERE storage_key = $1")
+            .bind(key)
+            .fetch_one(&left.pool)
+            .await
+            .unwrap();
+    assert_eq!(gc_workspace, left.scope.workspace_id);
+    assert_eq!(left.chat_bytes().await, 0);
+    assert_eq!(right.chat_bytes().await, 8);
+    assert!(
+        left.channels()
+            .list_message_attachments(left.scope, Caller::Human(human(reader)), private, message)
+            .await
+            .is_err()
+    );
+    assert_eq!(left.get(&browser, "/usage").await["chat_files"]["used"], 0);
+
+    let ((_, a), (_, b)) = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        tokio::join!(
+            left.post_file(left.owner, private, "concurrent-left", b"newa"),
+            right.post_file(reader, public, "concurrent-right", b"newb")
+        )
+    })
+    .await
+    .expect("concurrent uploads must complete without a lock cycle");
+    for id in [first, second] {
+        let (_, tombstone, queued) = right.file_state(id).await;
+        assert!(tombstone && queued);
+    }
+    assert!(!left.file_state(a).await.1 && !right.file_state(b).await.1);
+    assert_eq!((left.chat_bytes().await, right.chat_bytes().await), (4, 4));
+    files.reconcile_usage(left.scope).await.unwrap();
+    files.reconcile_usage(right.scope).await.unwrap();
+    assert_eq!((left.chat_bytes().await, right.chat_bytes().await), (4, 4));
 }

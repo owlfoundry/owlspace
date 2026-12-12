@@ -7,16 +7,26 @@ use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use uuid::Uuid;
 
 use super::{
-    Machine, MachineKindExt, bump_bindings, check_text, denied, load_machine, lock_machine,
+    FleetEffects, Machine, MachineKindExt, bump_bindings, check_text, denied, load_machine,
+    lock_machine,
 };
 use crate::{
     auth::{AuthError, AuthService, Result, Secret, StepUpProof, VerifiedSession, matches_digest},
     authority::{
-        AuthorizedHuman, HumanCaller, InviteScope, OrgAction, OrgRole, StepUp, WorkspaceScope,
-        lock_accounts, lock_workspace,
+        AuthorizedHuman, FleetAddition, HumanCaller, InviteScope, OrgAction, OrgRole, StepUp,
+        WorkspaceScope, lock_accounts, lock_workspace,
         records::{AuditOutcome, audit},
     },
 };
+
+/// Identity and initial Workspace bindings for an owned managed Machine.
+pub struct ManagedMachineRegistration {
+    pub organization_id: Uuid,
+    pub machine_id: Uuid,
+    pub installation_id: Uuid,
+    pub name: String,
+    pub workspace_ids: Vec<Uuid>,
+}
 
 const ENROLLMENT_PREFIX: &str = "owls_enroll_";
 const MAX_INITIAL_BINDINGS: usize = 64;
@@ -81,6 +91,96 @@ impl AuthService {
             lock_workspace(tx, scope).await?;
             self.authorize_attachment(tx, caller, scope).await?;
         }
+        Ok(())
+    }
+
+    /// Register an owned managed Machine and its initial bindings on a wrapper-owned transaction.
+    /// Return the credential and publish the optional scheduler wake only after commit.
+    ///
+    /// # Errors
+    /// Rejects stale authority, invalid bindings, conflicts, or quota exhaustion.
+    pub async fn register_managed_machine(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        caller: HumanCaller,
+        input: &ManagedMachineRegistration,
+    ) -> Result<(MachineCredentialIssued, FleetEffects)> {
+        super::agents::fresh(caller)?;
+        let org = input.organization_id;
+        let name = input.name.trim();
+        check_text(name, 128, false)?;
+        if input.workspace_ids.len() > MAX_INITIAL_BINDINGS
+            || input.machine_id.is_nil()
+            || input.installation_id.is_nil()
+        {
+            return Err(AuthError::Invalid);
+        }
+        let mut workspace_ids = input.workspace_ids.clone();
+        workspace_ids.sort_unstable();
+        workspace_ids.dedup();
+        lock_accounts(tx, &[caller.account_id]).await?;
+        self.authority.lock_org(tx, org).await?;
+        let actor = self
+            .authority
+            .authorizer()
+            .organization(tx, caller, org, OrgAction::IssueEnrollment)
+            .await?;
+        let machine = Machine {
+            organization_id: org,
+            id: input.machine_id,
+        };
+        let kind = MachineKind::ManagedService;
+        self.check_new_machine(tx, machine, input.installation_id, kind)
+            .await?;
+        self.authorize_attachments(tx, caller, org, &workspace_ids)
+            .await?;
+        insert_machine(
+            tx,
+            machine,
+            caller,
+            input.installation_id,
+            kind.as_str(),
+            name,
+        )
+        .await?;
+        let credential = issue_credential(tx, machine).await?;
+        let wake = attach_workspaces(tx, machine, workspace_ids).await?;
+        audit(
+            tx,
+            InviteScope::Organization(org),
+            actor,
+            machine.id,
+            AuditOutcome::Fleet("machine.managed.register"),
+        )
+        .await?;
+        Ok((
+            credential,
+            FleetEffects::new(wake, Some(machine_delta(org, 1))),
+        ))
+    }
+
+    async fn check_new_machine(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        machine: Machine,
+        installation_id: Uuid,
+        kind: MachineKind,
+    ) -> Result<()> {
+        let exists: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM machines WHERE organization_id = $1 AND (id = $2 OR installation_id = $3))")
+            .bind(machine.organization_id).bind(machine.id).bind(installation_id).fetch_one(&mut **tx).await?;
+        if exists {
+            return Err(AuthError::Conflict);
+        }
+        self.authority
+            .check_fleet_addition(
+                tx,
+                machine.organization_id,
+                FleetAddition::Machine {
+                    machine_id: machine.id,
+                    kind,
+                },
+            )
+            .await?;
         Ok(())
     }
 
@@ -209,37 +309,50 @@ impl AuthService {
         self.authority
             .check_write_access(&mut tx, organization_id)
             .await?;
+        let machine = Machine {
+            organization_id,
+            id: request.machine_id,
+        };
+        // A competing redemption may have consumed this same code while we waited for the Org.
+        let initial = load_enrollment(&mut tx, &secret, false).await?;
+        let kind = MachineKind::from_text(&initial.kind)?;
+        let admission = if initial.recovery_machine_id.is_none() {
+            self.check_new_machine(&mut tx, machine, request.installation_id, kind)
+                .await
+        } else {
+            let row = load_machine(&mut tx, machine, false).await?;
+            if row.owner_account_id != caller.account_id
+                || row.installation_id != request.installation_id
+                || row.kind != initial.kind
+                || row.credential_active
+            {
+                return Err(AuthError::Conflict);
+            }
+            // Reactivation adds one active Machine, just like an initial credential. A live
+            // Machine attaching to another Workspace has no new Organization charge.
+            self.authority
+                .check_fleet_addition(
+                    &mut tx,
+                    organization_id,
+                    FleetAddition::Machine {
+                        machine_id: machine.id,
+                        kind,
+                    },
+                )
+                .await
+                .map_err(AuthError::from)
+        };
+        if let Err(error) = admission {
+            return Err(self.rollback_authority_error(tx, None, error).await);
+        }
         // Workspace locks precede credential and Machine writes; approval is immutable.
         let workspace_ids = approved_workspaces(&mut tx, organization_id, secret.id).await?;
         self.authorize_attachments(&mut tx, caller, organization_id, &workspace_ids)
             .await?;
         let row = load_enrollment(&mut tx, &secret, true).await?;
-        let machine = Machine {
-            organization_id,
-            id: request.machine_id,
-        };
         prepare_machine(&mut tx, machine, caller, &row, &request).await?;
-        let credential = Secret::mint()?;
-        sqlx::query("INSERT INTO machine_credentials (id, organization_id, machine_id, verifier, credential_version)
-            SELECT $3, organization_id, id, $4, credential_version FROM machines WHERE (organization_id, id) = ($1, $2)")
-            .bind(organization_id).bind(machine.id).bind(credential.id).bind(credential.verifier().as_slice()).execute(&mut *tx).await?;
-        let mut changed = false;
-        for workspace_id in workspace_ids {
-            changed |= super::bindings::attach(
-                &mut tx,
-                WorkspaceScope {
-                    organization_id,
-                    workspace_id,
-                },
-                machine.id,
-            )
-            .await?;
-        }
-        let wake = if changed {
-            Some(bump_bindings(&mut tx, machine).await?)
-        } else {
-            None
-        };
+        let credential = issue_credential(&mut tx, machine).await?;
+        let wake = attach_workspaces(&mut tx, machine, workspace_ids).await?;
         let consumed = sqlx::query("UPDATE enrollments SET consumed_at = clock_timestamp()
             WHERE (organization_id, id) = ($1, $2) AND expires_at > clock_timestamp() AND consumed_at IS NULL")
             .bind(organization_id).bind(secret.id).execute(&mut *tx).await?.rows_affected();
@@ -259,14 +372,8 @@ impl AuthService {
         )
         .await?;
         tx.commit().await?;
-        Ok((
-            MachineCredentialIssued {
-                organization_id,
-                machine_id: machine.id,
-                credential: credential.encode(super::MACHINE_PREFIX),
-            },
-            wake,
-        ))
+        self.publish_usage(machine_delta(organization_id, 1)).await;
+        Ok((credential, wake))
     }
 
     pub(super) async fn machine_registration(
@@ -305,45 +412,174 @@ impl AuthService {
     ) -> Result<()> {
         let mut tx = self.begin().await?;
         let (caller, role) = self.fleet_session(&mut tx, session, None, machine).await?;
-        if self
-            .lock_owned_machine(&mut tx, machine, caller, role)
-            .await?
-            .credential_active
-        {
-            sqlx::query(
-                "UPDATE machine_credentials SET revoked_at = clock_timestamp()
-                WHERE (organization_id, machine_id) = ($1, $2) AND revoked_at IS NULL",
-            )
-            .bind(machine.organization_id)
-            .bind(machine.id)
-            .execute(&mut *tx)
+        let changed = self
+            .revoke_machine_in(&mut tx, caller, role, machine, false)
             .await?;
-            sqlx::query(
-                "UPDATE machines SET credential_version = credential_version + 1
-                WHERE (organization_id, id) = ($1, $2)",
-            )
-            .bind(machine.organization_id)
-            .bind(machine.id)
-            .execute(&mut *tx)
-            .await?;
-            crate::carriers::kick_machine(&mut tx, machine.organization_id, machine.id, None, None)
-                .await?;
-            audit(
-                &mut tx,
-                InviteScope::Organization(machine.organization_id),
-                AuthorizedHuman {
-                    account_id: caller.account_id,
-                    principal_id: None,
-                    organization_role: role,
-                },
-                machine.id,
-                AuditOutcome::Fleet("machine.credential.revoke"),
-            )
-            .await?;
-        }
         tx.commit().await?;
+        if changed.is_some() {
+            self.publish_usage(machine_delta(machine.organization_id, -1))
+                .await;
+        }
         Ok(())
     }
+
+    /// Disable a managed Machine's credential and kick its current carriers.
+    /// Publish the optional scheduler wake only after committing the wrapper's transaction.
+    ///
+    /// # Errors
+    /// Rejects stale authority or a Machine that is not managed.
+    pub async fn disable_managed_machine(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        caller: HumanCaller,
+        org: Uuid,
+        machine_id: Uuid,
+    ) -> Result<FleetEffects> {
+        super::agents::fresh(caller)?;
+        lock_accounts(tx, &[caller.account_id]).await?;
+        self.authority.lock_org(tx, org).await?;
+        let role = self
+            .fleet_role(tx, caller, org, OrgAction::Discover)
+            .await?;
+        let wake = self
+            .revoke_machine_in(
+                tx,
+                caller,
+                role,
+                Machine {
+                    organization_id: org,
+                    id: machine_id,
+                },
+                true,
+            )
+            .await?;
+        Ok(FleetEffects::new(
+            wake,
+            wake.map(|_| machine_delta(org, -1)),
+        ))
+    }
+
+    async fn revoke_machine_in(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        caller: HumanCaller,
+        role: OrgRole,
+        machine: Machine,
+        managed_only: bool,
+    ) -> Result<Option<OffsetDateTime>> {
+        let row = self.lock_owned_machine(tx, machine, caller, role).await?;
+        if managed_only && row.kind != MachineKind::ManagedService.as_str() {
+            return Err(denied());
+        }
+        if !row.credential_active {
+            return Ok(None);
+        }
+        sqlx::query(
+            "UPDATE machine_credentials SET revoked_at = clock_timestamp()
+            WHERE (organization_id, machine_id) = ($1, $2) AND revoked_at IS NULL",
+        )
+        .bind(machine.organization_id)
+        .bind(machine.id)
+        .execute(&mut **tx)
+        .await?;
+        sqlx::query(
+            "UPDATE machines SET credential_version = credential_version + 1
+            WHERE (organization_id, id) = ($1, $2)",
+        )
+        .bind(machine.organization_id)
+        .bind(machine.id)
+        .execute(&mut **tx)
+        .await?;
+        crate::carriers::kick_machine(tx, machine.organization_id, machine.id, None, None).await?;
+        audit(
+            tx,
+            InviteScope::Organization(machine.organization_id),
+            AuthorizedHuman {
+                account_id: caller.account_id,
+                principal_id: None,
+                organization_role: role,
+            },
+            machine.id,
+            AuditOutcome::Fleet("machine.credential.revoke"),
+        )
+        .await?;
+        Ok(Some(OffsetDateTime::now_utc()))
+    }
+}
+
+fn machine_delta(org: Uuid, delta: i64) -> crate::UsageEvent {
+    crate::UsageEvent::ResourceDelta {
+        organization_id: org,
+        workspace_id: None,
+        resource: crate::UsageResource::Machine,
+        delta,
+    }
+}
+
+async fn issue_credential(
+    db: &mut PgConnection,
+    machine: Machine,
+) -> Result<MachineCredentialIssued> {
+    let secret = Secret::mint()?;
+    sqlx::query("INSERT INTO machine_credentials (id, organization_id, machine_id, verifier, credential_version)
+        SELECT $3, organization_id, id, $4, credential_version FROM machines WHERE (organization_id, id) = ($1, $2)")
+        .bind(machine.organization_id).bind(machine.id).bind(secret.id).bind(secret.verifier().as_slice()).execute(db).await?;
+    Ok(MachineCredentialIssued {
+        organization_id: machine.organization_id,
+        machine_id: machine.id,
+        credential: secret.encode(super::MACHINE_PREFIX),
+    })
+}
+
+async fn attach_workspaces(
+    db: &mut PgConnection,
+    machine: Machine,
+    workspace_ids: Vec<Uuid>,
+) -> Result<Option<OffsetDateTime>> {
+    let mut changed = false;
+    for workspace_id in workspace_ids {
+        changed |= super::bindings::attach(
+            db,
+            WorkspaceScope {
+                organization_id: machine.organization_id,
+                workspace_id,
+            },
+            machine.id,
+        )
+        .await?;
+    }
+    Ok(if changed {
+        Some(bump_bindings(db, machine).await?)
+    } else {
+        None
+    })
+}
+
+async fn insert_machine(
+    db: &mut PgConnection,
+    machine: Machine,
+    caller: HumanCaller,
+    installation_id: Uuid,
+    kind: &str,
+    name: &str,
+) -> Result<()> {
+    let inserted = sqlx::query(
+        "INSERT INTO machines (organization_id, id, owner_account_id, installation_id, kind, name)
+        VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT DO NOTHING",
+    )
+    .bind(machine.organization_id)
+    .bind(machine.id)
+    .bind(caller.account_id)
+    .bind(installation_id)
+    .bind(kind)
+    .bind(name)
+    .execute(db)
+    .await?
+    .rows_affected();
+    if inserted == 0 {
+        return Err(AuthError::Conflict);
+    }
+    Ok(())
 }
 
 async fn prepare_machine(
@@ -363,13 +599,15 @@ async fn prepare_machine(
             return Err(AuthError::Conflict);
         }
     } else {
-        let inserted = sqlx::query("INSERT INTO machines (organization_id, id, owner_account_id, installation_id, kind, name)
-                VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT DO NOTHING")
-                .bind(machine.organization_id).bind(machine.id).bind(caller.account_id).bind(request.installation_id)
-                .bind(&row.kind).bind(request.name.trim()).execute(db).await?.rows_affected();
-        if inserted == 0 {
-            return Err(AuthError::Conflict);
-        }
+        insert_machine(
+            db,
+            machine,
+            caller,
+            request.installation_id,
+            &row.kind,
+            request.name.trim(),
+        )
+        .await?;
     }
     Ok(())
 }

@@ -166,8 +166,8 @@ pub(crate) async fn hydrate(
          FROM channel_message_card_links l
          JOIN cards c ON (c.organization_id,c.workspace_id,c.id) = (l.organization_id,l.workspace_id,l.card_id)
          {} WHERE (l.organization_id,l.workspace_id,l.channel_id) = ($1,$2,$3) AND l.message_id = ANY($4)
-              AND {} ORDER BY l.message_id,c.card_number,l.source",
-        crate::kanban::CARD_JOINS, crate::kanban::LIVE_CARD
+              AND b.archived_at IS NULL AND k.archived_at IS NULL ORDER BY l.message_id,c.card_number,l.source",
+        crate::kanban::CARD_JOINS
     )))
     .bind(scope.organization_id).bind(scope.workspace_id).bind(channel).bind(ids).fetch_all(db).await?;
     for row in visible {

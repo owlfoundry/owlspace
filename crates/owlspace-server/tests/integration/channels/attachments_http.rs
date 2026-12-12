@@ -132,11 +132,11 @@ async fn local_message_attachment_download_promotion_and_suspension_preserve_dm_
     let org = format!("{BROWSER}/organizations/{}/usage", f.scope.organization_id);
     for usage in [format!("{b}/usage"), org] {
         assert_eq!(
-            f.send(admin, Method::GET, &usage, Value::Null, S::OK).await["chat_files_bytes"],
+            f.send(admin, Method::GET, &usage, Value::Null, S::OK).await["chat_files"]["used"],
             0
         );
         assert_eq!(
-            f.send(own, Method::GET, &usage, Value::Null, S::OK).await["chat_files_bytes"],
+            f.send(own, Method::GET, &usage, Value::Null, S::OK).await["chat_files"]["used"],
             bytes.len()
         );
     }
@@ -239,9 +239,9 @@ async fn local_message_attachment_download_promotion_and_suspension_preserve_dm_
     let usage = f
         .send(own, Method::GET, &format!("{b}/usage"), Value::Null, S::OK)
         .await;
-    assert_eq!(usage["chat_files_bytes"], 0);
-    assert_eq!(usage["chat_files_reserved_bytes"], 0);
-    assert_eq!(usage["space_files_bytes"], bytes.len());
+    assert_eq!(usage["chat_files"]["used"], 0);
+    assert_eq!(usage["chat_files"]["reserved"], 0);
+    assert_eq!(usage["space_files"]["used"], bytes.len());
 }
 
 #[tokio::test]
@@ -367,7 +367,7 @@ async fn versity_s3_message_attachment_upload_download_preview_and_promotion() {
             Value::Null,
             S::OK
         )
-        .await["space_files_bytes"],
+        .await["space_files"]["used"],
         bytes.len()
     );
     server.rm().await.unwrap();

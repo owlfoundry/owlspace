@@ -855,7 +855,7 @@ async fn external_scheduler_returns_the_earliest_deadline_without_a_future_timer
         .router
         .clone()
         .oneshot(
-            axum::http::Request::post("/internal/v1/jobs/tick")
+            axum::http::Request::post("/internal/jobs/tick")
                 .header("authorization", "Bearer automation-integration-private")
                 .header("content-type", "application/json")
                 .body(axum::body::Body::from("{}"))
@@ -872,10 +872,7 @@ async fn external_scheduler_returns_the_earliest_deadline_without_a_future_timer
         .unwrap(),
         deadline
     );
-    let drain = external.drain_worker.unwrap();
-    let (shutdown, rx) = tokio::sync::watch::channel(());
-    drain.wake_coordinator().arm_earlier(deadline);
-    let worker = drain.spawn(rx);
+    assert!(external.drain_worker.is_none());
     tokio::time::sleep(
         (deadline - OffsetDateTime::now_utc()).unsigned_abs()
             + std::time::Duration::from_millis(200),
@@ -892,8 +889,6 @@ async fn external_scheduler_returns_the_earliest_deadline_without_a_future_timer
     );
     external.jobs.unwrap().run_due_jobs(None).await.unwrap();
     assert_eq!(latest_schedule_run(&f, soon.id).await.1, "pending");
-    shutdown.send(()).unwrap();
-    worker.await.unwrap();
 }
 
 #[tokio::test]

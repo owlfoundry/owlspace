@@ -887,6 +887,19 @@ async fn commit_firing(
         .await?,
     );
     commit_notices(jobs, tx, scope, effects.notices).await?;
+    dispatch
+        .auth
+        .publish_usage(match kind {
+            Kind::Schedule => crate::UsageEvent::ScheduleRun {
+                scope,
+                run_id: settlement.run,
+            },
+            Kind::Trigger => crate::UsageEvent::TriggerRun {
+                scope,
+                run_id: settlement.run,
+            },
+        })
+        .await;
     Ok(Pass { processed: true })
 }
 

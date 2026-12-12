@@ -414,9 +414,12 @@ impl Server {
         if let Some(provider) = &self.catalog.provider {
             for (name, item) in &self.catalog.tools {
                 for (scope, principal) in scopes_for(item.action) {
-                    if provider
-                        .is_visible(context(*scope, principal, &mut tx), name)
-                        .await?
+                    if scopes_for(WorkspaceAction::Read)
+                        .iter()
+                        .any(|(read_scope, _)| read_scope == scope)
+                        && provider
+                            .is_visible(context(*scope, principal, &mut tx), name)
+                            .await?
                     {
                         tools.push(item.definition.clone());
                         break;

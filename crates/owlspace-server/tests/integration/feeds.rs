@@ -6,11 +6,12 @@ use axum::{
 use browser::{BROWSER, Browser, PASSWORD, call, expect, login, registration, secret, session};
 use owlspace_server::{
     ServerBuilder, ServerConfig,
-    authority::WorkspaceScope,
+    authority::{Authority, AuthorityLimits, WorkspaceScope},
     events::{self, WorkspaceEventInput},
     inbox::{self, NotificationCategory as Category, NotificationInput},
     jobs::JobRunner,
 };
+use owlspace_types::TenancyMode;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use time::{Duration, OffsetDateTime};
@@ -119,11 +120,7 @@ pub(super) async fn wait_for_lock(pool: &PgPool, query_prefix: &str) {
     .expect("HTTP transaction reached its PostgreSQL lock");
 }
 
-fn event(
-    scope: WorkspaceScope,
-    kind: &str,
-    expires_at: Option<OffsetDateTime>,
-) -> WorkspaceEventInput {
+fn event(scope: WorkspaceScope, kind: &str) -> WorkspaceEventInput {
     WorkspaceEventInput {
         event_id: Uuid::new_v4(),
         event_type: "test.changed".into(),
@@ -137,7 +134,6 @@ fn event(
         causation_id: None,
         payload: json!({"test": true}),
         occurred_at: OffsetDateTime::now_utc() - Duration::days(3),
-        expires_at,
     }
 }
 
@@ -148,13 +144,18 @@ async fn replay_orders_concurrent_commits_and_scans_invisible_rows() {
         return;
     };
     let (app, _jobs, scope, owner) = fixture(url, &pool).await;
+    let authority = Authority::new(TenancyMode::SingleOrganization);
     let other = signup(&app, "other@example.test").await;
     let other_scope = workspace(&pool, scope).await;
     let uri = format!("{}/events", base(scope));
 
     let mut slow = pool.begin().await.unwrap();
+    let replay_ttl = authority
+        .workspace_replay_ttl(&mut slow, scope)
+        .await
+        .unwrap();
     assert_eq!(
-        events::append(&mut slow, scope, event(scope, "unknown", None))
+        events::append(&mut slow, scope, event(scope, "unknown"), replay_ttl)
             .await
             .unwrap(),
         1
@@ -163,7 +164,11 @@ async fn replay_orders_concurrent_commits_and_scans_invisible_rows() {
         let pool = pool.clone();
         tokio::spawn(async move {
             let mut tx = pool.begin().await.unwrap();
-            let seq = events::append(&mut tx, scope, event(scope, "workspace", None))
+            let replay_ttl = authority
+                .workspace_replay_ttl(&mut tx, scope)
+                .await
+                .unwrap();
+            let seq = events::append(&mut tx, scope, event(scope, "workspace"), replay_ttl)
                 .await
                 .unwrap();
             tx.commit().await.unwrap();
@@ -305,6 +310,10 @@ async fn resources_resume_replay_from_their_own_snapshot() {
     let project = Uuid::new_v4();
     let base = base(scope);
     let mut producer = pool.begin().await.unwrap();
+    let replay_ttl = Authority::new(TenancyMode::SingleOrganization)
+        .workspace_replay_ttl(&mut producer, scope)
+        .await
+        .unwrap();
     sqlx::query("LOCK TABLE workspace_projects IN ACCESS EXCLUSIVE MODE")
         .execute(&mut *producer)
         .await
@@ -320,8 +329,9 @@ async fn resources_resume_replay_from_their_own_snapshot() {
             resource_id: project,
             event_type: "workspace.project.create".into(),
             audit_event_id: Some(audit),
-            ..event(scope, "project", None)
+            ..event(scope, "project")
         },
+        replay_ttl,
     )
     .await
     .unwrap();
@@ -386,12 +396,17 @@ async fn replay_maintenance_only_prunes_expired_prefix_and_fences_stale_cursors(
     let now = OffsetDateTime::now_utc();
     let old = get(&app, &uri, &owner.browser).await;
     let mut tx = pool.begin().await.unwrap();
-    for expiration in [
-        Some(now - Duration::days(1)),
-        Some(now + Duration::days(1)),
-        Some(now - Duration::days(1)),
-    ] {
-        events::append(&mut tx, scope, event(scope, "workspace", expiration))
+    let authority = Authority::new(TenancyMode::SingleOrganization);
+    let replay_ttl = authority
+        .workspace_replay_ttl(&mut tx, scope)
+        .await
+        .unwrap();
+    for age in [31, 29, 31] {
+        let event = WorkspaceEventInput {
+            occurred_at: now - Duration::days(age),
+            ..event(scope, "workspace")
+        };
+        events::append(&mut tx, scope, event, replay_ttl)
             .await
             .unwrap();
     }
@@ -453,13 +468,67 @@ async fn replay_maintenance_only_prunes_expired_prefix_and_fences_stale_cursors(
     assert_eq!(empty["pruned_before_seq"], 3);
     assert_eq!(empty["events"], json!([]));
     let mut tx = pool.begin().await.unwrap();
+    let replay_ttl = authority
+        .workspace_replay_ttl(&mut tx, scope)
+        .await
+        .unwrap();
     assert_eq!(
-        events::append(&mut tx, scope, event(scope, "workspace", None))
+        events::append(&mut tx, scope, event(scope, "workspace"), replay_ttl)
             .await
             .unwrap(),
         4
     );
     tx.commit().await.unwrap();
+}
+
+#[tokio::test]
+async fn direct_replay_append_uses_policy_and_does_not_pin_expired_prefix() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let (app, _jobs, scope, owner) = fixture(url, &pool).await;
+    let authority =
+        Authority::new(TenancyMode::SingleOrganization).with_quota_policy(AuthorityLimits {
+            replay_retention_days: 7,
+            ..AuthorityLimits::default()
+        });
+    let mut tx = pool.begin().await.unwrap();
+    let replay_ttl = authority
+        .workspace_replay_ttl(&mut tx, scope)
+        .await
+        .unwrap();
+    let now = OffsetDateTime::now_utc();
+    for age in [8, 9, 6] {
+        let event = WorkspaceEventInput {
+            occurred_at: now - Duration::days(age),
+            ..event(scope, "workspace")
+        };
+        events::append(&mut tx, scope, event, replay_ttl)
+            .await
+            .unwrap();
+    }
+    tx.commit().await.unwrap();
+
+    let deadlines: Vec<bool> = sqlx::query_scalar(
+        "SELECT expires_at = occurred_at + interval '7 days' FROM workspace_events
+         WHERE (organization_id, workspace_id) = ($1, $2) ORDER BY seq",
+    )
+    .bind(scope.organization_id)
+    .bind(scope.workspace_id)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(deadlines, [true, true, true]);
+    assert_eq!(events::prune(&pool, 10).await.unwrap(), 2);
+    let page = get(
+        &app,
+        &format!("{}/events?since_seq=2", base(scope)),
+        &owner.browser,
+    )
+    .await;
+    assert_eq!(page["pruned_before_seq"], 2);
+    assert_eq!(page["events"].as_array().unwrap().len(), 1);
+    assert_eq!(page["events"][0]["seq"], 3);
 }
 
 fn notice(scope: WorkspaceScope, recipient: Uuid, category: Category) -> NotificationInput {

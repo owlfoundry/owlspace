@@ -18,7 +18,7 @@ use crate::{
     feeds::wait_for_lock,
 };
 
-pub(super) const MACHINE: &str = "/api/machine/v1";
+pub(super) const MACHINE: &str = "/api/machine";
 
 #[derive(Clone, Copy)]
 pub(super) enum Credential<'a> {

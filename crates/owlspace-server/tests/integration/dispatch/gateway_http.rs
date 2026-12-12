@@ -45,6 +45,14 @@ impl Drop for GatewayPair {
 
 impl GatewayPair {
     pub(crate) async fn start(database: String) -> Self {
+        Self::with_config(database, SchedulerMode::External, None).await
+    }
+
+    async fn with_config(
+        database: String,
+        scheduler: SchedulerMode,
+        storage: Option<owlspace_server::config::PayloadStorage>,
+    ) -> Self {
         let (core, edge, internal) = tokio::try_join!(
             TcpListener::bind("127.0.0.1:0"),
             TcpListener::bind("127.0.0.1:0"),
@@ -62,7 +70,8 @@ impl GatewayPair {
         .unwrap();
         let server = ServerBuilder::single_organization(ServerConfig {
             mode: ServerMode::Core,
-            scheduler: SchedulerMode::External,
+            scheduler,
+            storage,
             database_url: Some(secret(database)),
             gateway_url: Some(format!("http://{}", internal.local_addr().unwrap())),
             internal_shared_secret: Some(secret(SECRET)),
@@ -105,7 +114,7 @@ impl GatewayPair {
 
     pub(crate) async fn machine(&self, f: &Fixture, token: &str) -> (ClientSocket, i64) {
         let mut request = format!(
-            "{}/api/machine/v1/ws?workspace_id={}&generation={}",
+            "{}/api/machine/ws?workspace_id={}&generation={}",
             self.edge,
             f.scope.workspace_id,
             Uuid::new_v4()
@@ -130,7 +139,7 @@ impl GatewayPair {
     async fn browser(&self, f: &Fixture, browser: &Browser) -> ClientSocket {
         connect_browser(
             &format!(
-                "{}/api/browser/v1/ws?workspace_id={}",
+                "{}/api/browser/ws?workspace_id={}",
                 self.edge, f.scope.workspace_id
             ),
             browser,
@@ -178,6 +187,161 @@ pub(crate) async fn register(f: &Fixture, owner: &Browser, machine: Uuid) -> (Uu
 
 pub(crate) async fn frame(socket: &mut ClientSocket) -> Value {
     serde_json::from_str(next_frame(socket).await.to_text().unwrap()).unwrap()
+}
+
+async fn assert_replay_hint(
+    f: &Fixture,
+    socket: &mut ClientSocket,
+    scope: &str,
+    event: &str,
+) -> i64 {
+    let hint = frame(socket).await;
+    let (seq, ttl_seconds): (i64, i64) = sqlx::query_as(
+        "SELECT seq, extract(epoch FROM (expires_at - occurred_at))::bigint FROM workspace_events
+         WHERE workspace_id=$1 AND event_type=$2 ORDER BY seq DESC LIMIT 1",
+    )
+    .bind(f.scope.workspace_id)
+    .bind(event)
+    .fetch_one(&f.pool)
+    .await
+    .unwrap();
+    assert_eq!(hint, json!({"scope":scope,"seq":seq}), "{event}");
+    assert_eq!(ttl_seconds, 30 * 24 * 60 * 60, "{event}");
+    seq
+}
+
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "exercise public replay resources and four-batch pruning through production boundaries"
+)]
+async fn rust_gateway_delivers_committed_public_replay_and_maintenance_sweeps_the_backlog() {
+    use axum::body::Body;
+    use owlspace_server::config::PayloadStorage;
+    use sha2::{Digest as _, Sha256};
+
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let f = fixture(url.clone(), pool).await;
+    let storage = tempfile::tempdir().unwrap();
+    let cluster = GatewayPair::with_config(
+        url,
+        SchedulerMode::External,
+        Some(PayloadStorage::Local(storage.path().into())),
+    )
+    .await;
+    let browser = owner(&f).await;
+    let target = agent(&f, DeliveryPurpose::Automation).await;
+    hide_human_presence(&f.pool).await;
+    let mut socket = cluster.browser(&f, &browser).await;
+    ready(&f,"SELECT EXISTS(SELECT 1 FROM ws_connections WHERE workspace_id=$1 AND kind='browser' AND state='open')",f.scope.workspace_id).await;
+
+    let base = root(&f, BROWSER);
+    let credential = Credential::Browser(&browser);
+    let post = async |path: &str, body: Value, key, status| {
+        expect(
+            json_request(
+                &cluster.app,
+                credential,
+                Method::POST,
+                &format!("{base}/{path}"),
+                body,
+                key,
+            )
+            .await,
+            status,
+        )
+        .await
+    };
+    let board = uid(&post("boards", json!({"name":"Replay"}), None, S::CREATED).await["id"]);
+    let board_scope = format!("board:{board}");
+    assert_replay_hint(&f, &mut socket, &board_scope, "board.created").await;
+    let location = f.location(board, Category::Backlog).await;
+    let parent = post(&format!("boards/{board}/cards"), json!({"title":"Replay Card","column_id":location.column.id,
+        "expected_column_revision":location.column.expected,"expected_board_revision":location.board.expected,"position":10}), None, S::CREATED).await;
+    assert_replay_hint(&f, &mut socket, &board_scope, "card.created").await;
+    for (path, payload, event) in [
+        (
+            "labels",
+            json!({"name":"Replay Label","color":"#000000"}),
+            "label.created",
+        ),
+        (
+            "milestones",
+            json!({"name":"Replay Milestone"}),
+            "milestone.created",
+        ),
+    ] {
+        post(path, payload, None, S::CREATED).await;
+        assert_replay_hint(&f, &mut socket, "workspace", event).await;
+    }
+    post(
+        "saved-views",
+        json!({"name":"Replay View","visibility":"shared","board_id":board,
+        "definition":{"filters":{},"display":{}}}),
+        None,
+        S::CREATED,
+    )
+    .await;
+    assert_replay_hint(&f, &mut socket, &board_scope, "saved_view.created").await;
+
+    let data = b"replay file";
+    let intent = post("space-files/upload-intents", json!({"path":"replay.txt","expected_revision":0,"operation_id":"replay-file",
+        "declared_size_bytes":data.len(),"sha256":hex::encode(Sha256::digest(data)),"content_type":"text/plain"}), None, S::CREATED).await;
+    expect(
+        crate::channels::http::raw_request(
+            &cluster.app,
+            credential,
+            Method::PUT,
+            intent["upload"]["url"].as_str().unwrap(),
+            Body::from(&data[..]),
+            None,
+            None,
+        )
+        .await,
+        S::NO_CONTENT,
+    )
+    .await;
+    post(
+        &format!(
+            "space-files/upload-intents/{}/publish",
+            uid(&intent["intent_id"])
+        ),
+        Value::Null,
+        None,
+        S::OK,
+    )
+    .await;
+    assert_replay_hint(&f, &mut socket, "workspace", "space_file.published").await;
+
+    post("schedules", json!({"name":"Replay schedule","timing":{"kind":"interval","interval_seconds":120},"timezone":"UTC",
+        "prompt":"Replay", "target_agent_ids":[target.agent_id]}), Some("replay-schedule"), S::CREATED).await;
+    assert_replay_hint(&f, &mut socket, "workspace", "schedule.create").await;
+
+    let other = uid(&post("boards", json!({"name":"Child Board"}), None, S::CREATED).await["id"]);
+    assert_replay_hint(&f, &mut socket, &format!("board:{other}"), "board.created").await;
+    let location = f.location(other, Category::Backlog).await;
+    post(&format!("boards/{other}/cards"), json!({"title":"Cross-Board Child","column_id":location.column.id,
+        "expected_column_revision":location.column.expected,"expected_board_revision":location.board.expected,
+        "position":10,"parent_card_id":parent["id"]}), None, S::CREATED).await;
+    let last = assert_replay_hint(&f, &mut socket, "workspace", "card.created").await;
+    let expired = sqlx::query("UPDATE workspace_events SET expires_at=occurred_at + interval '1 microsecond' WHERE workspace_id=$1")
+        .bind(f.scope.workspace_id).execute(&f.pool).await.unwrap().rows_affected();
+    assert_eq!(expired, 9);
+    let backlog = || {
+        sqlx::query_as::<_, (i64, i64)>(
+            "SELECT pruned_before_seq,
+        (SELECT count(*) FROM workspace_events e WHERE e.workspace_id=h.workspace_id)
+        FROM workspace_event_heads h WHERE h.workspace_id=$1",
+        )
+        .bind(f.scope.workspace_id)
+        .fetch_one(&f.pool)
+    };
+    cluster.jobs.run_maintenance(Some(2)).await.unwrap();
+    assert_eq!(backlog().await.unwrap(), (last - 1, 1));
+    cluster.jobs.run_maintenance(Some(2)).await.unwrap();
+    assert_eq!(backlog().await.unwrap(), (last, 0));
 }
 
 async fn wakeup(
@@ -272,7 +436,7 @@ async fn rust_gateway_reconnect_rotates_machine_epoch_and_forwards_content_free_
     let owner = owner(&f).await;
     let (machine, transport) = enroll(&f, &owner).await;
     let (agent, credential, version) = register(&f, &owner, machine).await;
-    let mut gateway = GatewayPair::start(database).await;
+    let mut gateway = GatewayPair::with_config(database, SchedulerMode::Internal, None).await;
     let (mut socket, epoch) = gateway.machine(&f, &transport).await;
     let (card, id) = reserved(&f, agent).await;
     gateway.start_drain();
@@ -376,7 +540,7 @@ async fn rust_gateway_deferred_attention_parks_and_reoffers_after_completion() {
     let (machine, transport) = enroll(&f, &owner).await;
     let (agent, credential, binding) = register(&f, &owner, machine).await;
     let binding_path = format!("{}/machines/{machine}", root(&f, BROWSER));
-    let mut gateway = GatewayPair::start(database).await;
+    let mut gateway = GatewayPair::with_config(database, SchedulerMode::Internal, None).await;
     assert_presence(&gateway.app, &binding_path, agent, &[(&owner, "offline")]).await;
     let (mut socket, epoch) = gateway.machine(&f, &transport).await;
     gateway.start_drain();
@@ -573,7 +737,7 @@ async fn rust_gateway_dm_retry_paginates_fixed_input_and_hints_only_authorized_r
     .await;
     let (machine, transport) = enroll(&f, &owner).await;
     let (agent, agent_bearer, binding) = register(&f, &owner, machine).await;
-    let mut gateway = GatewayPair::start(database).await;
+    let mut gateway = GatewayPair::with_config(database, SchedulerMode::Internal, None).await;
     let (mut socket, epoch) = gateway.machine(&f, &transport).await;
     let browser_root = root(&f, BROWSER);
     let opened = expect(

@@ -35,8 +35,7 @@ pub struct DrainWorker {
 }
 
 impl DrainWorker {
-    /// Signal committed work, including from non-HTTP producers. Future deadlines
-    /// are local only in internal scheduler mode.
+    /// Signal committed work, including from non-HTTP producers in internal mode.
     #[must_use]
     pub fn wake_coordinator(&self) -> WakeCoordinator {
         self.wake.clone()
@@ -96,8 +95,6 @@ pub(crate) async fn run(
     max: u32,
 ) -> Result<DueJobOutcome> {
     use sqlx::AssertSqlSafe;
-    // Automation reservations require the run-aware claim and settlement lifecycle.
-    // Keep them pending until that lifecycle is wired into this consumer.
     let sql=format!("SELECT organization_id,workspace_id,id,machine_id,route_mode='managed' AS managed FROM deliveries
         WHERE state IN ('pending','offered','receipted','claimed') AND ({DEADLINE})<=statement_timestamp()
         ORDER BY ({DEADLINE}),organization_id,workspace_id,id LIMIT $1");
@@ -113,6 +110,8 @@ pub(crate) async fn run(
         })
         .await?;
     let hints = status::publish(dispatch, pool, gateway, max).await?;
+    // Claims settle before reading the deadline. A failed push may replace its
+    // attempt lease with the earlier retry deadline, including in external mode.
     let sql=format!("SELECT min(deadline) FROM (
         SELECT min({DEADLINE}) AS deadline FROM deliveries WHERE state IN ('pending','offered','receipted','claimed')
         UNION ALL SELECT min(status_dirty_at) FROM deliveries WHERE status_dirty_generation>status_notified_generation
@@ -126,6 +125,10 @@ pub(crate) async fn run(
     })
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "validate, fence, and settle one offer in order"
+)]
 async fn pass_one(
     dispatch: &Dispatch,
     gateway: Option<&GatewayClient>,
@@ -136,7 +139,14 @@ async fn pass_one(
         .managed
         .as_ref()
         .filter(|x| candidate.managed && x.handles_machine(k.scope, candidate.machine_id));
-    let Some((mut tx, d)) = store::lock(&dispatch.auth, k, true).await? else {
+    let Some((mut tx, d, admission)) = store::lock_with_policy(
+        &dispatch.auth,
+        k,
+        true,
+        store::Policy::Replay { check_write: false },
+    )
+    .await?
+    else {
         return Ok(false);
     };
     let now = store::now(&mut tx).await?;
@@ -169,7 +179,16 @@ async fn pass_one(
         return Ok(true);
     }
     if let Some(reason) = failure_reason(&d, now) {
-        let (_, effects) = dispatch.fail(&mut tx, k, &d, &anchor, reason, None).await?;
+        let (_, effects) = dispatch
+            .fail(
+                &mut tx,
+                k,
+                &d,
+                &anchor,
+                reason,
+                (None, admission.replay_ttl),
+            )
+            .await?;
         tx.commit().await?;
         dispatch.committed_effects(k.scope, now, effects).await;
         return Ok(true);
@@ -225,7 +244,18 @@ async fn pass_one(
         ws,
     )
     .await;
-    settle(dispatch, k, generation, now + ATTEMPT_LEASE, epoch, result).await?;
+    let settled = settle(dispatch, k, generation, now + ATTEMPT_LEASE, epoch, result).await;
+    if generation != d.attempt_generation {
+        dispatch
+            .auth
+            .publish_usage(crate::UsageEvent::Delivery {
+                scope: k.scope,
+                kind: crate::UsageDelivery::Agent { generation },
+                delivery_id: k.id,
+            })
+            .await;
+    }
+    settled?;
     Ok(true)
 }
 
@@ -360,7 +390,14 @@ async fn settle(
     epoch: Option<i64>,
     result: GatewayAttempt,
 ) -> Result<()> {
-    let Some((mut tx, d)) = store::lock(&dispatch.auth, k, false).await? else {
+    let policy = if result == GatewayAttempt::Permanent {
+        store::Policy::Replay { check_write: false }
+    } else {
+        store::Policy::Read
+    };
+    let Some((mut tx, d, admission)) =
+        store::lock_with_policy(&dispatch.auth, k, false, policy).await?
+    else {
         return Ok(());
     };
     if d.state != "offered"
@@ -398,7 +435,14 @@ async fn settle(
             }
             GatewayAttempt::Permanent => {
                 let (_, effects) = dispatch
-                    .fail(&mut tx, k, &d, &anchor, "executor_refused", None)
+                    .fail(
+                        &mut tx,
+                        k,
+                        &d,
+                        &anchor,
+                        "executor_refused",
+                        (None, admission.replay_ttl),
+                    )
                     .await?;
                 tx.commit().await?;
                 dispatch.committed_effects(k.scope, now, effects).await;

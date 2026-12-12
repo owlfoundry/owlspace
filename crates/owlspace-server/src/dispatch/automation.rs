@@ -412,5 +412,8 @@ pub(super) async fn settle(
         }
     }
     let batch = inbox::record_batch(tx, s, notices).await?;
-    Ok((recipients.into_iter().collect(), batch.next_wake_at))
+    Ok((
+        recipients.into_iter().collect(),
+        crate::events::ReplayEffects::with_wake(batch.next_wake_at),
+    ))
 }

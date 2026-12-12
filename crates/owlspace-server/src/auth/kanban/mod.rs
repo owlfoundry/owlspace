@@ -314,15 +314,14 @@ impl IntoResponse for KanbanError {
                 .into_response(),
             Self::RunFence | Self::GateFence => (
                 StatusCode::CONFLICT,
-                Json(owlspace_types::auth::AuthFailure {
-                    code: if matches!(self, Self::RunFence) {
+                Json(owlspace_types::auth::AuthFailure::new(
+                    if matches!(self, Self::RunFence) {
                         "stale_run_fence"
                     } else {
                         "stale_gate"
-                    }
-                    .into(),
-                    message: None,
-                }),
+                    },
+                    None,
+                )),
             )
                 .into_response(),
             Self::NotifyBurstLimit => AuthError::RateLimited.into_response(),

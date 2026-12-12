@@ -10,6 +10,7 @@ pub mod dispatch;
 pub mod events;
 pub mod files;
 mod gateway;
+mod idempotency;
 pub mod inbox;
 pub mod jobs;
 pub mod kanban;
@@ -43,6 +44,11 @@ pub use mcp::catalog::{
     McpExtensionContext, McpExtensionProvider, McpExtensionTool, McpStaticSkill,
 };
 pub use migrations::{CORE_MIGRATION_LOCK_KEY, CORE_MIGRATOR, MigrationMode};
+
+mod usage;
+pub use usage::{
+    StoragePool, UsageDelivery, UsageEvent, UsageFuture, UsageResource, UsageResult, UsageSink,
+};
 
 use auth::{AuthService, OwnerSelector};
 use authority::Authority;
@@ -85,7 +91,7 @@ impl ServerMode {
 pub enum SchedulerMode {
     /// Self-hosted in-process Tokio wake and maintenance loops.
     Internal,
-    /// Hosted external alarm and Cron triggers (`POST /internal/v1/jobs/*`).
+    /// Hosted external alarm and Cron triggers (`POST /internal/jobs/*`).
     External,
 }
 
@@ -209,6 +215,13 @@ impl ServerBuilder {
     #[must_use]
     pub fn with_readiness_check(mut self, check: impl ReadinessCheck) -> Self {
         self.readiness_checks.push(Arc::new(check));
+        self
+    }
+
+    /// Deliver usage facts to a deployment-owned sink after transaction settlement.
+    #[must_use]
+    pub fn with_usage_sink(mut self, sink: impl UsageSink) -> Self {
+        self.authority.usage = usage::UsageReporter::new(sink);
         self
     }
 
@@ -367,10 +380,16 @@ impl ServerBuilder {
                 config.maintenance_interval,
             )
         });
-        let drain_worker = jobs.drain_worker();
+        let drain_worker = scheduler.as_ref().map(|_| jobs.drain_worker());
         state.db = Some(pool);
         let base = (config.mode == ServerMode::All).then(|| probes(state.clone()));
-        let core = build_router(state, core_api, scheduler.as_ref(), &drain_worker, &jobs);
+        let core = build_router(
+            state,
+            core_api,
+            scheduler.as_ref(),
+            drain_worker.as_ref(),
+            &jobs,
+        );
         let router = base.map_or_else(
             || core.clone(),
             |base| gateway::routes(base, Some(CoreTarget::Local(core.clone())), secret, sockets),
@@ -380,7 +399,7 @@ impl ServerBuilder {
             jobs: Some(jobs),
             files,
             scheduler,
-            drain_worker: Some(drain_worker),
+            drain_worker,
             private_router: None,
             private_bind: config.gateway_internal_bind,
         })
@@ -558,12 +577,12 @@ fn build_router(
     state: AppState,
     core_routes: Router,
     scheduler: Option<&Scheduler>,
-    drain: &dispatch::DrainWorker,
+    drain: Option<&dispatch::DrainWorker>,
     jobs: &JobRunner,
 ) -> Router {
     let router = Router::new()
-        .route("/api/browser/v1/capabilities", get(browser_capabilities))
-        .route("/api/machine/v1/capabilities", get(machine_capabilities))
+        .route("/api/browser/capabilities", get(browser_capabilities))
+        .route("/api/machine/capabilities", get(machine_capabilities))
         .with_state(state.clone())
         .merge(probes(state))
         .merge(core_routes.layer(middleware::from_fn_with_state(
@@ -571,7 +590,9 @@ fn build_router(
             presence::publish_committed,
         )))
         .layer(middleware::from_fn_with_state(
-            std::iter::once(drain.wake_coordinator())
+            drain
+                .map(dispatch::DrainWorker::wake_coordinator)
+                .into_iter()
                 .chain(scheduler.map(Scheduler::wake_coordinator))
                 .collect::<Vec<_>>(),
             publish_next_wake_at,

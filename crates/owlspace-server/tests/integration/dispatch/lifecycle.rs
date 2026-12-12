@@ -57,7 +57,7 @@ impl Gateway {
         let pushes = Arc::new(Mutex::new(Vec::new()));
         let (s, p) = (status.clone(), pushes.clone());
         let app = Router::new().route(
-            "/internal/v1/ws/push",
+            "/internal/ws/push",
             post(move |Json(body): Json<Value>| {
                 let (s, p) = (s.clone(), p.clone());
                 async move {
@@ -229,6 +229,72 @@ async fn hot_drain_and_recovery_share_offer_deadline_and_transport_dispositions(
     .unwrap();
     assert!(gone);
     assert_eq!(row(&f, id).await, (before, generation, deadline));
+}
+
+#[tokio::test]
+async fn external_tick_returns_the_settled_five_second_retry() {
+    use axum::{body::Body, http::Request};
+    use owlspace_server::{NEXT_WAKE_AT_HEADER, SchedulerMode};
+    use time::format_description::well_known::Rfc3339;
+    use tower::ServiceExt as _;
+
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let f = fixture(url.clone(), pool).await;
+    let gateway = Gateway::start().await;
+    gateway.status.store(503, Ordering::Relaxed);
+    let target = agent(&f, DeliveryPurpose::Work).await;
+    open_carrier(&f, target.agent_id, &gateway, true).await;
+    let built = ServerBuilder::single_organization(ServerConfig {
+        database_url: Some(secret(url)),
+        mode: ServerMode::Core,
+        scheduler: SchedulerMode::External,
+        internal_shared_secret: Some(secret("dispatch-integration-private")),
+        ..ServerConfig::default()
+    })
+    .build_server()
+    .await
+    .unwrap();
+    assert!(built.scheduler.is_none() && built.drain_worker.is_none());
+
+    let (_, id) = reserved(&f, target.agent_id).await;
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert_eq!(row(&f, id).await.0, "pending");
+    assert!(gateway.pushes.lock().unwrap().is_empty());
+
+    let now =
+        || sqlx::query_scalar::<_, OffsetDateTime>("SELECT clock_timestamp()").fetch_one(&f.pool);
+    let start = now().await.unwrap();
+    let response = built
+        .router
+        .oneshot(
+            Request::post("/internal/jobs/tick")
+                .header("authorization", "Bearer dispatch-integration-private")
+                .header("content-type", "application/json")
+                .body(Body::from("{}"))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let end = now().await.unwrap();
+    let header = OffsetDateTime::parse(
+        response.headers()[NEXT_WAKE_AT_HEADER].to_str().unwrap(),
+        &Rfc3339,
+    )
+    .unwrap();
+    let body = crate::common::auth::expect(response, StatusCode::OK).await;
+    let (retry, has_lease): (OffsetDateTime, bool) = sqlx::query_as("SELECT retry_at, attempt_lease_until IS NOT NULL FROM deliveries WHERE id=$1 AND state='offered'")
+        .bind(id).fetch_one(&f.pool).await.unwrap();
+    assert!(!has_lease);
+    assert_eq!(gateway.pushes.lock().unwrap().len(), 1);
+    assert_eq!(header, retry);
+    assert_eq!(
+        OffsetDateTime::parse(body["next_wake_at"].as_str().unwrap(), &Rfc3339).unwrap(),
+        retry
+    );
+    let delay = time::Duration::seconds(5);
+    assert!((start + delay..=end + delay).contains(&retry));
 }
 
 #[tokio::test]
@@ -1021,7 +1087,10 @@ async fn coalesced_status_hints_only_reach_current_browser_sessions() {
     jobs.run_due_jobs(None).await.unwrap();
     jobs.run_due_jobs(None).await.unwrap();
     let pushes = gateway.pushes.lock().unwrap();
-    let ticks: Vec<_> = pushes.iter().filter(|e| e["kind"] == "browser").collect();
+    let ticks: Vec<_> = pushes
+        .iter()
+        .filter(|e| e["kind"] == "browser" && e["hint"]["seq"].is_null())
+        .collect();
     // One hint covers reservation/offer and one covers the claim plus its coalesced reports.
     assert_eq!(ticks.len(), 2);
     for tick in ticks {
@@ -1287,6 +1356,33 @@ async fn expired_unclaimed_work_gates_only_the_current_eligible_card() {
     assert_eq!(row(&f, old).await.0, "superseded");
 }
 
+async fn assert_detached_claim_hint(f: &Fixture, gateway: &Gateway, card: &Card, epoch: i64) {
+    let seq: i64 = sqlx::query_scalar(
+        "SELECT max(seq) FROM workspace_events WHERE event_type='card.moved' AND resource_id=$1",
+    )
+    .bind(card.id)
+    .fetch_one(&f.pool)
+    .await
+    .unwrap();
+    let hint = json!({"scope": format!("board:{}", card.board_id), "seq": seq});
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            if gateway
+                .pushes
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|push| push["hint"] == hint && push["epochs"] == json!([epoch]))
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("detached managed claim publishes only to the authorized carrier");
+}
+
 #[tokio::test]
 async fn restarted_managed_dispatch_recovers_held_card_input_and_settles() {
     use super::gateway_http::assert_presence;
@@ -1316,6 +1412,9 @@ async fn restarted_managed_dispatch_recovers_held_card_input_and_settles() {
     let (card, id) = reserved(&f, agent_id).await;
     let first = core(url.clone(), configure).await;
     let owner = super::http::owner(&f).await;
+    let gateway = Gateway::start().await;
+    let epoch = browser(&f, &gateway, false).await;
+    browser(&f, &gateway, true).await;
     let binding = format!("{}/machines/{machine_id}", super::http::root(&f, BROWSER));
     assert_presence(&first.router, &binding, agent_id, &[(&owner, "online")]).await;
     first
@@ -1329,14 +1428,14 @@ async fn restarted_managed_dispatch_recovers_held_card_input_and_settles() {
     let Claim::Held { lease, .. } = handle.claim().await.unwrap() else {
         panic!("managed Card claim")
     };
+    assert_detached_claim_hint(&f, &gateway, &card, epoch).await;
     let attempt_generation: i64 =
         sqlx::query_scalar("SELECT attempt_generation FROM deliveries WHERE id=$1")
             .bind(id)
             .fetch_one(&f.pool)
             .await
             .unwrap();
-    drop(handle);
-    drop(first);
+    drop((handle, first));
     let restarted = core(url, configure).await;
     let d = restarted.jobs.as_ref().unwrap().dispatch();
     let target = ExecutionTarget {

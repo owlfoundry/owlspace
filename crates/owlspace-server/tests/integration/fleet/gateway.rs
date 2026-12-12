@@ -32,8 +32,8 @@ impl Callback {
             writes: Arc::default(),
         };
         let router = Router::new()
-            .route("/internal/v1/ws/kick", post(receive_kick))
-            .route("/internal/v1/ws/push", post(receive_push))
+            .route("/internal/ws/kick", post(receive_kick))
+            .route("/internal/ws/push", post(receive_push))
             .with_state(state.clone());
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
@@ -102,7 +102,7 @@ async fn browser_reservation(
     origin: &str,
     key: Option<&str>,
 ) -> Response {
-    let mut request = Request::post("/internal/v1/ws/auth")
+    let mut request = Request::post("/internal/ws/auth")
         .header(header::CONTENT_TYPE, "application/json")
         .header(header::ORIGIN, origin)
         .header(header::COOKIE, &browser.cookie);
@@ -150,7 +150,7 @@ async fn tick(f: &Fixture) -> Value {
         transport(
             &f.app,
             Method::POST,
-            "/internal/v1/jobs/tick",
+            "/internal/jobs/tick",
             json!({}),
             Some(MAINTENANCE_KEY),
         )
@@ -389,7 +389,7 @@ async fn expiry_batch_skips_a_locked_oldest_carrier() {
             transport(
                 &f.app,
                 Method::POST,
-                "/internal/v1/jobs/tick",
+                "/internal/jobs/tick",
                 json!({"max_batch_size":1}),
                 Some(MAINTENANCE_KEY),
             ),
@@ -483,7 +483,7 @@ async fn browser_fanout_filters_logged_out_epochs_before_the_kick_runs() {
     hide_human_presence(&pool).await;
     let listen = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let socket_url = format!(
-        "ws://{}/api/browser/v1/ws?workspace_id={workspace_id}",
+        "ws://{}/api/browser/ws?workspace_id={workspace_id}",
         listen.local_addr().unwrap()
     );
     let service = app.clone();
@@ -584,7 +584,7 @@ async fn inbox_hint_reaches_an_org_admin_without_a_local_member_and_no_other_acc
         .bind(organization_id).bind(workspace_id).execute(&pool).await.unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let socket_url = format!(
-        "ws://{}/api/browser/v1/ws?workspace_id={workspace_id}",
+        "ws://{}/api/browser/ws?workspace_id={workspace_id}",
         listener.local_addr().unwrap()
     );
     let server = tokio::spawn(async { axum::serve(listener, app).await.unwrap() });

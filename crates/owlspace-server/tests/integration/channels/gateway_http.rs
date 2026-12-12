@@ -43,7 +43,7 @@ async fn appear_offline_toggles_publish_hints_to_an_archived_workspace() {
 
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!(
-        "ws://{}/api/browser/v1/ws?workspace_id={}",
+        "ws://{}/api/browser/ws?workspace_id={}",
         listener.local_addr().unwrap(),
         scope.workspace_id
     );
@@ -58,8 +58,10 @@ async fn appear_offline_toggles_publish_hints_to_an_archived_workspace() {
         .authority()
         .set_workspace_lifecycle(&mut tx, caller, scope, WorkspaceLifecycle::Archive)
         .await
+        .unwrap()
+        .commit(tx, f.auth.authority())
+        .await
         .unwrap();
-    tx.commit().await.unwrap();
 
     let who = Credential::Browser(&owner);
     let preferences = format!("{BROWSER}/notification-preferences");
@@ -108,7 +110,7 @@ async fn http_private_and_dm_mutations_target_only_current_rust_gateway_carriers
     let dm = uid(&f.dm(&owner, agent.agent_id).await["id"]);
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!(
-        "ws://{}/api/browser/v1/ws?workspace_id={}",
+        "ws://{}/api/browser/ws?workspace_id={}",
         listener.local_addr().unwrap(),
         f.scope.workspace_id
     );
@@ -190,7 +192,7 @@ async fn read_cursor_hints_only_the_callers_sessions_and_upload_staging_is_silen
 
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!(
-        "ws://{}/api/browser/v1/ws?workspace_id={}",
+        "ws://{}/api/browser/ws?workspace_id={}",
         listener.local_addr().unwrap(),
         f.scope.workspace_id
     );
