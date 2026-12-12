@@ -855,7 +855,7 @@ async fn external_scheduler_returns_the_earliest_deadline_without_a_future_timer
         .router
         .clone()
         .oneshot(
-            axum::http::Request::post("/internal/v1/jobs/tick")
+            axum::http::Request::post("/internal/jobs/tick")
                 .header("authorization", "Bearer automation-integration-private")
                 .header("content-type", "application/json")
                 .body(axum::body::Body::from("{}"))

@@ -873,7 +873,7 @@ async fn viewer_attachment_request_is_forbidden_without_a_payload_store() {
 const TRANSPORT: Credential<'static> = Credential::Bearer("test-channel-hints");
 
 async fn reserve(f: &Fixture, browser: &Browser, workspace: Uuid) -> Value {
-    let req = Request::post("/internal/v1/ws/auth")
+    let req = Request::post("/internal/ws/auth")
         .header(header::CONTENT_TYPE, "application/json")
         .header(header::AUTHORIZATION, "Bearer test-channel-hints")
         .header(header::ORIGIN, crate::common::auth::ORIGIN)
@@ -889,7 +889,7 @@ async fn lifecycle(f: &Fixture, carrier: &Value, event: &str) {
     f.send(
         TRANSPORT,
         Method::POST,
-        "/internal/v1/ws/event",
+        "/internal/ws/event",
         json!({"carrier":carrier,"event":{"type":event}}),
         S::NO_CONTENT,
     )
@@ -947,7 +947,7 @@ async fn roster_presence_and_private_hints_follow_committed_carrier_edges() {
     let first = std::sync::Arc::new(first);
     let callbacks = Router::new()
         .route(
-            "/internal/v1/ws/push",
+            "/internal/ws/push",
             post(move |Json(body): Json<Value>| {
                 let send = send.clone();
                 let gate = gate.clone();
@@ -961,7 +961,7 @@ async fn roster_presence_and_private_hints_follow_committed_carrier_edges() {
                 }
             }),
         )
-        .route("/internal/v1/ws/kick", post(|| async { S::OK }));
+        .route("/internal/ws/kick", post(|| async { S::OK }));
     let server = tokio::spawn(async move {
         axum::serve(listener, callbacks).await.unwrap();
     });

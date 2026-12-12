@@ -21,7 +21,7 @@ use super::{
     common, digest,
 };
 
-const MACHINE: &str = "/api/machine/v1";
+const MACHINE: &str = "/api/machine";
 const SHARED_SECRET: &str = "test-shared-file-download-signing-key";
 const REPLAY: &str = "x-owlspace-replay-cursor";
 

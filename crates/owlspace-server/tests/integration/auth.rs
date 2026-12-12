@@ -22,7 +22,7 @@ use sqlx::PgPool;
 use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
-const EXCHANGE: &str = "/api/machine/v1/pat-exchange";
+const EXCHANGE: &str = "/api/machine/pat-exchange";
 
 async fn scope(pool: &PgPool) -> WorkspaceScope {
     let (organization_id, workspace_id) =
@@ -127,7 +127,7 @@ async fn setup_invite_and_password_lifecycle() {
         ..ServerConfig::default()
     })
     .await;
-    for path in ["/setup", "/api/browser/v1/setup"] {
+    for path in ["/setup", "/api/browser/setup"] {
         let available = call(&app, Method::GET, path, Value::Null, None).await;
         assert!(!available.headers().contains_key(header::SET_COOKIE));
         expect(available, S::NO_CONTENT).await;

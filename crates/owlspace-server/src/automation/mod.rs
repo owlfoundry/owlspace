@@ -11,7 +11,7 @@ pub use crate::kanban::Caller;
 use serde::Serialize;
 use serde_json::json;
 use sqlx::{Acquire, AssertSqlSafe, PgConnection, Postgres, Transaction};
-use time::OffsetDateTime;
+use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
 use crate::{
@@ -722,6 +722,7 @@ async fn lock_mutation<C: Config>(
     Actor,
     Option<C::Row>,
     std::result::Result<(), AuthorityError>,
+    Duration,
 )> {
     let owner = authorize(auth, tx, scope, caller, WorkspaceAction::AutomationWrite)
         .await?
@@ -748,6 +749,10 @@ async fn lock_mutation<C: Config>(
                 .check_write_access(&mut locks, scope.organization_id)
                 .await
         };
+        let replay_ttl = auth
+            .authority()
+            .workspace_replay_ttl(&mut locks, scope)
+            .await?;
         lock_workspace(&mut locks, scope).await?;
         let actor = authorize(
             auth,
@@ -773,7 +778,7 @@ async fn lock_mutation<C: Config>(
             continue;
         }
         locks.commit().await?;
-        return Ok((actor, old, admission));
+        return Ok((actor, old, admission, replay_ttl));
     }
 }
 
@@ -906,12 +911,8 @@ async fn mutate<C: Config>(
     mutation: Mutation<'_, C>,
 ) -> Result<Revision> {
     let mut tx = auth.begin().await?;
-    let replay_ttl = auth
-        .authority()
-        .workspace_replay_ttl(&mut tx, scope)
-        .await?;
     let request = mutation.fields.map(C::requested);
-    let (actor, old, admission) = lock_mutation(
+    let (actor, old, admission, replay_ttl) = lock_mutation(
         auth,
         &mut tx,
         scope,

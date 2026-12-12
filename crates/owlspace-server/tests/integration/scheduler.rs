@@ -25,8 +25,8 @@ use tokio::{
 use tower::ServiceExt;
 use uuid::Uuid;
 
-const TICK: &str = "/internal/v1/jobs/tick";
-const MAINTENANCE: &str = "/internal/v1/jobs/maintenance";
+const TICK: &str = "/internal/jobs/tick";
+const MAINTENANCE: &str = "/internal/jobs/maintenance";
 const SECRET: &str = "Bearer scheduler-test-canary";
 const TIMEOUT: Duration = Duration::from_secs(5);
 const IDLE_WINDOW: Duration = Duration::from_millis(70);

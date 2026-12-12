@@ -24,8 +24,8 @@ use crate::{
     outbound::OutboundHttpClient,
 };
 
-const BROWSER: &str = "/api/browser/v1";
-const SUBS: &str = "/api/browser/v1/push-subscriptions";
+const BROWSER: &str = "/api/browser";
+const SUBS: &str = "/api/browser/push-subscriptions";
 const ORIGIN: &str = "https://owlspace.example.test";
 const HOST: &str = "push-fixture.example.test";
 const PASSWORD: &str = "correct horse battery staple";
@@ -375,7 +375,7 @@ impl Fixture {
     async fn tick(&self) -> Value {
         expect(
             self.http
-                .post(format!("{}/internal/v1/jobs/tick", self.base))
+                .post(format!("{}/internal/jobs/tick", self.base))
                 .bearer_auth(INTERNAL)
                 .send()
                 .await
@@ -494,12 +494,7 @@ async fn postgres_17_and_node_24_web_push_interop() {
     assert_eq!(verifier.next().await, json!({"configured": true}));
     let machine = expect(
         fixture
-            .call(
-                Method::GET,
-                "/api/machine/v1/capabilities",
-                Value::Null,
-                None,
-            )
+            .call(Method::GET, "/api/machine/capabilities", Value::Null, None)
             .await,
         S::OK,
     )

@@ -17,8 +17,8 @@ use crate::config::SecretValue;
 pub(crate) fn job_routes(runner: JobRunner, secret: &SecretValue) -> Router {
     private_routes(
         Router::new()
-            .route("/internal/v1/jobs/tick", post(tick))
-            .route("/internal/v1/jobs/maintenance", post(maintenance))
+            .route("/internal/jobs/tick", post(tick))
+            .route("/internal/jobs/maintenance", post(maintenance))
             .with_state(runner),
         secret,
     )

@@ -41,14 +41,14 @@ macro_rules! shared_mutations {
     };
 }
 
-#[utoipa::path(get, path = "/api/browser/v1/organizations/{org}/loop-guard-policy", tag = "Dispatch",
+#[utoipa::path(get, path = "/api/browser/organizations/{org}/loop-guard-policy", tag = "Dispatch",
     params(("org" = Uuid, Path)), security(("browser_session" = [])),
     responses((status = 200, body = dto::LoopGuardPolicy, description = "Organization Loop Guard overrides"),
         (status = 401, body = AuthFailure), (status = 403, body = AuthFailure)))]
 #[allow(dead_code)]
 pub(crate) fn get_organization_loop_guard() {}
 
-#[utoipa::path(put, path = "/api/browser/v1/organizations/{org}/loop-guard-policy", tag = "Dispatch",
+#[utoipa::path(put, path = "/api/browser/organizations/{org}/loop-guard-policy", tag = "Dispatch",
     params(("org" = Uuid, Path)), security(("browser_session" = [], "origin" = [], "csrf" = [])),
     request_body = dto::SetLoopGuardPolicy,
     responses((status = 200, body = dto::LoopGuardPolicy, description = "Organization Loop Guard overrides replaced"),

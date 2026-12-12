@@ -107,7 +107,7 @@ pub(crate) mod machine {
     );
 }
 
-endpoint!(get_organization_usage, get "/api/browser/v1/organizations/{org}/usage",
+endpoint!(get_organization_usage, get "/api/browser/organizations/{org}/usage",
     (("browser_session" = [])), (("org" = Uuid, Path)),
     ((status = 200, body = OrganizationUsageResponse), (status = "default", body = AuthFailure)));
 

@@ -3,7 +3,7 @@ use axum::{http::StatusCode as S, response::Response};
 use super::*;
 use crate::common::auth::{ORIGIN, request};
 
-pub(crate) const MACHINE: &str = "/api/machine/v1";
+pub(crate) const MACHINE: &str = "/api/machine";
 const CURSOR: &str = "x-owlspace-replay-cursor";
 
 #[derive(Clone, Copy)]

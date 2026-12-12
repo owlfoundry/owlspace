@@ -1,4 +1,4 @@
--- OwlSpace Core v1: files automation and notifications (PostgreSQL 17).
+-- OwlSpace Core: files automation and notifications (PostgreSQL 17).
 
 CREATE TABLE workspace_usage (
     organization_id uuid NOT NULL,

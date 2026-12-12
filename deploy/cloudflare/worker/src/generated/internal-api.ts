@@ -4,7 +4,7 @@
  */
 
 export interface paths {
-    "/internal/v1/jobs/maintenance": {
+    "/internal/jobs/maintenance": {
         parameters: {
             query?: never;
             header?: never;
@@ -20,7 +20,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/internal/v1/jobs/tick": {
+    "/internal/jobs/tick": {
         parameters: {
             query?: never;
             header?: never;
@@ -36,7 +36,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/internal/v1/ws/auth": {
+    "/internal/ws/auth": {
         parameters: {
             query?: never;
             header?: never;
@@ -52,7 +52,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/internal/v1/ws/event": {
+    "/internal/ws/event": {
         parameters: {
             query?: never;
             header?: never;
@@ -68,7 +68,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/internal/v1/ws/kick": {
+    "/internal/ws/kick": {
         parameters: {
             query?: never;
             header?: never;
@@ -84,7 +84,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/internal/v1/ws/push": {
+    "/internal/ws/push": {
         parameters: {
             query?: never;
             header?: never;
@@ -168,7 +168,7 @@ export interface components {
          * @enum {string}
          */
         GatewayUnavailableReason: "not_connected" | "epoch_mismatch" | "pending_open";
-        /** @description Response body for `POST /internal/v1/jobs/tick` and `POST /internal/v1/jobs/maintenance`. */
+        /** @description Response body for `POST /internal/jobs/tick` and `POST /internal/jobs/maintenance`. */
         InternalJobResponse: {
             /**
              * Format: date-time
@@ -181,7 +181,7 @@ export interface components {
              */
             processed: number;
         };
-        /** @description Optional request body for `POST /internal/v1/jobs/tick` and `POST /internal/v1/jobs/maintenance`. */
+        /** @description Optional request body for `POST /internal/jobs/tick` and `POST /internal/jobs/maintenance`. */
         InternalTickRequest: {
             /**
              * Format: int32

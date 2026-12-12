@@ -4,7 +4,7 @@
  */
 
 export interface paths {
-    "/api/browser/v1/accounts": {
+    "/api/browser/accounts": {
         parameters: {
             query?: never;
             header?: never;
@@ -20,7 +20,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/browser/v1/accounts/{account}/disable": {
+    "/api/browser/accounts/{account}/disable": {
         parameters: {
             query?: never;
             header?: never;
@@ -36,7 +36,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/browser/v1/accounts/{account}/password-reset": {
+    "/api/browser/accounts/{account}/password-reset": {
         parameters: {
             query?: never;
             header?: never;
@@ -52,7 +52,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/browser/v1/auth/change-password": {
+    "/api/browser/auth/change-password": {
         parameters: {
             query?: never;
             header?: never;
@@ -68,7 +68,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/browser/v1/auth/confirm-password": {
+    "/api/browser/auth/confirm-password": {
         parameters: {
             query?: never;
             header?: never;
@@ -84,7 +84,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/browser/v1/auth/invite": {
+    "/api/browser/auth/invite": {
         parameters: {
             query?: never;
             header?: never;
@@ -100,7 +100,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/browser/v1/auth/invite-registration": {
+    "/api/browser/auth/invite-registration": {
         parameters: {
             query?: never;
             header?: never;
@@ -116,7 +116,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/browser/v1/auth/login": {
+    "/api/browser/auth/login": {
         parameters: {
             query?: never;
             header?: never;
@@ -132,7 +132,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/browser/v1/auth/owlauth/callback": {
+    "/api/browser/auth/owlauth/callback": {
         parameters: {
             query?: never;
             header?: never;
@@ -148,7 +148,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/browser/v1/auth/owlauth/login": {
+    "/api/browser/auth/owlauth/login": {
         parameters: {
             query?: never;
             header?: never;
@@ -164,7 +164,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/browser/v1/auth/reset-password": {
+    "/api/browser/auth/reset-password": {
         parameters: {
             query?: never;
             header?: never;
@@ -180,7 +180,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/browser/v1/auth/session": {
+    "/api/browser/auth/session": {
         parameters: {
             query?: never;
             header?: never;
@@ -196,7 +196,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/browser/v1/auth/signup": {
+    "/api/browser/auth/signup": {
         parameters: {
             query?: never;
             header?: never;
@@ -212,7 +212,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/browser/v1/capabilities": {
+    "/api/browser/capabilities": {
         parameters: {
             query?: never;
             header?: never;
@@ -228,7 +228,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/browser/v1/notification-preferences": {
+    "/api/browser/notification-preferences": {
         parameters: {
             query?: never;
             header?: never;
@@ -244,7 +244,7 @@ export interface paths {
         patch: operations["update_notification_preferences"];
         trace?: never;
     };
-    "/api/browser/v1/oauth/consent": {
+    "/api/browser/oauth/consent": {
         parameters: {
             query?: never;
             header?: never;
@@ -260,7 +260,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/browser/v1/organizations/{org}/loop-guard-policy": {
+    "/api/browser/organizations/{org}/loop-guard-policy": {
         parameters: {
             query?: never;
             header?: never;
@@ -276,7 +276,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/browser/v1/organizations/{org}/machine-enrollments": {
+    "/api/browser/organizations/{org}/machine-enrollments": {
         parameters: {
             query?: never;
             header?: never;
@@ -292,7 +292,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/browser/v1/organizations/{org}/machines/{machine}": {
+    "/api/browser/organizations/{org}/machines/{machine}": {
         parameters: {
             query?: never;
             header?: never;
@@ -308,7 +308,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/browser/v1/organizations/{org}/machines/{machine}/credential": {
+    "/api/browser/organizations/{org}/machines/{machine}/credential": {
         parameters: {
             query?: never;
             header?: never;
@@ -324,7 +324,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/browser/v1/organizations/{org}/oauth-grants": {
+    "/api/browser/organizations/{org}/oauth-grants": {
         parameters: {
             query?: never;
             header?: never;
@@ -340,7 +340,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/browser/v1/organizations/{org}/oauth-grants/{grant}": {
+    "/api/browser/organizations/{org}/oauth-grants/{grant}": {
         parameters: {
             query?: never;
             header?: never;
@@ -356,7 +356,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/browser/v1/organizations/{org}/pat-credentials": {
+    "/api/browser/organizations/{org}/pat-credentials": {
         parameters: {
             query?: never;
             header?: never;
@@ -372,7 +372,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/browser/v1/organizations/{org}/pat-exchange-codes/{id}": {
+    "/api/browser/organizations/{org}/pat-exchange-codes/{id}": {
         parameters: {
             query?: never;
             header?: never;
@@ -388,7 +388,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/browser/v1/organizations/{org}/pats/{id}": {
+    "/api/browser/organizations/{org}/pats/{id}": {
         parameters: {
             query?: never;
             header?: never;
@@ -404,7 +404,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/browser/v1/organizations/{org}/usage": {
+    "/api/browser/organizations/{org}/usage": {
         parameters: {
             query?: never;
             header?: never;
@@ -420,7 +420,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/browser/v1/organizations/{org}/webhooks": {
+    "/api/browser/organizations/{org}/webhooks": {
         parameters: {
             query?: never;
             header?: never;
@@ -436,7 +436,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/browser/v1/organizations/{org}/webhooks/{webhook}": {
+    "/api/browser/organizations/{org}/webhooks/{webhook}": {
         parameters: {
             query?: never;
             header?: never;
@@ -452,7 +452,7 @@ export interface paths {
         patch: operations["update_organization_webhook"];
         trace?: never;
     };
-    "/api/browser/v1/organizations/{org}/webhooks/{webhook}/deliveries": {
+    "/api/browser/organizations/{org}/webhooks/{webhook}/deliveries": {
         parameters: {
             query?: never;
             header?: never;
@@ -468,7 +468,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/agent-dms/{agent}": {
+    "/api/browser/organizations/{org}/workspaces/{workspace}/agent-dms/{agent}": {
         parameters: {
             query?: never;
             header?: never;
@@ -484,7 +484,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/attachments/{id}": {
+    "/api/browser/organizations/{org}/workspaces/{workspace}/attachments/{id}": {
         parameters: {
             query?: never;
             header?: never;
@@ -500,7 +500,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/attachments/{id}/download": {
+    "/api/browser/organizations/{org}/workspaces/{workspace}/attachments/{id}/download": {
         parameters: {
             query?: never;
             header?: never;
@@ -516,7 +516,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/attachments/{id}/preview": {
+    "/api/browser/organizations/{org}/workspaces/{workspace}/attachments/{id}/preview": {
         parameters: {
             query?: never;
             header?: never;
@@ -532,7 +532,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/attachments/{id}/promote": {
+    "/api/browser/organizations/{org}/workspaces/{workspace}/attachments/{id}/promote": {
         parameters: {
             query?: never;
             header?: never;
@@ -548,7 +548,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/auto-archive-policy": {
+    "/api/browser/organizations/{org}/workspaces/{workspace}/auto-archive-policy": {
         parameters: {
             query?: never;
             header?: never;
@@ -564,7 +564,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/boards": {
+    "/api/browser/organizations/{org}/workspaces/{workspace}/boards": {
         parameters: {
             query?: never;
             header?: never;
@@ -580,7 +580,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/boards/{board}": {
+    "/api/browser/organizations/{org}/workspaces/{workspace}/boards/{board}": {
         parameters: {
             query?: never;
             header?: never;
@@ -596,7 +596,7 @@ export interface paths {
         patch: operations["update_board"];
         trace?: never;
     };
-    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/boards/{board}/cards": {
+    "/api/browser/organizations/{org}/workspaces/{workspace}/boards/{board}/cards": {
         parameters: {
             query?: never;
             header?: never;
@@ -612,7 +612,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/boards/{board}/columns": {
+    "/api/browser/organizations/{org}/workspaces/{workspace}/boards/{board}/columns": {
         parameters: {
             query?: never;
             header?: never;
@@ -628,7 +628,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/boards/{board}/columns/{column}": {
+    "/api/browser/organizations/{org}/workspaces/{workspace}/boards/{board}/columns/{column}": {
         parameters: {
             query?: never;
             header?: never;
@@ -644,7 +644,7 @@ export interface paths {
         patch: operations["update_column"];
         trace?: never;
     };
-    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/cards": {
+    "/api/browser/organizations/{org}/workspaces/{workspace}/cards": {
         parameters: {
             query?: never;
             header?: never;
@@ -660,7 +660,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/cards/{card}": {
+    "/api/browser/organizations/{org}/workspaces/{workspace}/cards/{card}": {
         parameters: {
             query?: never;
             header?: never;
@@ -676,7 +676,7 @@ export interface paths {
         patch: operations["update_card"];
         trace?: never;
     };
-    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/cards/{card}/activity": {
+    "/api/browser/organizations/{org}/workspaces/{workspace}/cards/{card}/activity": {
         parameters: {
             query?: never;
             header?: never;
@@ -692,7 +692,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/cards/{card}/artifacts": {
+    "/api/browser/organizations/{org}/workspaces/{workspace}/cards/{card}/artifacts": {
         parameters: {
             query?: never;
             header?: never;
@@ -708,7 +708,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/cards/{card}/artifacts/{artifact}": {
+    "/api/browser/organizations/{org}/workspaces/{workspace}/cards/{card}/artifacts/{artifact}": {
         parameters: {
             query?: never;
             header?: never;
@@ -724,7 +724,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/cards/{card}/assignees": {
+    "/api/browser/organizations/{org}/workspaces/{workspace}/cards/{card}/assignees": {
         parameters: {
             query?: never;
             header?: never;
@@ -740,7 +740,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/cards/{card}/blocking-gates": {
+    "/api/browser/organizations/{org}/workspaces/{workspace}/cards/{card}/blocking-gates": {
         parameters: {
             query?: never;
             header?: never;
@@ -756,7 +756,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/cards/{card}/blocking-gates/{gate}/resolve": {
+    "/api/browser/organizations/{org}/workspaces/{workspace}/cards/{card}/blocking-gates/{gate}/resolve": {
         parameters: {
             query?: never;
             header?: never;
@@ -772,7 +772,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/cards/{card}/claims": {
+    "/api/browser/organizations/{org}/workspaces/{workspace}/cards/{card}/claims": {
         parameters: {
             query?: never;
             header?: never;
@@ -788,7 +788,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/cards/{card}/comments": {
+    "/api/browser/organizations/{org}/workspaces/{workspace}/cards/{card}/comments": {
         parameters: {
             query?: never;
             header?: never;
@@ -804,7 +804,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/cards/{card}/comments/{comment}": {
+    "/api/browser/organizations/{org}/workspaces/{workspace}/cards/{card}/comments/{comment}": {
         parameters: {
             query?: never;
             header?: never;
@@ -820,7 +820,7 @@ export interface paths {
         patch: operations["edit_card_comment"];
         trace?: never;
     };
-    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/cards/{card}/comments/{comment}/attachments": {
+    "/api/browser/organizations/{org}/workspaces/{workspace}/cards/{card}/comments/{comment}/attachments": {
         parameters: {
             query?: never;
             header?: never;
@@ -836,7 +836,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/cards/{card}/comments/upload-intents": {
+    "/api/browser/organizations/{org}/workspaces/{workspace}/cards/{card}/comments/upload-intents": {
         parameters: {
             query?: never;
             header?: never;
@@ -852,7 +852,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/cards/{card}/comments/upload-intents/{intent}": {
+    "/api/browser/organizations/{org}/workspaces/{workspace}/cards/{card}/comments/upload-intents/{intent}": {
         parameters: {
             query?: never;
             header?: never;
@@ -868,7 +868,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/cards/{card}/comments/upload-intents/{intent}/content": {
+    "/api/browser/organizations/{org}/workspaces/{workspace}/cards/{card}/comments/upload-intents/{intent}/content": {
         parameters: {
             query?: never;
             header?: never;
@@ -884,7 +884,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/cards/{card}/dependencies/{prerequisite}": {
+    "/api/browser/organizations/{org}/workspaces/{workspace}/cards/{card}/dependencies/{prerequisite}": {
         parameters: {
             query?: never;
             header?: never;
@@ -900,7 +900,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/cards/{card}/dispatch": {
+    "/api/browser/organizations/{org}/workspaces/{workspace}/cards/{card}/dispatch": {
         parameters: {
             query?: never;
             header?: never;
@@ -916,7 +916,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/cards/{card}/follow": {
+    "/api/browser/organizations/{org}/workspaces/{workspace}/cards/{card}/follow": {
         parameters: {
             query?: never;
             header?: never;
@@ -932,7 +932,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/cards/{card}/loop-guard/resume": {
+    "/api/browser/organizations/{org}/workspaces/{workspace}/cards/{card}/loop-guard/resume": {
         parameters: {
             query?: never;
             header?: never;
@@ -948,7 +948,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/cards/{card}/moves": {
+    "/api/browser/organizations/{org}/workspaces/{workspace}/cards/{card}/moves": {
         parameters: {
             query?: never;
             header?: never;
@@ -964,7 +964,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/channel-creation-policy": {
+    "/api/browser/organizations/{org}/workspaces/{workspace}/channel-creation-policy": {
         parameters: {
             query?: never;
             header?: never;
@@ -980,7 +980,7 @@ export interface paths {
         patch: operations["set_channel_creation_policy"];
         trace?: never;
     };
-    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/channels": {
+    "/api/browser/organizations/{org}/workspaces/{workspace}/channels": {
         parameters: {
             query?: never;
             header?: never;
@@ -996,7 +996,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/channels/{channel}": {
+    "/api/browser/organizations/{org}/workspaces/{workspace}/channels/{channel}": {
         parameters: {
             query?: never;
             header?: never;
@@ -1012,7 +1012,7 @@ export interface paths {
         patch: operations["update_channel"];
         trace?: never;
     };
-    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/channels/{channel}/deliveries/{delivery}/retry": {
+    "/api/browser/organizations/{org}/workspaces/{workspace}/channels/{channel}/deliveries/{delivery}/retry": {
         parameters: {
             query?: never;
             header?: never;
@@ -1028,7 +1028,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/channels/{channel}/loop-guard/resume": {
+    "/api/browser/organizations/{org}/workspaces/{workspace}/channels/{channel}/loop-guard/resume": {
         parameters: {
             query?: never;
             header?: never;
@@ -1044,7 +1044,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/channels/{channel}/members/{kind}/{id}": {
+    "/api/browser/organizations/{org}/workspaces/{workspace}/channels/{channel}/members/{kind}/{id}": {
         parameters: {
             query?: never;
             header?: never;
@@ -1060,7 +1060,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/channels/{channel}/messages": {
+    "/api/browser/organizations/{org}/workspaces/{workspace}/channels/{channel}/messages": {
         parameters: {
             query?: never;
             header?: never;
@@ -1076,7 +1076,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/channels/{channel}/messages/{message}": {
+    "/api/browser/organizations/{org}/workspaces/{workspace}/channels/{channel}/messages/{message}": {
         parameters: {
             query?: never;
             header?: never;
@@ -1092,7 +1092,7 @@ export interface paths {
         patch: operations["edit_channel_message"];
         trace?: never;
     };
-    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/channels/{channel}/messages/{message}/attachments": {
+    "/api/browser/organizations/{org}/workspaces/{workspace}/channels/{channel}/messages/{message}/attachments": {
         parameters: {
             query?: never;
             header?: never;
@@ -1108,7 +1108,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/channels/{channel}/messages/upload-intents": {
+    "/api/browser/organizations/{org}/workspaces/{workspace}/channels/{channel}/messages/upload-intents": {
         parameters: {
             query?: never;
             header?: never;
@@ -1124,7 +1124,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/channels/{channel}/messages/upload-intents/{intent}": {
+    "/api/browser/organizations/{org}/workspaces/{workspace}/channels/{channel}/messages/upload-intents/{intent}": {
         parameters: {
             query?: never;
             header?: never;
@@ -1140,7 +1140,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/channels/{channel}/messages/upload-intents/{intent}/content": {
+    "/api/browser/organizations/{org}/workspaces/{workspace}/channels/{channel}/messages/upload-intents/{intent}/content": {
         parameters: {
             query?: never;
             header?: never;
@@ -1156,7 +1156,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/channels/{channel}/read-cursor": {
+    "/api/browser/organizations/{org}/workspaces/{workspace}/channels/{channel}/read-cursor": {
         parameters: {
             query?: never;
             header?: never;
@@ -1172,7 +1172,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/channels/{channel}/reset-thread": {
+    "/api/browser/organizations/{org}/workspaces/{workspace}/channels/{channel}/reset-thread": {
         parameters: {
             query?: never;
             header?: never;
@@ -1188,7 +1188,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/default-project": {
+    "/api/browser/organizations/{org}/workspaces/{workspace}/default-project": {
         parameters: {
             query?: never;
             header?: never;
@@ -1204,7 +1204,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/event-triggers": {
+    "/api/browser/organizations/{org}/workspaces/{workspace}/event-triggers": {
         parameters: {
             query?: never;
             header?: never;
@@ -1220,7 +1220,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/event-triggers/{trigger}": {
+    "/api/browser/organizations/{org}/workspaces/{workspace}/event-triggers/{trigger}": {
         parameters: {
             query?: never;
             header?: never;
@@ -1236,7 +1236,7 @@ export interface paths {
         patch: operations["update_event_trigger"];
         trace?: never;
     };
-    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/event-triggers/{trigger}/pause": {
+    "/api/browser/organizations/{org}/workspaces/{workspace}/event-triggers/{trigger}/pause": {
         parameters: {
             query?: never;
             header?: never;
@@ -1252,7 +1252,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/event-triggers/{trigger}/resume": {
+    "/api/browser/organizations/{org}/workspaces/{workspace}/event-triggers/{trigger}/resume": {
         parameters: {
             query?: never;
             header?: never;
@@ -1268,7 +1268,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/event-triggers/{trigger}/runs": {
+    "/api/browser/organizations/{org}/workspaces/{workspace}/event-triggers/{trigger}/runs": {
         parameters: {
             query?: never;
             header?: never;
@@ -1284,7 +1284,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/events": {
+    "/api/browser/organizations/{org}/workspaces/{workspace}/events": {
         parameters: {
             query?: never;
             header?: never;
@@ -1300,7 +1300,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/groups/{group}/machines/{machine}": {
+    "/api/browser/organizations/{org}/workspaces/{workspace}/groups/{group}/machines/{machine}": {
         parameters: {
             query?: never;
             header?: never;
@@ -1316,7 +1316,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/human-dms/{account}": {
+    "/api/browser/organizations/{org}/workspaces/{workspace}/human-dms/{account}": {
         parameters: {
             query?: never;
             header?: never;
@@ -1332,7 +1332,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/inbox": {
+    "/api/browser/organizations/{org}/workspaces/{workspace}/inbox": {
         parameters: {
             query?: never;
             header?: never;
@@ -1348,7 +1348,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/inbox/done": {
+    "/api/browser/organizations/{org}/workspaces/{workspace}/inbox/done": {
         parameters: {
             query?: never;
             header?: never;
@@ -1364,7 +1364,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/inbox/notices": {
+    "/api/browser/organizations/{org}/workspaces/{workspace}/inbox/notices": {
         parameters: {
             query?: never;
             header?: never;
@@ -1380,7 +1380,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/inbox/read": {
+    "/api/browser/organizations/{org}/workspaces/{workspace}/inbox/read": {
         parameters: {
             query?: never;
             header?: never;
@@ -1396,7 +1396,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/inbox/reopen": {
+    "/api/browser/organizations/{org}/workspaces/{workspace}/inbox/reopen": {
         parameters: {
             query?: never;
             header?: never;
@@ -1412,7 +1412,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/instructions": {
+    "/api/browser/organizations/{org}/workspaces/{workspace}/instructions": {
         parameters: {
             query?: never;
             header?: never;
@@ -1428,7 +1428,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/labels": {
+    "/api/browser/organizations/{org}/workspaces/{workspace}/labels": {
         parameters: {
             query?: never;
             header?: never;
@@ -1444,7 +1444,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/labels/{id}": {
+    "/api/browser/organizations/{org}/workspaces/{workspace}/labels/{id}": {
         parameters: {
             query?: never;
             header?: never;
@@ -1460,7 +1460,7 @@ export interface paths {
         patch: operations["update_label"];
         trace?: never;
     };
-    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/loop-guard-policy": {
+    "/api/browser/organizations/{org}/workspaces/{workspace}/loop-guard-policy": {
         parameters: {
             query?: never;
             header?: never;
@@ -1476,7 +1476,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/machines/{machine}": {
+    "/api/browser/organizations/{org}/workspaces/{workspace}/machines/{machine}": {
         parameters: {
             query?: never;
             header?: never;
@@ -1492,7 +1492,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/machines/{machine}/agents": {
+    "/api/browser/organizations/{org}/workspaces/{workspace}/machines/{machine}/agents": {
         parameters: {
             query?: never;
             header?: never;
@@ -1508,7 +1508,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/machines/{machine}/agents/{agent}": {
+    "/api/browser/organizations/{org}/workspaces/{workspace}/machines/{machine}/agents/{agent}": {
         parameters: {
             query?: never;
             header?: never;
@@ -1524,7 +1524,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/machines/{machine}/agents/{agent}/credential": {
+    "/api/browser/organizations/{org}/workspaces/{workspace}/machines/{machine}/agents/{agent}/credential": {
         parameters: {
             query?: never;
             header?: never;
@@ -1540,7 +1540,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/machines/{machine}/agents/{agent}/instructions": {
+    "/api/browser/organizations/{org}/workspaces/{workspace}/machines/{machine}/agents/{agent}/instructions": {
         parameters: {
             query?: never;
             header?: never;
@@ -1556,7 +1556,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/machines/{machine}/default-agent": {
+    "/api/browser/organizations/{org}/workspaces/{workspace}/machines/{machine}/default-agent": {
         parameters: {
             query?: never;
             header?: never;
@@ -1572,7 +1572,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/machines/{machine}/instructions": {
+    "/api/browser/organizations/{org}/workspaces/{workspace}/machines/{machine}/instructions": {
         parameters: {
             query?: never;
             header?: never;
@@ -1588,7 +1588,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/machines/{machine}/project-directories": {
+    "/api/browser/organizations/{org}/workspaces/{workspace}/machines/{machine}/project-directories": {
         parameters: {
             query?: never;
             header?: never;
@@ -1604,7 +1604,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/members": {
+    "/api/browser/organizations/{org}/workspaces/{workspace}/members": {
         parameters: {
             query?: never;
             header?: never;
@@ -1620,7 +1620,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/milestones": {
+    "/api/browser/organizations/{org}/workspaces/{workspace}/milestones": {
         parameters: {
             query?: never;
             header?: never;
@@ -1636,7 +1636,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/milestones/{id}": {
+    "/api/browser/organizations/{org}/workspaces/{workspace}/milestones/{id}": {
         parameters: {
             query?: never;
             header?: never;
@@ -1652,7 +1652,7 @@ export interface paths {
         patch: operations["update_milestone"];
         trace?: never;
     };
-    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/projects": {
+    "/api/browser/organizations/{org}/workspaces/{workspace}/projects": {
         parameters: {
             query?: never;
             header?: never;
@@ -1668,7 +1668,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/projects/{project}/machines/{machine}": {
+    "/api/browser/organizations/{org}/workspaces/{workspace}/projects/{project}/machines/{machine}": {
         parameters: {
             query?: never;
             header?: never;
@@ -1684,7 +1684,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/saved-view-defaults": {
+    "/api/browser/organizations/{org}/workspaces/{workspace}/saved-view-defaults": {
         parameters: {
             query?: never;
             header?: never;
@@ -1700,7 +1700,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/saved-view-defaults/personal": {
+    "/api/browser/organizations/{org}/workspaces/{workspace}/saved-view-defaults/personal": {
         parameters: {
             query?: never;
             header?: never;
@@ -1716,7 +1716,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/saved-view-defaults/workspace": {
+    "/api/browser/organizations/{org}/workspaces/{workspace}/saved-view-defaults/workspace": {
         parameters: {
             query?: never;
             header?: never;
@@ -1732,7 +1732,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/saved-views": {
+    "/api/browser/organizations/{org}/workspaces/{workspace}/saved-views": {
         parameters: {
             query?: never;
             header?: never;
@@ -1748,7 +1748,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/saved-views/{id}": {
+    "/api/browser/organizations/{org}/workspaces/{workspace}/saved-views/{id}": {
         parameters: {
             query?: never;
             header?: never;
@@ -1764,7 +1764,7 @@ export interface paths {
         patch: operations["update_saved_view"];
         trace?: never;
     };
-    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/schedule-runs/{run}": {
+    "/api/browser/organizations/{org}/workspaces/{workspace}/schedule-runs/{run}": {
         parameters: {
             query?: never;
             header?: never;
@@ -1780,7 +1780,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/schedules": {
+    "/api/browser/organizations/{org}/workspaces/{workspace}/schedules": {
         parameters: {
             query?: never;
             header?: never;
@@ -1796,7 +1796,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/schedules/{schedule}": {
+    "/api/browser/organizations/{org}/workspaces/{workspace}/schedules/{schedule}": {
         parameters: {
             query?: never;
             header?: never;
@@ -1812,7 +1812,7 @@ export interface paths {
         patch: operations["update_schedule"];
         trace?: never;
     };
-    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/schedules/{schedule}/pause": {
+    "/api/browser/organizations/{org}/workspaces/{workspace}/schedules/{schedule}/pause": {
         parameters: {
             query?: never;
             header?: never;
@@ -1828,7 +1828,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/schedules/{schedule}/resume": {
+    "/api/browser/organizations/{org}/workspaces/{workspace}/schedules/{schedule}/resume": {
         parameters: {
             query?: never;
             header?: never;
@@ -1844,7 +1844,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/schedules/{schedule}/runs": {
+    "/api/browser/organizations/{org}/workspaces/{workspace}/schedules/{schedule}/runs": {
         parameters: {
             query?: never;
             header?: never;
@@ -1860,7 +1860,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/space-files": {
+    "/api/browser/organizations/{org}/workspaces/{workspace}/space-files": {
         parameters: {
             query?: never;
             header?: never;
@@ -1876,7 +1876,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/space-files/{path_id}": {
+    "/api/browser/organizations/{org}/workspaces/{workspace}/space-files/{path_id}": {
         parameters: {
             query?: never;
             header?: never;
@@ -1892,7 +1892,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/space-files/{path_id}/versions/{version_id}": {
+    "/api/browser/organizations/{org}/workspaces/{workspace}/space-files/{path_id}/versions/{version_id}": {
         parameters: {
             query?: never;
             header?: never;
@@ -1908,7 +1908,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/space-files/{path_id}/versions/{version_id}/download": {
+    "/api/browser/organizations/{org}/workspaces/{workspace}/space-files/{path_id}/versions/{version_id}/download": {
         parameters: {
             query?: never;
             header?: never;
@@ -1924,7 +1924,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/space-files/by-path": {
+    "/api/browser/organizations/{org}/workspaces/{workspace}/space-files/by-path": {
         parameters: {
             query?: never;
             header?: never;
@@ -1940,7 +1940,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/space-files/upload-intents": {
+    "/api/browser/organizations/{org}/workspaces/{workspace}/space-files/upload-intents": {
         parameters: {
             query?: never;
             header?: never;
@@ -1956,7 +1956,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/space-files/upload-intents/{intent_id}": {
+    "/api/browser/organizations/{org}/workspaces/{workspace}/space-files/upload-intents/{intent_id}": {
         parameters: {
             query?: never;
             header?: never;
@@ -1972,7 +1972,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/space-files/upload-intents/{intent_id}/content": {
+    "/api/browser/organizations/{org}/workspaces/{workspace}/space-files/upload-intents/{intent_id}/content": {
         parameters: {
             query?: never;
             header?: never;
@@ -1988,7 +1988,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/space-files/upload-intents/{intent_id}/publish": {
+    "/api/browser/organizations/{org}/workspaces/{workspace}/space-files/upload-intents/{intent_id}/publish": {
         parameters: {
             query?: never;
             header?: never;
@@ -2004,7 +2004,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/trigger-runs/{run}": {
+    "/api/browser/organizations/{org}/workspaces/{workspace}/trigger-runs/{run}": {
         parameters: {
             query?: never;
             header?: never;
@@ -2020,7 +2020,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/usage": {
+    "/api/browser/organizations/{org}/workspaces/{workspace}/usage": {
         parameters: {
             query?: never;
             header?: never;
@@ -2036,7 +2036,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/webhook-inheritance": {
+    "/api/browser/organizations/{org}/workspaces/{workspace}/webhook-inheritance": {
         parameters: {
             query?: never;
             header?: never;
@@ -2052,7 +2052,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/webhooks": {
+    "/api/browser/organizations/{org}/workspaces/{workspace}/webhooks": {
         parameters: {
             query?: never;
             header?: never;
@@ -2068,7 +2068,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/webhooks/{webhook}": {
+    "/api/browser/organizations/{org}/workspaces/{workspace}/webhooks/{webhook}": {
         parameters: {
             query?: never;
             header?: never;
@@ -2084,7 +2084,7 @@ export interface paths {
         patch: operations["update_workspace_webhook"];
         trace?: never;
     };
-    "/api/browser/v1/organizations/{org}/workspaces/{workspace}/webhooks/{webhook}/deliveries": {
+    "/api/browser/organizations/{org}/workspaces/{workspace}/webhooks/{webhook}/deliveries": {
         parameters: {
             query?: never;
             header?: never;
@@ -2100,7 +2100,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/browser/v1/pat-exchange-codes": {
+    "/api/browser/pat-exchange-codes": {
         parameters: {
             query?: never;
             header?: never;
@@ -2116,7 +2116,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/browser/v1/pats": {
+    "/api/browser/pats": {
         parameters: {
             query?: never;
             header?: never;
@@ -2132,7 +2132,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/browser/v1/push-subscriptions": {
+    "/api/browser/push-subscriptions": {
         parameters: {
             query?: never;
             header?: never;
@@ -2148,7 +2148,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/browser/v1/setup": {
+    "/api/browser/setup": {
         parameters: {
             query?: never;
             header?: never;
@@ -2245,8 +2245,6 @@ export interface components {
         };
         /** @description Neutral API extension descriptor shared by Browser and Machine discovery. */
         ApiCapability: {
-            /** @description Version of the extension API contract. */
-            api_version: string;
             /** @description Origin-relative path where the extension API is mounted. */
             base_path: string;
             /** @description Stable capability identifier. */
@@ -2402,7 +2400,7 @@ export interface components {
              */
             seq?: number | null;
         };
-        /** @description Browser capability discovery payload (`GET /api/browser/v1/capabilities`). */
+        /** @description Browser capability discovery payload (`GET /api/browser/capabilities`). */
         CapabilitiesResponse: components["schemas"]["DeploymentCapabilities"] & {
             /** @description Active deployment banners for the current caller. */
             notices?: components["schemas"]["DeploymentNotice"][] | null;

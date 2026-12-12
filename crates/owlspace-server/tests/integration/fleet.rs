@@ -26,7 +26,7 @@ use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use tower::ServiceExt;
 use uuid::Uuid;
 
-const M: &str = "/api/machine/v1";
+const M: &str = "/api/machine";
 const MAINTENANCE_KEY: &str = "fleet-test-maintenance";
 
 struct Fixture {
@@ -147,7 +147,7 @@ async fn carrier_event(app: &Router, carrier: &Value, event: Value) -> Response 
     transport(
         app,
         Method::POST,
-        "/internal/v1/ws/event",
+        "/internal/ws/event",
         json!({"carrier": carrier, "event": event}),
         Some(MAINTENANCE_KEY),
     )
@@ -155,7 +155,7 @@ async fn carrier_event(app: &Router, carrier: &Value, event: Value) -> Response 
 }
 
 async fn reserve_machine(app: &Router, workspace_id: Uuid, token: &str) -> Value {
-    expect(transport(app, Method::POST, "/internal/v1/ws/auth", json!({
+    expect(transport(app, Method::POST, "/internal/ws/auth", json!({
         "kind": "machine", "workspace_id":workspace_id,"generation":Uuid::new_v4(),"token":token
     }), Some(MAINTENANCE_KEY)).await, S::OK).await
 }
@@ -455,7 +455,7 @@ async fn enrollment_is_single_use_and_recoverable_by_machine_id() {
         transport(
             &f.app,
             Method::POST,
-            "/internal/v1/jobs/maintenance",
+            "/internal/jobs/maintenance",
             Value::Null,
             Some(MAINTENANCE_KEY),
         )
@@ -2731,7 +2731,7 @@ async fn managed_fleet_effects_are_explicit_and_meter_only_settled_transactions(
         transport(
             &f.app,
             Method::POST,
-            "/internal/v1/jobs/tick",
+            "/internal/jobs/tick",
             json!({}),
             Some(MAINTENANCE_KEY),
         )

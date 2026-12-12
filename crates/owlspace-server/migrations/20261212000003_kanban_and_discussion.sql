@@ -1,4 +1,4 @@
--- OwlSpace Core v1: kanban and discussion (PostgreSQL 17).
+-- OwlSpace Core: kanban and discussion (PostgreSQL 17).
 
 CREATE TABLE workspace_event_heads (
     organization_id uuid NOT NULL,

@@ -43,8 +43,8 @@ use crate::{
     },
 };
 
-const BROWSER: &str = "/api/browser/v1";
-const MACHINE: &str = "/api/machine/v1";
+const BROWSER: &str = "/api/browser";
+const MACHINE: &str = "/api/machine";
 const WORKSPACE: &str = "/organizations/{org}/workspaces/{workspace}";
 const SPACE_FILE: &str = "space_file";
 pub(crate) const DOWNLOAD_TTL: Duration = Duration::from_secs(60);

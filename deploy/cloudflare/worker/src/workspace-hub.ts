@@ -131,8 +131,8 @@ export class WorkspaceHubDO extends DurableObject<GatewayEnv> {
   async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
     if (
-      url.pathname === "/internal/v1/ws/push" ||
-      url.pathname === "/internal/v1/ws/kick"
+      url.pathname === "/internal/ws/push" ||
+      url.pathname === "/internal/ws/kick"
     ) {
       if (!authenticated(request, this.env))
         return new Response(null, { status: 401 });
@@ -161,13 +161,13 @@ export class WorkspaceHubDO extends DurableObject<GatewayEnv> {
       return new Response(null, { status: 400 });
     const headers = new Headers();
     let auth: Auth;
-    if (url.pathname === "/api/browser/v1/ws") {
+    if (url.pathname === "/api/browser/ws") {
       for (const name of ["origin", "cookie"]) {
         const value = request.headers.get(name);
         if (value !== null) headers.set(name, value);
       }
       auth = { kind: "browser", workspace_id: workspace };
-    } else if (url.pathname === "/api/machine/v1/ws") {
+    } else if (url.pathname === "/api/machine/ws") {
       const generation = url.searchParams.get("generation");
       const token = /^Bearer ([^\s,]+)$/i.exec(
         request.headers.get("authorization") ?? "",

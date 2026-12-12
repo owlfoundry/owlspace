@@ -295,8 +295,8 @@ pub(crate) fn routes(
 pub(crate) fn internal_routes(sockets: Sockets, secret: &SecretValue) -> Router {
     private_routes(
         Router::new()
-            .route("/internal/v1/ws/push", post(push))
-            .route("/internal/v1/ws/kick", post(kick))
+            .route("/internal/ws/push", post(push))
+            .route("/internal/ws/kick", post(kick))
             .with_state(sockets),
         secret,
     )
@@ -413,7 +413,7 @@ impl Gateway {
         let Some(workspace) = normalize_workspace(workspace) else {
             return StatusCode::BAD_REQUEST.into_response();
         };
-        let Ok(reply) = self.control("/internal/v1/ws/auth", &input, headers).await else {
+        let Ok(reply) = self.control("/internal/ws/auth", &input, headers).await else {
             return StatusCode::SERVICE_UNAVAILABLE.into_response();
         };
         if !reply.status().is_success() {
@@ -475,7 +475,7 @@ impl Gateway {
 
     async fn event(&self, carrier: &WsCarrier, event: WsEvent) -> StatusCode {
         self.control(
-            "/internal/v1/ws/event",
+            "/internal/ws/event",
             &WsEventRequest {
                 carrier: carrier.clone(),
                 event,

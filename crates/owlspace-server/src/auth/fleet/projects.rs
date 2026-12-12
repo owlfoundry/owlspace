@@ -99,11 +99,22 @@ impl AuthService {
         let name = name.trim();
         check_text(name, 128, false)?;
         let mut tx = self.begin().await?;
+        let caller = self
+            .fence_organization(
+                &mut tx,
+                session,
+                None,
+                scope.organization_id,
+                OrgRole::Member,
+            )
+            .await?;
         let replay_ttl = self
             .authority()
             .workspace_replay_ttl(&mut tx, scope)
             .await?;
-        let actor = self.project_mutation(&mut tx, session, scope).await?;
+        let actor = self
+            .lock_write_workspace(&mut tx, caller, scope, WorkspaceAction::Write)
+            .await?;
         let project_id = Uuid::new_v4();
         let inserted = sqlx::query(
             "INSERT INTO workspace_projects (organization_id, workspace_id, id, name)

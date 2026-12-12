@@ -114,7 +114,7 @@ impl GatewayPair {
 
     pub(crate) async fn machine(&self, f: &Fixture, token: &str) -> (ClientSocket, i64) {
         let mut request = format!(
-            "{}/api/machine/v1/ws?workspace_id={}&generation={}",
+            "{}/api/machine/ws?workspace_id={}&generation={}",
             self.edge,
             f.scope.workspace_id,
             Uuid::new_v4()
@@ -139,7 +139,7 @@ impl GatewayPair {
     async fn browser(&self, f: &Fixture, browser: &Browser) -> ClientSocket {
         connect_browser(
             &format!(
-                "{}/api/browser/v1/ws?workspace_id={}",
+                "{}/api/browser/ws?workspace_id={}",
                 self.edge, f.scope.workspace_id
             ),
             browser,

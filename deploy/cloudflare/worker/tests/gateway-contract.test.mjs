@@ -17,9 +17,9 @@ const workspace = "57000000-0000-4000-8000-000000000a08";
 const machineId = "57000000-0000-4000-8000-000000000009";
 const memberId = "member-id";
 const taggedId = "account:admin-id";
-const browserPath = `/api/browser/v1/ws?workspace_id=${workspace}`;
+const browserPath = `/api/browser/ws?workspace_id=${workspace}`;
 const machinePath = (generation) =>
-  `/api/machine/v1/ws?workspace_id=${workspace}&generation=${generation}`;
+  `/api/machine/ws?workspace_id=${workspace}&generation=${generation}`;
 const machineHeaders = { authorization: "Bearer machine-token" };
 const browserHeaders = (member, site = origin) => ({
   origin: site,
@@ -79,7 +79,7 @@ async function coreFixture(t) {
     const path = url.pathname;
     if (path.startsWith("/internal/") && req.headers.authorization !== bearer)
       return respond(res, 401);
-    if (path === "/internal/v1/ws/auth" || path === "/internal/v1/ws/event") {
+    if (path === "/internal/ws/auth" || path === "/internal/ws/event") {
       const chunks = [];
       for await (const chunk of req) chunks.push(chunk);
       const body = JSON.parse(Buffer.concat(chunks));
@@ -121,8 +121,8 @@ async function coreFixture(t) {
       return respond(res, 204);
     }
     if (
-      path === "/internal/v1/jobs/tick" ||
-      path === "/internal/v1/jobs/maintenance"
+      path === "/internal/jobs/tick" ||
+      path === "/internal/jobs/maintenance"
     ) {
       if (path.endsWith("/tick")) {
         state.ticks++;
@@ -135,7 +135,7 @@ async function coreFixture(t) {
     }
     if (path === "/healthz") return respond(res, 200, { status: "ok" });
     state.requests.push({ path, headers: req.headers });
-    if (path === "/api/mcp/v1") {
+    if (path === "/api/mcp") {
       if (req.method !== "POST") {
         res.writeHead(405, { allow: "POST" });
         return res.end();
@@ -152,7 +152,7 @@ async function coreFixture(t) {
       await state.holdSse?.waiting;
       return res.end("data: end\n\n");
     }
-    if (path.startsWith("/api/oauth/v1/") && req.method === "POST") {
+    if (path.startsWith("/api/oauth/") && req.method === "POST") {
       const chunks = [];
       for await (const chunk of req) chunks.push(chunk);
       res.setHeader("cache-control", "no-store");
@@ -294,7 +294,7 @@ async function connect(t, address, path, headers) {
 }
 
 function command(address, action, input, authorization = bearer) {
-  return fetch(`${address}/internal/v1/ws/${action}`, {
+  return fetch(`${address}/internal/ws/${action}`, {
     method: "POST",
     headers: { authorization, "content-type": "application/json" },
     body: JSON.stringify(input),
@@ -785,18 +785,18 @@ for (const mode of ["rust", "wrangler"]) {
       );
 
       for (const path of [
-        "/api/oauth/v1/token",
+        "/api/oauth/token",
         "/app/manifest.webmanifest",
         "/extension/tokens?x=a%2Fb",
       ]) {
         await result(await fetch(`${address}${path}`), 200, { path });
       }
       const discovery = await fetch(
-        `${address}/.well-known/oauth-protected-resource/api/mcp/v1`,
+        `${address}/.well-known/oauth-protected-resource/api/mcp`,
       );
       assert.equal(discovery.headers.get("mcp-protocol-version"), "2025-11-25");
       for (const endpoint of ["register", "token", "revoke"]) {
-        const path = `/api/oauth/v1/${endpoint}`;
+        const path = `/api/oauth/${endpoint}`;
         const body = new URLSearchParams({ client_id: "proxy-contract" });
         const oauth = await fetch(`${address}${path}`, {
           method: "POST",
@@ -811,7 +811,7 @@ for (const mode of ["rust", "wrangler"]) {
         });
       }
       for (const method of ["GET", "DELETE"]) {
-        const response = await fetch(`${address}/api/mcp/v1`, { method });
+        const response = await fetch(`${address}/api/mcp`, { method });
         assert.equal(response.status, 405);
         assert.equal(response.headers.get("allow"), "POST");
       }
@@ -820,15 +820,12 @@ for (const mode of ["rust", "wrangler"]) {
       });
       await result(consent, 302);
       assert.equal(consent.headers.get("location"), "/app/signin");
-      await result(
-        await fetch(`${address}/x/%2e%2e/internal/v1/jobs/tick`),
-        404,
-      );
+      await result(await fetch(`${address}/x/%2e%2e/internal/jobs/tick`), 404);
 
       const streaming = hold();
       state.holdSse = streaming;
       try {
-        const response = await fetch(`${address}/api/mcp/v1`, {
+        const response = await fetch(`${address}/api/mcp`, {
           method: "POST",
           body: "first",
           signal: AbortSignal.timeout(7_000),
@@ -858,7 +855,7 @@ for (const mode of ["rust", "wrangler"]) {
           "data: first\n\n",
         );
         const proxied = state.requests.findLast(
-          (req) => req.path === "/api/mcp/v1",
+          (req) => req.path === "/api/mcp",
         ).headers;
         for (const [header, value] of Object.entries({
           authorization: "Bearer mcp-user",

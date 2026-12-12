@@ -54,7 +54,7 @@ impl GatewayClient {
                 sockets.kick(carrier);
                 Attempt::Delivered
             }
-            Self::Remote { .. } => self.send(url, "/internal/v1/ws/kick", carrier).await,
+            Self::Remote { .. } => self.send(url, "/internal/ws/kick", carrier).await,
         }
     }
 
@@ -65,7 +65,7 @@ impl GatewayClient {
                 StatusCode::GONE => Attempt::Gone,
                 _ => Attempt::Retry,
             },
-            Self::Remote { .. } => self.send(url, "/internal/v1/ws/push", &body).await,
+            Self::Remote { .. } => self.send(url, "/internal/ws/push", &body).await,
         }
     }
 

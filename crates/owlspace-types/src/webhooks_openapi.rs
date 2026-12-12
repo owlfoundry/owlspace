@@ -35,9 +35,9 @@ pub(crate) mod organization {
             list_organization_webhook_deliveries
         ),
         (
-            "/api/browser/v1/organizations/{org}/webhooks",
-            "/api/browser/v1/organizations/{org}/webhooks/{webhook}",
-            "/api/browser/v1/organizations/{org}/webhooks/{webhook}/deliveries"
+            "/api/browser/organizations/{org}/webhooks",
+            "/api/browser/organizations/{org}/webhooks/{webhook}",
+            "/api/browser/organizations/{org}/webhooks/{webhook}/deliveries"
         ),
         (("org" = Uuid, Path))
     );

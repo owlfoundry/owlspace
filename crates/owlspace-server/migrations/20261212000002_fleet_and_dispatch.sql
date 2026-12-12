@@ -1,4 +1,4 @@
--- OwlSpace Core v1: fleet and dispatch (PostgreSQL 17).
+-- OwlSpace Core: fleet and dispatch (PostgreSQL 17).
 
 CREATE TABLE machines (
     organization_id uuid NOT NULL,

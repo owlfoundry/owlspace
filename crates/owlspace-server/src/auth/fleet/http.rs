@@ -133,21 +133,15 @@ impl AuthService {
 
     pub(in crate::auth) fn machine_fleet_routes() -> Router<Self> {
         Router::new()
+            .route("/api/machine/enrollments/inspect", post(inspect_enrollment))
+            .route("/api/machine/enrollments/redeem", post(redeem_enrollment))
+            .route("/api/machine/bindings", get(bindings))
             .route(
-                "/api/machine/v1/enrollments/inspect",
-                post(inspect_enrollment),
-            )
-            .route(
-                "/api/machine/v1/enrollments/redeem",
-                post(redeem_enrollment),
-            )
-            .route("/api/machine/v1/bindings", get(bindings))
-            .route(
-                "/api/machine/v1/project-directories",
+                "/api/machine/project-directories",
                 put(publish_directories).layer(DefaultBodyLimit::max(600 * 1024)),
             )
             .route(
-                "/api/machine/v1/organizations/{org}/workspaces/{workspace}/instructions",
+                "/api/machine/organizations/{org}/workspaces/{workspace}/instructions",
                 get(agent_workspace_instructions),
             )
     }

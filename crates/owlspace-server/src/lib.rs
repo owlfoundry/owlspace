@@ -91,7 +91,7 @@ impl ServerMode {
 pub enum SchedulerMode {
     /// Self-hosted in-process Tokio wake and maintenance loops.
     Internal,
-    /// Hosted external alarm and Cron triggers (`POST /internal/v1/jobs/*`).
+    /// Hosted external alarm and Cron triggers (`POST /internal/jobs/*`).
     External,
 }
 
@@ -581,8 +581,8 @@ fn build_router(
     jobs: &JobRunner,
 ) -> Router {
     let router = Router::new()
-        .route("/api/browser/v1/capabilities", get(browser_capabilities))
-        .route("/api/machine/v1/capabilities", get(machine_capabilities))
+        .route("/api/browser/capabilities", get(browser_capabilities))
+        .route("/api/machine/capabilities", get(machine_capabilities))
         .with_state(state.clone())
         .merge(probes(state))
         .merge(core_routes.layer(middleware::from_fn_with_state(

@@ -35,7 +35,7 @@ use crate::common::{
     auth::{BROWSER, Browser, call, expect, registration, secret, session},
 };
 
-const PATH: &str = "/api/mcp/v1";
+const PATH: &str = "/api/mcp";
 const HOST: &str = "localhost:8080";
 const PRIMARY: &str = "2026-07-28";
 const LEGACY: &str = "2025-11-25";
@@ -149,7 +149,7 @@ async fn credentials(f: &Fixture) -> (String, String, Uuid, Uuid) {
     )
     .await;
     let machine = Uuid::new_v4();
-    let issued = expect(call(&f.app, Method::POST, "/api/machine/v1/enrollments/redeem",
+    let issued = expect(call(&f.app, Method::POST, "/api/machine/enrollments/redeem",
         json!({"code":enrollment["code"], "organization_id":org, "machine_id":machine,"installation_id":Uuid::new_v4(),"name":"MCP Test Machine"}), None).await, StatusCode::CREATED).await;
     let agent = Uuid::new_v4();
     let registered = expect(
@@ -344,7 +344,7 @@ async fn real_stateless_clients_use_two_postgres_replicas_and_live_oauth() {
     let (machine, agent, machine_id, agent_id) = credentials(&f).await;
     let mcp = scoped_pat(&f, "mcp_only").await;
     let all = scoped_pat(&f, "all").await;
-    let machine_read = format!("/api/machine/v1/organizations/{org}/workspaces/{workspace}/boards");
+    let machine_read = format!("/api/machine/organizations/{org}/workspaces/{workspace}/boards");
     assert_eq!(
         super::bearer_get(&f.app, &machine_read, &mcp).await,
         StatusCode::UNAUTHORIZED
@@ -401,7 +401,7 @@ async fn real_stateless_clients_use_two_postgres_replicas_and_live_oauth() {
     assert_eq!(session.status(), StatusCode::UNAUTHORIZED);
     assert_eq!(
         session.headers()[header::WWW_AUTHENTICATE],
-        "Bearer resource_metadata=\"http://localhost:8080/.well-known/oauth-protected-resource/api/mcp/v1\""
+        "Bearer resource_metadata=\"http://localhost:8080/.well-known/oauth-protected-resource/api/mcp\""
     );
 
     let mut tx = f.auth.begin().await.unwrap();

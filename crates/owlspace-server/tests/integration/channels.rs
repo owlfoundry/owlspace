@@ -1053,7 +1053,7 @@ async fn channel_hints_target_current_browser_epochs_after_commit() {
     let gateway = format!("http://{}", listener.local_addr().unwrap());
     let (send_push, mut pushes) = tokio::sync::mpsc::unbounded_channel::<Value>();
     let callback = Router::new().route(
-        "/internal/v1/ws/push",
+        "/internal/ws/push",
         post(move |Json(body): Json<Value>| {
             let tx = send_push.clone();
             async move {
@@ -1350,7 +1350,7 @@ impl Fixture {
     async fn agent_usage(&self, token: &str) -> Value {
         let request = Request::builder()
             .uri(format!(
-                "/api/machine/v1/organizations/{}/workspaces/{}/usage",
+                "/api/machine/organizations/{}/workspaces/{}/usage",
                 self.scope.organization_id, self.scope.workspace_id
             ))
             .header(header::AUTHORIZATION, format!("Bearer {token}"))

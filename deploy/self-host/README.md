@@ -30,8 +30,8 @@ These manifests run `ghcr.io/owlfoundry/owlspace` and PostgreSQL 17. Core serves
    ```bash
    curl --fail http://127.0.0.1:8080/healthz
    curl --fail http://127.0.0.1:8080/readyz
-   curl --fail http://127.0.0.1:8080/api/browser/v1/capabilities
-   curl --fail http://127.0.0.1:8080/api/machine/v1/capabilities
+   curl --fail http://127.0.0.1:8080/api/browser/capabilities
+   curl --fail http://127.0.0.1:8080/api/machine/capabilities
    ```
 
 Compose publishes port 8080 on host loopback by default. Terminate TLS in front of it. The bundled manifests probe the fixed container ports, so update port mappings and probe URLs if you change the container listener.
@@ -79,11 +79,11 @@ Set the top-level `public_origin` TOML field or `OWLSPACE_PUBLIC_ORIGIN` to the 
 
 ### Local administrator and onboarding
 
-On an empty database, set `OWLSPACE_BOOTSTRAP_ADMIN_EMAIL` and `OWLSPACE_BOOTSTRAP_ADMIN_PASSWORD_FILE` on the Core or combined service, and mount the password file into that service. `OWLSPACE_BOOTSTRAP_ADMIN_PASSWORD` is an alternative; do not set both. The settings cannot replace an existing account. If neither bootstrap setting is supplied, `GET /api/browser/v1/setup` reports availability (`204` when pending, otherwise `404`). Submit first-run setup to `POST {base_path}/setup` with the exact `Origin`. Do not expose an uninitialized local-password instance publicly before creating the first owner.
+On an empty database, set `OWLSPACE_BOOTSTRAP_ADMIN_EMAIL` and `OWLSPACE_BOOTSTRAP_ADMIN_PASSWORD_FILE` on the Core or combined service, and mount the password file into that service. `OWLSPACE_BOOTSTRAP_ADMIN_PASSWORD` is an alternative; do not set both. The settings cannot replace an existing account. If neither bootstrap setting is supplied, `GET /api/browser/setup` reports availability (`204` when pending, otherwise `404`). Submit first-run setup to `POST {base_path}/setup` with the exact `Origin`. Do not expose an uninitialized local-password instance publicly before creating the first owner.
 
-Browser mutations, including login, require the exact `Origin`. After login, also send the session cookie and session-bound `X-OwlSpace-CSRF` token from `GET /api/browser/v1/auth/session`. Core rate-limits anonymous authentication requests per replica by the TCP peer IP and ignores forwarded IP headers. A reverse proxy that shares one upstream source IP also shares that rate-limit bucket. Password confirmation is good for ten minutes on that session. Directly created accounts must change their initial password before using ordinary authenticated endpoints.
+Browser mutations, including login, require the exact `Origin`. After login, also send the session cookie and session-bound `X-OwlSpace-CSRF` token from `GET /api/browser/auth/session`. Core rate-limits anonymous authentication requests per replica by the TCP peer IP and ignores forwarded IP headers. A reverse proxy that shares one upstream source IP also shares that rate-limit bucket. Password confirmation is good for ten minutes on that session. Directly created accounts must change their initial password before using ordinary authenticated endpoints.
 
-Owners can issue ten-minute, single-use reset links without SMTP. A Browser client handles `{base_path}/reset-password/{token}` and submits the token and new password to `POST /api/browser/v1/auth/reset-password`; the reset screen is not bundled yet. Do not log reset paths, cookies, or callback query strings at the reverse proxy.
+Owners can issue ten-minute, single-use reset links without SMTP. A Browser client handles `{base_path}/reset-password/{token}` and submits the token and new password to `POST /api/browser/auth/reset-password`; the reset screen is not bundled yet. Do not log reset paths, cookies, or callback query strings at the reverse proxy.
 
 ### OwlAuth
 
@@ -102,13 +102,13 @@ Enable `OWLSPACE_AUTH_OWLAUTH_ENABLED` on Core and disable `OWLSPACE_AUTH_LOCAL_
 | `OWLSPACE_OWLAUTH_WEBHOOK_SECRET`          | Application webhook signing secret                     |
 | `OWLSPACE_OWLAUTH_PREVIOUS_WEBHOOK_SECRET` | Optional previous signing secret during overlap        |
 
-All five key and secret settings accept a `_FILE` source instead of the inline variable. Register the exact redirect URI `{public_origin}/api/browser/v1/auth/owlauth/callback` and the webhook endpoint `{public_origin}/api/webhooks/owlauth/v1` in OwlAuth. OwlSpace uses the OwlAuth Runtime handoff with S256 PKCE, then verifies the Runtime access token against the Project JWKS. It does not expose upstream tokens to the Browser.
+All five key and secret settings accept a `_FILE` source instead of the inline variable. Register the exact redirect URI `{public_origin}/api/browser/auth/owlauth/callback` and the webhook endpoint `{public_origin}/api/webhooks/owlauth` in OwlAuth. OwlSpace uses the OwlAuth Runtime handoff with S256 PKCE, then verifies the Runtime access token against the Project JWKS. It does not expose upstream tokens to the Browser.
 
 The first OwlAuth login has no local Organization access. On the server host, run `owlspace-server admin grant-owner --sub <subject-uuid>` using the same Core settings. `--account-id` and `--email` are alternate selectors; use exactly one. An email must match exactly one account because OwlSpace does not merge accounts by email. For operator recovery in OwlAuth-only mode, restore the upstream account before running `grant-owner` again.
 
 ### Scoped credentials
 
-PAT and exchange-code issuance requires a Browser session and fresh step-up. `mcp_only` is the default PAT surface; `all` also admits the Machine API. Both are limited by explicit Workspace scopes and current local authority. Exchange codes expire after ten minutes and are sent only as JSON to `POST /api/machine/v1/pat-exchange`. The response reveals the PAT once. Use the retained `setup_id` to identify it later in the credential list; the code itself cannot be recovered or replayed.
+PAT and exchange-code issuance requires a Browser session and fresh step-up. `mcp_only` is the default PAT surface; `all` also admits the Machine API. Both are limited by explicit Workspace scopes and current local authority. Exchange codes expire after ten minutes and are sent only as JSON to `POST /api/machine/pat-exchange`. The response reveals the PAT once. Use the retained `setup_id` to identify it later in the credential list; the code itself cannot be recovered or replayed.
 
 ## Outbound notifications
 

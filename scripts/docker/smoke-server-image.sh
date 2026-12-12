@@ -138,9 +138,9 @@ for _ in {1..60}; do
     && docker exec "$server_container" \
       curl --fail --silent --show-error http://127.0.0.1:8080/readyz >/dev/null 2>&1 \
     && docker exec "$server_container" \
-      curl --fail --silent --show-error http://127.0.0.1:8080/api/browser/v1/capabilities | grep -q '"single_organization"' \
+      curl --fail --silent --show-error http://127.0.0.1:8080/api/browser/capabilities | grep -q '"single_organization"' \
     && docker exec "$server_container" \
-      curl --fail --silent --show-error http://127.0.0.1:8080/api/machine/v1/capabilities | grep -q '"single_organization"'; then
+      curl --fail --silent --show-error http://127.0.0.1:8080/api/machine/capabilities | grep -q '"single_organization"'; then
     ready=true
     break
   fi

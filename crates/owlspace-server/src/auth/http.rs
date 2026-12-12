@@ -166,7 +166,7 @@ impl AuthService {
         let mut routes = Self::machine_fleet_routes()
             .merge(super::oauth::routes(&self.base_path))
             .merge(super::dispatch::routes(Surface::Machine))
-            .route("/api/machine/v1/pat-exchange", post(exchange_pat))
+            .route("/api/machine/pat-exchange", post(exchange_pat))
             .merge(file_http::routes(Surface::Machine, files, &download_signer))
             .merge(super::channels::routes(Surface::Machine, files))
             .merge(super::kanban::routes(
@@ -198,10 +198,10 @@ impl AuthService {
             browser = browser.route("/auth/owlauth/login", post(start_owlauth));
             routes = routes
                 .route(CALLBACK, get(owlauth_callback))
-                .route("/api/webhooks/owlauth/v1", post(webhook));
+                .route("/api/webhooks/owlauth", post(webhook));
         }
         Ok(routes
-            .nest("/api/browser/v1", browser)
+            .nest("/api/browser", browser)
             .layer(Extension(super::oauth::OAuth::new(secret)?))
             .layer(Extension(super::feed::Feed::new(secret, jobs)))
             .layer(DefaultBodyLimit::max(64 * 1024))

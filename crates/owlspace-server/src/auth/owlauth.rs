@@ -31,7 +31,7 @@ use crate::{
     jobs::record_committed_wake,
 };
 
-pub(super) const CALLBACK: &str = "/api/browser/v1/auth/owlauth/callback";
+pub(super) const CALLBACK: &str = "/api/browser/auth/owlauth/callback";
 
 /// Exactly one user selector for the single-Organization operator command.
 pub enum OwnerSelector {

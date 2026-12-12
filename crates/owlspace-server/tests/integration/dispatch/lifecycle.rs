@@ -57,7 +57,7 @@ impl Gateway {
         let pushes = Arc::new(Mutex::new(Vec::new()));
         let (s, p) = (status.clone(), pushes.clone());
         let app = Router::new().route(
-            "/internal/v1/ws/push",
+            "/internal/ws/push",
             post(move |Json(body): Json<Value>| {
                 let (s, p) = (s.clone(), p.clone());
                 async move {
@@ -269,7 +269,7 @@ async fn external_tick_returns_the_settled_five_second_retry() {
     let response = built
         .router
         .oneshot(
-            Request::post("/internal/v1/jobs/tick")
+            Request::post("/internal/jobs/tick")
                 .header("authorization", "Bearer dispatch-integration-private")
                 .header("content-type", "application/json")
                 .body(Body::from("{}"))

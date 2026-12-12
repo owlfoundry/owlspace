@@ -60,13 +60,13 @@ impl OwlSpaceClient {
         Ok(response.json::<HealthResponse>().await?)
     }
 
-    /// Fetch `GET /api/machine/v1/capabilities`.
+    /// Fetch `GET /api/machine/capabilities`.
     ///
     /// # Errors
     ///
     /// Returns [`ClientError`] on URL join, transport, HTTP status, or decode failure.
     pub async fn capabilities(&self) -> Result<MachineCapabilitiesResponse, ClientError> {
-        let url = self.base_url.join("api/machine/v1/capabilities")?;
+        let url = self.base_url.join("api/machine/capabilities")?;
         let response = self.http.get(url).send().await?.error_for_status()?;
         Ok(response.json::<MachineCapabilitiesResponse>().await?)
     }

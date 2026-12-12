@@ -34,7 +34,7 @@ use crate::common;
 
 const PROJECT: &str = "proj_test";
 const APP: &str = "app_test";
-const CALLBACK: &str = "/api/browser/v1/auth/owlauth/callback";
+const CALLBACK: &str = "/api/browser/auth/owlauth/callback";
 const SERVER_KEY: &str = "test-only-server-key";
 const REFRESH: &str = "test-only-provider-refresh-token";
 const CURRENT: [u8; 32] = [37; 32];
@@ -146,7 +146,7 @@ async fn mock() -> (Arc<Provider>, tokio::task::JoinHandle<()>) {
             }
             Json(p.response("test-only-provider-rotated-token"))
         }))
-        .route("/internal/v1/ws/kick", post(|State(p):State<Arc<Provider>>, headers: HeaderMap, Json(carrier):Json<Value>| async move {
+        .route("/internal/ws/kick", post(|State(p):State<Arc<Provider>>, headers: HeaderMap, Json(carrier):Json<Value>| async move {
             assert_eq!(headers[header::AUTHORIZATION], format!("Bearer {GATEWAY_SECRET}"));
             p.kicked_epochs.lock().unwrap().push(carrier["epoch"].as_i64().unwrap());
             Json(json!({"delivered": 1}))
@@ -307,7 +307,7 @@ async fn webhook(
     );
     app.clone()
         .oneshot(
-            Request::post("/api/webhooks/owlauth/v1")
+            Request::post("/api/webhooks/owlauth")
                 .header("owlauth-webhook-id", id)
                 .header("owlauth-webhook-timestamp", timestamp.to_string())
                 .header(
@@ -469,7 +469,7 @@ async fn reserve_browser_carrier(app: &Router, workspace_id: Uuid, browser: &Bro
     expect(
         app.clone()
             .oneshot(
-                Request::post("/internal/v1/ws/auth")
+                Request::post("/internal/ws/auth")
                     .header(header::AUTHORIZATION, format!("Bearer {GATEWAY_SECRET}"))
                     .header(header::ORIGIN, ORIGIN)
                     .header(header::COOKIE, &browser.cookie)
@@ -490,7 +490,7 @@ async fn open_browser_carrier(app: &Router, carrier: &Value) -> i64 {
     expect(
         app.clone()
             .oneshot(
-                Request::post("/internal/v1/ws/event")
+                Request::post("/internal/ws/event")
                     .header(header::AUTHORIZATION, format!("Bearer {GATEWAY_SECRET}"))
                     .header(header::CONTENT_TYPE, "application/json")
                     .body(Body::from(

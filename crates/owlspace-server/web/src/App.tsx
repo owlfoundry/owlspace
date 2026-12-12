@@ -11,7 +11,7 @@ export function App() {
 
   useEffect(() => {
     let cancelled = false;
-    void client.GET("/api/browser/v1/capabilities").then(({ data }) => {
+    void client.GET("/api/browser/capabilities").then(({ data }) => {
       if (!cancelled && data !== undefined) {
         setCapabilities(data);
       }

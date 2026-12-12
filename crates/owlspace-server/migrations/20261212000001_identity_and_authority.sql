@@ -1,4 +1,4 @@
--- OwlSpace Core v1: identity and authority (PostgreSQL 17).
+-- OwlSpace Core: identity and authority (PostgreSQL 17).
 
 CREATE TABLE accounts (
     id uuid PRIMARY KEY,

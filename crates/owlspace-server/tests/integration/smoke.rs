@@ -228,16 +228,16 @@ async fn core_builder_verifies_schema_and_keeps_browser_extensions_out_of_machin
         StatusCode::OK
     );
 
-    let machine = json_body(request(&app, "/api/machine/v1/capabilities", true).await).await;
+    let machine = json_body(request(&app, "/api/machine/capabilities", true).await).await;
     let shared = json!({
         "tenancy_mode": "multi_organization", "auth_local_password": false, "auth_owlauth": true,
-        "api_capabilities": [{"id": "example", "api_version": "v1", "base_path": "/api/example/v1"}]
+        "api_capabilities": [{"id": "example", "base_path": "/api/example"}]
     });
     let mut machine_expected = shared.clone();
-    machine_expected["mcp_url"] = json!("http://localhost:8080/api/mcp/v1");
+    machine_expected["mcp_url"] = json!("http://localhost:8080/api/mcp");
     assert_eq!(machine, machine_expected);
 
-    let browser = request(&app, "/api/browser/v1/capabilities", true).await;
+    let browser = request(&app, "/api/browser/capabilities", true).await;
     assert_eq!(
         browser.headers()[header::CACHE_CONTROL],
         "private, no-store"
@@ -252,7 +252,7 @@ async fn core_builder_verifies_schema_and_keeps_browser_extensions_out_of_machin
         "example-notice"
     );
     assert_eq!(browser, shared);
-    let anonymous = json_body(request(&app, "/api/browser/v1/capabilities", false).await).await;
+    let anonymous = json_body(request(&app, "/api/browser/capabilities", false).await).await;
     assert_eq!(anonymous["surfaces"], json!([]));
     assert!(anonymous.get("notices").is_none());
 
@@ -413,8 +413,7 @@ impl CapabilitiesProvider for ExtensionCapabilities {
     fn api_capabilities(&self) -> Vec<ApiCapability> {
         vec![ApiCapability {
             id: "example".into(),
-            api_version: "v1".into(),
-            base_path: "/api/example/v1".into(),
+            base_path: "/api/example".into(),
         }]
     }
 
@@ -422,7 +421,7 @@ impl CapabilitiesProvider for ExtensionCapabilities {
         &'a self,
         request: &'a Parts,
     ) -> Pin<Box<dyn Future<Output = BrowserCapabilities> + Send + 'a>> {
-        assert_eq!(request.uri.path(), "/api/browser/v1/capabilities");
+        assert_eq!(request.uri.path(), "/api/browser/capabilities");
         let browser = if request.headers.contains_key("x-test-caller") {
             BrowserCapabilities {
                 surfaces: vec![ExtensionSurface {
@@ -465,7 +464,7 @@ async fn json_body(response: axum::response::Response) -> Value {
 }
 
 #[tokio::test]
-async fn core_v1_identity_includes_remote_mcp_oauth_tables() {
+async fn core_identity_baseline_includes_remote_mcp_oauth_tables() {
     let Some((_db, url, pool)) = postgres_empty().await else {
         return;
     };
