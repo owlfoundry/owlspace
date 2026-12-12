@@ -1,0 +1,754 @@
+use std::{
+    fs,
+    io::{Read, Write},
+    net::{TcpListener, TcpStream},
+    thread,
+};
+
+use owlspace_types::{
+    dispatch::{DeliveryClaimFence, DeliveryOutcome},
+    fleet::{
+        AgentRuntimeConfig, MachineBinding, MachineBindingAgent, MachineBindingSnapshot,
+        RuntimeConfigSource,
+    },
+};
+use serde_json::json;
+
+use super::*;
+
+const ORG: Uuid = Uuid::from_u128(1);
+const MACHINE: Uuid = Uuid::from_u128(2);
+const INSTALLATION: Uuid = Uuid::from_u128(3);
+const WORKSPACE: Uuid = Uuid::from_u128(4);
+const AGENT: Uuid = Uuid::from_u128(5);
+
+fn home() -> (tempfile::TempDir, StateHome) {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap().join("state");
+    let home = StateHome::open(root).unwrap();
+    (temp, home)
+}
+
+fn profile_value(backend: CredentialBackend) -> Profile {
+    Profile {
+        origin: "https://example.com/".into(),
+        organization_id: ORG,
+        machine_id: MACHINE,
+        installation_id: INSTALLATION,
+        kind: MachineKind::LocalDaemon,
+        name: "Local test".into(),
+        credential_backend: backend,
+    }
+}
+
+fn write_profile(home: &StateHome, backend: CredentialBackend) -> ProfileState {
+    let alias = "test-profile".parse().unwrap();
+    let state = home.profile_path(&alias);
+    storage::private_dir(&state.dir).unwrap();
+    storage::save(
+        &state.dir.join("profile.toml"),
+        Format::Toml,
+        &profile_value(backend),
+        false,
+    )
+    .unwrap();
+    home.profile(&alias).unwrap()
+}
+
+#[test]
+fn alias_rejects_paths_device_names_and_casefold_collisions() {
+    for alias in [
+        "",
+        "x/../../a",
+        "x\\y",
+        "x:y",
+        "..",
+        ".",
+        "a.",
+        "a ",
+        "Com1",
+        "con",
+        "nul",
+        "aux",
+        "prn",
+        "com9",
+        "lpt1",
+        "lpt9",
+        "ä",
+        &"x".repeat(65),
+    ] {
+        assert!(
+            matches!(alias.parse::<ProfileAlias>(), Err(StateError::InvalidAlias)),
+            "{alias}"
+        );
+    }
+    for alias in ["com0", "lpt10", "hello_world-42", "a"] {
+        assert!(alias.parse::<ProfileAlias>().is_ok());
+    }
+    let (_temp, home) = home();
+    fs::create_dir(home.root.join("profiles").join("My-Profile")).unwrap();
+    assert!(matches!(
+        home.check_alias(&"my-profile".parse().unwrap()),
+        Err(StateError::AliasCollision)
+    ));
+}
+
+#[cfg(unix)]
+#[test]
+fn verifies_each_path_component_and_rejects_links_or_public_permissions() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    let (temp, home) = home();
+    let root = temp.path().canonicalize().unwrap();
+    let alias = "a".parse().unwrap();
+    symlink(&home.root, root.join("link")).unwrap();
+    assert!(matches!(
+        StateHome::open(root.join("link/deep")),
+        Err(StateError::UnsafePath)
+    ));
+    let dir_link = home.profile_path(&alias).dir;
+    symlink(&home.root, dir_link).unwrap();
+    assert!(matches!(home.profile(&alias), Err(StateError::UnsafePath)));
+    let path = home.root.join("config.toml");
+    symlink(&path, home.root.join("upgrade.json")).unwrap();
+    assert!(matches!(home.upgrade(), Err(StateError::UnsafePath)));
+    home.update_config(|config| config.active_profile = Some("test".into()))
+        .unwrap();
+    assert_eq!(
+        fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    assert_eq!(
+        fs::metadata(&home.root).unwrap().permissions().mode() & 0o777,
+        0o700
+    );
+    fs::set_permissions(path, fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(matches!(home.config(), Err(StateError::PrivatePermissions)));
+}
+
+#[test]
+fn file_lock_distinguishes_contention_and_io_and_never_unlinks() {
+    let (_temp, home) = home();
+    let path = home.root.join(".state.lock");
+    let lock = home.lock().unwrap();
+    assert!(matches!(home.lock(), Err(StateError::Locked)));
+    drop(lock);
+    assert!(path.is_file());
+    assert!(home.lock().is_ok());
+    assert!(matches!(
+        storage::lock(&home.root.join("missing-dir/lock")),
+        Err(StateError::Io(io::ErrorKind::NotFound) | StateError::UnsafePath)
+    ));
+}
+
+#[test]
+fn atomic_state_updates_schema_and_refuses_future_versions() {
+    let (_temp, home) = home();
+    let path = home.root.join("config.toml");
+    home.update_config(|config| config.active_profile = Some("first".into()))
+        .unwrap();
+    home.update_config(|config| config.active_profile = Some("second".into()))
+        .unwrap();
+    assert_eq!(
+        home.config().unwrap().active_profile.as_deref(),
+        Some("second")
+    );
+    assert!(
+        fs::read_to_string(&path)
+            .unwrap()
+            .starts_with("schema_version = 1")
+    );
+    assert!(matches!(
+        storage::write(&path, b"versionless", false),
+        Err(StateError::AlreadyExists)
+    ));
+    let future = b"schema_version = 9\nnew_data = 'preserve me'\n";
+    storage::write(&path, future, true).unwrap();
+    assert!(matches!(
+        home.update_config(|_| panic!("future state must not reach update")),
+        Err(StateError::FutureSchema { version: 9 })
+    ));
+    assert_eq!(fs::read(path).unwrap(), future);
+    storage::write(
+        &home.root.join("upgrade.json"),
+        br#"{"schema_version":10,"new_data":true}"#,
+        true,
+    )
+    .unwrap();
+    assert!(matches!(
+        home.upgrade(),
+        Err(StateError::FutureSchema { version: 10 })
+    ));
+}
+
+#[test]
+fn credential_backends_and_profile_key_dimensions_are_persisted() {
+    let (_temp, home) = home();
+    let state = write_profile(&home, CredentialBackend::File);
+    let credentials = state.credentials().unwrap();
+    let agent = CredentialIdentity::Agent {
+        workspace_id: WORKSPACE,
+        agent_id: AGENT,
+    };
+    credentials
+        .put(agent, Secret::new("opaque-example".into()))
+        .unwrap();
+    let loaded = StateHome::open(home.root)
+        .unwrap()
+        .profile(&"test-profile".parse().unwrap())
+        .unwrap()
+        .credentials()
+        .unwrap();
+    assert_eq!(loaded.backend(), CredentialBackend::File);
+    assert_eq!(loaded.get(agent).unwrap().expose(), "opaque-example");
+    assert_eq!(
+        format!("{:?}", loaded.get(agent).unwrap()),
+        "Secret([REDACTED])"
+    );
+    assert!(matches!(
+        loaded.get(CredentialIdentity::Machine),
+        Err(StateError::CredentialMissing)
+    ));
+    let pat = CredentialIdentity::Pat {
+        workspace_id: WORKSPACE,
+        pat_id: AGENT,
+    };
+    let other_workspace = CredentialIdentity::Agent {
+        workspace_id: ORG,
+        agent_id: AGENT,
+    };
+    assert_ne!(loaded.key(agent), loaded.key(pat));
+    assert_ne!(loaded.key(agent), loaded.key(other_workspace));
+    let mut other = state.profile().unwrap();
+    other.installation_id = ORG;
+    assert_ne!(
+        loaded.key(agent),
+        CredentialStore::with_profile(&state, &other).key(agent)
+    );
+}
+
+#[test]
+fn credential_lookup_cannot_cross_deployments_after_alias_reuse() {
+    use owlspace_types::auth::{PatMetadata, PatScope, PatSurface, PatWorkspace};
+
+    let (_temp, home) = home();
+    let state = write_profile(&home, CredentialBackend::File);
+    let alias = "test-profile".parse().unwrap();
+    let original = state.profile().unwrap();
+    let machine = CredentialIdentity::Machine;
+    let agent = CredentialIdentity::Agent {
+        workspace_id: WORKSPACE,
+        agent_id: AGENT,
+    };
+    state
+        .credentials_for(&original)
+        .put(machine, Secret::new("original-machine".into()))
+        .unwrap();
+    home.remove_profile(&alias, original.installation_id, false)
+        .unwrap();
+
+    let replacement = Profile {
+        origin: "https://another.example/".into(),
+        machine_id: Uuid::new_v4(),
+        installation_id: Uuid::new_v4(),
+        ..original.clone()
+    };
+    storage::save(
+        &state.dir.join("profile.toml"),
+        Format::Toml,
+        &replacement,
+        false,
+    )
+    .unwrap();
+    let replacement_store = state.credentials().unwrap();
+    replacement_store
+        .put(machine, Secret::new("replacement-machine".into()))
+        .unwrap();
+    replacement_store
+        .put(agent, Secret::new("replacement-agent".into()))
+        .unwrap();
+    state
+        .save_pat(
+            replacement.installation_id,
+            StoredPat {
+                metadata: PatMetadata {
+                    id: Uuid::new_v4(),
+                    organization_id: ORG,
+                    workspaces: vec![PatWorkspace {
+                        workspace_id: WORKSPACE,
+                        scope: PatScope::Read,
+                    }],
+                    label: "Replacement PAT".into(),
+                    surface: PatSurface::All,
+                    expires_at: None,
+                    setup_id: None,
+                },
+                backend: CredentialBackend::File,
+            },
+            Secret::new("replacement-pat".into()),
+        )
+        .unwrap();
+    let pat = state.pats().unwrap().pop().unwrap();
+    assert_eq!(
+        state.pat_secret(&replacement, &pat).unwrap().expose(),
+        "replacement-pat"
+    );
+
+    // The old endpoint still uses the old identity, even if the replacement has matching scopes.
+    let original_store = state.credentials_for(&original);
+    assert_eq!(original.origin(), "https://example.com/");
+    for identity in [machine, agent] {
+        assert!(matches!(
+            original_store.get(identity),
+            Err(StateError::CredentialMissing)
+        ));
+    }
+    assert!(matches!(
+        state.pat_secret(&original, &pat),
+        Err(StateError::CredentialMissing)
+    ));
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+#[test]
+fn native_unavailability_requires_consent_and_never_falls_back_on_read() {
+    let (_temp, home) = home();
+    let state = write_profile(&home, CredentialBackend::Os);
+    assert!(matches!(
+        CredentialStore::select(&state, CredentialStoreMode::Os, true),
+        Err(StateError::CredentialStoreUnavailable)
+    ));
+    assert!(matches!(
+        CredentialStore::select(&state, CredentialStoreMode::Auto, false),
+        Err(StateError::FileConsentRequired)
+    ));
+    assert!(!state.dir.join("credentials").exists());
+    assert_eq!(
+        CredentialStore::select(&state, CredentialStoreMode::Auto, true).unwrap(),
+        CredentialBackend::File
+    );
+    CredentialStore::with_profile(&state, &profile_value(CredentialBackend::File))
+        .put(
+            CredentialIdentity::Machine,
+            Secret::new("file value".into()),
+        )
+        .unwrap();
+    let os = state.credentials().unwrap();
+    assert_eq!(os.backend(), CredentialBackend::Os);
+    assert!(matches!(
+        os.get(CredentialIdentity::Machine),
+        Err(StateError::CredentialStoreUnavailable)
+    ));
+}
+
+fn binding_snapshot(version: i64, model: &str) -> MachineBindingSnapshot {
+    MachineBindingSnapshot {
+        organization_id: ORG,
+        machine_id: MACHINE,
+        binding_version: version,
+        bindings: vec![MachineBinding {
+            workspace_id: WORKSPACE,
+            workspace_name: "Test".into(),
+            default_agent_id: Some(AGENT),
+            default_project: None,
+            project_mappings: vec![],
+            agents: vec![MachineBindingAgent {
+                agent_id: AGENT,
+                desired_runtime_config: Some(AgentRuntimeConfig {
+                    model: Some(model.into()),
+                    max_concurrent_turns: Some(2),
+                    ..Default::default()
+                }),
+            }],
+        }],
+    }
+}
+
+#[test]
+fn runtime_config_is_fieldwise_and_sync_never_touches_local_overrides() {
+    let (_temp, home) = home();
+    let state = write_profile(&home, CredentialBackend::File);
+    assert!(state.sync_agents(&binding_snapshot(2, "remote")).unwrap());
+    assert!(!state.sync_agents(&binding_snapshot(1, "stale")).unwrap());
+    state.export_local_agents(false).unwrap();
+    assert!(matches!(
+        state.export_local_agents(false),
+        Err(StateError::AlreadyExists)
+    ));
+    let key = AgentKey {
+        workspace_id: WORKSPACE,
+        agent_id: AGENT,
+    };
+    let mut local = AgentConfigs::default();
+    local.workspaces.entry(WORKSPACE).or_default().insert(
+        AGENT,
+        AgentRuntimeConfig {
+            harness: Some("preferred".into()),
+            ..Default::default()
+        },
+    );
+    let path = state.dir.join("agents.local.toml");
+    storage::save(&path, Format::Toml, &local, true).unwrap();
+    let owned = fs::read(&path).unwrap();
+    assert!(
+        state
+            .sync_agents(&binding_snapshot(3, "updated-remote"))
+            .unwrap()
+    );
+    assert_eq!(fs::read(&path).unwrap(), owned);
+    let detected = AgentRuntimeConfig {
+        channel: Some("detected".into()),
+        model: Some("detected-model".into()),
+        ..Default::default()
+    };
+    let effective = state.effective_runtime(key, &detected).unwrap();
+    assert_eq!(effective.source, RuntimeConfigSource::LocalOverride);
+    assert_eq!(effective.config.harness.as_deref(), Some("preferred"));
+    assert_eq!(effective.config.channel.as_deref(), Some("detected"));
+    assert_eq!(effective.config.model.as_deref(), Some("updated-remote"));
+    assert_eq!(effective.config.max_concurrent_turns, Some(2));
+    let empty = AgentRuntimeConfig::default();
+    assert_eq!(
+        merge_runtime_config(Some(&empty), Some(&empty), &detected).source,
+        RuntimeConfigSource::AutoDetected
+    );
+    assert_eq!(
+        merge_runtime_config(None, Some(&detected), &empty).source,
+        RuntimeConfigSource::RemoteDesired
+    );
+}
+
+#[test]
+fn ledger_and_thread_map_preserve_attempt_generation_and_current_carrier() {
+    let (_temp, home) = home();
+    let state = write_profile(&home, CredentialBackend::File);
+    let one = AttemptKey {
+        workspace_id: WORKSPACE,
+        delivery_id: MACHINE,
+        attempt_generation: 1,
+    };
+    let two = AttemptKey {
+        attempt_generation: 2,
+        ..one
+    };
+    let receipt = || Attempt::receipt(AGENT, RoutePin::Greenfield, "2026-12-12T20:00:00Z".into());
+    let fence = |attempt_generation, carrier_epoch| DeliveryClaimFence {
+        attempt_generation,
+        claim_generation: INSTALLATION,
+        carrier_epoch,
+    };
+    let outcome = PendingOutcome {
+        operation_id: ORG,
+        outcome: DeliveryOutcome::Failed,
+    };
+    state
+        .update_ledger(|ledger| {
+            assert!(ledger.record_receipt(one, receipt())?);
+            assert!(!ledger.record_receipt(one, receipt())?);
+            assert!(ledger.attempt(two).is_none());
+            assert!(matches!(
+                ledger.record_receipt(two, receipt()),
+                Err(StateError::AttemptMismatch)
+            ));
+            ledger.record_claim(one, fence(1, 10), None)?;
+            ledger.record_invocation(one, &fence(1, 10), AGENT)?;
+            ledger.queue_outcome(one, &fence(1, 10), outcome)?;
+            ledger.record_claim(one, fence(1, 11), None)?;
+            assert_eq!(
+                ledger.attempt(one).unwrap().pending_outcome(),
+                Some(outcome)
+            );
+            assert!(matches!(
+                ledger.record_claim(one, fence(1, 10), None),
+                Err(StateError::AttemptMismatch)
+            ));
+            ledger.queue_outcome(one, &fence(1, 11), outcome)?;
+            Ok(())
+        })
+        .unwrap();
+    let ledger = state.ledger().unwrap();
+    assert_eq!(
+        ledger.attempt(one).unwrap().fence().unwrap().carrier_epoch,
+        11
+    );
+    assert_eq!(
+        ledger.attempt(one).unwrap().pending_outcome(),
+        Some(outcome)
+    );
+    assert!(ledger.attempt(two).is_none());
+    state
+        .update_ledger(|ledger| {
+            ledger.settle(one)?;
+            assert!(ledger.record_receipt(two, receipt())?);
+            assert!(matches!(
+                ledger.record_claim(two, fence(1, 11), None),
+                Err(StateError::AttemptMismatch)
+            ));
+            ledger.record_claim(two, fence(2, 11), None)?;
+            assert_eq!(ledger.invocation(two).unwrap().attempt_generation, 1);
+            assert!(matches!(
+                ledger.record_invocation(two, &fence(2, 11), AGENT),
+                Err(StateError::AttemptMismatch)
+            ));
+            Ok(())
+        })
+        .unwrap();
+    let key = ThreadKey {
+        workspace_id: WORKSPACE,
+        channel_id: ORG,
+        agent_id: AGENT,
+        thread_epoch: 1,
+    };
+    state
+        .update_threads(|map| map.record(key, one, "native-1".into()))
+        .unwrap();
+    let threads = state.threads().unwrap();
+    assert_eq!(threads.thread_for_attempt(key, one), Some("native-1"));
+    assert_eq!(threads.thread_for_attempt(key, two), None);
+    assert_eq!(
+        threads.thread_for_attempt(
+            ThreadKey {
+                thread_epoch: 2,
+                ..key
+            },
+            one
+        ),
+        None
+    );
+}
+
+fn read_mock_request(socket: &mut TcpStream) -> (String, serde_json::Value) {
+    let mut head = Vec::new();
+    while !head.ends_with(b"\r\n\r\n") {
+        let mut byte = [0];
+        socket.read_exact(&mut byte).unwrap();
+        head.extend_from_slice(&byte);
+    }
+    let head = String::from_utf8(head).unwrap();
+    let length = head
+        .lines()
+        .find_map(|line| line.strip_prefix("content-length: "))
+        .unwrap()
+        .parse::<usize>()
+        .unwrap();
+    let mut bytes = vec![0; length];
+    socket.read_exact(&mut bytes).unwrap();
+    (
+        head.lines().next().unwrap().to_owned(),
+        serde_json::from_slice(&bytes).unwrap(),
+    )
+}
+
+#[tokio::test]
+async fn enrollment_unknown_commit_preserves_identity_and_recovers_existing_secret() {
+    let (_temp, home) = home();
+    let alias = "recovery".parse().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let journal = home.profile_path(&alias).dir.join("enrollment.json");
+    let observed = journal.clone();
+    let server = thread::spawn(move || {
+        let (mut inspect, _) = listener.accept().unwrap();
+        let (route, _) = read_mock_request(&mut inspect);
+        assert_eq!(route, "POST /api/machine/enrollments/inspect HTTP/1.1");
+        let body = json!({"organization_id":ORG,"kind":"local_daemon","workspace_ids":[WORKSPACE],"recovery_machine_id":null}).to_string();
+        write!(
+            inspect,
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+        .unwrap();
+        let (mut redeem, _) = listener.accept().unwrap();
+        let (route, submitted) = read_mock_request(&mut redeem);
+        assert_eq!(route, "POST /api/machine/enrollments/redeem HTTP/1.1");
+        let journal = fs::read_to_string(observed).unwrap();
+        assert!(!journal.contains("enrollment-code"));
+        let saved: serde_json::Value = serde_json::from_str(&journal).unwrap();
+        assert_eq!(saved["intended"]["machine_id"], submitted["machine_id"]);
+        assert_eq!(
+            saved["intended"]["installation_id"],
+            submitted["installation_id"]
+        );
+    });
+    let options = EnrollmentOptions {
+        alias: &alias,
+        origin: &origin,
+        organization_id: Some(ORG),
+        name: "Test",
+        backend: CredentialStoreMode::File,
+        file_consent: false,
+        recovery_machine_id: None,
+    };
+    let secret = Secret::new("enrollment-code".into());
+    let Err(StateError::EnrollmentUncertain { machine_id }) = home.enroll(&options, &secret).await
+    else {
+        panic!("lost result must preserve pending enrollment");
+    };
+    server.join().unwrap();
+    assert!(
+        matches!(home.enroll(&options, &secret).await, Err(StateError::EnrollmentUncertain { machine_id: id }) if id == machine_id)
+    );
+    let recovery = EnrollmentOptions {
+        recovery_machine_id: Some(machine_id),
+        ..options
+    };
+    assert!(
+        matches!(home.enroll(&recovery, &secret).await, Err(StateError::EnrollmentUncertain { machine_id: id }) if id == machine_id)
+    );
+    assert!(
+        matches!(home.recover_enrollment(&alias), Err(StateError::EnrollmentUncertain { machine_id: id }) if id == machine_id)
+    );
+    let state = home.profile_path(&alias);
+    let payload: serde_json::Value = storage::load(&journal, Format::Json).unwrap().unwrap();
+    let profile: Profile = serde_json::from_value(payload["intended"].clone()).unwrap();
+    {
+        // Simulate interruption after redemption persisted the credential but before activation.
+        let _lock = state.lock().unwrap();
+        CredentialStore::with_profile(&state, &profile)
+            .put_locked(
+                CredentialIdentity::Machine,
+                Secret::new("machine-credential".into()),
+            )
+            .unwrap();
+    }
+    assert!(matches!(
+        home.discard_uncommitted_enrollment(&alias, machine_id),
+        Err(StateError::EnrollmentUncertain { .. })
+    ));
+    let recovered = home.recover_enrollment(&alias).unwrap();
+    assert_eq!(recovered.profile().unwrap().machine_id, machine_id);
+    assert_eq!(
+        recovered
+            .credentials()
+            .unwrap()
+            .get(CredentialIdentity::Machine)
+            .unwrap()
+            .expose(),
+        "machine-credential"
+    );
+    assert!(!journal.exists());
+}
+
+fn seed_pending_enrollment(home: &StateHome, origin: &str) -> ProfileAlias {
+    use sha2::{Digest, Sha256};
+
+    let alias = "pending".parse().unwrap();
+    let state = home.profile_path(&alias);
+    storage::private_dir(&state.dir).unwrap();
+    let intended = Profile {
+        origin: origin.into(),
+        ..profile_value(CredentialBackend::File)
+    };
+    let prior = hex::encode(Sha256::digest(b"attempted-code"));
+    storage::save(
+        &state.dir.join("enrollment.json"),
+        Format::Json,
+        &json!({"intended":intended,"attempted_codes":[prior]}),
+        false,
+    )
+    .unwrap();
+    alias
+}
+
+fn mock_enrollment_reply(socket: &mut TcpStream, body: &serde_json::Value) {
+    let payload = body.to_string();
+    write!(
+        socket,
+        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+        payload.len()
+    )
+    .unwrap();
+}
+
+#[tokio::test]
+async fn enrollment_replacement_checks_pinned_organization_and_machine() {
+    let (_temp, home) = home();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let origin = format!("http://{}/", listener.local_addr().unwrap());
+    let alias = seed_pending_enrollment(&home, &origin);
+    let pending = home.pending_enrollment_profile(&alias).unwrap();
+    let options = EnrollmentOptions {
+        alias: &alias,
+        origin: &origin,
+        organization_id: Some(pending.organization_id),
+        name: &pending.name,
+        backend: CredentialStoreMode::Auto,
+        file_consent: false,
+        recovery_machine_id: Some(pending.machine_id),
+    };
+    assert!(
+        matches!(home.enroll(&options, &Secret::new("attempted-code".into())).await, Err(StateError::EnrollmentUncertain { machine_id }) if machine_id == MACHINE)
+    );
+    let server = thread::spawn(move || {
+        for (organization, machine) in [(WORKSPACE, MACHINE), (ORG, AGENT), (ORG, MACHINE)] {
+            let (mut socket, _) = listener.accept().unwrap();
+            socket
+                .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+                .unwrap();
+            let (route, _) = read_mock_request(&mut socket);
+            assert_eq!(route, "POST /api/machine/enrollments/inspect HTTP/1.1");
+            mock_enrollment_reply(
+                &mut socket,
+                &json!({"organization_id":organization,"kind":"local_daemon","workspace_ids":[WORKSPACE],"recovery_machine_id":machine}),
+            );
+        }
+        let (mut socket, _) = listener.accept().unwrap();
+        socket
+            .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+            .unwrap();
+        let (route, request) = read_mock_request(&mut socket);
+        assert_eq!(route, "POST /api/machine/enrollments/redeem HTTP/1.1");
+        assert_eq!(request["organization_id"], ORG.to_string());
+        assert_eq!(request["machine_id"], MACHINE.to_string());
+        assert_eq!(request["installation_id"], INSTALLATION.to_string());
+        mock_enrollment_reply(
+            &mut socket,
+            &json!({"organization_id":ORG,"machine_id":MACHINE,"credential":"replacement-machine"}),
+        );
+    });
+    for code in ["wrong-organization", "wrong-machine"] {
+        assert!(matches!(
+            home.enroll(&options, &Secret::new(code.into())).await,
+            Err(StateError::EnrollmentMismatch)
+        ));
+    }
+    let state = home
+        .enroll(&options, &Secret::new("fresh-replacement".into()))
+        .await
+        .unwrap();
+    server.join().unwrap();
+    assert_eq!(state.profile().unwrap().installation_id, INSTALLATION);
+    assert_eq!(
+        state
+            .credentials()
+            .unwrap()
+            .get(CredentialIdentity::Machine)
+            .unwrap()
+            .expose(),
+        "replacement-machine"
+    );
+    assert!(matches!(
+        home.pending_enrollment_profile(&alias),
+        Err(StateError::ProfileMissing)
+    ));
+}
+
+#[test]
+fn discard_uncommitted_enrollment_checks_the_pending_machine() {
+    let (_temp, home) = home();
+    let alias = seed_pending_enrollment(&home, "https://example.com/");
+    assert!(matches!(
+        home.discard_uncommitted_enrollment(&alias, AGENT),
+        Err(StateError::EnrollmentMismatch)
+    ));
+    assert_eq!(
+        home.pending_enrollment_profile(&alias).unwrap().machine_id,
+        MACHINE
+    );
+    home.discard_uncommitted_enrollment(&alias, MACHINE)
+        .unwrap();
+    assert!(matches!(
+        home.pending_enrollment_profile(&alias),
+        Err(StateError::ProfileMissing)
+    ));
+}

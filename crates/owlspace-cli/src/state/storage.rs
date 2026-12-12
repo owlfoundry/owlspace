@@ -1,0 +1,326 @@
+use std::{
+    fs::{self, File, Metadata, OpenOptions, TryLockError},
+    io::{self, Read, Write},
+    path::{Component, Path, PathBuf},
+};
+
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+
+use super::{StateError, StateResult};
+
+const SCHEMA: u32 = 1;
+
+fn reject_link(metadata: &Metadata) -> StateResult<()> {
+    #[cfg(windows)]
+    let reparse = {
+        use std::os::windows::fs::MetadataExt;
+        metadata.file_attributes() & 0x400 != 0 // FILE_ATTRIBUTE_REPARSE_POINT
+    };
+    #[cfg(not(windows))]
+    let reparse = false;
+    if metadata.file_type().is_symlink() || reparse {
+        return Err(StateError::UnsafePath);
+    }
+    Ok(())
+}
+
+/// Verify every existing path component. The last component alone may be absent.
+fn inspect(path: &Path) -> StateResult<Option<Metadata>> {
+    if !path.is_absolute() {
+        return Err(StateError::UnsafePath);
+    }
+    let mut visited = PathBuf::new();
+    let mut components = path.components().peekable();
+    let mut metadata = None;
+    while let Some(component) = components.next() {
+        match component {
+            Component::Prefix(_) => {
+                visited.push(component);
+                continue;
+            }
+            Component::RootDir | Component::Normal(_) => visited.push(component),
+            _ => return Err(StateError::UnsafePath),
+        }
+        match fs::symlink_metadata(&visited) {
+            Ok(current) => {
+                reject_link(&current)?;
+                if components.peek().is_some() && !current.is_dir() {
+                    return Err(StateError::UnsafePath);
+                }
+                metadata = Some(current);
+            }
+            Err(error)
+                if error.kind() == io::ErrorKind::NotFound && components.peek().is_none() =>
+            {
+                return Ok(None);
+            }
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(metadata)
+}
+
+#[cfg(unix)]
+fn verify_mode(metadata: &Metadata, mode: u32) -> StateResult<()> {
+    use std::os::unix::fs::MetadataExt;
+    if metadata.uid() != rustix::process::geteuid().as_raw() || metadata.mode() & 0o7777 != mode {
+        return Err(StateError::PrivatePermissions);
+    }
+    Ok(())
+}
+
+fn verify_dir(path: &Path, metadata: &Metadata) -> StateResult<()> {
+    if !metadata.is_dir() {
+        return Err(StateError::UnsafePath);
+    }
+    #[cfg(unix)]
+    {
+        let _ = path;
+        verify_mode(metadata, 0o700)?;
+    }
+    #[cfg(windows)]
+    super::windows_acl::verify(path, true)?;
+    Ok(())
+}
+
+fn verify_file(path: &Path, metadata: &Metadata, file: &File) -> StateResult<()> {
+    let opened = file.metadata()?;
+    reject_link(&opened)?;
+    if !metadata.is_file() || !opened.is_file() {
+        return Err(StateError::UnsafePath);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let _ = path;
+        if (metadata.dev(), metadata.ino()) != (opened.dev(), opened.ino()) || opened.nlink() != 1 {
+            return Err(StateError::UnsafePath);
+        }
+        verify_mode(&opened, 0o600)?;
+    }
+    #[cfg(windows)]
+    super::windows_acl::verify(path, false)?;
+    Ok(())
+}
+
+fn create_dir(path: &Path) -> StateResult<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        match fs::DirBuilder::new().mode(0o700).create(path) {
+            Ok(()) => sync_parent(path)?,
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => (),
+            Err(error) => return Err(error.into()),
+        }
+    }
+    #[cfg(windows)]
+    super::windows_acl::create(path)?;
+    Ok(())
+}
+
+/// Create one private directory or validate an existing one. Parent components must exist.
+pub(super) fn private_dir(path: &Path) -> StateResult<()> {
+    if let Some(metadata) = inspect(path)? {
+        return verify_dir(path, &metadata);
+    }
+    create_dir(path)?;
+    verify_dir(path, &inspect(path)?.ok_or(StateError::UnsafePath)?)
+}
+
+fn check_parent(path: &Path) -> StateResult<()> {
+    let dir = path.parent().ok_or(StateError::UnsafePath)?;
+    verify_dir(dir, &inspect(dir)?.ok_or(StateError::UnsafePath)?)
+}
+
+fn options() -> OpenOptions {
+    let mut options = OpenOptions::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options
+            .mode(0o600)
+            .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits().cast_signed());
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.custom_flags(0x0020_0000); // FILE_FLAG_OPEN_REPARSE_POINT
+    }
+    options
+}
+
+pub(super) struct Lock {
+    _held: File,
+}
+
+pub(super) fn lock(path: &Path) -> StateResult<Lock> {
+    check_parent(path)?;
+    let previous = inspect(path)?;
+    if previous
+        .as_ref()
+        .is_some_and(|metadata| !metadata.is_file())
+    {
+        return Err(StateError::UnsafePath);
+    }
+    let file = options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path)?;
+    verify_file(path, &inspect(path)?.ok_or(StateError::UnsafePath)?, &file)?;
+    match file.try_lock() {
+        Ok(()) => Ok(Lock { _held: file }),
+        Err(TryLockError::WouldBlock) => Err(StateError::Locked),
+        Err(TryLockError::Error(error)) => Err(error.into()),
+    }
+}
+
+pub(super) fn read(path: &Path) -> StateResult<Option<String>> {
+    check_parent(path)?;
+    let Some(metadata) = inspect(path)? else {
+        return Ok(None);
+    };
+    if !metadata.is_file() {
+        return Err(StateError::UnsafePath);
+    }
+    let mut file = options().read(true).open(path)?;
+    verify_file(path, &metadata, &file)?;
+    let mut value = String::new();
+    file.read_to_string(&mut value)?;
+    Ok(Some(value))
+}
+
+pub(super) fn write(path: &Path, bytes: &[u8], replace: bool) -> StateResult<()> {
+    check_parent(path)?;
+    if let Some(metadata) = inspect(path)? {
+        if !replace {
+            return Err(StateError::AlreadyExists);
+        }
+        if !metadata.is_file() {
+            return Err(StateError::UnsafePath);
+        }
+        verify_file(path, &metadata, &options().read(true).open(path)?)?;
+    }
+    // NamedTempFile opens with create_new in this directory. Its Unix default is 0600.
+    let mut file = tempfile::Builder::new()
+        .prefix(".owlspace-")
+        .tempfile_in(path.parent().ok_or(StateError::UnsafePath)?)?;
+    verify_file(file.path(), &file.as_file().metadata()?, file.as_file())?;
+    file.write_all(bytes)?;
+    file.as_file().sync_all()?;
+    let result = if replace {
+        file.persist(path)
+    } else {
+        file.persist_noclobber(path)
+    };
+    result.map_err(|error| match error.error.kind() {
+        io::ErrorKind::AlreadyExists => StateError::AlreadyExists,
+        _ => error.error.into(),
+    })?;
+    sync_parent(path)
+}
+
+pub(super) fn remove(path: &Path) -> StateResult<()> {
+    check_parent(path)?;
+    let Some(metadata) = inspect(path)? else {
+        return Ok(());
+    };
+    if !metadata.is_file() {
+        return Err(StateError::UnsafePath);
+    }
+    verify_file(path, &metadata, &options().read(true).open(path)?)?;
+    fs::remove_file(path)?;
+    sync_parent(path)
+}
+
+fn sync_parent(path: &Path) -> StateResult<()> {
+    #[cfg(unix)]
+    File::open(path.parent().ok_or(StateError::UnsafePath)?)?.sync_all()?;
+    #[cfg(not(unix))]
+    let _ = path;
+    Ok(())
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Format {
+    Json,
+    Toml,
+}
+
+#[derive(Deserialize)]
+struct Version {
+    schema_version: u32,
+}
+
+#[derive(Serialize)]
+struct Document<T> {
+    schema_version: u32,
+    #[serde(flatten)]
+    data: T,
+}
+
+fn decode<T: DeserializeOwned>(text: &str, format: Format) -> StateResult<T> {
+    let version: Version = match format {
+        Format::Json => serde_json::from_str(text).map_err(|_| StateError::InvalidState)?,
+        Format::Toml => toml::from_str(text).map_err(|_| StateError::InvalidState)?,
+    };
+    match version.schema_version {
+        // Add migrations here before interpreting the document as the current schema.
+        SCHEMA => (),
+        version if version > SCHEMA => return Err(StateError::FutureSchema { version }),
+        _ => return Err(StateError::InvalidState),
+    }
+    // Deserialize directly so the JSON decoder can interpret map keys such as attempt generations.
+    match format {
+        Format::Json => serde_json::from_str(text).map_err(|_| StateError::InvalidState),
+        Format::Toml => toml::from_str(text).map_err(|_| StateError::InvalidState),
+    }
+}
+
+pub(super) fn load<T: DeserializeOwned>(path: &Path, format: Format) -> StateResult<Option<T>> {
+    read(path)?.map(|data| decode(&data, format)).transpose()
+}
+
+pub(super) fn save<T: Serialize>(
+    path: &Path,
+    format: Format,
+    data: &T,
+    replace: bool,
+) -> StateResult<()> {
+    let document = Document {
+        schema_version: SCHEMA,
+        data,
+    };
+    let bytes = match format {
+        Format::Json => {
+            serde_json::to_vec_pretty(&document).map_err(|_| StateError::InvalidState)?
+        }
+        Format::Toml => toml::to_string_pretty(&document)
+            .map_err(|_| StateError::InvalidState)?
+            .into_bytes(),
+    };
+    write(path, &bytes, replace)
+}
+
+/// Create missing standard platform base directory components without following links.
+pub(super) fn ensure_parents(path: &Path) -> StateResult<()> {
+    match inspect(path) {
+        Ok(Some(metadata)) if metadata.is_dir() => Ok(()),
+        Ok(Some(_)) => Err(StateError::UnsafePath),
+        Ok(None) => create_dir(path),
+        Err(StateError::Io(io::ErrorKind::NotFound)) => {
+            ensure_parents(path.parent().ok_or(StateError::UnsafePath)?)?;
+            create_dir(path)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+pub(super) fn directory_exists(path: &Path) -> StateResult<bool> {
+    let Some(metadata) = inspect(path)? else {
+        return Ok(false);
+    };
+    verify_dir(path, &metadata)?;
+    Ok(true)
+}

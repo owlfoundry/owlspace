@@ -1,0 +1,654 @@
+use std::{collections::BTreeMap, path::Path, time::Duration};
+
+use futures_util::{SinkExt, StreamExt};
+use owlspace_client::{
+    AgentCredential, ChatFileUpload, ChatUploadTarget, ClientError, MachineCredential,
+    MachineWsClientMessage, MachineWsEvent, MachineWsServerMessage, OwlSpaceClient, SpaceFileList,
+    SpaceFileUpload,
+};
+use owlspace_types::{
+    auth::PatExchange, channels::MessageUploadTarget, files::SpaceFileVersion,
+    fleet::EnrollmentRedemption, ws::MACHINE_CARRIER_EPOCH_HEADER,
+};
+use serde_json::{Value, json};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::{TcpListener, TcpStream},
+    task::JoinHandle,
+};
+use tokio_tungstenite::{
+    accept_hdr_async,
+    tungstenite::{
+        Message,
+        handshake::server::{Request, Response},
+        http::HeaderValue,
+    },
+};
+use uuid::Uuid;
+
+const DIGEST: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+const SIGNED_DIGEST: &str = "ungWv48Bz+pBQUDeXa4iI7ADYaOWF3qctBD/YfIAFa0=";
+const ORG: Uuid = Uuid::from_u128(1);
+const WS: Uuid = Uuid::from_u128(2);
+const INTENT: Uuid = Uuid::from_u128(3);
+
+struct Captured {
+    line: String,
+    headers: BTreeMap<String, String>,
+    bytes: Vec<u8>,
+}
+
+impl Captured {
+    fn json(&self) -> Value {
+        serde_json::from_slice(&self.bytes).expect("request JSON")
+    }
+    fn header(&self, name: &str) -> Option<&str> {
+        self.headers.get(name).map(String::as_str)
+    }
+}
+
+async fn capture(socket: &mut TcpStream) -> Captured {
+    let mut head = Vec::new();
+    while !head.ends_with(b"\r\n\r\n") {
+        head.push(socket.read_u8().await.expect("request head"));
+    }
+    let head = String::from_utf8(head).expect("UTF-8 header");
+    let mut lines = head.trim_end().split("\r\n");
+    let line = lines.next().expect("request line").to_owned();
+    let headers: BTreeMap<_, _> = lines
+        .map(|line| {
+            let (name, value) = line.split_once(':').expect("header pair");
+            (name.to_ascii_lowercase(), value.trim().to_owned())
+        })
+        .collect();
+    let mut bytes = vec![
+        0;
+        headers
+            .get("content-length")
+            .map_or(0, |length| length.parse().expect("content length"))
+    ];
+    socket.read_exact(&mut bytes).await.expect("request bytes");
+    Captured {
+        line,
+        headers,
+        bytes,
+    }
+}
+
+struct Reply {
+    status: u16,
+    headers: Vec<(&'static str, String)>,
+    body: String,
+}
+
+impl Reply {
+    fn json(status: u16, body: &Value) -> Self {
+        Self {
+            status,
+            headers: vec![("Content-Type", "application/json".into())],
+            body: body.to_string(),
+        }
+    }
+    fn bytes(status: u16, body: &str) -> Self {
+        Self {
+            status,
+            headers: Vec::new(),
+            body: body.into(),
+        }
+    }
+}
+
+async fn mock_http(
+    count: usize,
+    handler: impl Fn(usize, Captured) -> Option<Reply> + Send + 'static,
+) -> (String, JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind mock");
+    let origin = format!("http://{}", listener.local_addr().expect("mock address"));
+    let mock = tokio::spawn(async move {
+        for index in 0..count {
+            let (mut socket, _) = listener.accept().await.expect("accept mock request");
+            let request = capture(&mut socket).await;
+            if let Some(response) = handler(index, request) {
+                let mut header = format!(
+                    "HTTP/1.1 {} mock\r\nContent-Length: {}\r\nConnection: close\r\n",
+                    response.status,
+                    response.body.len()
+                );
+                for (name, value) in response.headers {
+                    use std::fmt::Write;
+                    let _ = write!(&mut header, "{name}: {value}\r\n");
+                }
+                socket
+                    .write_all(header.as_bytes())
+                    .await
+                    .expect("mock headers");
+                socket.write_all(b"\r\n").await.expect("header terminator");
+                socket
+                    .write_all(response.body.as_bytes())
+                    .await
+                    .expect("mock body");
+            }
+        }
+    });
+    (origin, mock)
+}
+
+fn agent(origin: &str) -> owlspace_client::WorkspaceClient<AgentCredential> {
+    OwlSpaceClient::new(origin)
+        .expect("client")
+        .workspace_agent(
+            ORG,
+            WS,
+            AgentCredential::new("agent-secret").expect("credential"),
+        )
+}
+
+#[test]
+fn validates_origins_and_redacts_credentials() {
+    for origin in [
+        "http://localhost",
+        "http://127.0.0.1:1234/",
+        "http://[::1]:9",
+        "https://example.com:1234/",
+    ] {
+        assert!(OwlSpaceClient::new(origin).is_ok(), "{origin}");
+    }
+    for origin in [
+        "http://127.1",
+        "http://127.0.0.2",
+        "http://example.com",
+        "http://2130706433",
+        "https://secret@example.com",
+        "https://example.com/extra",
+        "https://example.com/?sig=example-secret",
+        "https://example.com/#example-secret",
+    ] {
+        let Err(error) = OwlSpaceClient::new(origin) else {
+            panic!("accepted invalid origin");
+        };
+        assert_eq!(format!("{error:?}"), "InvalidUrl");
+    }
+    assert!(
+        !format!("{:?}", MachineCredential::new("machine-secret").unwrap())
+            .contains("machine-secret")
+    );
+    assert!(
+        !format!("{:?}", AgentCredential::new("agent-secret").unwrap()).contains("agent-secret")
+    );
+}
+
+#[tokio::test]
+async fn redirects_are_not_followed_and_pat_exchange_is_anonymous() {
+    let sink = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let destination = format!(
+        "http://{}/target?sig=query-secret",
+        sink.local_addr().unwrap()
+    );
+    let (origin, mock) = mock_http(1, move |_, request| {
+        assert_eq!(request.line, "POST /api/machine/pat-exchange HTTP/1.1");
+        assert_eq!(request.header("authorization"), None);
+        assert_eq!(request.json()["code"], "exchange-secret");
+        Some(Reply {
+            headers: vec![("Location", destination.clone())],
+            ..Reply::bytes(307, "exchange-secret")
+        })
+    })
+    .await;
+    let error = OwlSpaceClient::new(&origin)
+        .unwrap()
+        .exchange_pat_code(&PatExchange {
+            code: "exchange-secret".into(),
+        })
+        .await
+        .err()
+        .unwrap();
+    assert!(matches!(error, ClientError::HttpStatus(status) if status.as_u16() == 307));
+    assert!(!format!("{error:?} {error}").contains("secret"));
+    assert!(
+        tokio::time::timeout(Duration::from_millis(60), sink.accept())
+            .await
+            .is_err()
+    );
+    mock.await.unwrap();
+}
+
+#[tokio::test]
+async fn classifies_wire_conflicts_quota_and_unknown_commit_without_retry() {
+    let (origin, mock) = mock_http(3, |index, request| match index {
+        0 => {
+            assert!(request.line.ends_with("/cards/9/comments/00000000-0000-0000-0000-000000000003?expected_revision=17 HTTP/1.1"));
+            assert_eq!(request.header("authorization"), Some("Bearer agent-secret"));
+            Some(Reply::json(409, &json!({"code":"stale_revision", "current_revision":21, "message":"agent-secret"})))
+        }
+        1 => Some(Reply::json(409, &json!({"code":"quota_exceeded", "scope":"workspace", "metric":"bytes", "limit":10, "current":9, "manage_url":"https://example.com/upgrade?sig=query-secret"}))),
+        _ => {
+            assert_eq!(request.line, "POST /api/machine/enrollments/redeem HTTP/1.1");
+            assert_eq!(request.json()["code"], "enrollment-secret");
+            None
+        }
+    }).await;
+    let client = agent(&origin);
+    let conflict = client
+        .delete_card_comment("9", INTENT, 17)
+        .await
+        .unwrap_err();
+    assert!(!format!("{conflict:?} {conflict}").contains("agent-secret"));
+    let ClientError::KanbanConflict(conflict) = conflict else {
+        panic!("wrong conflict type");
+    };
+    assert_eq!(
+        (conflict.code(), conflict.current_revision),
+        (Some("stale_revision"), Some(21))
+    );
+    let quota = client
+        .list_space_files(&SpaceFileList::default())
+        .await
+        .unwrap_err();
+    assert!(!format!("{quota:?} {quota}").contains("query-secret"));
+    let ClientError::QuotaExceeded(quota) = quota else {
+        panic!("missing quota");
+    };
+    assert_eq!(
+        quota.manage_url.as_deref(),
+        Some("https://example.com/upgrade")
+    );
+    assert_eq!((quota.limit, quota.current), (10, Some(9)));
+    let result = OwlSpaceClient::new(&origin)
+        .unwrap()
+        .redeem_enrollment(&EnrollmentRedemption {
+            code: "enrollment-secret".into(),
+            organization_id: ORG,
+            machine_id: INTENT,
+            installation_id: WS,
+            name: "test".into(),
+        })
+        .await;
+    assert!(matches!(result, Err(ClientError::UnknownCommit)));
+    mock.await.unwrap();
+}
+
+#[tokio::test]
+async fn websocket_requires_one_positive_epoch_and_roundtrips_typed_frames() {
+    for values in [
+        vec![],
+        vec!["0"],
+        vec!["-4"],
+        vec!["3, 4"],
+        vec!["3", "4"],
+        vec!["9223372036854775808"],
+        vec!["13"],
+    ] {
+        let valid = values == ["13"];
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let peer = tokio::spawn(async move {
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut stream =
+                accept_hdr_async(socket, |request: &Request, mut response: Response| {
+                    assert_eq!(request.uri().path(), "/api/machine/ws");
+                    assert_eq!(
+                        request.uri().query(),
+                        Some(format!("workspace_id={WS}&generation={INTENT}").as_str())
+                    );
+                    assert_eq!(request.headers()["authorization"], "Bearer machine-secret");
+                    for value in values {
+                        response.headers_mut().append(
+                            MACHINE_CARRIER_EPOCH_HEADER,
+                            HeaderValue::from_static(value),
+                        );
+                    }
+                    Ok(response)
+                })
+                .await
+                .unwrap();
+            if valid {
+                let txt = stream.next().await.unwrap().unwrap().into_text().unwrap();
+                assert_eq!(
+                    serde_json::from_str::<MachineWsClientMessage>(&txt).unwrap(),
+                    MachineWsClientMessage::BindingAck {
+                        binding_version: 42
+                    }
+                );
+                assert_eq!(
+                    stream.next().await.unwrap().unwrap().into_text().unwrap(),
+                    "ping"
+                );
+                stream.send(Message::Text("pong".into())).await.unwrap();
+                stream.send(Message::Ping(vec![1, 2].into())).await.unwrap();
+                stream
+                    .send(Message::Text(
+                        r#"{"type":"bindings_changed","binding_version":43}"#.into(),
+                    ))
+                    .await
+                    .unwrap();
+                assert!(matches!(
+                    stream.next().await.unwrap().unwrap(),
+                    Message::Pong(_)
+                ));
+                stream.send(Message::Close(None)).await.unwrap();
+            }
+        });
+        let client = OwlSpaceClient::new(&origin)
+            .unwrap()
+            .machine(MachineCredential::new("machine-secret").unwrap());
+        let result = client.connect_ws(WS, INTENT).await;
+        if valid {
+            let (mut stream, epoch) = result.unwrap();
+            assert_eq!(epoch, 13);
+            stream
+                .send(&MachineWsClientMessage::BindingAck {
+                    binding_version: 42,
+                })
+                .await
+                .unwrap();
+            stream.ping_gateway().await.unwrap();
+            assert_eq!(
+                stream.receive_event().await.unwrap(),
+                Some(MachineWsEvent::GatewayPong)
+            );
+            assert_eq!(
+                stream.receive().await.unwrap(),
+                Some(MachineWsServerMessage::BindingsChanged {
+                    binding_version: 43
+                })
+            );
+            assert_eq!(stream.receive().await.unwrap(), None);
+        } else {
+            assert!(matches!(result, Err(ClientError::Protocol)));
+        }
+        peer.await.unwrap();
+    }
+}
+
+fn version() -> SpaceFileVersion {
+    SpaceFileVersion {
+        path_id: ORG,
+        version_id: WS,
+        size_bytes: 3,
+        sha256: DIGEST.into(),
+        content_type: "text/plain".into(),
+    }
+}
+
+fn options() -> SpaceFileUpload<'static> {
+    SpaceFileUpload {
+        path: "dir/a.txt",
+        expected_revision: 7,
+        operation_id: "operation-1",
+        content_type: "text/plain",
+    }
+}
+
+#[tokio::test]
+async fn space_file_local_upload_and_cookieless_download() {
+    let (origin, mock) = mock_http(5, |index, request| {
+        let prefix = format!("/api/machine/organizations/{ORG}/workspaces/{WS}/space-files");
+        let local = format!("{prefix}/upload-intents/{INTENT}/content");
+        Some(match index {
+            0 => {
+                assert_eq!(request.line, format!("POST {prefix}/upload-intents HTTP/1.1"));
+                assert_eq!(request.json(), json!({"path":"dir/a.txt", "operation_id":"operation-1", "expected_revision":7, "declared_size_bytes":3, "sha256":DIGEST, "content_type":"text/plain"}));
+                Reply::json(201, &json!({"intent_id":INTENT, "expires_at":"test", "upload":{"kind":"local", "url":local}}))
+            }
+            1 => {
+                assert_eq!(request.line, format!("PUT {local} HTTP/1.1"));
+                assert_eq!(request.header("authorization"), Some("Bearer agent-secret"));
+                assert_eq!(request.bytes, b"abc");
+                Reply::bytes(204, "")
+            }
+            2 => {
+                assert_eq!(request.line, format!("POST {prefix}/upload-intents/{INTENT}/publish HTTP/1.1"));
+                Reply::json(200, &serde_json::to_value(version()).unwrap())
+            }
+            3 => {
+                assert_eq!(request.line, format!("POST {prefix}/{ORG}/versions/{WS}/download HTTP/1.1"));
+                assert_eq!(request.header("authorization"), Some("Bearer agent-secret"));
+                Reply::json(200, &json!({"url":"/downloads/capability-secret", "expires_at":"test"}))
+            }
+            _ => {
+                assert_eq!(request.line, "GET /downloads/capability-secret HTTP/1.1");
+                assert_eq!(request.header("authorization"), None);
+                Reply::bytes(200, "abc")
+            }
+        })
+    }).await;
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("source");
+    let output = dir.path().canonicalize().unwrap().join("output");
+    std::fs::write(&source, "abc").unwrap();
+    let client = agent(&origin);
+    let version = client.upload_space_file(&source, &options()).await.unwrap();
+    client
+        .pull_space_file(&version, &output, false)
+        .await
+        .unwrap();
+    assert_eq!(std::fs::read(&output).unwrap(), b"abc");
+    client
+        .pull_space_file(&version, &output, false)
+        .await
+        .unwrap();
+    mock.await.unwrap();
+}
+
+#[tokio::test]
+async fn chat_s3_upload_retains_signed_headers_even_at_deployment_origin_without_bearer() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let signed_url = format!("{origin}/payload?X-Amz-Signature=a%2Fb%2Bsecret");
+    let peer = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let request = capture(&mut socket).await;
+        assert_eq!(
+            request.header("idempotency-key"),
+            Some("Caller:original-Key")
+        );
+        assert_eq!(request.json()["sha256"], DIGEST);
+        assert_eq!(request.json()["expected_thread_epoch"], 19);
+        let reply = json!({"intent_id":INTENT, "expires_at":"test", "upload":{"kind":"s3", "url":signed_url, "content_length":3, "checksum_sha256":SIGNED_DIGEST}}).to_string();
+        socket.write_all(format!("HTTP/1.1 201 Created\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}", reply.len()).as_bytes()).await.unwrap();
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let request = capture(&mut socket).await;
+        assert_eq!(
+            request.line,
+            "PUT /payload?X-Amz-Signature=a%2Fb%2Bsecret HTTP/1.1"
+        );
+        assert_eq!(request.header("authorization"), None);
+        assert_eq!(request.header("content-length"), Some("3"));
+        assert_eq!(request.header("x-amz-checksum-sha256"), Some(SIGNED_DIGEST));
+        assert_eq!(request.bytes, b"abc");
+        socket
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+            .await
+            .unwrap();
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("upload");
+    std::fs::write(&path, "abc").unwrap();
+    let uploaded = agent(&origin)
+        .upload_chat_file(
+            &path,
+            &ChatFileUpload {
+                target: ChatUploadTarget::Message {
+                    channel: INTENT,
+                    target: MessageUploadTarget::Append {
+                        expected_thread_epoch: 19,
+                    },
+                },
+                idempotency_key: "Caller:original-Key",
+                operation_id: "chat-operation",
+                content_type: "text/plain",
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(uploaded.intent_id, INTENT);
+    peer.await.unwrap();
+}
+
+#[tokio::test]
+async fn local_upload_target_must_match_full_scoped_path() {
+    let (origin, mock) = mock_http(1, |_, _| Some(Reply::json(201, &json!({"intent_id":INTENT, "expires_at":"test", "upload":{"kind":"local", "url":"/api/machine/bindings"}})))).await;
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("source");
+    std::fs::write(&source, "abc").unwrap();
+    assert!(matches!(
+        agent(&origin).upload_space_file(&source, &options()).await,
+        Err(ClientError::InvalidTransferUrl)
+    ));
+    mock.await.unwrap();
+}
+
+async fn download_at(
+    target: &Path,
+    concurrent_create: bool,
+    body: &'static str,
+    force: bool,
+) -> Result<(), ClientError> {
+    let file = target.to_path_buf();
+    let (origin, mock) = mock_http(2, move |index, _| {
+        Some(if index == 0 {
+            Reply::json(
+                200,
+                &json!({"url":"/downloads/capability", "expires_at":"test"}),
+            )
+        } else {
+            if concurrent_create {
+                std::fs::write(&file, "raced").unwrap();
+            }
+            Reply::bytes(200, body)
+        })
+    })
+    .await;
+    let result = agent(&origin)
+        .pull_space_file(&version(), target, force)
+        .await;
+    mock.await.unwrap();
+    result
+}
+
+#[tokio::test]
+async fn download_checks_integrity_and_does_not_clobber_concurrent_creation() {
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().canonicalize().unwrap().join("output");
+    assert!(matches!(
+        download_at(&target, true, "abc", false).await,
+        Err(ClientError::TargetExists)
+    ));
+    assert_eq!(std::fs::read(&target).unwrap(), b"raced");
+    assert!(matches!(
+        download_at(&target, false, "bad", true).await,
+        Err(ClientError::FileIntegrity)
+    ));
+    assert_eq!(std::fs::read(&target).unwrap(), b"raced");
+    download_at(&target, false, "abc", true).await.unwrap();
+    assert_eq!(std::fs::read(&target).unwrap(), b"abc");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn download_refuses_a_parent_symlink_before_requesting_a_capability() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let link = root.join("link");
+    std::os::unix::fs::symlink(outside.path(), &link).unwrap();
+    let target = link.join("output");
+    let client = agent("http://127.0.0.1:1");
+    assert!(matches!(
+        client.pull_space_file(&version(), &target, true).await,
+        Err(ClientError::UnsafeFilePath)
+    ));
+    assert!(!outside.path().join("output").exists());
+}
+
+#[tokio::test]
+async fn websocket_does_not_follow_handshake_redirects() {
+    let sink = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let destination = format!(
+        "ws://{}/redirect?sig=query-secret",
+        sink.local_addr().unwrap()
+    );
+    let (origin, mock) = mock_http(1, move |_, request| {
+        assert_eq!(
+            request.header("authorization"),
+            Some("Bearer machine-secret")
+        );
+        Some(Reply {
+            headers: vec![("Location", destination.clone())],
+            ..Reply::bytes(302, "untrusted query-secret")
+        })
+    })
+    .await;
+    let client = OwlSpaceClient::new(&origin)
+        .unwrap()
+        .machine(MachineCredential::new("machine-secret").unwrap());
+    let Err(error) = client.connect_ws(WS, INTENT).await else {
+        panic!("unexpected redirected handshake");
+    };
+    assert!(matches!(error, ClientError::HttpStatus(status) if status.as_u16() == 302));
+    assert!(!format!("{error:?} {error}").contains("secret"));
+    assert!(
+        tokio::time::timeout(Duration::from_millis(60), sink.accept())
+            .await
+            .is_err()
+    );
+    mock.await.unwrap();
+}
+
+#[tokio::test]
+async fn scoped_pat_requires_all_surface_and_issued_workspace() {
+    use owlspace_client::ScopedPat;
+    use owlspace_types::auth::{PatMetadata, PatScope, PatSurface, PatWorkspace};
+
+    let (origin, mock) = mock_http(1, |_, request| {
+        assert_eq!(
+            request.line,
+            format!("GET /api/machine/organizations/{ORG}/workspaces/{WS}/instructions HTTP/1.1")
+        );
+        assert_eq!(request.header("authorization"), Some("Bearer pat-secret"));
+        Some(Reply::json(200, &json!({"instructions":"test"})))
+    })
+    .await;
+    let client = OwlSpaceClient::new(&origin).unwrap();
+    let metadata = PatMetadata {
+        id: INTENT,
+        organization_id: ORG,
+        workspaces: vec![PatWorkspace {
+            workspace_id: WS,
+            scope: PatScope::Read,
+        }],
+        label: "test".into(),
+        surface: PatSurface::McpOnly,
+        expires_at: None,
+        setup_id: None,
+    };
+    assert!(matches!(
+        ScopedPat::new("pat-secret", &metadata),
+        Err(ClientError::CredentialScope)
+    ));
+    let metadata = PatMetadata {
+        surface: PatSurface::All,
+        ..metadata
+    };
+    let pat = ScopedPat::new("pat-secret", &metadata).unwrap();
+    assert!(!format!("{pat:?}").contains("pat-secret"));
+    assert!(matches!(
+        client.workspace_pat(ORG, INTENT, pat.clone()),
+        Err(ClientError::CredentialScope)
+    ));
+    assert!(matches!(
+        client.workspace_pat(INTENT, WS, pat.clone()),
+        Err(ClientError::CredentialScope)
+    ));
+    assert_eq!(
+        client
+            .workspace_pat(ORG, WS, pat)
+            .unwrap()
+            .workspace_instructions()
+            .await
+            .unwrap()
+            .instructions,
+        "test"
+    );
+    mock.await.unwrap();
+}

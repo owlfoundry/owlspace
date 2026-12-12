@@ -15,6 +15,19 @@ workspace = true
 
 [dependencies]
 owlspace-types = { version = "=0.0.0-dev", path = "../owlspace-types" }
-reqwest = { version = "0.13.4", default-features = false, features = ["json", "rustls"] }
+reqwest = { version = "0.13.5", default-features = false, features = ["json", "query", "rustls", "stream"] }
 thiserror = "2.0.18"
 url = "2.5.8"
+futures-util = "0.3.34"
+hex = "0.4.3"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.151"
+sha2 = "0.11.3"
+tempfile = "3.27.0"
+tokio = { version = "1.53.1", features = ["fs", "io-util", "net", "time"] }
+tokio-tungstenite = { version = "0.29.0", default-features = false, features = ["connect", "rustls-tls-native-roots"] }
+tokio-util = { version = "0.7.20", features = ["io"] }
+uuid = "1.29.3"
+
+[dev-dependencies]
+tokio = { version = "1.53.1", features = ["macros", "rt", "time"] }

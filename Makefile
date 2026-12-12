@@ -86,7 +86,8 @@ rust-test: ## Run Rust workspace unit and integration tests (Docker PG optional)
 	cargo test --workspace --locked
 
 test-pg: ## Run Rust workspace tests with a required shared PostgreSQL 17 instance
-	sh scripts/test-postgres.sh cargo test --workspace --locked
+	cargo build --locked --package owlspace-cli --bin owlspace
+	OWLSPACE_CLI_BIN="$(abspath $(or $(CARGO_TARGET_DIR),target))/debug/owlspace" sh scripts/test-postgres.sh cargo test --workspace --locked
 
 deny: ## Run cargo-deny advisories, licenses, bans, and sources checks
 	cargo deny check advisories licenses bans sources

@@ -23,3 +23,20 @@ owlspace-client = { version = "=0.0.0-dev", path = "../owlspace-client" }
 owlspace-types = { version = "=0.0.0-dev", path = "../owlspace-types" }
 serde_json = "1.0.151"
 tokio = { version = "1.53.1", features = ["macros", "rt-multi-thread"] }
+hex = "0.4.3"
+rpassword = "7.5.5"
+serde = { version = "1.0.230", features = ["derive"] }
+sha2 = "0.11.3"
+tempfile = "3.27.0"
+thiserror = "2.0.18"
+toml = "1.2.3"
+uuid = { version = "1.29.3", features = ["v4"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+keyring = { version = "3.6.3", default-features = false, features = ["apple-native"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+keyring = { version = "3.6.3", default-features = false, features = ["windows-native"] }
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1.1.6", features = ["fs", "process"] }
