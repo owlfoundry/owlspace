@@ -149,13 +149,16 @@ pub struct Completion {
 pub(super) enum Executor<'a> {
     Agent(&'a str),
     McpNotifier(&'a str),
-    Managed { agent: Uuid, machine: Uuid },
+    Managed {
+        agent: Uuid,
+        machine: Uuid,
+        byo: bool,
+    },
 }
 
 #[derive(Clone)]
 pub struct Dispatch {
     pub(crate) auth: AuthService,
-    pub(crate) managed: Option<std::sync::Arc<dyn super::ManagedAgentExecutor>>,
     pub(crate) wake: crate::jobs::WakeCoordinator,
 }
 
@@ -164,7 +167,6 @@ impl Dispatch {
     #[must_use]
     pub fn new(auth: AuthService) -> Self {
         Self {
-            managed: auth.managed_executor.clone(),
             wake: auth.dispatch_wake.clone(),
             auth,
         }
@@ -244,6 +246,9 @@ impl Dispatch {
             return Err(DeliveryError::Stale);
         }
         let s = key.scope;
+        if refusal.is_some() {
+            crate::cloud_agents::stop_deliveries(&mut tx, s, &[key.id]).await?;
+        }
         let (result, wake) = match refusal {
             None => {
                 sqlx::query("UPDATE deliveries SET state='receipted',receipted_at=$4,retry_at=NULL,
@@ -781,11 +786,27 @@ impl Dispatch {
                     Err(error) => return Err(error.into()),
                 }
             }
-            Executor::Managed { agent, machine }
-                if !d.local()
-                    && d.target_agent_id == agent
-                    && d.machine_id == machine
-                    && d.offer_epoch.is_none() => {}
+            Executor::Managed {
+                agent,
+                machine,
+                byo,
+            } if !d.local()
+                && d.target_agent_id == agent
+                && d.machine_id == machine
+                && d.offer_epoch.is_none() =>
+            {
+                let owned: bool = sqlx::query_scalar(
+                    "SELECT EXISTS (SELECT 1 FROM cloud_service_connections
+                    WHERE (organization_id,machine_id)=($1,$2))",
+                )
+                .bind(k.scope.organization_id)
+                .bind(machine)
+                .fetch_one(&mut *tx)
+                .await?;
+                if owned != byo {
+                    return Err(DeliveryError::NotFound);
+                }
+            }
             Executor::Managed { .. } => return Err(DeliveryError::NotFound),
         }
         Ok((tx, d, admission))

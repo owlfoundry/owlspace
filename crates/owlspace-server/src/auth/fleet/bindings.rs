@@ -108,6 +108,7 @@ impl AuthService {
             if owner != caller.account_id {
                 return Err(denied());
             }
+            super::cloud::require_connected(&mut tx, machine).await?;
             attach(&mut tx, scope, machine.id).await?.then_some(0)
         } else {
             crate::authority::detach_binding(&mut tx, scope, machine.id).await?
@@ -377,7 +378,8 @@ impl AuthService {
     ) -> Result<WorkspaceMachine> {
         let mut tx = self.begin_read().await?;
         self.fleet_read(&mut tx, session, scope, id).await?;
-        let (name, kind, default_agent_id, owner): (String, String, Option<Uuid>, Uuid) = sqlx::query_as("SELECT m.name, m.kind, b.default_agent_id, m.owner_account_id
+        let (name, kind, default_agent_id, owner, byo): (String, String, Option<Uuid>, Uuid, bool) = sqlx::query_as("SELECT m.name, m.kind, b.default_agent_id, m.owner_account_id,
+            EXISTS (SELECT 1 FROM cloud_service_connections c WHERE (c.organization_id,c.machine_id)=(m.organization_id,m.id))
             FROM workspace_machines b JOIN machines m ON (m.organization_id, m.id) = (b.organization_id, b.machine_id)
             WHERE (b.organization_id, b.workspace_id, b.machine_id) = ($1, $2, $3)")
             .bind(scope.organization_id).bind(scope.workspace_id).bind(id).fetch_one(&mut *tx).await?;
@@ -424,7 +426,7 @@ impl AuthService {
         tx.commit().await?;
         let presence = presence
             .resolve(
-                self.managed_executor.as_deref(),
+                self.executor_for(scope, id, kind == MachineKind::ManagedService, byo),
                 scope,
                 id,
                 kind == MachineKind::ManagedService,

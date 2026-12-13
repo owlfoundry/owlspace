@@ -3,6 +3,7 @@ mod authority;
 mod automation;
 mod channels;
 mod cli_e2e;
+mod cloud;
 mod common;
 mod dispatch;
 mod feeds;

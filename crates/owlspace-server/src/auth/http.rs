@@ -157,6 +157,7 @@ impl AuthService {
             .route("/pats", post(mint_pat))
             .route("/pat-exchange-codes", post(mint_code))
             .merge(Self::browser_fleet_routes())
+            .merge(super::fleet::cloud_http::browser_routes())
             .merge(super::feed::routes())
             .merge(super::webhooks::routes())
             .merge(super::dispatch::routes(Surface::Browser))
@@ -201,6 +202,7 @@ impl AuthService {
                 .route("/api/webhooks/owlauth", post(webhook));
         }
         Ok(routes
+            .merge(super::fleet::cloud_http::public_routes())
             .nest("/api/browser", browser)
             .layer(Extension(super::oauth::OAuth::new(secret)?))
             .layer(Extension(super::feed::Feed::new(secret, jobs)))

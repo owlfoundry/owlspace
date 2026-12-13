@@ -101,6 +101,10 @@ pub enum AuthError {
     RateLimited,
     #[error("outbound webhooks are unconfigured")]
     WebhooksUnconfigured,
+    #[error("cloud Agent service is unconfigured")]
+    CloudAgentsUnconfigured,
+    #[error("cloud Agent provider request failed")]
+    CloudProviderRejected,
     #[error("OwlAuth unavailable")]
     ProviderUnavailable,
     #[error("authentication internal error")]
@@ -146,6 +150,10 @@ impl IntoResponse for AuthError {
             Self::WebhooksUnconfigured => {
                 (StatusCode::SERVICE_UNAVAILABLE, "webhooks_unconfigured")
             }
+            Self::CloudAgentsUnconfigured => {
+                (StatusCode::SERVICE_UNAVAILABLE, "cloud_agents_unconfigured")
+            }
+            Self::CloudProviderRejected => (StatusCode::BAD_GATEWAY, "cloud_provider_rejected"),
             Self::ProviderUnavailable => (
                 StatusCode::SERVICE_UNAVAILABLE,
                 "identity_provider_unavailable",
@@ -200,11 +208,31 @@ pub struct AuthService {
     limiter: Arc<rate_limit::Limiter>,
     owlauth: Option<Arc<owlauth::OwlAuth>>,
     pub(crate) managed_executor: Option<Arc<dyn ManagedAgentExecutor>>,
+    pub(crate) cloud_executor: Option<Arc<dyn ManagedAgentExecutor>>,
+    pub(crate) cloud_catalog: Option<Arc<dyn crate::cloud_agents::CloudCatalogFetcher>>,
+    pub(crate) cloud_key: Option<Arc<crate::cloud_agents::EncryptionKey>>,
     pub(crate) dispatch_wake: WakeCoordinator,
     pub(crate) carrier_gateway: Option<crate::jobs::GatewayClient>,
 }
 
 impl AuthService {
+    pub(crate) fn executor_for(
+        &self,
+        scope: crate::authority::WorkspaceScope,
+        machine_id: Uuid,
+        managed: bool,
+        byo: bool,
+    ) -> Option<&dyn ManagedAgentExecutor> {
+        let candidate = if byo {
+            self.cloud_executor.as_deref()
+        } else if managed {
+            self.managed_executor.as_deref()
+        } else {
+            None
+        };
+        candidate.filter(|executor| executor.handles_machine(scope, machine_id))
+    }
+
     /// Publish an explicit usage effect from a wrapper-owned transaction after commit.
     /// For `QuotaRejected`, publish only after successful rollback instead.
     pub async fn publish_usage(&self, event: crate::UsageEvent) {
@@ -290,6 +318,12 @@ impl AuthService {
             password_workers: Arc::new(Semaphore::new(4)),
             limiter: Arc::default(),
             managed_executor: None,
+            cloud_executor: None,
+            cloud_catalog: None,
+            cloud_key: config
+                .outbound_webhook_key()?
+                .map(crate::cloud_agents::EncryptionKey::derive)
+                .map(Arc::new),
             carrier_gateway: None,
             dispatch_wake: match config.scheduler {
                 crate::SchedulerMode::Internal => WakeCoordinator::default(),

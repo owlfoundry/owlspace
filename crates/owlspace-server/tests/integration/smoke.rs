@@ -157,6 +157,43 @@ async fn runtime_config_migration_upgrades_the_four_migration_baseline() {
 }
 
 #[tokio::test]
+async fn cloud_agent_migration_upgrades_the_pre_cloud_history() {
+    const VERSION: i64 = 20_261_213_050_443;
+    let Some((_db, url, admin)) = postgres_empty().await else {
+        return;
+    };
+    let previous = Migrator::with_migrations(
+        CORE_MIGRATOR
+            .iter()
+            .filter(|migration| migration.version < VERSION)
+            .cloned()
+            .collect::<Vec<_>>(),
+    );
+    previous.run(&admin).await.unwrap();
+    assert!(matches!(
+        migrations::verify(&admin).await,
+        Err(MigrationError::MissingVersion(VERSION))
+    ));
+    migrations::apply(&inline(&url)).await.unwrap();
+    assert_baseline(&admin).await;
+    let tables: Vec<String> = sqlx::query_scalar(
+        "SELECT table_name FROM information_schema.tables WHERE table_schema = 'public'
+         AND table_name IN ('cloud_service_connections','cloud_agent_bindings','cloud_context_bindings',
+           'cloud_delivery_runs','cloud_webhook_deliveries') ORDER BY table_name",
+    ).fetch_all(&admin).await.unwrap();
+    assert_eq!(
+        tables,
+        [
+            "cloud_agent_bindings",
+            "cloud_context_bindings",
+            "cloud_delivery_runs",
+            "cloud_service_connections",
+            "cloud_webhook_deliveries"
+        ]
+    );
+}
+
+#[tokio::test]
 async fn migrate_only_needs_only_the_direct_secret_and_exits() {
     let Some((_db, url, admin)) = postgres_empty().await else {
         return;
@@ -323,6 +360,7 @@ async fn assert_baseline(pool: &PgPool) {
             20_261_212_000_004,
             20_261_212_000_005,
             20_261_213_050_442,
+            20_261_213_050_443,
         ]
     );
     migrations::verify(pool).await.unwrap();

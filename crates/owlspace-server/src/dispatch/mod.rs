@@ -484,13 +484,14 @@ pub(crate) async fn supersede_revoked(
     scope: WorkspaceScope,
     agents: &[Uuid],
 ) -> Result<(), sqlx::Error> {
-    let result = sqlx::query("UPDATE deliveries SET state='superseded',reason='agent_revoked',retry_at=NULL,claim_by=NULL,
+    let stopped = sqlx::query_scalar("UPDATE deliveries SET state='superseded',reason='agent_revoked',retry_at=NULL,claim_by=NULL,
         attempt_lease_until=NULL,lease_until=NULL,task_status='superseded',task_observed_at=clock_timestamp(),
         status_dirty_generation=status_dirty_generation+1,status_dirty_at=clock_timestamp(),updated_at=clock_timestamp()
         WHERE (organization_id,workspace_id)=($1,$2) AND (target_agent_id=ANY($3) OR authorizer_principal_id=ANY($3))
-        AND state IN ('pending','offered','receipted','claimed','parked')")
-        .bind(scope.organization_id).bind(scope.workspace_id).bind(agents).execute(&mut *db).await?;
-    if result.rows_affected() > 0 {
+        AND state IN ('pending','offered','receipted','claimed','parked') RETURNING id")
+        .bind(scope.organization_id).bind(scope.workspace_id).bind(agents).fetch_all(&mut *db).await?;
+    if !stopped.is_empty() {
+        crate::cloud_agents::stop_deliveries(db, scope, &stopped).await?;
         automation::settle_superseded_runs(db, scope).await?;
     }
     unpark(db, scope).await?;
@@ -557,7 +558,8 @@ pub(crate) async fn supersede_unauthorized(
             attempt_lease_until=NULL,lease_until=NULL,task_status='superseded',task_observed_at=clock_timestamp(),
         status_dirty_generation=status_dirty_generation+1,status_dirty_at=clock_timestamp(),updated_at=clock_timestamp()
             WHERE (organization_id,workspace_id)=($1,$2) AND id=ANY($3)")
-            .bind(scope.organization_id).bind(scope.workspace_id).bind(revoked).execute(&mut **tx).await?;
+            .bind(scope.organization_id).bind(scope.workspace_id).bind(&revoked).execute(&mut **tx).await?;
+        crate::cloud_agents::stop_deliveries(tx, scope, &revoked).await?;
         automation::settle_superseded_runs(tx, scope).await?;
         unpark(tx, scope).await?;
         return Ok(true);

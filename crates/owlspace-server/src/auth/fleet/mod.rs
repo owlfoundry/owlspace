@@ -2,6 +2,10 @@
 
 pub(super) mod agents;
 pub(super) mod bindings;
+mod cloud;
+mod cloud_binding;
+pub(super) mod cloud_http;
+mod cloud_webhook;
 mod enrollment;
 pub(super) mod http;
 mod projects;

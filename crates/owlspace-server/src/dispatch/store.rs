@@ -332,7 +332,17 @@ pub(super) async fn authority(
             if let Some(channel) = d.channel_id {
                 return Ok(
                     agent_can_read_channel(tx, key.scope, channel, d.target_agent_id).await?
-                        && channel_authorizer(tx, authz, key.scope, d, channel).await?,
+                        && channel_authorizer(
+                            tx,
+                            authz,
+                            key.scope,
+                            Identity {
+                                account: d.authorizer_account_id,
+                                principal: d.authorizer_principal_id,
+                            },
+                            channel,
+                        )
+                        .await?,
                 );
             }
             Ok(true)
@@ -342,24 +352,23 @@ pub(super) async fn authority(
     }
 }
 
-async fn channel_authorizer(
+pub(super) async fn channel_authorizer(
     tx: &mut Transaction<'_, Postgres>,
     authz: super::Authorizer,
     s: WorkspaceScope,
-    d: &Delivery,
+    identity: Identity,
     channel: Uuid,
-) -> Result<bool> {
+) -> std::result::Result<bool, crate::channels::ChannelError> {
     // A dispatch grant cannot retain access to a private discussion after the
     // triggering author loses membership.
-    let actor = d.authorizer_account_id;
-    if let Some(account) = actor {
+    if let Some(account) = identity.account {
         return Ok(
             !crate::channels::visible_humans(tx, authz, s, channel, &[account])
                 .await?
                 .is_empty(),
         );
     }
-    let Some(principal) = d.authorizer_principal_id else {
+    let Some(principal) = identity.principal else {
         return Ok(false);
     };
     let account: Option<Uuid> = sqlx::query_scalar(
@@ -379,7 +388,7 @@ async fn channel_authorizer(
                 .is_empty(),
         );
     }
-    agent_can_read_channel(tx, s, channel, principal).await
+    Ok(agent_can_read_channel(tx, s, channel, principal).await?)
 }
 
 // Current ACL is independent of archival and thread epoch. Those are anchor fences,
@@ -389,9 +398,9 @@ pub(super) async fn agent_can_read_channel(
     s: WorkspaceScope,
     channel: Uuid,
     principal: Uuid,
-) -> Result<bool> {
+) -> std::result::Result<bool, sqlx::Error> {
     let acl = crate::channels::read_sql("ch", "$4", "'agent'");
-    Ok(sqlx::query_scalar(AssertSqlSafe(format!(
+    sqlx::query_scalar(AssertSqlSafe(format!(
         "SELECT EXISTS(SELECT 1 FROM channels ch WHERE
         (ch.organization_id,ch.workspace_id,ch.id)=($1,$2,$3) AND {acl})"
     )))
@@ -400,7 +409,7 @@ pub(super) async fn agent_can_read_channel(
     .bind(channel)
     .bind(principal)
     .fetch_one(&mut **tx)
-    .await?)
+    .await
 }
 
 #[derive(sqlx::FromRow)]
@@ -534,6 +543,7 @@ pub(super) async fn terminal(
     .bind(reason)
     .execute(&mut **tx)
     .await?;
+    crate::cloud_agents::stop_deliveries(tx, s, &[key.id]).await?;
     if state == "superseded" {
         super::automation::settle_superseded_runs(tx, s).await?;
     }
