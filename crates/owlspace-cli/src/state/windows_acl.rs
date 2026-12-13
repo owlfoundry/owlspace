@@ -10,7 +10,7 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use std::{
     io::BufReader,
     path::PathBuf,
-    process::{Child, ChildStdout},
+    process::{Child, ChildStdin, ChildStdout},
     sync::{Mutex, OnceLock},
 };
 
@@ -144,21 +144,26 @@ fn exchange(input: &mut impl Write, output: &mut impl BufRead, request: &str) ->
 
 #[cfg(windows)]
 struct Helper {
-    child: Child,
+    input: ChildStdin,
     output: BufReader<ChildStdout>,
+    child: Child,
 }
 
 #[cfg(windows)]
 impl Helper {
     fn spawn(root: &Path) -> io::Result<Self> {
         let mut child = command(root).spawn()?;
+        let input = child.stdin.take().expect("piped ACL helper stdin");
         let output = BufReader::new(child.stdout.take().expect("piped ACL helper stdout"));
-        Ok(Self { child, output })
+        Ok(Self {
+            input,
+            output,
+            child,
+        })
     }
 
     fn exchange(&mut self, request: &str) -> io::Result<bool> {
-        let input = self.child.stdin.as_mut().expect("piped ACL helper stdin");
-        exchange(input, &mut self.output, request)
+        exchange(&mut self.input, &mut self.output, request)
     }
 }
 
