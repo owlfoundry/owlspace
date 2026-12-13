@@ -88,7 +88,7 @@ rust-test: web-build ## Run Rust workspace unit and integration tests (Docker PG
 	cargo test --workspace --locked
 
 test-pg: web-build ## Run Rust workspace tests with a required shared PostgreSQL 17 instance
-	cargo build --locked --package owlspace-cli --bin owlspace
+	# Cargo builds the CLI for its integration tests before running the workspace tests.
 	OWLSPACE_CLI_BIN="$(abspath $(or $(CARGO_TARGET_DIR),target))/debug/owlspace" sh scripts/test-postgres.sh cargo test --workspace --locked
 
 deny: ## Run cargo-deny advisories, licenses, bans, and sources checks
@@ -116,9 +116,11 @@ worker-install: ## Install locked dependencies for the Cloudflare Worker adapter
 worker-check: ## Run lint, format, and type checks for the Cloudflare Worker adapter
 	cd deploy/cloudflare/worker && $(PNPM) run check
 
-gateway-contract-test: web-build ## Run the shared Gateway contract against Rust and local Wrangler
-	cargo build --locked --package owlspace-server
-	cd deploy/cloudflare/worker && OWLSPACE_GATEWAY_BIN="$(abspath $(or $(CARGO_TARGET_DIR),target))/debug/owlspace-server" $(PNPM) test
+gateway-contract-test: $(if $(OWLSPACE_GATEWAY_BIN),,web-build) ## Run the shared Gateway contract against Rust and local Wrangler
+ifeq ($(OWLSPACE_GATEWAY_BIN),)
+	cargo build --locked --package owlspace-server --bin owlspace-server
+endif
+	cd deploy/cloudflare/worker && OWLSPACE_GATEWAY_BIN="$(abspath $(or $(OWLSPACE_GATEWAY_BIN),$(or $(CARGO_TARGET_DIR),target)/debug/owlspace-server))" $(PNPM) test
 
 site-install: ## Install locked dependencies for the public site
 	cd site && $(PNPM) install --frozen-lockfile

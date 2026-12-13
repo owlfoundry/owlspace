@@ -220,34 +220,60 @@ fn synthetic_trials_qualify_protocol_evidence_and_exclude_openclaw_gateway() {
     }
 }
 
-#[test]
-fn extended_acp_installations_qualify_exact_launch_resume_and_stop() {
+fn assert_extended_acp_installations(installations: &[(&str, &str)]) {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
     let state = root.join("state");
-    for (harness, binary) in [
-        ("qwen-code", "qwen"),
-        ("kimi-code", "kimi"),
-        ("codebuddy", "codebuddy"),
-        ("qwenpaw", "qwenpaw"),
-        ("trae", "traecli"),
-        ("qoder", "qodercn"),
-        ("minimax-code", "mcode"),
-        ("deepseek-harness", "dsh"),
-        ("grok-build", "grok"),
-        ("copilot", "copilot"),
-        ("kiro", "kiro-cli"),
-    ] {
+    let mut qualified = Vec::new();
+    for &(harness, binary) in installations {
         let path = install(&root, binary);
         let evidence = qualify(&state, &root, harness, "acp");
         assert_eq!(evidence["status"], "qualified", "{harness}: {evidence}");
         assert_eq!(evidence["native_resume"], true, "{harness}: {evidence}");
         assert_eq!(evidence["confirmed_stop"], true, "{harness}: {evidence}");
         assert_eq!(evidence["live_steer"], false);
-        let found = discover(&state, &root, harness);
+        qualified.push((harness, path, evidence));
+    }
+    // Discovery scans all candidates. Read the catalog once after every qualification in this group.
+    let inventory = run(&state, &root, &["discover"]);
+    let catalog = inventory["harnesses"].as_array().unwrap();
+    for (harness, path, evidence) in qualified {
+        let found = catalog
+            .iter()
+            .find(|entry| entry["harness"] == harness)
+            .unwrap();
         assert_eq!(found["entry_point"], serde_json::json!(path));
         assert_eq!(found["qualifications"][0]["evidence"], evidence);
     }
+}
+
+#[test]
+fn extended_acp_installations_for_qwen_kimi_and_codebuddy() {
+    assert_extended_acp_installations(&[
+        ("qwen-code", "qwen"),
+        ("kimi-code", "kimi"),
+        ("codebuddy", "codebuddy"),
+        ("qwenpaw", "qwenpaw"),
+    ]);
+}
+
+#[test]
+fn extended_acp_installations_for_trae_qoder_minimax_and_deepseek() {
+    assert_extended_acp_installations(&[
+        ("trae", "traecli"),
+        ("qoder", "qodercn"),
+        ("minimax-code", "mcode"),
+        ("deepseek-harness", "dsh"),
+    ]);
+}
+
+#[test]
+fn extended_acp_installations_for_grok_copilot_and_kiro() {
+    assert_extended_acp_installations(&[
+        ("grok-build", "grok"),
+        ("copilot", "copilot"),
+        ("kiro", "kiro-cli"),
+    ]);
 }
 
 #[test]
