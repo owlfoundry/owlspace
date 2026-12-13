@@ -110,6 +110,9 @@ impl Launch {
                 hash.update(field.as_bytes());
             }
         }
+        if self.channel.has_acp_launch_override() {
+            hash.update(self.channel.launch_digest().as_bytes());
+        }
         hex::encode(hash.finalize())
     }
 

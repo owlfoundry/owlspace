@@ -2,14 +2,29 @@
 
 Choose a channel supported by the installed harness and qualify its actual tool and completion behavior before unattended dispatch. The daemon starts the selected runtime. All channels use the same [Agent identity, approval, and evidence contract](runtime-adapters.md).
 
-| Harness                                                                                                                                                    | Daemon-managed channel                                     |
-| ---------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------- |
-| [Claude Code](#claude-code)                                                                                                                                | Headless structured stdio or interactive PTY               |
-| [Codex CLI](#codex-cli)                                                                                                                                    | App Server over stdio                                      |
-| [a13n Harness UI](#acp-family), [Antigravity](#acp-family), [OpenCode](#acp-family), [Gemini CLI](#acp-family), [Cursor-compatible harnesses](#acp-family) | ACP over stdio                                             |
-| [Pi](#pi)                                                                                                                                                  | Native RPC over stdio                                      |
-| [OpenClaw](#openclaw)                                                                                                                                      | Daemon-managed Gateway WebSocket or one-shot local command |
-| [Generic/custom](#generic-and-custom-drivers)                                                                                                              | Owned `exec`                                               |
+| Harness                                                | Daemon-managed channel                                        |
+| ------------------------------------------------------ | ------------------------------------------------------------- |
+| [Claude Code](#claude-code) (`claude`)                 | Headless structured stdio or interactive PTY                  |
+| [Codex CLI](#codex-cli) (`codex`)                      | App Server over stdio                                         |
+| [a13n Harness UI](#acp-family) (`a13n-harness-ui`)     | `a13n-harness-ui --no-update-check acp --unattended`          |
+| [Antigravity](#acp-family) (`antigravity`)             | `agy acp`                                                     |
+| [OpenCode](#acp-family) (`opencode`)                   | `opencode acp`                                                |
+| [Gemini CLI](#acp-family) (`gemini`)                   | `gemini --acp`                                                |
+| [Cursor](#acp-family) (`cursor`)                       | `cursor-agent acp`                                            |
+| [Pi](#pi) (`pi`)                                       | Native RPC over stdio                                         |
+| [OpenClaw](#openclaw) (`openclaw`)                     | Daemon-managed Gateway WebSocket or one-shot local command    |
+| [Qwen Code](#acp-family) (`qwen-code`)                 | `qwen --acp`                                                  |
+| [Kimi Code](#acp-family) (`kimi-code`)                 | `kimi acp`                                                    |
+| [CodeBuddy](#acp-family) (`codebuddy`)                 | `codebuddy --acp`                                             |
+| [QwenPaw](#acp-family) (`qwenpaw`)                     | `qwenpaw acp`                                                 |
+| [Trae](#acp-family) (`trae`)                           | `traecli acp serve`                                           |
+| [Qoder](#acp-family) (`qoder`)                         | `qodercn --acp`, then `qodercli --acp` if `qodercn` is absent |
+| [MiniMax Code](#acp-family) (`minimax-code`)           | `mcode acp`                                                   |
+| [DeepSeek Harness](#acp-family) (`deepseek-harness`)   | `dsh --profile acp`                                           |
+| [Grok Build](#acp-family) (`grok-build`)               | `grok agent stdio`                                            |
+| [GitHub Copilot](#acp-family) (`copilot`)              | `copilot --acp --stdio`                                       |
+| [Kiro](#acp-family) (`kiro`)                           | `kiro-cli acp`                                                |
+| [Generic/custom](#generic-and-custom-drivers) (`exec`) | Owned `exec`                                                  |
 
 ## Claude Code
 
@@ -29,15 +44,15 @@ Start `codex app-server` over stdio and complete its initialization handshake. S
 
 ## ACP family
 
-Negotiate the supported [ACP protocol](https://agentclientprotocol.com/protocol/overview) and capabilities. Set `cwd` and provide the Agent tool configuration through the supported session methods. Verify resume against the exact session. Replayed state and prompt insertion ACKs are not completion evidence; use the matching terminal response or turn events for the negotiated version. Decline interactive requests and verify cancellation and child quiescence separately.
+Negotiate [ACP v1](https://agentclientprotocol.com/protocol/overview) over stdio and set `cwd` to the pinned project. Reopen the exact session with `session/resume` when advertised, or use `session/load`. Discard history replay before the load response. Only current-session activity can establish progress, and only the matching `session/prompt` response establishes its terminal disposition. Verify process-tree quiescence separately.
 
-| Harness                     | Channel selection                                                                                                                        |
-| --------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
-| a13n Harness UI             | Start the unattended ACP session; use native steer only when its incorporation checkpoint is verified.                                   |
-| Antigravity                 | Start `agy acp` under the operator's configured policy after local authentication.                                                       |
-| OpenCode                    | Start `opencode acp`. If a concurrent prompt is rejected, verify stop before resuming.                                                   |
-| Gemini CLI                  | Start `gemini --acp` with an available non-interactive login and verify its tool policy.                                                 |
-| Cursor-compatible harnesses | Qualify the installed ACP entry point, exact resume, MCP delivery, and cancellation of native questions before enabling unattended work. |
+During setup, prompt execution, and cancellation, reply to `session/request_permission` with `cancelled` and `elicitation/create` with `decline`. Return JSON-RPC `-32601` for unsupported client requests, including native question extensions. The turn reports `acp_interactive_request_declined`. Keep the operator's configured approvals and tool policies in effect; the ACP launches in the catalog add no approval bypass flags.
+
+All ACP channels receive the scoped `owlspace` CLI tool entry. Antigravity, OpenCode, Gemini, and Cursor can additionally receive authenticated OwlSpace HTTP MCP configuration when they advertise HTTP support and the deployment advertises its same-origin MCP endpoint. The other ACP channels use the scoped CLI without automatic HTTP MCP credentials.
+
+The a13n Harness UI dialect tags each prompt with a fresh turn ID and its OwlSpace input ID. `_a13n/steer` sends a follow-up to that turn. Only an `_a13n/input_accepted` notification matching its session, turn, and input IDs confirms incorporation. A successful RPC reply alone leaves incorporation unconfirmed; an error, timeout, or disconnect before acceptance leaves it unknown.
+
+Qwen Code, Kimi Code, CodeBuddy, and QwenPaw disable telemetry during both version probes and sessions. CodeBuddy also disables automatic updates and error reporting. Qoder prefers `qodercn` over `qodercli` across `PATH`. A candidate change invalidates the cached qualification and pinned executable identity.
 
 ## Pi
 

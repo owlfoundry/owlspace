@@ -10,7 +10,7 @@ use super::{
     StopEvidence, TurnInput, TurnOutcome, acp::Acp, claude::Claude, codex::Codex, native::Launch,
     openclaw::OpenClaw, pi::Pi,
 };
-use crate::daemon::ipc::DeliveryInputFetched;
+use crate::{daemon::ipc::DeliveryInputFetched, harnesses};
 
 #[path = "../../../tests/fixtures/build.rs"]
 mod fixture;
@@ -23,19 +23,33 @@ pub(super) fn fixture_bin() -> &'static Path {
 }
 
 pub(super) fn launch(mode: &str, channel: &str) -> Launch {
-    static CANDIDATES: std::sync::OnceLock<[&str; 1]> = std::sync::OnceLock::new();
-    Launch {
-        harness: "fixture",
-        channel: crate::harnesses::HARNESSES
+    fixture_launch(
+        mode,
+        harnesses::HARNESSES
             .iter()
             .find_map(|spec| spec.channel(channel))
             .unwrap(),
+    )
+}
+
+fn fixture_launch(mode: &str, channel: &'static harnesses::ChannelSpec) -> Launch {
+    static CANDIDATES: std::sync::OnceLock<[&str; 1]> = std::sync::OnceLock::new();
+    Launch {
+        harness: "fixture",
+        channel,
         candidates: CANDIDATES.get_or_init(|| [fixture_bin().to_str().unwrap()]),
         installation: None,
         args: vec![mode.to_owned()],
         model: None,
         effort: None,
     }
+}
+
+fn acp(harness: &str, mode: &str) -> Acp {
+    Acp(fixture_launch(
+        mode,
+        harnesses::find(harness).unwrap().channel("acp").unwrap(),
+    ))
 }
 
 pub(super) fn turn(
@@ -106,7 +120,7 @@ async fn settled(active: &mut ActiveInvocation, expected: DeliveryOutcome) {
 #[tokio::test]
 async fn acp_negotiates_and_declines_permission() {
     let root = tempfile::tempdir().unwrap();
-    let mut active = start(&Acp(launch("acp-permission", "acp")), root.path());
+    let mut active = start(&acp("opencode", "acp-permission"), root.path());
     let end = event(&mut active).await;
     assert!(
         matches!(&end, Event::Finished { outcome: TurnOutcome::Intervention { reason }, stop: StopEvidence::Quiescent } if reason == "acp_interactive_request_declined"),
@@ -120,9 +134,79 @@ async fn acp_negotiates_and_declines_permission() {
 }
 
 #[tokio::test]
+async fn acp_declines_interactive_requests_during_setup_prompt_and_cancel() {
+    for phase in ["setup", "prompt", "cancel"] {
+        for request in [
+            "session/request_permission",
+            "elicitation/create",
+            "cursor/ask_question",
+            "ask_user_question",
+            "fixture/unknown_request",
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            fs::write(root.path().join(".fixture-request"), request).unwrap();
+            let adapter = acp("cursor", &format!("acp-interactive-{phase}"));
+            let mut active = start(&adapter, root.path());
+            if phase == "cancel" {
+                adopted(&mut active, false).await;
+                active.commands.send(Command::Stop(None)).await.unwrap();
+            }
+            let end = event(&mut active).await;
+            assert!(
+                matches!(&end, Event::Finished { outcome: TurnOutcome::Intervention { reason }, stop: StopEvidence::Quiescent } if reason == "acp_interactive_request_declined"),
+                "{phase} {request}: {end:?}, fixture: {:?}",
+                fs::read_to_string(root.path().join(".fixture-error"))
+            );
+            if phase != "setup" {
+                assert_eq!(
+                    fs::read_to_string(root.path().join("trace")).unwrap(),
+                    "verified"
+                );
+            }
+        }
+    }
+}
+
+pub(super) async fn fixture_ready(root: &Path, name: &str) {
+    time::timeout(Duration::from_secs(4), async {
+        while !root.join(name).is_file() {
+            time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| {
+        panic!(
+            "no {name}; fixture: {:?}",
+            fs::read_to_string(root.join(".fixture-error"))
+        )
+    });
+}
+
+#[tokio::test]
+async fn acp_load_replay_cannot_adopt_start_or_complete_the_current_turn() {
+    let root = tempfile::tempdir().unwrap();
+    let cwd = root.path();
+    fs::write(cwd.join("fixture-resume"), "session").unwrap();
+    fs::write(cwd.join(".fixture-hold"), "").unwrap();
+    let adapter = acp("opencode", "acp-load-replay");
+    let mut active = adapter
+        .start(turn(&adapter, cwd, Some("fixture-resume".into())))
+        .unwrap();
+    fixture_ready(cwd, ".fixture-prompted").await;
+    assert!(
+        active.events.try_recv().is_err(),
+        "replay proved current activity"
+    );
+    fs::write(cwd.join(".fixture-release"), "").unwrap();
+    // The fixture replies with a failed terminal result and no current-turn updates.
+    // Adopted or Running before Finished would have come from the replay.
+    settled(&mut active, DeliveryOutcome::Failed).await;
+}
+
+#[tokio::test]
 async fn acp_loads_exact_session_in_pinned_project() {
     let root = tempfile::tempdir().unwrap();
-    let adapter = Acp(launch("acp", "acp"));
+    let adapter = acp("opencode", "acp");
     let mut active = start(&adapter, root.path());
     let id = adopted(&mut active, false).await;
     settled(&mut active, DeliveryOutcome::Succeeded).await;
@@ -133,7 +217,7 @@ async fn acp_loads_exact_session_in_pinned_project() {
     settled(&mut resumed, DeliveryOutcome::Succeeded).await;
 }
 
-async fn acp_mcp_trial(same_origin: bool) {
+async fn acp_mcp_trial(harness: &str, mode: &str, same_origin: bool) {
     use tokio::{
         io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader},
         net::TcpListener,
@@ -170,12 +254,7 @@ async fn acp_mcp_trial(same_origin: bool) {
             response.len()
         ).as_bytes()).await.unwrap();
     });
-    let mode = if same_origin {
-        "acp-http"
-    } else {
-        "acp-http-rejected"
-    };
-    let adapter = Acp(launch(mode, "acp"));
+    let adapter = acp(harness, mode);
     let mut pinned = turn(&adapter, root.path(), None);
     let credentials = crate::state::tests::testing_credentials(pinned.cwd.join("owlspace-state"));
     credentials
@@ -192,18 +271,136 @@ async fn acp_mcp_trial(same_origin: bool) {
         credentials,
     });
     let mut active = adapter.start(pinned).unwrap();
-    adopted(&mut active, false).await;
+    adopted(&mut active, harness == "a13n-harness-ui").await;
     settled(&mut active, DeliveryOutcome::Succeeded).await;
-    time::timeout(Duration::from_secs(2), core)
-        .await
-        .unwrap()
-        .unwrap();
+    if harness == "opencode" {
+        time::timeout(Duration::from_secs(2), core)
+            .await
+            .unwrap()
+            .unwrap();
+    } else {
+        assert!(
+            !core.is_finished(),
+            "{harness} contacted capabilities for disabled HTTP MCP"
+        );
+        core.abort();
+    }
 }
 
 #[tokio::test]
 async fn acp_negotiates_only_same_origin_http_mcp() {
-    acp_mcp_trial(true).await;
-    acp_mcp_trial(false).await;
+    acp_mcp_trial("opencode", "acp-http", true).await;
+    acp_mcp_trial("opencode", "acp-http-rejected", false).await;
+}
+
+#[tokio::test]
+async fn acp_scoped_channels_do_not_offer_http_mcp_even_when_supported() {
+    acp_mcp_trial("a13n-harness-ui", "acp-a13n", true).await;
+    for harness in [
+        "qwen-code",
+        "kimi-code",
+        "codebuddy",
+        "qwenpaw",
+        "trae",
+        "qoder",
+        "minimax-code",
+        "deepseek-harness",
+        "grok-build",
+        "copilot",
+        "kiro",
+    ] {
+        acp_mcp_trial(harness, "acp-scoped", true).await;
+    }
+}
+
+#[tokio::test]
+async fn a13n_acp_steer_waits_for_exact_acceptance_not_the_rpc_ack() {
+    let root = tempfile::tempdir().unwrap();
+    let (mut active, id, mut reply) = a13n_steer(root.path(), "acp-a13n-steer").await;
+    fixture_ready(root.path(), ".fixture-steer-ack").await;
+    assert!(
+        time::timeout(Duration::from_millis(120), &mut reply)
+            .await
+            .is_err()
+    );
+    fs::write(root.path().join("incorporate"), "ready").unwrap();
+    assert_eq!(
+        time::timeout(Duration::from_secs(3), reply)
+            .await
+            .unwrap()
+            .unwrap(),
+        SteerResult::Incorporated(id)
+    );
+    stop_acp(&mut active).await;
+}
+
+#[tokio::test]
+async fn a13n_acp_steer_reports_unknown_on_timeout_error_and_disconnect() {
+    for mode in [
+        "acp-a13n-steer-timeout",
+        "acp-a13n-steer-error",
+        "acp-a13n-steer-disconnect",
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let (mut active, _, reply) = a13n_steer(root.path(), mode).await;
+        assert_eq!(
+            time::timeout(Duration::from_secs(3), reply)
+                .await
+                .unwrap()
+                .unwrap(),
+            SteerResult::Unknown,
+            "{mode}"
+        );
+        if mode == "acp-a13n-steer-disconnect" {
+            assert!(matches!(
+                event(&mut active).await,
+                Event::Finished {
+                    outcome: TurnOutcome::Uncertain,
+                    stop: StopEvidence::Quiescent
+                }
+            ));
+        } else {
+            stop_acp(&mut active).await;
+        }
+    }
+}
+
+async fn a13n_steer(
+    cwd: &Path,
+    mode: &str,
+) -> (ActiveInvocation, Uuid, oneshot::Receiver<SteerResult>) {
+    let adapter = acp("a13n-harness-ui", mode);
+    let pinned = turn(&adapter, cwd, None);
+    fs::write(
+        cwd.join(".fixture-input-id"),
+        pinned.input.input_id.to_string(),
+    )
+    .unwrap();
+    let input_id = Uuid::new_v4();
+    let followup = TurnInput {
+        input_id,
+        ..pinned.input.clone()
+    };
+    let mut active = adapter.start(pinned).unwrap();
+    adopted(&mut active, true).await;
+    let (tx, rx) = oneshot::channel();
+    active
+        .commands
+        .send(Command::Steer(followup, tx))
+        .await
+        .unwrap();
+    (active, input_id, rx)
+}
+
+async fn stop_acp(active: &mut ActiveInvocation) {
+    active.commands.send(Command::Stop(None)).await.unwrap();
+    assert!(matches!(
+        event(active).await,
+        Event::Finished {
+            outcome: TurnOutcome::Interrupted,
+            stop: StopEvidence::Quiescent
+        }
+    ));
 }
 
 #[tokio::test]
@@ -455,7 +652,7 @@ async fn stop_with_writer(active: &mut ActiveInvocation, root: &Path, protocol_r
 #[tokio::test]
 async fn acp_cancel_error_with_live_grandchild_requires_owned_cleanup() {
     let root = tempfile::tempdir().unwrap();
-    let mut active = start(&Acp(launch("acp-writer", "acp")), root.path());
+    let mut active = start(&acp("opencode", "acp-writer"), root.path());
     adopted(&mut active, false).await;
     stop_with_writer(&mut active, root.path(), true).await;
 }

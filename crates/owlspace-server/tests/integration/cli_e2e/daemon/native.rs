@@ -7,37 +7,51 @@ mod fixture;
 #[derive(Clone, Copy)]
 pub(super) struct Channel {
     harness: &'static str,
-    channel: &'static str,
+    id: &'static str,
+    binary: &'static str,
 }
 
 const CLAUDE: Channel = Channel {
     harness: "claude",
-    channel: "headless-stream",
+    binary: "claude",
+    id: "headless-stream",
 };
 const CODEX: Channel = Channel {
     harness: "codex",
-    channel: "app-server",
+    binary: "codex",
+    id: "app-server",
 };
 const ACP: Channel = Channel {
     harness: "a13n-harness-ui",
-    channel: "acp",
+    binary: "a13n-harness-ui",
+    id: "acp",
 };
 const PTY: Channel = Channel {
     harness: "claude",
-    channel: "interactive-pty",
+    binary: "claude",
+    id: "interactive-pty",
 };
+
+const QWEN: Channel = Channel {
+    harness: "qwen-code",
+    binary: "qwen",
+    id: "acp",
+};
+
+fn install(bin: &Path, binary: &str) {
+    let source = Path::new(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../owlspace-cli/tests/fixtures/native.rs"
+    ));
+    fs::copy(fixture::native(source), bin.join(binary)).unwrap();
+}
 
 impl Channel {
     pub(super) async fn connect(self, cli: &Cli, agent: Uuid, secret: &str) {
         let bin = cli.home.parent().unwrap().join("fixture-bin");
         fs::create_dir(&bin).unwrap();
-        let source = Path::new(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../owlspace-cli/tests/fixtures/native.rs"
-        ));
-        let executable = bin.join(self.harness);
-        fs::copy(fixture::native(source), &executable).unwrap();
-        fs::copy(fixture::native(source), bin.join("openclaw")).unwrap();
+        install(&bin, self.binary);
+        install(&bin, "openclaw");
         let agent = agent.to_string();
         let args = [
             "integrate",
@@ -45,7 +59,7 @@ impl Channel {
             "--harness",
             self.harness,
             "--channel",
-            self.channel,
+            self.id,
             "--agent",
             &agent,
             "--yes",
@@ -59,15 +73,15 @@ impl Channel {
         );
         assert_eq!(
             result["data"]["qualification"]["native_resume"],
-            self.channel != PTY.channel
+            self.id != PTY.id
         );
         assert_eq!(
             result["data"]["qualification"]["live_steer"],
-            self.channel == CODEX.channel
+            matches!(self.harness, "codex" | "a13n-harness-ui")
         );
     }
 
-    async fn check_projection(self, h: &Harness) {
+    async fn check_projection(self, h: &Harness) -> Vec<Value> {
         let snapshot = h.machine.get_bindings().await.unwrap();
         let machine_path = format!(
             "{BROWSER}/organizations/{}/machines/{}",
@@ -92,7 +106,12 @@ impl Channel {
                 .cloned()
         })
         .await;
-        assert!(harnesses.contains(&json!({"harness":self.harness,"available_channels":[self.channel],"version":"9.8.7"})), "{harnesses:?}");
+        assert!(
+            harnesses.contains(
+                &json!({"harness":self.harness,"available_channels":[self.id],"version":"9.8.7"})
+            ),
+            "{harnesses:?}"
+        );
         assert!(
             harnesses
                 .contains(&json!({"harness":"openclaw","available_channels":[],"version":"9.8.7"})),
@@ -103,8 +122,9 @@ impl Channel {
             .await;
         let state = &agent["observed_runtime_state"];
         assert_eq!(state["effective"]["harness"], self.harness);
-        assert_eq!(state["effective"]["channel"], self.channel);
+        assert_eq!(state["effective"]["channel"], self.id);
         assert_eq!(state["config_source"], "local_override");
+        harnesses
     }
 }
 
@@ -179,8 +199,75 @@ async fn pg17_cli_daemon_native_acp_resumes_and_resets_context() {
 }
 
 #[tokio::test]
-async fn pg17_cli_daemon_native_codex_steers_exact_attention_claim() {
-    let Some(h) = Harness::load_with(false, Some(CODEX)).await else {
+async fn pg17_cli_daemon_native_reports_full_catalog_and_delivers_through_new_acp_channel() {
+    let Some(h) = Harness::load_with(false, Some(QWEN)).await else {
+        return;
+    };
+    let catalog = [
+        ("claude", "claude", "headless-stream"),
+        ("codex", "codex", "app-server"),
+        ("a13n-harness-ui", "a13n-harness-ui", "acp"),
+        ("antigravity", "agy", "acp"),
+        ("opencode", "opencode", "acp"),
+        ("gemini", "gemini", "acp"),
+        ("cursor", "cursor-agent", "acp"),
+        ("pi", "pi", "rpc"),
+        ("kimi-code", "kimi", "acp"),
+        ("codebuddy", "codebuddy", "acp"),
+        ("qwenpaw", "qwenpaw", "acp"),
+        ("trae", "traecli", "acp"),
+        ("qoder", "qodercn", "acp"),
+        ("minimax-code", "mcode", "acp"),
+        ("deepseek-harness", "dsh", "acp"),
+        ("grok-build", "grok", "acp"),
+        ("copilot", "copilot", "acp"),
+        ("kiro", "kiro-cli", "acp"),
+    ];
+    let bin = h.cli.fixture_path().unwrap();
+    for (harness, binary, channel) in catalog {
+        install(&bin, binary);
+        let result = h
+            .cli
+            .run(
+                &[
+                    "integrate",
+                    "qualify",
+                    "--harness",
+                    harness,
+                    "--channel",
+                    channel,
+                    "--exercise-turn",
+                ],
+                None,
+                0,
+            )
+            .await;
+        assert_eq!(result["data"]["status"], "qualified", "{harness}: {result}");
+    }
+    let project = h.project_fallback().await;
+    fs::write(project.join(".fixture-hold"), "").unwrap();
+    let (daemon, _) = h.start(0).await;
+    let reported = QWEN.check_projection(&h).await;
+    // All native installations are reported, including ineligible OpenClaw;
+    // exec is a local configuration, not an installed binary.
+    assert_eq!(reported.len(), catalog.len() + 2);
+    for (harness, _, channel) in catalog {
+        assert!(
+            reported.contains(
+                &json!({"harness":harness,"available_channels":[channel],"version":"9.8.7"})
+            ),
+            "{harness}: {reported:?}"
+        );
+    }
+    let dm = h.dm().await;
+    let (first, id) = finish_dm(&h, &project, dm, 1, &[]).await;
+    let (_, resumed) = finish_dm(&h, &project, dm, 1, &[first]).await;
+    assert_eq!(resumed, id);
+    h.stop(daemon).await;
+}
+
+async fn exact_attention_steer(channel: Channel) {
+    let Some(h) = Harness::load_with(false, Some(channel)).await else {
         return;
     };
     let project = h.project_fallback().await;
@@ -188,7 +275,7 @@ async fn pg17_cli_daemon_native_codex_steers_exact_attention_claim() {
     fs::write(project.join(".fixture-steer"), "").unwrap();
     let (daemon, _) = h.start(0).await;
     let card = h.card().await;
-    let work = h.dispatch(card, "native-codex-work").await;
+    let work = h.dispatch(card, "native-steer-work").await;
     let (claim, _, _) = h.running(work).await;
     let attention = h.attention(card).await;
     h.succeeded(attention).await;
@@ -196,6 +283,16 @@ async fn pg17_cli_daemon_native_codex_steers_exact_attention_claim() {
     fs::write(project.join(".fixture-release"), "").unwrap();
     h.succeeded(work).await;
     h.stop(daemon).await;
+}
+
+#[tokio::test]
+async fn pg17_cli_daemon_native_codex_steers_exact_attention_claim() {
+    Box::pin(exact_attention_steer(CODEX)).await;
+}
+
+#[tokio::test]
+async fn pg17_cli_daemon_native_a13n_steers_exact_attention_claim() {
+    Box::pin(exact_attention_steer(ACP)).await;
 }
 
 #[tokio::test]

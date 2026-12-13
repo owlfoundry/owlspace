@@ -15,6 +15,12 @@ pub(crate) enum Protocol {
     Exec,
 }
 
+#[derive(Clone, Copy, Eq, PartialEq, Serialize)]
+pub(crate) enum AcpDialect {
+    Standard,
+    A13nHarnessUi,
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct ChannelSpec {
     pub canonical_id: &'static str,
@@ -22,6 +28,8 @@ pub(crate) struct ChannelSpec {
     pub protocol: Protocol,
     pub args: &'static [&'static str],
     pub env: &'static [(&'static str, &'static str)],
+    pub acp_dialect: AcpDialect,
+    pub allow_remote_http_mcp: bool,
     pub model_flag: Option<&'static str>,
     pub effort_flag: Option<&'static str>,
 }
@@ -48,7 +56,22 @@ impl ChannelSpec {
             self.effort_flag,
         ))
         .expect("static launch fields are serializable");
-        hex::encode(Sha256::digest(bytes))
+        let mut hash = Sha256::new();
+        hash.update(bytes);
+        if self.has_acp_launch_override() {
+            hash.update(
+                serde_json::to_vec(&(self.acp_dialect, self.allow_remote_http_mcp))
+                    .expect("static ACP launch fields are serializable"),
+            );
+        }
+        hex::encode(hash.finalize())
+    }
+
+    pub(crate) fn has_acp_launch_override(&self) -> bool {
+        // The legacy digest implied standard ACP with HTTP enabled; keep that
+        // encoding for unchanged channels and bind overrides explicitly.
+        self.acp_dialect != AcpDialect::Standard
+            || self.allow_remote_http_mcp != (self.protocol == Protocol::AcpV1)
     }
 
     pub(crate) fn qualification_blocker(&self) -> Option<&'static str> {
@@ -112,12 +135,26 @@ const fn channel(
         protocol,
         args,
         env: &[],
+        acp_dialect: AcpDialect::Standard,
+        allow_remote_http_mcp: false,
         model_flag: None,
         effort_flag: None,
     }
 }
 
 const ACP: ChannelSpec = channel("acp", Protocol::AcpV1, &["acp"]);
+const ACP_HTTP: ChannelSpec = ChannelSpec {
+    allow_remote_http_mcp: true,
+    ..ACP
+};
+const QWEN_CODE_ENV: &[(&str, &str)] = &[("QWEN_USAGE_STATISTICS_ENABLED", "0")];
+const KIMI_CODE_ENV: &[(&str, &str)] = &[("KIMI_DISABLE_TELEMETRY", "1")];
+const CODEBUDDY_ENV: &[(&str, &str)] = &[
+    ("DISABLE_TELEMETRY", "1"),
+    ("DISABLE_ERROR_REPORTING", "1"),
+    ("DISABLE_AUTOUPDATER", "1"),
+];
+const QWENPAW_ENV: &[(&str, &str)] = &[("QWENPAW_TELEMETRY_DISABLED", "1")];
 const OPENCLAW_ENV: &[(&str, &str)] = &[
     ("OPENCLAW_SKIP_CHANNELS", "1"),
     ("OPENCLAW_SKIP_CRON", "1"),
@@ -191,13 +228,14 @@ pub(crate) static HARNESSES: &[HarnessSpec] = &[
             &["a13n-harness-ui"],
             &[ChannelSpec {
                 args: &["--no-update-check", "acp", "--unattended"],
+                acp_dialect: AcpDialect::A13nHarnessUi,
                 ..ACP
             }],
         )
     },
     HarnessSpec {
         aliases: &["agy"],
-        ..harness("antigravity", &["agy"], &[ACP])
+        ..harness("antigravity", &["agy"], &[ACP_HTTP])
     },
     HarnessSpec {
         version_clear_env: &[
@@ -205,7 +243,7 @@ pub(crate) static HARNESSES: &[HarnessSpec] = &[
             "OPENCODE_CONFIG_CONTENT",
             "OPENCODE_CONFIG_DIR",
         ],
-        ..harness("opencode", &["opencode"], &[ACP])
+        ..harness("opencode", &["opencode"], &[ACP_HTTP])
     },
     HarnessSpec {
         version_home_env: &["GEMINI_CLI_HOME"],
@@ -219,13 +257,13 @@ pub(crate) static HARNESSES: &[HarnessSpec] = &[
             &["gemini"],
             &[ChannelSpec {
                 args: &["--acp"],
-                ..ACP
+                ..ACP_HTTP
             }],
         )
     },
     HarnessSpec {
         version_home_env: &["CURSOR_CONFIG_DIR"],
-        ..harness("cursor", &["cursor-agent"], &[ACP])
+        ..harness("cursor", &["cursor-agent"], &[ACP_HTTP])
     },
     HarnessSpec {
         version_home_env: &["PI_CODING_AGENT_DIR"],
@@ -274,6 +312,101 @@ pub(crate) static HARNESSES: &[HarnessSpec] = &[
             ],
         )
     },
+    HarnessSpec {
+        version_home_env: &["QWEN_HOME"],
+        version_env: QWEN_CODE_ENV,
+        ..harness(
+            "qwen-code",
+            &["qwen"],
+            &[ChannelSpec {
+                args: &["--acp"],
+                env: QWEN_CODE_ENV,
+                ..ACP
+            }],
+        )
+    },
+    HarnessSpec {
+        version_home_env: &["KIMI_CODE_HOME"],
+        version_env: KIMI_CODE_ENV,
+        ..harness(
+            "kimi-code",
+            &["kimi"],
+            &[ChannelSpec {
+                env: KIMI_CODE_ENV,
+                ..ACP
+            }],
+        )
+    },
+    HarnessSpec {
+        version_home_env: &["CODEBUDDY_CONFIG_DIR", "WORKBUDDY_CONFIG_DIR"],
+        version_env: CODEBUDDY_ENV,
+        ..harness(
+            "codebuddy",
+            &["codebuddy"],
+            &[ChannelSpec {
+                args: &["--acp"],
+                env: CODEBUDDY_ENV,
+                ..ACP
+            }],
+        )
+    },
+    HarnessSpec {
+        version_home_env: &["QWENPAW_WORKING_DIR", "QWENPAW_SECRET_DIR"],
+        version_env: QWENPAW_ENV,
+        ..harness(
+            "qwenpaw",
+            &["qwenpaw"],
+            &[ChannelSpec {
+                env: QWENPAW_ENV,
+                ..ACP
+            }],
+        )
+    },
+    harness(
+        "trae",
+        &["traecli"],
+        &[ChannelSpec {
+            args: &["acp", "serve"],
+            ..ACP
+        }],
+    ),
+    HarnessSpec {
+        version_home_env: &["QODER_HOME"],
+        ..harness(
+            "qoder",
+            &["qodercn", "qodercli"],
+            &[ChannelSpec {
+                args: &["--acp"],
+                ..ACP
+            }],
+        )
+    },
+    harness("minimax-code", &["mcode"], &[ACP]),
+    harness(
+        "deepseek-harness",
+        &["dsh"],
+        &[ChannelSpec {
+            args: &["--profile", "acp"],
+            ..ACP
+        }],
+    ),
+    harness(
+        "grok-build",
+        &["grok"],
+        &[ChannelSpec {
+            args: &["agent", "stdio"],
+            ..ACP
+        }],
+    ),
+    harness(
+        "copilot",
+        &["copilot"],
+        &[ChannelSpec {
+            args: &["--acp", "--stdio"],
+            ..ACP
+        }],
+    ),
+    harness("kiro", &["kiro-cli"], &[ACP]),
     harness("exec", &[], &[channel("exec", Protocol::Exec, &[])]),
 ];
 
@@ -301,7 +434,25 @@ mod tests {
 
     #[test]
     fn registry_keys_and_candidates_are_unique() {
-        assert_eq!(HARNESSES.len(), 10);
+        assert_eq!(HARNESSES.len(), 21);
+        assert_eq!(HARNESSES.last().unwrap().canonical_id, "exec");
+        assert_eq!(
+            HARNESSES[..9]
+                .iter()
+                .map(|h| h.canonical_id)
+                .collect::<Vec<_>>(),
+            [
+                "claude",
+                "codex",
+                "a13n-harness-ui",
+                "antigravity",
+                "opencode",
+                "gemini",
+                "cursor",
+                "pi",
+                "openclaw",
+            ]
+        );
         let mut harnesses = HashSet::new();
         let mut candidates = HashSet::new();
         for spec in HARNESSES {
@@ -321,6 +472,61 @@ mod tests {
                     assert!(std::ptr::eq(spec.channel(id).unwrap(), channel));
                 }
             }
+        }
+    }
+
+    #[test]
+    fn acp_launch_policy_is_bound_to_the_qualification_digest() {
+        let standard = ACP.launch_digest();
+        assert_ne!(standard, ACP_HTTP.launch_digest());
+        assert_ne!(
+            standard,
+            ChannelSpec {
+                acp_dialect: AcpDialect::A13nHarnessUi,
+                ..ACP
+            }
+            .launch_digest()
+        );
+        for harness in HARNESSES {
+            for channel in harness.channels {
+                assert_eq!(
+                    channel.allow_remote_http_mcp,
+                    matches!(
+                        harness.canonical_id,
+                        "antigravity" | "opencode" | "gemini" | "cursor"
+                    )
+                );
+                assert_eq!(
+                    channel.acp_dialect == AcpDialect::A13nHarnessUi,
+                    harness.canonical_id == "a13n-harness-ui"
+                );
+                if !channel.has_acp_launch_override() {
+                    let legacy = serde_json::to_vec(&(
+                        channel.protocol,
+                        channel.args,
+                        channel.env,
+                        channel.model_flag,
+                        channel.effort_flag,
+                    ))
+                    .unwrap();
+                    assert_eq!(channel.launch_digest(), hex::encode(Sha256::digest(legacy)));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn telemetry_opt_outs_cover_version_probes_and_sessions() {
+        for (id, env) in [
+            ("qwen-code", QWEN_CODE_ENV),
+            ("kimi-code", KIMI_CODE_ENV),
+            ("codebuddy", CODEBUDDY_ENV),
+            ("qwenpaw", QWENPAW_ENV),
+        ] {
+            let harness = find(id).unwrap();
+            assert_ne!(env, &[]);
+            assert_eq!(harness.version_env, env);
+            assert_eq!(harness.channel("acp").unwrap().env, env);
         }
     }
 

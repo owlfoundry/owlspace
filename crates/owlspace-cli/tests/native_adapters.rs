@@ -189,7 +189,7 @@ fn synthetic_trials_qualify_protocol_evidence_and_exclude_openclaw_gateway() {
         install(&bin, binary);
         let evidence = qualify(&state, &bin, harness, channel);
         assert_eq!(evidence["native_resume"], true, "{evidence}");
-        assert_eq!(evidence["live_steer"], false);
+        assert_eq!(evidence["live_steer"], harness == "a13n-harness-ui");
         assert_eq!(evidence["confirmed_stop"], true);
         assert_eq!(evidence["qualified_for_unattended"], true);
     }
@@ -221,6 +221,66 @@ fn synthetic_trials_qualify_protocol_evidence_and_exclude_openclaw_gateway() {
 }
 
 #[test]
+fn extended_acp_installations_qualify_exact_launch_resume_and_stop() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let state = root.join("state");
+    for (harness, binary) in [
+        ("qwen-code", "qwen"),
+        ("kimi-code", "kimi"),
+        ("codebuddy", "codebuddy"),
+        ("qwenpaw", "qwenpaw"),
+        ("trae", "traecli"),
+        ("qoder", "qodercn"),
+        ("minimax-code", "mcode"),
+        ("deepseek-harness", "dsh"),
+        ("grok-build", "grok"),
+        ("copilot", "copilot"),
+        ("kiro", "kiro-cli"),
+    ] {
+        let path = install(&root, binary);
+        let evidence = qualify(&state, &root, harness, "acp");
+        assert_eq!(evidence["status"], "qualified", "{harness}: {evidence}");
+        assert_eq!(evidence["native_resume"], true, "{harness}: {evidence}");
+        assert_eq!(evidence["confirmed_stop"], true, "{harness}: {evidence}");
+        assert_eq!(evidence["live_steer"], false);
+        let found = discover(&state, &root, harness);
+        assert_eq!(found["entry_point"], serde_json::json!(path));
+        assert_eq!(found["qualifications"][0]["evidence"], evidence);
+    }
+}
+
+#[test]
+fn qoder_prefers_cn_and_requires_new_evidence_after_a_candidate_swap() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let state = root.join("state");
+    let cn_bin = root.join("cn-bin");
+    fs::create_dir(&cn_bin).unwrap();
+    let search_path = PathBuf::from(env::join_paths([&root, &cn_bin]).unwrap());
+    let global = install(&root, "qodercli");
+    assert_eq!(
+        qualify(&state, &search_path, "qoder", "acp")["status"],
+        "qualified"
+    );
+    let candidate = |expected: &Path, status| {
+        let found = discover(&state, &search_path, "qoder");
+        assert_eq!(found["entry_point"], serde_json::json!(expected));
+        assert_eq!(found["qualifications"][0]["evidence"]["status"], status);
+    };
+    candidate(&global, "qualified");
+    let cn = install(&cn_bin, "qodercn");
+    candidate(&cn, "unverified");
+    assert_eq!(
+        qualify(&state, &search_path, "qoder", "acp")["status"],
+        "qualified"
+    );
+    candidate(&cn, "qualified");
+    fs::remove_file(&cn).unwrap();
+    candidate(&global, "unverified");
+}
+
+#[test]
 fn discovery_probes_the_antigravity_alias_once() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
@@ -229,7 +289,7 @@ fn discovery_probes_the_antigravity_alias_once() {
     fs::write(&count, "").unwrap();
     let found = run(&root.join("state"), &root, &["discover"]);
     let harnesses = found["harnesses"].as_array().unwrap();
-    assert_eq!(harnesses.len(), 10);
+    assert_eq!(harnesses.len(), 21);
     assert!(!harnesses.iter().any(|item| item["harness"] == "agy"));
     let canonical = harnesses
         .iter()
