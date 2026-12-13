@@ -1,5 +1,5 @@
 use axum::{
-    http::{HeaderMap, StatusCode},
+    http::{HeaderMap, HeaderName, HeaderValue, StatusCode},
     response::IntoResponse,
 };
 use owlspace_types::{automation as auto, kanban as dto};
@@ -40,10 +40,17 @@ macro_rules! write_tools {
                 let workspace_id = serde_json::from_value(args.remove("workspace_id").unwrap_or_default())
                     .map_err(|_| invalid("workspace_id must be a UUID"))?;
                 if !caller.workspaces.contains_key(&workspace_id) { return Err(read::hidden()); }
-                let call = Write { server: self, caller, scope: WorkspaceScope { organization_id: caller.organization_id, workspace_id }, headers };
+                let scope = WorkspaceScope { organization_id: caller.organization_id, workspace_id };
                 let value = match request.name.as_ref() {
                     $(stringify!($name) => {
+                        let (args, idempotency_key) = if Mode::$mode.requires_key() {
+                            let retry: RetryArguments = parse(args)?;
+                            (retry.body, retry.idempotency_key)
+                        } else {
+                            (args, None)
+                        };
                         check_fields(&args, $params)?;
+                        let call = Write { server: self, caller, scope, headers, idempotency_key: idempotency_key.as_deref() };
                         encode(call.$name(parse(args)?).await?)?
                     },)+
                     _ => return Err(invalid("Unknown tool")),
@@ -60,19 +67,19 @@ write_tools! {
     move_card: "Move a Card between revision-fenced Board and Column positions.", Replace, "card_id:c expected_revision:i run_fence:u? from:l to:l position:i";
     open_blocking_gate: "Open a Blocking Gate on a Card at its current revision.", Add, "card_id:c expected_revision:i reason:s";
     resolve_blocking_gate: "Resolve a specific Blocking Gate and select the next Card state.", Replace, "card_id:c gate_id:u expected_revision:i destination:d note:s?";
-    add_card_comment: "Add a Card comment with optional mentions and explicit or Markdown Card links (Idempotency-Key required).", Retry, "card_id:c expected_revision:i body:s mentioned_account_ids:U? mentioned_agent_ids:U? card_ids:U? card_numbers:I?";
-    post_channel_message: "Post to a visible Channel or Agent DM at its current thread epoch (Idempotency-Key required).", Retry, "channel_id:u expected_thread_epoch:i body:s mentioned_account_ids:U? mentioned_agent_ids:U? card_ids:U? card_numbers:I?";
+    add_card_comment: "Add a Card comment with optional mentions and explicit or Markdown Card links.", Retry, "card_id:c expected_revision:i body:s mentioned_account_ids:U? mentioned_agent_ids:U? card_ids:U? card_numbers:I?";
+    post_channel_message: "Post to a visible Channel or Agent DM at its current thread epoch.", Retry, "channel_id:u expected_thread_epoch:i body:s mentioned_account_ids:U? mentioned_agent_ids:U? card_ids:U? card_numbers:I?";
     edit_channel_message: "Edit your message at its current revision in a visible Channel or Agent DM.", Replace, "channel_id:u message_id:u expected_revision:i body:s mentioned_account_ids:U? mentioned_agent_ids:U? card_ids:U? card_numbers:I?";
     get_space_file_download_url: "Issue a short-lived download URL for a Space File version.", Read, "path_id:u version_id:u";
     get_attachment_download_url: "Issue a short-lived download URL for a visible Chat File attachment.", Read, "attachment_id:u";
     promote_attachment_to_space_file: "Promote a visible attachment to a Workspace-relative Space File path.", Replace, "attachment_id:u path:s expected_revision:i operation_id:s";
-    agent_notify: "Notify a human about a Card or claimed automation run (Agent Credential and Idempotency-Key required).", Retry, "card_id:c? schedule_run_id:u? trigger_run_id:u? fence:f? title:s? summary:s needs_attention:b?";
-    create_schedule: "Create a schedule for authorized target Agents (Idempotency-Key required).", AutomationRetry, "name:s timing:t timezone:s prompt:s board_id:u? card_id:c? target_agent_ids:U failure_limit:i?";
-    update_schedule: "Replace schedule fields at the expected revision (Idempotency-Key required).", AutomationRetryReplace, "schedule_id:u expected_revision:i name:s timing:t timezone:s prompt:s board_id:u? card_id:c? target_agent_ids:U failure_limit:i?";
-    set_schedule_state: "Pause, resume, or delete a schedule at the expected revision (Idempotency-Key required).", AutomationRetryReplace, "schedule_id:u expected_revision:i state:m";
-    create_event_trigger: "Create an event trigger for authorized target Agents (Idempotency-Key required).", AutomationRetry, "name:s board_id:u? event_type:e to_column_id:u? instructions:s target_agent_ids:U";
-    update_event_trigger: "Replace event trigger fields at the expected revision (Idempotency-Key required).", AutomationRetryReplace, "trigger_id:u expected_revision:i name:s board_id:u? event_type:e to_column_id:u? instructions:s target_agent_ids:U";
-    set_event_trigger_state: "Pause, resume, or delete an event trigger at the expected revision (Idempotency-Key required).", AutomationRetryReplace, "trigger_id:u expected_revision:i state:m";
+    agent_notify: "Notify a human about a Card or claimed automation run (Agent Credential required).", Retry, "card_id:c? schedule_run_id:u? trigger_run_id:u? fence:f? title:s? summary:s needs_attention:b?";
+    create_schedule: "Create a schedule for authorized target Agents.", AutomationRetry, "name:s timing:t timezone:s prompt:s board_id:u? card_id:c? target_agent_ids:U failure_limit:i?";
+    update_schedule: "Replace schedule fields at the expected revision.", AutomationRetryReplace, "schedule_id:u expected_revision:i name:s timing:t timezone:s prompt:s board_id:u? card_id:c? target_agent_ids:U failure_limit:i?";
+    set_schedule_state: "Pause, resume, or delete a schedule at the expected revision.", AutomationRetryReplace, "schedule_id:u expected_revision:i state:m";
+    create_event_trigger: "Create an event trigger for authorized target Agents.", AutomationRetry, "name:s board_id:u? event_type:e to_column_id:u? instructions:s target_agent_ids:U";
+    update_event_trigger: "Replace event trigger fields at the expected revision.", AutomationRetryReplace, "trigger_id:u expected_revision:i name:s board_id:u? event_type:e to_column_id:u? instructions:s target_agent_ids:U";
+    set_event_trigger_state: "Pause, resume, or delete an event trigger at the expected revision.", AutomationRetryReplace, "trigger_id:u expected_revision:i state:m";
 }
 
 #[derive(Clone, Copy)]
@@ -86,6 +93,13 @@ enum Mode {
 }
 
 impl Mode {
+    const fn requires_key(self) -> bool {
+        matches!(
+            self,
+            Self::Retry | Self::AutomationRetry | Self::AutomationRetryReplace
+        )
+    }
+
     const fn action(self) -> WorkspaceAction {
         match self {
             Self::Read => WorkspaceAction::Read,
@@ -127,20 +141,23 @@ fn definition(name: &str, description: &str, mode: Mode, params: &str) -> Tool {
         }
         properties.insert(field.into(), schema);
     }
+    let description = if mode.requires_key() {
+        properties.insert("idempotency_key".into(), schema("s"));
+        format!("{description} Idempotency-Key header or idempotency_key argument required.")
+    } else {
+        description.to_owned()
+    };
     let schema = json!({"type":"object","properties":properties,"required":required,"additionalProperties":false});
     Tool::new(
         name.to_owned(),
-        description.to_owned(),
+        description,
         schema.as_object().unwrap().clone(),
     )
     .with_annotations(
         ToolAnnotations::new()
             .read_only(matches!(mode, Mode::Read))
             .destructive(matches!(mode, Mode::Replace | Mode::AutomationRetryReplace))
-            .idempotent(matches!(
-                mode,
-                Mode::Read | Mode::Retry | Mode::AutomationRetry | Mode::AutomationRetryReplace
-            ))
+            .idempotent(matches!(mode, Mode::Read) || mode.requires_key())
             .open_world(false),
     )
 }
@@ -336,23 +353,50 @@ struct Promote {
     body: dto::PromoteAttachment,
 }
 
+#[derive(Deserialize)]
+struct RetryArguments {
+    idempotency_key: Option<String>,
+    #[serde(flatten)]
+    body: Map<String, Value>,
+}
+
 struct Write<'a> {
     server: &'a Server,
     caller: &'a McpCaller,
     scope: WorkspaceScope,
     headers: &'a HeaderMap,
+    idempotency_key: Option<&'a str>,
 }
 
 impl Write<'_> {
     fn key(&self) -> Result<&str, ErrorData> {
-        super::single_value(
-            self.headers,
-            axum::http::HeaderName::from_static("idempotency-key"),
-        )
-        .ok()
-        .flatten()
-        .and_then(|header| header.to_str().ok())
-        .ok_or_else(|| invalid("One Idempotency-Key header is required"))
+        let invalid_key = || invalid("Invalid Idempotency-Key header or idempotency_key argument");
+        let header = super::single_value(self.headers, HeaderName::from_static("idempotency-key"))
+            .map_err(|()| invalid("Supply at most one Idempotency-Key header"))?
+            .map(HeaderValue::to_str)
+            .transpose()
+            .map_err(|_| invalid_key())?;
+        if header
+            .into_iter()
+            .chain(self.idempotency_key)
+            .any(|key| key.trim() != key)
+        {
+            return Err(invalid_key());
+        }
+        match (header, self.idempotency_key) {
+            (Some(header), Some(arg)) if header != arg => Err(invalid(
+                "Idempotency-Key header conflicts with idempotency_key argument",
+            )),
+            (Some(header), _) => Ok(header),
+            (None, Some(arg)) => {
+                // Match the HTTP header's character rules; Core validates length and deduplicates.
+                HeaderValue::from_str(arg).map_err(|_| invalid_key())?;
+                Ok(arg)
+            }
+            (None, None) => Err(invalid(
+                "Idempotency-Key header or idempotency_key argument required",
+            )),
+        }
     }
 
     async fn card_id(
@@ -673,7 +717,7 @@ impl Write<'_> {
         &self,
         args: dto::NotifyRequest,
     ) -> Result<dto::NotifyResponse, ErrorData> {
-        use crate::dispatch::RunAnchor;
+        use crate::dispatch::{RunAnchor, RunNotifier};
         let kanban::Caller::Agent(bearer) = workspace_caller(self.caller) else {
             return Err(read::hidden());
         };
@@ -728,7 +772,7 @@ impl Write<'_> {
             .dispatch()
             .notify_agent_run(
                 self.scope,
-                bearer,
+                RunNotifier::Mcp(bearer),
                 anchor,
                 fence,
                 kanban::Notify {

@@ -13,11 +13,11 @@ pub(crate) use drain::run;
 pub use input::{
     AutomationInput, CardInput, ChannelInput, ChannelMessage, DeliveryInput, SourceInput,
 };
-pub(crate) use lifecycle::RunAnchor;
 pub use lifecycle::{
     AttemptFence, AttentionBlocker, CarrierFence, Claim, ClaimFence, Completion, CompletionOutcome,
     DeliveryError, Dispatch, HeldClaim, Reconciliation, Refusal, TransportDisposition,
 };
+pub(crate) use lifecycle::{RunAnchor, RunNotifier};
 pub use managed::*;
 pub use status::{AgentPresence, TaskObservation, TaskStatus};
 pub(crate) use status::{binding_presence, card_tasks, channel_activities, retryable_reason};

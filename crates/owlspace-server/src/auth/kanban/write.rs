@@ -413,7 +413,7 @@ pub(super) async fn notify(
     headers: HeaderMap,
     body: std::result::Result<Json<dto::NotifyRequest>, JsonRejection>,
 ) -> std::result::Result<Json<dto::NotifyResponse>, axum::response::Response> {
-    use crate::dispatch::RunAnchor;
+    use crate::dispatch::{RunAnchor, RunNotifier};
     use axum::response::IntoResponse;
     let Caller::Agent(bearer) = ctx.caller() else {
         return Err(AuthError::Unauthorized.into_response());
@@ -476,7 +476,7 @@ pub(super) async fn notify(
         .dispatch()
         .notify_agent_run(
             ctx.scope,
-            bearer,
+            RunNotifier::Machine(bearer),
             anchor,
             fence,
             kanban::Notify {
