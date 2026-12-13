@@ -37,8 +37,9 @@ test("focused public pages do not suppress generic tagged reminders", async ({
     });
   };
   const visible = () =>
-    page.evaluate(async () => {
-      const registration = await navigator.serviceWorker.ready;
+    page.evaluate(async (scope) => {
+      const registration = await navigator.serviceWorker.getRegistration(scope);
+      if (!registration) throw new Error(`No service worker at ${scope}`);
       return (await registration.getNotifications()).map((notification) => ({
         tag: notification.tag,
         title: notification.title,
@@ -46,7 +47,7 @@ test("focused public pages do not suppress generic tagged reminders", async ({
         timestamp: (notification as Notification & { timestamp: number })
           .timestamp,
       }));
-    });
+    }, scope);
   const first = "a".repeat(64);
   const second = "b".repeat(64);
   const fallback = "owlspace-inbox-reminder";
@@ -83,23 +84,26 @@ test("focused public pages do not suppress generic tagged reminders", async ({
   await expectTags(first);
 
   if (server.basePath !== "/") {
-    const outside = await context.newPage();
-    // Model a public page mounted at / by the host, outside the embedded app.
-    await outside.route(`${server.origin}/`, (route) =>
+    // Navigate the foreground CDP target out of scope. The registration stays
+    // active; push delivery and observation need no background page or tab switch.
+    await page.route(`${server.origin}/`, (route) =>
       route.fulfill({ contentType: "text/html", body: "<h1>Public home</h1>" }),
     );
-    await outside.goto(server.origin);
-    await outside.bringToFront();
+    await page.goto(server.origin);
+    await expect(
+      page.getByRole("heading", { name: "Public home" }),
+    ).toBeVisible();
     await expect
-      .poll(() => outside.evaluate(() => document.hasFocus()))
-      .toBe(true);
-    await send(JSON.stringify({ tag: second }));
-    await expectTags(first, second);
-    await outside.close();
-  } else {
-    await send(JSON.stringify({ tag: second }));
-    await expectTags(first, second);
+      .poll(() =>
+        page.evaluate(() => ({
+          focused: document.hasFocus(),
+          controlled: navigator.serviceWorker.controller !== null,
+        })),
+      )
+      .toEqual({ focused: true, controlled: false });
   }
+  await send(JSON.stringify({ tag: second }));
+  await expectTags(first, second);
 
   await send("{}");
   await expectTags(first, second, fallback);

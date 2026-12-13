@@ -150,7 +150,31 @@ fn options() -> OpenOptions {
 }
 
 pub(crate) struct Lock {
-    _held: File,
+    held: File,
+}
+
+impl Drop for Lock {
+    fn drop(&mut self) {
+        // On Unix a concurrent fork can retain the open file description
+        // until exec. Release the lock now, not on its last close.
+        let _ = self.held.unlock();
+    }
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn lock_releases_even_if_the_open_file_description_is_still_shared() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = super::StateHome::open(dir.path().canonicalize().unwrap().join("state")).unwrap();
+    let path = home.root().join("shared.lock");
+    let held = lock(&path).unwrap();
+    let inherited = held.held.try_clone().unwrap();
+    assert!(matches!(lock(&path), Err(StateError::Locked)));
+    drop(held);
+    let reacquired = lock(&path).unwrap();
+    drop(inherited);
+    assert!(matches!(lock(&path), Err(StateError::Locked)));
+    drop(reacquired);
 }
 
 pub(super) fn lock(path: &Path) -> StateResult<Lock> {
@@ -170,7 +194,7 @@ pub(super) fn lock(path: &Path) -> StateResult<Lock> {
         .open(path)?;
     verify_file(path, &inspect(path)?.ok_or(StateError::UnsafePath)?, &file)?;
     match file.try_lock() {
-        Ok(()) => Ok(Lock { _held: file }),
+        Ok(()) => Ok(Lock { held: file }),
         Err(TryLockError::WouldBlock) => Err(StateError::Locked),
         Err(TryLockError::Error(error)) => Err(error.into()),
     }

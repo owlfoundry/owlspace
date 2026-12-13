@@ -65,10 +65,10 @@ Start the opening description (the Issue problem field or PR `## Summary`) with 
 
 ### Visuals, diagrams, and UI screenshots
 
-Choose the smallest view that makes the change immediately scannable; simple fixes need only a short paragraph:
+Choose the smallest visual that makes the change easy to review:
 
 - **Architecture, protocol, and state flows:** Add a focused GitHub-native `mermaid` diagram showing only the participants, steps, or states needed to understand the change. Keep facts separate from proposals.
-- **Visible UI changes (`crates/owlspace-server/web/` or `site/`):** Attach before/after screenshots (or desktop and mobile screenshots, plus light/dark theme views when visual styling changes) directly in the PR description using a compact Markdown table, and include the live `https://<branch-alias>.preview.owlspace.app` preview URL when `site/` changes. Attach review screenshots through GitHub PR uploads or links rather than committing temporary image files to Git.
+- **Visible UI changes (`crates/owlspace-server/web/` or `site/`):** The PR description must show each affected user journey in order, with a screenshot of each step on desktop and mobile. When visual styling changes, show the affected steps in both light and dark themes where supported. Use a compact Markdown table or a numbered list, and include the live `https://<branch-alias>.preview.owlspace.app` preview URL when `site/` changes. Redact credentials and private data before uploading screenshots to GitHub or embedding publicly accessible image links. Keep temporary screenshot files out of Git.
 - **Local contract or matrix comparisons:** Use a short `diff` snippet, table, or shallow tree when comparing defaults, endpoints, or options.
 
 Place each visual next to the brief prose it supports, and scale detail to the change rather than filling every format.
