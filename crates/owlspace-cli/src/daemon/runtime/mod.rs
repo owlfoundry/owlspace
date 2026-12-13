@@ -1,4 +1,4 @@
-use std::{io, path::PathBuf};
+use std::{io, path::PathBuf, time::Duration};
 
 use owlspace_types::dispatch::DeliveryOutcome;
 use serde::Serialize;
@@ -29,6 +29,19 @@ pub(super) use native::RemoteMcp;
 #[cfg(windows)]
 pub(super) use pty::helper as pty_helper;
 pub(super) use registry::resolve;
+
+pub(super) const FIRST_ACTIVITY_TIMEOUT: Duration = Duration::from_secs(120);
+pub(super) const STEER_TIMEOUT: Duration = Duration::from_secs(15);
+const SETUP_TIMEOUT: Duration = Duration::from_secs(30);
+const RESUME_TIMEOUT: Duration = Duration::from_secs(120);
+
+fn setup_timeout(resuming: bool) -> Duration {
+    if resuming {
+        RESUME_TIMEOUT
+    } else {
+        SETUP_TIMEOUT
+    }
+}
 
 #[derive(Clone, Serialize)]
 pub(super) struct TurnInput {

@@ -43,7 +43,9 @@ const PROFILE_EXECUTIONS: usize = 4;
 const RUNTIME_EXECUTIONS: usize = 2;
 const RECOVERY_INTERVAL: Duration = Duration::from_secs(3);
 
-const ADMISSION_WAIT: Duration = Duration::from_secs(2);
+const ADMISSION_WAIT: Duration = Duration::from_secs(10);
+// Allow the carrier to flush the receipt within its 15-second write budget.
+const RECEIPT_WRITE_WAIT: Duration = Duration::from_secs(20);
 const WAITING_PER_PROFILE: usize = 2;
 
 static GLOBAL_RECEIPTS: LazyLock<Arc<Semaphore>> = LazyLock::new(|| Arc::new(Semaphore::new(64)));
@@ -743,7 +745,7 @@ impl Engine {
             let recover = receipt_written.is_none();
             if let Some(written) = receipt_written
                 && !matches!(
-                    time::timeout(Duration::from_secs(5), written).await,
+                    time::timeout(RECEIPT_WRITE_WAIT, written).await,
                     Ok(Ok(true))
                 )
             {

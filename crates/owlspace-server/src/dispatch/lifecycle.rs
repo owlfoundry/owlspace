@@ -16,7 +16,7 @@ use super::{
     store::{self, Admission, AdmissionPolicy, AnchorState, Delivery, Key, Policy},
 };
 
-const RUN_LEASE: Duration = Duration::minutes(2);
+pub(super) const RUN_LEASE: Duration = Duration::minutes(5);
 
 #[derive(Debug, thiserror::Error)]
 pub enum DeliveryError {
@@ -531,7 +531,7 @@ impl Dispatch {
             task_observed_at=CASE WHEN $5 THEN $6 ELSE task_observed_at END,
             task_carrier_epoch=CASE WHEN $5 THEN $7 ELSE task_carrier_epoch END,updated_at=$6
             FROM (SELECT ($5 AND card_id IS NOT NULL AND (
-                      task_status IS DISTINCT FROM 'running' OR task_observed_at<$6-interval '2 minutes'
+                      task_status IS DISTINCT FROM 'running' OR task_observed_at<=$9
                       OR task_carrier_epoch IS DISTINCT FROM $7))
                   OR ($8::text IS NOT NULL AND route_resolution IS DISTINCT FROM $8) AS dirty
                   FROM deliveries WHERE (organization_id,workspace_id,id)=($1,$2,$3)) change
@@ -546,6 +546,7 @@ impl Dispatch {
         .bind(now)
         .bind(fence.carrier_epoch)
         .bind(route_resolution)
+        .bind(now - RUN_LEASE)
         .fetch_one(&mut *tx)
         .await?;
         tx.commit().await?;

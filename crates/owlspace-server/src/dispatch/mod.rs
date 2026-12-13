@@ -45,6 +45,8 @@ use crate::{
     inbox::NotificationInput,
 };
 
+pub(crate) const MANAGED_REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
+
 pub(crate) static PRODUCTION: DispatchObserver = DispatchObserver::new(RatePolicy::DEFAULT);
 
 #[derive(Default)]

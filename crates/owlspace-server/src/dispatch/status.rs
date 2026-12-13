@@ -15,7 +15,8 @@ use crate::{
 
 use super::{
     Availability, Dispatch, ExecutionTarget, ManagedAgentExecutor, UnavailableReason,
-    lifecycle::{DeliveryError, Result},
+    drain::MAX_PENDING_AGE,
+    lifecycle::{DeliveryError, RUN_LEASE, Result},
     store,
 };
 
@@ -243,7 +244,7 @@ pub(crate) async fn channel_activities(
             COALESCE(CASE d.state
             WHEN 'pending' THEN (CASE WHEN d.first_offered_at IS NOT NULL THEN d.first_offered_at
                 WHEN d.attempt_generation > 0 THEN d.updated_at ELSE d.reserved_at END)
-                + interval '5 minutes' > statement_timestamp()
+                > statement_timestamp() - $5::bigint * interval '1 second'
             WHEN 'offered' THEN d.claim_by>statement_timestamp()
             WHEN 'receipted' THEN d.claim_by>statement_timestamp()
             WHEN 'claimed' THEN d.lease_until>statement_timestamp()
@@ -265,7 +266,8 @@ pub(crate) async fn channel_activities(
             AND m.entry_kind='message' AND CASE WHEN d.failure_channel_seq IS NULL THEN m.created_at>d.updated_at
                 ELSE m.seq>d.failure_channel_seq END
     )) ORDER BY d.target_agent_id")
-        .bind(scope.organization_id).bind(scope.workspace_id).bind(channel).bind(epoch).fetch_all(db).await
+        .bind(scope.organization_id).bind(scope.workspace_id).bind(channel).bind(epoch)
+        .bind(MAX_PENDING_AGE.whole_seconds()).fetch_all(db).await
 }
 
 /// Projects tasks for Cards already admitted by the caller's read snapshot.
@@ -287,8 +289,11 @@ pub(crate) async fn card_tasks(
     }
     let rows: Vec<CardTask> = sqlx::query_as("SELECT DISTINCT ON (d.card_id) d.card_id, d.id AS delivery_id,
         CASE WHEN d.state IN ('succeeded','failed','superseded') THEN d.state
-            WHEN d.state IN ('pending','offered','receipted') AND COALESCE(d.claim_by,d.reserved_at+interval '5 minutes')>statement_timestamp() THEN 'queued'
-            WHEN d.state='claimed' AND d.lease_until>statement_timestamp() AND d.task_observed_at>statement_timestamp()-interval '2 minutes'
+            WHEN d.state IN ('pending','offered','receipted') AND COALESCE(d.claim_by,
+                COALESCE(d.first_offered_at,CASE WHEN d.attempt_generation > 0 THEN d.updated_at ELSE d.reserved_at END)
+                + $4::bigint * interval '1 second')>statement_timestamp() THEN 'queued'
+            WHEN d.state='claimed' AND d.lease_until>statement_timestamp()
+                AND d.task_observed_at>statement_timestamp() - $5::bigint * interval '1 second'
                 AND (d.task_carrier_epoch IS NULL OR EXISTS (SELECT 1 FROM ws_connections c
                    WHERE (c.organization_id,c.workspace_id,c.machine_id,c.connection_epoch)=(d.organization_id,d.workspace_id,d.machine_id,d.task_carrier_epoch)
                    AND c.state='open' AND c.kick_requested_at IS NULL)) THEN COALESCE(d.task_status,'unknown') ELSE 'unknown' END AS status,
@@ -296,7 +301,8 @@ pub(crate) async fn card_tasks(
         to_jsonb(d.route_resolution) AS route_resolution FROM deliveries d
         WHERE (d.organization_id,d.workspace_id)=($1,$2) AND d.card_id=ANY($3) AND d.purpose='work'
         ORDER BY d.card_id,d.reserved_at DESC,d.id DESC")
-        .bind(scope.organization_id).bind(scope.workspace_id).bind(cards).fetch_all(db).await?;
+        .bind(scope.organization_id).bind(scope.workspace_id).bind(cards).bind(MAX_PENDING_AGE.whole_seconds())
+        .bind(RUN_LEASE.whole_seconds()).fetch_all(db).await?;
     Ok(rows
         .into_iter()
         .map(|row| {

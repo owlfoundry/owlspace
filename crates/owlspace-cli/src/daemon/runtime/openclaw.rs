@@ -1,4 +1,5 @@
 use std::{
+    future::Future,
     io,
     net::{Ipv4Addr, TcpListener},
     path::Path,
@@ -18,11 +19,13 @@ use tokio::{process::Command, time};
 use uuid::Uuid;
 
 use super::{
-    ActiveInvocation, InvocationRef, PinnedTurn, RuntimeAdapter, SteerResult, TurnOutcome,
+    ActiveInvocation, FIRST_ACTIVITY_TIMEOUT, InvocationRef, PinnedTurn, RuntimeAdapter,
+    SETUP_TIMEOUT, SteerResult, TurnOutcome,
     fetch::FetchNotice,
     native::{Driver, Launch, STOP_GRACE, explicit, intervention, invalid, required_str},
     process::Tree,
-    stdio::{START, Stdio},
+    setup_timeout,
+    stdio::Stdio,
     websocket::Ws,
 };
 
@@ -258,7 +261,7 @@ async fn gateway(
 ) {
     let setup = tokio::select! {
         () = driver.stop() => None,
-        setup = time::timeout(START, async {
+        setup = time::timeout(setup_timeout(turn.input.resume_thread.is_some()), async {
             let mut ws = connect(port, tree.leader().ok_or_else(invalid)?, &token).await?;
             let session = session(&mut ws, &turn, model).await?;
             Ok::<_, io::Error>((ws, session))
@@ -328,7 +331,7 @@ async fn run(
     let id = request(ws, "chat.send", params).await?;
     let mut running = false;
     let mut disposition = None;
-    let deadline = time::sleep(START);
+    let deadline = time::sleep(FIRST_ACTIVITY_TIMEOUT);
     tokio::pin!(deadline);
     let outcome = loop {
         let frame = tokio::select! {
@@ -423,7 +426,7 @@ async fn one_shot(
         super::native::scrub(&mut config);
         let verified = tokio::select! {
             () = driver.stop() => None,
-            result = time::timeout(START, one_shot_project(config, &turn.cwd)) => Some(result),
+            result = time::timeout(SETUP_TIMEOUT, one_shot_project(config, &turn.cwd)) => Some(result),
         };
         match verified {
             None => TurnOutcome::Interrupted,
@@ -447,8 +450,14 @@ async fn one_shot(
                 if let Ok((_notice, fetched)) = FetchNotice::register(&turn)
                     && let Ok(mut child) = Stdio::spawn(command)
                 {
-                    let (outcome, terminal) =
-                        one_shot_result(&mut child, &turn, &mut driver, session, fetched).await;
+                    let (outcome, terminal) = one_shot_result(
+                        child.read_document(),
+                        &turn,
+                        &mut driver,
+                        session,
+                        fetched,
+                    )
+                    .await;
                     // Even a matching result says nothing about the owned writers.
                     let owned_stop = child.finish().await;
                     let stop = if terminal {
@@ -470,15 +479,17 @@ async fn one_shot(
 }
 
 async fn one_shot_result(
-    child: &mut Stdio,
+    response: impl Future<Output = io::Result<Value>>,
     turn: &PinnedTurn,
     driver: &mut Driver,
     session: Uuid,
     fetched: tokio::sync::oneshot::Receiver<()>,
 ) -> (TurnOutcome, bool) {
     let mut incorporated = false;
-    let response = time::timeout(START, child.read_document());
-    tokio::pin!(response, fetched);
+    // The one-shot command emits JSON only at settlement. The fenced fetch,
+    // not the final document, is its startup signal.
+    let start = time::sleep(FIRST_ACTIVITY_TIMEOUT);
+    tokio::pin!(start, response, fetched);
     loop {
         tokio::select! {
             biased;
@@ -489,9 +500,10 @@ async fn one_shot_result(
                 }
                 incorporated = true;
             },
+            () = &mut start, if !incorporated => return (intervention("openclaw_one_shot_fetch_unconfirmed"), false),
             response = &mut response => return match response {
-                Ok(Ok(result)) if one_shot_terminal(&result, session) && incorporated => (explicit(true), true),
-                Ok(Ok(result)) if one_shot_terminal(&result, session) => (intervention("openclaw_one_shot_fetch_unconfirmed"), true),
+                Ok(result) if one_shot_terminal(&result, session) && incorporated => (explicit(true), true),
+                Ok(result) if one_shot_terminal(&result, session) => (intervention("openclaw_one_shot_fetch_unconfirmed"), true),
                 _ => (intervention("openclaw_one_shot_result_unconfirmed"), false),
             },
         }
@@ -519,7 +531,74 @@ async fn one_shot_project(command: Command, cwd: &Path) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use serde_json::json;
+    use tokio::{sync::oneshot, time};
+
+    use super::{Driver, OpenClaw, TurnOutcome, one_shot_result};
+    use crate::daemon::runtime::{Event, protocol_tests};
+
+    #[tokio::test(start_paused = true)]
+    async fn one_shot_remains_active_after_fetch_until_the_terminal_document() {
+        let root = tempfile::tempdir().unwrap();
+        let adapter = OpenClaw(protocol_tests::launch("openclaw-one-shot", "one-shot"));
+        let turn = protocol_tests::turn(&adapter, root.path(), None);
+        let (mut active, mut driver) = Driver::open(&turn);
+        let session = uuid::Uuid::new_v4();
+        let (signal_fetch, fetched) = oneshot::channel();
+        let (send_document, document) = oneshot::channel();
+        let running = one_shot_result(
+            async { Ok(document.await.unwrap()) },
+            &turn,
+            &mut driver,
+            session,
+            fetched,
+        );
+        let fixture = async {
+            time::sleep(Duration::from_secs(90)).await;
+            signal_fetch.send(()).unwrap();
+            assert!(matches!(
+                active.events.recv().await,
+                Some(Event::Running { .. })
+            ));
+            time::sleep(Duration::from_hours(24)).await;
+            send_document.send(json!({
+                "meta": {"agentMeta": {"sessionId": session}, "aborted": false, "stopReason": "stop"},
+                "payloads": []
+            })).unwrap();
+        };
+        let ((outcome, terminal), ()) = time::timeout(Duration::from_hours(25), async {
+            tokio::join!(running, fixture)
+        })
+        .await
+        .unwrap();
+        assert!(terminal);
+        assert!(matches!(outcome, TurnOutcome::ExplicitResult { .. }));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn one_shot_without_fetch_expires_at_the_startup_deadline() {
+        let root = tempfile::tempdir().unwrap();
+        let adapter = OpenClaw(protocol_tests::launch("openclaw-one-shot", "one-shot"));
+        let turn = protocol_tests::turn(&adapter, root.path(), None);
+        let (_active, mut driver) = Driver::open(&turn);
+        let (_signal_fetch, fetched) = oneshot::channel();
+        let start = time::Instant::now();
+        let (outcome, terminal) = one_shot_result(
+            std::future::pending(),
+            &turn,
+            &mut driver,
+            uuid::Uuid::new_v4(),
+            fetched,
+        )
+        .await;
+        assert_eq!(start.elapsed(), Duration::from_secs(120));
+        assert!(!terminal);
+        assert!(
+            matches!(outcome, TurnOutcome::Intervention { reason } if reason == "openclaw_one_shot_fetch_unconfirmed")
+        );
+    }
 
     #[test]
     fn gateway_activity_is_scoped_and_ack_is_not_activity() {
@@ -590,7 +669,7 @@ mod tests {
             .unwrap();
             ws.send(Message::text(json!({"type":"res","id":req["id"],"ok":true,"payload":{"type":"hello-ok","protocol":3,"features":{"methods":["agents.files.list","sessions.create","sessions.resolve","chat.send","chat.abort","agent.wait"]}}}).to_string())).await.unwrap();
         };
-        let (connected, ()) = super::time::timeout(super::START, async {
+        let (connected, ()) = super::time::timeout(Duration::from_secs(5), async {
             tokio::join!(
                 super::connect(port, std::process::id(), "fixture-only"),
                 server
@@ -697,10 +776,11 @@ mod tests {
                 .await
                 .unwrap()
         };
-        let (outcome, ()) =
-            super::time::timeout(super::START, async { tokio::join!(client, server) })
-                .await
-                .unwrap();
+        let (outcome, ()) = super::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(client, server)
+        })
+        .await
+        .unwrap();
         assert!(matches!(
             outcome,
             super::TurnOutcome::ExplicitResult {
@@ -735,7 +815,7 @@ mod tests {
             let mut byte = [0];
             assert_eq!(tcp.read(&mut byte).await.unwrap(), 0);
         };
-        let (connected, ()) = super::time::timeout(super::START, async {
+        let (connected, ()) = super::time::timeout(Duration::from_secs(5), async {
             tokio::join!(
                 super::connect(port, unrelated.leader().unwrap(), "fixture-only"),
                 server

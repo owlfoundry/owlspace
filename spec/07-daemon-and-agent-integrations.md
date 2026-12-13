@@ -31,7 +31,7 @@ The [upgrade contract](cli/installation-and-upgrades.md#self-upgrade-and-migrati
 
 ## Wakeup drivers
 
-Use the [runtime adapter contract](cli/runtime-adapters.md#protocol-tiers-and-evidence) for managed subprocess, app-server, ACP, PTY, and custom `exec` drivers. Both Machine kinds use Core delivery and claim fences; [local recovery](cli/delivery-and-recovery.md) owns the daemon receipt ledger and runtime reconciliation.
+Use the [runtime adapter contract](cli/runtime-adapters.md#protocol-tiers-and-evidence) for managed subprocess, app-server, ACP, PTY, and custom `exec` drivers. Both Machine kinds use the same [renewable execution lease](05-event-bus-wakeup-and-loop-guard.md#delivery); execution may continue as long as the executor keeps the claim current. [Local recovery](cli/delivery-and-recovery.md) owns the daemon receipt ledger and runtime reconciliation.
 
 ## Native thread bindings
 

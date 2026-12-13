@@ -134,6 +134,8 @@ For [Channel and DM turns](../07-daemon-and-agent-integrations.md#channel-and-dm
 
 Use an awake clock for local inactivity and separate it from protocol startup and in-flight tool time. On wake, revalidate the carrier, native identity, and fences before applying pending input. Silence is not exit; verified exit leaves the running state. `status` uses local observations and explicit `doctor --probe` uses bounded active checks. An idle healthy daemon does not send Core heartbeats; Gateway-local ping/pong and existing binding invalidations are sufficient outside active leases.
 
+The daemon normally attempts claim renewal every 25 seconds. Each delivery API request has a 20-second budget. Keep renewing while an active invocation is silent or a separate attention claim awaits a control result. If renewal cannot be established, reserve time for native cleanup before Core’s lease expires.
+
 Publish only bounded [northbound observations](../09-http-ws-cli-and-mcp-contracts.md#board-agent-and-card-execution-status) at meaningful changes or while renewing an active claim. In particular, session creation or input submission is not `running` proof; native execution and current Core claim remain independent. Reconnect reestablishes the carrier and refreshes current evidence without replaying uncertain input.
 
 ## Failure-to-action matrix

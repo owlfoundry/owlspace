@@ -10,7 +10,8 @@ use crate::{
         AuthorityError, Authorizer, WorkspaceAction, WorkspaceScope, lock_accounts, lock_workspace,
     },
     dispatch::{
-        Availability, Dispatch, ExecutionTarget, ObserverEffects, automation as admission, human,
+        Availability, Dispatch, ExecutionTarget, MANAGED_REQUEST_TIMEOUT, ObserverEffects,
+        automation as admission, human,
     },
     inbox::{self, NotificationCategory, NotificationInput},
     jobs::{DueJobOutcome, JobRunner},
@@ -23,7 +24,6 @@ use super::{
     triggers::{EventTrigger, EventTriggers, TriggerRun},
 };
 
-const PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 const RETRY_DELAY: Duration = Duration::seconds(15);
 const PARALLEL: usize = 8;
 
@@ -279,7 +279,7 @@ async fn probe(dispatch: &Dispatch, scope: WorkspaceScope, target: Target) -> Pr
         return Probe::Gateway;
     };
     match tokio::time::timeout(
-        PROBE_TIMEOUT,
+        MANAGED_REQUEST_TIMEOUT,
         executor.check_availability(ExecutionTarget {
             workspace: scope,
             machine_id: target.machine_id,

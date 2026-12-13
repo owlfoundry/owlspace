@@ -11,7 +11,7 @@ use uuid::Uuid;
 use super::profile::{Applied, Refresh};
 
 const KEEPALIVE: Duration = Duration::from_secs(25);
-const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
+const WRITE_TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_BACKOFF: Duration = Duration::from_secs(60);
 
 #[derive(Clone)]

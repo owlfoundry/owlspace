@@ -34,10 +34,17 @@ use crate::daemon::runtime::{
     StopEvidence, TurnInput, TurnOutcome,
 };
 
-const REQUEST: Duration = Duration::from_secs(3);
+const REQUEST: Duration = Duration::from_secs(20);
 const RENEW: Duration = Duration::from_secs(25);
-const STOP_MARGIN: ::time::Duration = ::time::Duration::seconds(5);
-const CONTROL_WAIT: Duration = Duration::from_secs(16);
+const STEER_WAIT: Duration = Duration::from_secs(20);
+const STOP_WAIT: Duration = Duration::from_secs(20);
+// Start stopping early on a missed heartbeat, and keep a separate hard cutoff
+// for an in-flight renewal so it cannot spend the native cleanup reserve.
+const STOP_MARGIN: ::time::Duration = ::time::Duration::seconds(65);
+const CLEANUP_RESERVE: ::time::Duration = ::time::Duration::seconds(25);
+const _: () = assert!(CLEANUP_RESERVE.unsigned_abs().as_secs() > STOP_WAIT.as_secs());
+// A control may verify both claims, steer, stop, then reopen a session and wait for adoption.
+const CONTROL_WAIT: Duration = Duration::from_mins(7);
 const INPUT_BYTES: usize = 240 * 1024;
 const CHANNEL_PAGES: usize = 8;
 
@@ -51,7 +58,7 @@ pub(super) struct Live {
 
 pub(super) struct Control {
     turn: TurnInput,
-    authority: Authority,
+    confirmations: mpsc::Sender<oneshot::Sender<Option<i64>>>,
     may_interrupt: bool,
     result: oneshot::Sender<SteerResult>,
 }
@@ -171,7 +178,6 @@ pub(super) async fn legacy(context: &Context, key: AttemptKey, client: &AgentCli
     }
 }
 
-#[derive(Clone)]
 struct Authority {
     context: Arc<Context>,
     client: AgentClient,
@@ -213,9 +219,18 @@ impl Authority {
     }
 
     async fn renew(&mut self, running: bool) -> AuthorityState {
-        if !self.safe() {
-            return AuthorityState::Closed;
-        }
+        self.renew_with_reserve(running, CLEANUP_RESERVE).await
+    }
+
+    async fn renew_with_reserve(
+        &mut self,
+        running: bool,
+        reserve: ::time::Duration,
+    ) -> AuthorityState {
+        before_lease_cutoff(self.valid_until, reserve, self.renew_inner(running)).await
+    }
+
+    async fn renew_inner(&mut self, running: bool) -> AuthorityState {
         let Some(epoch) = self.context.epoch(self.key.workspace_id) else {
             return AuthorityState::Retry;
         };
@@ -268,8 +283,18 @@ impl Authority {
         }
     }
 
-    async fn confirm(&mut self) -> bool {
-        self.current() && self.renew(false).await == AuthorityState::Held && self.current()
+    async fn confirm(&mut self, reserve: ::time::Duration) -> AuthorityState {
+        if *self.context.stop.borrow() {
+            return AuthorityState::Closed;
+        }
+        match self.renew_with_reserve(false, reserve).await {
+            AuthorityState::Held if !self.current() => AuthorityState::Retry,
+            state => state,
+        }
+    }
+
+    async fn confirm_idle(&mut self) -> AuthorityState {
+        self.confirm(::time::Duration::ZERO).await
     }
 
     async fn complete(&self, outcome: DeliveryOutcome) {
@@ -305,7 +330,25 @@ impl Authority {
     }
 }
 
-#[derive(PartialEq, Eq)]
+fn lease_cutoff(valid_until: OffsetDateTime, reserve: ::time::Duration) -> Option<Instant> {
+    let remaining = Duration::try_from(valid_until - OffsetDateTime::now_utc() - reserve).ok()?;
+    (!remaining.is_zero()).then(|| Instant::now() + remaining)
+}
+
+async fn before_lease_cutoff(
+    valid_until: OffsetDateTime,
+    reserve: ::time::Duration,
+    renewal: impl Future<Output = AuthorityState>,
+) -> AuthorityState {
+    let Some(deadline) = lease_cutoff(valid_until, reserve) else {
+        return AuthorityState::Closed;
+    };
+    time::timeout_at(deadline, renewal)
+        .await
+        .unwrap_or(AuthorityState::Closed)
+}
+
+#[derive(Debug, PartialEq, Eq)]
 enum AuthorityState {
     Held,
     Retry,
@@ -463,7 +506,7 @@ impl Job {
                 Err(_) => return None,
             }
         };
-        let authority = Authority {
+        let mut authority = Authority {
             context: self.context.clone(),
             client: self.client.clone(),
             key: self.key,
@@ -476,6 +519,11 @@ impl Job {
         self.context
             .update_ledger(|ledger| ledger.set_evidence(self.key, Evidence::Claimed))
             .ok()?;
+        // No local writer has started. A recovered lease may have enough time
+        // to renew even when it is too short to start a new invocation.
+        if !authority.safe() && authority.confirm_idle().await != AuthorityState::Held {
+            return None;
+        }
         self.publish(&authority, false, false);
         if !authority.current() {
             return None;
@@ -604,7 +652,7 @@ impl Job {
             .take()
             .expect("control admission has a blocker");
         let may_interrupt = self.plan.offer.card_id.is_some();
-        if !authority.confirm().await {
+        if authority.confirm_idle().await != AuthorityState::Held {
             return ControlOutcome::Uncertain;
         }
         if blocker.control.is_closed() {
@@ -622,9 +670,10 @@ impl Job {
         let input_id = turn.input_id;
         let saved = turn.clone();
         let (reply, result) = oneshot::channel();
+        let (confirmations, mut checks) = mpsc::channel(1);
         let control = Control {
             turn,
-            authority: authority.clone(),
+            confirmations,
             may_interrupt,
             result: reply,
         };
@@ -635,11 +684,50 @@ impl Job {
             }
             Err(mpsc::error::TrySendError::Full(_)) => return ControlOutcome::Uncertain,
         }
-        match time::timeout(CONTROL_WAIT, result).await {
-            Ok(Ok(SteerResult::Incorporated(exact))) if exact == input_id => {
+        let deadline = time::sleep(CONTROL_WAIT);
+        let mut stop = self.context.stop.clone();
+        tokio::pin!(deadline, result);
+        let channel = self.plan.offer.channel_id.zip(self.plan.offer.thread_epoch);
+        let result = loop {
+            let check = tokio::select! {
+                biased;
+                _ = stop.changed() => return ControlOutcome::Uncertain,
+                () = &mut deadline => return ControlOutcome::Uncertain,
+                reply = &mut result => break reply,
+                Some(check) = checks.recv() => Some(check),
+                () = time::sleep(RENEW) => None,
+            };
+            // Only this job renews the attention lease. The work owner requests
+            // fresh authorization immediately before touching its invocation.
+            let verify = async {
+                let state = authority.confirm_idle().await;
+                let allowed = check.is_some()
+                    && state == AuthorityState::Held
+                    && match channel {
+                        Some((channel, epoch)) => authority.channel_current(channel, epoch).await,
+                        None => true,
+                    };
+                (state, allowed.then_some(authority.epoch))
+            };
+            let (state, epoch) = tokio::select! {
+                biased;
+                _ = stop.changed() => return ControlOutcome::Uncertain,
+                () = &mut deadline => return ControlOutcome::Uncertain,
+                reply = &mut result => break reply,
+                verified = verify => verified,
+            };
+            if state == AuthorityState::Closed {
+                return ControlOutcome::Uncertain;
+            }
+            if let Some(check) = check {
+                let _ = check.send(epoch);
+            }
+        };
+        match result {
+            Ok(SteerResult::Incorporated(exact)) if exact == input_id => {
                 ControlOutcome::Incorporated
             }
-            Ok(Ok(SteerResult::NotIncorporatedNoLateArrival)) => {
+            Ok(SteerResult::NotIncorporatedNoLateArrival) => {
                 self.independent(authority, saved, blocker).await
             }
             _ => ControlOutcome::Uncertain,
@@ -657,7 +745,7 @@ impl Job {
             tokio::select! {
                 _ = stop.changed() => return ControlOutcome::Uncertain,
                 () = blocker.control.closed() => break,
-                () = time::sleep(RENEW) => if authority.renew(false).await == AuthorityState::Closed { return ControlOutcome::Uncertain; },
+                () = time::sleep(RENEW) => if authority.renew_with_reserve(false, ::time::Duration::ZERO).await == AuthorityState::Closed { return ControlOutcome::Uncertain; },
             }
         }
         if self.plan.offer.purpose == DeliveryPurpose::Attention
@@ -680,12 +768,12 @@ impl Job {
                 _ = stop.changed() => return ControlOutcome::Uncertain,
                 permit = &mut acquire => {
                     self.execution = permit;
-                    if self.execution.is_none() || !authority.confirm().await { return ControlOutcome::Uncertain; }
+                    if self.execution.is_none() || authority.confirm_idle().await != AuthorityState::Held { return ControlOutcome::Uncertain; }
                     self.executing.store(true, Ordering::Release);
                     turn.resume_thread = self.resume(pinning::scope(&self.plan.offer));
                     return ControlOutcome::Turn(turn);
                 }
-                () = time::sleep(RENEW) => if authority.renew(false).await == AuthorityState::Closed { return ControlOutcome::Uncertain; },
+                () = time::sleep(RENEW) => if authority.renew_with_reserve(false, ::time::Duration::ZERO).await == AuthorityState::Closed { return ControlOutcome::Uncertain; },
             }
         }
     }
@@ -871,46 +959,80 @@ impl Job {
         work_input_id: Uuid,
         Control {
             mut turn,
-            authority: mut attention,
+            confirmations,
             may_interrupt,
-            result,
+            mut result,
         }: Control,
     ) -> Steered {
-        if !work.confirm().await
-            || !attention.current()
-            || self.context.revalidate(&self.plan, adapter).is_none()
+        if let Err(action) =
+            control_work_ready(work.confirm(CLEANUP_RESERVE), active, &result).await
         {
             let _ = result.send(SteerResult::NotIncorporatedNoLateArrival);
-            return Steered::Keep;
+            return action;
         }
-        if let (Some(channel), Some(epoch)) =
-            (self.plan.offer.channel_id, self.plan.offer.thread_epoch)
-            && !attention.channel_current(channel, epoch).await
-        {
+        let epoch = confirm_attention(&confirmations, &mut result, work.valid_until).await;
+        if !work.safe() {
+            let _ = result.send(SteerResult::NotIncorporatedNoLateArrival);
+            return stop_work(active).await;
+        }
+        let Some(epoch) = epoch.filter(|&epoch| {
+            work.current()
+                && epoch == work.epoch
+                && self.context.revalidate(&self.plan, adapter).is_some()
+                && !result.is_closed()
+        }) else {
             let _ = result.send(SteerResult::NotIncorporatedNoLateArrival);
             return Steered::Keep;
-        }
-        if !work.current() || !attention.current() {
-            let _ = result.send(SteerResult::NotIncorporatedNoLateArrival);
-            return Steered::Keep;
-        }
-        let id = turn.input_id;
-        if self
-            .context
-            .update_ledger(|ledger| ledger.set_native(attention.key, active.invocation.clone(), id))
-            .is_err()
-        {
-            let _ = result.send(SteerResult::Unknown);
-            return Steered::Keep;
-        }
-        let acted = if adapter.allows_steer() {
-            attention.stamp(&mut turn);
-            send_steer(active, &turn).await
-        } else {
-            SteerResult::NotIncorporatedNoLateArrival
         };
-        if acted != SteerResult::NotIncorporatedNoLateArrival || !may_interrupt {
-            let _ = result.send(acted);
+        let id = turn.input_id;
+        let key = AttemptKey {
+            workspace_id: work.key.workspace_id,
+            delivery_id: turn.delivery_id,
+            attempt_generation: turn.attempt_generation,
+        };
+        if !may_interrupt && !adapter.allows_steer() {
+            let _ = result.send(SteerResult::NotIncorporatedNoLateArrival);
+            return Steered::Keep;
+        }
+        match self.context.update_ledger(|ledger| {
+            if result.is_closed() {
+                return Ok(false);
+            }
+            ledger.set_native(key, active.invocation.clone(), id)?;
+            Ok(true)
+        }) {
+            Ok(true) => (),
+            Ok(false) => return Steered::Keep,
+            Err(_) => {
+                let _ = result.send(SteerResult::Unknown);
+                return Steered::Keep;
+            }
+        }
+        if result.is_closed() {
+            return Steered::Keep;
+        }
+        if adapter.allows_steer() {
+            turn.carrier_epoch = epoch;
+            let acted = send_steer(active, &turn).await;
+            if acted != SteerResult::NotIncorporatedNoLateArrival || !may_interrupt {
+                let _ = result.send(acted);
+                return if work.safe() {
+                    Steered::Keep
+                } else {
+                    stop_work(active).await
+                };
+            }
+            let epoch = confirm_attention(&confirmations, &mut result, work.valid_until).await;
+            if !work.safe() {
+                let _ = result.send(SteerResult::NotIncorporatedNoLateArrival);
+                return stop_work(active).await;
+            }
+            if epoch != Some(work.epoch) || !work.current() {
+                let _ = result.send(SteerResult::NotIncorporatedNoLateArrival);
+                return Steered::Keep;
+            }
+        }
+        if result.is_closed() {
             return Steered::Keep;
         }
         let (stopped, outcome) = request_stop(active).await;
@@ -927,10 +1049,42 @@ impl Job {
             let _ = result.send(SteerResult::Unknown);
             return Steered::Stopped(stopped, TurnOutcome::Interrupted);
         }
-        if !work.confirm().await
-            || !attention.confirm().await
+        self.restart_control(
+            adapter,
+            work,
+            adopted.as_deref(),
+            work_input_id,
+            Control {
+                turn,
+                confirmations,
+                may_interrupt,
+                result,
+            },
+        )
+        .await
+    }
+
+    async fn restart_control(
+        &self,
+        adapter: &dyn RuntimeAdapter,
+        work: &mut Authority,
+        adopted: Option<&str>,
+        work_input_id: Uuid,
+        Control {
+            mut turn,
+            confirmations,
+            mut result,
+            ..
+        }: Control,
+    ) -> Steered {
+        let stopped = StopEvidence::Quiescent;
+        if result.is_closed()
+            || work.confirm_idle().await != AuthorityState::Held
+            || confirm_attention(&confirmations, &mut result, work.valid_until).await
+                != Some(work.epoch)
             || !work.current()
             || self.context.revalidate(&self.plan, adapter).is_none()
+            || result.is_closed()
         {
             // The steer was declined and the old process is quiescent. The
             // attention owner must still prove Core closed the work claim
@@ -938,15 +1092,19 @@ impl Job {
             let _ = result.send(SteerResult::NotIncorporatedNoLateArrival);
             return Steered::Stopped(stopped, TurnOutcome::Interrupted);
         }
-        turn.resume_thread = adopted.clone();
+        turn.resume_thread = adopted.map(str::to_owned);
         if turn.resume_thread.is_some() {
             turn.input = incremental(&turn.input);
         }
         work.stamp(&mut turn);
+        let id = turn.input_id;
         let Some(invocation) = self.intent(work, work_input_id, id) else {
             let _ = result.send(SteerResult::Unknown);
             return Steered::Stopped(stopped, TurnOutcome::Interrupted);
         };
+        if result.is_closed() {
+            return Steered::Stopped(stopped, TurnOutcome::Interrupted);
+        }
         if let Ok(next) = adapter.start(PinnedTurn {
             cwd: self.plan.cwd.clone(),
             state_root: self
@@ -1034,6 +1192,42 @@ enum Steered {
     Stopped(StopEvidence, TurnOutcome),
 }
 
+async fn control_work_ready(
+    confirm: impl Future<Output = AuthorityState>,
+    active: &mut ActiveInvocation,
+    result: &oneshot::Sender<SteerResult>,
+) -> Result<(), Steered> {
+    match confirm.await {
+        AuthorityState::Closed => Err(stop_work(active).await),
+        AuthorityState::Held if !result.is_closed() => Ok(()),
+        AuthorityState::Held | AuthorityState::Retry => Err(Steered::Keep),
+    }
+}
+
+async fn stop_work(active: &mut ActiveInvocation) -> Steered {
+    let (stop, outcome) = request_stop(active).await;
+    Steered::Stopped(stop, outcome)
+}
+
+async fn confirm_attention(
+    confirmations: &mpsc::Sender<oneshot::Sender<Option<i64>>>,
+    result: &mut oneshot::Sender<SteerResult>,
+    work_valid_until: OffsetDateTime,
+) -> Option<i64> {
+    let deadline = lease_cutoff(work_valid_until, CLEANUP_RESERVE)?;
+    if result.is_closed() {
+        return None;
+    }
+    let (send, receive) = oneshot::channel();
+    confirmations.try_send(send).ok()?;
+    tokio::select! {
+        biased;
+        () = result.closed() => None,
+        () = time::sleep_until(deadline) => None,
+        confirmed = receive => confirmed.ok().flatten(),
+    }
+}
+
 async fn send_steer(active: &ActiveInvocation, turn: &TurnInput) -> SteerResult {
     let (reply, acted) = oneshot::channel();
     let steer = TurnInput {
@@ -1047,7 +1241,7 @@ async fn send_steer(active: &ActiveInvocation, turn: &TurnInput) -> SteerResult 
     {
         return SteerResult::Unknown;
     }
-    time::timeout(Duration::from_secs(5), acted)
+    time::timeout(STEER_WAIT, acted)
         .await
         .ok()
         .and_then(Result::ok)
@@ -1058,7 +1252,7 @@ async fn request_stop(active: &mut ActiveInvocation) -> (StopEvidence, TurnOutco
     // A result may have arrived while the control request was being sent. The
     // I/O owner has a single Finished event for either path, with stop proof.
     let _ = active.commands.try_send(Command::Stop(None));
-    time::timeout(Duration::from_secs(4), async {
+    time::timeout(STOP_WAIT, async {
         while let Some(event) = active.events.recv().await {
             if let Event::Finished { stop, outcome } = event {
                 return (stop, outcome);
@@ -1138,4 +1332,122 @@ fn incremental(input: &Value) -> Value {
 
 fn bounded(input: Value) -> Option<Value> {
     (serde_json::to_vec(&input).ok()?.len() <= INPUT_BYTES).then_some(input)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn renewal_chain_leaves_the_cleanup_reserve_intact() {
+        let start = Instant::now();
+        let valid_until = OffsetDateTime::now_utc() + ::time::Duration::seconds(66);
+        let result = before_lease_cutoff(valid_until, CLEANUP_RESERVE, async {
+            for _ in 0..3 {
+                time::sleep(REQUEST).await;
+            }
+            AuthorityState::Held
+        })
+        .await;
+        assert_eq!(result, AuthorityState::Closed);
+        assert!(start.elapsed() >= Duration::from_secs(40));
+        assert!(start.elapsed() < Duration::from_secs(42));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn recovery_can_renew_a_short_lease_before_starting_a_writer() {
+        let valid_until = OffsetDateTime::now_utc() + ::time::Duration::seconds(10);
+        assert!(lease_cutoff(valid_until, CLEANUP_RESERVE).is_none());
+        let result = before_lease_cutoff(valid_until, ::time::Duration::ZERO, async {
+            time::sleep(Duration::from_secs(1)).await;
+            AuthorityState::Held
+        })
+        .await;
+        assert_eq!(result, AuthorityState::Held);
+    }
+
+    fn runtime() -> (
+        ActiveInvocation,
+        mpsc::Receiver<Command>,
+        mpsc::Sender<Event>,
+    ) {
+        let (commands, sent) = mpsc::channel(1);
+        let (finished, events) = mpsc::channel(1);
+        let active = ActiveInvocation {
+            invocation: InvocationRef { id: Uuid::new_v4() },
+            commands,
+            events,
+        };
+        (active, sent, finished)
+    }
+
+    #[tokio::test]
+    async fn revoked_attention_cannot_touch_work_after_a_slow_work_confirmation() {
+        let (mut active, mut sent, _finished) = runtime();
+        let (result, caller) = oneshot::channel();
+        let (entered, checking) = oneshot::channel();
+        let (resume, delayed) = oneshot::channel();
+        let confirm = async {
+            entered.send(()).unwrap();
+            delayed.await.unwrap();
+            AuthorityState::Held
+        };
+        let revoke = async {
+            checking.await.unwrap();
+            drop(caller); // The attention owner observed revocation while work was confirming.
+            resume.send(()).unwrap();
+        };
+        let (outcome, ()) = tokio::join!(control_work_ready(confirm, &mut active, &result), revoke);
+        assert!(matches!(outcome, Err(Steered::Keep)));
+        assert!(matches!(
+            sent.try_recv(),
+            Err(mpsc::error::TryRecvError::Empty)
+        ));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn closed_work_confirmation_stops_the_invocation_without_waiting_for_a_tick() {
+        let (mut active, mut sent, finished) = runtime();
+        let (result, _caller) = oneshot::channel();
+        let owned_invocation = async {
+            assert!(matches!(sent.recv().await, Some(Command::Stop(None))));
+            finished
+                .send(Event::Finished {
+                    outcome: TurnOutcome::Interrupted,
+                    stop: StopEvidence::Quiescent,
+                })
+                .await
+                .unwrap();
+        };
+        let start = Instant::now();
+        let (outcome, ()) = tokio::join!(
+            control_work_ready(async { AuthorityState::Closed }, &mut active, &result),
+            owned_invocation
+        );
+        assert!(matches!(
+            outcome,
+            Err(Steered::Stopped(
+                StopEvidence::Quiescent,
+                TurnOutcome::Interrupted
+            ))
+        ));
+        assert_eq!(start.elapsed(), Duration::ZERO);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn cancelling_attention_ignores_an_inflight_confirmation() {
+        let (mut result, caller) = oneshot::channel();
+        let (confirmations, mut checks) = mpsc::channel(1);
+        let cancellation = async {
+            let check: oneshot::Sender<Option<i64>> = checks.recv().await.unwrap();
+            drop(caller);
+            let _ = check.send(Some(7));
+        };
+        let until = OffsetDateTime::now_utc() + ::time::Duration::minutes(5);
+        let (epoch, ()) = tokio::join!(
+            confirm_attention(&confirmations, &mut result, until),
+            cancellation
+        );
+        assert_eq!(epoch, None);
+    }
 }

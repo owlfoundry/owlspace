@@ -9,10 +9,9 @@ use tokio::{process::Command, time};
 use uuid::Uuid;
 
 use super::{
-    ActiveInvocation, PinnedTurn, StopEvidence, TurnOutcome,
+    ActiveInvocation, FIRST_ACTIVITY_TIMEOUT, PinnedTurn, StopEvidence, TurnOutcome,
     fetch::FetchNotice,
     native::{Driver, intervention, owlspace_key, tool_search_path},
-    stdio::START,
 };
 
 pub(super) fn start(
@@ -31,7 +30,7 @@ pub(super) fn start(
     let mut pty = OwnedPty::open(args, &turn.cwd, turn.state_root.as_deref())?;
     tokio::spawn(async move {
         let mut started = false;
-        let start = time::sleep(START);
+        let start = time::sleep(FIRST_ACTIVITY_TIMEOUT);
         tokio::pin!(start, fetched);
         let outcome = loop {
             tokio::select! {
@@ -177,7 +176,7 @@ impl OwnedPty {
         let _ = kill_process_group(self.group, Signal::TERM);
         time::sleep(Duration::from_millis(150)).await;
         let _ = kill_process_group(self.group, Signal::KILL);
-        let stopped = time::timeout(Duration::from_millis(1200), async {
+        let stopped = time::timeout(Duration::from_secs(5), async {
             loop {
                 if !self.reaped {
                     self.reaped = self
@@ -198,7 +197,7 @@ impl OwnedPty {
             drained
         } else {
             matches!(
-                time::timeout(Duration::from_millis(600), &mut self.terminal.drain).await,
+                time::timeout(Duration::from_secs(2), &mut self.terminal.drain).await,
                 Ok(Ok(Ok(())))
             )
         };

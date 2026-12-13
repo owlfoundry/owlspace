@@ -1,4 +1,4 @@
-use std::{io, path::Path, time::Duration};
+use std::{io, path::Path};
 
 use serde_json::{Value, json};
 use tokio::{
@@ -8,11 +8,12 @@ use tokio::{
 use uuid::Uuid;
 
 use super::{
-    ActiveInvocation, Command, InvocationRef, PinnedTurn, RuntimeAdapter, SteerResult, TurnInput,
-    TurnOutcome,
+    ActiveInvocation, Command, FIRST_ACTIVITY_TIMEOUT, InvocationRef, PinnedTurn, RuntimeAdapter,
+    STEER_TIMEOUT, SteerResult, TurnInput, TurnOutcome,
     native::{Driver, Launch, STOP_GRACE, explicit, intervention, invalid, required_str},
     rpc::{Rpc, result, server_request},
-    stdio::{START, Stdio},
+    setup_timeout,
+    stdio::Stdio,
 };
 
 pub(super) struct Codex(pub Launch);
@@ -86,7 +87,7 @@ async fn own(
 ) {
     let setup = tokio::select! {
         () = driver.stop() => None,
-        result = time::timeout(START, setup(&mut rpc, &turn)) => Some(result),
+        result = time::timeout(setup_timeout(turn.input.resume_thread.is_some()), setup(&mut rpc, &turn)) => Some(result),
     };
     let outcome = match setup {
         Some(Ok(Ok(thread))) => run(&mut rpc, &turn, &mut driver, &thread, model, effort)
@@ -151,7 +152,7 @@ async fn run(
     let mut completed = None::<(String, TurnOutcome)>;
     let mut running = false;
     let mut pending = None::<Pending>;
-    let deadline = time::sleep(START);
+    let deadline = time::sleep(FIRST_ACTIVITY_TIMEOUT);
     tokio::pin!(deadline);
     let outcome = loop {
         let ack_deadline = pending.as_ref().map(|p| p.deadline);
@@ -160,7 +161,7 @@ async fn run(
                 Some(Command::Steer(turn, reply)) => {
                     if let Some(native) = native.as_ref().filter(|_| running && pending.is_none()) {
                         match rpc.request("turn/steer", json!({"threadId":thread,"expectedTurnId":native,"clientUserMessageId":turn.input_id,"input":input(&turn)})).await {
-                            Ok(request) => pending = Some(Pending { input: turn.input_id, request, reply, deadline: Instant::now() + Duration::from_secs(2) }),
+                            Ok(request) => pending = Some(Pending { input: turn.input_id, request, reply, deadline: Instant::now() + STEER_TIMEOUT }),
                             Err(error) => { let _ = reply.send(SteerResult::Unknown); return Err(error); }
                         }
                     } else {

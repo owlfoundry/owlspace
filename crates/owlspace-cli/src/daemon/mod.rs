@@ -39,7 +39,7 @@ pub fn pty_helper(args: Vec<std::ffi::OsString>) -> io::Result<()> {
     runtime::pty_helper(args)
 }
 
-const DRAIN_WINDOW: Duration = Duration::from_secs(3);
+const DRAIN_WINDOW: Duration = Duration::from_secs(10);
 const MAX_CONNECTIONS: usize = 16;
 
 #[derive(Debug, thiserror::Error)]
@@ -173,7 +173,7 @@ impl Supervisor {
         };
         let mut present = BTreeSet::new();
         let mut outcomes = Vec::new();
-        let revalidation_deadline = Instant::now() + Duration::from_secs(2);
+        let revalidation_deadline = Instant::now() + Duration::from_secs(10);
         for alias in candidates {
             let key = alias.as_str().to_owned();
             match Prepared::load(&self.home, &alias, &roots, inventory.clone()) {

@@ -1579,14 +1579,14 @@ async fn dm_retry_inherits_claim_after_executor_failure_and_an_unclaimed_retry()
     .await["delivery_id"]);
 
     sqlx::query(
-        "UPDATE deliveries SET reserved_at=clock_timestamp()-interval '7 minutes' WHERE id=$1",
+        "UPDATE deliveries SET reserved_at=clock_timestamp()-interval '17 minutes' WHERE id=$1",
     )
     .bind(parent)
     .execute(&f.pool)
     .await
     .unwrap();
     sqlx::query(
-        "UPDATE deliveries SET reserved_at=clock_timestamp()-interval '6 minutes' WHERE id=$1",
+        "UPDATE deliveries SET reserved_at=clock_timestamp()-interval '16 minutes' WHERE id=$1",
     )
     .bind(child)
     .execute(&f.pool)
