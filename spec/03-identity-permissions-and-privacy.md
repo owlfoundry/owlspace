@@ -92,6 +92,14 @@ Store high-entropy Machine and Agent credentials as hashed verifiers with lookup
 
 Explicit revocation advances `credential_version`, fences old operations, and enqueues kicks for affected WS carriers. Detaching a Workspace removes dispatch authority and durably kicks its carrier. Local harnesses use the OS user's permissions; Core enforces RBAC and credential scope. Keep credentials out of URLs, logs, browser storage, and events.
 
+### Cloud managed service credentials
+
+A [BYO cloud connection](07-daemon-and-agent-integrations.md#byo-cloud-managed-agent-services) owns one Organization `managed_service` Machine and can attach it to multiple Workspaces. Use standard `Group -> Machine` dispatch grants for each attachment. Organization owners or admins manage the connection. The Machine owner needs current Workspace write access and fresh step-up to register, bind, or rebind a BYO Agent on that Machine. The carrierless Machine has no Machine WS credential.
+
+The [dedicated Browser registration route](09-http-ws-cli-and-mcp-contracts.md#cloud-managed-agent-apis) creates an unbound Workspace Agent and reveals its standard, revocable `owls_agent_...` credential once so the Machine owner can configure OwlSpace Remote MCP on the provider. Binding and rebinding retain the current credential; neither operation issues or restores a credential. Current Workspace grants and the Agent owner's ceiling govern tool calls. Disconnecting the connection revokes all its Agent Credentials; unbinding revokes the affected Agent Credential and fences its deliveries.
+
+Encrypt provider API keys and webhook signing secrets at rest with scoped AEAD bound to the Organization, Machine, provider, and secret purpose. Keep the deployment master key outside PostgreSQL. Re-enter the provider key when `base_url` or the provider origin changes; never forward a stored key to the new origin. Keep both outbound provider secrets and inbound Agent Credentials out of logs, catalog data, and Browser storage.
+
 ### Channel and DM authority
 
 Channels reuse `WorkspaceAction` and `DispatchAction`. Channel roles narrow participation within Workspace authority; they cannot bypass a Workspace grant, a `viewer` ceiling, or an Agent's owner ceiling.

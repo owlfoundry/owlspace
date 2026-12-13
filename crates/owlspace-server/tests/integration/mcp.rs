@@ -35,6 +35,9 @@ use crate::common::{
     auth::{BROWSER, Browser, call, expect, registration, secret, session},
 };
 
+#[path = "mcp_writes.rs"]
+mod writes;
+
 const PATH: &str = "/api/mcp";
 const HOST: &str = "localhost:8080";
 const PRIMARY: &str = "2026-07-28";

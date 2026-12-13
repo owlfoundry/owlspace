@@ -148,6 +148,7 @@ pub struct Completion {
 #[derive(Clone, Copy)]
 pub(super) enum Executor<'a> {
     Agent(&'a str),
+    McpNotifier(&'a str),
     Managed { agent: Uuid, machine: Uuid },
 }
 
@@ -752,13 +753,26 @@ impl Dispatch {
             .await?
             .ok_or(DeliveryError::NotFound)?;
         match caller {
-            Executor::Agent(bearer) => {
+            Executor::Agent(bearer) | Executor::McpNotifier(bearer) => {
                 match self
                     .auth
                     .agent_identity(&mut tx, bearer, k.scope, WorkspaceAction::Read)
                     .await
                 {
-                    Ok(a) if a.agent_id == d.target_agent_id && a.machine_id == d.machine_id => (),
+                    Ok(a) if a.agent_id == d.target_agent_id && a.machine_id == d.machine_id => {
+                        if matches!(caller, Executor::McpNotifier(_)) && d.offer_epoch.is_none() {
+                            self.auth
+                                .authority()
+                                .authorizer()
+                                .agent_owner(
+                                    &mut tx,
+                                    k.scope,
+                                    a.owner_account_id,
+                                    WorkspaceAction::Write,
+                                )
+                                .await?;
+                        }
+                    }
                     Ok(_)
                     | Err(AuthError::Unauthorized | AuthError::Authority(AuthorityError::Denied)) =>
                     {
@@ -976,10 +990,26 @@ async fn execution_carrier(
 ) -> Result<()> {
     match (caller, epoch) {
         (Executor::Managed { .. }, None) if !d.local() && d.offer_epoch.is_none() => Ok(()),
-        (Executor::Agent(_), Some(epoch))
-            if store::carrier_for_commit(tx, k.scope, d.machine_id)
-                .await?
-                .is_some_and(|c| c.epoch == epoch) =>
+        (Executor::McpNotifier(_), None)
+            if !d.local()
+                && d.offer_epoch.is_none()
+                && d.task_carrier_epoch.is_none()
+                && sqlx::query_scalar::<_, bool>(
+                    "SELECT EXISTS (SELECT 1 FROM machines
+                     WHERE (organization_id,id)=($1,$2) AND kind='managed_service')",
+                )
+                .bind(k.scope.organization_id)
+                .bind(d.machine_id)
+                .fetch_one(&mut **tx)
+                .await? =>
+        {
+            Ok(())
+        }
+        (Executor::Agent(_) | Executor::McpNotifier(_), Some(epoch))
+            if (!matches!(caller, Executor::McpNotifier(_)) || d.offer_epoch.is_some())
+                && store::carrier_for_commit(tx, k.scope, d.machine_id)
+                    .await?
+                    .is_some_and(|c| c.epoch == epoch) =>
         {
             Ok(())
         }
@@ -993,11 +1023,16 @@ pub(crate) enum RunAnchor {
     Trigger(Uuid),
 }
 
+pub(crate) enum RunNotifier<'a> {
+    Machine(&'a str),
+    Mcp(&'a str),
+}
+
 impl Dispatch {
     pub(crate) async fn notify_agent_run(
         &self,
         scope: WorkspaceScope,
-        bearer: &str,
+        notifier: RunNotifier<'_>,
         run: RunAnchor,
         fence: owlspace_types::kanban::NotifyFence,
         input: kanban::Notify<'_>,
@@ -1014,7 +1049,10 @@ impl Dispatch {
             .fetch_optional(&mut *tx).await?.ok_or(DeliveryError::NotFound)?;
         tx.commit().await?;
         self.notify_run(
-            Executor::Agent(bearer),
+            match notifier {
+                RunNotifier::Machine(bearer) => Executor::Agent(bearer),
+                RunNotifier::Mcp(bearer) => Executor::McpNotifier(bearer),
+            },
             ClaimFence {
                 attempt: AttemptFence {
                     workspace: scope,

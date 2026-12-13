@@ -50,6 +50,7 @@ pub(super) struct Delivery {
     pub claim_by: Option<OffsetDateTime>,
     pub claim_generation: Option<Uuid>,
     pub lease_until: Option<OffsetDateTime>,
+    pub task_carrier_epoch: Option<i64>,
     pub work_claim_id: Option<Uuid>,
     pub claimed_from_seq: Option<i64>,
     pub claimed_to_seq: Option<i64>,

@@ -13,9 +13,9 @@ The [local enrollment contract](cli/profiles-and-daemon.md#enrollment-and-repair
 | Machine kind      | Runtime boundary                                                                                                       |
 | ----------------- | ---------------------------------------------------------------------------------------------------------------------- |
 | `local_daemon`    | `owlspace daemon` on a user-controlled machine with local runtime adapters                                             |
-| `managed_service` | External or wrapper-hosted service runtime (such as a user-connected Agent Foundation service) using the same contract |
+| `managed_service` | User-connected cloud service, wrapper-hosted runtime, or external Gateway-connected service using Core delivery fences |
 
-A `managed_service` can connect externally over Gateway WS or be delivered to by a wrapper through [`ManagedAgentExecutor`](10-pwa-ui-operations-and-tech-stack.md#extension-seams). Every Agent remains a standard Workspace principal scoped to one Workspace attached to its parent Machine. Registration records each Agent's supported delivery purposes on `agents`: `work`, `attention`, and `automation`. Core checks the target's registered support for the delivery purpose at reservation and claim on both Machine kinds. Standard `local_daemon` Agents support all three by default. For each attached Workspace, a Machine declares its registered Agents and available runtimes, one preferred `default_agent_id` in that Workspace, and Markdown scheduling `instructions`. Operators choose a registered Agent explicitly or fall back to that Workspace default, since [dispatch grants](03-identity-permissions-and-privacy.md) authorize the Machine within that Workspace.
+A `managed_service` uses either an external Gateway WS carrier or the exclusive [`ManagedAgentExecutor`](10-pwa-ui-operations-and-tech-stack.md#extension-seams) route registered for its Machine. Every Agent remains a standard Workspace principal scoped to one Workspace attached to its parent Machine. Registration records each Agent's supported delivery purposes on `agents`: `work`, `attention`, and `automation`. Core checks the target's registered support for the delivery purpose at reservation and claim on both Machine kinds. Standard `local_daemon` Agents support all three by default. For each attached Workspace, a Machine declares its registered Agents and available runtimes, one preferred `default_agent_id` in that Workspace, and Markdown scheduling `instructions`. Operators choose a registered Agent explicitly or fall back to that Workspace default, since [dispatch grants](03-identity-permissions-and-privacy.md) authorize the Machine within that Workspace.
 
 A BYOA Flow or coordinator is a standard Agent. Teams guide it with permissions and Markdown `instructions`; it can claim work when registered for `work` and granted that permission. A managed coordinator such as Cloud Flow can register only `automation` and `attention`.
 
@@ -79,5 +79,47 @@ The binary embeds a canonical thin `SKILL.md` from `skills/`, describing OwlSpac
 ### Per-agent hooks
 
 Where an adapter uses hooks, they deliver input to the bound runtime and report scoped invocation observations. Reconcile an unclosed lease on terminal exit under its current fence. An adapter-managed interruption leaves settlement to the adapter. Hooks cannot invent a business outcome or interrupt an unconfigured human session. Follow the [Agent credential contract](cli/runtime-adapters.md#agent-identity).
+
+## BYO cloud managed Agent services
+
+OwlSpace and the provider are independent services. The provider owns Agent authoring, execution, provider resources, and billing. OwlSpace owns coordination and connects to the user's existing provider account; the OSS connection provisions no provider tenants, billing, or AI credits.
+
+One connection creates one [carrierless Machine](03-identity-permissions-and-privacy.md#cloud-managed-service-credentials). The Machine owner [registers an unbound Workspace Agent](09-http-ws-cli-and-mcp-contracts.md#cloud-managed-agent-apis) and configures provider-side Remote MCP with its one-time Agent Credential and MCP URL. The owner then selects **Refresh** to update the read-only catalog and saves and verifies a typed binding to an existing remote Agent. Providers own Agents, prompts, skills, models, environments, connections, and vaults. OwlSpace reads catalog metadata and applies selected references and lightweight runtime overrides; it does not edit or synchronize provider configuration.
+
+An unbound Agent cannot receive deliveries. Binding verification checks the selected Agent and required runtime references against the connection catalog and verifies that the remote Agent can authenticate to OwlSpace Remote MCP as the registered principal. A verified binding supports `work`, `attention`, and `automation` on each provider, subject to the current dispatch and data grants. Refresh updates the selectable catalog, not saved bindings or active invocations. Binding changes advance `binding_revision`; they do not rewrite existing provider contexts.
+
+### Provider bindings
+
+| Provider            | Connection                                                                                            | Read-only discovery                                                                                                                                       |
+| ------------------- | ----------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `a13n_service`      | User-supplied HTTP(S) `base_url` and Workspace Bearer API key (`a13n_...`)                            | Agents and revisions, Environment instances, Environment Templates, Browsers, Memories, and MCP Connections                                               |
+| `anthropic_managed` | Anthropic API key, optional `anthropic-workspace-id`, and `anthropic-beta: managed-agents-2026-04-01` | Agents and versions, Environments (`cloud` or `self_hosted`) with a read-only networking and package summary where applicable, and Vaults                 |
+| `openai_agents`     | OpenAI project API key and `OpenAI-Beta: agents=v1`                                                   | Saved Agents (display `name` when present, otherwise `id`), Environment Templates, and Vaults. This connector uses the Agents API, not the Responses API. |
+
+All bindings select `remote_agent_id` and have an `auto_approve` boolean (default `true`). Provider-specific binding fields are:
+
+- **A13N Service:** Optional `revision_id`; `environment` selects `agent_default`, `thread_instance(environment_id)`, `run_existing(environment_id)`, `run_fresh(template_id)`, or `run_none`. A thread instance is a primary mount on the remote Thread; per-run modes override only that primary mount for the invocation. The binding can include `extra_environment_mounts`, ordered `browser_ids`, and `memory_mounts`. MCP Connections remain provider-authored.
+- **Claude Managed Agents:** Optional `version`, required `environment_id`, `vault_ids`, and optional session `resources` referencing GitHub repositories, files, or memory stores.
+- **OpenAI Agents API:** Optional `environment`, either `template` with `environment_template_id` and an optional lightweight override, or `self_hosted`; omission uses the provider default. The binding can include `vault_ids`.
+
+### Durable delivery and reconciliation
+
+The managed executor's `deliver()` persists a delivery intent and records transport acceptance through `receipt()`. It performs no remote HTTP. A `DueJobHook` claims and drives the durable intent: submit, reconcile provider observations, handle approvals, renew the Core heartbeat lease, and settle the fenced delivery. Heartbeat leases bound time without renewal; OwlSpace imposes no fixed total run duration. A provider receipt or generic idle state is not completion. Reconcile the specific submitted turn, entry, or run to a confirmed outcome, and resolve uncertain submissions before retrying them.
+
+Provider HTTP runs outside Core transactions. Reconcile using durable provider identifiers and recheck the attempt, lease, and binding fences before committing results or offering new input. Core records `stop_requested_at` atomically with cancellation, reassignment, revocation, or epoch reset that supersedes a live managed invocation. The due job drives the provider stop operation and reconciles its outcome; cancellation cannot undo remote effects. Polling via `observe` is the reliable baseline. [Verified webhooks](09-http-ws-cli-and-mcp-contracts.md#cloud-agent-webhook-ingress) wake immediate reconciliation without acting as completion authority.
+
+Context reuse is limited to an exact key: Card `(workspace_id, card_id, agent_id, machine_id, binding_revision)`, Channel or DM `(workspace_id, channel_id, agent_id, thread_epoch, machine_id, binding_revision)`, and Automation (one context per run). Respect the [Card handoff](#card-thread-binding-and-active-updates) and [Channel/DM ordering](#channel-and-dm-turns) rules when adapting provider-specific steer and stop behavior. Automation input includes the run anchor and current claim fence for [`agent_notify`](09-http-ws-cli-and-mcp-contracts.md#tools-resources-and-prompts); the provider's Remote MCP configuration supplies the Agent Credential.
+
+### Unattended approvals
+
+With `auto_approve = true`, the due job automatically answers actionable tool or MCP approval requests for that invocation:
+
+| Provider signal                                       | Approval response                                                                                                                                     |
+| ----------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A13N `waiting` with approval pending                  | `POST /runs/{id}/resume` with the complete `approvals` map and an empty `calls` map; track the returned successor Run ID after the sealed waiting Run |
+| Anthropic `requires_action` for `tool_confirmation`   | `user.tool_confirmation`                                                                                                                              |
+| OpenAI `required_actions` with `mcp_approval_request` | `agent.session.input.mcp_approval_request_result` with `decision: "approve"`                                                                          |
+
+Approval does not confer additional OwlSpace authority. With `auto_approve = false`, an approval pause settles as requiring intervention rather than waiting indefinitely. Unresolvable client-tool calls (such as a required `custom_tool_result`), missing client calls, and `budget_reached` settle as intervention or failure; the executor does not fabricate tool results.
 
 Next: [storage and migrations](08-storage-and-migrations.md).
