@@ -26,7 +26,7 @@ impl AuthService {
     ) -> Result<()> {
         // Exact paths are opaque OS-local routing metadata. Duplicate names are legitimate;
         // a path can occur only once and must not be normalized to a different local path.
-        if input.directories.len() > 64 {
+        if input.directories.len() > 2048 {
             return Err(AuthError::Invalid);
         }
         let mut names = Vec::with_capacity(input.directories.len());

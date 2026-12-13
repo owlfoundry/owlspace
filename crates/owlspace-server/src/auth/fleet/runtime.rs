@@ -167,11 +167,11 @@ impl AuthService {
 }
 
 fn normalize_report(input: &mut ReportRuntimeState) -> Result<()> {
-    if input.harnesses.len() > 32 || input.agents.len() > 256 {
+    if input.harnesses.len() > 1024 || input.agents.len() > 2048 {
         return Err(AuthError::Invalid);
     }
     for harness in &mut input.harnesses {
-        if harness.available_channels.len() > 16 {
+        if harness.available_channels.len() > 64 {
             return Err(AuthError::Invalid);
         }
         normalize_identifier(&mut harness.harness, 64, b"")?;
@@ -212,7 +212,7 @@ fn normalize_config(config: &mut AgentRuntimeConfig) -> Result<()> {
     }
     if config
         .max_concurrent_turns
-        .is_some_and(|turns| !(1..=64).contains(&turns))
+        .is_some_and(|turns| !(1..=256).contains(&turns))
     {
         return Err(AuthError::Invalid);
     }

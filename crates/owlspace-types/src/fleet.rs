@@ -42,7 +42,7 @@ pub enum AgentPresence {
 pub struct EnrollmentRequest {
     pub kind: MachineKind,
     #[serde(default)]
-    #[schema(max_items = 64)]
+    #[schema(max_items = 1024)]
     pub workspace_ids: Vec<Uuid>,
     pub recovery_machine_id: Option<Uuid>,
 }
@@ -168,7 +168,7 @@ pub struct AgentRuntimeConfig {
     pub model: Option<String>,
     #[schema(min_length = 1, max_length = 32)]
     pub reasoning_effort: Option<String>,
-    #[schema(minimum = 1, maximum = 64)]
+    #[schema(minimum = 1, maximum = 256)]
     pub max_concurrent_turns: Option<u32>,
 }
 
@@ -177,7 +177,7 @@ pub struct AgentRuntimeConfig {
 pub struct DetectedHarness {
     #[schema(min_length = 1, max_length = 64)]
     pub harness: String,
-    #[schema(max_items = 16)]
+    #[schema(max_items = 64)]
     pub available_channels: Vec<String>,
     #[schema(min_length = 1, max_length = 128)]
     pub version: Option<String>,
@@ -185,7 +185,7 @@ pub struct DetectedHarness {
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, ToSchema)]
 pub struct ObservedMachineRuntimeCapabilities {
-    #[schema(max_items = 32)]
+    #[schema(max_items = 1024)]
     pub harnesses: Vec<DetectedHarness>,
     #[schema(value_type = String, format = DateTime)]
     pub reported_at: String,
@@ -207,9 +207,9 @@ pub struct SetAgentRuntimeConfig(pub Option<AgentRuntimeConfig>);
 #[derive(Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ReportRuntimeState {
-    #[schema(max_items = 32)]
+    #[schema(max_items = 1024)]
     pub harnesses: Vec<DetectedHarness>,
-    #[schema(max_items = 256)]
+    #[schema(max_items = 2048)]
     pub agents: Vec<ReportAgentRuntimeState>,
 }
 
@@ -234,7 +234,7 @@ pub struct ProjectDirectory {
 #[derive(Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ProjectDirectories {
-    #[schema(max_items = 64)]
+    #[schema(max_items = 2048)]
     pub directories: Vec<ProjectDirectory>,
 }
 
