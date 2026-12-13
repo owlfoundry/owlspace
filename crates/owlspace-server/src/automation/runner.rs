@@ -175,6 +175,7 @@ struct Target {
     machine_id: Uuid,
     owner_account_id: Uuid,
     managed: bool,
+    byo: bool,
     agent_credential_version: i64,
     machine_credential_version: i64,
     binding_version: i64,
@@ -187,7 +188,8 @@ async fn targets(
 ) -> Result<Vec<Target>> {
     Ok(sqlx::query_as("SELECT a.id, a.machine_id, a.owner_account_id, m.kind = 'managed_service' AS managed,
             a.credential_version AS agent_credential_version, m.credential_version AS machine_credential_version,
-            m.binding_version
+            m.binding_version, EXISTS (SELECT 1 FROM cloud_service_connections c
+                WHERE (c.organization_id,c.machine_id)=(m.organization_id,m.id)) AS byo
         FROM unnest($3::uuid[]) WITH ORDINALITY wanted(id, position)
         JOIN agents a ON (a.organization_id, a.workspace_id, a.id) = ($1, $2, wanted.id)
         JOIN machines m ON (m.organization_id, m.id) = (a.organization_id, a.machine_id)
@@ -263,9 +265,8 @@ fn managed_executor(
     target: Target,
 ) -> Option<&dyn crate::dispatch::ManagedAgentExecutor> {
     dispatch
-        .managed
-        .as_deref()
-        .filter(|executor| target.managed && executor.handles_machine(scope, target.machine_id))
+        .auth
+        .executor_for(scope, target.machine_id, target.managed, target.byo)
 }
 
 enum Probe {
@@ -359,7 +360,7 @@ async fn choose(
                 }
                 _ => return Ok(Decision::Defer),
             }
-        } else if admission::carrier_available(tx, scope, target.machine_id).await? {
+        } else if !target.byo && admission::carrier_available(tx, scope, target.machine_id).await? {
             return Ok(Decision::Selected(target, false));
         }
     }

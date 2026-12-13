@@ -280,7 +280,7 @@ impl DispatchObserver {
         }
         if matches!(delta.change, Change::Reset | Change::Channel) {
             guard::clear_disabled(tx, scope, None, Some(channel.id)).await?;
-            supersede_channel(tx, scope, channel, &mut effects).await?;
+            supersede_channel(tx, scope, channel, delta.authorizer, &mut effects).await?;
         }
         let actor = match delta.actor {
             Participant::Human(account) => Initiator::Human {
@@ -457,20 +457,21 @@ async fn supersede_card_changes(
             && e.payload["to_category"] != "active"
     });
     let settled = if let Some(agent) = completed_by_agent {
-        let result = sqlx::query(
+        let stopped = sqlx::query_scalar(
             "UPDATE deliveries SET state='succeeded',outcome='succeeded',reason='workflow_completed',retry_at=NULL,claim_by=NULL,
             attempt_lease_until=NULL,lease_until=NULL,task_status='succeeded',task_observed_at=clock_timestamp(),
             status_dirty_generation=status_dirty_generation+(card_id IS NOT NULL)::int,status_dirty_at=clock_timestamp(),updated_at=clock_timestamp()
             WHERE (organization_id,workspace_id,card_id,target_agent_id)=($1,$2,$3,$4)
-            AND purpose='work' AND state='claimed' AND lease_until>clock_timestamp()",
+            AND purpose='work' AND state='claimed' AND lease_until>clock_timestamp() RETURNING id",
         )
         .bind(changes.scope.organization_id)
         .bind(changes.scope.workspace_id)
         .bind(id)
         .bind(agent)
-        .execute(&mut **tx)
+        .fetch_all(&mut **tx)
         .await?;
-        result.rows_affected() > 0
+        crate::cloud_agents::stop_deliveries(tx, changes.scope, &stopped).await?;
+        !stopped.is_empty()
     } else {
         false
     };
@@ -488,18 +489,19 @@ async fn supersede_card(
     card: &CardAnchor,
     exited_active: bool,
 ) -> Result<bool, sqlx::Error> {
-    let result=sqlx::query("UPDATE deliveries SET state='superseded',reason=CASE WHEN board_id<>$5 AND NOT $4 THEN 'anchor_route_changed' ELSE 'card_changed' END,retry_at=NULL,claim_by=NULL,
+    let stopped=sqlx::query_scalar("UPDATE deliveries SET state='superseded',reason=CASE WHEN board_id<>$5 AND NOT $4 THEN 'anchor_route_changed' ELSE 'card_changed' END,retry_at=NULL,claim_by=NULL,
         attempt_lease_until=NULL,lease_until=NULL,task_status='superseded',task_observed_at=clock_timestamp(),
         status_dirty_generation=status_dirty_generation+(card_id IS NOT NULL)::int,status_dirty_at=clock_timestamp(),updated_at=clock_timestamp()
         WHERE (organization_id,workspace_id,card_id)=($1,$2,$3) AND state IN ('pending','offered','receipted','claimed','parked')
         AND ((purpose='automation' AND $4 AND state<>'claimed') OR (purpose<>'automation' AND ($4 OR board_id<>$5)) OR (purpose='work' AND ($6 OR eligibility_generation<>$7 OR target_agent_id IS DISTINCT FROM $8
             OR (state='claimed' AND $9<>'active') OR (state<>'claimed' AND NOT $10)))
-            OR (input_kind='ambient' AND (target_agent_id IS DISTINCT FROM $8 OR (state<>'claimed' AND $9 NOT IN ('active','review')))))")
+            OR (input_kind='ambient' AND (target_agent_id IS DISTINCT FROM $8 OR (state<>'claimed' AND $9 NOT IN ('active','review'))))) RETURNING id")
         .bind(scope.organization_id).bind(scope.workspace_id).bind(id).bind(card.archived).bind(card.board_id)
         .bind(exited_active).bind(card.eligibility_generation).bind(card.execution_agent_id).bind(&card.category).bind(card.ready)
-        .execute(&mut **tx).await?;
-    let changed = result.rows_affected() > 0;
+        .fetch_all(&mut **tx).await?;
+    let changed = !stopped.is_empty();
     if changed {
+        crate::cloud_agents::stop_deliveries(tx, scope, &stopped).await?;
         super::automation::settle_superseded_runs(tx, scope).await?;
     }
     Ok(changed)
@@ -509,21 +511,50 @@ async fn supersede_channel(
     tx: &mut Transaction<'_, Postgres>,
     scope: WorkspaceScope,
     channel: &channels::Channel,
+    authz: super::Authorizer,
     effects: &mut ObserverEffects,
-) -> Result<(), sqlx::Error> {
-    let changed = sqlx::query("UPDATE deliveries d SET state='superseded',reason='channel_changed',retry_at=NULL,claim_by=NULL,
+) -> Result<(), channels::ChannelError> {
+    let mut revoked = Vec::new();
+    if channel.kind == Kind::Private && channel.archived_at.is_none() {
+        let candidates: Vec<(Uuid, Option<Uuid>, Option<Uuid>)> = sqlx::query_as(
+            "SELECT d.id,d.authorizer_account_id,d.authorizer_principal_id FROM deliveries d
+             JOIN cloud_service_connections c USING (organization_id,machine_id)
+             WHERE (d.organization_id,d.workspace_id,d.channel_id)=($1,$2,$3)
+             AND d.state IN ('pending','offered','receipted','claimed','parked')",
+        )
+        .bind(scope.organization_id)
+        .bind(scope.workspace_id)
+        .bind(channel.id)
+        .fetch_all(&mut **tx)
+        .await?;
+        for (id, account, principal) in candidates {
+            if !super::store::channel_authorizer(
+                tx,
+                authz,
+                scope,
+                Identity { account, principal },
+                channel.id,
+            )
+            .await?
+            {
+                revoked.push(id);
+            }
+        }
+    }
+    let stopped = sqlx::query_scalar("UPDATE deliveries d SET state='superseded',reason='channel_changed',retry_at=NULL,claim_by=NULL,
                 attempt_lease_until=NULL,lease_until=NULL,task_status='superseded',task_observed_at=clock_timestamp(),
         status_dirty_generation=status_dirty_generation+1,status_dirty_at=clock_timestamp(),updated_at=clock_timestamp()
                 WHERE (d.organization_id,d.workspace_id,d.channel_id)=($1,$2,$3)
                 AND d.state IN ('pending','offered','receipted','claimed','parked')
-                AND ((d.thread_epoch<>$4 AND d.state<>'claimed') OR $5 OR ($6 AND NOT EXISTS (SELECT 1 FROM channel_members m
-                    WHERE (m.organization_id,m.workspace_id,m.channel_id,m.agent_id)=(d.organization_id,d.workspace_id,d.channel_id,d.target_agent_id))))")
+                AND ((d.thread_epoch<>$4 AND d.state<>'claimed') OR $5 OR d.id=ANY($7) OR ($6 AND NOT EXISTS (SELECT 1 FROM channel_members m
+                    WHERE (m.organization_id,m.workspace_id,m.channel_id,m.agent_id)=(d.organization_id,d.workspace_id,d.channel_id,d.target_agent_id)))) RETURNING d.id")
                 .bind(scope.organization_id).bind(scope.workspace_id).bind(channel.id).bind(channel.thread_epoch)
-                .bind(channel.archived_at.is_some()).bind(channel.kind == Kind::Private).execute(&mut **tx).await?;
+                .bind(channel.archived_at.is_some()).bind(channel.kind == Kind::Private).bind(revoked).fetch_all(&mut **tx).await?;
+    crate::cloud_agents::stop_deliveries(tx, scope, &stopped).await?;
     super::unpark(tx, scope).await?;
     let rerouted =
         super::route::supersede_routes(tx, scope, super::RouteChange::Channel(channel.id)).await?;
-    if changed.rows_affected() > 0 || rerouted {
+    if !stopped.is_empty() || rerouted {
         effects.wake(
             sqlx::query_scalar("SELECT clock_timestamp()")
                 .fetch_one(&mut **tx)

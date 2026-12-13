@@ -73,6 +73,12 @@ pub(crate) async fn revoke_agents(
         WHERE (organization_id, workspace_id) = ($1, $2) AND id IN (SELECT agent_id FROM revoked)")
         .bind(scope.organization_id).bind(scope.workspace_id).bind(ids).execute(&mut *db).await?;
     crate::dispatch::supersede_revoked(db, scope, ids).await?;
+    sqlx::query("WITH deactivated AS (UPDATE cloud_agent_bindings SET verified_at=NULL,updated_at=statement_timestamp()
+        WHERE (organization_id,workspace_id)=($1,$2) AND agent_id=ANY($3) AND verified_at IS NOT NULL RETURNING agent_id)
+        UPDATE agents SET delivery_purposes=ARRAY[]::text[] WHERE (organization_id,workspace_id)=($1,$2)
+        AND id IN (SELECT agent_id FROM deactivated)")
+        .bind(scope.organization_id).bind(scope.workspace_id).bind(ids).execute(&mut *db).await?;
+    crate::cloud_agents::stop_agents(db, scope, ids).await?;
     Ok(())
 }
 

@@ -72,6 +72,7 @@ struct Candidate {
     id: Uuid,
     machine_id: Uuid,
     managed: bool,
+    byo: bool,
 }
 
 impl Candidate {
@@ -99,7 +100,9 @@ pub(crate) async fn run(
     max: u32,
 ) -> Result<DueJobOutcome> {
     use sqlx::AssertSqlSafe;
-    let sql=format!("SELECT organization_id,workspace_id,id,machine_id,route_mode='managed' AS managed FROM deliveries
+    let sql=format!("SELECT organization_id,workspace_id,id,machine_id,route_mode='managed' AS managed,
+        EXISTS (SELECT 1 FROM cloud_service_connections c WHERE (c.organization_id,c.machine_id)=(deliveries.organization_id,deliveries.machine_id)) AS byo
+        FROM deliveries
         WHERE state IN ('pending','offered','receipted','claimed') AND ({DEADLINE})<=statement_timestamp()
         ORDER BY ({DEADLINE}),organization_id,workspace_id,id LIMIT $1");
     let candidates: Vec<Candidate> = sqlx::query_as(AssertSqlSafe(sql))
@@ -139,10 +142,12 @@ async fn pass_one(
     candidate: Candidate,
 ) -> Result<bool> {
     let k = candidate.key();
-    let executor = dispatch
-        .managed
-        .as_ref()
-        .filter(|x| candidate.managed && x.handles_machine(k.scope, candidate.machine_id));
+    let executor = dispatch.auth.executor_for(
+        k.scope,
+        candidate.machine_id,
+        candidate.managed,
+        candidate.byo,
+    );
     let Some((mut tx, d, admission)) = store::lock_with_policy(
         &dispatch.auth,
         k,
@@ -197,7 +202,7 @@ async fn pass_one(
         dispatch.committed_effects(k.scope, now, effects).await;
         return Ok(true);
     }
-    let ws = if executor.is_none() && gateway.is_some() {
+    let ws = if executor.is_none() && !candidate.byo && gateway.is_some() {
         store::carrier(&mut tx, k.scope, d.machine_id).await?
     } else {
         None
@@ -240,15 +245,7 @@ async fn pass_one(
         automation_run_id: d.schedule_run_id.or(d.trigger_run_id),
         route,
     };
-    let result = send_offer(
-        dispatch,
-        executor.map(std::convert::AsRef::as_ref),
-        gateway,
-        k,
-        offer,
-        ws,
-    )
-    .await;
+    let result = send_offer(dispatch, executor, candidate.byo, gateway, k, offer, ws).await;
     let settled = settle(dispatch, k, generation, now + ATTEMPT_LEASE, epoch, result).await;
     if generation != d.attempt_generation {
         dispatch
@@ -304,6 +301,7 @@ async fn mark_offered(
 async fn send_offer(
     dispatch: &Dispatch,
     executor: Option<&dyn super::ManagedAgentExecutor>,
+    byo: bool,
     gateway: Option<&GatewayClient>,
     k: Key,
     offer: Offer,
@@ -327,6 +325,7 @@ async fn send_offer(
                     attempt_generation: offer.attempt_generation,
                 },
                 target,
+                byo,
             };
             match tokio::time::timeout(MANAGED_REQUEST_TIMEOUT, executor.deliver(offer, claim))
                 .await

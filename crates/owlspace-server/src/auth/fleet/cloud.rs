@@ -1,0 +1,602 @@
+use owlspace_types::cloud_agents::{
+    CloudCatalog, CloudConnection, CloudConnectionCreate, CloudConnectionUpdate,
+    CloudProviderCatalog, CloudProviderKind,
+};
+use sqlx::{PgConnection, Postgres, Transaction, types::Json};
+use time::{OffsetDateTime, format_description::well_known::Rfc3339};
+use uuid::Uuid;
+
+use super::{
+    FleetEffects, Machine, ManagedMachineRegistration, agents::agent_delta, check_text, denied,
+    lock_machine,
+};
+use crate::{
+    auth::{AuthError, AuthService, Result, StepUpProof, VerifiedSession},
+    authority::{
+        InviteScope, OrgAction, OrgRole, WorkspaceScope, lock_workspace,
+        records::{AuditOutcome, audit},
+    },
+    cloud_agents::{
+        self, CloudProviderConnection, CloudProviderError, EncryptionKey, Purpose, SecretScope,
+    },
+    config::SecretValue,
+};
+
+type Tx<'a> = Transaction<'a, Postgres>;
+
+#[derive(sqlx::FromRow)]
+pub(super) struct ConnectionRecord {
+    organization_id: Uuid,
+    pub machine_id: Uuid,
+    pub provider_kind: String,
+    pub base_url: String,
+    external_scope_id: Option<String>,
+    pub encrypted_api_key: Vec<u8>,
+    pub encrypted_webhook_secret: Option<Vec<u8>>,
+    key_version: i16,
+    pub catalog_json: Option<Json<CloudProviderCatalog>>,
+    pub catalog_refreshed_at: Option<OffsetDateTime>,
+    pub configuration_revision: i64,
+    owner_account_id: Uuid,
+    name: String,
+}
+
+const CONNECTIONS: &str = "SELECT c.*, m.owner_account_id, m.name FROM cloud_service_connections c
+    JOIN machines m ON (m.organization_id, m.id) = (c.organization_id, c.machine_id)
+    WHERE c.disconnected_at IS NULL";
+
+impl ConnectionRecord {
+    pub(super) fn kind(&self) -> Result<CloudProviderKind> {
+        match self.provider_kind.as_str() {
+            "a13n_service" => Ok(CloudProviderKind::A13nService),
+            "anthropic_managed" => Ok(CloudProviderKind::AnthropicManaged),
+            "openai_agents" => Ok(CloudProviderKind::OpenaiAgents),
+            _ => Err(AuthError::Internal),
+        }
+    }
+
+    pub(super) fn secret_scope(&self) -> Result<SecretScope<'_>> {
+        Ok(SecretScope {
+            org: self.organization_id,
+            machine: self.machine_id,
+            kind: self.kind()?,
+            base_url: &self.base_url,
+            key_version: self.key_version,
+        })
+    }
+
+    pub(super) fn provider(&self, key: &EncryptionKey) -> Result<CloudProviderConnection> {
+        let api_key = key.open(
+            &self.secret_scope()?,
+            Purpose::ApiKey,
+            &self.encrypted_api_key,
+        )?;
+        Ok(CloudProviderConnection {
+            organization_id: self.organization_id,
+            machine_id: self.machine_id,
+            provider_kind: self.kind()?,
+            base_url: self.base_url.clone(),
+            external_scope_id: self.external_scope_id.clone(),
+            api_key: SecretValue::new(String::from_utf8(api_key).map_err(|_| AuthError::Internal)?),
+        })
+    }
+
+    fn public(self) -> Result<CloudConnection> {
+        Ok(CloudConnection {
+            provider_kind: self.kind()?,
+            machine_id: self.machine_id,
+            owner_account_id: self.owner_account_id,
+            name: self.name,
+            base_url: self.base_url,
+            external_scope_id: self.external_scope_id,
+            api_key_configured: true,
+            webhook_secret_configured: self.encrypted_webhook_secret.is_some(),
+            catalog_refreshed_at: timestamp(self.catalog_refreshed_at)?,
+        })
+    }
+
+    fn catalog(self) -> Result<CloudCatalog> {
+        Ok(CloudCatalog {
+            machine_id: self.machine_id,
+            refreshed_at: timestamp(self.catalog_refreshed_at)?,
+            catalog: self.catalog_json.map(|data| data.0),
+        })
+    }
+}
+
+pub(super) fn timestamp(date: Option<OffsetDateTime>) -> Result<Option<String>> {
+    date.map(|date| date.format(&Rfc3339).map_err(|_| AuthError::Internal))
+        .transpose()
+}
+
+pub(super) async fn connection(
+    db: &mut PgConnection,
+    key: Machine,
+    lock: bool,
+) -> Result<ConnectionRecord> {
+    let suffix = if lock { " FOR UPDATE OF c" } else { "" };
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "{CONNECTIONS} AND (c.organization_id,c.machine_id)=($1,$2){suffix}"
+    )))
+    .bind(key.organization_id)
+    .bind(key.id)
+    .fetch_optional(db)
+    .await?
+    .ok_or(AuthError::NotFound)
+}
+
+pub(super) async fn connection_state(db: &mut PgConnection, key: Machine) -> Result<Option<bool>> {
+    Ok(sqlx::query_scalar(
+        "SELECT disconnected_at IS NULL FROM cloud_service_connections
+        WHERE (organization_id,machine_id)=($1,$2)",
+    )
+    .bind(key.organization_id)
+    .bind(key.id)
+    .fetch_optional(db)
+    .await?)
+}
+
+pub(super) fn provider_error(error: CloudProviderError) -> AuthError {
+    match error {
+        CloudProviderError::Unavailable => AuthError::CloudAgentsUnconfigured,
+        CloudProviderError::Rejected => AuthError::CloudProviderRejected,
+    }
+}
+
+fn scope_id(value: Option<&str>) -> Result<Option<&str>> {
+    if let Some(id) = value
+        && (id.is_empty() || id.len() > 512 || !id.bytes().all(|byte| byte.is_ascii_graphic()))
+    {
+        return Err(AuthError::Invalid);
+    }
+    Ok(value)
+}
+
+impl AuthService {
+    pub(super) fn cloud_key(&self) -> Result<&EncryptionKey> {
+        self.cloud_key
+            .as_deref()
+            .ok_or(AuthError::CloudAgentsUnconfigured)
+    }
+
+    pub(super) async fn read_cloud_admin(
+        &self,
+        tx: &mut Tx<'_>,
+        session: &VerifiedSession,
+        org: Uuid,
+    ) -> Result<()> {
+        let caller = self.recheck_caller(tx, session, None).await?;
+        self.authority
+            .authorizer()
+            .organization(tx, caller, org, OrgAction::ManageWorkspaces)
+            .await?;
+        Ok(())
+    }
+
+    pub(super) async fn list_cloud_connections(
+        &self,
+        session: &VerifiedSession,
+        org: Uuid,
+    ) -> Result<Vec<CloudConnection>> {
+        let mut tx = self.begin_read().await?;
+        self.read_cloud_admin(&mut tx, session, org).await?;
+        let rows: Vec<ConnectionRecord> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "{CONNECTIONS} AND c.organization_id=$1 ORDER BY c.created_at,c.machine_id"
+        )))
+        .bind(org)
+        .fetch_all(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        rows.into_iter().map(ConnectionRecord::public).collect()
+    }
+
+    pub(super) async fn create_cloud_connection(
+        &self,
+        session: &VerifiedSession,
+        proof: &StepUpProof,
+        org: Uuid,
+        input: CloudConnectionCreate,
+    ) -> Result<(CloudConnection, Option<OffsetDateTime>)> {
+        let mut tx = self.begin().await?;
+        let caller = self
+            .fence_organization(&mut tx, session, Some(proof), org, OrgRole::Admin)
+            .await?;
+        let machine = Machine {
+            organization_id: org,
+            id: Uuid::new_v4(),
+        };
+        let base_url = cloud_agents::base_url(input.provider_kind, input.base_url.as_deref())?;
+        let scope = SecretScope {
+            org,
+            machine: machine.id,
+            kind: input.provider_kind,
+            base_url: &base_url,
+            key_version: cloud_agents::KEY_VERSION,
+        };
+        let encrypted = self.cloud_key()?.seal(
+            &scope,
+            Purpose::ApiKey,
+            cloud_agents::api_key(&input.api_key)?,
+        )?;
+        let registration = ManagedMachineRegistration {
+            organization_id: org,
+            machine_id: machine.id,
+            installation_id: Uuid::new_v4(),
+            name: input.name,
+            workspace_ids: input.workspace_ids,
+        };
+        let effects = match self
+            .register_managed_machine_record(&mut tx, caller, &registration)
+            .await
+        {
+            Ok(effects) => effects,
+            Err(error) => return Err(self.rollback_authority_error(tx, None, error).await),
+        };
+        sqlx::query("INSERT INTO cloud_service_connections
+            (organization_id,machine_id,provider_kind,base_url,external_scope_id,encrypted_api_key,key_version)
+            VALUES ($1,$2,$3,$4,$5,$6,$7)")
+            .bind(org).bind(machine.id).bind(input.provider_kind.as_str()).bind(&base_url)
+            .bind(scope_id(input.external_scope_id.as_deref())?).bind(encrypted).bind(cloud_agents::KEY_VERSION)
+            .execute(&mut *tx).await?;
+        let row = connection(&mut tx, machine, false).await?.public()?;
+        self.recheck_caller(&mut tx, session, Some(proof)).await?;
+        tx.commit().await?;
+        let wake = effects.next_wake_at;
+        effects.publish(self).await;
+        Ok((row, wake))
+    }
+
+    pub(super) async fn update_cloud_connection(
+        &self,
+        session: &VerifiedSession,
+        proof: &StepUpProof,
+        machine: Machine,
+        input: CloudConnectionUpdate,
+    ) -> Result<(CloudConnection, Option<OffsetDateTime>)> {
+        let mut tx = self.begin().await?;
+        let caller = self
+            .fence_organization(
+                &mut tx,
+                session,
+                Some(proof),
+                machine.organization_id,
+                OrgRole::Admin,
+            )
+            .await?;
+        self.authority
+            .check_write_access(&mut tx, machine.organization_id)
+            .await?;
+        let scopes = if input.base_url.is_some()
+            || input.external_scope_id.is_some()
+            || input.api_key.is_some()
+        {
+            lock_attached_workspaces(&mut tx, machine).await?
+        } else {
+            Vec::new()
+        };
+        lock_machine(&mut tx, machine).await?;
+        let row = connection(&mut tx, machine, true).await?;
+        let base_url = input.base_url.as_deref().map_or_else(
+            || Ok(row.base_url.clone()),
+            |url| cloud_agents::base_url(row.kind()?, Some(url)),
+        )?;
+        let external_scope = scope_id(
+            input
+                .external_scope_id
+                .as_ref()
+                .map_or(row.external_scope_id.as_deref(), |scope| scope.as_deref()),
+        )?;
+        let changed_address =
+            base_url != row.base_url || external_scope != row.external_scope_id.as_deref();
+        let encrypted_key = encrypt_replacement_key(
+            self,
+            &row,
+            &base_url,
+            input.api_key.as_deref(),
+            changed_address,
+        )?;
+        // A different key can select a different tenant or project even at the same URL.
+        // A saved scope ID does not prove that both credentials reach the same provider data.
+        let wake = if encrypted_key.is_some() {
+            self.invalidate_cloud_target(&mut tx, machine, &scopes)
+                .await?
+        } else {
+            None
+        };
+        if let Some(name) = input.name.as_deref() {
+            let name = name.trim();
+            check_text(name, 128, false)?;
+            sqlx::query("UPDATE machines SET name=$3 WHERE (organization_id,id)=($1,$2)")
+                .bind(machine.organization_id)
+                .bind(machine.id)
+                .bind(name)
+                .execute(&mut *tx)
+                .await?;
+        }
+        sqlx::query(
+            "UPDATE cloud_service_connections SET base_url=$3,external_scope_id=$4,
+            encrypted_api_key=COALESCE($5,encrypted_api_key),
+            encrypted_webhook_secret=CASE WHEN $5 IS NULL THEN encrypted_webhook_secret END,
+            catalog_json=CASE WHEN $5 IS NULL THEN catalog_json END,
+            catalog_refreshed_at=CASE WHEN $5 IS NULL THEN catalog_refreshed_at END,
+            configuration_revision=configuration_revision+CASE WHEN $5 IS NULL THEN 0 ELSE 1 END,
+            updated_at=statement_timestamp() WHERE (organization_id,machine_id)=($1,$2)",
+        )
+        .bind(machine.organization_id)
+        .bind(machine.id)
+        .bind(base_url)
+        .bind(external_scope)
+        .bind(encrypted_key)
+        .execute(&mut *tx)
+        .await?;
+        let actor = self
+            .authority
+            .authorizer()
+            .organization(
+                &mut tx,
+                caller,
+                machine.organization_id,
+                OrgAction::ManageWorkspaces,
+            )
+            .await?;
+        audit(
+            &mut tx,
+            InviteScope::Organization(machine.organization_id),
+            actor,
+            machine.id,
+            AuditOutcome::Fleet("machine.cloud.update"),
+        )
+        .await?;
+        let response = connection(&mut tx, machine, false).await?.public()?;
+        self.recheck_caller(&mut tx, session, Some(proof)).await?;
+        tx.commit().await?;
+        Ok((response, wake))
+    }
+
+    async fn invalidate_cloud_target(
+        &self,
+        tx: &mut Tx<'_>,
+        machine: Machine,
+        scopes: &[WorkspaceScope],
+    ) -> Result<Option<OffsetDateTime>> {
+        // A run needing reconciliation still owns its original provider context.
+        let busy: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM cloud_delivery_runs
+            WHERE (organization_id,machine_id)=($1,$2) AND stop_confirmed_at IS NULL
+            AND state NOT IN ('succeeded','failed','superseded','stopped'))",
+        )
+        .bind(machine.organization_id)
+        .bind(machine.id)
+        .fetch_one(&mut **tx)
+        .await?;
+        if busy {
+            return Err(AuthError::Conflict);
+        }
+        sqlx::query("UPDATE agents a SET delivery_purposes=ARRAY[]::text[] FROM cloud_agent_bindings b
+            WHERE (b.organization_id,b.machine_id)=($1,$2) AND b.verified_at IS NOT NULL
+            AND (a.organization_id,a.workspace_id,a.id)=(b.organization_id,b.workspace_id,b.agent_id)")
+            .bind(machine.organization_id).bind(machine.id).execute(&mut **tx).await?;
+        sqlx::query(
+            "UPDATE cloud_agent_bindings SET verified_at=NULL,updated_at=statement_timestamp()
+            WHERE (organization_id,machine_id)=($1,$2) AND verified_at IS NOT NULL",
+        )
+        .bind(machine.organization_id)
+        .bind(machine.id)
+        .execute(&mut **tx)
+        .await?;
+        let mut wake = None;
+        for scope in scopes {
+            if crate::dispatch::supersede_unauthorized(
+                tx,
+                self.authority.authorizer(),
+                *scope,
+                None,
+                Some(machine.id),
+            )
+            .await?
+            {
+                wake = Some(OffsetDateTime::now_utc());
+            }
+        }
+        Ok(wake)
+    }
+
+    pub(super) async fn disconnect_cloud_connection(
+        &self,
+        session: &VerifiedSession,
+        machine: Machine,
+    ) -> Result<Option<OffsetDateTime>> {
+        let mut tx = self.begin().await?;
+        let org = machine.organization_id;
+        let caller = self
+            .fence_organization(&mut tx, session, None, org, OrgRole::Admin)
+            .await?;
+        let actor = self
+            .authority
+            .authorizer()
+            .organization(&mut tx, caller, org, OrgAction::ManageWorkspaces)
+            .await?;
+        let effects = disconnect_in(&mut tx, machine).await?;
+        let Some(removed) = effects else {
+            return Ok(None);
+        };
+        audit(
+            &mut tx,
+            InviteScope::Organization(org),
+            actor,
+            machine.id,
+            AuditOutcome::Fleet("machine.cloud.disconnect"),
+        )
+        .await?;
+        tx.commit().await?;
+        for (scope, count) in removed {
+            self.publish_usage(agent_delta(scope, -count)).await;
+        }
+        let wake = OffsetDateTime::now_utc();
+        FleetEffects::new(Some(wake), Some(super::enrollment::machine_delta(org, -1)))
+            .publish(self)
+            .await;
+        Ok(Some(wake))
+    }
+
+    pub(super) async fn read_cloud_catalog(
+        &self,
+        session: &VerifiedSession,
+        machine: Machine,
+    ) -> Result<CloudCatalog> {
+        let mut tx = self.begin_read().await?;
+        self.read_cloud_admin(&mut tx, session, machine.organization_id)
+            .await?;
+        let row = connection(&mut tx, machine, false).await?;
+        tx.commit().await?;
+        row.catalog()
+    }
+
+    pub(super) async fn refresh_cloud_catalog(
+        &self,
+        session: &VerifiedSession,
+        machine: Machine,
+    ) -> Result<CloudCatalog> {
+        let mut snapshot = self.begin_read().await?;
+        self.read_cloud_admin(&mut snapshot, session, machine.organization_id)
+            .await?;
+        self.authority
+            .check_write_access(&mut snapshot, machine.organization_id)
+            .await?;
+        let row = connection(&mut snapshot, machine, false).await?;
+        snapshot.commit().await?;
+        let fetcher = self
+            .cloud_catalog
+            .as_ref()
+            .ok_or(AuthError::CloudAgentsUnconfigured)?;
+        let provider = row.provider(self.cloud_key()?)?;
+        let catalog =
+            tokio::time::timeout(std::time::Duration::from_secs(20), fetcher.fetch(&provider))
+                .await
+                .map_err(|_| AuthError::CloudProviderRejected)?
+                .map_err(provider_error)?;
+        if provider.provider_kind != catalog.provider_kind() {
+            return Err(AuthError::CloudProviderRejected);
+        }
+        let mut tx = self.begin().await?;
+        self.fence_organization(
+            &mut tx,
+            session,
+            None,
+            machine.organization_id,
+            OrgRole::Admin,
+        )
+        .await?;
+        self.authority
+            .check_write_access(&mut tx, machine.organization_id)
+            .await?;
+        let updated: Option<OffsetDateTime> = sqlx::query_scalar("UPDATE cloud_service_connections
+            SET catalog_json=$4,catalog_refreshed_at=statement_timestamp(),updated_at=statement_timestamp()
+            WHERE (organization_id,machine_id,configuration_revision)=($1,$2,$3) AND disconnected_at IS NULL
+                AND catalog_refreshed_at IS NOT DISTINCT FROM $5 RETURNING catalog_refreshed_at")
+            .bind(machine.organization_id).bind(machine.id).bind(row.configuration_revision)
+            .bind(Json(&catalog)).bind(row.catalog_refreshed_at).fetch_optional(&mut *tx).await?;
+        let updated = updated.ok_or(AuthError::Conflict)?;
+        tx.commit().await?;
+        Ok(CloudCatalog {
+            machine_id: machine.id,
+            refreshed_at: timestamp(Some(updated))?,
+            catalog: Some(catalog),
+        })
+    }
+}
+
+fn encrypt_replacement_key(
+    service: &AuthService,
+    row: &ConnectionRecord,
+    base_url: &str,
+    supplied: Option<&str>,
+    changed_address: bool,
+) -> Result<Option<Vec<u8>>> {
+    let Some(raw) = supplied else {
+        return unchanged_key(changed_address);
+    };
+    let key = service.cloud_key()?;
+    let current = row.secret_scope()?;
+    let new_secret = cloud_agents::api_key(raw)?;
+    if key.open(&current, Purpose::ApiKey, &row.encrypted_api_key)? == new_secret {
+        return unchanged_key(changed_address);
+    }
+    key.seal(
+        &SecretScope {
+            base_url,
+            ..current
+        },
+        Purpose::ApiKey,
+        new_secret,
+    )
+    .map(Some)
+}
+
+fn unchanged_key(changed_address: bool) -> Result<Option<Vec<u8>>> {
+    if changed_address {
+        Err(AuthError::Invalid)
+    } else {
+        Ok(None)
+    }
+}
+
+async fn lock_attached_workspaces(
+    tx: &mut Tx<'_>,
+    machine: Machine,
+) -> Result<Vec<WorkspaceScope>> {
+    let org = machine.organization_id;
+    let scopes: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT workspace_id FROM workspace_machines
+        WHERE (organization_id,machine_id)=($1,$2) AND detached_at IS NULL ORDER BY workspace_id",
+    )
+    .bind(org)
+    .bind(machine.id)
+    .fetch_all(&mut **tx)
+    .await?;
+    let scopes: Vec<_> = scopes
+        .into_iter()
+        .map(|workspace_id| WorkspaceScope {
+            organization_id: org,
+            workspace_id,
+        })
+        .collect();
+    for scope in &scopes {
+        lock_workspace(tx, *scope).await?;
+    }
+    Ok(scopes)
+}
+
+pub(super) async fn disconnect_in(
+    tx: &mut Tx<'_>,
+    machine: Machine,
+) -> Result<Option<Vec<(WorkspaceScope, i64)>>> {
+    let org = machine.organization_id;
+    if connection_state(tx, machine).await? != Some(true) {
+        return Ok(None);
+    }
+    let scopes = lock_attached_workspaces(tx, machine).await?;
+    lock_machine(tx, machine).await?;
+    sqlx::query("UPDATE cloud_service_connections SET disconnected_at=statement_timestamp(),
+        catalog_json=NULL,catalog_refreshed_at=NULL,encrypted_webhook_secret=NULL,updated_at=statement_timestamp()
+        WHERE (organization_id,machine_id)=($1,$2)")
+        .bind(org).bind(machine.id).execute(&mut **tx).await?;
+    let mut removed = Vec::new();
+    for scope in scopes {
+        if let Some(count) = crate::authority::detach_binding(tx, scope, machine.id)
+            .await?
+            .filter(|&count| count > 0)
+        {
+            removed.push((scope, count));
+        }
+    }
+    crate::cloud_agents::stop_machine(tx, org, machine.id).await?;
+    Ok(Some(removed))
+}
+
+pub(super) async fn require_connected(db: &mut PgConnection, machine: Machine) -> Result<()> {
+    if connection_state(db, machine).await? == Some(false) {
+        return Err(denied());
+    }
+    Ok(())
+}

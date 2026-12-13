@@ -5,6 +5,7 @@ pub mod authority;
 pub mod automation;
 mod carriers;
 pub mod channels;
+pub mod cloud_agents;
 pub mod config;
 pub mod dispatch;
 pub mod events;
@@ -142,6 +143,8 @@ pub struct ServerBuilder {
     maintenance_hooks: Vec<Arc<dyn MaintenanceHook>>,
     authority: Authority,
     managed_executor: Option<Arc<dyn dispatch::ManagedAgentExecutor>>,
+    cloud_executor: Option<Arc<dyn dispatch::ManagedAgentExecutor>>,
+    cloud_catalog: Option<Arc<dyn cloud_agents::CloudCatalogFetcher>>,
     extension_routes: Vec<Box<dyn FnOnce(AuthService) -> Router + Send>>,
     mcp_extension: Option<Arc<dyn McpExtensionProvider>>,
     #[cfg(test)]
@@ -178,6 +181,8 @@ impl ServerBuilder {
             maintenance_hooks: Vec::new(),
             authority,
             managed_executor: None,
+            cloud_executor: None,
+            cloud_catalog: None,
             extension_routes: Vec::new(),
             mcp_extension: None,
             #[cfg(test)]
@@ -194,6 +199,26 @@ impl ServerBuilder {
         executor: impl dispatch::ManagedAgentExecutor,
     ) -> Self {
         self.managed_executor = Some(Arc::new(executor));
+        self
+    }
+
+    /// Install the BYO executor for Machines owned by Core cloud connections.
+    #[must_use]
+    pub fn with_cloud_agent_executor(
+        mut self,
+        executor: impl dispatch::ManagedAgentExecutor,
+    ) -> Self {
+        self.cloud_executor = Some(Arc::new(executor));
+        self
+    }
+
+    /// Install provider catalog and binding verification operations for BYO connections.
+    #[must_use]
+    pub fn with_cloud_catalog_fetcher(
+        mut self,
+        catalog: impl cloud_agents::CloudCatalogFetcher,
+    ) -> Self {
+        self.cloud_catalog = Some(Arc::new(catalog));
         self
     }
 
@@ -336,6 +361,8 @@ impl ServerBuilder {
         let files = configured_files(&config, &pool, &self.authority).await?;
         let mut auth = AuthService::new(pool.clone(), self.authority, self.tenancy_mode, &config)?;
         auth.managed_executor = self.managed_executor;
+        auth.cloud_executor = self.cloud_executor;
+        auth.cloud_catalog = self.cloud_catalog;
         auth.web_push_enabled = notifications.push.is_some();
         auth.webhook_key = state.webhook_key.clone();
         auth.carrier_gateway = callbacks.clone();

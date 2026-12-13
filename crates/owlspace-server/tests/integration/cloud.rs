@@ -1,0 +1,1178 @@
+use std::sync::{Arc, Mutex, OnceLock};
+
+use axum::{
+    Router,
+    body::Body,
+    http::{Method, Request, StatusCode as S, header},
+};
+use base64::{
+    Engine as _,
+    engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
+};
+use owlspace_server::{
+    ServerBuilder, ServerConfig, ServerMode,
+    auth::AuthError,
+    authority::{HumanCaller, StepUp, WorkspaceAction, WorkspaceScope},
+    channels::{
+        self, ChannelFields, Channels, Command, Content, Kind, Participant, PostingPolicy, Role,
+    },
+    cloud_agents::{
+        CloudBindingVerification, CloudCatalogFetcher, CloudProviderConnection, CloudProviderError,
+        CloudProviderFuture,
+    },
+    dispatch::{
+        AttemptFence, Availability, Claim, DeliveryTransport, ExecutionTarget, ExecutorFuture,
+        ManagedAgentExecutor, ManagedClaim, Offer, TransportDisposition,
+    },
+    kanban::Category,
+};
+use owlspace_types::cloud_agents::{CloudProviderCatalog, CloudProviderKind};
+use ring::hmac;
+use serde_json::{Value, json};
+use sqlx::PgPool;
+use time::OffsetDateTime;
+use tower::ServiceExt;
+use uuid::Uuid;
+
+use crate::{
+    common::{
+        self,
+        auth::{
+            BROWSER, Browser, ORIGIN, PASSWORD, call, expect, login, registration, request, secret,
+            session,
+        },
+    },
+    kanban::{Fixture, human, rev},
+};
+
+struct Catalogs {
+    verifies: bool,
+}
+
+impl CloudCatalogFetcher for Catalogs {
+    fn fetch<'a>(
+        &'a self,
+        connection: &'a CloudProviderConnection,
+    ) -> CloudProviderFuture<'a, CloudProviderCatalog> {
+        assert_eq!(connection.api_key.expose(), "secret-provider-key");
+        let data = match connection.provider_kind {
+            CloudProviderKind::A13nService => json!({"provider_kind":"a13n_service",
+                "agents":[{"id":"a13n_agent","name":"Agent","description":null,
+                    "revisions":[{"id":"rev1","name":null}]}],
+                "environments":[{"id":"env1","name":"Environment"}],
+                "environment_templates":[{"id":"envtpl1","name":"Template"}],
+                "browsers":[{"id":"browser1","name":"Browser"}],
+                "memories":[{"id":"memory1","name":"Memory"}],
+                "connections":[{"id":"connection1","name":"MCP connection"}]}),
+            CloudProviderKind::AnthropicManaged => json!({"provider_kind":"anthropic_managed",
+                "agents":[{"id":"anthropic_agent","name":"Agent","description":null,"versions":[1,2]}],
+                "environments":[{"id":"env1","name":"Environment","kind":"cloud","networking":{"mode":"limited","allowed_hosts":["example.test"],"allow_package_managers":false},"packages":{"apt":[],"npm":[],"pip":[]}}],
+                "vaults":[{"id":"vault1","name":"Vault"}]}),
+            CloudProviderKind::OpenaiAgents => json!({"provider_kind":"openai_agents",
+                "agents":[{"id":"openai_agent","name":null}],
+                "environment_templates":[{"id":"envtpl1","name":"Template"}],
+                "vaults":[{"id":"vault1","name":"Vault"}]}),
+        };
+        Box::pin(async move { Ok(serde_json::from_value(data).unwrap()) })
+    }
+
+    fn verify_binding<'a>(
+        &'a self,
+        _: &'a CloudProviderConnection,
+        input: CloudBindingVerification<'a>,
+    ) -> CloudProviderFuture<'a, ()> {
+        assert_eq!(input.mcp_url, format!("{ORIGIN}/api/mcp"));
+        assert!(!input.agent_id.is_nil());
+        Box::pin(async {
+            if self.verifies {
+                Ok(())
+            } else {
+                Err(CloudProviderError::Rejected)
+            }
+        })
+    }
+}
+
+struct Executor(Arc<Mutex<Vec<(Offer, ManagedClaim)>>>);
+
+impl ManagedAgentExecutor for Executor {
+    fn handles_machine(&self, _: WorkspaceScope, _: Uuid) -> bool {
+        true
+    }
+    fn check_availability(&self, _: ExecutionTarget) -> ExecutorFuture<'_, Availability> {
+        Box::pin(async { Availability::Available })
+    }
+    fn deliver(&self, offer: Offer, claim: ManagedClaim) -> ExecutorFuture<'_, DeliveryTransport> {
+        Box::pin(async move {
+            assert_eq!(
+                claim.receipt().await.unwrap(),
+                TransportDisposition::Accepted
+            );
+            self.0.lock().unwrap().push((offer, claim));
+            DeliveryTransport::Delivered
+        })
+    }
+}
+
+async fn fixture(
+    url: &str,
+    pool: &PgPool,
+    configure: impl FnOnce(ServerBuilder) -> ServerBuilder,
+) -> (Fixture, Browser) {
+    let slot = Arc::new(OnceLock::new());
+    let capture = slot.clone();
+    let built = configure(ServerBuilder::single_organization(ServerConfig {
+        mode: ServerMode::Core,
+        gateway_url: Some("http://127.0.0.1:9".into()),
+        database_url: Some(secret(url)),
+        auth_local_signup_enabled: true,
+        bootstrap_admin_email: Some("cloud-owner@example.test".into()),
+        bootstrap_admin_password: Some(secret(PASSWORD)),
+        internal_shared_secret: Some(secret("internal-cloud-agent-integration")),
+        webhook_encryption_key: Some(secret(URL_SAFE_NO_PAD.encode([42; 32]))),
+        ..ServerConfig::default()
+    }))
+    .with_extension_routes(move |auth| {
+        assert!(capture.set(auth).is_ok());
+        Router::new()
+    })
+    .build_server()
+    .await
+    .unwrap();
+    let (organization_id, workspace_id) =
+        sqlx::query_as("SELECT id,default_workspace_id FROM organizations WHERE kind='fixed'")
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    let (browser, owner) = login(&built.router, "cloud-owner@example.test", PASSWORD).await;
+    (
+        Fixture {
+            app: built.router,
+            jobs: built.jobs.unwrap(),
+            pool: pool.clone(),
+            auth: slot.get().unwrap().clone(),
+            scope: WorkspaceScope {
+                organization_id,
+                workspace_id,
+            },
+            owner: field(&owner, "account_id"),
+        },
+        browser,
+    )
+}
+
+fn org(f: &Fixture) -> String {
+    format!("{BROWSER}/organizations/{}", f.scope.organization_id)
+}
+fn workspace(f: &Fixture) -> String {
+    format!("{}/workspaces/{}", org(f), f.scope.workspace_id)
+}
+fn field(body: &Value, field: &str) -> Uuid {
+    serde_json::from_value(body[field].clone()).unwrap()
+}
+
+async fn confirm(f: &Fixture, browser: &Browser) {
+    expect(
+        call(
+            &f.app,
+            Method::POST,
+            &format!("{BROWSER}/auth/confirm-password"),
+            json!({"password":PASSWORD}),
+            Some(browser),
+        )
+        .await,
+        S::NO_CONTENT,
+    )
+    .await;
+}
+
+fn connection_input(f: &Fixture, provider: &str) -> Value {
+    let base = (provider == "a13n_service").then_some("http://localhost:8123/");
+    json!({"provider_kind":provider,"base_url":base,"name":"Cloud provider","api_key":"secret-provider-key","workspace_ids":[f.scope.workspace_id]})
+}
+
+async fn connection(f: &Fixture, owner: &Browser, provider: &str) -> Uuid {
+    let created = expect(
+        call(
+            &f.app,
+            Method::POST,
+            &format!("{}/cloud/connections", org(f)),
+            connection_input(f, provider),
+            Some(owner),
+        )
+        .await,
+        S::CREATED,
+    )
+    .await;
+    assert!(!created.to_string().contains("secret-provider-key"));
+    assert_eq!(created["provider_kind"], provider);
+    field(&created, "machine_id")
+}
+
+async fn agent(f: &Fixture, owner: &Browser, machine: Uuid) -> (Uuid, String) {
+    let uri = format!("{}/cloud/agents", workspace(f));
+    let id = Uuid::new_v4();
+    let input = json!({"machine_id":machine,"agent_id":id,"name":"Cloud Agent","permissions":["read","write","dispatch"]});
+    let response = call(&f.app, Method::POST, &uri, input.clone(), Some(owner)).await;
+    assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+    let issued = expect(response, S::CREATED).await;
+    assert_eq!(field(&issued, "agent_id"), id);
+    assert_eq!(issued["mcp_url"], format!("{ORIGIN}/api/mcp"));
+    let credential = issued["credential"].as_str().unwrap().to_owned();
+    assert!(credential.starts_with("owls_agent_"));
+    let repeated = expect(
+        call(&f.app, Method::POST, &uri, input, Some(owner)).await,
+        S::CONFLICT,
+    )
+    .await;
+    assert!(repeated.get("credential").is_none());
+    (id, credential)
+}
+
+async fn refresh(f: &Fixture, owner: &Browser, machine: Uuid) -> Value {
+    expect(
+        call(
+            &f.app,
+            Method::POST,
+            &format!("{}/cloud/refresh/{machine}", org(f)),
+            Value::Null,
+            Some(owner),
+        )
+        .await,
+        S::OK,
+    )
+    .await
+}
+
+fn bind_path(f: &Fixture, target: Uuid) -> String {
+    format!("{}/cloud/binding/{target}", workspace(f))
+}
+
+fn a13n_binding() -> Value {
+    json!({"binding":{"provider_kind":"a13n_service","remote_agent_id":"a13n_agent","environment":{"mode":"agent_default"}}})
+}
+
+async fn active(f: &Fixture, credential: &str) -> bool {
+    let mut tx = f.auth.begin_read().await.unwrap();
+    match f
+        .auth
+        .authorize_agent(&mut tx, credential, f.scope, WorkspaceAction::Read)
+        .await
+    {
+        Ok(_) => true,
+        Err(AuthError::Unauthorized) => false,
+        Err(error) => panic!("unexpected credential result: {error}"),
+    }
+}
+
+async fn insert_run(f: &Fixture, machine: Uuid, agent: Uuid, delivery: Uuid, attempt: i64) {
+    sqlx::query("INSERT INTO cloud_delivery_runs (organization_id,workspace_id,delivery_id,attempt_generation,machine_id,agent_id,binding_revision,submission_key,state,next_poll_at)
+       VALUES ($1,$2,$3,$4,$5,$6,1,$3::uuid::text,'running',statement_timestamp()+interval '1 hour')")
+        .bind(f.scope.organization_id).bind(f.scope.workspace_id).bind(delivery).bind(attempt).bind(machine).bind(agent).execute(&f.pool).await.unwrap();
+}
+
+async fn stop_requested(f: &Fixture, id: Uuid) -> Option<OffsetDateTime> {
+    sqlx::query_scalar("SELECT stop_requested_at FROM cloud_delivery_runs WHERE delivery_id=$1")
+        .bind(id)
+        .fetch_one(&f.pool)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "Verify the full carrierless provisioning lifecycle"
+)]
+async fn cloud_registration_is_carrierless_and_api_key_cannot_follow_origin_or_scope() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let (f, owner) = fixture(&url, &pool, std::convert::identity).await;
+    let path = format!("{}/cloud/connections", org(&f));
+    expect(
+        call(&f.app, Method::GET, &path, Value::Null, None).await,
+        S::UNAUTHORIZED,
+    )
+    .await;
+    let pending = call(
+        &f.app,
+        Method::POST,
+        &path,
+        connection_input(&f, "a13n_service"),
+        Some(&owner),
+    )
+    .await;
+    assert_eq!(
+        expect(pending, S::FORBIDDEN).await["code"],
+        "step_up_required"
+    );
+    confirm(&f, &owner).await;
+    expect(
+        request(
+            &f.app,
+            Method::POST,
+            &path,
+            connection_input(&f, "a13n_service"),
+            Some(&owner),
+            "https://wrong.example",
+        )
+        .await,
+        S::FORBIDDEN,
+    )
+    .await;
+    let machine = connection(&f, &owner, "a13n_service").await;
+    let records = expect(
+        call(&f.app, Method::GET, &path, Value::Null, Some(&owner)).await,
+        S::OK,
+    )
+    .await;
+    assert_eq!(records[0]["base_url"], "http://localhost:8123");
+    assert_eq!(records[0]["api_key_configured"], true);
+    let (kind, mint_count, encrypted): (String,i64,Vec<u8>) = sqlx::query_as("SELECT m.kind,(SELECT count(*) FROM machine_credentials WHERE machine_id=$1),c.encrypted_api_key
+         FROM machines m JOIN cloud_service_connections c ON (m.organization_id,m.id)=(c.organization_id,c.machine_id) WHERE m.id=$1")
+        .bind(machine).fetch_one(&pool).await.unwrap();
+    assert_eq!((kind.as_str(), mint_count), ("managed_service", 0));
+    assert!(
+        !encrypted
+            .windows(b"secret-provider-key".len())
+            .any(|window| window == b"secret-provider-key")
+    );
+    let recovery = format!("{}/machine-enrollments", org(&f));
+    expect(
+        call(
+            &f.app,
+            Method::POST,
+            &recovery,
+            json!({"kind":"managed_service","recovery_machine_id":machine}),
+            Some(&owner),
+        )
+        .await,
+        S::CONFLICT,
+    )
+    .await;
+    let path = format!("{path}/{machine}");
+    for input in [
+        json!({"base_url":"https://new.example.test"}),
+        json!({"external_scope_id":"different"}),
+        json!({"base_url":"https://new.example.test","api_key":"secret-provider-key"}),
+    ] {
+        expect(
+            call(&f.app, Method::PATCH, &path, input, Some(&owner)).await,
+            S::BAD_REQUEST,
+        )
+        .await;
+    }
+    let updated = expect(call(&f.app,Method::PATCH,&path,json!({"base_url":"https://new.example.test/","external_scope_id":"new","api_key":"new-provider-key"}),Some(&owner)).await,S::OK).await;
+    assert_eq!(updated["base_url"], "https://new.example.test");
+    assert_eq!(updated["external_scope_id"], "new");
+    let (id, credential) = agent(&f, &owner, machine).await;
+    assert!(active(&f, &credential).await);
+    let binding = expect(
+        call(
+            &f.app,
+            Method::GET,
+            &bind_path(&f, id),
+            Value::Null,
+            Some(&owner),
+        )
+        .await,
+        S::OK,
+    )
+    .await;
+    assert!(binding["binding"].is_null());
+    let purposes: Vec<String> =
+        sqlx::query_scalar("SELECT delivery_purposes FROM agents WHERE id=$1")
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(purposes, Vec::<String>::new());
+}
+
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "Exercise the same binding lifecycle across all providers"
+)]
+async fn cloud_bindings_are_typed_verified_and_revoked_across_providers() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let (f, owner) = fixture(&url, &pool, |builder| {
+        builder.with_cloud_catalog_fetcher(Catalogs { verifies: true })
+    })
+    .await;
+    confirm(&f, &owner).await;
+    for (provider, wrong, correct) in [
+        (
+            "a13n_service",
+            json!({"binding":{"provider_kind":"a13n_service","remote_agent_id":"a13n_agent","revision_id":"unknown","environment":{"mode":"run_fresh","template_id":"envtpl1"}}}),
+            json!({"binding":{"provider_kind":"a13n_service","remote_agent_id":"a13n_agent","revision_id":"rev1","environment":{"mode":"run_fresh","template_id":"envtpl1"},"extra_environment_mounts":[{"name":"data","environment_id":"env1"}],"browser_ids":["browser1"],"memory_mounts":[{"name":"memory","memory_id":"memory1","access":"read"}]}}),
+        ),
+        (
+            "anthropic_managed",
+            json!({"binding":{"provider_kind":"anthropic_managed","remote_agent_id":"anthropic_agent","environment_id":"unknown"}}),
+            json!({"binding":{"provider_kind":"anthropic_managed","remote_agent_id":"anthropic_agent","version":2,"environment_id":"env1","vault_ids":["vault1"],"resources":[{"type":"file","file_id":"file_abc"}]}}),
+        ),
+        (
+            "openai_agents",
+            json!({"binding":{"provider_kind":"openai_agents","remote_agent_id":"openai_agent","environment":{"type":"template","environment_template_id":"unknown"}}}),
+            json!({"binding":{"provider_kind":"openai_agents","remote_agent_id":"openai_agent","environment":{"type":"template","environment_template_id":"envtpl1","override":{"container_size":"small"}},"vault_ids":["vault1"]}}),
+        ),
+    ] {
+        let machine = connection(&f, &owner, provider).await;
+        let (id, credential) = agent(&f, &owner, machine).await;
+        let uri = bind_path(&f, id);
+        expect(
+            call(&f.app, Method::PUT, &uri, correct.clone(), Some(&owner)).await,
+            S::CONFLICT,
+        )
+        .await;
+        let catalog = refresh(&f, &owner, machine).await;
+        assert_eq!(catalog["catalog"]["provider_kind"], provider);
+        assert!(!catalog.to_string().contains("secret-provider-key"));
+        if provider == "openai_agents" {
+            assert_eq!(catalog["catalog"]["agents"][0]["name"], Value::Null);
+            assert!(catalog["catalog"]["agents"][0].get("description").is_none());
+        }
+        if provider == "anthropic_managed" {
+            let no_environment = json!({"binding":{"provider_kind":"anthropic_managed","remote_agent_id":"anthropic_agent"}});
+            expect(
+                call(&f.app, Method::PUT, &uri, no_environment, Some(&owner)).await,
+                S::UNPROCESSABLE_ENTITY,
+            )
+            .await;
+            expect(
+                call(&f.app, Method::PUT, &uri, a13n_binding(), Some(&owner)).await,
+                S::BAD_REQUEST,
+            )
+            .await;
+        }
+        expect(
+            call(&f.app, Method::PUT, &uri, wrong, Some(&owner)).await,
+            S::BAD_REQUEST,
+        )
+        .await;
+        let bound = expect(
+            call(&f.app, Method::PUT, &uri, correct.clone(), Some(&owner)).await,
+            S::OK,
+        )
+        .await;
+        assert_eq!(bound["binding_revision"], 1);
+        assert_eq!(bound["auto_approve"], true);
+        assert!(bound["verified_at"].is_string());
+        let mut edited = correct;
+        edited["auto_approve"] = Value::Bool(false);
+        let bound = expect(
+            call(&f.app, Method::PUT, &uri, edited, Some(&owner)).await,
+            S::OK,
+        )
+        .await;
+        assert_eq!(bound["binding_revision"], 2);
+        assert_eq!(bound["auto_approve"], false);
+        assert!(bound.get("credential").is_none());
+        assert!(active(&f, &credential).await);
+        let capabilities: Vec<String> =
+            sqlx::query_scalar("SELECT delivery_purposes FROM agents WHERE id=$1")
+                .bind(id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(capabilities, ["work", "attention", "automation"]);
+        let run = Uuid::new_v4();
+        insert_run(&f, machine, id, run, 1).await;
+        if provider == "openai_agents" {
+            expect(
+                call(
+                    &f.app,
+                    Method::DELETE,
+                    &format!("{}/cloud/connections/{machine}", org(&f)),
+                    Value::Null,
+                    Some(&owner),
+                )
+                .await,
+                S::NO_CONTENT,
+            )
+            .await;
+        } else {
+            expect(
+                call(&f.app, Method::DELETE, &uri, Value::Null, Some(&owner)).await,
+                S::NO_CONTENT,
+            )
+            .await;
+            let unbound = expect(
+                call(&f.app, Method::GET, &uri, Value::Null, Some(&owner)).await,
+                S::OK,
+            )
+            .await;
+            assert!(unbound["binding"].is_null());
+        }
+        assert!(!active(&f, &credential).await);
+        assert!(stop_requested(&f, run).await.is_some());
+        let capabilities: Vec<String> =
+            sqlx::query_scalar("SELECT delivery_purposes FROM agents WHERE id=$1")
+                .bind(id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(capabilities, Vec::<String>::new());
+    }
+}
+
+#[tokio::test]
+async fn cloud_browser_rejects_nonowners_and_requires_fresh_agent_step_up() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let (f, owner) = fixture(&url, &pool, std::convert::identity).await;
+    confirm(&f, &owner).await;
+    let connections = format!("{}/cloud/connections", org(&f));
+    let machine = connection(&f, &owner, "a13n_service").await;
+    let (member, _) = session(
+        call(
+            &f.app,
+            Method::POST,
+            &format!("{BROWSER}/auth/signup"),
+            registration("cloud-member@example.test"),
+            None,
+        )
+        .await,
+    )
+    .await;
+    confirm(&f, &member).await;
+    expect(
+        call(
+            &f.app,
+            Method::GET,
+            &connections,
+            Value::Null,
+            Some(&member),
+        )
+        .await,
+        S::FORBIDDEN,
+    )
+    .await;
+    expect(
+        call(
+            &f.app,
+            Method::POST,
+            &connections,
+            connection_input(&f, "a13n_service"),
+            Some(&member),
+        )
+        .await,
+        S::FORBIDDEN,
+    )
+    .await;
+    let agents = format!("{}/cloud/agents", workspace(&f));
+    let registration = json!({"machine_id":machine,"agent_id":Uuid::new_v4(),"name":"Cloud Agent","permissions":["read"]});
+    expect(
+        call(
+            &f.app,
+            Method::POST,
+            &agents,
+            registration.clone(),
+            Some(&member),
+        )
+        .await,
+        S::FORBIDDEN,
+    )
+    .await;
+    let (id, _) = agent(&f, &owner, machine).await;
+    let binding = bind_path(&f, id);
+    expect(
+        call(&f.app, Method::PUT, &binding, a13n_binding(), Some(&member)).await,
+        S::FORBIDDEN,
+    )
+    .await;
+    let (unconfirmed, _) = login(&f.app, "cloud-owner@example.test", PASSWORD).await;
+    let denied = expect(
+        call(
+            &f.app,
+            Method::POST,
+            &agents,
+            registration,
+            Some(&unconfirmed),
+        )
+        .await,
+        S::FORBIDDEN,
+    )
+    .await;
+    assert_eq!(denied["code"], "step_up_required");
+    let denied = expect(
+        call(
+            &f.app,
+            Method::PUT,
+            &binding,
+            a13n_binding(),
+            Some(&unconfirmed),
+        )
+        .await,
+        S::FORBIDDEN,
+    )
+    .await;
+    assert_eq!(denied["code"], "step_up_required");
+}
+
+async fn verified_agent(
+    f: &Fixture,
+    owner: &Browser,
+    provider: &str,
+    body: Value,
+) -> (Uuid, Uuid, String) {
+    confirm(f, owner).await;
+    let machine = connection(f, owner, provider).await;
+    let (id, credential) = agent(f, owner, machine).await;
+    refresh(f, owner, machine).await;
+    expect(
+        call(&f.app, Method::PUT, &bind_path(f, id), body, Some(owner)).await,
+        S::OK,
+    )
+    .await;
+    (machine, id, credential)
+}
+
+#[tokio::test]
+async fn cloud_key_only_change_cannot_retarget_an_unsettled_run() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let (f, owner) = fixture(&url, &pool, |builder| {
+        builder.with_cloud_catalog_fetcher(Catalogs { verifies: true })
+    })
+    .await;
+    let (machine, id, _) = verified_agent(&f, &owner, "a13n_service", a13n_binding()).await;
+    let run = Uuid::new_v4();
+    insert_run(&f, machine, id, run, 1).await;
+    let path = format!("{}/cloud/connections/{machine}", org(&f));
+    let binding = bind_path(&f, id);
+    let before = expect(
+        call(&f.app, Method::GET, &binding, Value::Null, Some(&owner)).await,
+        S::OK,
+    )
+    .await;
+    let revision: i64 = sqlx::query_scalar(
+        "SELECT configuration_revision FROM cloud_service_connections WHERE machine_id=$1",
+    )
+    .bind(machine)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    for (key, status) in [
+        ("different-provider-key", S::CONFLICT),
+        ("secret-provider-key", S::OK),
+    ] {
+        expect(
+            call(
+                &f.app,
+                Method::PATCH,
+                &path,
+                json!({"api_key": key}),
+                Some(&owner),
+            )
+            .await,
+            status,
+        )
+        .await;
+    }
+    let after = expect(
+        call(&f.app, Method::GET, &binding, Value::Null, Some(&owner)).await,
+        S::OK,
+    )
+    .await;
+    assert_eq!(after, before);
+    assert!(after["verified_at"].is_string());
+    let unchanged: (i64, bool) = sqlx::query_as(
+        "SELECT configuration_revision,catalog_json IS NOT NULL
+        FROM cloud_service_connections WHERE machine_id=$1",
+    )
+    .bind(machine)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(unchanged, (revision, true));
+    assert!(stop_requested(&f, run).await.is_none());
+}
+
+#[tokio::test]
+async fn cloud_key_only_change_disables_an_idle_binding() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let (f, owner) = fixture(&url, &pool, |builder| {
+        builder.with_cloud_catalog_fetcher(Catalogs { verifies: true })
+    })
+    .await;
+    let (machine, id, credential) = verified_agent(
+        &f,
+        &owner,
+        "openai_agents",
+        json!({"binding":{
+            "provider_kind":"openai_agents", "remote_agent_id":"openai_agent"
+        }}),
+    )
+    .await;
+    let before: i64 = sqlx::query_scalar(
+        "SELECT configuration_revision FROM cloud_service_connections WHERE machine_id=$1",
+    )
+    .bind(machine)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let connection = expect(
+        call(
+            &f.app,
+            Method::PATCH,
+            &format!("{}/cloud/connections/{machine}", org(&f)),
+            json!({"api_key":"different-project-key"}),
+            Some(&owner),
+        )
+        .await,
+        S::OK,
+    )
+    .await;
+    assert_eq!(connection["base_url"], "https://api.openai.com");
+    assert!(connection["external_scope_id"].is_null());
+    assert!(connection["catalog_refreshed_at"].is_null());
+    let binding = expect(
+        call(
+            &f.app,
+            Method::GET,
+            &bind_path(&f, id),
+            Value::Null,
+            Some(&owner),
+        )
+        .await,
+        S::OK,
+    )
+    .await;
+    assert!(binding["binding"].is_null());
+    assert!(binding["verified_at"].is_null());
+    assert!(active(&f, &credential).await);
+    let (purposes, revision): (Vec<String>, i64) = sqlx::query_as("SELECT a.delivery_purposes,c.configuration_revision
+        FROM agents a JOIN cloud_service_connections c USING (organization_id,machine_id) WHERE a.id=$1 AND c.catalog_json IS NULL")
+        .bind(id).fetch_one(&pool).await.unwrap();
+    assert_eq!(purposes, Vec::<String>::new());
+    assert_eq!(revision, before + 1);
+}
+
+#[tokio::test]
+async fn cloud_connection_retarget_invalidates_verification_but_preserves_the_credential() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let (f, owner) = fixture(&url, &pool, |builder| {
+        builder.with_cloud_catalog_fetcher(Catalogs { verifies: true })
+    })
+    .await;
+    confirm(&f, &owner).await;
+    let machine = connection(&f, &owner, "a13n_service").await;
+    let (id, credential) = agent(&f, &owner, machine).await;
+    refresh(&f, &owner, machine).await;
+    let binding = bind_path(&f, id);
+    expect(
+        call(&f.app, Method::PUT, &binding, a13n_binding(), Some(&owner)).await,
+        S::OK,
+    )
+    .await;
+    let run = Uuid::new_v4();
+    insert_run(&f, machine, id, run, 1).await;
+    let path = format!("{}/cloud/connections/{machine}", org(&f));
+    let settings = json!({"base_url":"https://new.example.test","api_key":"new-provider-key"});
+    expect(
+        call(&f.app, Method::PATCH, &path, settings.clone(), Some(&owner)).await,
+        S::CONFLICT,
+    )
+    .await;
+    sqlx::query("UPDATE cloud_delivery_runs SET state='succeeded' WHERE delivery_id=$1")
+        .bind(run)
+        .execute(&pool)
+        .await
+        .unwrap();
+    expect(
+        call(&f.app, Method::PATCH, &path, settings, Some(&owner)).await,
+        S::OK,
+    )
+    .await;
+    let unbound = expect(
+        call(&f.app, Method::GET, &binding, Value::Null, Some(&owner)).await,
+        S::OK,
+    )
+    .await;
+    assert!(unbound["binding"].is_null());
+    assert!(unbound["verified_at"].is_null());
+    assert_eq!(unbound["binding_revision"], 1);
+    assert!(active(&f, &credential).await);
+    let purposes: Vec<String> =
+        sqlx::query_scalar("SELECT delivery_purposes FROM agents WHERE id=$1")
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(purposes, Vec::<String>::new());
+    let catalog = expect(
+        call(
+            &f.app,
+            Method::GET,
+            &format!("{}/cloud/catalog/{machine}", org(&f)),
+            Value::Null,
+            Some(&owner),
+        )
+        .await,
+        S::OK,
+    )
+    .await;
+    assert!(catalog["catalog"].is_null());
+    assert!(stop_requested(&f, run).await.is_none());
+}
+
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "Exercise two channel transitions on the same live turn"
+)]
+async fn cloud_channel_reset_keeps_claimed_turn_but_authorizer_revocation_stops_it() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let offers = Arc::new(Mutex::new(vec![]));
+    let (f, owner) = fixture(&url, &pool, |builder| {
+        builder
+            .with_cloud_catalog_fetcher(Catalogs { verifies: true })
+            .with_cloud_agent_executor(Executor(offers.clone()))
+    })
+    .await;
+    confirm(&f, &owner).await;
+    let machine = connection(&f, &owner, "a13n_service").await;
+    let (target, _) = agent(&f, &owner, machine).await;
+    refresh(&f, &owner, machine).await;
+    expect(
+        call(
+            &f.app,
+            Method::PUT,
+            &bind_path(&f, target),
+            a13n_binding(),
+            Some(&owner),
+        )
+        .await,
+        S::OK,
+    )
+    .await;
+    let (author, principal) = f.person("member", Some("member")).await;
+    sqlx::query(
+        "INSERT INTO group_principals (organization_id,workspace_id,group_id,principal_id)
+        SELECT organization_id,workspace_id,id,$3 FROM groups
+        WHERE (organization_id,workspace_id)=($1,$2) AND name='default'",
+    )
+    .bind(f.scope.organization_id)
+    .bind(f.scope.workspace_id)
+    .bind(principal.unwrap())
+    .execute(&pool)
+    .await
+    .unwrap();
+    let channels = Channels::new(&f.auth);
+    let manager = channels::Caller::Human(HumanCaller {
+        account_id: f.owner,
+        step_up: StepUp::Fresh,
+    });
+    let channel = channels
+        .create(
+            f.scope,
+            manager,
+            Kind::Private,
+            ChannelFields {
+                name: "Cloud turn".into(),
+                topic: String::new(),
+                instructions: String::new(),
+                project_id: None,
+                posting_policy: PostingPolicy::AllMembers,
+                loop_guard_warning_override: None,
+                loop_guard_hard_stop_override: None,
+            },
+        )
+        .await
+        .unwrap()
+        .channel
+        .unwrap();
+    for participant in [Participant::Human(author), Participant::Agent(target)] {
+        channels
+            .apply(
+                f.scope,
+                manager,
+                channel.id,
+                Command::SetMember {
+                    participant,
+                    role: Role::Member,
+                },
+            )
+            .await
+            .unwrap();
+    }
+    let authorizer = channels::Caller::Human(HumanCaller {
+        account_id: author,
+        step_up: StepUp::Absent,
+    });
+    channels
+        .apply(
+            f.scope,
+            authorizer,
+            channel.id,
+            Command::Append {
+                expected_thread_epoch: channel.thread_epoch,
+                content: Content {
+                    body: "Cloud attention".into(),
+                    mentioned_agent_ids: vec![target],
+                    ..Content::default()
+                },
+            },
+        )
+        .await
+        .unwrap();
+    f.jobs.run_due_jobs(None).await.unwrap();
+    let (offer, claim) = offers
+        .lock()
+        .unwrap()
+        .pop()
+        .expect("channel attention offer");
+    assert!(matches!(claim.claim().await.unwrap(), Claim::Held { .. }));
+    let delivery = offer.delivery_id;
+    insert_run(&f, machine, target, delivery, offer.attempt_generation).await;
+    channels
+        .apply(
+            f.scope,
+            manager,
+            channel.id,
+            Command::Reset {
+                expected_thread_epoch: channel.thread_epoch,
+            },
+        )
+        .await
+        .unwrap();
+    assert!(stop_requested(&f, delivery).await.is_none());
+    let result = channels
+        .apply(
+            f.scope,
+            manager,
+            channel.id,
+            Command::RemoveMember(Participant::Human(author)),
+        )
+        .await
+        .unwrap();
+    assert!(result.next_wake_at.is_some());
+    assert!(stop_requested(&f, delivery).await.is_some());
+    let state: String = sqlx::query_scalar("SELECT state FROM deliveries WHERE id=$1")
+        .bind(delivery)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(state, "superseded");
+}
+
+#[tokio::test]
+async fn cloud_remote_mcp_verification_failure_does_not_enable_dispatch() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let (f, owner) = fixture(&url, &pool, |builder| {
+        builder.with_cloud_catalog_fetcher(Catalogs { verifies: false })
+    })
+    .await;
+    confirm(&f, &owner).await;
+    let machine = connection(&f, &owner, "a13n_service").await;
+    refresh(&f, &owner, machine).await;
+    let (id, credential) = agent(&f, &owner, machine).await;
+    expect(
+        call(
+            &f.app,
+            Method::PUT,
+            &bind_path(&f, id),
+            a13n_binding(),
+            Some(&owner),
+        )
+        .await,
+        S::BAD_GATEWAY,
+    )
+    .await;
+    assert!(active(&f, &credential).await);
+    let count: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM cloud_agent_bindings WHERE agent_id=$1")
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(count, 0);
+}
+
+#[tokio::test]
+async fn cloud_dispatch_never_uses_wrapper_or_gateway_and_stop_survives_lease_expiry() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let wrapper = Arc::new(Mutex::new(vec![]));
+    let (f, owner) = fixture(&url, &pool, |builder| {
+        builder
+            .with_cloud_catalog_fetcher(Catalogs { verifies: true })
+            .with_managed_agent_executor(Executor(wrapper.clone()))
+    })
+    .await;
+    confirm(&f, &owner).await;
+    let machine = connection(&f, &owner, "a13n_service").await;
+    let (id, _) = agent(&f, &owner, machine).await;
+    refresh(&f, &owner, machine).await;
+    expect(
+        call(
+            &f.app,
+            Method::PUT,
+            &bind_path(&f, id),
+            a13n_binding(),
+            Some(&owner),
+        )
+        .await,
+        S::OK,
+    )
+    .await;
+    sqlx::query("INSERT INTO ws_connections (organization_id,workspace_id,kind,principal_id,machine_id,
+        credential_version,daemon_generation,gateway_url,state) VALUES ($1,$2,'machine',$3::uuid::text,$3,1,gen_random_uuid(),$4,'open')")
+        .bind(f.scope.organization_id).bind(f.scope.workspace_id).bind(machine).bind("http://127.0.0.1:9").execute(&pool).await.unwrap();
+    let card = f
+        .create(
+            human(f.owner),
+            f.board("Cloud dispatch").await,
+            "Cloud work",
+        )
+        .await;
+    let card = f.move_default(&card, Category::Ready).await;
+    let delivery = f
+        .kanban()
+        .dispatch_card(
+            f.scope,
+            human(f.owner),
+            rev(card.id, card.revision),
+            id,
+            "cloud-dispatch",
+        )
+        .await
+        .unwrap()
+        .delivery_id
+        .unwrap();
+    f.jobs.run_due_jobs(None).await.unwrap();
+    let current: (String, i64, Option<i64>) =
+        sqlx::query_as("SELECT state,attempt_generation,offer_epoch FROM deliveries WHERE id=$1")
+            .bind(delivery)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(current, ("pending".into(), 0, None));
+    assert!(wrapper.lock().unwrap().is_empty());
+
+    let cloud = Arc::new(Mutex::new(vec![]));
+    let (fresh, _) = fixture(&url, &pool, |builder| {
+        builder
+            .with_managed_agent_executor(Executor(wrapper.clone()))
+            .with_cloud_agent_executor(Executor(cloud.clone()))
+    })
+    .await;
+    sqlx::query("UPDATE deliveries SET retry_at=statement_timestamp() WHERE id=$1")
+        .bind(delivery)
+        .execute(&pool)
+        .await
+        .unwrap();
+    fresh.jobs.run_due_jobs(None).await.unwrap();
+    let (offer, claim) = cloud.lock().unwrap().pop().expect("BYO offer");
+    assert!(wrapper.lock().unwrap().is_empty());
+    let target = ExecutionTarget {
+        workspace: f.scope,
+        machine_id: machine,
+        agent_id: id,
+    };
+    let fence = AttemptFence {
+        workspace: f.scope,
+        delivery_id: delivery,
+        attempt_generation: offer.attempt_generation,
+    };
+    let wrong = fresh.jobs.dispatch().managed_claim(target, fence).unwrap();
+    assert!(wrong.reconcile().await.is_err());
+    assert!(matches!(claim.claim().await.unwrap(), Claim::Held { .. }));
+    insert_run(&f, machine, id, delivery, offer.attempt_generation).await;
+    sqlx::query(
+        "UPDATE deliveries SET lease_until=statement_timestamp()-interval '1 second' WHERE id=$1",
+    )
+    .bind(delivery)
+    .execute(&pool)
+    .await
+    .unwrap();
+    fresh.jobs.run_due_jobs(None).await.unwrap();
+    assert!(stop_requested(&f, delivery).await.is_some());
+}
+
+#[tokio::test]
+async fn cloud_webhooks_are_signed_deduplicated_and_project_only_configured_state() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let (f, owner) = fixture(&url, &pool, std::convert::identity).await;
+    confirm(&f, &owner).await;
+    let machine = connection(&f, &owner, "a13n_service").await;
+    let config_path = format!("{}/cloud/webhooks/{machine}", org(&f));
+    let get = expect(
+        call(&f.app, Method::GET, &config_path, Value::Null, Some(&owner)).await,
+        S::OK,
+    )
+    .await;
+    assert_eq!(get["secret_configured"], false);
+    let rotate = call(&f.app, Method::PUT, &config_path, json!({}), Some(&owner)).await;
+    assert_eq!(rotate.headers()[header::CACHE_CONTROL], "no-store");
+    let issued = expect(rotate, S::OK).await;
+    let ingress = format!("/api/cloud-agents/webhooks/{machine}");
+    assert_eq!(issued["webhook_url"], format!("{ORIGIN}{ingress}"));
+    let key = issued["webhook_secret"]
+        .as_str()
+        .unwrap()
+        .strip_prefix("whsec_")
+        .unwrap();
+    let key = hmac::Key::new(hmac::HMAC_SHA256, &STANDARD.decode(key).unwrap());
+    let get = expect(
+        call(&f.app, Method::GET, &config_path, Value::Null, Some(&owner)).await,
+        S::OK,
+    )
+    .await;
+    assert_eq!(get["secret_configured"], true);
+    assert!(get.get("webhook_secret").is_none());
+    let event = r#"{"type":"agent.session.updated"}"#;
+    let now = OffsetDateTime::now_utc().unix_timestamp();
+    for (id, timestamp, request_body, want) in [
+        ("hook-id", now, "{}", S::UNAUTHORIZED),
+        ("stale", now - 301, event, S::UNAUTHORIZED),
+        ("hook-id", now, event, S::NO_CONTENT),
+        ("hook-id", now, event, S::NO_CONTENT),
+    ] {
+        let signature = STANDARD.encode(hmac::sign(
+            &key,
+            format!("{id}.{timestamp}.{event}").as_bytes(),
+        ));
+        let response = f
+            .app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(&ingress)
+                    .method(Method::POST)
+                    .header("webhook-id", id)
+                    .header("webhook-timestamp", timestamp.to_string())
+                    .header("webhook-signature", format!("v1,{signature}"))
+                    .body(Body::from(request_body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        expect(response, want).await;
+    }
+    let received: Vec<String> =
+        sqlx::query_scalar("SELECT event_type FROM cloud_webhook_deliveries WHERE machine_id=$1")
+            .bind(machine)
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(received, ["agent.session.updated"]);
+}

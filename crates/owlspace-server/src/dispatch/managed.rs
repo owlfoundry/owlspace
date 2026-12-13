@@ -54,6 +54,7 @@ pub struct ManagedClaim {
     pub(super) dispatch: Dispatch,
     pub(super) attempt: AttemptFence,
     pub(super) target: ExecutionTarget,
+    pub(super) byo: bool,
 }
 
 impl Dispatch {
@@ -65,18 +66,16 @@ impl Dispatch {
         target: ExecutionTarget,
         attempt: AttemptFence,
     ) -> Option<ManagedClaim> {
-        if target.workspace != attempt.workspace
-            || !self
-                .managed
-                .as_ref()?
-                .handles_machine(target.workspace, target.machine_id)
-        {
+        if target.workspace != attempt.workspace {
             return None;
         }
+        self.auth
+            .executor_for(target.workspace, target.machine_id, true, false)?;
         Some(ManagedClaim {
             dispatch: self.clone(),
             attempt,
             target,
+            byo: false,
         })
     }
 }
@@ -86,6 +85,7 @@ impl ManagedClaim {
         Executor::Managed {
             agent: self.target.agent_id,
             machine: self.target.machine_id,
+            byo: self.byo,
         }
     }
     fn fence(&self, generation: Uuid) -> ClaimFence {

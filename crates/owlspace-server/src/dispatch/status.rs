@@ -84,7 +84,8 @@ impl Dispatch {
             .workspace_admission(&mut tx, reader, scope)
             .await?;
         admission.authorize(reader.account_id, WorkspaceAction::Read)?;
-        let (machine, managed) = sqlx::query_as("SELECT a.machine_id,m.kind='managed_service'
+        let (machine, managed, byo) = sqlx::query_as("SELECT a.machine_id,m.kind='managed_service',
+                EXISTS (SELECT 1 FROM cloud_service_connections c WHERE (c.organization_id,c.machine_id)=(a.organization_id,a.machine_id))
             FROM agents a JOIN machines m ON (m.organization_id,m.id)=(a.organization_id,a.machine_id)
             JOIN workspace_machines b ON (b.organization_id,b.workspace_id,b.machine_id)=(a.organization_id,a.workspace_id,a.machine_id)
             WHERE (a.organization_id,a.workspace_id,a.id)=($1,$2,$3) AND a.removed_at IS NULL AND b.detached_at IS NULL")
@@ -93,7 +94,13 @@ impl Dispatch {
         let snapshot = binding_presence(&mut tx, scope, reader, machine, managed, &[agent]).await?;
         tx.commit().await?;
         Ok(snapshot
-            .resolve(self.managed.as_deref(), scope, machine, managed, &[agent])
+            .resolve(
+                self.auth.executor_for(scope, machine, managed, byo),
+                scope,
+                machine,
+                managed,
+                &[agent],
+            )
             .await[&agent])
     }
 }
@@ -113,7 +120,6 @@ impl PresenceSnapshot {
         managed: bool,
         agents: &[Uuid],
     ) -> HashMap<Uuid, AgentPresence> {
-        let executor = executor.filter(|e| managed && e.handles_machine(scope, machine));
         stream::iter(agents.iter().copied())
             .map(|agent| async move {
                 let presence = if !managed {

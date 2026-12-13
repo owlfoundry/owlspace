@@ -503,7 +503,7 @@ impl Resource {
         };
         // Receipt acknowledges an offer, not a claim. Preserve deliveries already claimed
         // (and their running run), even when the configuration is changed or deleted.
-        sqlx::query(AssertSqlSafe(format!("WITH superseded AS (
+        let stopped = sqlx::query_scalar(AssertSqlSafe(format!("WITH superseded AS (
             UPDATE {runs} r SET state = 'superseded', reason = $5, retry_at = NULL,
                 updated_at = $4, terminal_at = $4{clear_pin}
             WHERE (r.organization_id, r.workspace_id) = ($1, $2) AND r.{filter} = ANY($3)
@@ -515,8 +515,9 @@ impl Resource {
                 task_status = 'superseded', task_observed_at = $4,
                 status_dirty_generation = status_dirty_generation + 1, status_dirty_at = $4, updated_at = $4
             FROM superseded r WHERE (d.organization_id, d.workspace_id, d.{delivery_key}) = ($1, $2, r.id)
-                AND d.state IN ('pending', 'offered', 'receipted', 'parked')")))
-            .bind(scope.organization_id).bind(scope.workspace_id).bind(scope_ids).bind(now).bind(reason).execute(db).await?;
+                AND d.state IN ('pending', 'offered', 'receipted', 'parked') RETURNING d.id")))
+            .bind(scope.organization_id).bind(scope.workspace_id).bind(scope_ids).bind(now).bind(reason).fetch_all(&mut *db).await?;
+        crate::cloud_agents::stop_deliveries(db, scope, &stopped).await?;
         Ok(())
     }
 }

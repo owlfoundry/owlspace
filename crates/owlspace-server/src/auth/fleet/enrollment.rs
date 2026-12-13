@@ -105,6 +105,23 @@ impl AuthService {
         caller: HumanCaller,
         input: &ManagedMachineRegistration,
     ) -> Result<(MachineCredentialIssued, FleetEffects)> {
+        let effects = self
+            .register_managed_machine_record(tx, caller, input)
+            .await?;
+        let machine = Machine {
+            organization_id: input.organization_id,
+            id: input.machine_id,
+        };
+        let credential = issue_credential(tx, machine).await?;
+        Ok((credential, effects))
+    }
+
+    pub(super) async fn register_managed_machine_record(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        caller: HumanCaller,
+        input: &ManagedMachineRegistration,
+    ) -> Result<FleetEffects> {
         super::agents::fresh(caller)?;
         let org = input.organization_id;
         let name = input.name.trim();
@@ -143,7 +160,6 @@ impl AuthService {
             name,
         )
         .await?;
-        let credential = issue_credential(tx, machine).await?;
         let wake = attach_workspaces(tx, machine, workspace_ids).await?;
         audit(
             tx,
@@ -153,10 +169,7 @@ impl AuthService {
             AuditOutcome::Fleet("machine.managed.register"),
         )
         .await?;
-        Ok((
-            credential,
-            FleetEffects::new(wake, Some(machine_delta(org, 1))),
-        ))
+        Ok(FleetEffects::new(wake, Some(machine_delta(org, 1))))
     }
 
     async fn check_new_machine(
@@ -222,7 +235,17 @@ impl AuthService {
             {
                 return Err(denied());
             }
-            if machine.credential_active {
+            if machine.credential_active
+                || super::cloud::connection_state(
+                    &mut tx,
+                    Machine {
+                        organization_id: org,
+                        id,
+                    },
+                )
+                .await?
+                .is_some()
+            {
                 return Err(AuthError::Conflict);
             }
         }
@@ -325,6 +348,9 @@ impl AuthService {
                 || row.installation_id != request.installation_id
                 || row.kind != initial.kind
                 || row.credential_active
+                || super::cloud::connection_state(&mut tx, machine)
+                    .await?
+                    .is_some()
             {
                 return Err(AuthError::Conflict);
             }
@@ -524,7 +550,7 @@ impl AuthService {
     }
 }
 
-fn machine_delta(org: Uuid, delta: i64) -> crate::UsageEvent {
+pub(super) fn machine_delta(org: Uuid, delta: i64) -> crate::UsageEvent {
     crate::UsageEvent::ResourceDelta {
         organization_id: org,
         workspace_id: None,
