@@ -248,7 +248,9 @@ const fn lease_dto(lease: HeldClaim) -> dto::DeliveryLease {
     }
 }
 
-fn input_dto(input: dispatch::DeliveryInput) -> Result<dto::DeliveryInput, DeliveryError> {
+pub(crate) fn input_dto(
+    input: dispatch::DeliveryInput,
+) -> Result<dto::DeliveryInput, DeliveryError> {
     Ok(match input {
         dispatch::DeliveryInput::Automation(input) => dto::DeliveryInput::Automation(input),
         dispatch::DeliveryInput::Card(c) => {

@@ -8,6 +8,8 @@ pub mod automation;
 mod automation_openapi;
 pub mod channels;
 mod channels_openapi;
+pub mod cloud_agents;
+mod cloud_agents_openapi;
 pub mod dispatch;
 mod dispatch_openapi;
 pub mod files;
@@ -598,6 +600,18 @@ mod openapi_paths {
         auth_openapi::revoke_pat, auth_openapi::cancel_code,
         auth_openapi::prepare_oauth_consent, auth_openapi::decide_oauth_consent,
         auth_openapi::list_oauth_grants, auth_openapi::revoke_oauth_grant,
+        cloud_agents_openapi::list_cloud_connections,
+        cloud_agents_openapi::create_cloud_connection,
+        cloud_agents_openapi::update_cloud_connection,
+        cloud_agents_openapi::disconnect_cloud_connection,
+        cloud_agents_openapi::get_cloud_catalog,
+        cloud_agents_openapi::refresh_cloud_catalog,
+        cloud_agents_openapi::create_cloud_agent,
+        cloud_agents_openapi::get_cloud_binding,
+        cloud_agents_openapi::put_cloud_binding,
+        cloud_agents_openapi::delete_cloud_binding,
+        cloud_agents_openapi::get_cloud_webhook,
+        cloud_agents_openapi::put_cloud_webhook_secret,
         fleet_openapi::issue_enrollment,
         fleet_openapi::list_organization_machines,
         fleet_openapi::list_workspace_machines,
@@ -704,15 +718,18 @@ pub struct BrowserOpenApi;
 )]
 pub struct MachineOpenApi;
 
-/// OwlAuth webhook ingress OpenAPI 3.1 contract.
+/// Public webhook ingress OpenAPI 3.1 contract.
 #[derive(OpenApi)]
 #[openapi(
-    info(title = "OwlSpace OwlAuth Webhook API"),
-    paths(auth_openapi::owlauth_webhook)
+    info(title = "OwlSpace Webhook API"),
+    paths(
+        auth_openapi::owlauth_webhook,
+        cloud_agents_openapi::receive_cloud_agent_webhook
+    )
 )]
 pub struct WebhookOpenApi;
 
-/// Export the OwlAuth webhook OpenAPI 3.1 document with explicit plane metadata.
+/// Export the public webhook OpenAPI 3.1 document with explicit plane metadata.
 /// # Panics
 /// Panics only if serializing the in-memory OpenAPI definition fails.
 #[must_use]
@@ -1103,8 +1120,15 @@ mod tests {
         let doc = webhook_openapi_json();
         assert_eq!(doc["x-owlspace-plane"], "webhook");
         let paths = doc["paths"].as_object().expect("paths object");
-        assert_eq!(paths.len(), 1);
-        assert!(paths.contains_key("/api/webhooks/owlauth"));
+        let mut paths: Vec<_> = paths.keys().map(String::as_str).collect();
+        paths.sort_unstable();
+        assert_eq!(
+            paths,
+            [
+                "/api/cloud-agents/webhooks/{machine_id}",
+                "/api/webhooks/owlauth"
+            ]
+        );
     }
 
     #[test]

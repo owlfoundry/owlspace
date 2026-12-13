@@ -324,6 +324,86 @@ export interface paths {
         patch: operations["rename_organization"];
         trace?: never;
     };
+    "/api/browser/organizations/{org}/cloud/catalog/{machine_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_cloud_catalog"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/browser/organizations/{org}/cloud/connections": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_cloud_connections"];
+        put?: never;
+        post: operations["create_cloud_connection"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/browser/organizations/{org}/cloud/connections/{machine_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete: operations["disconnect_cloud_connection"];
+        options?: never;
+        head?: never;
+        patch: operations["update_cloud_connection"];
+        trace?: never;
+    };
+    "/api/browser/organizations/{org}/cloud/refresh/{machine_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["refresh_cloud_catalog"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/browser/organizations/{org}/cloud/webhooks/{machine_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_cloud_webhook"];
+        put: operations["put_cloud_webhook_secret"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/browser/organizations/{org}/invites": {
         parameters: {
             query?: never;
@@ -1391,6 +1471,38 @@ export interface paths {
         put?: never;
         post: operations["reset_channel_thread"];
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/browser/organizations/{org}/workspaces/{workspace}/cloud/agents": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["create_cloud_agent"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/browser/organizations/{org}/workspaces/{workspace}/cloud/binding/{agent_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_cloud_binding"];
+        put: operations["put_cloud_binding"];
+        post?: never;
+        delete: operations["delete_cloud_binding"];
         options?: never;
         head?: never;
         patch?: never;
@@ -2568,6 +2680,44 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        A13nCatalogAgent: {
+            description?: string | null;
+            id: string;
+            name?: string | null;
+            revisions: components["schemas"]["CloudCatalogResource"][];
+        };
+        A13nEnvironmentMount: {
+            environment_id: string;
+            name: string;
+            working_directory?: string | null;
+        };
+        A13nEnvironmentSelection: {
+            /** @enum {string} */
+            mode: "agent_default";
+        } | {
+            environment_id: string;
+            /** @enum {string} */
+            mode: "thread_instance";
+        } | {
+            environment_id: string;
+            /** @enum {string} */
+            mode: "run_existing";
+        } | {
+            /** @enum {string} */
+            mode: "run_fresh";
+            template_id: string;
+        } | {
+            /** @enum {string} */
+            mode: "run_none";
+        };
+        /** @enum {string} */
+        A13nMemoryAccess: "read" | "write";
+        A13nMemoryMount: {
+            access: components["schemas"]["A13nMemoryAccess"];
+            memory_id: string;
+            name: string;
+            recall?: boolean | null;
+        };
         AgentCredentialIssued: {
             /** Format: uuid */
             agent_id: string;
@@ -2605,6 +2755,53 @@ export interface components {
             max_concurrent_turns?: number | null;
             model?: string | null;
             reasoning_effort?: string | null;
+        };
+        AnthropicCatalogAgent: {
+            description?: string | null;
+            id: string;
+            name?: string | null;
+            versions: number[];
+        };
+        AnthropicCatalogEnvironment: {
+            id: string;
+            kind: components["schemas"]["AnthropicEnvironmentKind"];
+            name?: string | null;
+            networking?: components["schemas"]["AnthropicNetworkingSummary"] | null;
+            packages?: components["schemas"]["AnthropicPackageSummary"] | null;
+        };
+        /** @enum {string} */
+        AnthropicEnvironmentKind: "cloud" | "self_hosted";
+        /** @enum {string} */
+        AnthropicMemoryAccess: "read_only" | "read_write";
+        /** @enum {string} */
+        AnthropicNetworkingMode: "limited" | "unrestricted";
+        AnthropicNetworkingSummary: {
+            allow_package_managers?: boolean | null;
+            allowed_hosts: string[];
+            mode: components["schemas"]["AnthropicNetworkingMode"];
+        };
+        AnthropicPackageSummary: {
+            apt: string[];
+            npm: string[];
+            pip: string[];
+        };
+        AnthropicSessionResource: {
+            mount_path?: string | null;
+            reference?: string | null;
+            /** @enum {string} */
+            type: "github_repository";
+            url: string;
+        } | {
+            file_id: string;
+            mount_path?: string | null;
+            /** @enum {string} */
+            type: "file";
+        } | {
+            access?: components["schemas"]["AnthropicMemoryAccess"] | null;
+            instructions?: string | null;
+            memory_store_id: string;
+            /** @enum {string} */
+            type: "memory_store";
         };
         /** @description Neutral API extension descriptor shared by Browser and Machine discovery. */
         ApiCapability: {
@@ -3025,6 +3222,146 @@ export interface components {
             agent_id?: string | null;
             /** Format: int64 */
             expected_revision: number;
+        };
+        CloudAgentBinding: {
+            browser_ids?: string[];
+            environment: components["schemas"]["A13nEnvironmentSelection"];
+            extra_environment_mounts?: components["schemas"]["A13nEnvironmentMount"][];
+            memory_mounts?: components["schemas"]["A13nMemoryMount"][];
+            /** @enum {string} */
+            provider_kind: "a13n_service";
+            remote_agent_id: string;
+            revision_id?: string | null;
+        } | {
+            environment_id: string;
+            /** @enum {string} */
+            provider_kind: "anthropic_managed";
+            remote_agent_id: string;
+            resources?: components["schemas"]["AnthropicSessionResource"][] | null;
+            vault_ids?: string[];
+            /** Format: int64 */
+            version?: number | null;
+        } | {
+            environment?: components["schemas"]["OpenaiEnvironmentSelection"] | null;
+            /** @enum {string} */
+            provider_kind: "openai_agents";
+            remote_agent_id: string;
+            vault_ids?: string[];
+        };
+        CloudAgentCreate: {
+            /**
+             * Format: uuid
+             * @description A caller-generated stable ID. Retrying an existing ID never returns a credential.
+             */
+            agent_id: string;
+            /** Format: uuid */
+            machine_id: string;
+            name: string;
+            permissions: components["schemas"]["AgentPermission"][];
+        };
+        CloudAgentIssued: {
+            /** Format: uuid */
+            agent_id: string;
+            credential: string;
+            mcp_url: string;
+        };
+        CloudBinding: {
+            /** Format: uuid */
+            agent_id: string;
+            auto_approve: boolean;
+            binding?: components["schemas"]["CloudAgentBinding"] | null;
+            /** Format: int64 */
+            binding_revision?: number | null;
+            /** Format: uuid */
+            machine_id: string;
+            provider_kind: components["schemas"]["CloudProviderKind"];
+            /** Format: date-time */
+            verified_at?: string | null;
+        };
+        CloudBindingPut: {
+            /** @default true */
+            auto_approve?: boolean;
+            binding: components["schemas"]["CloudAgentBinding"];
+        };
+        CloudCatalog: {
+            catalog?: components["schemas"]["CloudProviderCatalog"] | null;
+            /** Format: uuid */
+            machine_id: string;
+            /** Format: date-time */
+            refreshed_at?: string | null;
+        };
+        /** @description Only picker metadata is projected; provider credentials and authoring configuration stay upstream. */
+        CloudCatalogResource: {
+            id: string;
+            name: string | null;
+        };
+        CloudConnection: {
+            api_key_configured: boolean;
+            base_url: string;
+            /** Format: date-time */
+            catalog_refreshed_at?: string | null;
+            external_scope_id?: string | null;
+            /** Format: uuid */
+            machine_id: string;
+            name: string;
+            /** Format: uuid */
+            owner_account_id: string;
+            provider_kind: components["schemas"]["CloudProviderKind"];
+            webhook_secret_configured: boolean;
+        };
+        CloudConnectionCreate: {
+            api_key: string;
+            /** @description Required for A13N Service, optionally with a mounted path prefix. The other providers use their fixed origin. */
+            base_url?: string | null;
+            external_scope_id?: string | null;
+            name: string;
+            provider_kind: components["schemas"]["CloudProviderKind"];
+            workspace_ids?: string[];
+        };
+        CloudConnectionUpdate: {
+            /** @description A different key clears verification and catalog data. Live runs must settle before it can be replaced. */
+            api_key?: string | null;
+            base_url?: string | null;
+            /** @description Omit to preserve the current provider scope; null clears it. */
+            external_scope_id?: string | null;
+            name?: string | null;
+        };
+        CloudProviderCatalog: {
+            agents: components["schemas"]["A13nCatalogAgent"][];
+            browsers: components["schemas"]["CloudCatalogResource"][];
+            connections: components["schemas"]["CloudCatalogResource"][];
+            environment_templates: components["schemas"]["CloudCatalogResource"][];
+            environments: components["schemas"]["CloudCatalogResource"][];
+            memories: components["schemas"]["CloudCatalogResource"][];
+            /** @enum {string} */
+            provider_kind: "a13n_service";
+        } | {
+            agents: components["schemas"]["AnthropicCatalogAgent"][];
+            environments: components["schemas"]["AnthropicCatalogEnvironment"][];
+            /** @enum {string} */
+            provider_kind: "anthropic_managed";
+            vaults: components["schemas"]["CloudCatalogResource"][];
+        } | {
+            agents: components["schemas"]["CloudCatalogResource"][];
+            environment_templates: components["schemas"]["CloudCatalogResource"][];
+            /** @enum {string} */
+            provider_kind: "openai_agents";
+            vaults: components["schemas"]["CloudCatalogResource"][];
+        };
+        /** @enum {string} */
+        CloudProviderKind: "a13n_service" | "anthropic_managed" | "openai_agents";
+        CloudWebhookConfig: {
+            secret_configured: boolean;
+            webhook_url: string;
+        };
+        CloudWebhookSecretIssued: {
+            secret_configured: boolean;
+            webhook_secret: string;
+            webhook_url: string;
+        };
+        CloudWebhookSecretPut: {
+            /** @description Omit to generate a new Standard Webhooks signing secret. */
+            webhook_secret?: string | null;
         };
         Column: {
             /** Format: uuid */
@@ -3808,6 +4145,23 @@ export interface components {
             harnesses: components["schemas"]["DetectedHarness"][];
             /** Format: date-time */
             reported_at: string;
+        };
+        /** @enum {string} */
+        OpenaiContainerSize: "small" | "medium" | "large";
+        OpenaiEnvironmentOverride: {
+            container_size?: components["schemas"]["OpenaiContainerSize"] | null;
+            desktop_enabled?: boolean | null;
+        };
+        OpenaiEnvironmentSelection: {
+            environment_template_id: string;
+            override?: components["schemas"]["OpenaiEnvironmentOverride"] | null;
+            /** @enum {string} */
+            type: "template";
+        } | {
+            capability_directories?: string[];
+            /** @enum {string} */
+            type: "self_hosted";
+            workspace_directory: string;
         };
         OpenBlockingGate: {
             /** Format: int64 */
@@ -5395,6 +5749,286 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Authentication or action failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    get_cloud_catalog: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                machine_id: string;
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Most recently refreshed provider catalog */
+            200: {
+                headers: {
+                    /** @description no-store */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CloudCatalog"];
+                };
+            };
+            /** @description Authentication or action failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    list_cloud_connections: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Provider connections without secrets */
+            200: {
+                headers: {
+                    /** @description no-store */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CloudConnection"][];
+                };
+            };
+            /** @description Authentication or action failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    create_cloud_connection: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CloudConnectionCreate"];
+            };
+        };
+        responses: {
+            /** @description Carrierless Machine and connection created; fresh step-up required */
+            201: {
+                headers: {
+                    /** @description no-store */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CloudConnection"];
+                };
+            };
+            /** @description Authentication or action failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    disconnect_cloud_connection: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                machine_id: string;
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Connection disconnected and Agent Credentials revoked */
+            204: {
+                headers: {
+                    /** @description no-store */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication or action failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    update_cloud_connection: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                machine_id: string;
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CloudConnectionUpdate"];
+            };
+        };
+        responses: {
+            /** @description Connection updated; fresh step-up required */
+            200: {
+                headers: {
+                    /** @description no-store */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CloudConnection"];
+                };
+            };
+            /** @description Authentication or action failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    refresh_cloud_catalog: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                machine_id: string;
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Provider access verified and catalog refreshed */
+            200: {
+                headers: {
+                    /** @description no-store */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CloudCatalog"];
+                };
+            };
+            /** @description Authentication or action failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    get_cloud_webhook: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                machine_id: string;
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Public webhook URL and secret configuration status */
+            200: {
+                headers: {
+                    /** @description no-store */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CloudWebhookConfig"];
+                };
+            };
+            /** @description Authentication or action failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    put_cloud_webhook_secret: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                machine_id: string;
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CloudWebhookSecretPut"];
+            };
+        };
+        responses: {
+            /** @description Signing secret returned once; fresh step-up required */
+            200: {
+                headers: {
+                    /** @description no-store */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CloudWebhookSecretIssued"];
+                };
             };
             /** @description Authentication or action failed */
             default: {
@@ -9122,6 +9756,151 @@ export interface operations {
                     "application/json": components["schemas"]["ThreadEpochConflict"];
                 };
             };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    create_cloud_agent: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CloudAgentCreate"];
+            };
+        };
+        responses: {
+            /** @description Unbound Agent and one-time credential; fresh step-up required */
+            201: {
+                headers: {
+                    /** @description no-store */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CloudAgentIssued"];
+                };
+            };
+            /** @description Authentication or action failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    get_cloud_binding: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                agent_id: string;
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Current Agent binding and verification status */
+            200: {
+                headers: {
+                    /** @description no-store */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CloudBinding"];
+                };
+            };
+            /** @description Authentication or action failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    put_cloud_binding: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                agent_id: string;
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CloudBindingPut"];
+            };
+        };
+        responses: {
+            /** @description Binding verified and saved; fresh step-up required */
+            200: {
+                headers: {
+                    /** @description no-store */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CloudBinding"];
+                };
+            };
+            /** @description Authentication or action failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    delete_cloud_binding: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                agent_id: string;
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Binding cleared and Agent Credential revoked */
+            204: {
+                headers: {
+                    /** @description no-store */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication or action failed */
             default: {
                 headers: {
                     [name: string]: unknown;

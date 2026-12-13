@@ -5,6 +5,7 @@ pub mod authority;
 pub mod automation;
 mod carriers;
 pub mod channels;
+pub mod cloud_agents;
 pub mod config;
 pub mod dispatch;
 pub mod events;
@@ -142,6 +143,7 @@ pub struct ServerBuilder {
     maintenance_hooks: Vec<Arc<dyn MaintenanceHook>>,
     authority: Authority,
     managed_executor: Option<Arc<dyn dispatch::ManagedAgentExecutor>>,
+    cloud_drivers: cloud_agents::CloudDriverRegistry,
     extension_routes: Vec<Box<dyn FnOnce(AuthService) -> Router + Send>>,
     mcp_extension: Option<Arc<dyn McpExtensionProvider>>,
     #[cfg(test)]
@@ -169,6 +171,8 @@ impl ServerBuilder {
                 max_active_event_triggers: config.max_active_event_triggers,
                 ..authority::AutomationLimits::default()
             });
+        let mut cloud_drivers = cloud_agents::CloudDriverRegistry::default();
+        cloud_agents::register_builtin_drivers(&mut cloud_drivers);
         Self {
             config,
             tenancy_mode,
@@ -178,6 +182,7 @@ impl ServerBuilder {
             maintenance_hooks: Vec::new(),
             authority,
             managed_executor: None,
+            cloud_drivers,
             extension_routes: Vec::new(),
             mcp_extension: None,
             #[cfg(test)]
@@ -194,6 +199,13 @@ impl ServerBuilder {
         executor: impl dispatch::ManagedAgentExecutor,
     ) -> Self {
         self.managed_executor = Some(Arc::new(executor));
+        self
+    }
+
+    /// Register a BYO driver for one provider, including its catalog and runtime.
+    #[must_use]
+    pub fn with_cloud_agent_driver(mut self, driver: impl cloud_agents::CloudAgentDriver) -> Self {
+        self.cloud_drivers.register(driver);
         self
     }
 
@@ -336,15 +348,25 @@ impl ServerBuilder {
         let files = configured_files(&config, &pool, &self.authority).await?;
         let mut auth = AuthService::new(pool.clone(), self.authority, self.tenancy_mode, &config)?;
         auth.managed_executor = self.managed_executor;
+        auth.cloud_drivers = self.cloud_drivers;
         auth.web_push_enabled = notifications.push.is_some();
         auth.webhook_key = state.webhook_key.clone();
         auth.carrier_gateway = callbacks.clone();
         auth.bootstrap_env(&config).await?;
+        let scheduler_wake = jobs::WakeCoordinator::default();
+        let mut due_hooks = self.due_hooks;
+        let runtime = Arc::new(cloud_agents::CloudAgentRuntime::new(
+            pool.clone(),
+            dispatch::Dispatch::new(auth.clone()),
+            scheduler_wake.clone(),
+        ));
+        due_hooks.insert(0, runtime.clone());
+        auth.cloud_executor = Some(runtime);
         let jobs = JobRunner::new(
             pool.clone(),
             dispatch::Dispatch::new(auth.clone()),
             callbacks,
-            self.due_hooks,
+            due_hooks,
             self.maintenance_hooks,
         )
         .with_files(files.clone())
@@ -376,6 +398,7 @@ impl ServerBuilder {
         let scheduler = (config.scheduler == SchedulerMode::Internal).then(|| {
             Scheduler::new(
                 jobs.clone(),
+                scheduler_wake,
                 config.scheduler_max_wait,
                 config.maintenance_interval,
             )

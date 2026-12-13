@@ -85,7 +85,7 @@ impl AuthService {
             .lock_org(tx, input.scope.organization_id)
             .await?;
         let (credential, wake) = self
-            .register_agent(tx, caller, input, MachineKind::ManagedService)
+            .register_agent(tx, caller, input, MachineKind::ManagedService, false)
             .await?;
         Ok((
             credential,
@@ -118,7 +118,7 @@ impl AuthService {
             delivery_purposes: LOCAL_PURPOSES.to_vec(),
         };
         let registered = match self
-            .register_agent(&mut tx, caller, &input, MachineKind::LocalDaemon)
+            .register_agent(&mut tx, caller, &input, MachineKind::LocalDaemon, false)
             .await
         {
             Ok(credential) => credential,
@@ -138,12 +138,13 @@ impl AuthService {
         clippy::too_many_lines,
         reason = "Keep Agent admission, credential issuance, and audit together"
     )]
-    async fn register_agent(
+    pub(super) async fn register_agent(
         &self,
         tx: &mut Transaction<'_, Postgres>,
         caller: HumanCaller,
         input: &ManagedAgentRegistration,
         kind: MachineKind,
+        unbound_cloud_agent: bool,
     ) -> Result<(AgentCredentialIssued, OffsetDateTime)> {
         let scope = input.scope;
         let name = input.agent.name.trim();
@@ -156,7 +157,7 @@ impl AuthService {
             .collect();
         purposes.sort_unstable();
         purposes.dedup();
-        if purposes.is_empty() {
+        if purposes.is_empty() != unbound_cloud_agent {
             return Err(AuthError::Invalid);
         }
         let mut permissions: Vec<_> = input
@@ -212,6 +213,14 @@ impl AuthService {
             .await?;
         lock_machine(tx, key).await?;
         attached(tx, scope, input.machine_id).await?;
+        let cloud = super::cloud::connection_state(tx, key).await?;
+        if if unbound_cloud_agent {
+            cloud != Some(true)
+        } else {
+            cloud.is_some()
+        } {
+            return Err(denied());
+        }
         let secret = Secret::mint()?;
         let inserted = sqlx::query("INSERT INTO agents (organization_id, workspace_id, machine_id, id, owner_account_id, name, delivery_purposes, permissions)
             VALUES ($1, $2, $3, $4, $5, $6, $7, $8) ON CONFLICT (organization_id, workspace_id, id) DO NOTHING")

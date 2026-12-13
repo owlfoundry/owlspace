@@ -1,0 +1,1282 @@
+use std::{
+    collections::{BTreeSet, HashMap},
+    sync::{Arc, Mutex},
+};
+
+use axum::{
+    body::Body,
+    http::{Method, Request, StatusCode},
+};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use owlspace_server::{
+    authority::{HumanCaller, StepUp},
+    automation::{
+        calendar::Timing,
+        schedules::{ScheduleFields, Schedules},
+        triggers::{EventTriggerFields, EventTriggers},
+    },
+    channels::{
+        self, Channel, ChannelFields, Channels, Command, Content, Kind, Participant, PostingPolicy,
+        Role,
+    },
+    cloud_agents::{
+        ApprovalResumeReceipt, CloudAgentDriver, CloudBindingVerification, CloudCatalog,
+        CloudDriverCapabilities, CloudDriverError, CloudDriverFuture, CloudSubmitReceipt,
+        CloudTurnSubmit, ContextCreateAttempt, ContextCreateRequest, DecryptedCloudConnection,
+        PendingApprovals, RemoteContextRef, RemoteRunHandle, RemoteRunObservation, RemoteRunState,
+        StopDisposition, SubmissionMode,
+    },
+    dispatch::{Availability, ExecutorFuture},
+    jobs::JobRunner,
+    kanban::{Card, Category, CommentContent, CommentEdit, CommentTarget, links::CardLinkScope},
+};
+use owlspace_types::cloud_agents::{CloudAgentBinding, CloudProviderKind};
+use ring::hmac;
+use serde_json::{Value, json};
+use sqlx::PgPool;
+use time::{Duration, OffsetDateTime};
+use tokio::sync::Notify;
+use tower::ServiceExt;
+use uuid::Uuid;
+
+use crate::{
+    cloud::{Catalogs, a13n_binding, confirm, fixture, org, verified_agent},
+    common::{
+        self,
+        auth::{call, expect},
+    },
+    kanban::{Fixture, human, rev},
+};
+
+#[derive(Clone, Copy, Default)]
+enum Observation {
+    #[default]
+    Queued,
+    Running,
+    Offline,
+    Approval,
+    Intervention,
+    Done,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PauseAt {
+    Submit,
+    Observe,
+}
+
+#[derive(Default)]
+struct Remote {
+    created_contexts: HashMap<Uuid, RemoteContextRef>,
+    context_attempts: Vec<ContextCreateAttempt>,
+    lose_create_receipt: bool,
+    pause_at: Option<PauseAt>,
+    stop_unknown: bool,
+    observation: Observation,
+    turns: Vec<(String, RemoteContextRef, Value)>,
+    observations: Vec<String>,
+    approvals: Vec<String>,
+    stops: Vec<RemoteRunHandle>,
+}
+
+impl Remote {
+    fn take_pause(&mut self, at: PauseAt) -> bool {
+        if self.pause_at == Some(at) {
+            self.pause_at = None;
+            true
+        } else {
+            false
+        }
+    }
+}
+
+#[derive(Clone, Default)]
+pub(super) struct Fake {
+    remote: Arc<Mutex<Remote>>,
+    entered: Arc<Notify>,
+    release: Arc<Notify>,
+    empty_first: bool,
+}
+
+static CATALOG: Catalogs = Catalogs {
+    verifies: true,
+    kind: CloudProviderKind::A13nService,
+};
+
+impl CloudAgentDriver for Fake {
+    fn provider_kind(&self) -> CloudProviderKind {
+        CATALOG.kind
+    }
+    fn capabilities(&self) -> CloudDriverCapabilities {
+        CloudDriverCapabilities {
+            requires_empty_context_first: self.empty_first,
+            supports_cancel: true,
+            ..CloudDriverCapabilities::default()
+        }
+    }
+    fn check_health<'a>(
+        &'a self,
+        _: &'a DecryptedCloudConnection,
+    ) -> ExecutorFuture<'a, Availability> {
+        Box::pin(async { Availability::Available })
+    }
+    fn discover_catalog<'a>(
+        &'a self,
+        conn: &'a DecryptedCloudConnection,
+    ) -> CloudDriverFuture<'a, CloudCatalog> {
+        CATALOG.discover_catalog(conn)
+    }
+    fn verify_binding<'a>(
+        &'a self,
+        conn: &'a DecryptedCloudConnection,
+        binding: &'a CloudAgentBinding,
+        expected: CloudBindingVerification<'a>,
+    ) -> CloudDriverFuture<'a, ()> {
+        CATALOG.verify_binding(conn, binding, expected)
+    }
+    fn create_context<'a>(
+        &'a self,
+        _: &'a DecryptedCloudConnection,
+        request: ContextCreateRequest<'a>,
+    ) -> CloudDriverFuture<'a, RemoteContextRef> {
+        Box::pin(async move {
+            let mut remote = self.remote.lock().unwrap();
+            remote.context_attempts.push(request.attempt_mode);
+            if request.mode == SubmissionMode::RecoverOnly
+                || request.attempt_mode == ContextCreateAttempt::RecoverUncertain
+            {
+                return remote
+                    .created_contexts
+                    .get(&request.key)
+                    .cloned()
+                    .ok_or(CloudDriverError::Absent);
+            }
+            let context = RemoteContextRef::Session(format!("session-{}", request.key));
+            assert!(
+                remote
+                    .created_contexts
+                    .insert(request.key, context.clone())
+                    .is_none()
+            );
+            if std::mem::take(&mut remote.lose_create_receipt) {
+                Err(CloudDriverError::Unavailable)
+            } else {
+                Ok(context)
+            }
+        })
+    }
+    fn submit_turn<'a>(
+        &'a self,
+        _: &'a DecryptedCloudConnection,
+        context: Option<&'a RemoteContextRef>,
+        request: CloudTurnSubmit<'a>,
+    ) -> CloudDriverFuture<'a, CloudSubmitReceipt> {
+        Box::pin(async move {
+            let (context_ref, pause) = {
+                let mut remote = self.remote.lock().unwrap();
+                if let Some((_, context, _)) = remote
+                    .turns
+                    .iter()
+                    .find(|(key, ..)| key == request.submission_key)
+                {
+                    (context.clone(), false)
+                } else {
+                    if request.mode == SubmissionMode::RecoverOnly {
+                        return Err(CloudDriverError::Absent);
+                    }
+                    assert!(!self.empty_first || context.is_some());
+                    let context_ref = context.cloned().unwrap_or_else(|| {
+                        RemoteContextRef::Thread(format!("thread-{}", request.submission_key))
+                    });
+                    remote.turns.push((
+                        request.submission_key.into(),
+                        context_ref.clone(),
+                        request.input.clone(),
+                    ));
+                    (context_ref, remote.take_pause(PauseAt::Submit))
+                }
+            };
+            if pause {
+                self.entered.notify_one();
+                self.release.notified().await;
+            }
+            Ok(CloudSubmitReceipt {
+                context_ref,
+                run_ref: Some(format!("run-{}", request.submission_key)),
+                entry_ref: Some("entry".into()),
+                state: RemoteRunState::Queued,
+            })
+        })
+    }
+    fn observe_run<'a>(
+        &'a self,
+        _: &'a DecryptedCloudConnection,
+        run: &'a RemoteRunHandle,
+    ) -> CloudDriverFuture<'a, RemoteRunObservation> {
+        Box::pin(async move {
+            let (observation, pause) = {
+                let mut remote = self.remote.lock().unwrap();
+                remote.observations.push(run.run_ref.clone().unwrap());
+                (remote.observation, remote.take_pause(PauseAt::Observe))
+            };
+            if pause {
+                self.entered.notify_one();
+                self.release.notified().await;
+            }
+            let state = match observation {
+                Observation::Queued => RemoteRunState::Queued,
+                Observation::Running => RemoteRunState::Running,
+                Observation::Offline => return Err(CloudDriverError::Unavailable),
+                Observation::Approval => RemoteRunState::AwaitingApproval {
+                    pending_approvals: vec!["approval-1".into()],
+                },
+                Observation::Intervention => RemoteRunState::Intervention {
+                    reason: "custom tool output required".into(),
+                },
+                Observation::Done => RemoteRunState::Completed {
+                    summary: Some("finished".into()),
+                },
+            };
+            Ok(RemoteRunObservation { state })
+        })
+    }
+    fn approve_pending<'a>(
+        &'a self,
+        _: &'a DecryptedCloudConnection,
+        run: &'a RemoteRunHandle,
+        ids: &'a PendingApprovals,
+        mode: SubmissionMode,
+    ) -> CloudDriverFuture<'a, ApprovalResumeReceipt> {
+        Box::pin(async move {
+            assert_eq!(ids, &["approval-1"]);
+            assert_eq!(mode, SubmissionMode::StartOrRecover);
+            let mut remote = self.remote.lock().unwrap();
+            remote.approvals.push(run.run_ref.clone().unwrap());
+            remote.observation = Observation::Done;
+            Ok(ApprovalResumeReceipt {
+                successor_run_ref: Some("successor".into()),
+            })
+        })
+    }
+    fn request_stop<'a>(
+        &'a self,
+        _: &'a DecryptedCloudConnection,
+        run: &'a RemoteRunHandle,
+    ) -> CloudDriverFuture<'a, StopDisposition> {
+        Box::pin(async move {
+            let mut remote = self.remote.lock().unwrap();
+            remote.stops.push(run.clone());
+            Ok(if remote.stop_unknown {
+                StopDisposition::Unknown
+            } else {
+                StopDisposition::ConfirmedStopped
+            })
+        })
+    }
+}
+
+async fn dispatch_card(f: &Fixture, agent: Uuid) -> (Card, Uuid) {
+    let card = f
+        .create(human(f.owner), f.board("Cloud work").await, "Work")
+        .await;
+    let card = f.move_default(&card, Category::Ready).await;
+    let id = f
+        .kanban()
+        .dispatch_card(
+            f.scope,
+            human(f.owner),
+            rev(card.id, card.revision),
+            agent,
+            &format!("cloud-runtime-{}", card.id),
+        )
+        .await
+        .unwrap()
+        .delivery_id
+        .unwrap();
+    (card, id)
+}
+
+async fn tick(jobs: &JobRunner) {
+    jobs.run_due_jobs(None).await.unwrap();
+}
+
+async fn due(pool: &PgPool, id: Uuid) {
+    sqlx::query(
+        "UPDATE cloud_delivery_runs SET next_poll_at=statement_timestamp() WHERE delivery_id=$1",
+    )
+    .bind(id)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+async fn state(pool: &PgPool, id: Uuid) -> String {
+    sqlx::query_scalar("SELECT state FROM deliveries WHERE id=$1")
+        .bind(id)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+async fn cloud_state(pool: &PgPool, id: Uuid) -> Option<String> {
+    sqlx::query_scalar("SELECT state FROM cloud_delivery_runs WHERE delivery_id=$1 ORDER BY attempt_generation DESC LIMIT 1")
+        .bind(id).fetch_optional(pool).await.unwrap()
+}
+
+pub(super) async fn to_state(f: &Fixture, id: Uuid, want: &str) {
+    for _ in 0..12 {
+        if cloud_state(&f.pool, id).await.as_deref() == Some(want) {
+            return;
+        }
+        due(&f.pool, id).await;
+        tick(&f.jobs).await;
+    }
+    panic!(
+        "run {id} did not reach {want}; cloud={:?} Core={}",
+        cloud_state(&f.pool, id).await,
+        state(&f.pool, id).await
+    );
+}
+
+async fn delivery_for_message(pool: &PgPool, message: Uuid) -> Uuid {
+    sqlx::query_scalar("SELECT id FROM deliveries WHERE latest_input_id=$1")
+        .bind(message)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+fn channel_caller(f: &Fixture) -> channels::Caller<'static> {
+    channels::Caller::Human(HumanCaller {
+        account_id: f.owner,
+        step_up: StepUp::Fresh,
+    })
+}
+
+async fn channel(f: &Fixture, target: Uuid) -> Channel {
+    let channels = Channels::new(&f.auth);
+    let caller = channel_caller(f);
+    let channel = channels
+        .create(
+            f.scope,
+            caller,
+            Kind::Private,
+            ChannelFields {
+                name: "Cloud channel".into(),
+                topic: String::new(),
+                instructions: String::new(),
+                project_id: None,
+                posting_policy: PostingPolicy::AllMembers,
+                loop_guard_warning_override: None,
+                loop_guard_hard_stop_override: None,
+            },
+        )
+        .await
+        .unwrap()
+        .channel
+        .unwrap();
+    channels
+        .apply(
+            f.scope,
+            caller,
+            channel.id,
+            Command::SetMember {
+                participant: Participant::Agent(target),
+                role: Role::Member,
+            },
+        )
+        .await
+        .unwrap();
+    channel
+}
+
+async fn attention(f: &Fixture, channel: &Channel, agent: Uuid, body: &str) -> Uuid {
+    let message = Channels::new(&f.auth)
+        .apply(
+            f.scope,
+            channel_caller(f),
+            channel.id,
+            Command::Append {
+                expected_thread_epoch: channel.thread_epoch,
+                content: Content {
+                    body: body.into(),
+                    mentioned_agent_ids: vec![agent],
+                    ..Content::default()
+                },
+            },
+        )
+        .await
+        .unwrap()
+        .message_id
+        .unwrap();
+    delivery_for_message(&f.pool, message).await
+}
+
+async fn card_attention(f: &Fixture, card_id: Uuid, agent_id: Uuid, key: &str) -> Uuid {
+    let revision = sqlx::query_scalar("SELECT revision FROM cards WHERE id=$1")
+        .bind(card_id)
+        .fetch_one(&f.pool)
+        .await
+        .unwrap();
+    let comment = f
+        .kanban()
+        .write_comment(
+            None,
+            f.scope,
+            human(f.owner),
+            CommentEdit {
+                target: CommentTarget::Create {
+                    card: rev(card_id, revision),
+                },
+                idempotency_key: key,
+                link_scope: CardLinkScope {
+                    origin: &url::Url::parse("https://owl.example").unwrap(),
+                    base_path: "",
+                    organization: None,
+                    workspace: "work",
+                },
+                attachments: vec![],
+                content: CommentContent {
+                    body: key.into(),
+                    mentioned_agent_ids: BTreeSet::from([agent_id]),
+                    ..CommentContent::default()
+                },
+            },
+        )
+        .await
+        .unwrap();
+    delivery_for_message(&f.pool, comment.id).await
+}
+
+async fn runtime_error(pool: &PgPool, id: Uuid) -> Option<String> {
+    sqlx::query_scalar("SELECT last_error FROM cloud_delivery_runs WHERE delivery_id=$1")
+        .bind(id)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+async fn postpone(pool: &PgPool, id: Uuid) {
+    sqlx::query("UPDATE cloud_delivery_runs SET next_poll_at=clock_timestamp()+interval '1 hour' WHERE delivery_id=$1")
+        .bind(id).execute(pool).await.unwrap();
+}
+
+#[tokio::test]
+async fn cloud_runtime_claimed_card_work_has_priority_before_context_reservation() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let fake = Fake::default();
+    let (f, owner) = fixture(&url, &pool, |b| b.with_cloud_agent_driver(fake.clone())).await;
+    let (_, agent, _) = verified_agent(&f, &owner, "a13n_service", a13n_binding()).await;
+    let (card, work) = dispatch_card(&f, agent).await;
+    to_state(&f, work, "submitting").await;
+    assert_eq!(state(&pool, work).await, "claimed");
+    postpone(&pool, work).await;
+    let attention = card_attention(&f, card.id, agent, "attention before Work submission").await;
+    to_state(&f, attention, "failed").await;
+    assert_eq!(
+        runtime_error(&pool, attention).await.as_deref(),
+        Some("card_work_active")
+    );
+    assert_eq!(state(&pool, attention).await, "failed");
+    assert_eq!(state(&pool, work).await, "claimed");
+    let contexts: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM cloud_context_bindings WHERE scope_id=$1")
+            .bind(card.id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(contexts, 0);
+    assert_eq!(fake.remote.lock().unwrap().turns, []);
+    fake.remote.lock().unwrap().observation = Observation::Done;
+    to_state(&f, work, "succeeded").await;
+    assert_eq!(state(&pool, work).await, "succeeded");
+    assert_eq!(fake.remote.lock().unwrap().turns.len(), 1);
+}
+
+#[tokio::test]
+async fn cloud_runtime_long_running_card_work_renews_despite_overlapping_attention() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let fake = Fake::default();
+    let (f, owner) = fixture(&url, &pool, |b| b.with_cloud_agent_driver(fake.clone())).await;
+    let (_, agent, _) = verified_agent(&f, &owner, "a13n_service", a13n_binding()).await;
+    let (card, work) = dispatch_card(&f, agent).await;
+    to_state(&f, work, "running").await;
+    fake.remote.lock().unwrap().observation = Observation::Running;
+    // Advance through multiple renewal windows without sleeping for the full claim lease.
+    for key in ["first overlap", "second overlap"] {
+        postpone(&pool, work).await;
+        let before: OffsetDateTime = sqlx::query_scalar("UPDATE deliveries SET lease_until=clock_timestamp()+interval '30 seconds' WHERE id=$1 RETURNING lease_until")
+            .bind(work).fetch_one(&pool).await.unwrap();
+        let attention = card_attention(&f, card.id, agent, key).await;
+        to_state(&f, attention, "failed").await;
+        assert_eq!(
+            runtime_error(&pool, attention).await.as_deref(),
+            Some("card_work_active")
+        );
+        due(&pool, work).await;
+        tick(&f.jobs).await;
+        let (lease, status): (OffsetDateTime, String) =
+            sqlx::query_as("SELECT lease_until,task_status FROM deliveries WHERE id=$1")
+                .bind(work)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert!(lease > before);
+        assert_eq!(status, "running");
+    }
+    fake.remote.lock().unwrap().observation = Observation::Done;
+    to_state(&f, work, "succeeded").await;
+    assert_eq!(state(&pool, work).await, "succeeded");
+    let remote = fake.remote.lock().unwrap();
+    assert_eq!(remote.turns.len(), 1);
+    assert!(remote.stops.is_empty());
+}
+
+#[tokio::test]
+async fn cloud_runtime_card_work_does_not_wait_for_a_prior_attention_context() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let fake = Fake::default();
+    let (f, owner) = fixture(&url, &pool, |b| b.with_cloud_agent_driver(fake.clone())).await;
+    let (_, agent, _) = verified_agent(&f, &owner, "a13n_service", a13n_binding()).await;
+    let card = f
+        .create(human(f.owner), f.board("Cloud work").await, "Work")
+        .await;
+    let card = f.move_default(&card, Category::Ready).await;
+    let attention = card_attention(&f, card.id, agent, "standalone Attention").await;
+    to_state(&f, attention, "running").await;
+    postpone(&pool, attention).await;
+    let revision = sqlx::query_scalar("SELECT revision FROM cards WHERE id=$1")
+        .bind(card.id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let work = f
+        .kanban()
+        .dispatch_card(
+            f.scope,
+            human(f.owner),
+            rev(card.id, revision),
+            agent,
+            "work after Attention",
+        )
+        .await
+        .unwrap()
+        .delivery_id
+        .unwrap();
+    to_state(&f, work, "running").await;
+    let contexts: Vec<(Uuid, bool, bool)> = sqlx::query_as("SELECT r.delivery_id,c.isolated_at IS NOT NULL,r.stop_requested_at IS NOT NULL
+        FROM cloud_delivery_runs r JOIN cloud_context_bindings c ON r.context_binding_id=c.id WHERE c.scope_id=$1")
+        .bind(card.id).fetch_all(&pool).await.unwrap();
+    assert_eq!(contexts.len(), 2);
+    assert!(contexts.contains(&(attention, true, true)));
+    assert!(contexts.contains(&(work, false, false)));
+    fake.remote.lock().unwrap().observation = Observation::Done;
+    to_state(&f, work, "succeeded").await;
+    to_state(&f, attention, "failed").await;
+    let remote = fake.remote.lock().unwrap();
+    assert_eq!(remote.turns.len(), 2);
+    assert_ne!(remote.turns[0].1, remote.turns[1].1);
+    assert_eq!(remote.stops[0].context_ref, remote.turns[0].1);
+}
+
+#[tokio::test]
+async fn cloud_runtime_stale_worker_cannot_renew_after_provider_io() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let fake = Fake::default();
+    let (f, owner) = fixture(&url, &pool, |b| b.with_cloud_agent_driver(fake.clone())).await;
+    let (_, agent, _) = verified_agent(&f, &owner, "a13n_service", a13n_binding()).await;
+    let (_, id) = dispatch_card(&f, agent).await;
+    to_state(&f, id, "running").await;
+    let before: (OffsetDateTime, Option<String>) =
+        sqlx::query_as("UPDATE deliveries SET lease_until=clock_timestamp()+interval '30 seconds' WHERE id=$1 RETURNING lease_until,task_status")
+            .bind(id).fetch_one(&pool).await.unwrap();
+    assert_ne!(before.1.as_deref(), Some("running"));
+    {
+        let mut remote = fake.remote.lock().unwrap();
+        remote.observation = Observation::Running;
+        remote.pause_at = Some(PauseAt::Observe);
+    }
+    due(&pool, id).await;
+    let jobs = f.jobs.clone();
+    let worker = tokio::spawn(async move { tick(&jobs).await });
+    let timeout = std::time::Duration::from_secs(5);
+    tokio::time::timeout(timeout, fake.entered.notified())
+        .await
+        .unwrap();
+    let mut tx = pool.begin().await.unwrap();
+    let blocker: i32 =
+        sqlx::query_scalar("SELECT pg_backend_pid() FROM workspaces WHERE id=$1 FOR UPDATE")
+            .bind(f.scope.workspace_id)
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+    fake.release.notify_one();
+    // The returned observation passed the nonlocking worker read and is now waiting on Core's Workspace lock.
+    tokio::time::timeout(timeout, async {
+        loop {
+            let waiting: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid)))",
+            )
+            .bind(blocker)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            if waiting {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    let successor = Uuid::new_v4();
+    sqlx::query("UPDATE cloud_delivery_runs SET worker_lease_token=$2, state='stopping', stop_requested_at=clock_timestamp() WHERE delivery_id=$1")
+        .bind(id).bind(successor).execute(&mut *tx).await.unwrap();
+    tx.commit().await.unwrap();
+    tokio::time::timeout(timeout, worker)
+        .await
+        .unwrap()
+        .unwrap();
+    let after: (OffsetDateTime, Option<String>) =
+        sqlx::query_as("SELECT lease_until,task_status FROM deliveries WHERE id=$1")
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(after, before);
+    let runtime: (Uuid, String) = sqlx::query_as(
+        "SELECT worker_lease_token,state FROM cloud_delivery_runs WHERE delivery_id=$1",
+    )
+    .bind(id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(runtime, (successor, "stopping".into()));
+}
+
+#[tokio::test]
+async fn cloud_runtime_card_work_renews_only_observed_leases_and_completes() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let fake = Fake::default();
+    let (f, owner) = fixture(&url, &pool, |b| b.with_cloud_agent_driver(fake.clone())).await;
+    let (_, agent, _) = verified_agent(&f, &owner, "a13n_service", a13n_binding()).await;
+    let (card, id) = dispatch_card(&f, agent).await;
+    tick(&f.jobs).await;
+    assert!(
+        fake.remote.lock().unwrap().turns.is_empty(),
+        "deliver must only persist intent"
+    );
+    to_state(&f, id, "running").await;
+    let input = fake.remote.lock().unwrap().turns[0].2.clone();
+    let (revision, fence): (i64, Uuid) = sqlx::query_as("SELECT c.revision,w.run_fence FROM cards c JOIN work_claims w ON w.card_id=c.id WHERE c.id=$1")
+        .bind(card.id).fetch_one(&pool).await.unwrap();
+    assert_eq!(input["workspace_id"], json!(f.scope.workspace_id));
+    assert_eq!(input["card_id"], json!(card.id));
+    assert_eq!(input["run_fence"], json!(fence));
+    assert_eq!(input["expected_revision"], json!(revision));
+    for observation in [
+        Observation::Offline,
+        Observation::Queued,
+        Observation::Running,
+        Observation::Running,
+    ] {
+        fake.remote.lock().unwrap().observation = observation;
+        let before: OffsetDateTime = sqlx::query_scalar("UPDATE deliveries SET lease_until=statement_timestamp()+interval '30 seconds' WHERE id=$1 RETURNING lease_until")
+            .bind(id).fetch_one(&pool).await.unwrap();
+        due(&pool, id).await;
+        tick(&f.jobs).await;
+        let (after, status): (OffsetDateTime, Option<String>) =
+            sqlx::query_as("SELECT lease_until,task_status FROM deliveries WHERE id=$1")
+                .bind(id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(after > before, !matches!(observation, Observation::Offline));
+        assert_eq!(
+            status.as_deref() == Some("running"),
+            matches!(observation, Observation::Running)
+        );
+    }
+    fake.remote.lock().unwrap().observation = Observation::Done;
+    to_state(&f, id, "succeeded").await;
+    assert_eq!(state(&pool, id).await, "succeeded");
+}
+
+#[tokio::test]
+async fn cloud_runtime_channel_defers_concurrent_attention_and_dm_has_its_own_context() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let fake = Fake::default();
+    let (f, owner) = fixture(&url, &pool, |b| b.with_cloud_agent_driver(fake.clone())).await;
+    let (_, agent, _) = verified_agent(&f, &owner, "a13n_service", a13n_binding()).await;
+    let channel = channel(&f, agent).await;
+    let first = attention(&f, &channel, agent, "first").await;
+    to_state(&f, first, "running").await;
+    let second = attention(&f, &channel, agent, "second").await;
+    to_state(&f, second, "superseded").await;
+    let parked: (String, Uuid) =
+        sqlx::query_as("SELECT state,parked_blocker_delivery_id FROM deliveries WHERE id=$1")
+            .bind(second)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(parked, ("parked".into(), first));
+    fake.remote.lock().unwrap().observation = Observation::Done;
+    to_state(&f, first, "succeeded").await;
+    for _ in 0..8 {
+        if state(&pool, second).await == "succeeded" {
+            break;
+        }
+        due(&pool, second).await;
+        tick(&f.jobs).await;
+    }
+    assert_eq!(state(&pool, second).await, "succeeded");
+    let dm = Channels::new(&f.auth)
+        .send_dm(
+            f.scope,
+            channel_caller(&f),
+            agent,
+            1,
+            Content {
+                body: "private DM".into(),
+                ..Content::default()
+            },
+        )
+        .await
+        .unwrap();
+    let dm_id = dm.channel.unwrap().id;
+    let delivery = delivery_for_message(&pool, dm.message_id.unwrap()).await;
+    to_state(&f, delivery, "succeeded").await;
+    let remote = fake.remote.lock().unwrap();
+    assert_eq!(remote.turns.len(), 3);
+    assert_eq!(remote.turns[0].1, remote.turns[1].1);
+    assert_ne!(remote.turns[0].1, remote.turns[2].1);
+    assert_eq!(remote.turns[0].2["channel_id"], json!(channel.id));
+    assert_eq!(remote.turns[2].2["channel_id"], json!(dm_id));
+    assert_eq!(remote.turns[2].2["expected_thread_epoch"], 1);
+}
+
+#[tokio::test]
+async fn cloud_runtime_paginates_coalesced_dm_and_exposes_a_bounded_continuation() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let fake = Fake::default();
+    let (f, owner) = fixture(&url, &pool, |b| b.with_cloud_agent_driver(fake.clone())).await;
+    let (_, agent, _) = verified_agent(&f, &owner, "a13n_service", a13n_binding()).await;
+    let channels = Channels::new(&f.auth);
+    for batch in [0, 1] {
+        let mut expected = Vec::new();
+        let mut last = None;
+        for i in 0..12 {
+            let body = if batch == 0 {
+                format!("small message {i}")
+            } else {
+                // Each body is small enough to store, but JSON escaping puts the second page over the payload budget.
+                format!("large message {i}: {}", "\"".repeat(12 * 1024))
+            };
+            let sent = channels
+                .send_dm(
+                    f.scope,
+                    channel_caller(&f),
+                    agent,
+                    1,
+                    Content {
+                        body: body.clone(),
+                        ..Content::default()
+                    },
+                )
+                .await
+                .unwrap();
+            expected.push(body);
+            last = sent.message_id;
+        }
+        let delivery = delivery_for_message(&pool, last.unwrap()).await;
+        fake.remote.lock().unwrap().observation = Observation::Done;
+        to_state(&f, delivery, "succeeded").await;
+        assert_eq!(state(&pool, delivery).await, "succeeded");
+        let remote = fake.remote.lock().unwrap();
+        assert_eq!(remote.turns.len(), batch + 1);
+        let payload = &remote.turns[batch].2;
+        let messages = payload["input"]["messages"].as_array().unwrap();
+        let bodies: Vec<_> = messages
+            .iter()
+            .map(|m| m["body"].as_str().unwrap())
+            .collect();
+        if batch == 0 {
+            assert_eq!(bodies, expected);
+            assert!(payload.get("mcp_continuation").is_none());
+            assert!(payload["input"].get("omitted_after_seq").is_none());
+        } else {
+            assert_eq!(bodies, expected[..8]);
+            let last_seq = &messages[7]["seq"];
+            assert_eq!(&payload["input"]["omitted_after_seq"], last_seq);
+            let continuation = &payload["mcp_continuation"];
+            assert_eq!(continuation["tool"], "get_channel_messages");
+            assert_eq!(
+                continuation["arguments"]["channel_id"],
+                payload["channel_id"]
+            );
+            assert_eq!(&continuation["arguments"]["after_seq"], last_seq);
+            assert_eq!(continuation["through_seq"], payload["input"]["to_seq"]);
+            assert!(last_seq.as_i64().unwrap() < continuation["through_seq"].as_i64().unwrap());
+            assert!(serde_json::to_vec(payload).unwrap().len() <= 240 * 1024);
+        }
+    }
+}
+
+#[tokio::test]
+async fn cloud_runtime_schedule_forwards_run_and_claim_fences() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let fake = Fake::default();
+    let (f, owner) = fixture(&url, &pool, |b| b.with_cloud_agent_driver(fake.clone())).await;
+    let (_, agent, _) = verified_agent(&f, &owner, "a13n_service", a13n_binding()).await;
+    let schedule = Schedules::new(&f.auth)
+        .create(
+            f.scope,
+            human(f.owner),
+            &ScheduleFields {
+                name: "Cloud automation".into(),
+                timing: Timing::Once {
+                    once_at: OffsetDateTime::now_utc() + Duration::hours(1),
+                },
+                timezone: "UTC".into(),
+                prompt: "Use the automation run anchor".into(),
+                board_id: None,
+                card_id: None,
+                target_agent_ids: vec![agent],
+                failure_limit: 2,
+            },
+            "cloud-schedule",
+        )
+        .await
+        .unwrap();
+    sqlx::query("UPDATE schedules SET next_run_at=statement_timestamp() WHERE id=$1")
+        .bind(schedule.id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    tick(&f.jobs).await;
+    let (id, run, attempt): (Uuid, Uuid, i64) = sqlx::query_as(
+        "SELECT id,schedule_run_id,attempt_generation FROM deliveries WHERE purpose='automation'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    fake.remote.lock().unwrap().observation = Observation::Done;
+    to_state(&f, id, "succeeded").await;
+    let generation: Uuid =
+        sqlx::query_scalar("SELECT claim_generation FROM deliveries WHERE id=$1")
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let input = fake.remote.lock().unwrap().turns[0].2.clone();
+    assert_eq!(input["schedule_run_id"], json!(run));
+    assert_eq!(input["attempt_generation"], json!(attempt));
+    assert_eq!(input["claim_generation"], json!(generation));
+    let state: String = sqlx::query_scalar("SELECT state FROM schedule_runs WHERE id=$1")
+        .bind(run)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(state, "succeeded");
+}
+
+#[tokio::test]
+async fn cloud_runtime_approval_policies_and_intervention() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let fake = Fake::default();
+    let (f, owner) = fixture(&url, &pool, |b| b.with_cloud_agent_driver(fake.clone())).await;
+    for (auto, observation, want, reason) in [
+        (true, Observation::Approval, "succeeded", None),
+        (
+            false,
+            Observation::Approval,
+            "failed",
+            Some("approval_required"),
+        ),
+        (
+            true,
+            Observation::Intervention,
+            "failed",
+            Some("intervention_required"),
+        ),
+    ] {
+        let mut binding = a13n_binding();
+        binding["auto_approve"] = json!(auto);
+        let (_, agent, _) = verified_agent(&f, &owner, "a13n_service", binding).await;
+        let (_, id) = dispatch_card(&f, agent).await;
+        fake.remote.lock().unwrap().observation = observation;
+        to_state(&f, id, want).await;
+        let (error, remote_run): (Option<String>, Option<String>) = sqlx::query_as(
+            "SELECT last_error,remote_run_id FROM cloud_delivery_runs WHERE delivery_id=$1",
+        )
+        .bind(id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(error.as_deref(), reason);
+        assert_eq!(state(&pool, id).await, want);
+        if want == "succeeded" {
+            assert_eq!(remote_run.as_deref(), Some("successor"));
+        }
+    }
+    let remote = fake.remote.lock().unwrap();
+    assert_eq!(remote.approvals.len(), 1);
+    assert_eq!(remote.stops.len(), 2);
+    assert!(remote.observations.contains(&"successor".into()));
+}
+
+#[tokio::test]
+async fn cloud_runtime_empty_context_recovers_the_same_session_after_a_lost_receipt() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let fake = Fake {
+        empty_first: true,
+        ..Fake::default()
+    };
+    fake.remote.lock().unwrap().lose_create_receipt = true;
+    let (f, owner) = fixture(&url, &pool, |b| b.with_cloud_agent_driver(fake.clone())).await;
+    let (_, agent, _) = verified_agent(&f, &owner, "a13n_service", a13n_binding()).await;
+    let (_, id) = dispatch_card(&f, agent).await;
+    for _ in 0..4 {
+        tick(&f.jobs).await;
+    }
+    assert_eq!(
+        fake.remote.lock().unwrap().context_attempts,
+        [ContextCreateAttempt::Fresh]
+    );
+    let started: bool = sqlx::query_scalar(
+        "SELECT context_create_started_at IS NOT NULL FROM cloud_delivery_runs WHERE delivery_id=$1",
+    )
+    .bind(id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(started);
+    assert_eq!(fake.remote.lock().unwrap().turns, []);
+    drop(f);
+    let (fresh, _) = fixture(&url, &pool, |b| b.with_cloud_agent_driver(fake.clone())).await;
+    due(&pool, id).await;
+    tick(&fresh.jobs).await;
+    let saved: String = sqlx::query_scalar(
+        "SELECT remote_session_id FROM cloud_delivery_runs WHERE delivery_id=$1",
+    )
+    .bind(id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(fake.remote.lock().unwrap().turns, []);
+    let saved_context: String =
+        sqlx::query_scalar("SELECT remote_session_id FROM cloud_context_bindings")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(saved, saved_context);
+    fake.remote.lock().unwrap().observation = Observation::Done;
+    to_state(&fresh, id, "succeeded").await;
+    let remote = fake.remote.lock().unwrap();
+    assert_eq!(
+        remote.context_attempts,
+        [
+            ContextCreateAttempt::Fresh,
+            ContextCreateAttempt::RecoverUncertain
+        ]
+    );
+    assert_eq!(remote.created_contexts.len(), 1);
+    assert_eq!(remote.turns[0].1, RemoteContextRef::Session(saved));
+}
+
+#[tokio::test]
+async fn cloud_runtime_late_handle_is_stopped_and_an_uncertain_stop_isolates_context() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let fake = Fake::default();
+    {
+        let mut remote = fake.remote.lock().unwrap();
+        remote.pause_at = Some(PauseAt::Submit);
+        remote.stop_unknown = true;
+    }
+    let (f, owner) = fixture(&url, &pool, |b| b.with_cloud_agent_driver(fake.clone())).await;
+    let (_, agent, _) = verified_agent(&f, &owner, "a13n_service", a13n_binding()).await;
+    let channel = channel(&f, agent).await;
+    let id = attention(&f, &channel, agent, "late handle").await;
+    tick(&f.jobs).await;
+    tick(&f.jobs).await;
+    let jobs = f.jobs.clone();
+    let worker = tokio::spawn(async move { tick(&jobs).await });
+    tokio::time::timeout(std::time::Duration::from_secs(5), fake.entered.notified())
+        .await
+        .unwrap();
+    // Exercise a committed cancellation while provider I/O is still outstanding.
+    sqlx::query("UPDATE cloud_delivery_runs SET stop_requested_at=statement_timestamp(),next_poll_at=statement_timestamp() WHERE delivery_id=$1")
+        .bind(id).execute(&pool).await.unwrap();
+    tick(&f.jobs).await; // A second Core pass must not acquire the live worker lease.
+    assert!(fake.remote.lock().unwrap().stops.is_empty());
+    fake.release.notify_one();
+    worker.await.unwrap();
+    to_state(&f, id, "failed").await;
+    assert_eq!(fake.remote.lock().unwrap().stops.len(), 1);
+    let isolated: bool = sqlx::query_scalar(
+        "SELECT isolated_at IS NOT NULL FROM cloud_context_bindings WHERE scope_id=$1",
+    )
+    .bind(channel.id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(isolated);
+    let next = attention(&f, &channel, agent, "new invocation").await;
+    fake.remote.lock().unwrap().observation = Observation::Done;
+    to_state(&f, next, "succeeded").await;
+    let remote = fake.remote.lock().unwrap();
+    assert_ne!(remote.turns[0].1, remote.turns[1].1);
+    assert_eq!(remote.turns[0].1, remote.stops[0].context_ref);
+}
+
+#[tokio::test]
+async fn cloud_runtime_signed_webhook_wakes_the_connection_once() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let fake = Fake::default();
+    let (f, owner) = fixture(&url, &pool, |b| b.with_cloud_agent_driver(fake.clone())).await;
+    let (machine, agent, _) = verified_agent(&f, &owner, "a13n_service", a13n_binding()).await;
+    let (_, id) = dispatch_card(&f, agent).await;
+    to_state(&f, id, "running").await;
+    confirm(&f, &owner).await;
+    let setup = expect(
+        call(
+            &f.app,
+            Method::PUT,
+            &format!("{}/cloud/webhooks/{machine}", org(&f)),
+            json!({}),
+            Some(&owner),
+        )
+        .await,
+        StatusCode::OK,
+    )
+    .await;
+    let secret = setup["webhook_secret"]
+        .as_str()
+        .unwrap()
+        .strip_prefix("whsec_")
+        .unwrap();
+    let key = hmac::Key::new(hmac::HMAC_SHA256, &STANDARD.decode(secret).unwrap());
+    let body = r#"{"type":"agent.session.updated"}"#;
+    let timestamp = OffsetDateTime::now_utc().unix_timestamp();
+    for (webhook_id, nudged) in [
+        ("runtime-hook", true),
+        ("runtime-hook", false),
+        ("after-settlement", false),
+    ] {
+        if webhook_id == "after-settlement" {
+            fake.remote.lock().unwrap().observation = Observation::Done;
+            to_state(&f, id, "succeeded").await;
+        }
+        let signature = STANDARD.encode(hmac::sign(
+            &key,
+            format!("{webhook_id}.{timestamp}.{body}").as_bytes(),
+        ));
+        let later: OffsetDateTime = sqlx::query_scalar("UPDATE cloud_delivery_runs SET next_poll_at=statement_timestamp()+interval '1 hour' WHERE delivery_id=$1 RETURNING next_poll_at")
+            .bind(id).fetch_one(&pool).await.unwrap();
+        let response = f
+            .app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri(format!("/api/cloud-agents/webhooks/{machine}"))
+                    .header("webhook-id", webhook_id)
+                    .header("webhook-timestamp", timestamp.to_string())
+                    .header("webhook-signature", format!("v1,{signature}"))
+                    .body(Body::from(body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+        assert_eq!(
+            response.headers().contains_key("x-owlspace-next-wake-at"),
+            nudged
+        );
+        let next_at: OffsetDateTime =
+            sqlx::query_scalar("SELECT next_poll_at FROM cloud_delivery_runs WHERE delivery_id=$1")
+                .bind(id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(next_at < later, nudged);
+    }
+    assert_eq!(state(&pool, id).await, "succeeded");
+}
+
+async fn trigger_delivery(f: &Fixture, agent: Uuid, instructions: &str) -> (Uuid, Uuid) {
+    let board = f.board("Trigger source").await;
+    EventTriggers::new(&f.auth)
+        .create(
+            f.scope,
+            human(f.owner),
+            &EventTriggerFields {
+                name: "Cloud trigger".into(),
+                board_id: Some(board),
+                event_type: "card.created".into(),
+                to_column_id: None,
+                instructions: "Use the trigger run anchor".into(),
+                target_agent_ids: vec![agent],
+            },
+            "cloud-trigger",
+        )
+        .await
+        .unwrap();
+    let card = f.create(human(f.owner), board, "Trigger source").await;
+    // Set the saved snapshot before the scheduler claims the delivery. The size boundary
+    // applies to the combined delivery input, independently of trigger config validation.
+    let updated = sqlx::query("UPDATE trigger_runs SET instructions=$2 WHERE card_id=$1")
+        .bind(card.id)
+        .bind(instructions)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    assert_eq!(updated.rows_affected(), 1);
+    tick(&f.jobs).await;
+    sqlx::query_as("SELECT id,trigger_run_id FROM deliveries WHERE purpose='automation'")
+        .fetch_one(&f.pool)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn cloud_runtime_trigger_forwards_its_run_fence() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let fake = Fake::default();
+    let (f, owner) = fixture(&url, &pool, |b| b.with_cloud_agent_driver(fake.clone())).await;
+    let (_, agent, _) = verified_agent(&f, &owner, "a13n_service", a13n_binding()).await;
+    let instructions = "\"quoted prompt\"\n".repeat(4 * 1024);
+    let (id, run) = trigger_delivery(&f, agent, &instructions).await;
+    fake.remote.lock().unwrap().observation = Observation::Done;
+    to_state(&f, id, "succeeded").await;
+    let (attempt, generation): (i64, Uuid) =
+        sqlx::query_as("SELECT attempt_generation,claim_generation FROM deliveries WHERE id=$1")
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let input = fake.remote.lock().unwrap().turns[0].2.clone();
+    assert_eq!(input["trigger_run_id"], json!(run));
+    assert_eq!(input["attempt_generation"], json!(attempt));
+    assert_eq!(input["claim_generation"], json!(generation));
+    assert_eq!(
+        input["input"]["instructions"].as_str(),
+        Some(instructions.as_str())
+    );
+}
+
+#[tokio::test]
+async fn cloud_runtime_rejects_oversized_trigger_before_provider_submission() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let fake = Fake::default();
+    let (f, owner) = fixture(&url, &pool, |b| b.with_cloud_agent_driver(fake.clone())).await;
+    let (_, agent, _) = verified_agent(&f, &owner, "a13n_service", a13n_binding()).await;
+    // Exercise serialized size, not just string length: each quote becomes two bytes in JSON.
+    let instructions = "\"".repeat(128 * 1024);
+    let (id, run) = trigger_delivery(&f, agent, &instructions).await;
+    to_state(&f, id, "failed").await;
+    assert_eq!(state(&pool, id).await, "failed");
+    assert_eq!(
+        runtime_error(&pool, id).await.as_deref(),
+        Some("delivery_input_too_large")
+    );
+    let trigger_state: String = sqlx::query_scalar("SELECT state FROM trigger_runs WHERE id=$1")
+        .bind(run)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(trigger_state, "failed");
+    let remote = fake.remote.lock().unwrap();
+    assert_eq!(remote.turns, []);
+    assert_eq!(remote.context_attempts, []);
+}
+
+#[tokio::test]
+async fn cloud_runtime_natural_mcp_completion_wins_over_provider_stop_settlement() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let fake = Fake::default();
+    let (f, owner) = fixture(&url, &pool, |b| b.with_cloud_agent_driver(fake.clone())).await;
+    let (_, agent, credential) = verified_agent(&f, &owner, "a13n_service", a13n_binding()).await;
+    let (card, id) = dispatch_card(&f, agent).await;
+    to_state(&f, id, "running").await;
+    let input = fake.remote.lock().unwrap().turns[0].2.clone();
+    let location = |at: owlspace_server::kanban::Location| {
+        json!({
+            "board_id": at.board.id, "expected_board_revision": at.board.expected,
+            "column_id": at.column.id, "expected_column_revision": at.column.expected,
+        })
+    };
+    let args = json!({
+        "workspace_id":f.scope.workspace_id,"card_id":card.id,"expected_revision":input["expected_revision"],
+        "run_fence":input["run_fence"],"position":0,
+        "from":location(f.location(card.board_id, Category::Active).await),
+        "to":location(f.location(card.board_id, Category::Review).await),
+    });
+    let body = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"move_card","arguments":args}});
+    let response = f
+        .app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/mcp")
+                .header("authorization", format!("Bearer {credential}"))
+                .header("host", "localhost:8080")
+                .header("content-type", "application/json")
+                .header("accept", "application/json, text/event-stream")
+                .header("mcp-protocol-version", "2025-11-25")
+                .body(Body::from(body.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = response.status();
+    let body = axum::body::to_bytes(response.into_body(), 65536)
+        .await
+        .unwrap();
+    assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+    assert_eq!(
+        state(&pool, id).await,
+        "succeeded",
+        "{}",
+        String::from_utf8_lossy(&body)
+    );
+    to_state(&f, id, "succeeded").await;
+    assert_eq!(fake.remote.lock().unwrap().stops.len(), 1);
+    let reason: String = sqlx::query_scalar("SELECT reason FROM deliveries WHERE id=$1")
+        .bind(id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(reason, "workflow_completed");
+}

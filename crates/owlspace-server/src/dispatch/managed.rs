@@ -54,6 +54,7 @@ pub struct ManagedClaim {
     pub(super) dispatch: Dispatch,
     pub(super) attempt: AttemptFence,
     pub(super) target: ExecutionTarget,
+    pub(super) byo: bool,
 }
 
 impl Dispatch {
@@ -65,18 +66,29 @@ impl Dispatch {
         target: ExecutionTarget,
         attempt: AttemptFence,
     ) -> Option<ManagedClaim> {
-        if target.workspace != attempt.workspace
-            || !self
-                .managed
-                .as_ref()?
-                .handles_machine(target.workspace, target.machine_id)
-        {
+        if target.workspace != attempt.workspace {
             return None;
         }
+        self.auth
+            .executor_for(target.workspace, target.machine_id, true, false)?;
         Some(ManagedClaim {
             dispatch: self.clone(),
             attempt,
             target,
+            byo: false,
+        })
+    }
+
+    pub(crate) fn byo_managed_claim(
+        &self,
+        target: ExecutionTarget,
+        attempt: AttemptFence,
+    ) -> Option<ManagedClaim> {
+        (target.workspace == attempt.workspace).then(|| ManagedClaim {
+            dispatch: self.clone(),
+            attempt,
+            target,
+            byo: true,
         })
     }
 }
@@ -86,6 +98,7 @@ impl ManagedClaim {
         Executor::Managed {
             agent: self.target.agent_id,
             machine: self.target.machine_id,
+            byo: self.byo,
         }
     }
     fn fence(&self, generation: Uuid) -> ClaimFence {
@@ -101,7 +114,21 @@ impl ManagedClaim {
     /// Returns a stale attempt, live authority, or persistence error.
     pub async fn receipt(&self) -> Result<TransportDisposition> {
         self.dispatch
-            .managed_transport(self.caller(), self.attempt, None)
+            .managed_transport(self.caller(), self.attempt, None, None)
+            .await
+    }
+
+    pub(crate) async fn receipt_cloud(&self, offer: &Offer) -> Result<TransportDisposition> {
+        debug_assert!(self.byo);
+        self.dispatch
+            .managed_transport(self.caller(), self.attempt, None, Some(offer))
+            .await
+    }
+
+    pub(crate) async fn claim_cloud(&self, worker: Uuid) -> Result<Claim> {
+        debug_assert!(self.byo);
+        self.dispatch
+            .claim_with_worker(self.caller(), self.attempt, None, None, Some(worker))
             .await
     }
 
@@ -110,7 +137,7 @@ impl ManagedClaim {
     /// Returns a stale attempt, live authority, or persistence error.
     pub async fn not_accepted(&self, refusal: Refusal) -> Result<TransportDisposition> {
         self.dispatch
-            .managed_transport(self.caller(), self.attempt, Some(refusal))
+            .managed_transport(self.caller(), self.attempt, Some(refusal), None)
             .await
     }
 
@@ -134,7 +161,33 @@ impl ManagedClaim {
     /// Returns a stale claim, live authority, or persistence error.
     pub async fn renew(&self, generation: Uuid, running: bool) -> Result<HeldClaim> {
         self.dispatch
-            .observe(self.caller(), self.fence(generation), true, running, None)
+            .observe(
+                self.caller(),
+                self.fence(generation),
+                true,
+                running,
+                None,
+                None,
+            )
+            .await
+    }
+
+    pub(crate) async fn renew_cloud(
+        &self,
+        generation: Uuid,
+        running: bool,
+        worker: Uuid,
+    ) -> Result<HeldClaim> {
+        debug_assert!(self.byo);
+        self.dispatch
+            .observe(
+                self.caller(),
+                self.fence(generation),
+                true,
+                running,
+                None,
+                Some(worker),
+            )
             .await
     }
 
@@ -142,7 +195,14 @@ impl ManagedClaim {
     /// Returns a stale claim, live authority, or persistence error.
     pub async fn report(&self, generation: Uuid) -> Result<()> {
         self.dispatch
-            .observe(self.caller(), self.fence(generation), false, true, None)
+            .observe(
+                self.caller(),
+                self.fence(generation),
+                false,
+                true,
+                None,
+                None,
+            )
             .await
             .map(|_| ())
     }
@@ -156,7 +216,32 @@ impl ManagedClaim {
         outcome: CompletionOutcome,
     ) -> Result<Completion> {
         self.dispatch
-            .complete_as(self.caller(), self.fence(generation), operation, outcome)
+            .complete_as(
+                self.caller(),
+                self.fence(generation),
+                operation,
+                outcome,
+                None,
+            )
+            .await
+    }
+
+    pub(crate) async fn complete_cloud(
+        &self,
+        generation: Uuid,
+        operation: Uuid,
+        outcome: CompletionOutcome,
+        worker: Uuid,
+    ) -> Result<Completion> {
+        debug_assert!(self.byo);
+        self.dispatch
+            .complete_as(
+                self.caller(),
+                self.fence(generation),
+                operation,
+                outcome,
+                Some(worker),
+            )
             .await
     }
 
