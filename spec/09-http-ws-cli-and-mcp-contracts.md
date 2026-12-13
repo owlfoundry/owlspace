@@ -229,7 +229,7 @@ After commit, Core selects current authorized Browser carriers using Channel rea
 
 ## Workspace human roster
 
-Browser `GET /members` under the Workspace prefix requires current Workspace read authority. It returns active accounts rostered through an active local membership or an Organization owner/admin role. Each account appears once with `account_id`, `display_name`, and `presence` (`online` or `offline`). `limit` ranges from 1 to 100 (default 50); `cursor` pages through account-ID order. The response returns `next_cursor` when another page exists.
+Browser `GET /members` under the Workspace prefix requires current Workspace read authority. It returns active accounts rostered through an active local membership or an Organization owner/admin role. Each account appears once with `account_id`, `display_name`, and `presence` (`online` or `offline`). An active local member also exposes their Workspace `principal_id` for Card assignment. `limit` ranges from 1 to 100 (default 50); `cursor` pages through account-ID order. The response returns `next_cursor` when another page exists.
 
 The roster projects presence in the same read snapshot: an account appears online only when its `appear_offline` preference is false and it has at least one open, non-kicked Browser carrier in that Workspace. Roster entries carry no email, preference value, or carrier identity.
 

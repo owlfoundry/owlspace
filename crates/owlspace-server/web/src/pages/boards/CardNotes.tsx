@@ -1,0 +1,847 @@
+import { useQueries, useQuery } from "@tanstack/react-query";
+import { Children, useRef, useState, type ReactNode } from "react";
+import Markdown from "react-markdown";
+import { Link } from "react-router";
+import {
+  checksum,
+  downloadAttachment,
+  removeAttachment,
+  uploadAttachmentBytes,
+} from "../../api/attachments";
+import {
+  checkRevision,
+  RevisionConflict,
+  type CardSnapshot,
+  type People,
+} from "../../api/boards";
+import { api, basePath, required, type Schema } from "../../api/session";
+import {
+  accessLost,
+  cardApi,
+  readable,
+  titleCase,
+  workspaceKey,
+  type Scope,
+} from "../../api/workspace";
+import {
+  Button,
+  ErrorState,
+  Field,
+  Input,
+  Select,
+  Textarea,
+} from "../../components/ui/Primitives";
+import { useAction } from "../../components/ui/action";
+
+type Linked = Schema<"LinkedCard">;
+type Comment = Schema<"Comment">;
+const commentsApi = `${cardApi}/comments` as const;
+const intentApi = `${commentsApi}/upload-intents` as const;
+
+export function SafeMarkdown({
+  body,
+  linked = [],
+  cardLink,
+}: {
+  body: string;
+  linked?: Linked[];
+  cardLink?: (_id: string) => string;
+}) {
+  const chip = (card: Linked, key?: number) =>
+    cardLink ? (
+      <Link
+        key={key}
+        className="inline-card-link"
+        to={cardLink(card.card_id)}
+        title={card.title}
+      >
+        <bdi dir="ltr">#{card.card_number}</bdi>
+      </Link>
+    ) : null;
+  function fromHref(value: string) {
+    try {
+      const url = new URL(value, location.origin);
+      if (
+        url.origin !== location.origin ||
+        !url.pathname.startsWith(basePath) ||
+        !cardLink
+      )
+        return undefined;
+      return linked.find((card) => {
+        const path = new URL(
+          `${basePath}${cardLink(card.card_id).replace(/^\//, "")}`,
+          location.origin,
+        ).pathname;
+        return (
+          url.pathname === path ||
+          url.pathname ===
+            path.replace(/[^/]+$/, `by-number/${card.card_number}`)
+        );
+      });
+    } catch {
+      return undefined;
+    }
+  }
+  function text(children: ReactNode) {
+    return Children.map(children, (child) =>
+      typeof child === "string" && linked.length
+        ? child
+            .split(
+              /(https?:\/\/[^\s<>()]+|(?<![\p{L}\p{N}_])#[1-9]\d*(?![\p{L}\p{N}_]))/gu,
+            )
+            .map((part, index) => {
+              const suffix = part.match(/[.,;!?]+$/)?.[0] ?? "";
+              const match = part.startsWith("#")
+                ? linked.find((card) => `#${card.card_number}` === part)
+                : fromHref(part.slice(0, part.length - suffix.length));
+              return match ? (
+                <span key={index}>
+                  {chip(match)}
+                  {suffix}
+                </span>
+              ) : (
+                part
+              );
+            })
+        : child,
+    );
+  }
+  return (
+    <div className="safe-markdown">
+      <Markdown
+        skipHtml
+        urlTransform={(value) => {
+          try {
+            return ["http:", "https:", "mailto:"].includes(
+              new URL(value, location.origin).protocol,
+            )
+              ? value
+              : "";
+          } catch {
+            return "";
+          }
+        }}
+        components={{
+          img: ({ alt }) => (alt ? <span>{alt}</span> : null),
+          a: ({ href, children }) => {
+            const linkedCard = fromHref(href ?? "");
+            return linkedCard ? (
+              chip(linkedCard)
+            ) : href ? (
+              <a href={href} rel="noreferrer">
+                {children}
+              </a>
+            ) : (
+              <span>{children}</span>
+            );
+          },
+          p: ({ children }) => <p>{text(children)}</p>,
+          li: ({ children }) => <li>{text(children)}</li>,
+          strong: ({ children }) => <strong>{text(children)}</strong>,
+          em: ({ children }) => <em>{text(children)}</em>,
+        }}
+      >
+        {body}
+      </Markdown>
+    </div>
+  );
+}
+
+export function RevisionEditor({
+  label,
+  value,
+  revision,
+  multiline,
+  save,
+  reload,
+  render,
+}: {
+  label: string;
+  value: string;
+  revision: number;
+  multiline?: boolean;
+  save: (_text: string, _revision: number) => Promise<void>;
+  reload: () => Promise<unknown>;
+  render: (_text: string) => ReactNode;
+}) {
+  const [draft, setDraft] = useState<{
+    text: string;
+    base: number;
+    compare: boolean;
+  } | null>(null);
+  const action = useAction();
+  const conflict =
+    action.error instanceof RevisionConflict ? action.error : null;
+  function commit(expected: number) {
+    if (!draft) return;
+    void action.run(async () => {
+      try {
+        await save(draft.text, expected);
+        setDraft(null);
+      } catch (error) {
+        if (error instanceof RevisionConflict || accessLost(error))
+          await reload();
+        throw error;
+      }
+    });
+  }
+  if (!draft)
+    return (
+      <div className="revision-read">
+        {render(value)}
+        <Button
+          variant="quiet"
+          onClick={() =>
+            setDraft({ text: value, base: revision, compare: false })
+          }
+        >
+          Edit {label}
+        </Button>
+      </div>
+    );
+  const common = {
+    autoFocus: true,
+    value: draft.text,
+    onChange: (
+      event: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>,
+    ) => setDraft({ ...draft, text: event.currentTarget.value }),
+  };
+  return (
+    <form
+      className="product-form revision-editor"
+      onSubmit={(event) => {
+        event.preventDefault();
+        commit(draft.base);
+      }}
+    >
+      <Field label={`Edit ${label}`}>
+        {multiline ? (
+          <Textarea {...common} rows={5} />
+        ) : (
+          <Input {...common} required maxLength={256} />
+        )}
+      </Field>
+      {conflict ? (
+        <div className="product-conflict" role="status">
+          <strong>{titleCase(label)} changed on the server</strong>
+          <p>
+            Your draft is still above. Server revision{" "}
+            {conflict.current ?? revision}; your edit started at revision{" "}
+            {draft.base}.
+          </p>
+          {conflict.detail && <p>{conflict.detail}</p>}
+          {draft.compare && (
+            <div className="revision-current">
+              <small>Current server version</small>
+              {render(value)}
+            </div>
+          )}
+          <div className="product-actions">
+            <Button
+              type="button"
+              onClick={() => {
+                setDraft({ ...draft, compare: true });
+                void reload();
+              }}
+            >
+              Reload / Compare
+            </Button>
+            <Button
+              type="button"
+              disabled={
+                action.pending ||
+                revision === draft.base ||
+                (conflict.current != null && revision < conflict.current)
+              }
+              onClick={() => commit(revision)}
+            >
+              Retry against revision {revision}
+            </Button>
+          </div>
+        </div>
+      ) : (
+        <ErrorState error={action.error} />
+      )}
+      <div className="product-actions">
+        {!conflict && (
+          <Button variant="primary" type="submit" disabled={action.pending}>
+            Save {label}
+          </Button>
+        )}
+        <Button
+          variant="quiet"
+          disabled={action.pending}
+          onClick={() => setDraft(null)}
+        >
+          Cancel edit
+        </Button>
+      </div>
+    </form>
+  );
+}
+
+function agentMentions(body: string, agents: People["agents"]) {
+  return agents
+    .filter(({ name }) => body.includes(`@${name}`))
+    .map(({ agent_id }) => agent_id);
+}
+
+async function writeComment(
+  path: Scope & { card: string },
+  body: Schema<"WriteComment">,
+  key: string,
+  comment?: string,
+) {
+  const header = { "Idempotency-Key": key };
+  const result = comment
+    ? await api.PATCH(`${commentsApi}/{comment}`, {
+        params: { path: { ...path, comment }, header },
+        body,
+      })
+    : await api.POST(commentsApi, { params: { path, header }, body });
+  checkRevision(result);
+}
+
+async function attachFile(
+  path: Scope & { card: string },
+  revision: number,
+  file: File,
+) {
+  const key = crypto.randomUUID();
+  const result = await api.POST(intentApi, {
+    params: { path, header: { "Idempotency-Key": key } },
+    body: {
+      expected_revision: revision,
+      content_type: file.type || "application/octet-stream",
+      declared_size_bytes: file.size,
+      sha256: await checksum(file),
+      operation_id: key,
+    },
+  });
+  checkRevision(result);
+  const intent = required(result);
+  try {
+    await uploadAttachmentBytes(
+      file,
+      intent.upload,
+      async () =>
+        (
+          await api.PUT(`${intentApi}/{intent}/content`, {
+            params: { path: { ...path, intent: intent.intent_id } },
+            headers: { "Content-Type": "application/octet-stream" },
+            body: "",
+            bodySerializer: () => file,
+          })
+        ).response,
+    );
+    await writeComment(
+      path,
+      {
+        expected_revision: revision,
+        body: "",
+        upload_intent_ids: [intent.intent_id],
+        filenames: { [intent.intent_id]: file.name },
+      },
+      key,
+    );
+  } catch (error) {
+    await api
+      .DELETE(`${intentApi}/{intent}`, {
+        params: { path: { ...path, intent: intent.intent_id } },
+      })
+      .catch(() => {});
+    throw error;
+  }
+}
+
+function AgentMention({
+  people,
+  add,
+}: {
+  people: People;
+  add: (_name: string) => void;
+}) {
+  return people.agents.length ? (
+    <Select
+      aria-label="Mention Agent"
+      value=""
+      onChange={(event) => {
+        const agent = people.agents.find(
+          ({ agent_id }) => agent_id === event.currentTarget.value,
+        );
+        if (agent) add(agent.name);
+      }}
+    >
+      <option value="">@ Mention Agent</option>
+      {people.agents.map(({ agent_id, name }) => (
+        <option key={agent_id} value={agent_id}>
+          {name}
+        </option>
+      ))}
+    </Select>
+  ) : null;
+}
+
+function CommentComposer({
+  card,
+  path,
+  people,
+  refresh,
+}: {
+  card: CardSnapshot;
+  path: Scope & { card: string };
+  people: People;
+  refresh: () => Promise<unknown>;
+}) {
+  const [body, setBody] = useState("");
+  const [base, setBase] = useState(card.revision);
+  const action = useAction();
+  const field = useRef<HTMLTextAreaElement>(null);
+  function post(expected: number) {
+    void action.run(async () => {
+      try {
+        await writeComment(
+          path,
+          {
+            expected_revision: expected,
+            body,
+            mentioned_agent_ids: agentMentions(body, people.agents),
+          },
+          crypto.randomUUID(),
+        );
+        setBody("");
+        await refresh();
+      } catch (error) {
+        if (error instanceof RevisionConflict || accessLost(error))
+          await refresh();
+        throw error;
+      }
+    });
+  }
+  return (
+    <form
+      className="product-form"
+      onSubmit={(event) => {
+        event.preventDefault();
+        post(base);
+      }}
+    >
+      <Field label="Write a comment">
+        <Textarea
+          ref={field}
+          value={body}
+          placeholder="Share an update or handoff…"
+          required
+          rows={3}
+          onChange={(event) => {
+            if (!body) setBase(card.revision);
+            setBody(event.currentTarget.value);
+          }}
+        />
+      </Field>
+      <AgentMention
+        people={people}
+        add={(name) => {
+          if (!body) setBase(card.revision);
+          setBody(`${body}${body && !body.endsWith(" ") ? " " : ""}@${name} `);
+          field.current?.focus();
+        }}
+      />
+      {action.error instanceof RevisionConflict ? (
+        <div className="product-conflict" role="status">
+          <p>
+            The Card changed since revision {base}. Your comment draft is
+            preserved.
+          </p>
+          <Button onClick={() => void refresh()}>Reload / Compare</Button>
+          <Button
+            disabled={action.pending || card.revision === base}
+            onClick={() => post(card.revision)}
+          >
+            Retry comment at revision {card.revision}
+          </Button>
+        </div>
+      ) : (
+        <>
+          <ErrorState error={action.error} />
+          <Button type="submit" disabled={action.pending || !body.trim()}>
+            Post comment
+          </Button>
+        </>
+      )}
+    </form>
+  );
+}
+
+function CommentItem({
+  comment,
+  own,
+  path,
+  people,
+  cardLink,
+  refresh,
+}: {
+  comment: Comment;
+  own: boolean;
+  path: Scope & { card: string };
+  people: People;
+  cardLink: (_id: string) => string;
+  refresh: () => Promise<unknown>;
+}) {
+  const action = useAction();
+  const author =
+    people.roster.find(
+      ({ account_id }) => account_id === comment.author_account_id,
+    )?.display_name ??
+    people.agents.find(
+      ({ agent_id }) => agent_id === comment.author_principal_id,
+    )?.name ??
+    "Workspace contributor";
+  const render = (text: string) => (
+    <SafeMarkdown
+      body={text}
+      linked={comment.linked_cards}
+      cardLink={cardLink}
+    />
+  );
+  return (
+    <article className="card-comment">
+      <header>
+        <strong>{author}</strong>
+        <time dateTime={comment.created_at}>
+          {new Date(comment.created_at).toLocaleString()}
+        </time>
+        {comment.edited_at && <small>Edited</small>}
+      </header>
+      {comment.deleted_at ? (
+        <p className="muted">Comment deleted</p>
+      ) : own ? (
+        <>
+          <RevisionEditor
+            label="comment"
+            multiline
+            value={comment.body}
+            revision={comment.revision}
+            render={render}
+            reload={refresh}
+            save={async (body, expected_revision) => {
+              await writeComment(
+                path,
+                {
+                  body,
+                  expected_revision,
+                  mentioned_agent_ids: agentMentions(body, people.agents),
+                },
+                crypto.randomUUID(),
+                comment.id,
+              );
+              await refresh();
+            }}
+          />
+          <details className="comment-delete">
+            <summary>Delete comment</summary>
+            <Button
+              variant="danger"
+              disabled={action.pending}
+              onClick={() =>
+                void action.run(async () => {
+                  checkRevision(
+                    await api.DELETE(`${commentsApi}/{comment}`, {
+                      params: {
+                        path: { ...path, comment: comment.id },
+                        query: { expected_revision: comment.revision },
+                      },
+                    }),
+                  );
+                  await refresh();
+                })
+              }
+            >
+              Confirm delete
+            </Button>
+          </details>
+          <ErrorState error={action.error} />
+        </>
+      ) : (
+        render(comment.body)
+      )}
+    </article>
+  );
+}
+
+export function useCardComments(scope: Scope, id: string) {
+  return useQuery({
+    queryKey: workspaceKey(scope, "cards", id, "comments"),
+    queryFn: async ({ signal }) =>
+      required(
+        await api.GET(commentsApi, {
+          params: { path: { ...scope, card: id } },
+          signal,
+        }),
+      ),
+  });
+}
+
+export function CardAttachments({
+  scope,
+  card,
+  comments,
+  writable,
+  account,
+  refresh,
+}: {
+  scope: Scope;
+  card: CardSnapshot;
+  comments: Comment[];
+  writable: boolean;
+  account: string;
+  refresh: () => Promise<unknown>;
+}) {
+  const path = { ...scope, card: card.id };
+  const action = useAction();
+  const attachments = useQueries({
+    queries: comments
+      .filter((entry) => !entry.deleted_at)
+      .map((comment) => ({
+        queryKey: workspaceKey(
+          scope,
+          "cards",
+          card.id,
+          "attachments",
+          comment.id,
+        ),
+        queryFn: async ({ signal }: { signal: AbortSignal }) =>
+          required(
+            await api.GET(`${commentsApi}/{comment}/attachments`, {
+              params: { path: { ...path, comment: comment.id } },
+              signal,
+            }),
+          ),
+      })),
+  });
+  const all = attachments.flatMap((query) => readable(query) ?? []);
+  return (
+    <section className="inspector-section">
+      <h3>Attachments</h3>
+      {!all.length && !attachments.some((query) => query.isPending) && (
+        <p className="muted">No attachments.</p>
+      )}
+      {!!all.length && (
+        <ul className="inspector-list">
+          {all.map((attachment) => (
+            <li key={attachment.id}>
+              <Button
+                variant="quiet"
+                disabled={!attachment.available || action.pending}
+                onClick={() =>
+                  void action.run(() =>
+                    downloadAttachment(scope, attachment.id),
+                  )
+                }
+              >
+                {attachment.filename}
+              </Button>
+              {!attachment.available && (
+                <span className="muted">Unavailable</span>
+              )}
+              {writable &&
+                attachment.owner_kind === "card_comment" &&
+                comments.some(
+                  (entry) =>
+                    entry.id === attachment.comment_id &&
+                    entry.author_account_id === account,
+                ) && (
+                  <Button
+                    variant="quiet"
+                    disabled={action.pending}
+                    aria-label={`Remove ${attachment.filename}`}
+                    onClick={() =>
+                      void action.run(async () => {
+                        await removeAttachment(
+                          scope,
+                          attachment.id,
+                          attachment.comment_revision,
+                        );
+                        await refresh();
+                      })
+                    }
+                  >
+                    Remove
+                  </Button>
+                )}
+            </li>
+          ))}
+        </ul>
+      )}
+      {writable && (
+        <form
+          className="product-form"
+          onSubmit={(event) => {
+            event.preventDefault();
+            const form = event.currentTarget;
+            const file = new FormData(form).get("file");
+            if (!(file instanceof File) || !file.size) return;
+            void action.run(async () => {
+              await attachFile(path, card.revision, file);
+              await refresh();
+              form.reset();
+            });
+          }}
+        >
+          <Field label="Attach a file">
+            <Input type="file" name="file" required />
+          </Field>
+          <Button type="submit" disabled={action.pending}>
+            Upload attachment
+          </Button>
+        </form>
+      )}
+      <ErrorState
+        error={action.error ?? attachments.find((query) => query.error)?.error}
+      />
+    </section>
+  );
+}
+
+export function CardDiscussion({
+  scope,
+  card,
+  comments,
+  writable,
+  account,
+  people,
+  cardLink,
+  refresh,
+}: {
+  scope: Scope;
+  card: CardSnapshot;
+  comments: ReturnType<typeof useCardComments>;
+  writable: boolean;
+  account: string;
+  people: People;
+  cardLink: (_id: string) => string;
+  refresh: () => Promise<unknown>;
+}) {
+  const path = { ...scope, card: card.id };
+  const entries = readable(comments) ?? [];
+  return (
+    <>
+      <section className="inspector-section">
+        <h3>Comments</h3>
+        <ErrorState error={comments.error} />
+        {!entries.length && !comments.isPending && !comments.error && (
+          <p className="muted">No comments yet.</p>
+        )}
+        {entries.map((comment) => (
+          <CommentItem
+            key={comment.id}
+            comment={comment}
+            own={writable && comment.author_account_id === account}
+            path={path}
+            people={people}
+            cardLink={cardLink}
+            refresh={refresh}
+          />
+        ))}
+        {writable && !accessLost(comments.error) && (
+          <CommentComposer
+            path={path}
+            card={card}
+            people={people}
+            refresh={refresh}
+          />
+        )}
+      </section>
+      <section className="inspector-section">
+        <h3>Linked discussions</h3>
+        {!card.linked_discussions.length && !card.linked_comments.length && (
+          <p className="muted">No linked discussions.</p>
+        )}
+        {card.linked_discussions.map((discussion) => (
+          <article className="discussion-summary" key={discussion.message_id}>
+            <strong>{discussion.channel_name ?? "Discussion"}</strong>
+            {discussion.created_from_message && (
+              <span className="meta-pill">Source</span>
+            )}
+            <p>{discussion.snippet}</p>
+          </article>
+        ))}
+        {card.linked_comments.map((link) => (
+          <Link
+            className="inline-card-link"
+            key={link.comment_id}
+            to={cardLink(link.card_id)}
+          >
+            Related Card comment
+          </Link>
+        ))}
+      </section>
+      <Activity scope={scope} card={card.id} people={people} />
+    </>
+  );
+}
+
+function Activity({
+  scope,
+  card,
+  people,
+}: {
+  scope: Scope;
+  card: string;
+  people: People;
+}) {
+  const activity = useQuery({
+    queryKey: workspaceKey(scope, "cards", card, "activity"),
+    queryFn: async ({ signal }) =>
+      required(
+        await api.GET(`${cardApi}/activity`, {
+          params: { path: { ...scope, card } },
+          signal,
+        }),
+      ),
+  });
+  const events = [...(readable(activity) ?? [])].sort(
+    (a, b) =>
+      a.created_at.localeCompare(b.created_at) ||
+      a.card_revision - b.card_revision,
+  );
+  return (
+    <section className="inspector-section">
+      <h3>Activity</h3>
+      <ErrorState error={activity.error} />
+      <ol className="card-activity">
+        {events.map((event) => {
+          const name =
+            people.roster.find(
+              ({ account_id }) => account_id === event.actor_account_id,
+            )?.display_name ??
+            people.agents.find(
+              ({ agent_id }) => agent_id === event.actor_principal_id,
+            )?.name ??
+            titleCase(event.principal_kind);
+          const summary = event.summary;
+          const note =
+            typeof summary === "object" && summary
+              ? "resolution_note" in summary
+                ? summary.resolution_note
+                : "note" in summary
+                  ? summary.note
+                  : null
+              : null;
+          return (
+            <li key={event.id}>
+              <strong>{titleCase(event.operation)}</strong>
+              <small>
+                {name} ·{" "}
+                <time dateTime={event.created_at}>
+                  {new Date(event.created_at).toLocaleString()}
+                </time>
+              </small>
+              {typeof note === "string" && note && <SafeMarkdown body={note} />}
+            </li>
+          );
+        })}
+      </ol>
+    </section>
+  );
+}

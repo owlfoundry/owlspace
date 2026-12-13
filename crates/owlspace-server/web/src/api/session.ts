@@ -36,12 +36,37 @@ const channel =
   typeof BroadcastChannel === "undefined"
     ? null
     : new BroadcastChannel("owlspace.session");
+const identityCleanups = new Set<() => void>();
+export function onIdentityCleared(cleanup: () => void) {
+  identityCleanups.add(cleanup);
+  return () => {
+    identityCleanups.delete(cleanup);
+  };
+}
+
 const requests = new WeakMap<Request, number>();
 const mutations = new Set(["POST", "PUT", "PATCH", "DELETE"]);
 const stale = () => new DOMException("The session changed", "AbortError");
 
+// A browser permission operation can outlive the account that initiated it.
+export function sessionProof(account: string) {
+  const start = epoch;
+  const token = active?.csrf_token;
+  return () => {
+    if (
+      !token ||
+      start !== epoch ||
+      active?.account_id !== account ||
+      active.csrf_token !== token
+    )
+      throw stale();
+    return { "x-owlspace-csrf": token };
+  };
+}
+
 export function clearIdentity(broadcast = true) {
   epoch++;
+  identityCleanups.forEach((cleanup) => cleanup());
   active = null;
   pending?.abort.abort();
   pending = undefined;
@@ -114,6 +139,13 @@ function readSession() {
   return task;
 }
 
+export async function revalidateSession() {
+  const start = epoch;
+  const current = await readSession();
+  if (start === epoch) queryClient.setQueryData(["session", start], current);
+  return current;
+}
+
 export async function reloadSession() {
   await queryClient.invalidateQueries({ queryKey: ["session"] });
 }
@@ -125,7 +157,10 @@ api.use({
     if (mutations.has(request.method)) {
       const current = active ?? (await readSession());
       if (start !== epoch) throw stale();
-      if (current) request.headers.set("x-owlspace-csrf", current.csrf_token);
+      const proof = request.headers.get("x-owlspace-csrf");
+      if (proof && proof !== current?.csrf_token) throw stale();
+      if (current && !proof)
+        request.headers.set("x-owlspace-csrf", current.csrf_token);
     }
     return request;
   },

@@ -4891,6 +4891,8 @@ export interface components {
             account_id: string;
             display_name: string;
             presence: components["schemas"]["HumanPresence"];
+            /** Format: uuid */
+            principal_id?: string | null;
         };
         WorkspaceHumanRoster: {
             members: components["schemas"]["WorkspaceHuman"][];

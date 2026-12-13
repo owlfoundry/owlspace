@@ -575,12 +575,13 @@ async fn human_roster(
         return Err(AuthError::Invalid);
     }
     let (mut tx, _) = read_action(&service, &session, scope, WorkspaceAction::Read).await?;
-    let rows: Vec<(Uuid, String, bool)> = sqlx::query_as(concat!(
+    let rows: Vec<(Uuid, String, bool, Option<Uuid>)> = sqlx::query_as(concat!(
         "SELECT a.id, a.display_name, ", presence::visible_sql!("$1", "$2", "a.id"),
-        " FROM organization_members om JOIN accounts a ON a.id = om.account_id
+        ", p.id FROM organization_members om JOIN accounts a ON a.id = om.account_id
+        LEFT JOIN members m ON (m.organization_id, m.workspace_id, m.account_id) = ($1, $2, a.id) AND m.active
+        LEFT JOIN principals p ON (p.organization_id, p.workspace_id, p.member_id) = (m.organization_id, m.workspace_id, m.id)
         WHERE om.organization_id = $1 AND om.active AND a.status = 'active'
-          AND (om.role IN ('owner', 'admin') OR EXISTS (SELECT 1 FROM members m
-              WHERE (m.organization_id, m.workspace_id, m.account_id) = ($1, $2, a.id) AND m.active))
+          AND (om.role IN ('owner', 'admin') OR m.id IS NOT NULL)
           AND ($3::uuid IS NULL OR a.id > $3)
         ORDER BY a.id LIMIT $4"
     )).bind(scope.organization_id).bind(scope.workspace_id).bind(query.cursor).bind(i64::from(limit) + 1)
@@ -590,15 +591,18 @@ async fn human_roster(
     let members: Vec<_> = rows
         .into_iter()
         .take(limit as usize)
-        .map(|(account_id, display_name, online)| WorkspaceHuman {
-            account_id,
-            display_name,
-            presence: if online {
-                HumanPresence::Online
-            } else {
-                HumanPresence::Offline
+        .map(
+            |(account_id, display_name, online, principal_id)| WorkspaceHuman {
+                account_id,
+                principal_id,
+                display_name,
+                presence: if online {
+                    HumanPresence::Online
+                } else {
+                    HumanPresence::Offline
+                },
             },
-        })
+        )
         .collect();
     let next_cursor = members
         .last()

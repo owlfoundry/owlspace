@@ -7,7 +7,7 @@ import {
   type InputHTMLAttributes,
   type ReactNode,
   type SelectHTMLAttributes,
-  type TextareaHTMLAttributes,
+  type ComponentPropsWithRef,
 } from "react";
 
 export function Button({
@@ -28,7 +28,7 @@ export function Button({
 export function Input(props: InputHTMLAttributes<HTMLInputElement>) {
   return <input {...props} className={`control ${props.className ?? ""}`} />;
 }
-export function Textarea(props: TextareaHTMLAttributes<HTMLTextAreaElement>) {
+export function Textarea(props: ComponentPropsWithRef<"textarea">) {
   return <textarea {...props} className={`control ${props.className ?? ""}`} />;
 }
 export function Select(props: SelectHTMLAttributes<HTMLSelectElement>) {

@@ -10,6 +10,7 @@ import { App } from "./App";
 import { appUrl, basePath, queryClient } from "./api/session";
 import "./styles/app.css";
 import "./styles/operations.css";
+import "./styles/product.css";
 
 const root = document.getElementById("root");
 if (root) {

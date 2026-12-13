@@ -5,6 +5,9 @@ export type Workspace = Schema<"SessionWorkspace">;
 export type Tenancy = Schema<"TenancyMode">;
 export const sections = [
   "overview",
+  "boards",
+  "cards",
+  "inbox",
   "members",
   "fleet",
   "settings",
@@ -15,14 +18,48 @@ export type Section = (typeof sections)[number];
 
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
 const invite = /^\/invite\/[0-9a-f]{64}$/;
+function workspaceRoute(path: string, multi: boolean) {
+  const parts = path.slice(1).split("/");
+  const count = multi ? 2 : 1;
+  if (
+    parts.length < count ||
+    !parts.slice(0, count).every((id) => uuid.test(id))
+  )
+    return null;
+  const [section = "overview", ...tail] = parts.slice(count);
+  if (!(sections as readonly string[]).includes(section)) return null;
+  let reference: string | undefined;
+  if (section === "boards" && tail.length === 1 && uuid.test(tail[0] ?? ""))
+    reference = tail[0];
+  else if (section === "cards" && tail.length === 1 && uuid.test(tail[0] ?? ""))
+    reference = tail[0];
+  else if (
+    section === "cards" &&
+    tail.length === 2 &&
+    tail[0] === "by-number" &&
+    /^[1-9]\d{0,18}$/.test(tail[1] ?? "")
+  )
+    reference = tail[1];
+  else if (tail.length || section === "cards") return null;
+  return {
+    org: multi ? parts[0] : undefined,
+    workspace: parts[count - 1],
+    section: section as Section,
+    reference,
+  };
+}
+
 export function safeReturn(path: unknown): string | null {
   if (typeof path !== "string" || !path.startsWith("/")) return null;
-  if (path === "/account" || path === "/account/credentials") return path;
-  const parts = path.slice(1).split("/");
-  const section =
-    parts.length > 1 && sections.some((entry) => entry === parts.at(-1));
-  const ids = section ? parts.slice(0, -1) : parts;
-  return ids.length <= 2 && ids.every((id) => uuid.test(id)) ? path : null;
+  if (
+    path === "/account" ||
+    path === "/account/credentials" ||
+    path === "/inbox"
+  )
+    return path;
+  return workspaceRoute(path, false) || workspaceRoute(path, true)
+    ? path
+    : null;
 }
 export const isInvitation = (path: string) => invite.test(path);
 
@@ -70,17 +107,20 @@ export function resolveWorkspace(
   tenancy: Tenancy,
   organizations: Org[],
 ) {
-  const ids = path.slice(1).split("/");
-  const multi = tenancy === "multi_organization";
-  if (ids.length > (multi ? 3 : 2)) return null;
-  const section = ids[multi ? 2 : 1] ?? "overview";
-  if (!(sections as readonly string[]).includes(section)) return null;
+  const route = workspaceRoute(path, tenancy === "multi_organization");
+  if (!route) return null;
   for (const org of organizations) {
-    if (multi && org.organization_id !== ids[0]) continue;
+    if (route.org && org.organization_id !== route.org) continue;
     const workspace = org.workspaces.find(
-      (ws) => ws.workspace_id === ids[multi ? 1 : 0],
+      (entry) => entry.workspace_id === route.workspace,
     );
-    if (workspace) return { org, workspace, section: section as Section };
+    if (workspace)
+      return {
+        org,
+        workspace,
+        section: route.section,
+        reference: route.reference,
+      };
   }
   return null;
 }

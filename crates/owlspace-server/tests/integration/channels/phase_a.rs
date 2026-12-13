@@ -1006,12 +1006,32 @@ async fn roster_presence_and_private_hints_follow_committed_carrier_edges() {
     let members = initial["members"].as_array().unwrap();
     assert_eq!(members.len(), 3);
     for row in members {
-        assert_eq!(row.as_object().unwrap().len(), 3);
+        assert!(row.as_object().unwrap().keys().all(|key| matches!(
+            key.as_str(),
+            "account_id" | "display_name" | "presence" | "principal_id"
+        )));
         assert!(row["display_name"].is_string());
         assert_eq!(row["presence"], "offline");
         assert_ne!(row["account_id"], json!(baseline_id));
         assert_ne!(row["account_id"], json!(inactive_id));
     }
+    let non_admin = f
+        .send(viewer_auth, Method::GET, &roster, Value::Null, S::OK)
+        .await;
+    let principal: Uuid = sqlx::query_scalar("SELECT p.id FROM principals p JOIN members m ON (m.organization_id,m.workspace_id,m.id) = (p.organization_id,p.workspace_id,p.member_id) WHERE (m.organization_id,m.workspace_id,m.account_id)=($1,$2,$3)")
+        .bind(f.scope.organization_id).bind(f.scope.workspace_id).bind(viewer_id)
+        .fetch_one(&f.pool).await.unwrap();
+    let projection = non_admin["members"].as_array().unwrap();
+    let viewer_row = projection
+        .iter()
+        .find(|row| row["account_id"] == json!(viewer_id))
+        .unwrap();
+    assert_eq!(viewer_row["principal_id"], json!(principal));
+    let admin_row = projection
+        .iter()
+        .find(|row| row["account_id"] == json!(admin_id))
+        .unwrap();
+    assert!(admin_row.get("principal_id").is_none());
     let page = f
         .send(
             viewer_auth,

@@ -321,6 +321,8 @@ pub enum HumanPresence {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct WorkspaceHuman {
     pub account_id: Uuid,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub principal_id: Option<Uuid>,
     pub display_name: String,
     pub presence: HumanPresence,
 }

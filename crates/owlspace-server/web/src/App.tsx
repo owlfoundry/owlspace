@@ -1,4 +1,5 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { lazy, Suspense, useEffect, useState, type ReactNode } from "react";
 import {
   Link,
   Navigate,
@@ -16,6 +17,10 @@ import {
   useSessionEpoch,
   type Schema,
 } from "./api/session";
+import { boardsOptions, cardsOptions } from "./api/boards";
+import { readable } from "./api/workspace";
+import { useWorkspaceSocket } from "./api/ws";
+import { useInboxBadge } from "./api/inbox";
 import { CommandPalette, type Command } from "./components/ui/CommandPalette";
 import {
   Avatar,
@@ -63,7 +68,24 @@ import {
 } from "./routes";
 import { ThemePicker } from "./theme";
 
+const Boards = lazy(() =>
+  import("./pages/Boards").then(({ Boards }) => ({ default: Boards })),
+);
+const Inbox = lazy(() =>
+  import("./pages/Inbox").then(({ Inbox }) => ({ default: Inbox })),
+);
+
 const navigation: { section: Section; label: string; icon: string }[] = [
+  {
+    section: "boards",
+    label: "Boards",
+    icon: "M3 3h12v12H3z M7 3v12 M11 3v12",
+  },
+  {
+    section: "inbox",
+    label: "Inbox",
+    icon: "M2.5 10 5 4h8l2.5 6v4H2.5z M3 10h4l1 2h2l1-2h4",
+  },
   {
     section: "overview",
     label: "Workspace overview",
@@ -194,6 +216,16 @@ function Shell({
   const [drawer, setDrawer] = useState(false);
   const [palette, setPalette] = useState(false);
   const [create, setCreate] = useState(false);
+  const scope = { org: org.organization_id, workspace: workspace.workspace_id };
+  const reconnecting = useWorkspaceSocket(scope.org, scope.workspace);
+  const unread = useInboxBadge(
+    scope.org,
+    scope.workspace,
+    session.account_id,
+    !!capabilities.web_push_vapid_public_key,
+  );
+  const quickBoards = useQuery({ ...boardsOptions(scope), enabled: palette });
+  const quickCards = useQuery({ ...cardsOptions(scope), enabled: palette });
   const logout = useAction();
   const multi = tenancy === "multi_organization";
   const allowCreate = isOrgAdmin(org) && !org.suspended;
@@ -227,6 +259,18 @@ function Shell({
       scope: "Account",
       run: () => open(workspacePath(tenancy, org, workspace, "credentials")),
     },
+    ...(readable(quickBoards) ?? []).map((board) => ({
+      label: board.name,
+      scope: "Boards",
+      run: () =>
+        open(`${workspacePath(tenancy, org, workspace, "boards")}/${board.id}`),
+    })),
+    ...(readable(quickCards) ?? []).map((card) => ({
+      label: `#${card.card_number} ${card.title}`,
+      scope: "Cards",
+      run: () =>
+        open(`${workspacePath(tenancy, org, workspace, "cards")}/${card.id}`),
+    })),
     ...org.workspaces
       .filter((ws) => ws.workspace_id !== workspace.workspace_id)
       .map((ws) => ({
@@ -331,24 +375,48 @@ function Shell({
         )}
       </div>
       <nav aria-label="Workspace navigation">
-        <div className="nav-label">Workspace</div>
-        {navigation.map((item) => (
-          <NavLink
-            key={item.section}
-            end
-            className="nav-link"
-            data-current-section={
-              item.section === "account" && section === "credentials"
-                ? "true"
-                : undefined
-            }
-            to={workspacePath(tenancy, org, workspace, item.section)}
-            onClick={() => setDrawer(false)}
-            title={item.label}
-          >
-            <Icon path={item.icon} />
-            <span>{item.label}</span>
-          </NavLink>
+        {[
+          { label: "Work", items: ["boards"] },
+          { label: "Attention", items: ["inbox"] },
+          {
+            label: "Workspace",
+            items: ["overview", "fleet", "members", "settings"],
+          },
+          { label: "Personal", items: ["account"] },
+        ].map(({ label, items }) => (
+          <div className="nav-group" key={label}>
+            <div className="nav-label">{label}</div>
+            {navigation
+              .filter((item) => items.includes(item.section))
+              .map((item) => (
+                <NavLink
+                  key={item.section}
+                  end={item.section !== "boards"}
+                  className="nav-link"
+                  data-current-section={
+                    (item.section === "account" && section === "credentials") ||
+                    (item.section === "boards" && section === "cards") ||
+                    (item.section === "inbox" && section === "inbox")
+                      ? "true"
+                      : undefined
+                  }
+                  to={workspacePath(tenancy, org, workspace, item.section)}
+                  onClick={() => setDrawer(false)}
+                  title={item.label}
+                >
+                  <Icon path={item.icon} />
+                  <span>{item.label}</span>
+                  {item.section === "inbox" && !!unread && (
+                    <bdi
+                      className="inbox-nav-count"
+                      aria-label={`${unread} unread groups`}
+                    >
+                      {unread}
+                    </bdi>
+                  )}
+                </NavLink>
+              ))}
+          </div>
         ))}
         {surfaceLinks.map((surface) => (
           <a
@@ -422,8 +490,15 @@ function Shell({
           <strong>
             {section === "credentials"
               ? "Credentials"
-              : navigation.find((item) => item.section === section)?.label}
+              : section === "cards"
+                ? "Card"
+                : navigation.find((item) => item.section === section)?.label}
           </strong>
+          {reconnecting && (
+            <span className="connection-state" role="status">
+              Reconnecting · Showing last loaded data
+            </span>
+          )}
           <Button
             variant="quiet"
             className="topbar-search"
@@ -492,10 +567,7 @@ function AvailableWorkspaces({
     : undefined;
   const organizations = scopedOrg ? [scopedOrg] : session.organizations;
   const defaultScope = defaultWorkspace(organizations);
-  if (
-    defaultScope &&
-    (pathname === "/" || pathname === "/inbox" || scopedOrg)
-  ) {
+  if (defaultScope && (pathname === "/" || scopedOrg)) {
     return (
       <DefaultLanding
         fallback={workspacePath(
@@ -506,7 +578,10 @@ function AvailableWorkspaces({
       />
     );
   }
-  const scope = resolveWorkspace(pathname, tenancy, session.organizations);
+  const scope =
+    pathname === "/inbox" && defaultScope
+      ? { ...defaultScope, section: "inbox" as const, reference: undefined }
+      : resolveWorkspace(pathname, tenancy, session.organizations);
   if (scope) {
     const props = { org: scope.org, workspace: scope.workspace, tenancy };
     return (
@@ -517,8 +592,33 @@ function AvailableWorkspaces({
         capabilities={capabilities}
       >
         <div
-          key={`${scope.org.organization_id}:${scope.workspace.workspace_id}:${scope.section}`}
+          key={`${scope.org.organization_id}:${scope.workspace.workspace_id}:${scope.section === "cards" ? "boards" : scope.section}`}
         >
+          <Suspense
+            fallback={
+              <Skeleton
+                label={
+                  scope.section === "inbox" ? "Loading Inbox" : "Loading Boards"
+                }
+              />
+            }
+          >
+            {(scope.section === "boards" || scope.section === "cards") && (
+              <Boards
+                props={props}
+                section={scope.section}
+                reference={scope.reference}
+                account={session.account_id}
+              />
+            )}
+            {scope.section === "inbox" && (
+              <Inbox
+                {...props}
+                account={session.account_id}
+                vapid={capabilities.web_push_vapid_public_key}
+              />
+            )}
+          </Suspense>
           {scope.section === "overview" && <Overview {...props} />}
           {scope.section === "fleet" && (
             <Fleet {...props} capabilities={capabilities} />
@@ -632,7 +732,10 @@ function Experience() {
   const session = useSession();
   const capabilities = useCapabilities(!!session.data);
   const where = useLocation();
-  if (session.isError || capabilities.isError)
+  if (
+    (session.isError && session.data === undefined) ||
+    (capabilities.isError && !capabilities.data)
+  )
     return (
       <AuthFrame
         title="Connection interrupted"
