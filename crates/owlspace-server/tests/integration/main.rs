@@ -6,6 +6,7 @@ mod cli_e2e;
 mod cloud;
 mod cloud_a13n;
 mod cloud_anthropic;
+mod cloud_openai;
 mod cloud_runtime;
 mod common;
 mod dispatch;

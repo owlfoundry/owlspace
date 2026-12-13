@@ -4,10 +4,12 @@ mod a13n;
 mod anthropic;
 mod catalog;
 mod driver;
+mod openai;
 mod runtime;
 mod runtime_store;
 pub use anthropic::AnthropicManagedDriver;
 pub use driver::*;
+pub use openai::OpenAiAgentsDriver;
 pub(crate) use runtime::CloudAgentRuntime;
 pub(crate) use runtime_store::{fence_pending_claim, fence_worker_mutation, record_intent};
 mod runs;
@@ -20,4 +22,5 @@ pub(crate) use secrets::{EncryptionKey, KEY_VERSION, Purpose, SecretScope, api_k
 pub(crate) fn register_builtin_drivers(registry: &mut CloudDriverRegistry) {
     registry.register(a13n::A13nServiceDriver);
     registry.register(AnthropicManagedDriver::default());
+    registry.register(OpenAiAgentsDriver::default());
 }
