@@ -12,7 +12,7 @@ import {
 import { field, useAction } from "../../components/ui/action";
 import type { ProjectScope } from "../../components/ProjectPicker";
 
-const runtimes: Record<string, { label: string; icon: string }> = {
+const runtimes: Record<string, { label: string; icon?: string }> = {
   claude: { label: "Claude Code", icon: "claude-color.svg" },
   codex: { label: "Codex", icon: "codex-color.svg" },
   "a13n-harness-ui": {
@@ -24,10 +24,23 @@ const runtimes: Record<string, { label: string; icon: string }> = {
   gemini: { label: "Gemini", icon: "gemini-color.svg" },
   cursor: { label: "Cursor", icon: "cursor.svg" },
   openclaw: { label: "OpenClaw", icon: "openclaw-color.svg" },
+  pi: { label: "Pi" },
+  exec: { label: "Custom exec" },
   cline: { label: "Cline", icon: "cline.svg" },
+  copilot: { label: "GitHub Copilot", icon: "githubcopilot.svg" },
   githubcopilot: { label: "GitHub Copilot", icon: "githubcopilot.svg" },
+  "kimi-code": { label: "Kimi Code", icon: "kimi-color.svg" },
   kimi: { label: "Kimi", icon: "kimi-color.svg" },
+  "qwen-code": { label: "Qwen Code", icon: "qwen-color.svg" },
   qwen: { label: "Qwen", icon: "qwen-color.svg" },
+  qwenpaw: { label: "QwenPaw", icon: "qwen-color.svg" },
+  codebuddy: { label: "CodeBuddy" },
+  trae: { label: "Trae" },
+  qoder: { label: "Qoder" },
+  "minimax-code": { label: "MiniMax Code" },
+  "deepseek-harness": { label: "DeepSeek Harness" },
+  "grok-build": { label: "Grok Build" },
+  kiro: { label: "Kiro" },
   windsurf: { label: "Windsurf", icon: "windsurf.svg" },
 };
 export type AgentPath = ProjectScope & { machine: string; agent: string };
@@ -38,9 +51,11 @@ export function runtimeName(harness: string) {
     : harness;
 }
 function iconUrl(harness: string | null | undefined) {
-  return harness && Object.hasOwn(runtimes, harness) && runtimes[harness]
-    ? appUrl(`runtimes/${runtimes[harness].icon}`)
-    : undefined;
+  const icon =
+    harness && Object.hasOwn(runtimes, harness)
+      ? runtimes[harness]?.icon
+      : undefined;
+  return icon ? appUrl(`runtimes/${icon}`) : undefined;
 }
 
 export function MachineMark() {
@@ -275,7 +290,7 @@ export function AgentRuntime({
                   defaultValue={config?.max_concurrent_turns ?? ""}
                   type="number"
                   min={1}
-                  max={64}
+                  max={256}
                 />
               </Field>
             </div>
