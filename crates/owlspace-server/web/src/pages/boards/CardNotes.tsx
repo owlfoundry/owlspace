@@ -1,6 +1,5 @@
 import { useQueries, useQuery } from "@tanstack/react-query";
-import { Children, useRef, useState, type ReactNode } from "react";
-import Markdown from "react-markdown";
+import { useRef, useState, type ReactNode } from "react";
 import { Link } from "react-router";
 import {
   checksum,
@@ -14,7 +13,10 @@ import {
   type CardSnapshot,
   type People,
 } from "../../api/boards";
-import { api, basePath, required, type Schema } from "../../api/session";
+import { downloadVersion, spaceFilesApi } from "../../api/files";
+import { SpaceVersionFacts } from "../Files";
+import { channelsOptions, isDm } from "../../api/discussions";
+import { api, required, type Schema } from "../../api/session";
 import {
   accessLost,
   cardApi,
@@ -25,127 +27,21 @@ import {
 } from "../../api/workspace";
 import {
   Button,
+  Dialog,
   ErrorState,
   Field,
   Input,
   Select,
   Textarea,
 } from "../../components/ui/Primitives";
+import { SafeMarkdown } from "../../components/SafeMarkdown";
 import { useAction } from "../../components/ui/action";
 
-type Linked = Schema<"LinkedCard">;
+export { SafeMarkdown } from "../../components/SafeMarkdown";
+
 type Comment = Schema<"Comment">;
 const commentsApi = `${cardApi}/comments` as const;
 const intentApi = `${commentsApi}/upload-intents` as const;
-
-export function SafeMarkdown({
-  body,
-  linked = [],
-  cardLink,
-}: {
-  body: string;
-  linked?: Linked[];
-  cardLink?: (_id: string) => string;
-}) {
-  const chip = (card: Linked, key?: number) =>
-    cardLink ? (
-      <Link
-        key={key}
-        className="inline-card-link"
-        to={cardLink(card.card_id)}
-        title={card.title}
-      >
-        <bdi dir="ltr">#{card.card_number}</bdi>
-      </Link>
-    ) : null;
-  function fromHref(value: string) {
-    try {
-      const url = new URL(value, location.origin);
-      if (
-        url.origin !== location.origin ||
-        !url.pathname.startsWith(basePath) ||
-        !cardLink
-      )
-        return undefined;
-      return linked.find((card) => {
-        const path = new URL(
-          `${basePath}${cardLink(card.card_id).replace(/^\//, "")}`,
-          location.origin,
-        ).pathname;
-        return (
-          url.pathname === path ||
-          url.pathname ===
-            path.replace(/[^/]+$/, `by-number/${card.card_number}`)
-        );
-      });
-    } catch {
-      return undefined;
-    }
-  }
-  function text(children: ReactNode) {
-    return Children.map(children, (child) =>
-      typeof child === "string" && linked.length
-        ? child
-            .split(
-              /(https?:\/\/[^\s<>()]+|(?<![\p{L}\p{N}_])#[1-9]\d*(?![\p{L}\p{N}_]))/gu,
-            )
-            .map((part, index) => {
-              const suffix = part.match(/[.,;!?]+$/)?.[0] ?? "";
-              const match = part.startsWith("#")
-                ? linked.find((card) => `#${card.card_number}` === part)
-                : fromHref(part.slice(0, part.length - suffix.length));
-              return match ? (
-                <span key={index}>
-                  {chip(match)}
-                  {suffix}
-                </span>
-              ) : (
-                part
-              );
-            })
-        : child,
-    );
-  }
-  return (
-    <div className="safe-markdown">
-      <Markdown
-        skipHtml
-        urlTransform={(value) => {
-          try {
-            return ["http:", "https:", "mailto:"].includes(
-              new URL(value, location.origin).protocol,
-            )
-              ? value
-              : "";
-          } catch {
-            return "";
-          }
-        }}
-        components={{
-          img: ({ alt }) => (alt ? <span>{alt}</span> : null),
-          a: ({ href, children }) => {
-            const linkedCard = fromHref(href ?? "");
-            return linkedCard ? (
-              chip(linkedCard)
-            ) : href ? (
-              <a href={href} rel="noreferrer">
-                {children}
-              </a>
-            ) : (
-              <span>{children}</span>
-            );
-          },
-          p: ({ children }) => <p>{text(children)}</p>,
-          li: ({ children }) => <li>{text(children)}</li>,
-          strong: ({ children }) => <strong>{text(children)}</strong>,
-          em: ({ children }) => <em>{text(children)}</em>,
-        }}
-      >
-        {body}
-      </Markdown>
-    </div>
-  );
-}
 
 export function RevisionEditor({
   label,
@@ -582,6 +478,52 @@ export function useCardComments(scope: Scope, id: string) {
   });
 }
 
+function PinnedVersion({
+  scope,
+  artifact,
+  close,
+}: {
+  scope: Scope;
+  artifact: Schema<"Artifact"> & {
+    target: Extract<Schema<"ArtifactTarget">, { kind: "space_file" }>;
+  };
+  close: () => void;
+}) {
+  const { path_id, version_id } = artifact.target;
+  const version = useQuery({
+    queryKey: workspaceKey(scope, "files", "version", path_id, version_id),
+    queryFn: async ({ signal }) =>
+      required(
+        await api.GET(`${spaceFilesApi}/{path_id}/versions/{version_id}`, {
+          params: { path: { ...scope, path_id, version_id } },
+          signal,
+        }),
+      ),
+  });
+  const action = useAction();
+  const data = readable(version);
+  return (
+    <Dialog open title={artifact.title} close={close}>
+      <p className="meta">Pinned Space File version</p>
+      {version.isPending && <p>Loading version…</p>}
+      {data && (
+        <>
+          <SpaceVersionFacts version={data} />
+          <Button
+            disabled={action.pending}
+            onClick={() =>
+              void action.run(() => downloadVersion(scope, path_id, version_id))
+            }
+          >
+            Download pinned version
+          </Button>
+        </>
+      )}
+      <ErrorState error={version.error ?? action.error} />
+    </Dialog>
+  );
+}
+
 export function CardAttachments({
   scope,
   card,
@@ -599,6 +541,20 @@ export function CardAttachments({
 }) {
   const path = { ...scope, card: card.id };
   const action = useAction();
+  const artifacts = useQuery({
+    queryKey: workspaceKey(scope, "cards", card.id, "artifacts"),
+    queryFn: async ({ signal }) =>
+      required(
+        await api.GET(`${cardApi}/artifacts`, { params: { path }, signal }),
+      ),
+  });
+  const pins = (readable(artifacts) ?? []).flatMap((artifact) =>
+    artifact.target.kind === "space_file"
+      ? [{ ...artifact, target: artifact.target }]
+      : [],
+  );
+  const [pin, setPin] = useState<string>();
+  const selected = pins.find(({ id }) => id === pin);
   const attachments = useQueries({
     queries: comments
       .filter((entry) => !entry.deleted_at)
@@ -623,6 +579,27 @@ export function CardAttachments({
   return (
     <section className="inspector-section">
       <h3>Attachments</h3>
+      {!!pins.length && (
+        <ul aria-label="Pinned Space Files" className="inspector-list">
+          {pins.map((item) => (
+            <li key={item.id}>
+              <Button variant="quiet" onClick={() => setPin(item.id)}>
+                {item.title}
+              </Button>
+              <span className="meta">Pinned version</span>
+            </li>
+          ))}
+        </ul>
+      )}
+      {selected && (
+        <PinnedVersion
+          key={selected.id}
+          scope={scope}
+          artifact={selected}
+          close={() => setPin(undefined)}
+        />
+      )}
+      <ErrorState error={artifacts.error} />
       {!all.length && !attachments.some((query) => query.isPending) && (
         <p className="muted">No attachments.</p>
       )}
@@ -723,6 +700,10 @@ export function CardDiscussion({
   refresh: () => Promise<unknown>;
 }) {
   const path = { ...scope, card: card.id };
+  const channels = useQuery({
+    ...channelsOptions(scope),
+    enabled: card.linked_discussions.length > 0,
+  });
   const entries = readable(comments) ?? [];
   return (
     <>
@@ -757,15 +738,26 @@ export function CardDiscussion({
         {!card.linked_discussions.length && !card.linked_comments.length && (
           <p className="muted">No linked discussions.</p>
         )}
-        {card.linked_discussions.map((discussion) => (
-          <article className="discussion-summary" key={discussion.message_id}>
-            <strong>{discussion.channel_name ?? "Discussion"}</strong>
-            {discussion.created_from_message && (
-              <span className="meta-pill">Source</span>
-            )}
-            <p>{discussion.snippet}</p>
-          </article>
-        ))}
+        {card.linked_discussions.map((discussion) => {
+          const channel = readable(channels)?.find(
+            ({ id }) => id === discussion.channel_id,
+          );
+          const title = discussion.channel_name
+            ? `#${discussion.channel_name}`
+            : "Direct message";
+          const to =
+            channel &&
+            `${cardLink(card.id).replace(/\/cards\/[^/]+$/, "")}/${isDm(channel.kind) ? "dms" : "channels"}/${channel.id}?message=${discussion.message_id}`;
+          return (
+            <article className="discussion-summary" key={discussion.message_id}>
+              {to ? <Link to={to}>{title}</Link> : <strong>{title}</strong>}
+              {discussion.created_from_message && (
+                <span className="meta-pill">Source</span>
+              )}
+              <p>{discussion.snippet}</p>
+            </article>
+          );
+        })}
         {card.linked_comments.map((link) => (
           <Link
             className="inline-card-link"

@@ -18,7 +18,7 @@ export async function uploadAttachmentBytes(
     return;
   }
   const url = new URL(upload.url);
-  if (url.protocol !== "https:" || url.username || url.password)
+  if (!trustedTransport(url) || url.username || url.password)
     throw new Error("The upload destination is not available.");
   ensureOk(
     await fetch(url, {
@@ -31,17 +31,33 @@ export async function uploadAttachmentBytes(
   );
 }
 
-const attachmentApi = `${workspaceApi}/attachments/{id}` as const;
+export const attachmentApi = `${workspaceApi}/attachments/{id}` as const;
 export async function downloadAttachment(scope: Scope, id: string) {
   const ticket = required(
     await api.POST(`${attachmentApi}/download`, {
       params: { path: { ...scope, id } },
     }),
   );
-  const url = new URL(ticket.url, location.origin);
+  downloadTicket(ticket.url);
+}
+
+function trustedTransport(url: URL) {
+  const loopback = (host: string) =>
+    ["localhost", "127.0.0.1", "[::1]"].includes(host);
+  return (
+    url.protocol === "https:" ||
+    (url.protocol === "http:" &&
+      location.protocol === "http:" &&
+      loopback(url.hostname) &&
+      loopback(location.hostname))
+  );
+}
+
+export function downloadTicket(value: string) {
+  const url = new URL(value, location.origin);
   if (
     url.origin !== location.origin &&
-    (url.protocol !== "https:" || url.username || url.password)
+    (!trustedTransport(url) || url.username || url.password)
   )
     throw new Error("The download destination is not available.");
   const link = document.createElement("a");
@@ -64,4 +80,21 @@ export async function removeAttachment(
       })
     ).response,
   );
+}
+
+export async function attachmentPreview(scope: Scope, id: string) {
+  const ticket = required(
+    await api.POST(`${attachmentApi}/preview`, {
+      params: { path: { ...scope, id } },
+    }),
+  );
+  const url = new URL(ticket.url);
+  if (
+    !trustedTransport(url) ||
+    url.username ||
+    url.password ||
+    url.hostname === location.hostname
+  )
+    throw new Error("An isolated preview is unavailable.");
+  return url.href;
 }

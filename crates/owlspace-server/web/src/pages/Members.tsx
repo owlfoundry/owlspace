@@ -1,5 +1,8 @@
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useNavigate } from "react-router";
+import { openDm, refreshDiscussions } from "../api/discussions";
+import { workspacePath } from "../routes";
 import {
   api,
   appUrl,
@@ -50,6 +53,8 @@ export function Members({
   local,
 }: WorkspaceProps & { session: Schema<"SessionContext">; local: boolean }) {
   const path = { org: org.organization_id, workspace: workspace.workspace_id };
+  const navigate = useNavigate();
+  const dm = useAction();
   const organizationAdmin = isOrgAdmin(org);
   const workspaceAdmin = workspace.effective_role === "admin";
   const readOnly = isReadOnly(org, workspace);
@@ -97,7 +102,21 @@ export function Members({
             editable={allowWorkspace}
             canListOrg={organizationAdmin}
             self={session.account_id}
+            startDm={
+              readOnly
+                ? undefined
+                : (id) =>
+                    void dm.run(async () => {
+                      const discussion = await openDm(path, "human", id);
+                      void refreshDiscussions(path);
+                      navigate(
+                        `${workspacePath(tenancy, org, workspace, "dms")}/${discussion.id}`,
+                      );
+                    })
+            }
+            dmPending={dm.pending}
           />
+          <ErrorState error={dm.error} />
           {workspaceAdmin && (
             <Invites
               key="workspace"
@@ -163,12 +182,16 @@ function WorkspaceMembers({
   editable,
   canListOrg,
   self,
+  startDm,
+  dmPending,
 }: {
   path: ScopePath;
   viewAdmin: boolean;
   editable: boolean;
   canListOrg: boolean;
   self: string;
+  startDm: ((_id: string) => void) | undefined;
+  dmPending: boolean;
 }) {
   const client = useQueryClient();
   const key = ["workspace-members", path];
@@ -212,7 +235,10 @@ function WorkspaceMembers({
   const candidates = (orgMembers.data ?? roster.data ?? []).filter(
     (person) => !existing.has(person.account_id) && person.account_id !== self,
   );
-  const displayed = query.data ?? roster.data ?? [];
+  const displayed = [
+    ...(query.data ?? []),
+    ...(roster.data ?? []).filter((person) => !existing.has(person.account_id)),
+  ];
   const finish = async () => {
     setTarget(null);
     await Promise.all([
@@ -259,11 +285,28 @@ function WorkspaceMembers({
                 name={person.display_name}
                 role={"role" in person ? person.role : undefined}
               />
-              {editable && person.account_id !== self && "role" in person && (
-                <Button variant="quiet" onClick={() => setTarget(person)}>
-                  Edit role
-                </Button>
-              )}
+              <div className="row collab-wrap">
+                {startDm &&
+                  person.account_id !== self &&
+                  (roster.data?.some(
+                    (member) => member.account_id === person.account_id,
+                  ) ??
+                    false) && (
+                    <Button
+                      variant="quiet"
+                      disabled={dmPending}
+                      onClick={() => startDm(person.account_id)}
+                      aria-label={`Message ${person.display_name}`}
+                    >
+                      Message
+                    </Button>
+                  )}
+                {editable && person.account_id !== self && "role" in person && (
+                  <Button variant="quiet" onClick={() => setTarget(person)}>
+                    Edit role
+                  </Button>
+                )}
+              </div>
             </li>
           ))}
         </ul>

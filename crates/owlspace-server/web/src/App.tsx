@@ -75,6 +75,26 @@ const Inbox = lazy(() =>
   import("./pages/Inbox").then(({ Inbox }) => ({ default: Inbox })),
 );
 
+const Automation = lazy(() =>
+  import("./pages/Automation").then(({ Automation }) => ({
+    default: Automation,
+  })),
+);
+
+const Webhooks = lazy(() =>
+  import("./pages/Webhooks").then(({ Webhooks }) => ({ default: Webhooks })),
+);
+
+const Discussions = lazy(() =>
+  import("./pages/Discussions").then(({ Discussions }) => ({
+    default: Discussions,
+  })),
+);
+
+const Files = lazy(() =>
+  import("./pages/Files").then(({ Files }) => ({ default: Files })),
+);
+
 const navigation: { section: Section; label: string; icon: string }[] = [
   {
     section: "boards",
@@ -85,6 +105,31 @@ const navigation: { section: Section; label: string; icon: string }[] = [
     section: "inbox",
     label: "Inbox",
     icon: "M2.5 10 5 4h8l2.5 6v4H2.5z M3 10h4l1 2h2l1-2h4",
+  },
+  {
+    section: "channels",
+    label: "Channels",
+    icon: "M7 3 5 15m8-12-2 12M3 7h12M2 11h12",
+  },
+  {
+    section: "dms",
+    label: "Direct messages",
+    icon: "M3 4h12v8H8l-4 3v-3H3z M6 8h6",
+  },
+  {
+    section: "automation",
+    label: "Automation",
+    icon: "M10 2 4 10h5l-1 6 6-8H9z",
+  },
+  {
+    section: "webhooks",
+    label: "Outbound webhooks",
+    icon: "M4 6h7l-3-3m3 3-3 3m6 3H7l3 3m-3-3 3-3",
+  },
+  {
+    section: "files",
+    label: "Files",
+    icon: "M4 3h6l4 4v8H4z M10 3v4h4 M7 10h4",
   },
   {
     section: "overview",
@@ -248,8 +293,14 @@ function Shell({
     window.addEventListener("keydown", keydown);
     return () => window.removeEventListener("keydown", keydown);
   }, []);
+  const availableNavigation = navigation.filter(
+    ({ section }) =>
+      section !== "webhooks" ||
+      workspace.effective_role === "admin" ||
+      isOrgAdmin(org),
+  );
   const commands: Command[] = [
-    ...navigation.map(({ section, label }) => ({
+    ...availableNavigation.map(({ section, label }) => ({
       label,
       scope: section === "account" ? "Account" : "Workspace",
       run: () => open(workspacePath(tenancy, org, workspace, section)),
@@ -376,22 +427,23 @@ function Shell({
       </div>
       <nav aria-label="Workspace navigation">
         {[
-          { label: "Work", items: ["boards"] },
+          { label: "Work", items: ["boards", "files", "automation"] },
+          { label: "Discussions", items: ["channels", "dms"] },
           { label: "Attention", items: ["inbox"] },
           {
             label: "Workspace",
-            items: ["overview", "fleet", "members", "settings"],
+            items: ["overview", "fleet", "members", "settings", "webhooks"],
           },
           { label: "Personal", items: ["account"] },
         ].map(({ label, items }) => (
           <div className="nav-group" key={label}>
             <div className="nav-label">{label}</div>
-            {navigation
+            {availableNavigation
               .filter((item) => items.includes(item.section))
               .map((item) => (
                 <NavLink
                   key={item.section}
-                  end={item.section !== "boards"}
+                  end={!["boards", "channels", "dms"].includes(item.section)}
                   className="nav-link"
                   data-current-section={
                     (item.section === "account" && section === "credentials") ||
@@ -598,7 +650,9 @@ function AvailableWorkspaces({
             fallback={
               <Skeleton
                 label={
-                  scope.section === "inbox" ? "Loading Inbox" : "Loading Boards"
+                  scope.section === "cards"
+                    ? "Loading Cards"
+                    : `Loading ${navigation.find(({ section }) => section === scope.section)?.label ?? "Workspace"}`
                 }
               />
             }
@@ -617,6 +671,19 @@ function AvailableWorkspaces({
                 account={session.account_id}
                 vapid={capabilities.web_push_vapid_public_key}
               />
+            )}
+            {(scope.section === "channels" || scope.section === "dms") && (
+              <Discussions
+                {...props}
+                direct={scope.section === "dms"}
+                reference={scope.reference}
+                account={session.account_id}
+              />
+            )}
+            {scope.section === "automation" && <Automation {...props} />}
+            {scope.section === "webhooks" && <Webhooks {...props} />}
+            {scope.section === "files" && (
+              <Files {...props} account={session.account_id} />
             )}
           </Suspense>
           {scope.section === "overview" && <Overview {...props} />}

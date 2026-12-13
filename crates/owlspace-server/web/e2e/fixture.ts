@@ -2,6 +2,11 @@ import { test as base, expect } from "@playwright/test";
 import { execFileSync, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
+import { mkdirSync } from "node:fs";
+import {
+  createServer as createHttpServer,
+  request as proxyRequest,
+} from "node:http";
 import { createServer } from "node:net";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
@@ -10,7 +15,12 @@ function docker(...args: string[]) {
   return execFileSync("docker", args, { encoding: "utf8" }).trim();
 }
 
-function psql(container: string, sql: string) {
+function psql(
+  container: string,
+  database: string,
+  sql: string,
+  tuplesOnly = false,
+) {
   return docker(
     "exec",
     container,
@@ -20,7 +30,8 @@ function psql(container: string, sql: string) {
     "-U",
     "owlspace",
     "-d",
-    "postgres",
+    database,
+    ...(tuplesOnly ? ["-Atq"] : []),
     "-v",
     "ON_ERROR_STOP=1",
     "-c",
@@ -40,10 +51,133 @@ async function port() {
   return address.port;
 }
 
+async function objectStore(appOrigin: string) {
+  const access = "owlspace";
+  const key = "owlspace-test-secret";
+  const bucket = "browser-files";
+  const container = docker(
+    "run",
+    "--rm",
+    "--detach",
+    "--label",
+    "org.owlspace.test-object-store=pwa",
+    "--publish",
+    "127.0.0.1::7070",
+    "--env",
+    `ROOT_ACCESS_KEY=${access}`,
+    "--env",
+    `ROOT_SECRET_KEY=${key}`,
+    "versity/versitygw:v1.9.0",
+    "--port",
+    ":7070",
+    "posix",
+    "/tmp",
+  );
+  const upstream = new URL(`http://${docker("port", container, "7070/tcp")}`);
+  // This is the isolated serving origin. It supplies bucket-edge CORS and nosniff,
+  // while Versity checks the actual signature, checksum and GET response overrides.
+  const edge = createHttpServer((incoming, outgoing) => {
+    outgoing.setHeader("X-Content-Type-Options", "nosniff");
+    if (incoming.headers.origin === appOrigin) {
+      outgoing.setHeader("Access-Control-Allow-Origin", appOrigin);
+      outgoing.setHeader("Vary", "Origin");
+      outgoing.setHeader(
+        "Access-Control-Allow-Methods",
+        "PUT, GET, HEAD, OPTIONS",
+      );
+      outgoing.setHeader(
+        "Access-Control-Allow-Headers",
+        "content-type, x-amz-checksum-sha256",
+      );
+    }
+    if (incoming.method === "OPTIONS") {
+      outgoing.writeHead(204).end();
+      return;
+    }
+    const proxy = proxyRequest(
+      {
+        hostname: upstream.hostname,
+        port: upstream.port,
+        path: incoming.url,
+        method: incoming.method,
+        headers: incoming.headers,
+      },
+      (response) => {
+        outgoing.writeHead(response.statusCode ?? 502, response.headers);
+        response.pipe(outgoing);
+      },
+    );
+    proxy.on("error", () => outgoing.writeHead(502).end());
+    incoming.pipe(proxy);
+  });
+  try {
+    edge.listen(0, "127.0.0.1");
+    await once(edge, "listening");
+    const address = edge.address();
+    if (!address || typeof address === "string")
+      throw new Error("Could not allocate S3 edge port");
+    const endpoint = `http://127.0.0.1:${address.port}`;
+    await expect
+      .poll(
+        () => {
+          try {
+            return execFileSync(
+              "curl",
+              [
+                "--silent",
+                "--show-error",
+                "--output",
+                "/dev/null",
+                "--write-out",
+                "%{http_code}",
+                "--aws-sigv4",
+                "aws:amz:us-east-1:s3",
+                "--user",
+                `${access}:${key}`,
+                "--request",
+                "PUT",
+                `${upstream.origin}/${bucket}`,
+              ],
+              { encoding: "utf8" },
+            );
+          } catch {
+            return "waiting";
+          }
+        },
+        { timeout: 10_000 },
+      )
+      .toBe("200");
+    return {
+      endpoint,
+      env: {
+        OWLSPACE_STORAGE_S3_ENDPOINT: endpoint,
+        OWLSPACE_STORAGE_S3_BUCKET: bucket,
+        OWLSPACE_STORAGE_S3_ACCESS_KEY: access,
+        OWLSPACE_STORAGE_S3_SECRET_KEY: key,
+      },
+      close: async () => {
+        await new Promise<void>((resolve) => edge.close(() => resolve()));
+        docker("rm", "-f", container);
+      },
+    };
+  } catch (error) {
+    edge.close();
+    docker("rm", "-f", container);
+    throw error;
+  }
+}
+
 export const test = base.extend<{
-  server: { origin: string; basePath: string };
+  s3: boolean;
+  server: {
+    origin: string;
+    basePath: string;
+    s3Origin?: string;
+    sql: (_sql: string) => string;
+  };
 }>({
-  server: async ({ request }, use, info) => {
+  s3: [false, { option: true }],
+  server: async ({ request, s3 }, use, info) => {
     const basePath = info.project.name.startsWith("subpath") ? "/app/" : "/";
     const container = process.env.OWLSPACE_E2E_PG_CONTAINER;
     const pgAddr = process.env.OWLSPACE_E2E_PG_ADDR;
@@ -53,10 +187,15 @@ export const test = base.extend<{
       );
     }
     const dbName = `owlspace_e2e_${randomUUID().replaceAll("-", "")}`;
-    psql(container, `CREATE DATABASE ${dbName}`);
+    psql(container, "postgres", `CREATE DATABASE ${dbName}`);
+    let storage: Awaited<ReturnType<typeof objectStore>> | undefined;
     try {
-      const bind = `127.0.0.1:${await port()}`;
-      const origin = `http://${bind}`;
+      const appPort = await port();
+      const bind = `127.0.0.1:${appPort}`;
+      const origin = s3 ? `http://localhost:${appPort}` : `http://${bind}`;
+      if (s3) storage = await objectStore(origin);
+      const local = info.outputPath("payloads");
+      if (!storage) mkdirSync(local, { recursive: true });
       const postgres = `postgres://owlspace@${pgAddr}/${dbName}`;
       const binary =
         process.env.OWLSPACE_SERVER_BIN ??
@@ -81,6 +220,10 @@ export const test = base.extend<{
             OWLSPACE_PUBLIC_ORIGIN: origin,
             OWLSPACE_DATABASE_URL: postgres,
             OWLSPACE_MIGRATION_DATABASE_URL: postgres,
+            OWLSPACE_WEBHOOK_ENCRYPTION_KEY: Buffer.alloc(32, 42).toString(
+              "base64url",
+            ),
+            ...(storage?.env ?? { OWLSPACE_STORAGE_LOCAL_DIR: local }),
           },
           stdio: ["ignore", "pipe", "pipe"],
         },
@@ -111,7 +254,12 @@ export const test = base.extend<{
             },
           )
           .toBe(200);
-        await use({ origin, basePath });
+        await use({
+          origin,
+          basePath,
+          ...(storage && { s3Origin: storage.endpoint }),
+          sql: (statement) => psql(container, dbName, statement, true),
+        });
       } finally {
         if (
           server.pid &&
@@ -129,9 +277,17 @@ export const test = base.extend<{
       }
     } finally {
       try {
-        psql(container, `DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
-      } catch {
-        // Best-effort per-test database cleanup before container teardown.
+        await storage?.close();
+      } finally {
+        try {
+          psql(
+            container,
+            "postgres",
+            `DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`,
+          );
+        } catch {
+          // Best-effort per-test database cleanup before container teardown.
+        }
       }
     }
   },

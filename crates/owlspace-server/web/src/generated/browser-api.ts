@@ -3081,6 +3081,7 @@ export interface components {
             blocking_gate?: components["schemas"]["BlockingGate"] | null;
             linked_comments: components["schemas"]["LinkedComment"][];
             linked_discussions: components["schemas"]["LinkedDiscussion"][];
+            loop_guard_paused?: boolean | null;
             prerequisite_ids: string[];
             source_channel_message?: components["schemas"]["ChannelMessageRef"] | null;
         };
@@ -3185,6 +3186,7 @@ export interface components {
         ChannelSnapshot: components["schemas"]["Channel"] & {
             agent_activities: components["schemas"]["ChannelAgentActivity"][];
             can_send?: boolean | null;
+            loop_guard_paused?: boolean | null;
             members: components["schemas"]["ChannelMember"][];
         };
         ChannelSummary: components["schemas"]["Channel"] & {

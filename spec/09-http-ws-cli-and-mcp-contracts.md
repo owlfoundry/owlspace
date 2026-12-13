@@ -304,6 +304,8 @@ Organization owners and admins use `GET|PUT /api/browser/organizations/{org}/loo
 
 Use the existing Board and non-DM Channel `GET|PATCH` settings routes for their overrides. Their responses include `effective_loop_guard`: each threshold has a `value` and `source` (`system`, `organization`, `workspace`, `board`, or `channel`). The [inheritance and reset rules](05-event-bus-wakeup-and-loop-guard.md#loop-guard) govern automatic admission.
 
+Authorized Card and non-DM Channel detail snapshots include `loop_guard_paused`, which is `false` before the first pause and after the pause is cleared. DM snapshots omit this field.
+
 Under either [Workspace prefix](#kanban), `POST /cards/{card}/loop-guard/resume` requires human Card write authority. `POST /channels/{channel}/loop-guard/resume` requires a human manager of the visible non-DM Channel or a Workspace or Organization administrator with write authority. On the Machine plane these mutations use a human `all` Scoped PAT. Both return `204`, accept `Idempotency-Key`, and reset the streak; they do not dispatch or resolve a Blocking Gate.
 
 ## Chat File operations
@@ -432,7 +434,9 @@ Both operations accept bounded, path-free adapter metadata and emit a content-fr
 
 `BrowserWsHint` carries `scope` and, for Workspace or Board invalidations backed by the public Workspace event log, `seq`. Private Channel, DM, and account-scoped hints such as `{ "scope": "inbox" }` omit `seq`; they neither send a placeholder nor allocate a public sequence. Public Channel messages also stay off Workspace event replay. After commit, Core sends the highest sequence per affected scope to currently authorized Browser carriers. Cross-Board changes use the Workspace scope. Hints carry no record data and trigger authorized Browser API refetches.
 
-Core resolves `inbox` fanout strictly to the affected account's current authorized Browser carrier epochs in the Workspace. Private Channel and DM fanout uses the same [current resource checks](#channels-messages-and-card-links). The Gateway forwards only to the selected recipients and epochs; `inbox` pushes require an explicit epoch set. A missed hint is recovered by refetching on reconnect or focus. A change between zero and at least one externally visible Browser carrier emits a content-free `{ "scope": "workspace" }` hint after commit. A second tab, redundant or already-kicked close, or carrier change while hidden does not emit a presence hint. Changing `appear_offline` emits the hint in active and archived Workspaces where the change flips visible presence.
+Core resolves `inbox` fanout strictly to the affected account's current authorized Browser carrier epochs in the Workspace. Private Channel and DM fanout uses the same [current resource checks](#channels-messages-and-card-links). After removing a human member from a private Channel, Core also sends `{ "scope": "channels" }` to that account's current Browser carriers in the Workspace so their views can discard revoked data. The hint omits the Channel ID and sequence. The Gateway forwards only to the selected recipients and epochs; `inbox` pushes require an explicit epoch set. A missed hint is recovered by refetching on reconnect or focus.
+
+A change between zero and at least one externally visible Browser carrier emits a content-free `{ "scope": "workspace" }` hint after commit. A second tab, redundant or already-kicked close, or carrier change while hidden does not emit a presence hint. Changing `appear_offline` emits the hint in active and archived Workspaces where the change flips visible presence.
 
 ## CLI
 

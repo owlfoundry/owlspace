@@ -467,10 +467,18 @@ dialog::backdrop {
   inset-block-start: 0;
   block-size: 100dvh;
   overflow-y: auto;
-  gap: 12px;
+  gap: 10px;
   padding: 12px 10px;
   border-inline-end: 1px solid var(--owl-border);
   background: var(--owl-sidebar);
+}
+.sidebar > :not(nav) {
+  flex-shrink: 0;
+}
+.sidebar > nav {
+  flex: 1;
+  min-block-size: 0;
+  overflow-y: auto;
 }
 .sidebar-brand {
   display: flex;
@@ -552,6 +560,9 @@ dialog::backdrop {
   font-size: 12.5px;
   font-weight: 520;
   text-decoration: none;
+}
+.sidebar .nav-link {
+  min-block-size: 32px;
 }
 .nav-link svg,
 .logout svg {

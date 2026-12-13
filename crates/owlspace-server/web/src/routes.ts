@@ -8,6 +8,11 @@ export const sections = [
   "boards",
   "cards",
   "inbox",
+  "channels",
+  "dms",
+  "files",
+  "automation",
+  "webhooks",
   "members",
   "fleet",
   "settings",
@@ -29,7 +34,11 @@ function workspaceRoute(path: string, multi: boolean) {
   const [section = "overview", ...tail] = parts.slice(count);
   if (!(sections as readonly string[]).includes(section)) return null;
   let reference: string | undefined;
-  if (section === "boards" && tail.length === 1 && uuid.test(tail[0] ?? ""))
+  if (
+    ["boards", "channels", "dms"].includes(section) &&
+    tail.length === 1 &&
+    uuid.test(tail[0] ?? "")
+  )
     reference = tail[0];
   else if (section === "cards" && tail.length === 1 && uuid.test(tail[0] ?? ""))
     reference = tail[0];

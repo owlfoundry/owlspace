@@ -1,8 +1,10 @@
+import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { Link, useNavigate } from "react-router";
 import {
   api,
   ensureOk,
+  queryClient,
   reloadSession,
   required,
   type Schema,
@@ -17,6 +19,9 @@ import {
   Pill,
   Toast,
 } from "../components/ui/Primitives";
+import { GuardPolicy } from "../components/LoopGuard";
+import { readable } from "../api/workspace";
+import { ChannelCreationPolicy } from "./discussions/Settings";
 import { ProjectPicker } from "../components/ProjectPicker";
 import { field, useAction } from "../components/ui/action";
 import {
@@ -389,6 +394,19 @@ export function WorkspaceSettings({ org, workspace, tenancy }: WorkspaceProps) {
           <Button onClick={() => setCreate(true)}>Create Organization</Button>
         )}
       </section>
+      {workspace.effective_role === "admin" && (
+        <>
+          <ChannelCreationPolicy scope={path} editable={!readOnly} />
+          <GuardPolicy
+            scope={path}
+            canReadOrg={isOrgAdmin(org)}
+            editable={!readOnly}
+          />
+        </>
+      )}
+      {isOrgAdmin(org) && (
+        <GuardPolicy scope={path} organization editable={!org.suspended} />
+      )}
       <CreateOrganization open={create} close={() => setCreate(false)} />
       <Dialog
         open={confirm}
@@ -451,6 +469,7 @@ export function Account({
         title="Account &amp; theme"
         detail="Manage your profile and how OwlSpace looks on this device."
       />
+      <PresencePreference account={session.account_id} />
       <section className="section">
         <div className="row">
           <Avatar name={session.display_name} />
@@ -525,5 +544,46 @@ export function Account({
       </section>
       <Toast message={message} />
     </>
+  );
+}
+
+function PresencePreference({ account }: { account: string }) {
+  const queryKey = ["notification-preferences", account];
+  const query = useQuery({
+    queryKey,
+    queryFn: async ({ signal }) =>
+      required(
+        await api.GET("/api/browser/notification-preferences", { signal }),
+      ),
+  });
+  const action = useAction();
+  const preferences = readable(query);
+  return (
+    <section className="section">
+      <h2>Workspace presence</h2>
+      <p className="muted">Choose how you appear to other Workspace members.</p>
+      <ErrorState error={query.error ?? action.error} />
+      {preferences && (
+        <label className="row">
+          <input
+            type="checkbox"
+            checked={preferences.appear_offline ?? false}
+            disabled={action.pending}
+            onChange={({ target }) => {
+              const appear_offline = target.checked;
+              void action.run(async () => {
+                const next = required(
+                  await api.PATCH("/api/browser/notification-preferences", {
+                    body: { appear_offline },
+                  }),
+                );
+                queryClient.setQueryData(queryKey, next);
+              });
+            }}
+          />{" "}
+          Appear offline
+        </label>
+      )}
+    </section>
   );
 }

@@ -1,4 +1,5 @@
 import { useRef, useState } from "react";
+import { ApiError } from "../../api/session";
 
 export function useAction() {
   const lock = useRef(false);
@@ -19,6 +20,22 @@ export function useAction() {
     }
   }
   return { run, pending, error };
+}
+
+export const isRevisionConflict = (error: unknown) =>
+  error instanceof ApiError && error.status === 409;
+
+export function useRevisionDraft<T extends { revision: number }>(latest?: T) {
+  const [initial] = useState(latest);
+  const [revision, setRevision] = useState(initial?.revision);
+  const [rejected, setRejected] = useState<number>();
+  return {
+    initial,
+    revision,
+    conflicted: rejected !== undefined && rejected === revision,
+    acceptLatest: () => setRevision(latest?.revision),
+    reject: () => setRejected(revision),
+  };
 }
 
 export function field(form: FormData, name: string) {

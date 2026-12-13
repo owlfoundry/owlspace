@@ -18,6 +18,7 @@ import {
   type Card,
   type Column,
 } from "../../api/boards";
+import { GuardThreshold, readThreshold } from "../../components/LoopGuard";
 import { ProjectPicker } from "../../components/ProjectPicker";
 import {
   Button,
@@ -429,11 +430,54 @@ export function BoardSettings({
   });
   const save = (changes: Partial<Schema<"BoardFields">>) =>
     patchBoard(scope, board, changes);
+  const guard = useAction();
   const days = readable(policy)?.days;
   const override = board.auto_archive_completed_days_override;
   const effective = override ?? days;
   return (
     <div className="product-form">
+      <section>
+        <h3>Loop Guard</h3>
+        <form
+          key={board.revision}
+          className="stack"
+          onSubmit={(event) => {
+            event.preventDefault();
+            const data = new FormData(event.currentTarget);
+            void guard.run(async () => {
+              await save({
+                loop_guard_warning_override: readThreshold(data, "warning"),
+                loop_guard_hard_stop_override: readThreshold(data, "hard_stop"),
+              });
+              await refresh();
+            });
+          }}
+        >
+          <fieldset
+            className="collab-fieldset"
+            disabled={!canWrite || guard.pending}
+          >
+            <GuardThreshold
+              name="warning"
+              label="Warning threshold"
+              value={board.loop_guard_warning_override}
+              effective={board.effective_loop_guard?.warning}
+            />
+            <GuardThreshold
+              name="hard_stop"
+              label="Hard stop threshold"
+              value={board.loop_guard_hard_stop_override}
+              effective={board.effective_loop_guard?.hard_stop}
+            />
+          </fieldset>
+          <ErrorState error={guard.error} />
+          {canWrite && (
+            <Button type="submit" disabled={guard.pending}>
+              Save Board Loop Guard
+            </Button>
+          )}
+        </form>
+      </section>
       <section>
         <h3>Work and attention</h3>
         {canWrite ? (

@@ -11,7 +11,13 @@ import {
   type Column,
   type People,
 } from "../../api/boards";
-import { api, appUrl, required, type Schema } from "../../api/session";
+import {
+  api,
+  appUrl,
+  ensureOk,
+  required,
+  type Schema,
+} from "../../api/session";
 import {
   cardApi,
   priorities,
@@ -20,6 +26,7 @@ import {
   workspaceKey,
   type Scope,
 } from "../../api/workspace";
+import { GuardPaused } from "../../components/LoopGuard";
 import { ProjectPicker } from "../../components/ProjectPicker";
 import {
   Button,
@@ -798,6 +805,24 @@ export function CardInspector(model: Model) {
         </div>
         <ErrorState error={action.error ?? following.error} />
       </div>
+      {card.loop_guard_paused === true && (
+        <GuardPaused
+          allowResume={writable}
+          resume={async (key) => {
+            ensureOk(
+              (
+                await api.POST(`${cardApi}/loop-guard/resume`, {
+                  params: {
+                    path: { ...scope, card: card.id },
+                    header: { "Idempotency-Key": key },
+                  },
+                })
+              ).response,
+            );
+            await refresh();
+          }}
+        />
+      )}
       <Gate {...model} />
       <Properties {...model} />
       <section className="inspector-section">

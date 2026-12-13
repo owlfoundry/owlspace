@@ -275,7 +275,8 @@ async fn loop_guard_http_authorizes_cas_projection_and_idempotent_resume() {
     let agent = agent(&f, DeliveryPurpose::Attention).await;
     let board_path = format!("{root}/boards/{board}");
     let channel_path = format!("{root}/channels/{}", channel.id);
-    let card_resume = format!("{root}/cards/{}/loop-guard/resume", card.id);
+    let card_path = format!("{root}/cards/{}", card.id);
+    let card_resume = format!("{card_path}/loop-guard/resume");
     let channel_resume = format!("{channel_path}/loop-guard/resume");
     let org_policy = format!(
         "{BROWSER}/organizations/{}/loop-guard-policy",
@@ -297,6 +298,9 @@ async fn loop_guard_http_authorizes_cas_projection_and_idempotent_resume() {
         csrf: String::new(),
         ..owner.clone()
     };
+    let paused = async |path: &str| browser_guard_pause(&f, path, &owner).await;
+    assert_eq!(paused(&card_path).await, false);
+    assert_eq!(paused(&channel_path).await, false);
     let inherit = json!({"warning":null,"hard_stop":null});
     let guard = |warning, ws, hard_stop, hs| json!({"warning":{"value":warning,"source":ws},"hard_stop":{"value":hard_stop,"source":hs}});
     for path in [&board_path, &channel_path] {
@@ -370,6 +374,7 @@ async fn loop_guard_http_authorizes_cas_projection_and_idempotent_resume() {
     let org_disabled = json!({"warning":4,"hard_stop":0});
     let workspace_override = json!({"warning":null,"hard_stop":7});
     pause(&f, card.id, true).await;
+    assert_eq!(paused(&card_path).await, true);
     for (path, expected, policy) in [
         (&org_policy, &org_enabled, &org_disabled),
         (&workspace_policy, &workspace_override, &inherit),
@@ -389,6 +394,7 @@ async fn loop_guard_http_authorizes_cas_projection_and_idempotent_resume() {
             counter(&f, card.id).await.is_some_and(|row| row.1),
             path == &org_policy
         );
+        assert_eq!(paused(&card_path).await, path == &org_policy);
     }
     for (path, expected, policy) in [
         (&org_policy, &org_disabled, &org_enabled),
@@ -418,6 +424,16 @@ async fn loop_guard_http_authorizes_cas_projection_and_idempotent_resume() {
     )
     .await;
     assert!(dm.get("effective_loop_guard").is_none());
+    let dm_detail = format!("{root}/channels/{}", uid(&dm["id"]));
+    assert!(
+        expect(
+            request(Method::GET, &dm_detail, Value::Null, &owner).await,
+            S::OK
+        )
+        .await
+        .get("loop_guard_paused")
+        .is_none()
+    );
     let dm_resume = format!("{root}/channels/{}/loop-guard/resume", uid(&dm["id"]));
     expect(
         request(Method::POST, &dm_resume, Value::Null, &owner).await,
@@ -429,6 +445,8 @@ async fn loop_guard_http_authorizes_cas_projection_and_idempotent_resume() {
         (channel.id, false, &channel_resume),
     ] {
         pause(&f, id, is_card).await;
+        let detail = if is_card { &card_path } else { &channel_path };
+        assert_eq!(paused(detail).await, true);
         let machine_path = path.replacen(BROWSER, MACHINE, 1);
         expect(
             json_request(
@@ -455,6 +473,7 @@ async fn loop_guard_http_authorizes_cas_projection_and_idempotent_resume() {
         };
         expect(resume().await, S::NO_CONTENT).await;
         assert!(!counter(&f, id).await.is_some_and(|row| row.1));
+        assert_eq!(paused(detail).await, false);
         sqlx::query("DELETE FROM guard_counters WHERE card_id=$1 OR channel_id=$1")
             .bind(id)
             .execute(&f.pool)
@@ -477,6 +496,15 @@ async fn loop_guard_http_authorizes_cas_projection_and_idempotent_resume() {
             effective
         );
         assert!(!counter(&f, id).await.is_some_and(|row| row.1));
+        assert_eq!(
+            paused(if source == "board" {
+                &card_path
+            } else {
+                &channel_path
+            })
+            .await,
+            false
+        );
     }
     sqlx::query(
         "UPDATE organization_members SET active=false WHERE account_id=$1 AND organization_id=$2",

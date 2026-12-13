@@ -1,5 +1,5 @@
 .nav-group + .nav-group {
-  margin-block-start: 16px;
+  margin-block-start: 10px;
 }
 .inbox-nav-count,
 .column-count {
@@ -832,4 +832,198 @@
     grid-row: 2;
     grid-column: 2;
   }
+}
+
+.collab-surface,
+.collab-name {
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+.collab-surface > :not(:first-child) {
+  margin-block-start: 16px;
+}
+.collab-tabs {
+  gap: 4px;
+  border-block-end: 1px solid var(--owl-border);
+}
+.collab-tabs [aria-pressed="true"] {
+  box-shadow: inset 0 -2px var(--owl-accent);
+}
+.collab-wrap {
+  flex-wrap: wrap;
+  row-gap: 8px;
+}
+.collab-list {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  border-block-start: 1px solid var(--owl-border);
+}
+.collab-item {
+  display: grid;
+  gap: 12px;
+  min-inline-size: 0;
+  padding-block: 12px;
+  border-block-end: 1px solid var(--owl-border);
+}
+.collab-name {
+  display: grid;
+  gap: 4px;
+}
+.collab-facts {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 4px 12px;
+  margin: 0;
+  font-size: 13px;
+}
+.collab-facts dt {
+  color: var(--owl-muted);
+}
+.collab-facts dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.collab-preview {
+  display: block;
+  max-inline-size: min(100%, 480px);
+  max-block-size: 280px;
+  border-radius: 6px;
+}
+
+.collab-fieldset {
+  display: grid;
+  gap: 12px;
+  min-inline-size: 0;
+  border: 0;
+  padding: 0;
+  margin: 0;
+}
+.collab-form-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 148px), 1fr));
+  gap: 12px;
+}
+.discussion-layout {
+  display: grid;
+  grid-template-columns: minmax(150px, 210px) minmax(0, 1fr);
+  gap: 24px;
+  align-items: start;
+}
+.discussion-list {
+  display: grid;
+  gap: 4px;
+  padding-inline-end: 12px;
+  border-inline-end: 1px solid var(--owl-border);
+}
+.discussion-list h2 {
+  color: var(--owl-subtle);
+  font-size: 12px;
+  text-transform: uppercase;
+  margin: 0 0 8px;
+}
+.discussion-link {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border-radius: 6px;
+  text-decoration: none;
+  color: var(--owl-ink);
+  min-block-size: 44px;
+  padding: 6px 8px;
+}
+.discussion-link:hover,
+.discussion-link[aria-current="page"] {
+  background: var(--owl-surface-hover);
+}
+.discussion-link-label {
+  flex: 1;
+  display: grid;
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+}
+.discussion-unread {
+  inline-size: 8px;
+  block-size: 8px;
+  border-radius: 50%;
+  background: var(--owl-accent);
+}
+.discussion-thread {
+  display: grid;
+  gap: 16px;
+  min-inline-size: 0;
+}
+.discussion-header h2,
+.discussion-header p {
+  margin: 0;
+}
+.discussion-messages,
+.discussion-card-strip {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+.discussion-message {
+  border-block-start: 1px solid var(--owl-border);
+  padding: 12px 0;
+  display: grid;
+  gap: 6px;
+  min-inline-size: 0;
+}
+.discussion-message[aria-current="true"] {
+  box-shadow: inset 3px 0 var(--owl-accent);
+  padding-inline-start: 12px;
+}
+.discussion-card-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+}
+.discussion-context {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px 12px;
+  padding: 8px 12px;
+  margin-block: 8px;
+  background: var(--owl-sidebar);
+  border-radius: 6px;
+  font-weight: 620;
+}
+.discussion-compose {
+  padding-block-start: 12px;
+  border-block-start: 1px solid var(--owl-border);
+}
+.discussion-file-label {
+  display: grid;
+  font-size: 12px;
+  max-inline-size: min(100%, 260px);
+  color: var(--owl-muted);
+}
+.discussion-file-label input {
+  max-inline-size: 100%;
+}
+@media (width < 760px) {
+  .discussion-layout {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 20px;
+  }
+  .discussion-list {
+    padding-inline-end: 0;
+    padding-block-end: 8px;
+    border-inline-end: 0;
+    border-block-end: 1px solid var(--owl-border);
+  }
+}
+
+.automation-targets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 24px;
+  margin: 0;
+  padding-inline-start: 24px;
+  color: var(--owl-muted);
+  font-size: 13px;
 }

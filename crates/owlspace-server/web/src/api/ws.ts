@@ -20,12 +20,28 @@ function inWorkspace(key: QueryKey, { org, workspace }: Scope) {
 }
 
 export function refreshWorkspace(scope: Scope, topic?: string) {
+  if (topic === "workspace" || topic === "channels") {
+    // A membership change may make cached detail and history unreadable.
+    queryClient.removeQueries({
+      type: "inactive",
+      predicate: ({ queryKey: key }) =>
+        inWorkspace(key, scope) &&
+        key[0] === "workspace" &&
+        key[3] === "channels" &&
+        key.length > 4,
+    });
+  }
   return queryClient.invalidateQueries({
     predicate: ({ queryKey: key }) => {
       if (!inWorkspace(key, scope)) return false;
       if (!topic || topic === "workspace") return true;
       if (topic === "inbox")
         return key[0] === "workspace" && key[3] === "inbox";
+      if (topic === "channels")
+        return (
+          key[0] === "workspace" &&
+          ["channels", "cards", "files", "roster"].includes(String(key[3]))
+        );
       if (topic.startsWith("board:")) {
         // Card projections can change without a Card revision (parent progress,
         // task observation). One cross-board list also feeds the Card picker.
@@ -33,6 +49,8 @@ export function refreshWorkspace(scope: Scope, topic?: string) {
           key[0] === "workspace" &&
           (key[3] === "cards" ||
             key[3] === "boards" ||
+            key[3] === "channels" ||
+            key[3] === "files" ||
             (key[3] === "board" && key[4] === topic.slice(6)))
         );
       }
@@ -55,7 +73,7 @@ export function useWorkspaceSocket(org: string, workspace: string) {
     async function recover() {
       try {
         if ((await revalidateSession()) && !stopped)
-          await refreshWorkspace(scope);
+          await refreshWorkspace(scope, "workspace");
       } catch {
         /* Preserve the last authorized snapshot while offline. */
       }

@@ -1,0 +1,378 @@
+import { useQuery } from "@tanstack/react-query";
+import { useRef, useState } from "react";
+import { Link } from "react-router";
+import {
+  boardsOptions,
+  cardsOptions,
+  columnsOptions,
+  nextPosition,
+  type People,
+} from "../../api/boards";
+import {
+  channelApi,
+  refreshDiscussions,
+  type DiscussionPath,
+} from "../../api/discussions";
+import { api, required, type Schema } from "../../api/session";
+import { boardApi, readable, workspaceKey } from "../../api/workspace";
+import { refreshWorkspace } from "../../api/ws";
+import { SafeMarkdown } from "../../components/SafeMarkdown";
+import {
+  Button,
+  Dialog,
+  ErrorState,
+  Field,
+  Input,
+  Select,
+} from "../../components/ui/Primitives";
+import { field, useAction } from "../../components/ui/action";
+import { AttachmentRow } from "../Files";
+
+type Message = Schema<"Message">;
+const route = `${channelApi}/messages/{message}` as const;
+
+function LinkCard({
+  path,
+  message,
+  close,
+  onError,
+}: {
+  path: DiscussionPath;
+  message: Message;
+  close: () => void;
+  onError: (_error: unknown) => void;
+}) {
+  const cards = useQuery(cardsOptions(path));
+  const action = useAction();
+  const attempt = useRef<{ id: string; key: string } | undefined>(undefined);
+  return (
+    <Dialog
+      open
+      title="Link a Card"
+      close={close}
+      dismissible={!action.pending}
+    >
+      <form
+        className="stack"
+        onSubmit={(event) => {
+          event.preventDefault();
+          const id = field(new FormData(event.currentTarget), "card");
+          if (!id) return;
+          const key =
+            id === attempt.current?.id
+              ? attempt.current.key
+              : crypto.randomUUID();
+          attempt.current = { id, key };
+          void action.run(async () => {
+            try {
+              required(
+                await api.PATCH(route, {
+                  params: {
+                    path: { ...path, message: message.id },
+                    header: { "Idempotency-Key": key },
+                  },
+                  body: {
+                    expected_revision: message.revision,
+                    body: message.body,
+                    mentioned_account_ids: message.mentioned_account_ids,
+                    mentioned_agent_ids: message.mentioned_agent_ids,
+                    card_ids: [
+                      ...new Set([
+                        id,
+                        ...message.link_locations
+                          .filter(({ source }) => source === "explicit")
+                          .map(({ card_id }) => card_id),
+                      ]),
+                    ],
+                  },
+                }),
+              );
+            } catch (error) {
+              onError(error);
+              throw error;
+            }
+            close();
+            await refreshDiscussions(path);
+          });
+        }}
+      >
+        <Field label="Card">
+          <Select name="card" required>
+            <option value="">Select a Card</option>
+            {readable(cards)?.map((card) => (
+              <option key={card.id} value={card.id}>
+                #{card.card_number} {card.title}
+              </option>
+            ))}
+          </Select>
+        </Field>
+        <ErrorState error={cards.error ?? action.error} />
+        <Button type="submit" disabled={action.pending} variant="primary">
+          Link Card
+        </Button>
+      </form>
+    </Dialog>
+  );
+}
+
+function CreateFromMessage({
+  path,
+  message,
+  close,
+  onError,
+}: {
+  path: DiscussionPath;
+  message: Message;
+  close: () => void;
+  onError: (_error: unknown) => void;
+}) {
+  const boards = useQuery(boardsOptions(path));
+  const [boardId, setBoardId] = useState("");
+  const columns = useQuery({
+    ...columnsOptions(path, boardId),
+    enabled: !!boardId,
+  });
+  const cards = useQuery({ ...cardsOptions(path), enabled: !!boardId });
+  const board = readable(boards)?.find((item) => item.id === boardId);
+  const backlog =
+    readable(columns)?.filter(({ category }) => category === "backlog") ?? [];
+  const action = useAction();
+  return (
+    <Dialog
+      open
+      title="Create Card from message"
+      close={close}
+      dismissible={!action.pending}
+    >
+      <form
+        className="stack"
+        onSubmit={(event) => {
+          event.preventDefault();
+          const data = new FormData(event.currentTarget);
+          const column = backlog.find(
+            (item) => item.id === field(data, "column"),
+          );
+          if (!column || !board || !readable(cards)) return;
+          void action.run(async () => {
+            try {
+              required(
+                await api.POST(`${boardApi}/cards`, {
+                  params: { path: { ...path, board: board.id } },
+                  body: {
+                    title: field(data, "title"),
+                    column_id: column.id,
+                    position: nextPosition(readable(cards) ?? [], column.id),
+                    expected_board_revision: board.revision,
+                    expected_column_revision: column.revision,
+                    source_channel_id: path.channel,
+                    source_message_id: message.id,
+                  },
+                }),
+              );
+            } catch (error) {
+              onError(error);
+              throw error;
+            }
+            close();
+            await refreshWorkspace(path, `board:${board.id}`);
+          });
+        }}
+      >
+        <Field label="Card title">
+          <Input
+            name="title"
+            maxLength={256}
+            required
+            defaultValue={
+              message.body.trim().split("\n")[0]?.slice(0, 100) ?? ""
+            }
+          />
+        </Field>
+        <Field label="Board">
+          <Select
+            value={boardId}
+            onChange={({ target }) => setBoardId(target.value)}
+            required
+          >
+            <option value="">Select a Board</option>
+            {readable(boards)?.map((item) => (
+              <option key={item.id} value={item.id}>
+                {item.name}
+              </option>
+            ))}
+          </Select>
+        </Field>
+        {board && (
+          <Field label="Backlog column">
+            <Select name="column" key={board.id} required>
+              {backlog.map((column) => (
+                <option key={column.id} value={column.id}>
+                  {column.name}
+                </option>
+              ))}
+            </Select>
+          </Field>
+        )}
+        <ErrorState
+          error={action.error ?? boards.error ?? columns.error ?? cards.error}
+        />
+        <Button
+          type="submit"
+          disabled={
+            action.pending || !board || !backlog.length || !readable(cards)
+          }
+          variant="primary"
+        >
+          Create Card
+        </Button>
+      </form>
+    </Dialog>
+  );
+}
+
+export function MessageRow({
+  path,
+  entry,
+  cardLink,
+  people,
+  account,
+  workspace,
+  manager,
+  canWrite,
+  canSend,
+  privateSource,
+  selected,
+  onError,
+}: {
+  path: DiscussionPath;
+  entry: Message;
+  cardLink: (_id: string) => string;
+  people: People;
+  account: string;
+  workspace: string;
+  manager: boolean;
+  canWrite: boolean;
+  canSend: boolean;
+  privateSource: boolean;
+  selected: boolean;
+  onError: (_error: unknown) => void;
+}) {
+  const [dialog, setDialog] = useState<"link" | "create">();
+  const owns = entry.author_account_id === account;
+  const name = entry.author_account_id
+    ? (people.roster.find(
+        (person) => person.account_id === entry.author_account_id,
+      )?.display_name ?? "Workspace member")
+    : "Agent";
+  const attachments = useQuery({
+    queryKey: workspaceKey(
+      path,
+      "channels",
+      path.channel,
+      "attachments",
+      entry.id,
+    ),
+    enabled: !entry.deleted_at,
+    queryFn: async ({ signal }) =>
+      required(
+        await api.GET(`${route}/attachments`, {
+          params: { path: { ...path, message: entry.id } },
+          signal,
+        }),
+      ),
+  });
+  const links = new Set(
+    entry.link_locations
+      .filter(({ source }) => source !== "body_ref")
+      .map(({ card_id }) => card_id),
+  );
+  return (
+    <li
+      className="discussion-message"
+      aria-current={selected ? "true" : undefined}
+      id={`message-${entry.id}`}
+    >
+      <div className="row collab-wrap">
+        <strong>{name}</strong>
+        <time className="meta" dateTime={entry.created_at}>
+          {new Date(entry.created_at).toLocaleString(undefined, {
+            dateStyle: "medium",
+            timeStyle: "short",
+          })}
+        </time>
+      </div>
+      {entry.deleted_at ? (
+        <span className="muted">Message removed</span>
+      ) : (
+        <>
+          <SafeMarkdown
+            body={entry.body}
+            linked={entry.linked_cards}
+            cardLink={cardLink}
+          />
+          {!!links.size && (
+            <ul className="discussion-card-strip" aria-label="Linked Cards">
+              {entry.linked_cards
+                .filter(({ card_id }) => links.has(card_id))
+                .map((card) => (
+                  <li key={card.card_id}>
+                    <Link
+                      className="inline-card-link"
+                      to={cardLink(card.card_id)}
+                    >
+                      #{card.card_number} {card.title}
+                    </Link>
+                  </li>
+                ))}
+            </ul>
+          )}
+          {(readable(attachments)?.length ?? 0) > 0 && (
+            <ul className="collab-list" aria-label="Message files">
+              {readable(attachments)?.map((file) => (
+                <AttachmentRow
+                  key={file.id}
+                  scope={path}
+                  file={file}
+                  account={account}
+                  workspace={workspace}
+                  canPromote={canWrite}
+                  canDelete={canWrite && (manager || (owns && canSend))}
+                  refresh={() => refreshDiscussions(path)}
+                  privateSource={privateSource}
+                />
+              ))}
+            </ul>
+          )}
+          {canWrite && (
+            <div className="row collab-wrap discussion-message-actions">
+              {owns && canSend && (
+                <Button variant="quiet" onClick={() => setDialog("link")}>
+                  Link Card
+                </Button>
+              )}
+              <Button variant="quiet" onClick={() => setDialog("create")}>
+                Create Card from message
+              </Button>
+            </div>
+          )}
+        </>
+      )}
+      {dialog === "link" && (
+        <LinkCard
+          path={path}
+          message={entry}
+          close={() => setDialog(undefined)}
+          onError={onError}
+        />
+      )}
+      {dialog === "create" && (
+        <CreateFromMessage
+          path={path}
+          message={entry}
+          close={() => setDialog(undefined)}
+          onError={onError}
+        />
+      )}
+    </li>
+  );
+}

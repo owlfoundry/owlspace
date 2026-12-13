@@ -723,6 +723,13 @@ async fn agent_gate_resolution_counts_and_guard_denial_commits_the_comment() {
         Some((2, true, true)),
         "the Agent must not reset the streak"
     );
+    let owner = http::owner(&f).await;
+    let path = format!(
+        "{}/cards/{}",
+        http::root(&f, common::auth::BROWSER),
+        card.id
+    );
+    assert_eq!(browser_guard_pause(&f, &path, &owner).await, true);
     assert_eq!(count(&f, card.id).await, 3, "the Nth wakeup is accepted");
     let denied = comment(
         &f,
@@ -764,6 +771,7 @@ async fn agent_gate_resolution_counts_and_guard_denial_commits_the_comment() {
         .await
         .unwrap();
     assert_eq!(counter(&f, card.id).await, Some((0, false, false)));
+    assert_eq!(browser_guard_pause(&f, &path, &owner).await, false);
     comment(
         &f,
         agent_caller,
@@ -808,6 +816,79 @@ async fn agent_gate_resolution_counts_and_guard_denial_commits_the_comment() {
     assert_eq!(counter(&f, card.id).await, Some((3, false, true)));
     comment(&f, human_caller, on(&ready), "Human clears streak", None).await;
     assert_eq!(counter(&f, card.id).await, Some((0, false, false)));
+}
+
+async fn browser_guard_pause(
+    f: &Fixture,
+    path: &str,
+    owner: &common::auth::Browser,
+) -> serde_json::Value {
+    use axum::http::{Method, StatusCode};
+    use common::auth::{call, expect};
+    expect(
+        call(
+            &f.app,
+            Method::GET,
+            path,
+            serde_json::Value::Null,
+            Some(owner),
+        )
+        .await,
+        StatusCode::OK,
+    )
+    .await["loop_guard_paused"]
+        .clone()
+}
+
+#[tokio::test]
+async fn channel_hard_stop_projects_pause_until_policy_turns_it_off() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let f = fixture(url, pool).await;
+    let owner = http::owner(&f).await;
+    let source = agent(&f, DeliveryPurpose::Attention).await;
+    let target = agent(&f, DeliveryPurpose::Attention).await;
+    let room = channel(&f, Kind::Public, "Pause on mention").await;
+    let path = format!(
+        "{}/channels/{}",
+        http::root(&f, common::auth::BROWSER),
+        room.id
+    );
+    let configure = async |revision, hard_stop| {
+        use axum::http::{Method, StatusCode};
+        use common::auth::{call, expect};
+        expect(
+            call(
+                &f.app,
+                Method::PATCH,
+                &path,
+                serde_json::json!({
+                    "action": "update", "expected_revision": revision, "name": room.name,
+                    "loop_guard_hard_stop_override": hard_stop,
+                }),
+                Some(&owner),
+            )
+            .await,
+            StatusCode::OK,
+        )
+        .await
+    };
+    let settings = configure(serde_json::json!(room.revision), 1).await;
+    assert_eq!(browser_guard_pause(&f, &path, &owner).await, false);
+    let committed = send(
+        &f,
+        &Channels::new(&f.auth),
+        channels::Caller::Agent(&source.credential),
+        &room,
+        "First automatic wake",
+        Some(target.agent_id),
+    )
+    .await;
+    assert!(committed.next_wake_at.is_some());
+    assert_eq!(browser_guard_pause(&f, &path, &owner).await, true);
+    configure(settings["revision"].clone(), 0).await;
+    assert_eq!(browser_guard_pause(&f, &path, &owner).await, false);
 }
 
 #[tokio::test]

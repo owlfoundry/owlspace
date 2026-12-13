@@ -318,6 +318,7 @@ pub struct Committed {
     scope: WorkspaceScope,
     changed: bool,
     inbox: Vec<Uuid>,
+    removed_private_human: Option<Uuid>,
     pub next_wake_at: Option<time::OffsetDateTime>,
 }
 
@@ -344,6 +345,14 @@ impl Committed {
                 .await
         {
             tracing::warn!(%error, "could not publish Channel invalidation");
+        }
+        // The channel-authorized recipient set no longer includes this account.
+        if let Some(account) = self.removed_private_human
+            && let Err(error) = jobs
+                .push_account_hint(self.scope, account, "channels")
+                .await
+        {
+            tracing::warn!(%error, "could not publish Channel access invalidation");
         }
     }
 }
@@ -469,6 +478,7 @@ impl<'a> Channels<'a> {
                 scope,
                 changed: false,
                 inbox: Vec::new(),
+                removed_private_human: None,
                 next_wake_at: None,
             }
         } else {
@@ -552,6 +562,7 @@ impl<'a> Channels<'a> {
                         scope,
                         changed: false,
                         inbox: Vec::new(),
+                        removed_private_human: None,
                         next_wake_at: None,
                     });
                 }
@@ -668,10 +679,26 @@ impl<'a> Channels<'a> {
             crate::files::StorageChanges::default()
         };
         let project_policy = command.returns_settings();
+        let removed_private_human = match (&channel.kind, &command) {
+            (Kind::Private, Command::RemoveMember(Participant::Human(account))) => {
+                sqlx::query_scalar(
+                    "SELECT account_id FROM channel_members
+                     WHERE (organization_id, workspace_id, channel_id, account_id) = ($1, $2, $3, $4)",
+                )
+                .bind(scope.organization_id)
+                .bind(scope.workspace_id)
+                .bind(channel.id)
+                .bind(account)
+                .fetch_optional(&mut *tx)
+                .await?
+            }
+            _ => None,
+        };
         let mutation = op.mutate(&mut tx, channel, command).await?;
         let mut committed = self
             .project(&mut tx, scope, actor, mutation, can_read && !leaves_private)
             .await?;
+        committed.removed_private_human = removed_private_human;
         if project_policy {
             committed.project_guard(&mut tx).await?;
         }
@@ -1009,6 +1036,7 @@ impl<'a> Channels<'a> {
             scope,
             changed: true,
             inbox: mutation.inbox,
+            removed_private_human: None,
             next_wake_at: effects.next_wake_at,
         })
     }
