@@ -185,7 +185,7 @@ pub struct DetectedHarness {
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, ToSchema)]
 pub struct ObservedMachineRuntimeCapabilities {
-    #[schema(max_items = 16)]
+    #[schema(max_items = 32)]
     pub harnesses: Vec<DetectedHarness>,
     #[schema(value_type = String, format = DateTime)]
     pub reported_at: String,
@@ -207,7 +207,7 @@ pub struct SetAgentRuntimeConfig(pub Option<AgentRuntimeConfig>);
 #[derive(Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ReportRuntimeState {
-    #[schema(max_items = 16)]
+    #[schema(max_items = 32)]
     pub harnesses: Vec<DetectedHarness>,
     #[schema(max_items = 256)]
     pub agents: Vec<ReportAgentRuntimeState>,

@@ -167,7 +167,7 @@ impl AuthService {
 }
 
 fn normalize_report(input: &mut ReportRuntimeState) -> Result<()> {
-    if input.harnesses.len() > 16 || input.agents.len() > 256 {
+    if input.harnesses.len() > 32 || input.agents.len() > 256 {
         return Err(AuthError::Invalid);
     }
     for harness in &mut input.harnesses {

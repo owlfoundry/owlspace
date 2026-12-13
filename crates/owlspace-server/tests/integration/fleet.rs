@@ -3362,8 +3362,7 @@ async fn machine_runtime_state_reports_atomically_under_existing_fleet_authority
         json!({"harnesses":[],"agents":[],"reported_at":"2026-01-01T00:00:00Z"}),
         json!({"harnesses":[{"harness":"codex","available_channels":["path/like"]}],"agents":[]}),
         json!({"harnesses":[{"harness":"codex","available_channels":vec!["app_server";17]}],"agents":[]}),
-        json!({"harnesses":vec![json!({"harness":"codex","available_channels":[]});17],"agents":[]}),
-        json!({"harnesses":[],"agents":vec![entry(scope.workspace_id, agent);257]}),
+        json!({"harnesses":runtime_harness_inventory(33),"agents":[]}),
         json!({"harnesses":[],"agents":[entry(scope.workspace_id, agent),entry(scope.workspace_id, agent)]}),
         json!({"harnesses":[{"harness":"x".repeat(200 * 1024),"available_channels":[]}],"agents":[]}),
     ] {
@@ -3450,4 +3449,125 @@ async fn machine_runtime_state_reports_atomically_under_existing_fleet_authority
         S::FORBIDDEN,
     )
     .await;
+}
+
+fn runtime_harness_inventory(count: usize) -> Value {
+    Value::Array(
+        (0..count)
+            .map(|index| {
+                json!({"harness":format!("harness-{index}"),"available_channels":["app_server"],"version":"1.2.3"})
+            })
+            .collect(),
+    )
+}
+
+async fn runtime_capabilities(f: &Fixture, machine_id: Uuid) -> Value {
+    expect(
+        call(
+            &f.app,
+            Method::GET,
+            &format!(
+                "{BROWSER}/organizations/{}/machines/{machine_id}",
+                f.scope.organization_id
+            ),
+            Value::Null,
+            Some(&f.owner),
+        )
+        .await,
+        S::OK,
+    )
+    .await["observed_runtime_capabilities"]
+        .clone()
+}
+
+#[tokio::test]
+async fn machine_runtime_state_replaces_and_round_trips_large_harness_inventories() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let f = fixture(url, &pool).await;
+    confirm(&f.app, &f.owner).await;
+    let (machine_id, token) = machine(&f, "local_daemon", &[f.scope.workspace_id]).await;
+    let report_path = format!("{M}/runtime-state");
+
+    for count in [32, 17] {
+        let harnesses = runtime_harness_inventory(count);
+        expect(
+            transport(
+                &f.app,
+                Method::PUT,
+                &report_path,
+                json!({"harnesses":harnesses,"agents":[]}),
+                Some(&token),
+            )
+            .await,
+            S::NO_CONTENT,
+        )
+        .await;
+        assert_eq!(
+            runtime_capabilities(&f, machine_id).await["harnesses"],
+            harnesses
+        );
+    }
+}
+
+#[tokio::test]
+async fn machine_runtime_state_reports_more_than_256_agents_in_batches() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let f = fixture(url, &pool).await;
+    confirm(&f.app, &f.owner).await;
+    let workspace_id = f.scope.workspace_id;
+    let (machine_id, token) = machine(&f, "local_daemon", &[workspace_id]).await;
+    let harnesses = runtime_harness_inventory(32);
+    let mut agents = Vec::new();
+    for _ in 0..257 {
+        let (agent_id, _) = register_agent(&f, f.scope, machine_id).await;
+        agents.push(json!({
+            "workspace_id":workspace_id,"agent_id":agent_id,
+            "effective":{"harness":"harness-0","model":format!("model-{agent_id}")},
+            "config_source":"auto_detected"
+        }));
+    }
+    let report_path = format!("{M}/runtime-state");
+    let report = |batch: &[Value]| {
+        transport(
+            &f.app,
+            Method::PUT,
+            &report_path,
+            json!({"harnesses":harnesses,"agents":batch}),
+            Some(&token),
+        )
+    };
+    expect(report(&agents).await, S::BAD_REQUEST).await;
+    for batch in agents.chunks(256) {
+        expect(report(batch).await, S::NO_CONTENT).await;
+        assert_eq!(
+            runtime_capabilities(&f, machine_id).await["harnesses"],
+            harnesses
+        );
+    }
+    let response = call(
+        &f.app,
+        Method::GET,
+        &format!("{}/agents", binding(f.scope, machine_id)),
+        Value::Null,
+        Some(&f.owner),
+    )
+    .await;
+    assert_eq!(response.status(), S::OK);
+    // The combined Agent observations exceed the shared expect helper's 64 KiB limit.
+    let bytes = axum::body::to_bytes(response.into_body(), 256 * 1024)
+        .await
+        .unwrap();
+    let registrations: Vec<Value> = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(registrations.len(), agents.len());
+    for agent in &registrations {
+        let agent_id = id(agent, "agent_id");
+        let state = &agent["observed_runtime_state"];
+        assert_eq!(state["config_source"], "auto_detected");
+        assert_eq!(state["effective"]["harness"], "harness-0");
+        assert_eq!(state["effective"]["model"], format!("model-{agent_id}"));
+    }
 }
