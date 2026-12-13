@@ -1,5 +1,6 @@
 //! Core extension points for BYO cloud managed Agent providers.
 
+mod a13n;
 mod catalog;
 mod driver;
 mod runtime;
@@ -13,3 +14,7 @@ pub(crate) use runs::{stop_agents, stop_deliveries, stop_machine};
 
 pub(crate) use catalog::validate_binding;
 pub(crate) use secrets::{EncryptionKey, KEY_VERSION, Purpose, SecretScope, api_key, base_url};
+
+pub(crate) fn register_builtin_drivers(registry: &mut CloudDriverRegistry) {
+    registry.register(a13n::A13nServiceDriver::default());
+}

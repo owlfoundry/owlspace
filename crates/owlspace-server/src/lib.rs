@@ -171,6 +171,8 @@ impl ServerBuilder {
                 max_active_event_triggers: config.max_active_event_triggers,
                 ..authority::AutomationLimits::default()
             });
+        let mut cloud_drivers = cloud_agents::CloudDriverRegistry::default();
+        cloud_agents::register_builtin_drivers(&mut cloud_drivers);
         Self {
             config,
             tenancy_mode,
@@ -180,7 +182,7 @@ impl ServerBuilder {
             maintenance_hooks: Vec::new(),
             authority,
             managed_executor: None,
-            cloud_drivers: cloud_agents::CloudDriverRegistry::default(),
+            cloud_drivers,
             extension_routes: Vec::new(),
             mcp_extension: None,
             #[cfg(test)]
