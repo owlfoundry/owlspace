@@ -157,42 +157,45 @@ async fn provider(State(state): State<Arc<Mutex<Remote>>>, request: Request<Body
     }
     if parts.method == Method::GET && remote.hide_once == Some(path) {
         remote.hide_once = None;
-        return page(Vec::new(), None);
+        return if path == "threads/thr_test/runs" {
+            run_page(Vec::new())
+        } else {
+            page(Vec::new(), None)
+        };
     }
     endpoint(&mut remote, &parts, path)
 }
 
 fn endpoint(remote: &mut Remote, parts: &axum::http::request::Parts, path: &str) -> Response {
     match path.split('/').collect::<Vec<_>>().as_slice() {
-        ["workspaces"] => page(vec![json!({"id": if remote.catalog_fault == CatalogFault::WrongWorkspace {"ws_other"} else {SCOPE}})], None),
+        ["workspaces"] => {
+            let id = if remote.catalog_fault == CatalogFault::WrongWorkspace { "ws_other" } else { SCOPE };
+            page(vec![wire_fixture::<a13n::raw::models::Workspace>(json!({"id":id,"name":"Cloud workspace","organization_id":"org_test"}))], None)
+        }
         ["agents"] => agents(remote),
         ["agents", AGENT] => Json(agent_head(AGENT, REVISION)).into_response(),
         ["agents", AGENT, "revisions"] => {
             assert_eq!(remote.traffic.last().unwrap().query["view"], "compact");
-            page(vec![json!({"id":REVISION, "number":2}), json!({"id":"agr_pinned", "number":1})], None)
+            page(vec![revision_summary(AGENT, REVISION, 2), revision_summary(AGENT, "agr_pinned", 1)], None)
         }
-        ["agents", "agt_second", "revisions"] => page(vec![json!({"id":"agr_second", "number":1})], None),
-        ["agents", AGENT, "revisions", revision] => Json(json!({
-            "id":revision,"agent_id":AGENT,"config":{"connection_tools":[{"connection_id":"conn_owl"}]}
-        })).into_response(),
-        ["environments"] => page(vec![resource("env_main"), resource("env_aux")], None),
-        ["environment-templates"] => page(vec![resource("tpl_fresh")], None),
-        ["browsers"] => page(vec![resource("brw_main")], None),
-        ["memories"] => page(vec![resource("mem_main"), resource("mem_other")], None),
+        ["agents", "agt_second", "revisions"] => page(vec![revision_summary("agt_second", "agr_second", 1)], None),
+        ["agents", AGENT, "revisions", revision] => Json(wire_fixture::<a13n::raw::models::AgentRevision>(json!({
+            "id":revision,"agent_id":AGENT,"config":{"model":"test-model","connection_tools":[{"connection_id":"conn_owl"}]}
+        }))).into_response(),
+        ["environments"] => page(vec![resource("environments", "env_main"), resource("environments", "env_aux")], None),
+        ["environment-templates"] => page(vec![resource("environment-templates", "tpl_fresh")], None),
+        ["browsers"] => page(vec![resource("browsers", "brw_main")], None),
+        ["memories"] => page(vec![resource("memories", "mem_main"), resource("memories", "mem_other")], None),
         ["connections"] => page(vec![
-            json!({"id":"conn_owl", "name":"OwlSpace", "type":"mcp", "config":{"secret":"catalog-payload-secret"}}),
-            json!({"id":"conn_other", "name":"Other", "type":"connector"}),
+            connection(remote, Some("catalog-payload-secret")),
+            wire_fixture::<a13n::raw::models::Connection>(json!({"id":"conn_other", "name":"Other", "type":"connector", "config":{"app":"test","actions":[]}})),
         ], None),
         ["memories", _] if remote.catalog_fault == CatalogFault::MissingMemory => (Status::NOT_FOUND, "provider-memory-secret").into_response(),
         [collection @ ("environments" | "environment-templates" | "browsers" | "memories"), id] => {
             resource_detail(&remote.catalog_fault, collection, id)
         }
         ["connections", "conn_owl"] if remote.catalog_fault == CatalogFault::MissingConnection => (Status::NOT_FOUND, "provider-response-secret").into_response(),
-        ["connections", "conn_owl"] => Json(json!({
-            "id":"conn_owl","name":"OwlSpace","type":"mcp","enabled":true,"archived":false,
-            "status": if let CatalogFault::ConnectionStatus(status) = remote.catalog_fault { status } else { "ready" },
-            "config":{"url":remote.mcp_url}
-        })).into_response(),
+        ["connections", "conn_owl"] => Json(connection(remote, None)).into_response(),
         ["threads"] if parts.method == Method::POST => submit(remote, true),
         ["threads", THREAD, "inbox"] if parts.method == Method::POST => submit(remote, false),
         ["threads", THREAD, "inbox", id] if parts.method == Method::DELETE => {
@@ -205,19 +208,19 @@ fn endpoint(remote: &mut Remote, parts: &axum::http::request::Parts, path: &str)
         ["threads", THREAD, "inbox", id] => Json(entry(remote, id)).into_response(),
         ["threads", THREAD, "inbox"] => inbox(remote),
         ["threads", THREAD, "runs"] => {
-            let mut runs = vec![run(remote, FIRST_RUN)];
+            let mut runs = vec![thread_run(remote, FIRST_RUN, 1)];
             if remote.successor_status.is_some() {
-                runs.push(run(remote, SUCCESSOR));
+                runs.push(thread_run(remote, SUCCESSOR, 2));
             }
-            page(runs, None)
+            run_page(runs)
         }
-        ["threads", THREAD] => ([(header::ETAG, format!("\"{THREAD}:3\""))], Json(json!({"id":THREAD}))).into_response(),
+        ["threads", THREAD] => ([(header::ETAG, format!("\"{THREAD}:3\""))], Json(thread(true))).into_response(),
         ["sessions"] => sessions(remote),
         ["threads"] => {
             let last = remote.traffic.last().unwrap();
             assert_eq!(last.query["session_id"], "ses_test");
             assert_eq!(last.query["origin"], "new");
-            page(vec![json!({"id":THREAD})], None)
+            page(vec![thread(false)], None)
         }
         ["runs", id] => Json(run(remote, id)).into_response(),
         ["runs", FIRST_RUN, "resume"] => resume(remote),
@@ -251,7 +254,9 @@ fn sessions(remote: &Remote) -> Response {
             last.query["label"],
             format!("{LABEL}:{}", labels[LABEL].as_str().unwrap())
         );
-        json!({"id":"ses_test", "labels":labels})
+        wire_fixture::<a13n::raw::models::SessionView>(
+            json!({"id":"ses_test", "labels":labels,"workspace_id":SCOPE}),
+        )
     });
     page(sessions.into_iter().collect(), None)
 }
@@ -261,7 +266,7 @@ fn page(items: Vec<Value>, next_cursor: Option<&str>) -> Response {
 }
 
 fn resource_detail(fault: &CatalogFault, collection: &str, id: &str) -> Response {
-    let mut item = resource(id);
+    let mut item = resource(collection, id);
     match collection {
         "environment-templates" => {
             item["enabled"] = json!(*fault != CatalogFault::DisabledTemplate);
@@ -286,12 +291,82 @@ fn resource_detail(fault: &CatalogFault, collection: &str, id: &str) -> Response
     Json(item).into_response()
 }
 
-fn resource(id: &str) -> Value {
-    json!({"id":id,"name":id})
+fn wire_fixture<T: Default + serde::Serialize>(fields: Value) -> Value {
+    // Use the SDK's model defaults for fields irrelevant to the scenario, then set the values
+    // that represent this test's Service state explicitly.
+    let mut body = serde_json::to_value(T::default()).unwrap();
+    let Value::Object(fields) = fields else {
+        panic!("fixture overrides must be an object");
+    };
+    body.as_object_mut().unwrap().extend(fields);
+    body
+}
+
+fn resource(collection: &str, id: &str) -> Value {
+    use a13n::raw::models;
+    let fields = json!({"id":id,"name":id,"workspace_id":SCOPE});
+    match collection {
+        "environment-templates" => wire_fixture::<models::Template>(fields),
+        "environments" => wire_fixture::<models::EnvironmentView>(fields),
+        "browsers" => wire_fixture::<models::Browser>(fields),
+        "memories" => wire_fixture::<models::Memory>(fields),
+        _ => unreachable!(),
+    }
+}
+
+fn connection(remote: &Remote, secret: Option<&str>) -> Value {
+    wire_fixture::<a13n::raw::models::Connection>(json!({
+        "id":"conn_owl","name":"OwlSpace","type":"mcp","enabled":true,"archived":false,
+        "status": if let CatalogFault::ConnectionStatus(status) = remote.catalog_fault { status } else { "ready" },
+        "config":{"url":remote.mcp_url,"secret":secret},
+        "workspace_id":SCOPE,
+    }))
 }
 
 fn agent_head(id: &str, revision: &str) -> Value {
-    json!({"id":id,"name":"Cloud test Agent","description":"Agent description","default_revision_id":revision,"archived_at":null})
+    wire_fixture::<a13n::raw::models::Agent>(
+        json!({"id":id,"name":"Cloud test Agent","description":"Agent description","default_revision_id":revision,"archived_at":null,"workspace_id":SCOPE}),
+    )
+}
+
+fn revision_summary(agent: &str, id: &str, number: i32) -> Value {
+    wire_fixture::<a13n::raw::models::RevisionSummary>(
+        json!({"agent_id":agent,"id":id,"number":number,"view":"compact"}),
+    )
+}
+
+fn thread(detail: bool) -> Value {
+    use a13n::raw::models;
+    let fields = json!({"id":THREAD,"origin":"new","session_id":"ses_test","workspace_id":SCOPE,"version":3});
+    if detail {
+        wire_fixture::<models::ThreadDetail>(fields)
+    } else {
+        wire_fixture::<models::ThreadView>(fields)
+    }
+}
+
+fn thread_run(remote: &Remote, id: &str, number: i32) -> Value {
+    let mut item = wire_fixture::<a13n::raw::models::ThreadRunItem>(
+        json!({"number":number,"workspace_id":SCOPE,"session_id":"ses_test","agent_id":AGENT}),
+    );
+    let run = run(remote, id);
+    for key in [
+        "id",
+        "thread_id",
+        "status",
+        "parent_run_id",
+        "trigger",
+        "wait_reason",
+    ] {
+        item[key] = run[key].clone();
+    }
+    item
+}
+
+fn run_page(items: Vec<Value>) -> Response {
+    let total = items.len();
+    Json(json!({"total":total,"items":Value::Array(items),"next_cursor":null,"previous_cursor":null}))
+        .into_response()
 }
 
 fn agents(remote: &Remote) -> Response {
@@ -382,10 +457,14 @@ fn run(remote: &Remote, id: &str) -> Value {
         }
         _ => Value::Null,
     };
+    // Service echoes the effective run options, including the literal `fresh` / `existing`
+    // discriminator that a13n 0.19.0's generated RunEnvironment cannot decode.
+    let source = if id == LATER_RUN { LATER_ENTRY } else { ENTRY };
+    let options = &entry(remote, source)["options"];
     json!({
         "id":id,"thread_id":THREAD,"status":status,"parent_run_id":parent,"trigger":trigger,
         "wait_reason":remote.wait_reason.filter(|_| waiting),"pending":pending,
-        "output":(status == "completed").then_some("Completed by mock A13N"),
+        "output":(status == "completed").then_some("Completed by mock A13N"),"options":options,
     })
 }
 
@@ -674,9 +753,12 @@ async fn cloud_a13n_card_approval_successor_webhook_and_later_entry() {
         assert!(submitted.body["options"].get("overrides").is_none());
         let content = &submitted.body["input"]["content"][0];
         assert_eq!(content["type"], "text");
-        let input: Value = serde_json::from_str(content["text"].as_str().unwrap()).unwrap();
+        let text = content["text"].as_str().unwrap();
+        let mut input: Value = serde_json::from_str(text).unwrap();
         assert_eq!(input["card_id"], json!(card.id));
         assert!(input["run_fence"].is_string());
+        input.sort_all_objects();
+        assert_eq!(text, input.to_string());
         remote.first_status = Some("waiting");
         remote.wait_reason = Some("approval");
     }
@@ -906,11 +988,24 @@ async fn cloud_a13n_core_cancellation_reconciles_lost_resume_receipt() {
     let (f, owner) = fixture(&url, &pool, |b| b).await;
     let mock = Mock::start().await;
     let (_, agent) = configure(&f, &owner, &mock).await;
-    put_binding(&f, &owner, agent, binding(), Status::OK).await;
+    let mut config = binding();
+    config["binding"]["environment"] = json!({"mode":"run_existing", "environment_id":"env_main"});
+    put_binding(&f, &owner, agent, config, Status::OK).await;
     let id = dispatch(&f, &new_card(&f).await, agent).await;
     to_state(&f, id, "running").await;
     {
         let mut state = mock.state.lock().unwrap();
+        let submitted = state
+            .traffic
+            .iter()
+            .find(|request| request.method == Method::POST && request.path == "threads")
+            .unwrap();
+        assert_eq!(
+            submitted.body["options"]["environment"],
+            json!({"mode":"existing", "environment_id":"env_main"})
+        );
+        // The success receipt already echoed `existing` and was decoded to reach `running`.
+        // The subsequent waiting observation and cancel receipt echo those options too.
         state.first_status = Some("waiting");
         state.wait_reason = Some("approval");
         state.lose_receipt = LostReceipt::Resume;

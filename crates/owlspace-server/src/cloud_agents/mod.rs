@@ -16,5 +16,5 @@ pub(crate) use catalog::validate_binding;
 pub(crate) use secrets::{EncryptionKey, KEY_VERSION, Purpose, SecretScope, api_key, base_url};
 
 pub(crate) fn register_builtin_drivers(registry: &mut CloudDriverRegistry) {
-    registry.register(a13n::A13nServiceDriver::default());
+    registry.register(a13n::A13nServiceDriver);
 }
