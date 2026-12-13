@@ -120,16 +120,25 @@ impl AuthService {
         let inserted = sqlx::query("INSERT INTO cloud_webhook_deliveries (organization_id,machine_id,webhook_id,event_type)
             VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING")
             .bind(org).bind(machine).bind(webhook_id).bind(event.kind).execute(&mut *tx).await?.rows_affected() != 0;
-        if inserted {
+        let nudged = if inserted {
             // Provider-specific matching/observations belong to the reconciler. Waking this
             // connection never treats the event as a receipt, heartbeat, or completion.
-            sqlx::query("UPDATE cloud_delivery_runs SET next_poll_at=LEAST(next_poll_at,statement_timestamp())
+            sqlx::query(
+                "UPDATE cloud_delivery_runs SET next_poll_at=statement_timestamp()
                 WHERE (organization_id,machine_id)=($1,$2) AND stop_confirmed_at IS NULL
-                AND state NOT IN ('succeeded','failed','superseded','stopped')")
-                .bind(org).bind(machine).execute(&mut *tx).await?;
-        }
+                AND state NOT IN ('succeeded','failed','superseded','stopped')",
+            )
+            .bind(org)
+            .bind(machine)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected()
+                != 0
+        } else {
+            false
+        };
         tx.commit().await?;
-        Ok(inserted.then_some(now))
+        Ok(nudged.then_some(now))
     }
 }
 

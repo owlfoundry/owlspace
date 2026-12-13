@@ -185,19 +185,18 @@ impl AuthService {
         check_binding(&input.binding, &before)?;
         let provider = before.provider(self.cloud_key()?)?;
         let verifier = self
-            .cloud_catalog
-            .as_ref()
+            .cloud_drivers
+            .get(provider.provider_kind)
             .ok_or(AuthError::CloudAgentsUnconfigured)?;
         let mcp_url = self.mcp_resource();
         let verification = CloudBindingVerification {
             scope,
             agent_id: id,
             mcp_url: &mcp_url,
-            binding: &input.binding,
         };
         tokio::time::timeout(
             std::time::Duration::from_secs(20),
-            verifier.verify_binding(&provider, verification),
+            verifier.verify_binding(&provider, &input.binding, verification),
         )
         .await
         .map_err(|_| AuthError::CloudProviderRejected)?
