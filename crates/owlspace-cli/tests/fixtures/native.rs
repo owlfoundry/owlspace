@@ -376,23 +376,18 @@ fn pi(mode: &str) {
         format!(r#"{{"type":"session","id":"fixture-id","cwd":{}}}"#, cwd()) + "\n",
     )
     .unwrap();
+    let path = path.canonicalize().unwrap();
+    let session_file = q(path.to_str().unwrap());
     let state = |request: &str| {
         expect(request, &["get_state"]);
         send(format!(
-            r#"{{"type":"response","command":"get_state","id":{},"success":true,"data":{{"sessionId":"fixture-id","sessionFile":{},"isStreaming":false,"isCompacting":false,"pendingMessageCount":0}}}}"#,
-            field(request, "id"),
-            q(path.to_str().unwrap())
+            r#"{{"type":"response","command":"get_state","id":{},"success":true,"data":{{"sessionId":"fixture-id","sessionFile":{session_file},"isStreaming":false,"isCompacting":false,"pendingMessageCount":0}}}}"#,
+            field(request, "id")
         ));
     };
     let request = read();
     if request.contains("switch_session") {
-        expect(
-            &request,
-            &[&format!(
-                "\"sessionPath\":{}",
-                q(path.canonicalize().unwrap().to_str().unwrap())
-            )],
-        );
+        expect(&request, &[&format!(r#""sessionPath":{session_file}"#)]);
         send(format!(
             r#"{{"type":"response","command":"switch_session","id":{},"success":true,"data":{{"cancelled":false}}}}"#,
             field(&request, "id")
