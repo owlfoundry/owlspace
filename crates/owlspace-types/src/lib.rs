@@ -1120,8 +1120,15 @@ mod tests {
         let doc = webhook_openapi_json();
         assert_eq!(doc["x-owlspace-plane"], "webhook");
         let paths = doc["paths"].as_object().expect("paths object");
-        assert_eq!(paths.len(), 1);
-        assert!(paths.contains_key("/api/webhooks/owlauth"));
+        let mut paths: Vec<_> = paths.keys().map(String::as_str).collect();
+        paths.sort_unstable();
+        assert_eq!(
+            paths,
+            [
+                "/api/cloud-agents/webhooks/{machine_id}",
+                "/api/webhooks/owlauth"
+            ]
+        );
     }
 
     #[test]
