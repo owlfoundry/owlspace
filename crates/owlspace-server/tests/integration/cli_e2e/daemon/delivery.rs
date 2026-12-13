@@ -398,7 +398,7 @@ impl Harness {
                 return entry;
             }
             if time::Instant::now() >= until {
-                let state: Value = sqlx::query_scalar("SELECT to_jsonb(d) FROM (SELECT state, reason, attempt_generation, task_status, thread_epoch FROM deliveries WHERE id=$1) d").bind(delivery).fetch_one(&self.f.pool).await.unwrap();
+                let state: Value = sqlx::query_scalar("SELECT to_jsonb(d) FROM (SELECT state, reason, attempt_generation, task_status, thread_epoch, parked_blocker_delivery_id, retry_at FROM deliveries WHERE id=$1) d").bind(delivery).fetch_one(&self.f.pool).await.unwrap();
                 panic!(
                     "expected runtime {event} #{index} for {delivery}; DB={state} ledger={}",
                     self.attempt(delivery, state["attempt_generation"].as_i64().unwrap())
@@ -593,7 +593,26 @@ async fn pg17_cli_daemon_defers_and_coalesces_dm_then_rebuilds_at_new_context() 
     assert_eq!(blocker, (first, claim));
     assert!(h.attempt(parked, 1).is_null());
     h.post(dm, 1, "A third message coalesces").await;
+    let continuations = || async {
+        sqlx::query_as::<_, (Uuid, String, i64)>(
+            "SELECT id,state,latest_input_seq FROM deliveries WHERE channel_id=$1 AND id<>$2",
+        )
+        .bind(dm)
+        .bind(first)
+        .fetch_all(&h.f.pool)
+        .await
+        .unwrap()
+    };
+    // No second delivery may compete for the lane when this one becomes due.
+    assert_eq!(continuations().await, [(parked, "parked".into(), 3)]);
     h.release(first);
+    // Let completion settle without driving the next offer, then publish on
+    // the other side of that commit while the continuation is still pending.
+    eventually(async || (continuations().await == [(parked, "pending".into(), 3)]).then_some(()))
+        .await;
+    h.post(dm, 1, "A fourth message coalesces after unpark")
+        .await;
+    assert_eq!(continuations().await, [(parked, "pending".into(), 4)]);
     let continued = h.entry("turn", parked, 0).await;
     assert_eq!(continued["turn"]["resume_thread"], initial["native"]);
     assert_eq!(continued["turn"]["input"]["thread_epoch"], 1);
@@ -601,8 +620,14 @@ async fn pg17_cli_daemon_defers_and_coalesces_dm_then_rebuilds_at_new_context() 
         continued["turn"]["input"]["messages"]
             .as_array()
             .unwrap()
-            .len(),
-        2
+            .iter()
+            .map(|message| message["body"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        [
+            "Second message is deferred",
+            "A third message coalesces",
+            "A fourth message coalesces after unpark",
+        ]
     );
     assert_eq!(h.entries("stop", first), [] as [Value; 0]);
     h.release(parked);
