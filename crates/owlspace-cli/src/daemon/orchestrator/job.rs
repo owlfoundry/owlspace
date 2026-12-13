@@ -429,7 +429,7 @@ impl Job {
                     authority.complete(DeliveryOutcome::Succeeded).await;
                     return;
                 }
-                ControlOutcome::Turn(independent) => turn = independent,
+                ControlOutcome::Turn(independent) => turn = *independent,
                 ControlOutcome::Uncertain => return,
             }
         }
@@ -771,7 +771,7 @@ impl Job {
                     if self.execution.is_none() || authority.confirm_idle().await != AuthorityState::Held { return ControlOutcome::Uncertain; }
                     self.executing.store(true, Ordering::Release);
                     turn.resume_thread = self.resume(pinning::scope(&self.plan.offer));
-                    return ControlOutcome::Turn(turn);
+                    return ControlOutcome::Turn(Box::new(turn));
                 }
                 () = time::sleep(RENEW) => if authority.renew_with_reserve(false, ::time::Duration::ZERO).await == AuthorityState::Closed { return ControlOutcome::Uncertain; },
             }
@@ -1182,7 +1182,7 @@ impl Job {
 
 enum ControlOutcome {
     Incorporated,
-    Turn(TurnInput),
+    Turn(Box<TurnInput>),
     Uncertain,
 }
 

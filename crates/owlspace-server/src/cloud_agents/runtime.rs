@@ -23,7 +23,7 @@ use crate::{
 use super::{
     CloudAgentDriver, CloudDriverError, CloudTurnSubmit, ContextCreateAttempt,
     ContextCreateRequest, DecryptedCloudConnection, RemoteContextRef, RemoteRunState,
-    StopDisposition, SubmissionMode,
+    StopDisposition, SubmissionMode, TurnSubmitAttempt,
     runtime_store::{self as store, Context, Run, ScopeKey},
 };
 
@@ -214,7 +214,16 @@ impl CloudAgentRuntime {
                 }
             }
             Some("submit") => {
-                self.submit_turn(run, provider, context.as_ref(), mode)
+                let attempt_mode = if run.turn_submit_started_at.is_some() {
+                    TurnSubmitAttempt::RecoverUncertain
+                } else if mode == SubmissionMode::RecoverOnly {
+                    return self.stop_unsubmitted(run).await;
+                } else if store::start_turn_submit(&self.pool, run).await? {
+                    TurnSubmitAttempt::Fresh
+                } else {
+                    return self.save(run, IMMEDIATE).await;
+                };
+                self.submit_turn(run, provider, context.as_ref(), mode, attempt_mode)
                     .await
             }
             Some(_) => Err(JobError::HookFailed),
@@ -227,11 +236,13 @@ impl CloudAgentRuntime {
         provider: &Provider<'_>,
         context: Option<&RemoteContextRef>,
         mode: SubmissionMode,
+        attempt_mode: TurnSubmitAttempt,
     ) -> Result<(), JobError> {
         let request = CloudTurnSubmit {
             binding: &run.binding_json,
             submission_key: &run.submission_key,
             mode,
+            attempt_mode,
             input: run.submit_input.as_deref().ok_or(JobError::HookFailed)?,
         };
         match remote(provider.driver.submit_turn(provider.conn, context, request)).await {

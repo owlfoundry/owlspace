@@ -173,7 +173,7 @@ struct Failure {
     reason: &'static str,
     message: String,
     next: Option<&'static str>,
-    data: Value,
+    data: Option<Box<Value>>,
 }
 
 type Result<T = Value> = std::result::Result<T, Failure>;
@@ -185,7 +185,7 @@ impl Failure {
             reason,
             message: message.into(),
             next: None,
-            data: Value::Null,
+            data: None,
         }
     }
 
@@ -199,7 +199,7 @@ impl Failure {
     }
 
     fn with_data(mut self, data: Value) -> Self {
-        self.data = data;
+        self.data = Some(Box::new(data));
         self
     }
 }
@@ -270,7 +270,8 @@ fn display(scope: &Scope, json_output: bool, result: Result) -> ExitCode {
             if let Some(next) = err.next {
                 eprintln!("{next}");
             }
-            (err.exit, vec![err.reason], err.next, err.data)
+            let data = err.data.map_or(Value::Null, |value| *value);
+            (err.exit, vec![err.reason], err.next, data)
         }
     };
     if json_output {

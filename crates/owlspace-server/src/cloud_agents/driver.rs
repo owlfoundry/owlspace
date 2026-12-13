@@ -75,6 +75,14 @@ pub enum ContextCreateAttempt {
     RecoverUncertain,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TurnSubmitAttempt {
+    /// The first worker was durably authorized to submit this turn.
+    Fresh,
+    /// A previous submit may have reached the provider. Reconcile by submission key.
+    RecoverUncertain,
+}
+
 pub struct ContextCreateRequest<'a> {
     pub binding: &'a CloudAgentBinding,
     pub key: Uuid,
@@ -86,6 +94,7 @@ pub struct CloudTurnSubmit<'a> {
     pub binding: &'a CloudAgentBinding,
     pub submission_key: &'a str,
     pub mode: SubmissionMode,
+    pub attempt_mode: TurnSubmitAttempt,
     pub input: &'a Value,
 }
 
