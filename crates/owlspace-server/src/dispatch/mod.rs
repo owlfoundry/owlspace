@@ -317,9 +317,14 @@ async fn coalesce(
                 actor_kind=$10,actor_account_id=$11,actor_principal_id=$12,
                 authorizer_account_id=$13,authorizer_principal_id=$14,correlation_id=$15,causation_id=$16,status_dirty_generation=status_dirty_generation+1,
                 status_dirty_at=clock_timestamp(),updated_at=clock_timestamp()
-                WHERE (organization_id,workspace_id,target_agent_id,input_kind)=($1,$2,$3,$4)
-                  AND state='pending' AND attempt_generation=0 AND retry_of_delivery_id IS NULL
-                  AND (card_id=$5 OR (channel_id=$6 AND thread_epoch=$9)) RETURNING id,updated_at")
+                WHERE (organization_id,workspace_id,id)=($1,$2,(
+                    SELECT id FROM deliveries WHERE (organization_id,workspace_id,target_agent_id,input_kind)=($1,$2,$3,$4)
+                      AND retry_of_delivery_id IS NULL
+                      AND (card_id=$5 OR (channel_id=$6 AND thread_epoch=$9))
+                      AND ((state='pending' AND (attempt_generation=0 OR ($4='dm' AND first_offered_at IS NULL)))
+                           OR ($4='dm' AND state='parked'))
+                    ORDER BY reserved_at,id LIMIT 1
+                )) RETURNING id,updated_at")
                 .bind(scope.organization_id).bind(scope.workspace_id).bind(input.target).bind(input.input.name())
                 .bind(card).bind(channel).bind(input.latest_id).bind(input.latest_seq).bind(epoch)
                 .bind(kind).bind(actor_account).bind(actor_principal).bind(input.authorizer.account).bind(input.authorizer.principal)
