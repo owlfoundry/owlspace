@@ -205,26 +205,39 @@ async fn prompt(
             };
         }
     };
-    if rpc
-        .notify("session/cancel", Some(json!({"sessionId":session})))
-        .await
-        .is_ok()
-    {
-        // A cancellation response describes the prompt, not child process exit.
-        let _ = time::timeout(STOP_GRACE, async {
-            loop {
-                let frame = rpc.next().await?;
-                if let Some((id, method)) = server_request(&frame) {
-                    rpc.respond(id, decline(method)).await?;
-                }
-                if result(&frame, id).is_some() {
-                    return Ok::<_, io::Error>(());
-                }
-            }
-        })
-        .await;
+    let cancellation = cancel_prompt(rpc, session, id).await;
+    if matches!(outcome, TurnOutcome::Interrupted) {
+        Ok(cancellation)
+    } else {
+        Ok(outcome)
     }
-    Ok(outcome)
+}
+
+async fn cancel_prompt(rpc: &mut Rpc, session: &str, id: u64) -> TurnOutcome {
+    let response = time::timeout(STOP_GRACE, async {
+        rpc.notify("session/cancel", Some(json!({"sessionId":session})))
+            .await?;
+        loop {
+            let frame = rpc.next().await?;
+            if let Some((id, method)) = server_request(&frame) {
+                rpc.respond(id, decline(method)).await?;
+            }
+            if let Some(response) = result(&frame, id) {
+                // A terminal end_turn can race Stop. Proceed with owned cleanup,
+                // but preserve the prompt's actual disposition.
+                return Ok::<_, io::Error>(match response {
+                    Ok(response) => terminal(response),
+                    Err(_) if frame["error"]["code"] == -32800 => TurnOutcome::Interrupted,
+                    Err(_) => TurnOutcome::Uncertain,
+                });
+            }
+        }
+    })
+    .await;
+    match response {
+        Ok(Ok(outcome)) => outcome,
+        _ => TurnOutcome::Uncertain,
+    }
 }
 
 #[cfg(test)]

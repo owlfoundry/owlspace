@@ -156,7 +156,7 @@ async fn run(
     let outcome = loop {
         let ack_deadline = pending.as_ref().map(|p| p.deadline);
         let frame = tokio::select! {
-            command = driver.commands.recv() => match command {
+            command = Command::recv(&mut driver.commands) => match command {
                 Some(Command::Steer(turn, reply)) => {
                     if let Some(native) = native.as_ref().filter(|_| running && pending.is_none()) {
                         match rpc.request("turn/steer", json!({"threadId":thread,"expectedTurnId":native,"clientUserMessageId":turn.input_id,"input":input(&turn)})).await {
@@ -168,7 +168,7 @@ async fn run(
                     }
                     continue;
                 }
-                Some(Command::Stop) | None => break TurnOutcome::Interrupted,
+                Some(Command::Stop(_)) | None => break TurnOutcome::Interrupted,
             },
             () = &mut deadline, if !running => break intervention("codex_turn_start_unconfirmed"),
             () = async { if let Some(at) = ack_deadline { time::sleep_until(at).await; } }, if ack_deadline.is_some() => {
@@ -219,13 +219,22 @@ async fn run(
             }
         }
     };
-    if let Some(native) = native {
-        let _ = time::timeout(STOP_GRACE, interrupt(rpc, thread, &native)).await;
+    let terminal = if let Some(native) = native {
+        time::timeout(STOP_GRACE, interrupt(rpc, thread, &native))
+            .await
+            .ok()
+            .and_then(Result::ok)
+    } else {
+        None
+    };
+    if matches!(outcome, TurnOutcome::Interrupted) {
+        Ok(terminal.unwrap_or(TurnOutcome::Uncertain))
+    } else {
+        Ok(outcome)
     }
-    Ok(outcome)
 }
 
-async fn interrupt(rpc: &mut Rpc, thread: &str, turn: &str) -> io::Result<()> {
+async fn interrupt(rpc: &mut Rpc, thread: &str, turn: &str) -> io::Result<TurnOutcome> {
     rpc.request("turn/interrupt", json!({"threadId":thread,"turnId":turn}))
         .await?;
     loop {
@@ -233,10 +242,8 @@ async fn interrupt(rpc: &mut Rpc, thread: &str, turn: &str) -> io::Result<()> {
         if let Some((id, method)) = server_request(&frame) {
             rpc.respond(id, decline(method)).await?;
         }
-        if turn_event(&frame, thread, turn, "turn/completed")
-            .is_some_and(|turn| !matches!(terminal(turn), TurnOutcome::Uncertain))
-        {
-            return Ok(());
+        if let Some(turn) = turn_event(&frame, thread, turn, "turn/completed") {
+            return Ok(terminal(turn));
         }
     }
 }

@@ -22,11 +22,16 @@ pub(super) fn fixture_bin() -> &'static Path {
     )))
 }
 
-fn launch(mode: &str, channel: &'static str) -> Launch {
+pub(super) fn launch(mode: &str, channel: &str) -> Launch {
+    static CANDIDATES: std::sync::OnceLock<[&str; 1]> = std::sync::OnceLock::new();
     Launch {
         harness: "fixture",
-        channel,
-        executable: fixture_bin().to_str().unwrap(),
+        channel: crate::harnesses::HARNESSES
+            .iter()
+            .find_map(|spec| spec.channel(channel))
+            .unwrap(),
+        candidates: CANDIDATES.get_or_init(|| [fixture_bin().to_str().unwrap()]),
+        installation: None,
         args: vec![mode.to_owned()],
         model: None,
         effort: None,
@@ -233,7 +238,7 @@ async fn codex_checks_exact_turn_steer_and_interrupt() {
             .unwrap(),
         SteerResult::Incorporated(id)
     );
-    active.commands.send(Command::Stop).await.unwrap();
+    active.commands.send(Command::Stop(None)).await.unwrap();
     assert!(matches!(
         event(&mut active).await,
         Event::Finished {
@@ -376,6 +381,16 @@ async fn pi_waits_for_exact_prompt_steer_and_settled_idle_session() {
     settled(&mut active, DeliveryOutcome::Succeeded).await;
 }
 
+#[tokio::test]
+async fn pi_stop_preserves_verified_natural_completion() {
+    let root = tempfile::tempdir().unwrap();
+    let mut active = start(&Pi(launch("pi-end-on-stop", "rpc")), root.path());
+    assert!(matches!(event(&mut active).await, Event::Running { .. }));
+    active.commands.send(Command::Stop(None)).await.unwrap();
+    assert!(matches!(event(&mut active).await, Event::Adopted { .. }));
+    settled(&mut active, DeliveryOutcome::Succeeded).await;
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn pty_ignores_wrong_fence_and_adopts_exact_fetch_before_bounded_stop() {
@@ -395,7 +410,7 @@ async fn pty_ignores_wrong_fence_and_adopts_exact_fetch_before_bounded_stop() {
     );
     assert!(super::observed_fetch(&fence));
     assert!(Uuid::parse_str(&adopted(&mut active, false).await).is_ok());
-    active.commands.send(Command::Stop).await.unwrap();
+    active.commands.send(Command::Stop(None)).await.unwrap();
     assert!(matches!(
         event(&mut active).await,
         Event::Finished {
@@ -407,7 +422,7 @@ async fn pty_ignores_wrong_fence_and_adopts_exact_fetch_before_bounded_stop() {
 
 async fn stop_with_writer(active: &mut ActiveInvocation, root: &Path, protocol_reply: bool) {
     assert!(root.join(".writer-ready").is_file());
-    active.commands.send(Command::Stop).await.unwrap();
+    active.commands.send(Command::Stop(None)).await.unwrap();
     let Event::Finished {
         outcome: TurnOutcome::Interrupted,
         stop,

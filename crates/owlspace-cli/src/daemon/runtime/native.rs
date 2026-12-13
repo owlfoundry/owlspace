@@ -12,6 +12,8 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::{process, sync::mpsc, time};
 
+use crate::{harnesses::ChannelSpec, state::qualifications::Installation};
+
 use super::{
     ActiveInvocation, Command, Event, PinnedTurn, SteerResult, StopEvidence, TurnInput,
     TurnOutcome, stdio::WRITE,
@@ -53,8 +55,9 @@ impl RemoteMcp {
 
 pub(super) struct Launch {
     pub harness: &'static str,
-    pub channel: &'static str,
-    pub executable: &'static str,
+    pub channel: &'static ChannelSpec,
+    pub candidates: &'static [&'static str],
+    pub installation: Option<Installation>,
     pub args: Vec<String>,
     pub model: Option<String>,
     pub effort: Option<String>,
@@ -62,14 +65,25 @@ pub(super) struct Launch {
 
 impl Launch {
     pub(super) fn identity(&self) -> Option<String> {
-        Some(self.fingerprint(&executable(self.executable)?))
+        Some(self.fingerprint(&self.program()?))
+    }
+
+    fn program(&self) -> Option<PathBuf> {
+        let path = resolve_candidates(self.candidates)?;
+        self.installation
+            .as_ref()
+            .is_none_or(|installation| {
+                path == installation.binary_canonical_path
+                    && installation.binary_fingerprint.matches_file(&path)
+            })
+            .then_some(path)
     }
 
     fn fingerprint(&self, path: &Path) -> String {
         let mut hash = Sha256::new();
         for field in [
             self.harness.as_bytes(),
-            self.channel.as_bytes(),
+            self.channel.canonical_id.as_bytes(),
             path.as_os_str().as_encoded_bytes(),
         ] {
             hash.update((field.len() as u64).to_le_bytes());
@@ -100,15 +114,20 @@ impl Launch {
     }
 
     pub(super) fn command(&self, turn: &PinnedTurn) -> io::Result<process::Command> {
-        let program = executable(self.executable).ok_or(io::ErrorKind::NotFound)?;
+        let program = self.program().ok_or(io::ErrorKind::NotFound)?;
         if self.fingerprint(&program) != turn.runtime_identity {
             return Err(io::ErrorKind::InvalidData.into());
         }
         let mut command = process::Command::new(program);
         command.args(&self.args).current_dir(&turn.cwd);
         scrub_with_home(&mut command, turn.state_root.as_deref());
+        command.envs(self.channel.env.iter().copied());
         Ok(command)
     }
+}
+
+pub(super) fn resolve_candidates(candidates: &[&str]) -> Option<PathBuf> {
+    candidates.iter().find_map(executable)
 }
 
 pub(super) fn executable(program: impl AsRef<Path>) -> Option<PathBuf> {
@@ -260,7 +279,7 @@ impl Driver {
     // This channel does not support live steer. Read and reject each command
     // that was never sent before waiting for an actual stop or owner exit.
     pub(super) async fn stop(&mut self) {
-        while let Some(Command::Steer(_, reply)) = self.commands.recv().await {
+        while let Some(Command::Steer(_, reply)) = Command::recv(&mut self.commands).await {
             let _ = reply.send(SteerResult::NotIncorporatedNoLateArrival);
         }
     }

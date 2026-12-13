@@ -219,3 +219,173 @@ fn synthetic_trials_qualify_protocol_evidence_and_exclude_openclaw_gateway() {
         );
     }
 }
+
+#[test]
+fn discovery_probes_the_antigravity_alias_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let agy = install(&root, "agy");
+    let count = agy.with_extension("probe-count");
+    fs::write(&count, "").unwrap();
+    let found = run(&root.join("state"), &root, &["discover"]);
+    let harnesses = found["harnesses"].as_array().unwrap();
+    assert_eq!(harnesses.len(), 10);
+    assert!(!harnesses.iter().any(|item| item["harness"] == "agy"));
+    let canonical = harnesses
+        .iter()
+        .find(|item| item["harness"] == "antigravity")
+        .unwrap();
+    assert_eq!(
+        canonical["entry_point"],
+        serde_json::json!(agy.canonicalize().unwrap())
+    );
+    assert_eq!(fs::read_to_string(count).unwrap(), "probe\n");
+}
+
+#[test]
+fn version_probe_uses_a_writable_disposable_home_and_only_bounded_stdout() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let state = root.join("state");
+    let codex = install(&root, "codex");
+    let version = codex.with_extension("version");
+    fs::write(&version, "isolated-home").unwrap();
+    assert_eq!(discover(&state, &root, "codex")["version"], "9.8.7");
+    let temp_home = fs::read_to_string(codex.with_extension("probe-home")).unwrap();
+    assert!(
+        !Path::new(&temp_home).exists(),
+        "version home was not removed"
+    );
+    fs::write(&version, "max-stdout").unwrap();
+    assert_eq!(discover(&state, &root, "codex")["version"], "9.8.7");
+    for invalid in ["stderr-only", "oversized", "timeout"] {
+        fs::remove_file(codex.with_extension("probe-home")).ok();
+        fs::write(&version, invalid).unwrap();
+        let found = discover(&state, &root, "codex");
+        assert_eq!(found["installed"], true);
+        assert!(found["version"].is_null(), "{invalid}: {found}");
+        assert_eq!(
+            found["qualifications"][0]["evidence"]["reasons"][0],
+            "version_unverified"
+        );
+        if invalid != "stderr-only" {
+            let temp_home = fs::read_to_string(codex.with_extension("probe-home")).unwrap();
+            assert!(
+                !Path::new(&temp_home).exists(),
+                "{invalid} probe home survived"
+            );
+        }
+    }
+}
+
+#[test]
+fn cache_without_a_launch_digest_remains_readable_but_unverified() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let state = root.join("state");
+    install(&root, "codex");
+    assert_eq!(
+        qualify(&state, &root, "codex", "app-server")["status"],
+        "qualified"
+    );
+
+    let cache = state.join("qualifications.json");
+    let mut legacy: Value = serde_json::from_slice(&fs::read(&cache).unwrap()).unwrap();
+    legacy["records"][0]["installation"]
+        .as_object_mut()
+        .unwrap()
+        .remove("launch_digest")
+        .unwrap();
+    fs::write(&cache, serde_json::to_vec(&legacy).unwrap()).unwrap();
+    let found = discover(&state, &root, "codex");
+    assert_eq!(
+        found["qualifications"][0]["evidence"]["status"],
+        "unverified"
+    );
+}
+
+#[test]
+fn openclaw_channels_do_not_reuse_cached_positive_evidence() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let state = root.join("state");
+    install(&root, "openclaw");
+    for channel in ["gateway", "one-shot"] {
+        assert_eq!(
+            qualify(&state, &root, "openclaw", channel)["status"],
+            "failed"
+        );
+    }
+    // Preserve the exact current launch and binary keys but replace both outcomes.
+    let path = state.join("qualifications.json");
+    let mut cache: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    for record in cache["records"].as_array_mut().unwrap() {
+        record["evidence"]["confirmed_stop"] = Value::Bool(true);
+        record["evidence"]["qualified_for_unattended"] = Value::Bool(true);
+        record["evidence"]["reasons"] = serde_json::json!([]);
+    }
+    fs::write(path, serde_json::to_vec(&cache).unwrap()).unwrap();
+    let found = discover(&state, &root, "openclaw");
+    for item in found["qualifications"].as_array().unwrap() {
+        assert_eq!(
+            item["evidence"]["qualified_for_unattended"], false,
+            "{item}"
+        );
+    }
+    for channel in ["gateway-ws", "one-shot"] {
+        let check = run(
+            &state,
+            &root,
+            &["qualify", "--harness", "openclaw", "--channel", channel],
+        );
+        assert_eq!(check["qualified_for_unattended"], false, "{check}");
+        assert_eq!(
+            check["reasons"][0],
+            "openclaw_remote_writer_quiescence_unproven"
+        );
+    }
+}
+
+#[test]
+fn acp_natural_end_turn_cannot_prove_stop() {
+    for mode in ["immediate-end", "end-on-cancel"] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let binary = install(&root, "opencode");
+        fs::write(binary.with_extension(mode), "").unwrap();
+        let evidence = qualify(&root.join("state"), &root, "opencode", "acp");
+        assert_eq!(evidence["status"], "failed", "{mode}: {evidence}");
+        assert_eq!(evidence["native_resume"], true, "{mode}: {evidence}");
+        assert_eq!(evidence["confirmed_stop"], false, "{mode}: {evidence}");
+        assert!(
+            evidence["reasons"]
+                .as_array()
+                .unwrap()
+                .contains(&Value::from("confirmed_stop_unproven"))
+        );
+    }
+}
+
+#[test]
+fn native_stop_trials_reject_normal_settlement_during_cancellation() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let state = root.join("state");
+    for (harness, channel) in [
+        ("claude", "headless-stream"),
+        ("codex", "app-server"),
+        ("pi", "rpc"),
+    ] {
+        let binary = install(&root, harness);
+        let interrupted = qualify(&state, &root, harness, channel);
+        assert_eq!(
+            interrupted["confirmed_stop"], true,
+            "{harness}: {interrupted}"
+        );
+        fs::write(binary.with_extension("end-on-cancel"), "").unwrap();
+        let natural = qualify(&state, &root, harness, channel);
+        assert_eq!(natural["status"], "failed", "{harness}: {natural}");
+        assert_eq!(natural["native_resume"], true, "{harness}: {natural}");
+        assert_eq!(natural["confirmed_stop"], false, "{harness}: {natural}");
+    }
+}

@@ -97,7 +97,20 @@ pub(super) enum Event {
 
 pub(super) enum Command {
     Steer(TurnInput, oneshot::Sender<SteerResult>),
-    Stop,
+    Stop(Option<oneshot::Sender<()>>),
+}
+
+impl Command {
+    // A stop can be queued while the driver is already cleaning up a natural terminal result.
+    async fn recv(commands: &mut mpsc::Receiver<Self>) -> Option<Self> {
+        let mut command = commands.recv().await?;
+        if let Self::Stop(reply) = &mut command
+            && let Some(reply) = reply.take()
+        {
+            let _ = reply.send(());
+        }
+        Some(command)
+    }
 }
 
 pub(super) struct ActiveInvocation {

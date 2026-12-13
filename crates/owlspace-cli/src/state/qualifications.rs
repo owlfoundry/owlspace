@@ -58,6 +58,9 @@ pub(crate) struct Installation {
     pub channel: String,
     pub binary_canonical_path: PathBuf,
     pub binary_fingerprint: BinaryFingerprint,
+    // Older evidence loads for compatibility but cannot match a current launch.
+    #[serde(default)]
+    pub launch_digest: String,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]

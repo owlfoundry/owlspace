@@ -109,9 +109,19 @@ async fn next(io: &mut Stdio) -> io::Result<Value> {
 }
 
 async fn call(io: &mut Stdio, command: &'static str, params: Value) -> io::Result<Value> {
+    call_observing(io, command, params, |_| {}).await
+}
+
+async fn call_observing(
+    io: &mut Stdio,
+    command: &'static str,
+    params: Value,
+    mut observe: impl FnMut(&Value),
+) -> io::Result<Value> {
     let id = request(io, command, params).await?;
     loop {
         let frame = next(io).await?;
+        observe(&frame);
         if let Some(reply) = decline(&frame) {
             io.send(&reply).await?;
             return Err(io::ErrorKind::PermissionDenied.into());
@@ -200,6 +210,61 @@ struct Pending {
     deadline: Instant,
 }
 
+#[derive(Clone, Copy)]
+enum Settled {
+    Aborted,
+    Completed,
+    Unknown,
+}
+
+#[derive(Default)]
+struct Settlement {
+    reason: Option<TurnOutcome>,
+    settled: Option<Settled>,
+}
+
+impl Settlement {
+    fn observe(&mut self, frame: &Value) {
+        if self.settled.is_some() {
+            return;
+        }
+        if frame["type"] == "message_end" && frame["message"]["role"] == "assistant" {
+            self.reason = match frame["message"]["stopReason"].as_str() {
+                Some("stop") => Some(explicit(true)),
+                Some("error" | "length") => Some(explicit(false)),
+                _ => None,
+            };
+        }
+        if frame["type"] == "agent_settled" {
+            self.settled = Some(match frame["aborted"].as_bool() {
+                Some(true) => Settled::Aborted,
+                Some(false) => Settled::Completed,
+                None => Settled::Unknown,
+            });
+        }
+    }
+
+    async fn verify(
+        self,
+        io: &mut Stdio,
+        turn: &PinnedTurn,
+        driver: &Driver,
+        session: &Session,
+    ) -> io::Result<TurnOutcome> {
+        let state = time::timeout(STOP_GRACE, call(io, "get_state", json!({}))).await??;
+        if !idle(&state) || &reported_session(&state)? != session {
+            return Ok(TurnOutcome::Uncertain);
+        }
+        verify_project(session, &turn.cwd)?;
+        driver.adopt(serde_json::to_string(session).map_err(|_| invalid())?)?;
+        Ok(match self.settled {
+            Some(Settled::Aborted) => TurnOutcome::Interrupted,
+            Some(Settled::Completed) => self.reason.unwrap_or(TurnOutcome::Uncertain),
+            Some(Settled::Unknown) | None => TurnOutcome::Uncertain,
+        })
+    }
+}
+
 async fn run(
     io: &mut Stdio,
     turn: &PinnedTurn,
@@ -211,13 +276,13 @@ async fn run(
     let prompt = request(io, "prompt", json!({"message":message})).await?;
     let mut running = false;
     let mut pending = None::<Pending>;
-    let mut reason = None;
+    let mut settlement = Settlement::default();
     let deadline = time::sleep(START);
     tokio::pin!(deadline);
     let outcome = loop {
         let pending_until = pending.as_ref().map(|p| p.deadline);
         let frame = tokio::select! {
-            command = driver.commands.recv() => match command {
+            command = Command::recv(&mut driver.commands) => match command {
                 Some(Command::Steer(input, reply)) => {
                     if running && pending.is_none() {
                         let message = input.prompt();
@@ -230,7 +295,7 @@ async fn run(
                     } else { let _ = reply.send(SteerResult::NotIncorporatedNoLateArrival); }
                     continue;
                 }
-                Some(Command::Stop) | None => break TurnOutcome::Interrupted,
+                Some(Command::Stop(_)) | None => break TurnOutcome::Interrupted,
             },
             () = &mut deadline, if !running => break intervention("pi_prompt_start_unconfirmed"),
             () = async { if let Some(at) = pending_until { time::sleep_until(at).await; } }, if pending_until.is_some() => {
@@ -262,34 +327,41 @@ async fn run(
                     .send(SteerResult::Incorporated(pending.input_id));
             }
         }
-        if running && frame["type"] == "message_end" && frame["message"]["role"] == "assistant" {
-            reason = frame["message"]["stopReason"].as_str().map(|r| match r {
-                "stop" => explicit(true),
-                "error" | "length" => explicit(false),
-                "aborted" => TurnOutcome::Interrupted,
-                _ => TurnOutcome::Uncertain,
-            });
-        }
-        if running && frame["type"] == "agent_settled" {
-            let state = time::timeout(STOP_GRACE, call(io, "get_state", json!({}))).await??;
-            if !idle(&state) || &reported_session(&state)? != session {
-                break TurnOutcome::Uncertain;
+        if running {
+            settlement.observe(&frame);
+            if settlement.settled.is_some() {
+                return settlement.verify(io, turn, driver, session).await;
             }
-            verify_project(session, &turn.cwd)?;
-            driver.adopt(serde_json::to_string(session).map_err(|_| invalid())?)?;
-            return Ok(match frame["aborted"].as_bool() {
-                Some(true) => TurnOutcome::Interrupted,
-                Some(false) => reason.unwrap_or(TurnOutcome::Uncertain),
-                None => TurnOutcome::Uncertain,
-            });
         }
     };
-    let _ = time::timeout(STOP_GRACE, async {
-        call(io, "clear_queue", json!({})).await?;
-        call(io, "abort", json!({})).await
+    let _ = time::timeout(STOP_GRACE, abort(io, &mut settlement)).await;
+    if !matches!(outcome, TurnOutcome::Interrupted) {
+        return Ok(outcome);
+    }
+    match settlement.settled {
+        Some(Settled::Aborted) => Ok(TurnOutcome::Interrupted),
+        Some(Settled::Completed) if running && settlement.reason.is_some() => {
+            settlement.verify(io, turn, driver, session).await
+        }
+        _ => Ok(TurnOutcome::Uncertain),
+    }
+}
+
+async fn abort(io: &mut Stdio, settlement: &mut Settlement) -> io::Result<()> {
+    call_observing(io, "clear_queue", json!({}), |frame| {
+        settlement.observe(frame);
     })
-    .await;
-    Ok(outcome)
+    .await?;
+    call_observing(io, "abort", json!({}), |frame| settlement.observe(frame)).await?;
+    // Acknowledgements confirm the RPCs, not that the active turn was aborted.
+    while settlement.settled.is_none() {
+        let frame = next(io).await?;
+        if let Some(reply) = decline(&frame) {
+            io.send(&reply).await?;
+        }
+        settlement.observe(&frame);
+    }
+    Ok(())
 }
 
 #[cfg(test)]

@@ -8,6 +8,8 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
+use crate::harnesses;
+
 use super::{
     ProfileAlias, ProfileState, StateError, StateHome, StateResult,
     storage::{self, Format},
@@ -42,30 +44,19 @@ pub struct IntegrationExec {
     pub args: Vec<String>,
 }
 
-/// Candidate native channels; discovery does not qualify runtime capabilities.
-pub const HARNESS_CHANNELS: &[(&str, &[&str])] = &[
-    ("claude", &["headless-stream", "interactive-pty"]),
-    ("codex", &["app-server"]),
-    ("a13n-harness-ui", &["acp"]),
-    ("antigravity", &["acp"]),
-    ("agy", &["acp"]),
-    ("opencode", &["acp"]),
-    ("gemini", &["acp"]),
-    ("cursor", &["acp"]),
-    ("pi", &["rpc"]),
-    ("openclaw", &["gateway-ws", "one-shot", "gateway"]),
-    ("exec", &["exec"]),
-];
-
 impl IntegrationSelection {
     /// Normalize aliases preserved for existing local manifests.
     #[must_use]
     pub fn canonical(mut self) -> Self {
-        if self.harness == "agy" {
-            self.harness = "antigravity".into();
-        }
-        if self.harness == "openclaw" && self.channel == "gateway" {
-            self.channel = "gateway-ws".into();
+        if let Some(harness) = harnesses::find(&self.harness) {
+            if self.harness != harness.canonical_id {
+                self.harness = harness.canonical_id.into();
+            }
+            if let Some(channel) = harness.channel(&self.channel)
+                && self.channel != channel.canonical_id
+            {
+                self.channel = channel.canonical_id.into();
+            }
         }
         self
     }
@@ -74,11 +65,9 @@ impl IntegrationSelection {
     /// # Errors
     /// Rejects invalid harness selections and OwlSpace credentials in exec arguments.
     pub fn validate(&self) -> StateResult<()> {
-        let supported = HARNESS_CHANNELS.iter().any(|(harness, channels)| {
-            *harness == self.harness && channels.contains(&self.channel.as_str())
-        });
-        let valid = match (self.harness.as_str(), &self.exec) {
-            ("exec", Some(exec)) => {
+        let harness = harnesses::find(&self.harness).ok_or(StateError::InvalidState)?;
+        let valid = match (harness.is_exec(), &self.exec) {
+            (true, Some(exec)) => {
                 !exec.executable.trim().is_empty()
                     && std::iter::once(&exec.executable)
                         .chain(&exec.args)
@@ -89,10 +78,10 @@ impl IntegrationSelection {
                                     .any(|prefix| item.contains(prefix))
                         })
             }
-            ("exec", None) | (_, Some(_)) => false,
-            (_, None) => true,
+            (true, None) | (false, Some(_)) => false,
+            (false, None) => true,
         };
-        if supported && valid {
+        if valid && harness.channel(&self.channel).is_some() {
             Ok(())
         } else {
             Err(StateError::InvalidState)

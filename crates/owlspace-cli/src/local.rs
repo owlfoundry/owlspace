@@ -2,8 +2,9 @@ use std::{collections::BTreeSet, path::PathBuf, time::Duration};
 
 use clap::{Args, Subcommand, ValueEnum};
 use owlspace_cli::state::{
-    CredentialIdentity, CredentialStoreMode, EnrollmentOptions, LocalProject, ProfileAlias, Secret,
-    StateError, StateHome, StoredPat, merge_runtime_config,
+    CredentialIdentity, CredentialStoreMode, EnrollmentOptions, LocalProject,
+    MAX_PROJECT_DIRECTORIES, ProfileAlias, Secret, StateError, StateHome, StoredPat,
+    merge_runtime_config,
 };
 use owlspace_client::{MachineCredential, OwlSpaceClient, deployment_origin};
 use owlspace_types::{
@@ -635,7 +636,7 @@ pub(super) async fn project(context: &mut Context<'_>, command: Project) -> Resu
             };
             context.announce("Publish Machine project directories");
             let edit = |projects: &mut Vec<LocalProject>| {
-                if projects.len() >= 64
+                if projects.len() >= MAX_PROJECT_DIRECTORIES
                     || projects
                         .iter()
                         .any(|other| other.directory.path == project.directory.path)

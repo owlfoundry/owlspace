@@ -1057,7 +1057,7 @@ async fn send_steer(active: &ActiveInvocation, turn: &TurnInput) -> SteerResult 
 async fn request_stop(active: &mut ActiveInvocation) -> (StopEvidence, TurnOutcome) {
     // A result may have arrived while the control request was being sent. The
     // I/O owner has a single Finished event for either path, with stop proof.
-    let _ = active.commands.try_send(Command::Stop);
+    let _ = active.commands.try_send(Command::Stop(None));
     time::timeout(Duration::from_secs(4), async {
         while let Some(event) = active.events.recv().await {
             if let Event::Finished { stop, outcome } = event {

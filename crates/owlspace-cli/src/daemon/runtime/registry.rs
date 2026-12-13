@@ -1,134 +1,48 @@
 use owlspace_types::fleet::AgentRuntimeConfig;
 
-use crate::state::integrations::IntegrationSelection;
+use crate::{
+    harnesses::{self, Protocol},
+    state::{integrations::IntegrationSelection, qualifications::Installation},
+};
 
 use super::{
     RuntimeAdapter, acp::Acp, claude::Claude, codex::Codex, exec::Exec, native::Launch,
     openclaw::OpenClaw, pi::Pi,
 };
 
-type Adapter = Box<dyn RuntimeAdapter>;
-
-fn flag(args: &mut Vec<String>, name: &str, value: Option<&str>) {
-    if let Some(value) = value {
-        args.push(format!("{name}={value}"));
-    }
-}
-
-#[expect(
-    clippy::too_many_lines,
-    reason = "literal command declarations for verified protocol entry points"
-)]
 pub(in crate::daemon) fn resolve(
     selection: &IntegrationSelection,
     config: &AgentRuntimeConfig,
-) -> Option<Adapter> {
-    let model = config.model.clone();
-    let effort = config.reasoning_effort.clone();
-    let (harness, channel, executable, launch_args, make): (_, _, _, &[_], fn(Launch) -> Adapter) =
-        match (selection.harness.as_str(), selection.channel.as_str()) {
-            ("exec", "exec") => return Some(Box::new(Exec(selection.exec.clone()?))),
-            ("claude", "headless-stream") => (
-                "claude",
-                "headless-stream",
-                "claude",
-                &[
-                    "-p",
-                    "--input-format",
-                    "stream-json",
-                    "--output-format",
-                    "stream-json",
-                    "--verbose",
-                    "--permission-prompts",
-                    "none",
-                    "--permission-mode=dontAsk",
-                    "--disallowedTools=AskUserQuestion",
-                    "--strict-mcp-config",
-                    "--mcp-config={\"mcpServers\":{}}",
-                ],
-                |launch| Box::new(Claude(launch)),
-            ),
-            ("claude", "interactive-pty") => (
-                "claude",
-                "interactive-pty",
-                "claude",
-                &[
-                    "--permission-mode=dontAsk",
-                    "--disallowedTools=AskUserQuestion",
-                    "--strict-mcp-config",
-                    "--mcp-config={\"mcpServers\":{}}",
-                ],
-                |launch| Box::new(Claude(launch)),
-            ),
-            ("codex", "app-server") => (
-                "codex",
-                "app-server",
-                "codex",
-                &["app-server", "--listen", "stdio://"],
-                |launch| Box::new(Codex(launch)),
-            ),
-            ("a13n-harness-ui", "acp") => (
-                "a13n-harness-ui",
-                "acp",
-                "a13n-harness-ui",
-                &["--no-update-check", "acp", "--unattended"],
-                |launch| Box::new(Acp(launch)),
-            ),
-            ("agy" | "antigravity", "acp") => ("antigravity", "acp", "agy", &["acp"], |launch| {
-                Box::new(Acp(launch))
-            }),
-            ("opencode", "acp") => ("opencode", "acp", "opencode", &["acp"], |launch| {
-                Box::new(Acp(launch))
-            }),
-            ("gemini", "acp") => ("gemini", "acp", "gemini", &["--acp"], |launch| {
-                Box::new(Acp(launch))
-            }),
-            ("cursor", "acp") => ("cursor", "acp", "cursor-agent", &["acp"], |launch| {
-                Box::new(Acp(launch))
-            }),
-            ("pi", "rpc") => ("pi", "rpc", "pi", &["--mode", "rpc"], |launch| {
-                Box::new(Pi(launch))
-            }),
-            ("openclaw", "gateway" | "gateway-ws") => (
-                "openclaw",
-                "gateway-ws",
-                "openclaw",
-                &[
-                    "gateway",
-                    "run",
-                    "--bind",
-                    "loopback",
-                    "--auth",
-                    "token",
-                    "--tailscale",
-                    "off",
-                ],
-                |launch| Box::new(OpenClaw(launch)),
-            ),
-            ("openclaw", "one-shot") if model.is_none() => (
-                "openclaw",
-                "one-shot",
-                "openclaw",
-                &["agent", "--local", "--json"],
-                |launch| Box::new(OpenClaw(launch)),
-            ),
-            _ => return None,
-        };
-    let mut args = launch_args.iter().map(ToString::to_string).collect();
-    match harness {
-        "claude" => {
-            flag(&mut args, "--model", model.as_deref());
-            flag(&mut args, "--effort", effort.as_deref());
-        }
-        "pi" => flag(&mut args, "--model", model.as_deref()),
-        _ => (),
+    installation: Option<&Installation>,
+) -> Option<Box<dyn RuntimeAdapter>> {
+    let harness = harnesses::find(&selection.harness)?;
+    let channel = harness.channel(&selection.channel)?;
+    if channel.protocol == Protocol::Exec {
+        return Some(Box::new(Exec(selection.exec.clone()?)));
     }
-    Some(make(Launch {
-        harness,
+    let installation = installation?;
+    if installation.harness != harness.canonical_id
+        || installation.channel != channel.canonical_id
+        || installation.launch_digest != channel.launch_digest()
+    {
+        return None;
+    }
+    let launch = Launch {
+        harness: harness.canonical_id,
         channel,
-        executable,
-        args,
-        model,
-        effort,
-    }))
+        candidates: harness.candidates,
+        installation: Some(installation.clone()),
+        args: channel.launch_args(config.model.as_deref(), config.reasoning_effort.as_deref()),
+        model: config.model.clone(),
+        effort: config.reasoning_effort.clone(),
+    };
+    Some(match channel.protocol {
+        Protocol::ClaudeStream | Protocol::ClaudePty => Box::new(Claude(launch)),
+        Protocol::CodexAppServer => Box::new(Codex(launch)),
+        Protocol::AcpV1 => Box::new(Acp(launch)),
+        Protocol::PiRpc => Box::new(Pi(launch)),
+        Protocol::OpenClawGatewayV3 => Box::new(OpenClaw(launch)),
+        Protocol::OpenClawOneShot if launch.model.is_none() => Box::new(OpenClaw(launch)),
+        Protocol::OpenClawOneShot | Protocol::Exec => return None,
+    })
 }

@@ -158,7 +158,7 @@ async fn own(
     if write(&mut stdin, &initial).await {
         loop {
             tokio::select! {
-                command = commands.recv() => match command {
+                command = Command::recv(&mut commands) => match command {
                     Some(Command::Steer(input, reply)) => {
                         if wait_ack.is_some() { let _ = reply.send(SteerResult::Unknown); }
                         else if !steer { let _ = reply.send(SteerResult::NotIncorporatedNoLateArrival); }
@@ -170,7 +170,7 @@ async fn own(
                             wait_ack = Some((input.input_id, reply, Instant::now() + STEER));
                         } else { let _ = reply.send(SteerResult::NotIncorporatedNoLateArrival); }
                     }
-                    Some(Command::Stop) | None => { outcome = TurnOutcome::Interrupted; break; }
+                    Some(Command::Stop(_)) | None => { outcome = TurnOutcome::Interrupted; break; }
                 },
                 item = stdio::line::<_, WireEvent>(&mut stdout, &mut pending, MAX_EVENT) => match item {
                     Ok(Some(WireEvent::Running { steer: supported, input_id: confirmed_input })) if !running => {

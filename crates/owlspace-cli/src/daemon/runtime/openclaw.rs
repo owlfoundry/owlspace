@@ -34,7 +34,9 @@ pub(super) struct OpenClaw(pub Launch);
 
 impl RuntimeAdapter for OpenClaw {
     fn probe(&self) -> Option<String> {
-        if self.0.channel != "one-shot" && !cfg!(target_os = "linux") {
+        if self.0.channel.protocol != crate::harnesses::Protocol::OpenClawOneShot
+            && !cfg!(target_os = "linux")
+        {
             // No peer-process attestation is implemented on this platform.
             return None;
         }
@@ -43,14 +45,9 @@ impl RuntimeAdapter for OpenClaw {
 
     fn start(&self, turn: PinnedTurn) -> io::Result<ActiveInvocation> {
         let mut command = self.0.command(&turn)?;
-        command
-            .env("OPENCLAW_SKIP_CHANNELS", "1")
-            .env("OPENCLAW_SKIP_CRON", "1")
-            .env("OPENCLAW_SKIP_GMAIL_WATCHER", "1")
-            .env("OPENCLAW_NO_RESPAWN", "1");
         let (active, driver) = Driver::open(&turn);
         let (model, effort) = (self.0.model.clone(), self.0.effort.clone());
-        if self.0.channel == "one-shot" {
+        if self.0.channel.protocol == crate::harnesses::Protocol::OpenClawOneShot {
             tokio::spawn(one_shot(command, turn, driver, effort));
         } else {
             if !cfg!(target_os = "linux") {
@@ -634,15 +631,7 @@ mod tests {
         }
 
         let root = tempfile::tempdir().unwrap();
-        let fixture = protocol_tests::fixture_bin().to_str().unwrap();
-        let adapter = super::OpenClaw(super::Launch {
-            harness: "openclaw",
-            channel: "one-shot",
-            executable: fixture,
-            args: Vec::new(),
-            model: None,
-            effort: None,
-        });
+        let adapter = super::OpenClaw(protocol_tests::launch("openclaw-one-shot", "one-shot"));
         let turn = protocol_tests::turn(&adapter, root.path(), None);
         let input = turn.input.input_id;
         let cwd = turn.cwd.clone();

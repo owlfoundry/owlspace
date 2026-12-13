@@ -6,6 +6,7 @@ use std::{
 };
 
 use ::time::OffsetDateTime;
+use futures_util::future::join_all;
 use owlspace_types::{
     dispatch::{AutomationInput, DeliveryInput, DeliveryOutcome, ScheduleDeliveryInput},
     fleet::{AgentRuntimeConfig, DetectedHarness},
@@ -16,16 +17,16 @@ use tokio::{
     net::TcpListener,
     process,
     sync::oneshot,
-    task::JoinSet,
     time,
 };
 use uuid::Uuid;
 
 use crate::{
     daemon::ipc::{self, DeliveryInputFetched, Request, Response},
+    harnesses::{self, ChannelSpec, HARNESSES, HarnessSpec, Protocol},
     state::{
         ProfileAlias, Secret, StateHome, StateResult,
-        integrations::{HARNESS_CHANNELS, IntegrationSelection},
+        integrations::IntegrationSelection,
         qualifications::{
             BinaryFingerprint, Installation, Qualification, QualificationRecord, Qualifications,
         },
@@ -35,21 +36,12 @@ use crate::{
 use super::{
     ActiveInvocation, Command, Event, InvocationRef, PinnedTurn, RuntimeAdapter, SteerResult,
     StopEvidence, TurnInput, TurnOutcome,
-    native::{executable, scrub},
+    native::{resolve_candidates, scrub},
     observed_fetch, resolve,
 };
 
-fn binary(harness: &str) -> &str {
-    match harness {
-        "cursor" => "cursor-agent",
-        "agy" | "antigravity" => "agy",
-        _ => harness,
-    }
-}
-
 struct Detected {
-    harness: &'static str,
-    channels: &'static [&'static str],
+    harness: &'static HarnessSpec,
     entry: Option<PathBuf>,
     binary_fingerprint: Option<BinaryFingerprint>,
     wire_version: Option<String>,
@@ -57,7 +49,7 @@ struct Detected {
 
 impl Detected {
     fn unverified_reason(&self) -> &'static str {
-        if self.harness == "exec" {
+        if self.harness.is_exec() {
             "explicit_local_exec"
         } else if self.entry.is_none() {
             "binary_missing"
@@ -68,27 +60,25 @@ impl Detected {
         }
     }
 
-    fn installation(&self, channel: &str) -> Option<Installation> {
-        let canonical = IntegrationSelection {
-            harness: self.harness.into(),
-            channel: channel.into(),
-            exec: None,
-        }
-        .canonical();
+    fn installation(&self, channel: &ChannelSpec) -> Option<Installation> {
         Some(Installation {
-            harness: canonical.harness,
-            channel: canonical.channel,
+            harness: self.harness.canonical_id.into(),
+            channel: channel.canonical_id.into(),
             binary_canonical_path: self.entry.clone()?,
             binary_fingerprint: self.binary_fingerprint.clone()?,
+            launch_digest: channel.launch_digest(),
         })
     }
 }
 
-async fn version(path: &Path) -> Option<String> {
+async fn version(harness: &HarnessSpec, path: &Path) -> Option<String> {
+    const MAX_STDOUT: usize = 16 * 1024;
+    let temp = tempfile::tempdir().ok()?;
+    let root = temp.path().canonicalize().ok()?;
     let mut command = process::Command::new(path);
     scrub(&mut command);
-    // Even a version-only entry point can initialize caches (Codex does). Point
-    // state roots at an existing non-directory so no home tree is initialized.
+    // Some version commands initialize state. Redirect those writes without using
+    // the caller's working directory, user configuration, or state root.
     for name in [
         "HOME",
         "USERPROFILE",
@@ -98,42 +88,56 @@ async fn version(path: &Path) -> Option<String> {
         "XDG_CACHE_HOME",
         "XDG_DATA_HOME",
         "XDG_STATE_HOME",
-        "CODEX_HOME",
-        "CLAUDE_CONFIG_DIR",
-        "OPENCLAW_HOME",
-        "OPENCLAW_STATE_DIR",
-        "PI_CODING_AGENT_DIR",
-    ] {
-        command.env(name, path);
+        "XDG_RUNTIME_DIR",
+        "TMPDIR",
+        "TEMP",
+        "TMP",
+    ]
+    .into_iter()
+    .chain(harness.version_home_env.iter().copied())
+    {
+        command.env(name, &root);
     }
-    time::timeout(Duration::from_secs(2), async {
-        let mut child = command
-            .arg("--version")
-            .stdin(Stdio::null())
-            .stderr(Stdio::null())
-            .stdout(Stdio::piped())
-            .kill_on_drop(true)
-            .spawn()
-            .ok()?;
+    for name in harness.version_clear_env {
+        command.env_remove(name);
+    }
+    command
+        .current_dir(&root)
+        .env("DO_NOT_TRACK", "1")
+        .envs(harness.version_env.iter().copied());
+    let mut child = command
+        .args(harness.version_args)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .stdout(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .ok()?;
+    let measured = time::timeout(Duration::from_secs(2), async {
         let mut bytes = Vec::new();
         child
             .stdout
             .take()?
-            .take(513)
+            .take(MAX_STDOUT as u64 + 1)
             .read_to_end(&mut bytes)
             .await
             .ok()?;
-        if bytes.len() > 512 || !child.wait().await.ok()?.success() {
+        if bytes.len() > MAX_STDOUT || !child.wait().await.ok()?.success() {
             return None;
         }
-        let raw = String::from_utf8(bytes).ok()?;
-        let raw = raw.trim();
-        wire_version(raw)?;
-        Some(raw.to_owned())
+        Some(bytes)
     })
-    .await
-    .ok()
-    .flatten()
+    .await;
+    let Ok(Some(bytes)) = measured else {
+        // Wait for exit before removing the working directory, which Windows can lock.
+        let _ = child.start_kill();
+        let _ = time::timeout(Duration::from_secs(1), child.wait()).await;
+        return None;
+    };
+    let raw = String::from_utf8(bytes).ok()?;
+    let raw = raw.trim();
+    wire_version(raw)?;
+    Some(raw.to_owned())
 }
 
 fn wire_version(raw: &str) -> Option<&str> {
@@ -152,17 +156,15 @@ fn wire_version(raw: &str) -> Option<&str> {
     })
 }
 
-async fn inspect(harness: &'static str, channels: &'static [&'static str]) -> Detected {
-    let entry = (harness != "exec")
-        .then(|| executable(binary(harness)))
-        .flatten();
+async fn inspect(harness: &'static HarnessSpec) -> Detected {
+    let entry = resolve_candidates(harness.candidates);
     let mut wire = None;
     let mut fingerprint = None;
     if let Some(path) = &entry
         && let Some(before) = BinaryFingerprint::read(path, String::new())
-        && let Some(raw) = version(path).await
+        && let Some(raw) = version(harness, path).await
         && before.matches_file(path)
-        && executable(binary(harness)).as_ref() == Some(path)
+        && resolve_candidates(harness.candidates).as_ref() == Some(path)
     {
         wire = wire_version(&raw).map(ToOwned::to_owned);
         fingerprint = Some(BinaryFingerprint {
@@ -172,7 +174,6 @@ async fn inspect(harness: &'static str, channels: &'static [&'static str]) -> De
     }
     Detected {
         harness,
-        channels,
         entry,
         binary_fingerprint: fingerprint,
         wire_version: wire,
@@ -180,25 +181,20 @@ async fn inspect(harness: &'static str, channels: &'static [&'static str]) -> De
 }
 
 async fn installations() -> Vec<Detected> {
-    let mut pending = JoinSet::new();
-    for &(harness, channels) in HARNESS_CHANNELS {
-        if harness != "agy" {
-            pending.spawn(inspect(harness, channels));
-        }
-    }
-    let mut results = Vec::new();
-    while let Some(result) = pending.join_next().await {
-        if let Ok(result) = result {
-            results.push(result);
-        }
-    }
-    // Preserve the registry's fallback order, independent of version command timing.
-    results.sort_unstable_by_key(|item| {
-        HARNESS_CHANNELS
-            .iter()
-            .position(|(h, _)| *h == item.harness)
-    });
-    results
+    // The registry lists canonical harnesses only; join concurrently without changing fallback order.
+    join_all(HARNESSES.iter().map(inspect)).await
+}
+
+fn cached_record<'a>(
+    cache: &'a Qualifications,
+    installation: &Installation,
+    channel: &ChannelSpec,
+) -> Option<&'a QualificationRecord> {
+    cache.lookup(installation).filter(|record| {
+        channel
+            .qualification_blocker()
+            .is_none_or(|reason| record.evidence == unsupported(reason))
+    })
 }
 
 /// Session-free inventory including cached capability evidence.
@@ -208,16 +204,19 @@ async fn installations() -> Vec<Detected> {
 pub async fn discover(home: &StateHome) -> StateResult<Value> {
     let cache = home.qualifications()?;
     let mut results = installations().await.into_iter().map(|item| {
-        let qualifications: Vec<_> = item.channels.iter().filter(|&&channel| channel != "gateway").map(|channel| {
-            let record = item.installation(channel).and_then(|installation| cache.lookup(&installation));
+        let channels = item.harness.channels;
+        let qualifications: Vec<_> = channels.iter().map(|channel| {
+            let record = item.installation(channel).and_then(|installation| cached_record(&cache, &installation, channel));
             let evidence = record.map_or_else(
                 || unverified(item.unverified_reason()),
                 |record| verified(&record.evidence),
             );
-            json!({"channel": channel, "evidence": evidence, "qualified_at": record.map(|record| record.qualified_at)})
+            json!({"channel": channel.canonical_id, "evidence": evidence, "qualified_at": record.map(|record| record.qualified_at)})
         }).collect();
-        json!({"harness": item.harness, "installed": item.entry.is_some(), "entry_point": item.entry, "version": item.wire_version,
-            "candidate_channels": item.channels, "qualifications": qualifications, "custom": item.harness == "exec"})
+        let candidate_channels: Vec<_> = channels.iter().map(|channel| channel.canonical_id)
+            .chain(channels.iter().flat_map(|channel| channel.aliases.iter().copied())).collect();
+        json!({"harness": item.harness.canonical_id, "installed": item.entry.is_some(), "entry_point": item.entry, "version": item.wire_version,
+            "candidate_channels": candidate_channels, "qualifications": qualifications, "custom": item.harness.is_exec()})
     }).collect::<Vec<_>>();
     results.sort_unstable_by(|a, b| a["harness"].as_str().cmp(&b["harness"].as_str()));
     Ok(json!({"harnesses": results}))
@@ -243,20 +242,20 @@ impl Inventory {
             .filter(|item| item.entry.is_some())
         {
             let available_channels = item
+                .harness
                 .channels
                 .iter()
-                .filter(|&&channel| channel != "gateway")
-                .filter_map(|&channel| {
+                .filter_map(|channel| {
                     let installation = item.installation(channel)?;
                     let record = cache.lookup(&installation)?;
-                    eligible(record).then(|| {
+                    eligible(channel, record).then(|| {
                         inventory.qualified.push(record.clone());
-                        channel.to_owned()
+                        channel.canonical_id.to_owned()
                     })
                 })
                 .collect();
             inventory.detected.push(DetectedHarness {
-                harness: item.harness.into(),
+                harness: item.harness.canonical_id.into(),
                 available_channels,
                 version: item.wire_version,
             });
@@ -272,37 +271,36 @@ impl Inventory {
                 let name = &harness.harness;
                 harness
                     .available_channels
-                    .retain(|channel| self.capabilities(name, channel).is_some());
+                    .retain(|channel| self.record(name, channel).is_some());
                 harness
             })
             .collect()
     }
 
-    pub(in crate::daemon) fn capabilities(
+    pub(in crate::daemon) fn record(
         &self,
         harness: &str,
         channel: &str,
-    ) -> Option<&Qualification> {
-        self.qualified
-            .iter()
-            .find(|record| {
-                let installation = &record.installation;
-                installation.harness == harness
-                    && installation.channel == channel
-                    && installation
-                        .binary_fingerprint
-                        .matches_file(&installation.binary_canonical_path)
-                    && executable(binary(harness)).as_ref()
-                        == Some(&installation.binary_canonical_path)
-            })
-            .map(|record| &record.evidence)
+    ) -> Option<&QualificationRecord> {
+        let harness = harnesses::find(harness)?;
+        let channel = harness.channel(channel)?;
+        self.qualified.iter().find(|record| {
+            let installation = &record.installation;
+            installation.harness == harness.canonical_id
+                && installation.channel == channel.canonical_id
+                && installation
+                    .binary_fingerprint
+                    .matches_file(&installation.binary_canonical_path)
+                && resolve_candidates(harness.candidates).as_ref()
+                    == Some(&installation.binary_canonical_path)
+        })
     }
 }
 
-fn eligible(record: &QualificationRecord) -> bool {
-    record.evidence.qualified_for_unattended
+fn eligible(channel: &ChannelSpec, record: &QualificationRecord) -> bool {
+    channel.qualification_blocker().is_none()
+        && record.evidence.qualified_for_unattended
         && record.evidence.confirmed_stop
-        && record.installation.channel != "gateway-ws"
 }
 
 /// Get or refresh evidence for an installed channel. Trial turns require explicit operator consent.
@@ -316,39 +314,38 @@ pub async fn qualify(
 ) -> StateResult<Value> {
     let selection = selection.canonical();
     selection.validate()?;
-    let &(harness, channels) = HARNESS_CHANNELS
-        .iter()
-        .find(|(harness, _)| *harness == selection.harness)
+    let harness =
+        harnesses::find(&selection.harness).ok_or(crate::state::StateError::InvalidState)?;
+    let channel = harness
+        .channel(&selection.channel)
         .ok_or(crate::state::StateError::InvalidState)?;
-    let adapter = resolve(&selection, &AgentRuntimeConfig::default());
-    let detected = inspect(harness, channels).await;
-    let Some(installation) = detected.installation(&selection.channel) else {
+    let detected = inspect(harness).await;
+    let Some(installation) = detected.installation(channel) else {
         return Ok(unverified(detected.unverified_reason()));
     };
     let cache = home.qualifications()?;
     if !exercise {
-        return Ok(cache.lookup(&installation).map_or_else(
-            || unverified("trial_required"),
+        return Ok(cached_record(&cache, &installation, channel).map_or_else(
+            || unverified(channel.qualification_blocker().unwrap_or("trial_required")),
             |record| verified(&record.evidence),
         ));
     }
-    let evidence = match selection.channel.as_str() {
-        "gateway-ws" | "one-shot" => unsupported("openclaw_remote_writer_quiescence_unproven"),
-        "interactive-pty" => match adapter {
-            Some(driver) => trial_pty(driver.as_ref()).await,
-            None => unsupported("adapter_unavailable"),
-        },
-        _ => match adapter {
+    let evidence = if let Some(reason) = channel.qualification_blocker() {
+        unsupported(reason)
+    } else {
+        match resolve(
+            &selection,
+            &AgentRuntimeConfig::default(),
+            Some(&installation),
+        ) {
+            Some(driver) if channel.protocol == Protocol::ClaudePty => {
+                trial_pty(driver.as_ref()).await
+            }
             Some(driver) => trial(driver.as_ref()).await,
             None => unsupported("adapter_unavailable"),
-        },
+        }
     };
-    if inspect(harness, channels)
-        .await
-        .installation(&selection.channel)
-        .as_ref()
-        != Some(&installation)
-    {
+    if inspect(harness).await.installation(channel).as_ref() != Some(&installation) {
         return Ok(unverified("binary_changed_during_trial"));
     }
     home.record_qualification(QualificationRecord {
@@ -389,6 +386,7 @@ fn start(
     driver: &dyn RuntimeAdapter,
     cwd: &Path,
     resume_thread: Option<String>,
+    prompt: &str,
 ) -> Option<(ActiveInvocation, TurnInput)> {
     let fetched = DeliveryInputFetched {
         alias: "qualification".parse().ok()?,
@@ -409,7 +407,7 @@ fn start(
         run_fence: None,
         resume_thread,
         tool: Vec::new(),
-        input: json!({"qualification": "Reply with OK. This is a local protocol check. Do not use tools, change files, or ask questions."}),
+        input: json!({"qualification": prompt}),
     };
     let invocation = InvocationRef { id: Uuid::new_v4() };
     let active = driver
@@ -427,12 +425,26 @@ fn start(
 }
 
 async fn cancel(active: &mut ActiveInvocation) -> bool {
-    if active.commands.send(Command::Stop).await.is_err() {
+    // A terminal event already queued before Stop cannot prove cancellation.
+    while let Ok(event) = active.events.try_recv() {
+        if matches!(event, Event::Finished { .. }) {
+            return false;
+        }
+    }
+    let (ack, mut acknowledged) = oneshot::channel();
+    if active
+        .commands
+        .send(Command::Stop(Some(ack)))
+        .await
+        .is_err()
+    {
         return false;
     }
     while let Some(event) = active.events.recv().await {
         if let Event::Finished { outcome, stop } = event {
-            return matches!(outcome, TurnOutcome::Interrupted) && stop == StopEvidence::Quiescent;
+            return acknowledged.try_recv().is_ok()
+                && matches!(outcome, TurnOutcome::Interrupted)
+                && stop == StopEvidence::Quiescent;
         }
     }
     false
@@ -466,7 +478,12 @@ async fn complete(
     cwd: &Path,
     resume_thread: Option<String>,
 ) -> Option<String> {
-    let (mut active, input) = start(driver, cwd, resume_thread)?;
+    let (mut active, input) = start(
+        driver,
+        cwd,
+        resume_thread,
+        "Reply with OK. This is a local protocol check. Do not use tools, change files, or ask questions.",
+    )?;
     if let Ok(result) = time::timeout(TRIAL_WINDOW, settled(&mut active, input.input_id)).await {
         result
     } else {
@@ -521,7 +538,12 @@ async fn trial(driver: &dyn RuntimeAdapter) -> Qualification {
     };
     let native_resume =
         complete(driver, &cwd, Some(thread.clone())).await.as_ref() == Some(&thread);
-    let (live_steer, confirmed_stop) = match start(driver, &cwd, None) {
+    let (live_steer, confirmed_stop) = match start(
+        driver,
+        &cwd,
+        None,
+        "List the numbers from 1 to 1000 one per line without abbreviating. This is a local protocol check for cancellation. Do not use tools, change files, or ask questions.",
+    ) {
         Some((mut active, input)) => steer_then_stop(&mut active, input).await,
         None => (false, false),
     };
@@ -794,5 +816,127 @@ async fn serve_trial_delivery(
             let _ = socket.write_all(payload).await;
             let _ = socket.shutdown().await;
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use super::*;
+    use crate::daemon::runtime::protocol_tests;
+
+    #[tokio::test]
+    async fn interrupted_completion_without_consumed_stop_is_not_stop_proof() {
+        let (send_stop, queued_commands) = tokio::sync::mpsc::channel(1);
+        let (send_event, events) = tokio::sync::mpsc::channel(1);
+        let mut active = ActiveInvocation {
+            invocation: InvocationRef { id: Uuid::new_v4() },
+            commands: send_stop,
+            events,
+        };
+        let finishing = async {
+            // Hold the receiver as a finishing driver would, without consuming Stop.
+            while queued_commands.is_empty() {
+                tokio::task::yield_now().await;
+            }
+            send_event
+                .send(Event::Finished {
+                    outcome: TurnOutcome::Interrupted,
+                    stop: StopEvidence::Quiescent,
+                })
+                .await
+                .unwrap();
+        };
+        let (confirmed, ()) = time::timeout(STOP_WINDOW, async {
+            tokio::join!(cancel(&mut active), finishing)
+        })
+        .await
+        .unwrap();
+        assert_eq!(queued_commands.len(), 1);
+        assert!(!confirmed);
+    }
+
+    fn record(installation: Installation) -> QualificationRecord {
+        QualificationRecord {
+            installation,
+            evidence: Qualification {
+                confirmed_stop: true,
+                qualified_for_unattended: true,
+                ..Qualification::default()
+            },
+            qualified_at: SystemTime::now(),
+        }
+    }
+
+    #[test]
+    fn rejects_cache_when_launch_or_resolved_candidate_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let preferred = root.join(format!("preferred{}", std::env::consts::EXE_SUFFIX));
+        let fallback = root.join(format!("fallback{}", std::env::consts::EXE_SUFFIX));
+        let candidates = [preferred.to_str().unwrap(), fallback.to_str().unwrap()];
+        fs::copy(protocol_tests::fixture_bin(), &fallback).unwrap();
+        assert_eq!(resolve_candidates(&candidates), Some(fallback.clone()));
+        let harness = harnesses::find("codex").unwrap();
+        let original = harness.channels.first().unwrap();
+        let detected = Detected {
+            harness,
+            entry: resolve_candidates(&candidates),
+            binary_fingerprint: BinaryFingerprint::read(&fallback, "9.8.7".into()),
+            wire_version: None,
+        };
+        let installation = detected.installation(original).unwrap();
+        let home = StateHome::open(root.join("state")).unwrap();
+        home.record_qualification(record(installation.clone()))
+            .unwrap();
+        let cache = home.qualifications().unwrap();
+        assert!(cache.lookup(&installation).is_some());
+        for changed in [
+            ChannelSpec {
+                args: &["app-server"],
+                ..*original
+            },
+            ChannelSpec {
+                env: &[("DO_NOT_TRACK", "1")],
+                ..*original
+            },
+            ChannelSpec {
+                protocol: Protocol::AcpV1,
+                ..*original
+            },
+        ] {
+            assert!(
+                cache
+                    .lookup(&detected.installation(&changed).unwrap())
+                    .is_none()
+            );
+        }
+        fs::copy(protocol_tests::fixture_bin(), &preferred).unwrap();
+        let entry = resolve_candidates(&candidates);
+        assert_eq!(entry, Some(preferred));
+        // Check the path independently of binary metadata, which might match for two copies.
+        let switched = Detected { entry, ..detected };
+        assert!(
+            cache
+                .lookup(&switched.installation(original).unwrap())
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn neither_openclaw_channel_enters_inventory_with_positive_evidence() {
+        let harness = harnesses::find("openclaw").unwrap();
+        let path = protocol_tests::fixture_bin().canonicalize().unwrap();
+        let detected = Detected {
+            harness,
+            binary_fingerprint: BinaryFingerprint::read(&path, "9.8.7".into()),
+            entry: Some(path),
+            wire_version: None,
+        };
+        for channel in harness.channels {
+            let entry = record(detected.installation(channel).unwrap());
+            assert!(!eligible(channel, &entry), "{}", channel.canonical_id);
+        }
     }
 }

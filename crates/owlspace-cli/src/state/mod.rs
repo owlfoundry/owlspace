@@ -37,7 +37,7 @@ pub use ledger::{
 pub(crate) use ledger::{
     AttemptPlan, CurrentThread, Evidence, InvocationRef, ScopeKey, ThreadScope,
 };
-pub use profiles::LocalProject;
+pub use profiles::{LocalProject, MAX_PROJECT_DIRECTORIES};
 pub use runtime::{
     AgentConfigs, AgentKey, BindingConfig, EffectiveRuntimeConfig, WorkspaceRoute,
     merge_runtime_config,
