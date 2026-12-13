@@ -7,6 +7,7 @@ const executablePath =
   (existsSync("/usr/bin/google-chrome") ? "/usr/bin/google-chrome" : undefined);
 export default defineConfig({
   testDir: "./e2e",
+  globalSetup: "./e2e/global-setup.ts",
   workers: 2,
   timeout: 100_000,
   expect: { timeout: 12_000 },

@@ -1,5 +1,6 @@
 import { test as base, expect } from "@playwright/test";
 import { execFileSync, spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { createServer } from "node:net";
 import process from "node:process";
@@ -7,6 +8,24 @@ import { fileURLToPath } from "node:url";
 
 function docker(...args: string[]) {
   return execFileSync("docker", args, { encoding: "utf8" }).trim();
+}
+
+function psql(container: string, sql: string) {
+  return docker(
+    "exec",
+    container,
+    "psql",
+    "-h",
+    "127.0.0.1",
+    "-U",
+    "owlspace",
+    "-d",
+    "postgres",
+    "-v",
+    "ON_ERROR_STOP=1",
+    "-c",
+    sql,
+  );
 }
 
 async function port() {
@@ -26,45 +45,19 @@ export const test = base.extend<{
 }>({
   server: async ({ request }, use, info) => {
     const basePath = info.project.name.startsWith("subpath") ? "/app/" : "/";
-    const container = docker(
-      "run",
-      "--rm",
-      "--detach",
-      "--label",
-      "org.owlspace.test-postgres=pwa",
-      "--publish",
-      "127.0.0.1::5432",
-      "--tmpfs",
-      "/var/lib/postgresql/data",
-      "--env",
-      "POSTGRES_USER=owlspace",
-      "--env",
-      "POSTGRES_HOST_AUTH_METHOD=trust",
-      "postgres:17-bookworm",
-    );
+    const container = process.env.OWLSPACE_E2E_PG_CONTAINER;
+    const pgAddr = process.env.OWLSPACE_E2E_PG_ADDR;
+    if (!container || !pgAddr) {
+      throw new Error(
+        "Shared Playwright PostgreSQL container was not initialized",
+      );
+    }
+    const dbName = `owlspace_e2e_${randomUUID().replaceAll("-", "")}`;
+    psql(container, `CREATE DATABASE ${dbName}`);
     try {
-      await expect
-        .poll(() => {
-          try {
-            return docker(
-              "exec",
-              container,
-              "pg_isready",
-              "-h",
-              "127.0.0.1",
-              "-U",
-              "owlspace",
-              "-d",
-              "postgres",
-            );
-          } catch {
-            return "waiting";
-          }
-        })
-        .toContain("accepting connections");
       const bind = `127.0.0.1:${await port()}`;
       const origin = `http://${bind}`;
-      const postgres = `postgres://owlspace@${docker("port", container, "5432/tcp")}/postgres`;
+      const postgres = `postgres://owlspace@${pgAddr}/${dbName}`;
       const binary =
         process.env.OWLSPACE_SERVER_BIN ??
         fileURLToPath(
@@ -135,7 +128,11 @@ export const test = base.extend<{
         });
       }
     } finally {
-      docker("rm", "-f", container);
+      try {
+        psql(container, `DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
+      } catch {
+        // Best-effort per-test database cleanup before container teardown.
+      }
     }
   },
 });
