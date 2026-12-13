@@ -69,6 +69,15 @@ impl<'a> Api<'a> {
     }
 
     fn request(&self, method: Method, path: &[&str]) -> Result<RequestBuilder, Error> {
+        self.request_with_query(method, path, [])
+    }
+
+    fn request_with_query<'q>(
+        &self,
+        method: Method,
+        path: &[&str],
+        query: impl IntoIterator<Item = (&'q str, &'q str)>,
+    ) -> Result<RequestBuilder, Error> {
         // Append encoded segments to the configured prefix; never join a provider-controlled URL.
         if path.iter().any(|part| matches!(*part, "" | "." | "..")) {
             return Err(Error::Rejected);
@@ -79,6 +88,10 @@ impl<'a> Api<'a> {
             .pop_if_empty()
             .extend(["api", "v1"])
             .extend(path.iter().copied());
+        let mut query = query.into_iter().peekable();
+        if query.peek().is_some() {
+            url.query_pairs_mut().extend_pairs(query);
+        }
         // Workspace API keys act in their own Workspace. Scope is checked with GET /workspaces.
         Ok(self
             .client
@@ -102,13 +115,13 @@ impl<'a> Api<'a> {
             unavailable: Vec::new(),
         };
         for _ in 0..limit {
-            let mut request = self
-                .request(Method::GET, path)?
-                .query(query)
-                .query(&[("limit", PAGE_SIZE)]);
-            if let Some(cursor) = &result.next_cursor {
-                request = request.query(&[("cursor", cursor)]);
-            }
+            let query = query.iter().copied().chain([("limit", PAGE_SIZE)]).chain(
+                result
+                    .next_cursor
+                    .as_deref()
+                    .map(|cursor| ("cursor", cursor)),
+            );
+            let request = self.request_with_query(Method::GET, path, query)?;
             let page: Page<T> = decode(send(request).await?).await?;
             if page.next_cursor.is_some() && page.next_cursor == result.next_cursor {
                 return Err(Error::Unavailable);
@@ -817,9 +830,7 @@ impl CloudAgentDriver for A13nServiceDriver {
             let check = async {
                 let api = Api::new(&self.0, connection)?;
                 api.workspace().await?;
-                let request = api
-                    .request(Method::GET, &["agents"])?
-                    .query(&[("limit", 1)]);
+                let request = api.request_with_query(Method::GET, &["agents"], [("limit", "1")])?;
                 let _: Page<Identity> = decode(send(request).await?).await?;
                 Ok::<(), Error>(())
             };
