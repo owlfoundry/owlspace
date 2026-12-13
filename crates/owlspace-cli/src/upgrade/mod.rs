@@ -66,6 +66,8 @@ pub(super) struct Upgrade {
     self_check: bool,
     #[arg(long, hide = true, conflicts_with_all = ["helper", "check", "source", "base_url", "force", "automatic"])]
     post_check: bool,
+    #[arg(long, hide = true, conflicts_with_all = ["helper", "check", "source", "base_url", "force", "self_check", "post_check", "automatic"])]
+    post_sync: bool,
     #[arg(long, hide = true, requires = "state_root", conflicts_with_all = ["helper", "check", "source", "base_url", "force"])]
     automatic: Option<Uuid>,
     #[arg(long, hide = true)]
@@ -150,6 +152,7 @@ impl Upgrade {
             || self.check
             || self.self_check
             || self.post_check
+            || self.post_sync
             || self.automatic.is_some())
     }
 }
@@ -181,6 +184,12 @@ pub(super) async fn run_helper(command_line: Vec<OsString>, json_output: bool) -
 }
 
 pub(super) async fn run(args: Upgrade, context: &Context<'_>) -> Result {
+    if args.post_sync {
+        let home = args
+            .state_root
+            .map_or_else(StateHome::discover_read_only, StateHome::read_only)?;
+        return crate::integrate::sync_all_profiles(&home);
+    }
     if args.self_check || args.post_check {
         let home = args
             .state_root
@@ -887,13 +896,32 @@ async fn verify_after_swap(
             return Err(interrupted());
         }
     }
-    post_upgrade_skill_sync(home);
+    // The updater still runs the previous image. Only the promoted binary has
+    // the newly embedded Skill, and a failed local refresh cannot fail verification.
+    match run_verify(&tx.executable, &["upgrade", "--post-sync", "--json"], home).await {
+        Ok(bytes) => {
+            if let Ok(report) = serde_json::from_slice::<serde_json::Value>(&bytes) {
+                if report["data"]["skill_drifted"] == true {
+                    eprintln!(
+                        "Preserved modified integration assets (skill_drifted); inspect owlspace status."
+                    );
+                }
+                if report["data"]["warnings"]
+                    .as_u64()
+                    .is_some_and(|count| count != 0)
+                {
+                    eprintln!(
+                        "Could not sync some integration assets; inspect owlspace status for details."
+                    );
+                }
+            }
+        }
+        Err(_) => eprintln!(
+            "Post-upgrade integration sync did not complete; use owlspace status or integrate sync."
+        ),
+    }
     Ok(())
 }
-
-// #43 owns refreshing tracked managed assets and reporting drift. This hook
-// is called only after local migration and compatible IPC verification.
-fn post_upgrade_skill_sync(_home: &StateHome) {}
 
 #[cfg(test)]
 mod tests;

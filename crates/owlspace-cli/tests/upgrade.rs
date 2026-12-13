@@ -96,6 +96,14 @@ fn install_downgraded_binary(install: &Path) -> Vec<u8> {
     for i in replacements {
         previous[i..i + 9].copy_from_slice(b"0.0.0-aaa");
     }
+    let skill = include_bytes!("../skills/owlspace/SKILL.md");
+    let offset = previous
+        .windows(skill.len())
+        .position(|bytes| bytes == skill)
+        .unwrap();
+    // Give the running updater different embedded guidance from its replacement.
+    // Updating with the previous image would install the wrong bytes.
+    previous[offset..offset + skill.len()].fill(b'X');
     fs::File::create(install)
         .unwrap()
         .write_all(&previous)
@@ -112,12 +120,109 @@ fn install_downgraded_binary(install: &Path) -> Vec<u8> {
     candidate
 }
 
+#[cfg(unix)]
+fn seed_integration_drift(state: &Path) -> (std::path::PathBuf, std::path::PathBuf) {
+    use owlspace_cli::state::{CredentialIdentity, Secret, integrations::IntegrationSelection};
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+    use uuid::Uuid;
+
+    let home = StateHome::open(state.to_owned()).unwrap();
+    let alias = "upgrade-fixture".parse().unwrap();
+    let profile_dir = state.join("profiles/upgrade-fixture");
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&profile_dir)
+        .unwrap();
+    let [org, machine, installation, workspace, agent] =
+        std::array::from_fn::<_, 5, _>(|_| Uuid::new_v4());
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(profile_dir.join("profile.toml"))
+        .unwrap();
+    writeln!(
+        file,
+        r#"schema_version = 1
+origin = "https://example.com/"
+organization_id = "{org}"
+machine_id = "{machine}"
+installation_id = "{installation}"
+kind = "local_daemon"
+name = "Upgrade fixture"
+credential_backend = "file""#
+    )
+    .unwrap();
+    let profile = home.profile(&alias).unwrap();
+    let identity = profile.profile().unwrap();
+    profile
+        .credentials_for(&identity)
+        .put(
+            CredentialIdentity::Machine,
+            Secret::new("owls_machine_upgrade_fixture".into()),
+        )
+        .unwrap();
+    let selection = IntegrationSelection {
+        harness: "claude".into(),
+        channel: "headless-stream".into(),
+        exec: None,
+    };
+    profile
+        .integration(&alias, installation, workspace, agent)
+        .install(Some(&selection))
+        .unwrap();
+    let target = profile_dir
+        .join("integrations")
+        .join(workspace.to_string())
+        .join(agent.to_string());
+    let skill = target.join("skills/owlspace/SKILL.md");
+    let hook = target.join("hooks/delivery-input.sh");
+    let manifest = target.join("integrate.json");
+    let old_skill = b"Previous release skill";
+    let mut doc: Value = serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
+    doc["files"]["skills/owlspace/SKILL.md"] = json!(hex::encode(Sha256::digest(old_skill)));
+    fs::write(manifest, serde_json::to_vec(&doc).unwrap()).unwrap();
+    fs::write(&skill, old_skill).unwrap();
+    fs::write(&hook, "operator edited hook").unwrap();
+    (skill, hook)
+}
+
+#[cfg(unix)]
+fn verify_integration_after_upgrade(
+    install: &Path,
+    state: &Path,
+    assets: &(std::path::PathBuf, std::path::PathBuf),
+) {
+    assert_eq!(
+        fs::read(&assets.0).unwrap(),
+        include_bytes!("../skills/owlspace/SKILL.md")
+    );
+    assert_eq!(fs::read(&assets.1).unwrap(), b"operator edited hook");
+    for (command, exit) in [("status", 0), ("doctor", 3)] {
+        let output = Command::new(install)
+            .args([command, "--json", "--profile", "upgrade-fixture"])
+            .env("OWLSPACE_HOME", state)
+            .output()
+            .unwrap();
+        assert_eq!(
+            output.status.code(),
+            Some(exit),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["data"]["integrations"]["skill_drifted"], true);
+    }
+}
+
 #[tokio::test]
 async fn manual_upgrade_replaces_executable_and_verifies_real_candidate_with_fixture_server() {
     let scratch = tempfile::tempdir().unwrap();
     let base = scratch.path().canonicalize().unwrap();
     let install = base.join(EXE);
     let state = base.join("state");
+    #[cfg(unix)]
+    let assets = seed_integration_drift(&state);
     let archive = compress(Path::new(BUILT));
     let version = Version::parse(env!("CARGO_PKG_VERSION")).unwrap();
     assert_eq!(version.to_string(), "0.0.0-dev");
@@ -191,6 +296,8 @@ async fn manual_upgrade_replaces_executable_and_verifies_real_candidate_with_fix
     assert_eq!(report["data"]["state"], "upgraded");
     assert_eq!(report["data"]["service_restarted"], false);
     assert_eq!(fs::read(&install).unwrap(), candidate);
+    #[cfg(unix)]
+    verify_integration_after_upgrade(&install, &state, &assets);
     let home = StateHome::read_only(state).unwrap();
     let journal = home.upgrade().unwrap().unwrap();
     assert_eq!(journal.version, Some(version));

@@ -37,6 +37,43 @@ async fn offer(socket: &mut ClientSocket) -> Value {
 }
 
 #[tokio::test]
+async fn unanchored_schedule_wakeup_carries_its_run_id() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let f = fixture(url.clone(), pool).await;
+    let browser = owner(&f).await;
+    let (machine, token) = enroll(&f, &browser).await;
+    let (agent, _, _) = register(&f, &browser, machine).await;
+    let gateway = GatewayPair::start(url).await;
+    let (mut socket, _) = gateway.machine(&f, &token).await;
+    Schedules::new(&f.auth)
+        .create(
+            f.scope,
+            human(f.owner),
+            &ScheduleFields {
+                timing: Timing::Once {
+                    once_at: OffsetDateTime::now_utc() - Duration::seconds(1),
+                },
+                ..definition([agent])
+            },
+            "unanchored once",
+        )
+        .await
+        .unwrap();
+    gateway.jobs.run_due_jobs(None).await.unwrap();
+    let wake = offer(&mut socket).await;
+    let run: Uuid = sqlx::query_scalar("SELECT schedule_run_id FROM deliveries WHERE id=$1")
+        .bind(uid(&wake["delivery_id"]))
+        .fetch_one(&f.pool)
+        .await
+        .unwrap();
+    assert_eq!(wake["automation_run_id"], json!(run));
+    assert!(wake.get("card_id").is_none());
+    assert!(wake.get("board_id").is_none());
+}
+
+#[tokio::test]
 #[expect(
     clippy::too_many_lines,
     reason = "verify one pinned run from Gateway offer through HTTP and Inbox"
@@ -127,6 +164,8 @@ async fn gateway_automation_once_survives_refusal_and_supports_http_recovery_and
     assert_eq!(claim["input"]["schedule_id"], json!(schedule.id));
     assert_eq!(claim["input"]["anchor"]["card_id"], json!(card.id));
     let run = uid(&claim["input"]["schedule_run_id"]);
+    assert_eq!(first["automation_run_id"], json!(run));
+    assert_eq!(again["automation_run_id"], json!(run));
     assert_eq!(claim["input"]["anchor"]["board_id"], json!(destination));
     let base = root(&f, BROWSER);
     let read = Credential::Browser(&browser);
@@ -734,6 +773,7 @@ async fn trigger_http_notify_and_route_and_grant_supersession() {
     );
     let claim = api.claim(binding, S::OK).await;
     let run = uid(&claim["input"]["trigger_run_id"]);
+    assert_eq!(wake["automation_run_id"], json!(run));
     assert_eq!(claim["input"]["kind"], "automation");
     let notified = expect(json_request(&gateway.app, Credential::Bearer(&credential), Method::POST,
         &format!("{}/notify", root(&f, MACHINE)),

@@ -2,6 +2,7 @@
 
 mod credentials;
 mod enrollment;
+pub mod integrations;
 mod ledger;
 mod profiles;
 mod runtime;
@@ -31,6 +32,9 @@ pub use enrollment::EnrollmentOptions;
 pub use ledger::{
     Attempt, AttemptKey, DeliveryLedger, InvocationIntent, PendingOutcome, RoutePin, ThreadKey,
     ThreadMap,
+};
+pub(crate) use ledger::{
+    AttemptPlan, CurrentThread, Evidence, InvocationRef, ScopeKey, ThreadScope,
 };
 pub use profiles::LocalProject;
 pub use runtime::{
@@ -99,6 +103,8 @@ pub enum StateError {
     ProjectReportCommitted,
     #[error("delivery attempt does not match its durable fence")]
     AttemptMismatch,
+    #[error("the profile has reached its unresolved delivery ledger limit")]
+    DeliveryLedgerFull,
     #[error(transparent)]
     Client(#[from] ClientError),
 }

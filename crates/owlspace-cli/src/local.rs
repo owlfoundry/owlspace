@@ -338,12 +338,11 @@ pub(super) async fn diagnose(context: &mut Context<'_>, doctor: bool, probe: boo
     let home = StateHome::discover_read_only()?;
     let daemon = daemon_command::status(&home).await?;
     let upgrade = crate::upgrade::status(&home)?;
-    let running = daemon["state"] == "running";
     if context.options.profile.is_none()
         && home.profiles()?.is_empty()
         && home.config()?.active_profile.is_none()
     {
-        let data = json!({"daemon": daemon, "upgrade": upgrade, "profile": observation("missing", "profile_missing", Some("Enroll a Machine profile."))});
+        let data = json!({"daemon": daemon, "upgrade": upgrade, "integrations": home.integration_health(None), "profile": observation("missing", "profile_missing", Some("Enroll a Machine profile."))});
         return if doctor {
             Err(
                 Failure::new(3, "profile_missing", "No enrolled profile found.")
@@ -367,7 +366,7 @@ pub(super) async fn diagnose(context: &mut Context<'_>, doctor: bool, probe: boo
             .iter()
             .find(|entry| entry["alias"] == profile.alias.as_str())
     });
-    let carrier = if running {
+    let carrier = if daemon["state"] == "running" {
         live.map_or_else(|| json!("inactive"), |entry| entry["condition"].clone())
     } else {
         json!("not_running")
@@ -377,6 +376,7 @@ pub(super) async fn diagnose(context: &mut Context<'_>, doctor: bool, probe: boo
         "installation": {"version": env!("CARGO_PKG_VERSION"), "executable": std::env::current_exe().ok()},
         "daemon": daemon,
         "upgrade": upgrade,
+        "integrations": home.integration_health(Some(&profile.alias)),
         "profile": profile.identity,
         "credential": {"backend": credentials.backend(), "available": credential.is_ok(), "observation": if credential.is_ok() {
             observation("available", "credential_found", None)
@@ -413,7 +413,7 @@ pub(super) async fn diagnose(context: &mut Context<'_>, doctor: bool, probe: boo
         if let Err(error) = credential {
             return Err(error.with_data(data));
         }
-        if !running {
+        if daemon["state"] != "running" {
             return Err(Failure::new(
                 3,
                 "daemon_unavailable",

@@ -22,6 +22,10 @@ Start with `owlspace --help` for installed syntax or `owlspace doctor` to find t
 | `owlspace project add <directory>` / `owlspace project remove <directory>`         | Register or remove a manual entry as Machine Owner by path. Removal leaves local files in place.                                                                                                                                                                     |
 | `owlspace auth exchange`                                                           | Redeem a human-issued [Scoped PAT exchange code](../09-http-ws-cli-and-mcp-contracts.md#cli) from the hidden prompt or stdin.                                                                                                                                        |
 
+## Read delivery input as an Agent
+
+Use `owlspace --profile <name> --workspace <id> --agent <id> delivery input --delivery <id> --attempt-generation <n> --claim-generation <uuid> --carrier-epoch <n>` to read the first page under a live claim. Use `--cursor <n>` to read the next page with the same claim fence. Core determines the page size and verifies the registered Agent credential and all three fence values. The scoped Agent store is the default credential source.
+
 ## Select a scope
 
 `--profile` selects a local alias and `--workspace` selects an immutable Workspace ID or an exact name unique within that profile. Use `--board <id>` when selecting a Board route and an explicit Channel ID when targeting a Channel or DM. Show the resolved scope before a write. Non-interactive writes require explicit applicable scope; interactive reads can use a sole match and interactive writes prompt on ambiguity. Machine and Agent actions and explicit human API operations use distinct [credentials](../09-http-ws-cli-and-mcp-contracts.md#cli). `--version` identifies the local binary.

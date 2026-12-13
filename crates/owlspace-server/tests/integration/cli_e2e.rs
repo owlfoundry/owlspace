@@ -332,6 +332,7 @@ async fn pg17_cli_business_commands_and_gateway() {
         )
         .unwrap();
     let (agent, agent_token) = register_agent(&fixture, &owner, machine_id).await;
+    integrate_commands(&cli, agent, &agent_token, &machine_token, &pat_token).await;
     runtime_config_commands(&cli, agent).await;
     let agent_client = deployment.workspace_agent(
         fixture.scope.organization_id,
@@ -1391,6 +1392,13 @@ async fn gateway_and_delivery(
     };
     assert_eq!(offer.delivery_id, delivery);
     assert_eq!(offer.target_agent_id, agent);
+    assert_eq!(offer.automation_run_id, None);
+    assert!(
+        serde_json::to_value(&offer)
+            .unwrap()
+            .get("automation_run_id")
+            .is_none()
+    );
     socket
         .send(&MachineWsFrame::Receipt {
             delivery_id: delivery,
@@ -1409,9 +1417,30 @@ async fn gateway_and_delivery(
         )
         .await
         .unwrap();
-    let DeliveryClaim::Held { lease, .. } = claim else {
+    let DeliveryClaim::Held { lease, input, .. } = claim else {
         panic!("Agent should own the delivery")
     };
+    let mut read = [
+        "delivery",
+        "input",
+        "--agent",
+        &agent_id,
+        "--delivery",
+        &delivery.to_string(),
+        "--attempt-generation",
+        &offer.attempt_generation.to_string(),
+        "--claim-generation",
+        &lease.claim_generation.to_string(),
+        "--carrier-epoch",
+        &epoch.to_string(),
+    ];
+    assert_eq!(
+        cli.scoped(&read, None, 0).await["data"],
+        serde_json::to_value(input).unwrap()
+    );
+    let wrong = Uuid::new_v4().to_string();
+    read[9] = &wrong;
+    cli.scoped(&read, None, 1).await;
     let completion = agent_client
         .fail_delivery(
             delivery,
@@ -1499,6 +1528,94 @@ async fn gateway_and_delivery(
         )
         .await;
     assert_eq!(claimed["data"]["card"]["category"], "active");
+}
+
+async fn integrate_commands(cli: &Cli, agent: Uuid, secret: &str, machine: &str, pat: &str) {
+    let profile = cli.home.join("profiles").join(ALIAS);
+    let root = profile.join("integrations");
+    let alias = agent.to_string();
+    let mut connect = [
+        "integrate",
+        "connect",
+        "--agent",
+        &alias,
+        "--harness",
+        "exec",
+        "--channel",
+        "exec",
+        "--exec-bin",
+        "local-adapter",
+        "--yes",
+        "--agent-secret-stdin",
+    ];
+    for command in ["diff", "doctor"] {
+        let before = cli
+            .scoped(&["integrate", command, "--agent", &alias], None, 3)
+            .await;
+        assert_eq!(before["reason_codes"][0], "integration_missing");
+    }
+    cli.scoped(
+        &["integrate", "uninstall", "--dry-run", "--agent", &alias],
+        None,
+        3,
+    )
+    .await;
+    assert!(
+        !root.exists(),
+        "read-only commands created integration state"
+    );
+    let mut preview = connect.to_vec();
+    preview.push("--dry-run");
+    let result = cli.scoped(&preview, None, 0).await;
+    assert_eq!(result["scope"]["agent_id"], alias);
+    assert_eq!(result["data"]["channel"], "exec");
+    assert!(!root.exists(), "connect dry-run created integration state");
+    let unknown = Uuid::new_v4().to_string();
+    connect[3] = &unknown;
+    let unregistered = cli.scoped(&connect, Some(secret), 3).await;
+    assert_eq!(unregistered["reason_codes"][0], "agent_not_registered");
+    connect[3] = &alias;
+    for invalid in ["owls_agent_invalid", machine, pat] {
+        let refused = cli.scoped(&connect, Some(invalid), 1).await;
+        assert_eq!(refused["reason_codes"][0], "authorization_failed");
+    }
+    assert!(!root.exists());
+    assert_eq!(
+        fs::read_dir(profile.join("credentials")).unwrap().count(),
+        2
+    );
+    let result = cli.scoped(&connect, Some(secret), 0).await;
+    assert_eq!(result["data"]["assets"]["configured"], true);
+    assert_eq!(cli.stored_secret("owls_agent_"), secret);
+    assert_eq!(cli.stored_secret("owls_machine_"), machine);
+    assert_eq!(cli.stored_secret("owls_pat_"), pat);
+    let target = root.join(cli.workspace.to_string()).join(&alias);
+    let manifest: Value =
+        serde_json::from_slice(&fs::read(target.join("integrate.json")).unwrap()).unwrap();
+    assert_eq!(manifest["schema_version"], 1);
+    assert_eq!(manifest["selection"]["exec"]["executable"], "local-adapter");
+    let hook = if cfg!(windows) {
+        "hooks/delivery-input.ps1"
+    } else {
+        "hooks/delivery-input.sh"
+    };
+    let script = fs::read_to_string(target.join(hook)).unwrap();
+    assert!(script.contains(&format!(
+        "--profile {ALIAS} --workspace {} --agent {agent}",
+        cli.workspace
+    )));
+    assert!(!script.contains(secret));
+    let skill = target.join("skills/owlspace/SKILL.md");
+    assert!(
+        fs::read_to_string(&skill)
+            .unwrap()
+            .contains("Blocking Gate")
+    );
+    fs::write(&skill, "operator edits").unwrap();
+    for (command, exit) in [("status", 0), ("doctor", 3)] {
+        let result = cli.run(&["--profile", ALIAS, command], None, exit).await;
+        assert_eq!(result["data"]["integrations"]["skill_drifted"], true);
+    }
 }
 
 async fn identity_isolation(

@@ -242,12 +242,23 @@ impl Context<'_> {
     }
 
     pub fn channel(&mut self) -> Result<Uuid> {
-        let channel = self.options.channel.ok_or_else(|| {
-            Failure::input(
-                "channel_required",
-                "This command requires an explicit --channel UUID.",
-            )
-        })?;
+        let channel = self
+            .options
+            .channel
+            .as_deref()
+            .ok_or_else(|| {
+                Failure::input(
+                    "channel_required",
+                    "This command requires an explicit --channel UUID.",
+                )
+            })?
+            .parse()
+            .map_err(|_| {
+                Failure::input(
+                    "invalid_channel",
+                    "--channel must be a Channel or DM UUID for this command.",
+                )
+            })?;
         self.scope.channel_id = Some(channel);
         Ok(channel)
     }

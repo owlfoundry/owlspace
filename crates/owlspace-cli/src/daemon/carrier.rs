@@ -1,20 +1,12 @@
-use std::{
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
-    time::Duration,
-};
+use std::time::Duration;
 
 use owlspace_client::{ClientError, MachineClient, MachineWsEvent, MachineWsStream};
-use owlspace_types::ws::{GatewayMachineFrame, MachineWsFrame, WakeupOffer, WakeupRefusalReason};
+use owlspace_types::ws::{GatewayMachineFrame, MachineWsFrame, WakeupOffer};
 use tokio::{
-    sync::watch,
+    sync::{mpsc, oneshot, watch},
     time::{self, Instant},
 };
 use uuid::Uuid;
-
-use crate::state::{AttemptKey, ProfileState};
 
 use super::profile::{Applied, Refresh};
 
@@ -30,8 +22,19 @@ pub(super) struct Carrier {
     pub refresh: watch::Sender<Refresh>,
     pub applied: watch::Receiver<Applied>,
     pub revoked: watch::Sender<bool>,
-    pub draining: Arc<AtomicBool>,
-    pub state: ProfileState,
+    pub offers: mpsc::Sender<Offer>,
+}
+
+pub(super) struct Offer {
+    pub envelope: Box<WakeupOffer>,
+    pub epoch: i64,
+    // Replies can only reach the connection on which this offer arrived.
+    pub reply: mpsc::Sender<Reply>,
+}
+
+pub(super) struct Reply {
+    pub frame: MachineWsFrame,
+    pub written: Option<oneshot::Sender<bool>>,
 }
 
 pub(super) fn unauthorized(error: &ClientError) -> bool {
@@ -77,6 +80,7 @@ impl Carrier {
         status: &watch::Sender<Option<i64>>,
     ) {
         let mut pending = None::<i64>;
+        let (reply, mut receipts) = mpsc::channel(32);
         // Read again after the carrier responds to its local keepalive. The Worker
         // can answer while ws_open is pending; Core schedules a durable invalidation
         // on ws_open if it observed a newer version in that interval.
@@ -132,10 +136,21 @@ impl Carrier {
                         }
                     }
                     Ok(Some(MachineWsEvent::Frame(GatewayMachineFrame::Wakeup(offer)))) => {
-                        if let Some(frame) = self.wakeup(workspace, &offer)
-                            && !send(stream, &frame).await { break; }
+                        if offer.workspace_id != workspace || offer.machine_id != self.machine_id || offer.attempt_generation <= 0 {
+                            continue;
+                        }
+                        // If admission is backlogged, reconnect without asserting non-acceptance:
+                        // only the ledger owner can know whether this attempt has a receipt.
+                        if self.offers.try_send(Offer { envelope: offer, epoch, reply: reply.clone() }).is_err() { break; }
                     }
                     _ => break,
+                },
+                frame = receipts.recv() => {
+                    if let Some(Reply { frame, written }) = frame {
+                        let sent = send(stream, &frame).await;
+                        if let Some(written) = written { let _ = written.send(sent); }
+                        if !sent { break; }
+                    }
                 },
                 result = self.applied.changed() => if result.is_err() { break; },
                 _ = heartbeat.tick() => {
@@ -146,43 +161,6 @@ impl Carrier {
                 }
             }
         }
-    }
-
-    fn wakeup(&self, workspace: Uuid, offer: &WakeupOffer) -> Option<MachineWsFrame> {
-        if offer.workspace_id != workspace
-            || offer.machine_id != self.machine_id
-            || offer.attempt_generation <= 0
-        {
-            return None;
-        }
-        // An unreadable ledger cannot prove a refusal. Never overwrite a committed receipt.
-        let ledger = self.state.ledger().ok()?;
-        let key = AttemptKey {
-            workspace_id: workspace,
-            delivery_id: offer.delivery_id,
-            attempt_generation: offer.attempt_generation,
-        };
-        let found = ledger.attempt(key);
-        if found.is_some_and(|attempt| attempt.agent_id != offer.target_agent_id) {
-            return None;
-        }
-        if found.is_some() {
-            return Some(MachineWsFrame::Receipt {
-                delivery_id: key.delivery_id,
-                attempt_generation: key.attempt_generation,
-            });
-        }
-        Some(MachineWsFrame::NotAccepted {
-            delivery_id: key.delivery_id,
-            attempt_generation: key.attempt_generation,
-            reason: if self.draining.load(Ordering::Acquire) {
-                WakeupRefusalReason::Draining
-            } else {
-                WakeupRefusalReason::Incompatible
-            },
-            blocker_delivery_id: None,
-            blocker_claim_generation: None,
-        })
     }
 }
 

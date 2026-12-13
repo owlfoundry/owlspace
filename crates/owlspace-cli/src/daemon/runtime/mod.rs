@@ -1,0 +1,92 @@
+use std::{io, path::PathBuf};
+
+use owlspace_types::dispatch::DeliveryOutcome;
+use serde::Serialize;
+
+use crate::state::InvocationRef;
+use tokio::sync::{mpsc, oneshot};
+use uuid::Uuid;
+
+mod exec;
+mod process;
+pub(super) use exec::Exec;
+
+#[derive(Clone, Serialize)]
+pub(super) struct TurnInput {
+    pub input_id: Uuid,
+    pub delivery_id: Uuid,
+    pub attempt_generation: i64,
+    pub claim_generation: Uuid,
+    pub carrier_epoch: i64,
+    pub run_fence: Option<Uuid>,
+    pub resume_thread: Option<String>,
+    pub tool: Vec<String>,
+    pub input: serde_json::Value,
+}
+
+pub(super) struct PinnedTurn {
+    pub invocation: InvocationRef,
+    pub cwd: PathBuf,
+    pub runtime_identity: String,
+    pub input: TurnInput,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum SteerResult {
+    Incorporated(Uuid),
+    NotIncorporatedNoLateArrival,
+    Unknown,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum StopEvidence {
+    NotStarted,
+    Quiescent,
+    Unknown,
+}
+
+#[derive(Debug)]
+pub(super) enum TurnOutcome {
+    ExplicitResult {
+        outcome: DeliveryOutcome,
+        summary: Option<String>,
+    },
+    Interrupted,
+    Intervention {
+        reason: String,
+    },
+    Uncertain,
+}
+
+#[derive(Debug)]
+pub(super) enum Event {
+    Running {
+        steer: bool,
+        confirmed_input: Option<Uuid>,
+    },
+    Adopted {
+        native_thread_id: String,
+    },
+    Finished {
+        outcome: TurnOutcome,
+        stop: StopEvidence,
+    },
+}
+
+pub(super) enum Command {
+    Steer(TurnInput, oneshot::Sender<SteerResult>),
+    Stop,
+}
+
+pub(super) struct ActiveInvocation {
+    pub invocation: InvocationRef,
+    pub commands: mpsc::Sender<Command>,
+    pub events: mpsc::Receiver<Event>,
+}
+
+pub(super) trait RuntimeAdapter {
+    /// Return the identity of the available, locally configured runtime.
+    fn probe(&self) -> Option<String>;
+    fn start(&self, turn: PinnedTurn) -> io::Result<ActiveInvocation>;
+    fn reconcile(&self, invocation: &InvocationRef, input_id: Uuid) -> SteerResult;
+}

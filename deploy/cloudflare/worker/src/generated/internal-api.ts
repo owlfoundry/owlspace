@@ -220,6 +220,8 @@ export interface components {
             /** Format: int64 */
             attempt_generation: number;
             /** Format: uuid */
+            automation_run_id?: string | null;
+            /** Format: uuid */
             board_id?: string | null;
             /** Format: uuid */
             card_id?: string | null;

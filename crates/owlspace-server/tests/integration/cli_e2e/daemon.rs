@@ -7,6 +7,8 @@ use tokio::time;
 
 use super::*;
 
+mod delivery;
+
 const WAIT: Duration = Duration::from_secs(12);
 
 async fn eventually<T>(mut probe: impl AsyncFnMut() -> Option<T>) -> T {

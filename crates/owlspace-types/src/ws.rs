@@ -124,6 +124,8 @@ pub struct WakeupOffer {
     pub channel_id: Option<Uuid>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub thread_epoch: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub automation_run_id: Option<Uuid>,
     pub route: WakeupRoute,
 }
 
