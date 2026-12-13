@@ -10,7 +10,7 @@ use owlspace_server::{
     kanban::{Card, CardAction, CommentContent, CommentEdit, CommentTarget, links::CardLinkScope},
 };
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
-use tokio::sync::Notify;
+use tokio::sync::{Notify, Semaphore};
 use tower::ServiceExt as _;
 
 use super::*;
@@ -312,7 +312,7 @@ async fn falls_back_for_missing_carriers_but_denial_pauses_the_schedule() {
 struct Executor {
     handled: BTreeSet<Uuid>,
     offline: Uuid,
-    blocked: Option<(Arc<Notify>, Arc<Notify>)>,
+    blocked: Option<(Arc<Semaphore>, Arc<Notify>)>,
 }
 
 impl ManagedAgentExecutor for Executor {
@@ -324,7 +324,7 @@ impl ManagedAgentExecutor for Executor {
         Box::pin(async move {
             if target.machine_id == self.offline {
                 if let Some((entered, release)) = &self.blocked {
-                    entered.notify_one();
+                    entered.add_permits(1);
                     release.notified().await;
                 }
                 Availability::Unavailable(UnavailableReason::Offline)
@@ -355,7 +355,7 @@ async fn managed_probe_leaves_locks_free_and_stale_revision_cannot_reserve() {
         .create(f.scope, caller, &fields, "managed")
         .await
         .unwrap();
-    let (entered, release) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+    let (entered, release) = (Arc::new(Semaphore::new(0)), Arc::new(Notify::new()));
     let offline_machine = machine(&f, &offline).await;
     let online_machine = machine(&f, &online).await;
     let mut executor = Executor {
@@ -365,9 +365,11 @@ async fn managed_probe_leaves_locks_free_and_stale_revision_cannot_reserve() {
     };
     let jobs = core(&url, Some(executor.clone())).await.jobs.unwrap();
     let pass = tokio::spawn(async move { jobs.run_due_jobs(None).await.unwrap() });
-    tokio::time::timeout(std::time::Duration::from_secs(3), entered.notified())
+    tokio::time::timeout(std::time::Duration::from_secs(3), entered.acquire())
         .await
-        .unwrap();
+        .unwrap()
+        .unwrap()
+        .forget();
     tokio::time::timeout(std::time::Duration::from_secs(3), async {
         f.board("Same-Workspace mutation").await;
         schedules
@@ -906,10 +908,11 @@ async fn availability_timeout_preserves_occurrences_and_does_not_fall_back() {
     let candidates = [first.agent_id, second.agent_id];
     let first_machine = machine(&f, &first).await;
     let second_machine = machine(&f, &second).await;
+    let entered = Arc::new(Semaphore::new(0));
     let mut executor = Executor {
         handled: BTreeSet::from([first_machine, second_machine]),
         offline: first_machine,
-        blocked: Some((Arc::new(Notify::new()), Arc::new(Notify::new()))),
+        blocked: Some((entered.clone(), Arc::new(Notify::new()))),
     };
     let authorizer = human(f.owner);
     let schedule_fields = once(candidates);
@@ -936,7 +939,20 @@ async fn availability_timeout_preserves_occurrences_and_does_not_fall_back() {
         .await
         .unwrap();
     let jobs = core(&url, Some(executor.clone())).await.jobs.unwrap();
-    jobs.run_due_jobs(Some(1)).await.unwrap();
+    let (pass, ()) = tokio::join!(jobs.run_due_jobs(Some(1)), async {
+        // Advance only after both remote calls are blocked; keep database setup on real time.
+        use std::time::Duration;
+        use tokio::time;
+        time::timeout(Duration::from_secs(4), entered.acquire_many(2))
+            .await
+            .unwrap()
+            .unwrap()
+            .forget();
+        time::pause();
+        time::advance(Duration::from_secs(21)).await;
+        time::resume();
+    });
+    pass.unwrap();
     assert_eq!(
         count(
             &f,
@@ -1140,7 +1156,7 @@ async fn blocking_gate_from_dispatch_arms_a_new_trigger_selection() {
         .unwrap();
     let card = f.move_default(&card, Category::Ready).await;
     let changed = sqlx::query(
-        "UPDATE deliveries SET reserved_at=clock_timestamp() - interval '10 minutes'
+        "UPDATE deliveries SET reserved_at=clock_timestamp() - interval '16 minutes'
         WHERE card_id=$1 AND purpose='work' AND state='pending'",
     )
     .bind(card.id)

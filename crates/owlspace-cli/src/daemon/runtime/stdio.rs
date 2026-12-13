@@ -10,9 +10,8 @@ use tokio::{
 
 use super::{StopEvidence, process::Tree};
 
-pub(super) const WRITE: Duration = Duration::from_millis(500);
-pub(super) const START: Duration = Duration::from_secs(30);
-const DRAIN: Duration = Duration::from_secs(2);
+pub(super) const WRITE: Duration = Duration::from_secs(2);
+const DRAIN: Duration = Duration::from_secs(5);
 const MAX_INPUT: usize = 512 * 1024;
 const MAX_EVENT: usize = 4 * 1024 * 1024;
 

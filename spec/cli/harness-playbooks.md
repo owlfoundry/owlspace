@@ -60,7 +60,7 @@ Start `pi --mode rpc`. Confirm exact session ID and path after selecting or swit
 
 ## OpenClaw
 
-Use a daemon-started Gateway where the installed [Gateway protocol](https://docs.openclaw.ai/gateway/protocol) can pin the project, session, stable input ID, and exact run. Use scoped events and state queries to distinguish input receipt, incorporation, and settlement. Abort only the matching run and verify quiescence. A configured one-shot local `openclaw agent` command is a fallback before receipt when verified; it does not live-steer. Verify child activity and use the installed no-prompt policy. Do not send work through platform messaging channels.
+Use a daemon-started Gateway where the installed [Gateway protocol](https://docs.openclaw.ai/gateway/protocol) can pin the project, session, stable input ID, and exact run. Use scoped events and state queries to distinguish input receipt, incorporation, and settlement. Abort only the matching run and verify quiescence. A configured one-shot local `openclaw agent` command is a fallback before receipt when verified; it does not live-steer. Require an exact fenced delivery fetch within the adapter startup deadline, then wait for the matching terminal document without a runtime timer. Use the installed no-prompt policy. Do not send work through platform messaging channels.
 
 ## Generic and custom drivers
 

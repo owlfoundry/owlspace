@@ -97,7 +97,7 @@ impl OwlSpaceClient {
         let builder = Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .retry(reqwest::retry::never())
-            .connect_timeout(Duration::from_secs(15))
+            .connect_timeout(Duration::from_secs(20))
             .read_timeout(Duration::from_secs(60));
         let builder = if origin.scheme() == "http" {
             builder.no_proxy()

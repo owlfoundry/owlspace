@@ -11,19 +11,23 @@ use crate::{
 };
 
 use super::{
-    AttemptFence, Availability, DeliveryTransport, Dispatch, ExecutionTarget, ManagedClaim, Offer,
-    OfferRoute,
+    AttemptFence, Availability, DeliveryTransport, Dispatch, ExecutionTarget,
+    MANAGED_REQUEST_TIMEOUT, ManagedClaim, Offer, OfferRoute,
     lifecycle::Result,
     status,
     store::{self, Carrier, Delivery, Key},
 };
 
-const CLAIM_WINDOW: Duration = Duration::minutes(2);
-const MAX_PENDING_AGE: Duration = Duration::minutes(5);
-const ATTEMPT_LEASE: Duration = Duration::seconds(20);
+const CLAIM_WINDOW: Duration = Duration::minutes(5);
+pub(super) const MAX_PENDING_AGE: Duration = Duration::minutes(15);
+// Managed delivery can spend a full external timeout on each of availability and delivery.
+const ATTEMPT_LEASE: Duration = Duration::seconds(45);
 const RETRY_DELAY: Duration = Duration::seconds(5);
 const RECEIPT_RETRY: Duration = Duration::seconds(10);
-const EXTERNAL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+const _: () = assert!(
+    ATTEMPT_LEASE.is_positive()
+        && ATTEMPT_LEASE.unsigned_abs().as_secs() > 2 * MANAGED_REQUEST_TIMEOUT.as_secs()
+);
 const PARALLEL: usize = 16;
 const HOT_BATCH: u32 = 100;
 
@@ -312,7 +316,8 @@ async fn send_offer(
             agent_id: offer.target_agent_id,
         };
         let available =
-            tokio::time::timeout(EXTERNAL_TIMEOUT, executor.check_availability(target)).await;
+            tokio::time::timeout(MANAGED_REQUEST_TIMEOUT, executor.check_availability(target))
+                .await;
         if available == Ok(Availability::Available) {
             let claim = ManagedClaim {
                 dispatch: dispatch.clone(),
@@ -323,7 +328,9 @@ async fn send_offer(
                 },
                 target,
             };
-            match tokio::time::timeout(EXTERNAL_TIMEOUT, executor.deliver(offer, claim)).await {
+            match tokio::time::timeout(MANAGED_REQUEST_TIMEOUT, executor.deliver(offer, claim))
+                .await
+            {
                 Ok(DeliveryTransport::Delivered) => GatewayAttempt::Delivered,
                 Ok(DeliveryTransport::PermanentFailure) => GatewayAttempt::Permanent,
                 Ok(DeliveryTransport::Retry) | Err(_) => GatewayAttempt::Retry,

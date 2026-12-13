@@ -7,15 +7,15 @@ use uuid::Uuid;
 use crate::harnesses::{AcpDialect, ChannelSpec};
 
 use super::{
-    ActiveInvocation, Command, InvocationRef, PinnedTurn, RuntimeAdapter, SteerResult, TurnInput,
-    TurnOutcome,
+    ActiveInvocation, Command, FIRST_ACTIVITY_TIMEOUT, InvocationRef, PinnedTurn, RuntimeAdapter,
+    STEER_TIMEOUT, SteerResult, TurnInput, TurnOutcome,
     native::{Driver, Launch, STOP_GRACE, explicit, intervention, invalid, required_str},
     rpc::{InteractiveRequestDeclined, Rpc, result, server_request},
-    stdio::{START, Stdio},
+    setup_timeout,
+    stdio::Stdio,
 };
 
 const INTERACTIVE_DECLINED: &str = "acp_interactive_request_declined";
-const STEER_TIMEOUT: Duration = Duration::from_secs(2);
 
 pub(super) struct Acp(pub Launch);
 
@@ -147,7 +147,7 @@ async fn own(
 ) {
     let setup = tokio::select! {
         () = driver.stop() => None,
-        result = time::timeout(START, setup(&mut rpc, &turn, channel, model, effort)) => Some(result),
+        result = time::timeout(setup_timeout(turn.input.resume_thread.is_some()), setup(&mut rpc, &turn, channel, model, effort)) => Some(result),
     };
     let outcome = match setup {
         Some(Ok(Ok(session))) => {
@@ -198,7 +198,13 @@ impl PendingSteer {
         input: &TurnInput,
         reply: oneshot::Sender<SteerResult>,
     ) -> io::Result<Self> {
-        let deadline = time::Instant::now() + STEER_TIMEOUT;
+        // The subprocess fixture deliberately drops a steer acknowledgement.
+        let timeout = if cfg!(test) {
+            Duration::from_secs(2)
+        } else {
+            STEER_TIMEOUT
+        };
+        let deadline = time::Instant::now() + timeout;
         let params = json!({"sessionId":session,"turnId":turn_id,"inputId":input.input_id,"text":input.prompt()});
         match rpc.request("_a13n/steer", params).await {
             Ok(request_id) => Ok(Self {
@@ -257,7 +263,7 @@ async fn prompt(
     }
     let id = rpc.request("session/prompt", params).await?;
     let mut running = false;
-    let start_deadline = time::Instant::now() + START;
+    let start_deadline = time::Instant::now() + FIRST_ACTIVITY_TIMEOUT;
     let mut pending: Option<PendingSteer> = None;
     let outcome = async {
         loop {
@@ -379,7 +385,7 @@ mod tests {
                 .arg("acp-interactive-setup");
             let mut rpc = Rpc::new(Stdio::spawn(command).unwrap(), true);
             let error = time::timeout(
-                START,
+                Duration::from_secs(5),
                 call(&mut rpc, "initialize", json!({"protocolVersion":1})),
             )
             .await

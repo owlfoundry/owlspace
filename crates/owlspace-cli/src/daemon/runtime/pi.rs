@@ -2,7 +2,6 @@ use std::{
     fs::File,
     io::{self, BufRead, BufReader, Read},
     path::{Path, PathBuf},
-    time::Duration,
 };
 
 use serde::{Deserialize, Serialize};
@@ -15,9 +14,11 @@ use tokio::{
 use uuid::Uuid;
 
 use super::{
-    ActiveInvocation, Command, InvocationRef, PinnedTurn, RuntimeAdapter, SteerResult, TurnOutcome,
+    ActiveInvocation, Command, FIRST_ACTIVITY_TIMEOUT, InvocationRef, PinnedTurn, RuntimeAdapter,
+    STEER_TIMEOUT, SteerResult, TurnOutcome,
     native::{Driver, Launch, STOP_GRACE, explicit, intervention, invalid, required_str},
-    stdio::{START, Stdio},
+    setup_timeout,
+    stdio::Stdio,
 };
 
 pub(super) struct Pi(pub Launch);
@@ -178,7 +179,7 @@ async fn setup(io: &mut Stdio, turn: &PinnedTurn, effort: Option<String>) -> io:
 async fn own(mut io: Stdio, turn: PinnedTurn, mut driver: Driver, effort: Option<String>) {
     let setup = tokio::select! {
         () = driver.stop() => None,
-        result = time::timeout(START, setup(&mut io, &turn, effort)) => Some(result),
+        result = time::timeout(setup_timeout(turn.input.resume_thread.is_some()), setup(&mut io, &turn, effort)) => Some(result),
     };
     let outcome = match setup {
         Some(Ok(Ok(session))) => run(&mut io, &turn, &mut driver, &session)
@@ -244,6 +245,32 @@ impl Settlement {
         }
     }
 
+    async fn after_stop<T>(
+        mut self,
+        io: &mut T,
+        outcome: TurnOutcome,
+        running: bool,
+        abort: impl AsyncFnOnce(&mut T, &mut Self) -> io::Result<()>,
+        verify: impl AsyncFnOnce(&mut T, Self) -> io::Result<TurnOutcome>,
+    ) -> io::Result<TurnOutcome> {
+        let deadline = Instant::now() + STOP_GRACE;
+        let _ = time::timeout_at(deadline, abort(io, &mut self)).await;
+        if !matches!(outcome, TurnOutcome::Interrupted) {
+            return Ok(outcome);
+        }
+        match self.settled {
+            Some(Settled::Aborted) => Ok(TurnOutcome::Interrupted),
+            Some(Settled::Completed) if running && self.reason.is_some() => {
+                // An abort RPC can already have used the whole budget.
+                if Instant::now() >= deadline {
+                    return Ok(TurnOutcome::Uncertain);
+                }
+                time::timeout_at(deadline, verify(io, self)).await?
+            }
+            _ => Ok(TurnOutcome::Uncertain),
+        }
+    }
+
     async fn verify(
         self,
         io: &mut Stdio,
@@ -251,7 +278,7 @@ impl Settlement {
         driver: &Driver,
         session: &Session,
     ) -> io::Result<TurnOutcome> {
-        let state = time::timeout(STOP_GRACE, call(io, "get_state", json!({}))).await??;
+        let state = call(io, "get_state", json!({})).await?;
         if !idle(&state) || &reported_session(&state)? != session {
             return Ok(TurnOutcome::Uncertain);
         }
@@ -277,7 +304,7 @@ async fn run(
     let mut running = false;
     let mut pending = None::<Pending>;
     let mut settlement = Settlement::default();
-    let deadline = time::sleep(START);
+    let deadline = time::sleep(FIRST_ACTIVITY_TIMEOUT);
     tokio::pin!(deadline);
     let outcome = loop {
         let pending_until = pending.as_ref().map(|p| p.deadline);
@@ -291,7 +318,7 @@ async fn run(
                             let _ = reply.send(SteerResult::Unknown);
                             break TurnOutcome::Uncertain;
                         }
-                        pending = Some(Pending { input_id:input.input_id, digest, reply, deadline: Instant::now() + Duration::from_secs(2) });
+                        pending = Some(Pending { input_id:input.input_id, digest, reply, deadline: Instant::now() + STEER_TIMEOUT });
                     } else { let _ = reply.send(SteerResult::NotIncorporatedNoLateArrival); }
                     continue;
                 }
@@ -330,21 +357,16 @@ async fn run(
         if running {
             settlement.observe(&frame);
             if settlement.settled.is_some() {
-                return settlement.verify(io, turn, driver, session).await;
+                return time::timeout(STOP_GRACE, settlement.verify(io, turn, driver, session))
+                    .await?;
             }
         }
     };
-    let _ = time::timeout(STOP_GRACE, abort(io, &mut settlement)).await;
-    if !matches!(outcome, TurnOutcome::Interrupted) {
-        return Ok(outcome);
-    }
-    match settlement.settled {
-        Some(Settled::Aborted) => Ok(TurnOutcome::Interrupted),
-        Some(Settled::Completed) if running && settlement.reason.is_some() => {
+    settlement
+        .after_stop(io, outcome, running, abort, async |io, settlement| {
             settlement.verify(io, turn, driver, session).await
-        }
-        _ => Ok(TurnOutcome::Uncertain),
-    }
+        })
+        .await
 }
 
 async fn abort(io: &mut Stdio, settlement: &mut Settlement) -> io::Result<()> {
@@ -366,8 +388,44 @@ async fn abort(io: &mut Stdio, settlement: &mut Settlement) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use std::{io, time::Duration};
+
     use serde_json::json;
+    use tokio::time::{self, Instant};
     use uuid::Uuid;
+
+    use super::{STOP_GRACE, Settlement, TurnOutcome};
+
+    #[tokio::test(start_paused = true)]
+    async fn natural_completion_during_abort_shares_the_budget_with_get_state() {
+        for (verify_delay, expired) in [(1, false), (4, true)] {
+            let started = Instant::now();
+            let result = Settlement::default().after_stop(
+                &mut (), TurnOutcome::Interrupted, true,
+                async |(), settlement| {
+                    settlement.observe(&json!({"type":"message_end","message":{"role":"assistant","stopReason":"stop"}}));
+                    settlement.observe(&json!({"type":"agent_settled","aborted":false}));
+                    // Natural completion arrives before the delayed abort acknowledgement.
+                    time::sleep(Duration::from_secs(8)).await;
+                    Ok(())
+                },
+                async |(), mut settlement| {
+                    time::sleep(Duration::from_secs(verify_delay)).await;
+                    Ok(settlement.reason.take().unwrap())
+                },
+            ).await;
+            if expired {
+                assert_eq!(result.unwrap_err().kind(), io::ErrorKind::TimedOut);
+                assert_eq!(started.elapsed(), STOP_GRACE);
+            } else {
+                assert!(matches!(
+                    result.unwrap(),
+                    TurnOutcome::ExplicitResult { .. }
+                ));
+                assert_eq!(started.elapsed(), Duration::from_secs(9));
+            }
+        }
+    }
 
     #[test]
     fn submit_ack_and_agent_end_are_not_message_incorporation() {

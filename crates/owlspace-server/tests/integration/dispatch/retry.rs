@@ -43,7 +43,7 @@ pub(super) async fn activities(app: &Router, auth: Credential<'_>, path: &str) -
 }
 
 async fn expire_pending(f: &Fixture, delivery: Uuid) {
-    sqlx::query("UPDATE deliveries SET reserved_at=clock_timestamp()-interval '6 minutes',retry_at=clock_timestamp()-interval '1 second' WHERE id=$1")
+    sqlx::query("UPDATE deliveries SET reserved_at=clock_timestamp()-interval '16 minutes',retry_at=clock_timestamp()-interval '1 second' WHERE id=$1")
         .bind(delivery).execute(&f.pool).await.unwrap();
 }
 
@@ -318,12 +318,18 @@ async fn channel_activity_uses_the_new_window_after_unparking() {
     .await;
     let delivery = latest(&f, room.id).await;
     // Seed the pending row left by unpark after the blocker outlived the original window.
-    sqlx::query("UPDATE deliveries SET reserved_at = statement_timestamp() - interval '6 minutes',
+    sqlx::query("UPDATE deliveries SET reserved_at = statement_timestamp() - interval '16 minutes',
         attempt_generation = 1, first_offered_at = NULL, updated_at = statement_timestamp() WHERE id = $1")
         .bind(delivery).execute(&f.pool).await.unwrap();
     let live = activities(&f.app, auth, &path).await;
     assert_eq!(live[0]["status"], "thinking");
     assert_eq!(live[0]["delivery_id"], json!(delivery));
+    sqlx::query("UPDATE deliveries SET updated_at = statement_timestamp() - interval '14 minutes' WHERE id = $1")
+        .bind(delivery).execute(&f.pool).await.unwrap();
+    assert_eq!(
+        activities(&f.app, auth, &path).await[0]["delivery_id"],
+        json!(delivery)
+    );
     sqlx::query("UPDATE deliveries SET updated_at = reserved_at WHERE id = $1")
         .bind(delivery)
         .execute(&f.pool)
@@ -449,7 +455,7 @@ async fn channel_failure_activity_tracks_message_sequence_and_only_latest_reserv
         activities(&f.app, auth, &path).await[0]["delivery_id"],
         json!(newer)
     );
-    sqlx::query("UPDATE deliveries SET retry_at=clock_timestamp()-interval '1 second',first_offered_at=clock_timestamp()-interval '10 minutes' WHERE id=$1").bind(newer).execute(&f.pool).await.unwrap();
+    sqlx::query("UPDATE deliveries SET retry_at=clock_timestamp()-interval '1 second',first_offered_at=clock_timestamp()-interval '16 minutes' WHERE id=$1").bind(newer).execute(&f.pool).await.unwrap();
     assert_eq!(activities(&f.app, auth, &path).await, json!([]));
     for state in ["succeeded", "superseded"] {
         sqlx::query(

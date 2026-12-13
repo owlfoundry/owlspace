@@ -31,7 +31,7 @@ impl RemoteMcp {
     ) -> Option<Value> {
         let client = OwlSpaceClient::new(&self.origin).ok()?;
         let expected = format!("{}/api/mcp", self.origin.trim_end_matches('/'));
-        let capabilities = time::timeout(Duration::from_secs(2), client.capabilities())
+        let capabilities = time::timeout(Duration::from_secs(10), client.capabilities())
             .await
             .ok()?
             .ok()?;
@@ -320,4 +320,4 @@ pub(super) fn required_str(value: &Value) -> io::Result<&str> {
         .ok_or_else(invalid)
 }
 
-pub(super) const STOP_GRACE: Duration = Duration::from_millis(600);
+pub(super) const STOP_GRACE: Duration = Duration::from_secs(10);

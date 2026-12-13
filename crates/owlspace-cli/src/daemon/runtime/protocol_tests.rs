@@ -15,6 +15,15 @@ use crate::{daemon::ipc::DeliveryInputFetched, harnesses};
 #[path = "../../../tests/fixtures/build.rs"]
 mod fixture;
 
+#[test]
+fn production_adapter_windows() {
+    assert_eq!(super::setup_timeout(false), Duration::from_secs(30));
+    assert_eq!(super::setup_timeout(true), Duration::from_secs(120));
+    assert_eq!(super::FIRST_ACTIVITY_TIMEOUT, Duration::from_secs(120));
+    assert_eq!(super::STEER_TIMEOUT, Duration::from_secs(15));
+    assert_eq!(super::native::STOP_GRACE, Duration::from_secs(10));
+}
+
 pub(super) fn fixture_bin() -> &'static Path {
     fixture::native(Path::new(concat!(
         env!("CARGO_MANIFEST_DIR"),

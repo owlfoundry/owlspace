@@ -318,7 +318,7 @@ fn version_probe_uses_a_writable_disposable_home_and_only_bounded_stdout() {
     );
     fs::write(&version, "max-stdout").unwrap();
     assert_eq!(discover(&state, &root, "codex")["version"], "9.8.7");
-    for invalid in ["stderr-only", "oversized", "timeout"] {
+    for invalid in ["stderr-only", "oversized"] {
         fs::remove_file(codex.with_extension("probe-home")).ok();
         fs::write(&version, invalid).unwrap();
         let found = discover(&state, &root, "codex");

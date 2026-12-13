@@ -680,6 +680,10 @@ async fn work_claim_recovers_card_context_and_settles_once_over_http() {
 
     jobs.run_due_jobs(None).await.unwrap();
     let offer = from_offer(&f, id).await;
+    let claim_window: i64 = sqlx::query_scalar(
+        "SELECT extract(epoch FROM (claim_by-first_offered_at))::bigint FROM deliveries WHERE id=$1",
+    ).bind(id).fetch_one(&f.pool).await.unwrap();
+    assert_eq!(claim_window, 300);
     let api = DeliveryHttp::new(
         &f,
         &built.router,
@@ -694,6 +698,12 @@ async fn work_claim_recovers_card_context_and_settles_once_over_http() {
     );
     let claim = api.claim(FIXTURE_BINDING_VERSION, S::OK).await;
     assert_eq!(claim["status"], "held");
+    let run_window = || {
+        sqlx::query_scalar::<_, i64>(
+        "SELECT extract(epoch FROM (lease_until-updated_at))::bigint FROM deliveries WHERE id=$1",
+    ).bind(id).fetch_one(&f.pool)
+    };
+    assert_eq!(run_window().await.unwrap(), 300);
     let _ = uid(&claim["run_fence"]);
     let input = &claim["input"];
     for (key, value) in [
@@ -727,7 +737,17 @@ async fn work_claim_recovers_card_context_and_settles_once_over_http() {
 
     let fence = api.fence(&recovery);
     let revision = expect(get(&card_path).await, S::OK).await["revision"].clone();
+    // A claimed delivery outlives its pre-claim deadlines as long as it renews.
+    sqlx::query(
+        "UPDATE deliveries SET reserved_at=reserved_at-interval '1 day',
+        first_offered_at=first_offered_at-interval '1 day' WHERE id=$1",
+    )
+    .bind(id)
+    .execute(&f.pool)
+    .await
+    .unwrap();
     let renewed = api.post("renew", fence.clone(), S::OK).await;
+    assert_eq!(run_window().await.unwrap(), 300);
     assert_eq!(renewed["run_fence"], claim["run_fence"]);
     assert_eq!(renewed["claim_generation"], claim["claim_generation"]);
     let deadline = |value: &Value| {
@@ -798,16 +818,16 @@ async fn work_claim_recovers_card_context_and_settles_once_over_http() {
         )
         .await;
     assert_eq!(observed["lease_until"], renewed["lease_until"]);
-    sqlx::query(
-        "UPDATE deliveries SET task_observed_at=clock_timestamp()-interval '3 minutes' WHERE id=$1",
-    )
-    .bind(id)
-    .execute(&f.pool)
-    .await
-    .unwrap();
-    let aged = expect(get(&card_path).await, S::OK).await;
-    assert_eq!(aged["task_status"]["status"], "unknown");
-    assert_eq!(aged["revision"], revision);
+    for (minutes, expected) in [(4, "running"), (6, "unknown")] {
+        sqlx::query("UPDATE deliveries SET task_observed_at=clock_timestamp()-$2::int*interval '1 minute' WHERE id=$1")
+            .bind(id).bind(minutes).execute(&f.pool).await.unwrap();
+        let projected = expect(get(&card_path).await, S::OK).await;
+        assert_eq!(projected["task_status"]["status"], expected);
+        assert_eq!(projected["revision"], revision);
+        api.post("report", fence.clone(), S::NO_CONTENT).await;
+        let (generation, _) = observation_row().await.unwrap();
+        assert_eq!(generation, previous.0 + if minutes == 4 { 1 } else { 2 });
+    }
     let dependency = &input["prerequisites"][0];
     assert_eq!(dependency["id"], json!(prerequisite.id));
     assert_eq!(

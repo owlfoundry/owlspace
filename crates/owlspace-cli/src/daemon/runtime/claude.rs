@@ -5,9 +5,10 @@ use tokio::time;
 use uuid::Uuid;
 
 use super::{
-    ActiveInvocation, InvocationRef, PinnedTurn, RuntimeAdapter, SteerResult, TurnOutcome,
+    ActiveInvocation, FIRST_ACTIVITY_TIMEOUT, InvocationRef, PinnedTurn, RuntimeAdapter,
+    SteerResult, TurnOutcome,
     native::{Driver, Launch, STOP_GRACE, explicit, intervention, invalid},
-    stdio::{START, Stdio},
+    stdio::Stdio,
 };
 
 pub(super) struct Claude(pub Launch);
@@ -129,7 +130,7 @@ async fn run(
     )
     .await?;
     let mut running = false;
-    let deadline = time::sleep(START);
+    let deadline = time::sleep(FIRST_ACTIVITY_TIMEOUT);
     tokio::pin!(deadline);
     let session_id = session.to_string();
     loop {

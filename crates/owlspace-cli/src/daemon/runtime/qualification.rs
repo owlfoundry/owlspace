@@ -71,7 +71,10 @@ impl Detected {
     }
 }
 
-async fn version(harness: &HarnessSpec, path: &Path) -> Option<String> {
+const VERSION_TIMEOUT: Duration = Duration::from_secs(10);
+const VERSION_KILL_WAIT: Duration = Duration::from_secs(3);
+
+async fn version(harness: &HarnessSpec, path: &Path, timeout: Duration) -> Option<String> {
     const MAX_STDOUT: usize = 16 * 1024;
     let temp = tempfile::tempdir().ok()?;
     let root = temp.path().canonicalize().ok()?;
@@ -113,7 +116,7 @@ async fn version(harness: &HarnessSpec, path: &Path) -> Option<String> {
         .kill_on_drop(true)
         .spawn()
         .ok()?;
-    let measured = time::timeout(Duration::from_secs(2), async {
+    let measured = time::timeout(timeout, async {
         let mut bytes = Vec::new();
         child
             .stdout
@@ -131,7 +134,7 @@ async fn version(harness: &HarnessSpec, path: &Path) -> Option<String> {
     let Ok(Some(bytes)) = measured else {
         // Wait for exit before removing the working directory, which Windows can lock.
         let _ = child.start_kill();
-        let _ = time::timeout(Duration::from_secs(1), child.wait()).await;
+        let _ = time::timeout(VERSION_KILL_WAIT, child.wait()).await;
         return None;
     };
     let raw = String::from_utf8(bytes).ok()?;
@@ -162,7 +165,7 @@ async fn inspect(harness: &'static HarnessSpec) -> Detected {
     let mut fingerprint = None;
     if let Some(path) = &entry
         && let Some(before) = BinaryFingerprint::read(path, String::new())
-        && let Some(raw) = version(harness, path).await
+        && let Some(raw) = version(harness, path, VERSION_TIMEOUT).await
         && before.matches_file(path)
         && resolve_candidates(harness.candidates).as_ref() == Some(path)
     {
@@ -379,8 +382,9 @@ fn unsupported(reason: &str) -> Qualification {
     }
 }
 
-const TRIAL_WINDOW: Duration = Duration::from_secs(30);
-const STOP_WINDOW: Duration = Duration::from_secs(6);
+const TRIAL_WINDOW: Duration = Duration::from_secs(120);
+const STOP_WINDOW: Duration = Duration::from_secs(20);
+const STEER_CHECK: Duration = Duration::from_secs(10);
 
 fn start(
     driver: &dyn RuntimeAdapter,
@@ -506,7 +510,7 @@ async fn steer_then_stop(active: &mut ActiveInvocation, input: TurnInput) -> (bo
                     followup.input_id = Uuid::new_v4();
                     let input_id = followup.input_id;
                     let (tx, rx) = oneshot::channel();
-                    steered = matches!(time::timeout(Duration::from_secs(3), async {
+                    steered = matches!(time::timeout(STEER_CHECK, async {
                         active.commands.send(Command::Steer(followup, tx)).await.ok()?;
                         rx.await.ok()
                     }).await, Ok(Some(SteerResult::Incorporated(exact))) if exact == input_id);
@@ -825,6 +829,33 @@ mod tests {
 
     use super::*;
     use crate::daemon::runtime::protocol_tests;
+
+    #[test]
+    fn production_probe_and_trial_windows() {
+        assert_eq!(VERSION_TIMEOUT, Duration::from_secs(10));
+        assert_eq!(VERSION_KILL_WAIT, Duration::from_secs(3));
+        assert_eq!(TRIAL_WINDOW, Duration::from_secs(120));
+        assert_eq!(STOP_WINDOW, Duration::from_secs(20));
+        assert_eq!(STEER_CHECK, Duration::from_secs(10));
+    }
+
+    #[tokio::test]
+    async fn timed_out_version_probe_removes_its_disposable_home() {
+        let root = tempfile::tempdir().unwrap();
+        let codex = root
+            .path()
+            .join(format!("codex{}", std::env::consts::EXE_SUFFIX));
+        fs::copy(protocol_tests::fixture_bin(), &codex).unwrap();
+        fs::write(codex.with_extension("version"), "timeout").unwrap();
+        let harness = harnesses::find("codex").unwrap();
+        assert!(
+            version(harness, &codex, Duration::from_secs(1))
+                .await
+                .is_none()
+        );
+        let home = fs::read_to_string(codex.with_extension("probe-home")).unwrap();
+        assert!(!Path::new(&home).exists());
+    }
 
     #[tokio::test]
     async fn interrupted_completion_without_consumed_stop_is_not_stop_proof() {

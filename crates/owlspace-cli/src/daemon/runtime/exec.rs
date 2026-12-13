@@ -14,19 +14,17 @@ use uuid::Uuid;
 use crate::state::integrations::IntegrationExec;
 
 use super::{
-    ActiveInvocation, Command, Event, InvocationRef, PinnedTurn, RuntimeAdapter, SteerResult,
-    StopEvidence, TurnInput, TurnOutcome,
+    ActiveInvocation, Command, Event, FIRST_ACTIVITY_TIMEOUT, InvocationRef, PinnedTurn,
+    RuntimeAdapter, STEER_TIMEOUT, SteerResult, StopEvidence, TurnInput, TurnOutcome,
     native::{executable, scrub_with_home},
     process::Tree,
-    stdio,
+    stdio::{self, WRITE},
 };
 
 const MAX_INPUT: usize = 256 * 1024;
 const MAX_EVENT: usize = 16 * 1024;
-const WRITE: Duration = Duration::from_millis(500);
-const GRACE: Duration = Duration::from_millis(200);
-const START: Duration = Duration::from_secs(30);
-const STEER: Duration = Duration::from_secs(3);
+const GRACE: Duration = Duration::from_secs(2);
+const DRAIN: Duration = Duration::from_secs(5);
 
 type Ack = oneshot::Sender<SteerResult>;
 
@@ -154,8 +152,8 @@ async fn own(
     let mut steer = false;
     let mut wait_ack = None::<(Uuid, Ack, Instant)>;
     let mut outcome = TurnOutcome::Uncertain;
-    let start_by = Instant::now() + START;
     if write(&mut stdin, &initial).await {
+        let start_by = Instant::now() + FIRST_ACTIVITY_TIMEOUT;
         loop {
             tokio::select! {
                 command = Command::recv(&mut commands) => match command {
@@ -167,7 +165,7 @@ async fn own(
                                 let _ = reply.send(SteerResult::Unknown);
                                 break;
                             }
-                            wait_ack = Some((input.input_id, reply, Instant::now() + STEER));
+                            wait_ack = Some((input.input_id, reply, Instant::now() + STEER_TIMEOUT));
                         } else { let _ = reply.send(SteerResult::NotIncorporatedNoLateArrival); }
                     }
                     Some(Command::Stop(_)) | None => { outcome = TurnOutcome::Interrupted; break; }
@@ -254,9 +252,7 @@ pub(super) async fn drain_tree(
     let (gone, eof) = tokio::join!(tree.finish(exited), async {
         match pipes_done {
             Some(eof) => eof,
-            None => time::timeout(Duration::from_secs(3), drain)
-                .await
-                .unwrap_or(false),
+            None => time::timeout(DRAIN, drain).await.unwrap_or(false),
         }
     });
     if gone && eof {

@@ -11,7 +11,8 @@ use super::{DaemonError, DaemonStatus, ProfileOutcome, StopDisposition};
 /// Private daemon control protocol version used in candidate verification.
 pub const VERSION: u32 = 1;
 const MAX_FRAME: usize = 256 * 1024;
-const IO_TIMEOUT: Duration = Duration::from_secs(8);
+const IO_TIMEOUT: Duration = Duration::from_secs(20);
+const DRAIN_RESPONSE_TIMEOUT: Duration = Duration::from_secs(60);
 
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
@@ -93,7 +94,14 @@ async fn bounded<T>(
 async fn read<T: DeserializeOwned>(
     stream: &mut (impl AsyncRead + Unpin),
 ) -> Result<T, DaemonError> {
-    bounded(async {
+    read_with_timeout(stream, IO_TIMEOUT).await
+}
+
+async fn read_with_timeout<T: DeserializeOwned>(
+    stream: &mut (impl AsyncRead + Unpin),
+    timeout: Duration,
+) -> Result<T, DaemonError> {
+    tokio::time::timeout(timeout, async {
         let len = stream.read_u32().await? as usize;
         if len == 0 || len > MAX_FRAME {
             return Err(DaemonError::IpcProtocol);
@@ -103,6 +111,7 @@ async fn read<T: DeserializeOwned>(
         serde_json::from_slice(&data).map_err(|_| DaemonError::IpcProtocol)
     })
     .await
+    .map_err(|_| DaemonError::IpcTimeout)?
 }
 
 async fn write(
@@ -172,7 +181,14 @@ pub async fn call(home: &StateHome, request: &Request) -> Result<Option<Response
     }
     let response = async {
         write(&mut stream, request).await?;
-        read(&mut stream).await.map(Some)
+        let timeout = match request {
+            Request::Stop {}
+            | Request::StopForce {}
+            | Request::StopForUpgrade { .. }
+            | Request::DrainProfile { .. } => DRAIN_RESPONSE_TIMEOUT,
+            _ => IO_TIMEOUT,
+        };
+        read_with_timeout(&mut stream, timeout).await.map(Some)
     }
     .await;
     if matches!(request, Request::Status {}) {
