@@ -322,6 +322,7 @@ async fn assert_baseline(pool: &PgPool) {
             20_261_212_000_003,
             20_261_212_000_004,
             20_261_212_000_005,
+            20_261_213_050_442,
         ]
     );
     migrations::verify(pool).await.unwrap();

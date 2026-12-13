@@ -148,11 +148,11 @@ impl AuthService {
             .route("/api/machine/bindings", get(bindings))
             .route(
                 "/api/machine/runtime-state",
-                put(report_runtime_state).layer(DefaultBodyLimit::max(192 * 1024)),
+                put(report_runtime_state).layer(DefaultBodyLimit::max(2 * 1024 * 1024)),
             )
             .route(
                 "/api/machine/project-directories",
-                put(publish_directories).layer(DefaultBodyLimit::max(600 * 1024)),
+                put(publish_directories).layer(DefaultBodyLimit::max(2 * 1024 * 1024)),
             )
             .route(
                 "/api/machine/organizations/{org}/workspaces/{workspace}/instructions",

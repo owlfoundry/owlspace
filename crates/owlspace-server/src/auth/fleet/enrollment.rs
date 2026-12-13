@@ -29,7 +29,7 @@ pub struct ManagedMachineRegistration {
 }
 
 const ENROLLMENT_PREFIX: &str = "owls_enroll_";
-const MAX_INITIAL_BINDINGS: usize = 64;
+const MAX_INITIAL_BINDINGS: usize = 1024;
 
 #[derive(sqlx::FromRow)]
 struct Enrollment {
