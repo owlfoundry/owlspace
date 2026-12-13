@@ -17,7 +17,7 @@ use crate::{
         records::{AuditOutcome, audit},
     },
     cloud_agents::{
-        self, CloudProviderConnection, CloudProviderError, EncryptionKey, Purpose, SecretScope,
+        self, CloudDriverError, DecryptedCloudConnection, EncryptionKey, Purpose, SecretScope,
     },
     config::SecretValue,
 };
@@ -65,13 +65,13 @@ impl ConnectionRecord {
         })
     }
 
-    pub(super) fn provider(&self, key: &EncryptionKey) -> Result<CloudProviderConnection> {
+    pub(super) fn provider(&self, key: &EncryptionKey) -> Result<DecryptedCloudConnection> {
         let api_key = key.open(
             &self.secret_scope()?,
             Purpose::ApiKey,
             &self.encrypted_api_key,
         )?;
-        Ok(CloudProviderConnection {
+        Ok(DecryptedCloudConnection {
             organization_id: self.organization_id,
             machine_id: self.machine_id,
             provider_kind: self.kind()?,
@@ -136,10 +136,10 @@ pub(super) async fn connection_state(db: &mut PgConnection, key: Machine) -> Res
     .await?)
 }
 
-pub(super) fn provider_error(error: CloudProviderError) -> AuthError {
+pub(super) fn provider_error(error: CloudDriverError) -> AuthError {
     match error {
-        CloudProviderError::Unavailable => AuthError::CloudAgentsUnconfigured,
-        CloudProviderError::Rejected => AuthError::CloudProviderRejected,
+        CloudDriverError::Unavailable => AuthError::CloudAgentsUnconfigured,
+        CloudDriverError::Rejected | CloudDriverError::Absent => AuthError::CloudProviderRejected,
     }
 }
 
@@ -153,6 +153,26 @@ fn scope_id(value: Option<&str>) -> Result<Option<&str>> {
 }
 
 impl AuthService {
+    pub(crate) async fn runtime_cloud_connection(
+        &self,
+        org: Uuid,
+        machine: Uuid,
+        allow_disconnected: bool,
+    ) -> Result<DecryptedCloudConnection> {
+        let row: ConnectionRecord = sqlx::query_as(
+            "SELECT c.*, m.owner_account_id, m.name FROM cloud_service_connections c
+             JOIN machines m ON (m.organization_id,m.id)=(c.organization_id,c.machine_id)
+             WHERE (c.organization_id,c.machine_id)=($1,$2) AND ($3 OR c.disconnected_at IS NULL)",
+        )
+        .bind(org)
+        .bind(machine)
+        .bind(allow_disconnected)
+        .fetch_optional(&self.pool)
+        .await?
+        .ok_or(AuthError::NotFound)?;
+        row.provider(self.cloud_key()?)
+    }
+
     pub(super) fn cloud_key(&self) -> Result<&EncryptionKey> {
         self.cloud_key
             .as_deref()
@@ -465,16 +485,18 @@ impl AuthService {
             .await?;
         let row = connection(&mut snapshot, machine, false).await?;
         snapshot.commit().await?;
-        let fetcher = self
-            .cloud_catalog
-            .as_ref()
-            .ok_or(AuthError::CloudAgentsUnconfigured)?;
         let provider = row.provider(self.cloud_key()?)?;
-        let catalog =
-            tokio::time::timeout(std::time::Duration::from_secs(20), fetcher.fetch(&provider))
-                .await
-                .map_err(|_| AuthError::CloudProviderRejected)?
-                .map_err(provider_error)?;
+        let fetcher = self
+            .cloud_drivers
+            .get(provider.provider_kind)
+            .ok_or(AuthError::CloudAgentsUnconfigured)?;
+        let catalog = tokio::time::timeout(
+            std::time::Duration::from_secs(20),
+            fetcher.discover_catalog(&provider),
+        )
+        .await
+        .map_err(|_| AuthError::CloudProviderRejected)?
+        .map_err(provider_error)?;
         if provider.provider_kind != catalog.provider_kind() {
             return Err(AuthError::CloudProviderRejected);
         }

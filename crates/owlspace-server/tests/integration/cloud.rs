@@ -17,16 +17,18 @@ use owlspace_server::{
         self, ChannelFields, Channels, Command, Content, Kind, Participant, PostingPolicy, Role,
     },
     cloud_agents::{
-        CloudBindingVerification, CloudCatalogFetcher, CloudProviderConnection, CloudProviderError,
-        CloudProviderFuture,
+        ApprovalResumeReceipt, CloudAgentDriver, CloudBindingVerification, CloudDriverCapabilities,
+        CloudDriverError, CloudDriverFuture, CloudSubmitReceipt, CloudTurnSubmit,
+        DecryptedCloudConnection, PendingApprovals, RemoteContextRef, RemoteRunHandle,
+        RemoteRunObservation, StopDisposition, SubmissionMode,
     },
     dispatch::{
-        AttemptFence, Availability, Claim, DeliveryTransport, ExecutionTarget, ExecutorFuture,
+        AttemptFence, Availability, DeliveryTransport, ExecutionTarget, ExecutorFuture,
         ManagedAgentExecutor, ManagedClaim, Offer, TransportDisposition,
     },
     kanban::Category,
 };
-use owlspace_types::cloud_agents::{CloudProviderCatalog, CloudProviderKind};
+use owlspace_types::cloud_agents::{CloudAgentBinding, CloudProviderCatalog, CloudProviderKind};
 use ring::hmac;
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -35,6 +37,7 @@ use tower::ServiceExt;
 use uuid::Uuid;
 
 use crate::{
+    cloud_runtime::{Fake, to_state},
     common::{
         self,
         auth::{
@@ -45,15 +48,62 @@ use crate::{
     kanban::{Fixture, human, rev},
 };
 
-struct Catalogs {
-    verifies: bool,
+pub(super) struct Catalogs {
+    pub(super) verifies: bool,
+    pub(super) kind: CloudProviderKind,
 }
 
-impl CloudCatalogFetcher for Catalogs {
-    fn fetch<'a>(
+impl CloudAgentDriver for Catalogs {
+    fn provider_kind(&self) -> CloudProviderKind {
+        self.kind
+    }
+    fn capabilities(&self) -> CloudDriverCapabilities {
+        CloudDriverCapabilities::default()
+    }
+    fn check_health<'a>(
         &'a self,
-        connection: &'a CloudProviderConnection,
-    ) -> CloudProviderFuture<'a, CloudProviderCatalog> {
+        _: &'a DecryptedCloudConnection,
+    ) -> ExecutorFuture<'a, Availability> {
+        Box::pin(async {
+            Availability::Unavailable(owlspace_server::dispatch::UnavailableReason::Offline)
+        })
+    }
+    fn submit_turn<'a>(
+        &'a self,
+        _: &'a DecryptedCloudConnection,
+        _: Option<&'a RemoteContextRef>,
+        _: CloudTurnSubmit<'a>,
+    ) -> CloudDriverFuture<'a, CloudSubmitReceipt> {
+        unreachable!()
+    }
+    fn observe_run<'a>(
+        &'a self,
+        _: &'a DecryptedCloudConnection,
+        _: &'a RemoteRunHandle,
+    ) -> CloudDriverFuture<'a, RemoteRunObservation> {
+        unreachable!()
+    }
+    fn approve_pending<'a>(
+        &'a self,
+        _: &'a DecryptedCloudConnection,
+        _: &'a RemoteRunHandle,
+        _: &'a PendingApprovals,
+        _: SubmissionMode,
+    ) -> CloudDriverFuture<'a, ApprovalResumeReceipt> {
+        unreachable!()
+    }
+    fn request_stop<'a>(
+        &'a self,
+        _: &'a DecryptedCloudConnection,
+        _: &'a RemoteRunHandle,
+    ) -> CloudDriverFuture<'a, StopDisposition> {
+        unreachable!()
+    }
+
+    fn discover_catalog<'a>(
+        &'a self,
+        connection: &'a DecryptedCloudConnection,
+    ) -> CloudDriverFuture<'a, CloudProviderCatalog> {
         assert_eq!(connection.api_key.expose(), "secret-provider-key");
         let data = match connection.provider_kind {
             CloudProviderKind::A13nService => json!({"provider_kind":"a13n_service",
@@ -78,16 +128,17 @@ impl CloudCatalogFetcher for Catalogs {
 
     fn verify_binding<'a>(
         &'a self,
-        _: &'a CloudProviderConnection,
+        _: &'a DecryptedCloudConnection,
+        _: &'a CloudAgentBinding,
         input: CloudBindingVerification<'a>,
-    ) -> CloudProviderFuture<'a, ()> {
+    ) -> CloudDriverFuture<'a, ()> {
         assert_eq!(input.mcp_url, format!("{ORIGIN}/api/mcp"));
         assert!(!input.agent_id.is_nil());
         Box::pin(async {
             if self.verifies {
                 Ok(())
             } else {
-                Err(CloudProviderError::Rejected)
+                Err(CloudDriverError::Rejected)
             }
         })
     }
@@ -114,7 +165,7 @@ impl ManagedAgentExecutor for Executor {
     }
 }
 
-async fn fixture(
+pub(super) async fn fixture(
     url: &str,
     pool: &PgPool,
     configure: impl FnOnce(ServerBuilder) -> ServerBuilder,
@@ -161,7 +212,7 @@ async fn fixture(
     )
 }
 
-fn org(f: &Fixture) -> String {
+pub(super) fn org(f: &Fixture) -> String {
     format!("{BROWSER}/organizations/{}", f.scope.organization_id)
 }
 fn workspace(f: &Fixture) -> String {
@@ -171,7 +222,7 @@ fn field(body: &Value, field: &str) -> Uuid {
     serde_json::from_value(body[field].clone()).unwrap()
 }
 
-async fn confirm(f: &Fixture, browser: &Browser) {
+pub(super) async fn confirm(f: &Fixture, browser: &Browser) {
     expect(
         call(
             &f.app,
@@ -248,7 +299,7 @@ fn bind_path(f: &Fixture, target: Uuid) -> String {
     format!("{}/cloud/binding/{target}", workspace(f))
 }
 
-fn a13n_binding() -> Value {
+pub(super) fn a13n_binding() -> Value {
     json!({"binding":{"provider_kind":"a13n_service","remote_agent_id":"a13n_agent","environment":{"mode":"agent_default"}}})
 }
 
@@ -400,7 +451,19 @@ async fn cloud_bindings_are_typed_verified_and_revoked_across_providers() {
         return;
     };
     let (f, owner) = fixture(&url, &pool, |builder| {
-        builder.with_cloud_catalog_fetcher(Catalogs { verifies: true })
+        builder
+            .with_cloud_agent_driver(Catalogs {
+                verifies: true,
+                kind: CloudProviderKind::A13nService,
+            })
+            .with_cloud_agent_driver(Catalogs {
+                verifies: true,
+                kind: CloudProviderKind::AnthropicManaged,
+            })
+            .with_cloud_agent_driver(Catalogs {
+                verifies: true,
+                kind: CloudProviderKind::OpenaiAgents,
+            })
     })
     .await;
     confirm(&f, &owner).await;
@@ -615,7 +678,7 @@ async fn cloud_browser_rejects_nonowners_and_requires_fresh_agent_step_up() {
     assert_eq!(denied["code"], "step_up_required");
 }
 
-async fn verified_agent(
+pub(super) async fn verified_agent(
     f: &Fixture,
     owner: &Browser,
     provider: &str,
@@ -639,7 +702,10 @@ async fn cloud_key_only_change_cannot_retarget_an_unsettled_run() {
         return;
     };
     let (f, owner) = fixture(&url, &pool, |builder| {
-        builder.with_cloud_catalog_fetcher(Catalogs { verifies: true })
+        builder.with_cloud_agent_driver(Catalogs {
+            verifies: true,
+            kind: CloudProviderKind::A13nService,
+        })
     })
     .await;
     let (machine, id, _) = verified_agent(&f, &owner, "a13n_service", a13n_binding()).await;
@@ -701,7 +767,10 @@ async fn cloud_key_only_change_disables_an_idle_binding() {
         return;
     };
     let (f, owner) = fixture(&url, &pool, |builder| {
-        builder.with_cloud_catalog_fetcher(Catalogs { verifies: true })
+        builder.with_cloud_agent_driver(Catalogs {
+            verifies: true,
+            kind: CloudProviderKind::OpenaiAgents,
+        })
     })
     .await;
     let (machine, id, credential) = verified_agent(
@@ -763,7 +832,10 @@ async fn cloud_connection_retarget_invalidates_verification_but_preserves_the_cr
         return;
     };
     let (f, owner) = fixture(&url, &pool, |builder| {
-        builder.with_cloud_catalog_fetcher(Catalogs { verifies: true })
+        builder.with_cloud_agent_driver(Catalogs {
+            verifies: true,
+            kind: CloudProviderKind::A13nService,
+        })
     })
     .await;
     confirm(&f, &owner).await;
@@ -836,29 +908,11 @@ async fn cloud_channel_reset_keeps_claimed_turn_but_authorizer_revocation_stops_
     let Some((_db, url, pool)) = common::postgres_migrated().await else {
         return;
     };
-    let offers = Arc::new(Mutex::new(vec![]));
     let (f, owner) = fixture(&url, &pool, |builder| {
-        builder
-            .with_cloud_catalog_fetcher(Catalogs { verifies: true })
-            .with_cloud_agent_executor(Executor(offers.clone()))
+        builder.with_cloud_agent_driver(Fake::default())
     })
     .await;
-    confirm(&f, &owner).await;
-    let machine = connection(&f, &owner, "a13n_service").await;
-    let (target, _) = agent(&f, &owner, machine).await;
-    refresh(&f, &owner, machine).await;
-    expect(
-        call(
-            &f.app,
-            Method::PUT,
-            &bind_path(&f, target),
-            a13n_binding(),
-            Some(&owner),
-        )
-        .await,
-        S::OK,
-    )
-    .await;
+    let (_, target, _) = verified_agent(&f, &owner, "a13n_service", a13n_binding()).await;
     let (author, principal) = f.person("member", Some("member")).await;
     sqlx::query(
         "INSERT INTO group_principals (organization_id,workspace_id,group_id,principal_id)
@@ -929,15 +983,12 @@ async fn cloud_channel_reset_keeps_claimed_turn_but_authorizer_revocation_stops_
         )
         .await
         .unwrap();
-    f.jobs.run_due_jobs(None).await.unwrap();
-    let (offer, claim) = offers
-        .lock()
-        .unwrap()
-        .pop()
-        .expect("channel attention offer");
-    assert!(matches!(claim.claim().await.unwrap(), Claim::Held { .. }));
-    let delivery = offer.delivery_id;
-    insert_run(&f, machine, target, delivery, offer.attempt_generation).await;
+    let delivery: Uuid = sqlx::query_scalar("SELECT id FROM deliveries WHERE channel_id=$1")
+        .bind(channel.id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    to_state(&f, delivery, "running").await;
     channels
         .apply(
             f.scope,
@@ -975,7 +1026,10 @@ async fn cloud_remote_mcp_verification_failure_does_not_enable_dispatch() {
         return;
     };
     let (f, owner) = fixture(&url, &pool, |builder| {
-        builder.with_cloud_catalog_fetcher(Catalogs { verifies: false })
+        builder.with_cloud_agent_driver(Catalogs {
+            verifies: false,
+            kind: CloudProviderKind::A13nService,
+        })
     })
     .await;
     confirm(&f, &owner).await;
@@ -1012,7 +1066,10 @@ async fn cloud_dispatch_never_uses_wrapper_or_gateway_and_stop_survives_lease_ex
     let wrapper = Arc::new(Mutex::new(vec![]));
     let (f, owner) = fixture(&url, &pool, |builder| {
         builder
-            .with_cloud_catalog_fetcher(Catalogs { verifies: true })
+            .with_cloud_agent_driver(Catalogs {
+                verifies: true,
+                kind: CloudProviderKind::A13nService,
+            })
             .with_managed_agent_executor(Executor(wrapper.clone()))
     })
     .await;
@@ -1063,14 +1120,13 @@ async fn cloud_dispatch_never_uses_wrapper_or_gateway_and_stop_survives_lease_ex
             .fetch_one(&pool)
             .await
             .unwrap();
-    assert_eq!(current, ("pending".into(), 0, None));
+    assert_eq!(current, ("offered".into(), 1, None));
     assert!(wrapper.lock().unwrap().is_empty());
 
-    let cloud = Arc::new(Mutex::new(vec![]));
     let (fresh, _) = fixture(&url, &pool, |builder| {
         builder
             .with_managed_agent_executor(Executor(wrapper.clone()))
-            .with_cloud_agent_executor(Executor(cloud.clone()))
+            .with_cloud_agent_driver(Fake::default())
     })
     .await;
     sqlx::query("UPDATE deliveries SET retry_at=statement_timestamp() WHERE id=$1")
@@ -1078,8 +1134,7 @@ async fn cloud_dispatch_never_uses_wrapper_or_gateway_and_stop_survives_lease_ex
         .execute(&pool)
         .await
         .unwrap();
-    fresh.jobs.run_due_jobs(None).await.unwrap();
-    let (offer, claim) = cloud.lock().unwrap().pop().expect("BYO offer");
+    to_state(&fresh, delivery, "running").await;
     assert!(wrapper.lock().unwrap().is_empty());
     let target = ExecutionTarget {
         workspace: f.scope,
@@ -1089,12 +1144,10 @@ async fn cloud_dispatch_never_uses_wrapper_or_gateway_and_stop_survives_lease_ex
     let fence = AttemptFence {
         workspace: f.scope,
         delivery_id: delivery,
-        attempt_generation: offer.attempt_generation,
+        attempt_generation: current.1,
     };
     let wrong = fresh.jobs.dispatch().managed_claim(target, fence).unwrap();
     assert!(wrong.reconcile().await.is_err());
-    assert!(matches!(claim.claim().await.unwrap(), Claim::Held { .. }));
-    insert_run(&f, machine, id, delivery, offer.attempt_generation).await;
     sqlx::query(
         "UPDATE deliveries SET lease_until=statement_timestamp()-interval '1 second' WHERE id=$1",
     )

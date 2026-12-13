@@ -1,0 +1,1 @@
+ALTER TABLE cloud_delivery_runs ADD COLUMN turn_submit_started_at timestamptz;

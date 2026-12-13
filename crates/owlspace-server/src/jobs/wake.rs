@@ -177,12 +177,13 @@ pub struct Scheduler {
 impl Scheduler {
     pub(crate) fn new(
         runner: JobRunner,
+        wake: WakeCoordinator,
         max_wait: Option<Duration>,
         maintenance_interval: Option<Duration>,
     ) -> Self {
         Self {
             runner,
-            wake: WakeCoordinator::default(),
+            wake,
             max_wait: max_wait.filter(|duration| !duration.is_zero()),
             maintenance_interval: maintenance_interval.filter(|duration| !duration.is_zero()),
         }

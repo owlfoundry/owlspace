@@ -194,6 +194,40 @@ async fn cloud_agent_migration_upgrades_the_pre_cloud_history() {
 }
 
 #[tokio::test]
+async fn cloud_turn_submit_fence_upgrades_the_cloud_runtime_history() {
+    const VERSION: i64 = 20_261_213_050_445;
+    let Some((_db, url, admin)) = postgres_empty().await else {
+        return;
+    };
+    let previous = Migrator::with_migrations(
+        CORE_MIGRATOR
+            .iter()
+            .filter(|migration| migration.version < VERSION)
+            .cloned()
+            .collect::<Vec<_>>(),
+    );
+    previous.run(&admin).await.unwrap();
+    assert!(matches!(
+        migrations::verify(&admin).await,
+        Err(MigrationError::MissingVersion(VERSION))
+    ));
+    migrations::apply(&inline(&url)).await.unwrap();
+    assert_baseline(&admin).await;
+    let column: (String, String, Option<String>) = sqlx::query_as(
+        "SELECT data_type, is_nullable, column_default FROM information_schema.columns
+         WHERE table_schema='public' AND table_name='cloud_delivery_runs'
+           AND column_name='turn_submit_started_at'",
+    )
+    .fetch_one(&admin)
+    .await
+    .unwrap();
+    assert_eq!(
+        column,
+        ("timestamp with time zone".into(), "YES".into(), None)
+    );
+}
+
+#[tokio::test]
 async fn migrate_only_needs_only_the_direct_secret_and_exits() {
     let Some((_db, url, admin)) = postgres_empty().await else {
         return;
@@ -361,6 +395,8 @@ async fn assert_baseline(pool: &PgPool) {
             20_261_212_000_005,
             20_261_213_050_442,
             20_261_213_050_443,
+            20_261_213_050_444,
+            20_261_213_050_445,
         ]
     );
     migrations::verify(pool).await.unwrap();
