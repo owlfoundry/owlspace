@@ -4,6 +4,10 @@ use serde_json::{Value, json};
 
 use super::{StopEvidence, native::invalid, stdio::Stdio};
 
+#[derive(Debug, thiserror::Error)]
+#[error("interactive client request declined")]
+pub(super) struct InteractiveRequestDeclined;
+
 pub(super) struct Rpc {
     io: Stdio,
     next_id: u64,
@@ -67,9 +71,14 @@ impl Rpc {
         loop {
             let frame = self.next().await?;
             if let Some(request) = server_request(&frame) {
-                self.respond(request.0, decline(request.1)).await?;
-                return Err(io::ErrorKind::PermissionDenied.into());
+                let _ = self.respond(request.0, decline(request.1)).await;
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    InteractiveRequestDeclined,
+                ));
             }
+            // Setup notifications, including session/load history, belong to
+            // this exchange and never carry forward into the prompt loop.
             if let Some(result) = result(&frame, id) {
                 return result.cloned();
             }

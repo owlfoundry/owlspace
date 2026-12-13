@@ -1,15 +1,21 @@
-use std::io;
+use std::{io, time::Duration};
 
 use serde_json::{Value, json};
-use tokio::time;
+use tokio::{sync::oneshot, time};
 use uuid::Uuid;
 
+use crate::harnesses::{AcpDialect, ChannelSpec};
+
 use super::{
-    ActiveInvocation, InvocationRef, PinnedTurn, RuntimeAdapter, SteerResult, TurnOutcome,
+    ActiveInvocation, Command, InvocationRef, PinnedTurn, RuntimeAdapter, SteerResult, TurnInput,
+    TurnOutcome,
     native::{Driver, Launch, STOP_GRACE, explicit, intervention, invalid, required_str},
-    rpc::{Rpc, result, server_request},
+    rpc::{InteractiveRequestDeclined, Rpc, result, server_request},
     stdio::{START, Stdio},
 };
+
+const INTERACTIVE_DECLINED: &str = "acp_interactive_request_declined";
+const STEER_TIMEOUT: Duration = Duration::from_secs(2);
 
 pub(super) struct Acp(pub Launch);
 
@@ -22,7 +28,14 @@ impl RuntimeAdapter for Acp {
         let io = Stdio::spawn(self.0.command(&turn)?)?;
         let (active, driver) = Driver::open(&turn);
         let (model, effort) = (self.0.model.clone(), self.0.effort.clone());
-        tokio::spawn(own(Rpc::new(io, true), turn, driver, model, effort));
+        tokio::spawn(own(
+            Rpc::new(io, true),
+            turn,
+            driver,
+            self.0.channel,
+            model,
+            effort,
+        ));
         Ok(active)
     }
 
@@ -34,6 +47,7 @@ impl RuntimeAdapter for Acp {
 fn decline(method: &str) -> Option<Value> {
     match method {
         "session/request_permission" => Some(json!({"outcome":{"outcome":"cancelled"}})),
+        "elicitation/create" => Some(json!({"action":"decline"})),
         _ => None,
     }
 }
@@ -61,13 +75,15 @@ fn session_method(initialized: &Value, resume: bool) -> io::Result<&'static str>
 async fn setup(
     rpc: &mut Rpc,
     turn: &PinnedTurn,
+    channel: &ChannelSpec,
     model: Option<String>,
     effort: Option<String>,
 ) -> io::Result<String> {
     let initialized = call(rpc, "initialize", json!({"protocolVersion":1,"clientCapabilities":{},"clientInfo":{"name":"owlspace","version":env!("CARGO_PKG_VERSION")}})).await?;
     let method = session_method(&initialized, turn.input.resume_thread.is_some())?;
     let mut params = json!({"cwd":turn.cwd.to_str().ok_or_else(invalid)?,"mcpServers":[]});
-    if initialized["agentCapabilities"]["mcpCapabilities"]["http"] == true
+    if channel.allow_remote_http_mcp
+        && initialized["agentCapabilities"]["mcpCapabilities"]["http"] == true
         && let Some(remote) = &turn.remote_mcp
         && let Some(server) = remote.for_acp(&turn.fetched).await
     {
@@ -125,17 +141,23 @@ async fn own(
     mut rpc: Rpc,
     turn: PinnedTurn,
     mut driver: Driver,
+    channel: &ChannelSpec,
     model: Option<String>,
     effort: Option<String>,
 ) {
     let setup = tokio::select! {
         () = driver.stop() => None,
-        result = time::timeout(START, setup(&mut rpc, &turn, model, effort)) => Some(result),
+        result = time::timeout(START, setup(&mut rpc, &turn, channel, model, effort)) => Some(result),
     };
     let outcome = match setup {
-        Some(Ok(Ok(session))) => prompt(&mut rpc, &turn, &mut driver, &session)
-            .await
-            .unwrap_or(TurnOutcome::Uncertain),
+        Some(Ok(Ok(session))) => {
+            prompt(&mut rpc, &turn, &mut driver, &session, channel.acp_dialect)
+                .await
+                .unwrap_or(TurnOutcome::Uncertain)
+        }
+        Some(Ok(Err(error))) if matches!(error.get_ref(), Some(source) if source.is::<InteractiveRequestDeclined>()) => {
+            intervention(INTERACTIVE_DECLINED)
+        }
         None => TurnOutcome::Interrupted,
         _ => intervention("acp_session_unavailable"),
     };
@@ -161,65 +183,161 @@ fn terminal(response: &Value) -> TurnOutcome {
     }
 }
 
+struct PendingSteer {
+    request_id: u64,
+    input_id: Uuid,
+    reply: oneshot::Sender<SteerResult>,
+    deadline: time::Instant,
+}
+
+impl PendingSteer {
+    async fn send(
+        rpc: &mut Rpc,
+        session: &str,
+        turn_id: &str,
+        input: &TurnInput,
+        reply: oneshot::Sender<SteerResult>,
+    ) -> io::Result<Self> {
+        let deadline = time::Instant::now() + STEER_TIMEOUT;
+        let params = json!({"sessionId":session,"turnId":turn_id,"inputId":input.input_id,"text":input.prompt()});
+        match rpc.request("_a13n/steer", params).await {
+            Ok(request_id) => Ok(Self {
+                request_id,
+                input_id: input.input_id,
+                reply,
+                deadline,
+            }),
+            Err(error) => {
+                let _ = reply.send(SteerResult::Unknown);
+                Err(error)
+            }
+        }
+    }
+
+    fn resolve(pending: &mut Option<Self>, evidence: SteerResult) {
+        if let Some(steer) = pending.take() {
+            let _ = steer.reply.send(evidence);
+        }
+    }
+
+    fn evidence(&self, frame: &Value, session: &str, turn_id: Option<&str>) -> Option<SteerResult> {
+        if result(frame, self.request_id).is_some_and(|response| response.is_err()) {
+            return Some(SteerResult::Unknown);
+        }
+        // The exact checkpoint can arrive before the RPC reply; a success reply
+        // on its own is not evidence that the input reached the running turn.
+        let params = &frame["params"];
+        (frame["method"] == "_a13n/input_accepted"
+            && frame.get("id").is_none()
+            && params["sessionId"] == session
+            && turn_id.is_some_and(|turn_id| params["turnId"] == turn_id)
+            && params["inputId"] == self.input_id.to_string())
+        .then_some(SteerResult::Incorporated(self.input_id))
+    }
+}
+
+enum PromptExit {
+    Terminal(TurnOutcome),
+    Cancel(TurnOutcome),
+}
+
 async fn prompt(
     rpc: &mut Rpc,
     turn: &PinnedTurn,
     driver: &mut Driver,
     session: &str,
+    dialect: AcpDialect,
 ) -> io::Result<TurnOutcome> {
-    let id = rpc
-        .request(
-            "session/prompt",
-            json!({"sessionId":session,"prompt":[{"type":"text","text":turn.input.prompt()}]}),
-        )
-        .await?;
+    let turn_id = (dialect == AcpDialect::A13nHarnessUi).then(|| Uuid::new_v4().to_string());
+    let mut params =
+        json!({"sessionId":session,"prompt":[{"type":"text","text":turn.input.prompt()}]});
+    if let Some(turn_id) = &turn_id {
+        params["_meta"] =
+            json!({"dev.a13n.harness-ui":{"turnId":turn_id,"inputIds":[turn.input.input_id]}});
+    }
+    let id = rpc.request("session/prompt", params).await?;
     let mut running = false;
-    let deadline = time::sleep(START);
-    tokio::pin!(deadline);
-    let outcome = loop {
-        let frame = tokio::select! {
-            () = driver.stop() => break TurnOutcome::Interrupted,
-            () = &mut deadline, if !running => break intervention("acp_prompt_start_unconfirmed"),
-            frame = rpc.next() => frame?,
-        };
-        if let Some((id, method)) = server_request(&frame) {
-            rpc.respond(id, decline(method)).await?;
-            break intervention("acp_interactive_request_declined");
-        }
-        let response = result(&frame, id);
-        if !running
-            && (activity(&frame, session)
-                || matches!(response.as_ref(), Some(Ok(r)) if r["stopReason"] == "end_turn"))
-        {
-            running = true;
-            driver.adopt(session.to_owned())?;
-            driver.running(&turn.input, false)?;
-        }
-        if let Some(response) = response {
-            return match response {
-                Ok(response) => Ok(terminal(response)),
-                Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
-                    Ok(intervention("acp_authentication_required"))
+    let start_deadline = time::Instant::now() + START;
+    let mut pending: Option<PendingSteer> = None;
+    let outcome = async {
+        loop {
+            let steer_deadline = pending.as_ref().map(|steer| steer.deadline);
+            let frame = tokio::select! {
+                biased;
+                () = time::sleep_until(start_deadline), if !running => {
+                    break Ok(PromptExit::Cancel(intervention("acp_prompt_start_unconfirmed")));
                 }
-                Err(error) => Err(error),
+                () = time::sleep_until(steer_deadline.unwrap_or(start_deadline)), if steer_deadline.is_some() => {
+                    PendingSteer::resolve(&mut pending, SteerResult::Unknown);
+                    continue;
+                }
+                command = Command::recv(&mut driver.commands) => {
+                    match command {
+                        Some(Command::Steer(input, reply)) => {
+                            if let Some(turn_id) = &turn_id && running && pending.is_none() {
+                                pending = Some(PendingSteer::send(rpc, session, turn_id, &input, reply).await?);
+                            } else {
+                                let _ = reply.send(SteerResult::NotIncorporatedNoLateArrival);
+                            }
+                            continue;
+                        }
+                        Some(Command::Stop(_)) | None => break Ok(PromptExit::Cancel(TurnOutcome::Interrupted)),
+                    }
+                }
+                frame = rpc.next() => frame?,
             };
+            if let Some((id, method)) = server_request(&frame) {
+                let _ = rpc.respond(id, decline(method)).await;
+                break Ok(PromptExit::Cancel(intervention(INTERACTIVE_DECLINED)));
+            }
+            if let Some(evidence) = pending.as_ref().and_then(|steer| steer.evidence(&frame, session, turn_id.as_deref())) {
+                PendingSteer::resolve(&mut pending, evidence);
+            }
+            let response = result(&frame, id);
+            if !running
+                && (activity(&frame, session)
+                    || matches!(response.as_ref(), Some(Ok(r)) if r["stopReason"] == "end_turn"))
+            {
+                running = true;
+                driver.adopt(session.to_owned())?;
+                driver.running(&turn.input, turn_id.is_some())?;
+            }
+            if let Some(response) = response {
+                return match response {
+                    Ok(response) => Ok(PromptExit::Terminal(terminal(response))),
+                    Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+                        Ok(PromptExit::Terminal(intervention("acp_authentication_required")))
+                    }
+                    Err(error) => Err(error),
+                };
+            }
         }
-    };
-    let cancellation = cancel_prompt(rpc, session, id).await;
-    if matches!(outcome, TurnOutcome::Interrupted) {
-        Ok(cancellation)
-    } else {
-        Ok(outcome)
+    }.await;
+    PendingSteer::resolve(&mut pending, SteerResult::Unknown);
+    match outcome? {
+        PromptExit::Terminal(outcome) => Ok(outcome),
+        PromptExit::Cancel(outcome) => {
+            let cancellation = cancel_prompt(rpc, session, id).await;
+            if matches!(outcome, TurnOutcome::Interrupted)
+                || matches!(cancellation, TurnOutcome::Intervention { .. })
+            {
+                Ok(cancellation)
+            } else {
+                Ok(outcome)
+            }
+        }
     }
 }
 
 async fn cancel_prompt(rpc: &mut Rpc, session: &str, id: u64) -> TurnOutcome {
+    let mut declined = false;
     let response = time::timeout(STOP_GRACE, async {
         rpc.notify("session/cancel", Some(json!({"sessionId":session})))
             .await?;
         loop {
             let frame = rpc.next().await?;
             if let Some((id, method)) = server_request(&frame) {
+                declined = true;
                 rpc.respond(id, decline(method)).await?;
             }
             if let Some(response) = result(&frame, id) {
@@ -234,6 +352,9 @@ async fn cancel_prompt(rpc: &mut Rpc, session: &str, id: u64) -> TurnOutcome {
         }
     })
     .await;
+    if declined {
+        return intervention(INTERACTIVE_DECLINED);
+    }
     match response {
         Ok(Ok(outcome)) => outcome,
         _ => TurnOutcome::Uncertain,
@@ -244,8 +365,37 @@ async fn cancel_prompt(rpc: &mut Rpc, session: &str, id: u64) -> TurnOutcome {
 mod tests {
     use serde_json::json;
 
-    use super::{activity, decline, session_method, terminal};
-    use crate::daemon::runtime::TurnOutcome;
+    use super::*;
+    use crate::daemon::runtime::protocol_tests::{fixture_bin, fixture_ready};
+
+    #[tokio::test]
+    async fn setup_writes_decline_on_the_wire_before_returning_the_intervention_cause() {
+        for request in ["elicitation/create", "cursor/ask_question"] {
+            let root = tempfile::tempdir().unwrap();
+            std::fs::write(root.path().join(".fixture-request"), request).unwrap();
+            let mut command = tokio::process::Command::new(fixture_bin());
+            command
+                .current_dir(root.path())
+                .arg("acp-interactive-setup");
+            let mut rpc = Rpc::new(Stdio::spawn(command).unwrap(), true);
+            let error = time::timeout(
+                START,
+                call(&mut rpc, "initialize", json!({"protocolVersion":1})),
+            )
+            .await
+            .unwrap()
+            .unwrap_err();
+            assert!(error.get_ref().unwrap().is::<InteractiveRequestDeclined>());
+            // The production owner stops the subprocess immediately after setup fails.
+            // Keep the pipe open here so the fixture can verify the serialized reply.
+            fixture_ready(root.path(), "trace").await;
+            assert_eq!(
+                std::fs::read_to_string(root.path().join("trace")).unwrap(),
+                "verified"
+            );
+            rpc.finish().await;
+        }
+    }
 
     #[test]
     fn requires_supported_version_and_exact_resume_capability() {

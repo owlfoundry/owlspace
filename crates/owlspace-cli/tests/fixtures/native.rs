@@ -211,20 +211,29 @@ fn acp(mode: &str) {
         &init,
         &[r#""method":"initialize""#, r#""protocolVersion":1"#],
     );
-    let http = matches!(mode, "acp-http" | "acp-http-rejected");
+    let configured_request = fs::read_to_string(".fixture-request").ok();
+    let request = configured_request.as_deref().unwrap_or("session/request_permission");
+    if mode == "acp-interactive-setup" {
+        acp_interaction(request);
+        assert!(read().is_empty(), "setup continued after decline");
+        return;
+    }
+    let a13n = mode.starts_with("acp-a13n");
+    let resume = a13n || mode == "acp-scoped";
+    let http = resume || matches!(mode, "acp-http" | "acp-http-rejected");
     reply(
         &init,
         &format!(
-            r#"{{"protocolVersion":1,"agentCapabilities":{{"loadSession":true,"mcpCapabilities":{{"http":{http}}}}}}}"#
+            r#"{{"protocolVersion":1,"agentCapabilities":{{"loadSession":true,"sessionCapabilities":{},"mcpCapabilities":{{"http":{http}}}}}}}"#,
+            if resume { r#"{"resume":{}}"# } else { "{}" },
         ),
     );
     let establish = read();
     expect(&establish, &[&format!(r#""cwd":{}"#, cwd())]);
-    let load = establish.contains("session/load");
-    expect(
-        &establish,
-        &[if load { "session/load" } else { "session/new" }],
-    );
+    let resumed = !establish.contains("session/new");
+    if resumed {
+        expect(&establish, &[if resume { "session/resume" } else { "session/load" }]);
+    }
     if mode == "acp-http" {
         let url = fs::read_to_string(".fixture-mcp-url").unwrap();
         expect(
@@ -240,24 +249,46 @@ fn acp(mode: &str) {
         );
     } else {
         expect(&establish, &[r#""mcpServers":[]"#]);
+        assert!(!establish.contains("unattendedSafeMcpServers"));
     }
-    let id = session("acp", load.then(|| field(&establish, "sessionId")));
-    if load {
-        send(format!(
-            r#"{{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"{id}","update":{{"sessionUpdate":"agent_message_chunk","content":{{"type":"text","text":"replayed"}}}}}}}}"#
-        ));
+    let id = session("acp", resumed.then(|| field(&establish, "sessionId")));
+    if resumed {
+        if !resume {
+            acp_update(&id, "replayed");
+        }
+        reply(&establish, "{}");
+    } else {
+        reply(&establish, &format!(r#"{{"sessionId":"{id}"}}"#));
     }
-    reply(&establish, &format!(r#"{{"sessionId":"{id}"}}"#));
     let prompt = read();
     expect(
         &prompt,
         &["session/prompt", &format!(r#""sessionId":"{id}""#)],
     );
+    let turn_id = if a13n {
+        expect(&prompt, &["\"dev.a13n.harness-ui\":{", r#""inputIds":[""#]);
+        let turn_id = field(&prompt, "turnId");
+        let input_ids = prompt.split_once(r#""inputIds":["#).unwrap().1;
+        let input_id = input_ids.split_once(']').unwrap().0;
+        assert_eq!(turn_id.len(), 38);
+        assert_eq!(input_id.len(), 38);
+        assert_ne!(input_id, turn_id);
+        if let Ok(expected) = fs::read_to_string(".fixture-input-id") {
+            assert_eq!(input_id, q(&expected));
+        }
+        let key = format!("{id}.turn");
+        if let Ok(previous) = fs::read_to_string(&key) {
+            assert_ne!(turn_id, previous, "fresh turn ID on resume");
+        }
+        fs::write(key, turn_id).unwrap();
+        Some(turn_id)
+    } else {
+        assert!(!prompt.contains("dev.a13n.harness-ui"));
+        None
+    };
     if mode == "acp-writer" {
         let mut writer = spawn_writer();
-        send(format!(
-            r#"{{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"{id}","update":{{"sessionUpdate":"agent_message_chunk"}}}}}}"#
-        ));
+        acp_update(&id, "working");
         expect(&read(), &["session/cancel", &id]);
         fs::write(".writer-terminal", "error while writer is live").unwrap();
         send(format!(
@@ -265,25 +296,34 @@ fn acp(mode: &str) {
             field(&prompt, "id")
         ));
         writer.wait().unwrap();
-    } else if mode == "acp-permission" {
-        send(format!(
-            r#"{{"jsonrpc":"2.0","id":"permission","method":"session/request_permission","params":{{"sessionId":"{id}"}}}}"#
-        ));
-        expect(
-            &read(),
-            &[r#""id":"permission""#, r#""outcome":"cancelled""#],
-        );
+    } else if matches!(mode, "acp-permission" | "acp-interactive-prompt") {
+        acp_interaction(request);
         expect(&read(), &["session/cancel", &id]);
-        fs::write("trace", "verified").unwrap();
         reply(&prompt, r#"{"stopReason":"cancelled"}"#);
     } else if mode == "acp-immediate-end" {
         reply(&prompt, r#"{"stopReason":"end_turn"}"#);
+    } else if mode == "acp-load-replay" {
+        assert!(resumed);
+        fs::write(".fixture-prompted", "ready").unwrap();
+        hold();
+        // A failed current prompt without current progress must not adopt or run.
+        reply(&prompt, r#"{"stopReason":"refusal"}"#);
     } else {
-        send(format!(
-            r#"{{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"{id}","update":{{"sessionUpdate":"agent_message_chunk","content":{{"type":"text","text":"working"}}}}}}}}"#
-        ));
-        if cancel_trial(&prompt) {
+        acp_update(&id, "working");
+        let cancel = cancel_trial(&prompt)
+            || mode == "acp-interactive-cancel"
+            || mode.starts_with("acp-a13n-steer");
+        if let Some(turn_id) = turn_id
+            && (cancel || Path::new(".fixture-steer").exists())
+            && !acp_steer(mode, &id, turn_id)
+        {
+            return;
+        }
+        if cancel {
             expect(&read(), &["session/cancel", &id]);
+            if mode == "acp-interactive-cancel" {
+                acp_interaction(request);
+            }
             if end_on_cancel() {
                 reply(&prompt, r#"{"stopReason":"end_turn"}"#);
             } else {
@@ -294,6 +334,69 @@ fn acp(mode: &str) {
             reply(&prompt, r#"{"stopReason":"end_turn"}"#);
         }
     }
+}
+
+fn acp_update(session: &str, text: &str) {
+    send(format!(
+        r#"{{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"{session}","update":{{"sessionUpdate":"agent_message_chunk","content":{{"type":"text","text":"{text}"}}}}}}}}"#
+    ));
+}
+
+fn acp_interaction(method: &str) {
+    send(format!(
+        r#"{{"jsonrpc":"2.0","id":"interaction","method":"{method}","params":{{}}}}"#,
+    ));
+    let response = read();
+    expect(&response, &[r#""jsonrpc":"2.0""#, r#""id":"interaction""#]);
+    match method {
+        "session/request_permission" => expect(&response, &[r#""result":{"outcome":{"outcome":"cancelled"}}"#]),
+        "elicitation/create" => expect(&response, &[r#""result":{"action":"decline"}"#]),
+        _ => {
+            expect(&response, &["\"error\":{", r#""code":-32601"#]);
+            assert!(!response.contains(r#""result":"#));
+        }
+    }
+    fs::write(".trace-pending", "verified").unwrap();
+    fs::rename(".trace-pending", "trace").unwrap();
+}
+
+fn acp_steer(mode: &str, session: &str, turn: &str) -> bool {
+    let steer = read();
+    expect(&steer, &[r#""method":"_a13n/steer""#, r#""text":""#]);
+    assert_eq!(field(&steer, "sessionId"), q(session));
+    assert_eq!(field(&steer, "turnId"), turn);
+    let input = field(&steer, "inputId");
+    assert_eq!(input.len(), 38);
+    let accepted = |session: &str, turn: &str, input: &str| {
+        send(format!(
+            r#"{{"jsonrpc":"2.0","method":"_a13n/input_accepted","params":{{"sessionId":"{session}","turnId":{turn},"inputId":{input}}}}}"#
+        ));
+    };
+    match mode {
+        "acp-a13n-steer-disconnect" => return false,
+        "acp-a13n-steer-error" => send(format!(
+            r#"{{"jsonrpc":"2.0","id":{},"error":{{"code":-32602,"message":"invalid params"}}}}"#,
+            field(&steer, "id")
+        )),
+        "acp-a13n-steer" | "acp-a13n-steer-timeout" => {
+            // A reply and each individual scope mismatch leave steering unresolved.
+            reply(&steer, r#"{"delivery":"delivered"}"#);
+            accepted("foreign-session", turn, input);
+            accepted(session, r#""foreign-turn""#, input);
+            accepted(session, turn, r#""foreign-input""#);
+            fs::write(".fixture-steer-ack", "sent").unwrap();
+            if mode == "acp-a13n-steer" {
+                wait_for("incorporate");
+                accepted(session, turn, input);
+            }
+        }
+        _ => {
+            // The publication and RPC response can arrive in either order.
+            accepted(session, turn, input);
+            reply(&steer, r#"{"delivery":"delivered"}"#);
+        }
+    }
+    true
 }
 
 fn codex(mode: &str) {
@@ -515,6 +618,14 @@ fn locator(args: &[String], flag: &str) {
     hold();
 }
 
+fn wait_for(file: &str) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while !Path::new(file).exists() {
+        assert!(std::time::Instant::now() < deadline, "waiting for {file}");
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
 fn hold() {
     if Path::new(".fixture-hold").exists() {
         let started = std::time::Instant::now();
@@ -525,12 +636,42 @@ fn hold() {
     }
 }
 
+fn acp_installation(program: &str, args: &[String]) -> bool {
+    let (launch, home, env): (&[&str], &[&str], &[(&str, &str)]) = match program {
+        "qwen" => (&["--acp"], &["QWEN_HOME"], &[("QWEN_USAGE_STATISTICS_ENABLED", "0")]),
+        "kimi" => (&["acp"], &["KIMI_CODE_HOME"], &[("KIMI_DISABLE_TELEMETRY", "1")]),
+        "codebuddy" => (&["--acp"], &["CODEBUDDY_CONFIG_DIR", "WORKBUDDY_CONFIG_DIR"], &[("DISABLE_TELEMETRY", "1"), ("DISABLE_ERROR_REPORTING", "1"), ("DISABLE_AUTOUPDATER", "1")]),
+        "qwenpaw" => (&["acp"], &["QWENPAW_WORKING_DIR", "QWENPAW_SECRET_DIR"], &[("QWENPAW_TELEMETRY_DISABLED", "1")]),
+        "traecli" => (&["acp", "serve"], &[], &[]),
+        "qodercn" | "qodercli" => (&["--acp"], &["QODER_HOME"], &[]),
+        "mcode" | "kiro-cli" => (&["acp"], &[], &[]),
+        "dsh" => (&["--profile", "acp"], &[], &[]),
+        "grok" => (&["agent", "stdio"], &[], &[]),
+        "copilot" => (&["--acp", "--stdio"], &[], &[]),
+        _ => return false,
+    };
+    if args == ["--version"] {
+        let cwd = env::current_dir().unwrap().canonicalize().unwrap();
+        for name in home {
+            assert_eq!(Path::new(&env::var_os(name).unwrap()), cwd, "{name}");
+        }
+    } else {
+        assert_eq!(args, launch);
+    }
+    for (name, value) in env {
+        assert_eq!(&env::var(name).unwrap(), value, "{name}");
+    }
+    true
+}
+
 fn main() {
     std::panic::set_hook(Box::new(|failure| {
         let _ = fs::write(".fixture-error", failure.to_string());
     }));
     let args = env::args().collect::<Vec<_>>();
     let program = Path::new(&args[0]).file_stem().unwrap().to_str().unwrap();
+    let scoped_acp = !args.get(1).is_some_and(|arg| arg == "writer-child")
+        && acp_installation(program, &args[1..]);
     if args.get(1).is_some_and(|arg| arg == "--version") {
         let version = fs::read_to_string(Path::new(&args[0]).with_extension("version"))
             .unwrap_or_else(|_| "9.8.7".into());
@@ -578,15 +719,19 @@ fn main() {
         "opencode" if Path::new(&args[0]).with_extension("immediate-end").is_file() => {
             "acp-immediate-end"
         }
-        "a13n-harness-ui" | "agy" | "opencode" | "gemini" | "cursor-agent" => "acp",
+        "a13n-harness-ui" => {
+            assert_eq!(&args[1..], &["--no-update-check", "acp", "--unattended"]);
+            "acp-a13n"
+        }
+        "agy" | "opencode" | "gemini" | "cursor-agent" => "acp",
+        _ if scoped_acp => "acp-scoped",
         _ => args.get(1).map_or("", String::as_str),
     };
     match mode {
         "claude" | "claude-error" | "claude-lost" | "claude-pty" | "claude-permission"
         | "claude-writer" => claude(mode, &args),
         "codex" | "codex-steer" | "codex-permission" => codex(mode),
-        "acp" | "acp-permission" | "acp-http" | "acp-http-rejected" | "acp-writer"
-        | "acp-immediate-end" => acp(mode),
+        _ if mode == "acp" || mode.starts_with("acp-") => acp(mode),
         "pi" | "pi-steer" | "pi-end-on-stop" => pi(mode),
         "config" => send(format!(r#"{{"defaults":{{"workspace":{}}}}}"#, cwd())),
         "openclaw-one-shot" if args.get(1).is_some_and(|arg| arg == "config") => {
