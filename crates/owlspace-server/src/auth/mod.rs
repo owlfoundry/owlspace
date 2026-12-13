@@ -3,7 +3,7 @@
 mod administration;
 pub(crate) mod channels;
 mod delegated;
-mod dispatch;
+pub(crate) mod dispatch;
 mod extract;
 mod feed;
 #[cfg(test)]
@@ -209,7 +209,7 @@ pub struct AuthService {
     owlauth: Option<Arc<owlauth::OwlAuth>>,
     pub(crate) managed_executor: Option<Arc<dyn ManagedAgentExecutor>>,
     pub(crate) cloud_executor: Option<Arc<dyn ManagedAgentExecutor>>,
-    pub(crate) cloud_catalog: Option<Arc<dyn crate::cloud_agents::CloudCatalogFetcher>>,
+    pub(crate) cloud_drivers: crate::cloud_agents::CloudDriverRegistry,
     pub(crate) cloud_key: Option<Arc<crate::cloud_agents::EncryptionKey>>,
     pub(crate) dispatch_wake: WakeCoordinator,
     pub(crate) carrier_gateway: Option<crate::jobs::GatewayClient>,
@@ -319,7 +319,7 @@ impl AuthService {
             limiter: Arc::default(),
             managed_executor: None,
             cloud_executor: None,
-            cloud_catalog: None,
+            cloud_drivers: crate::cloud_agents::CloudDriverRegistry::default(),
             cloud_key: config
                 .outbound_webhook_key()?
                 .map(crate::cloud_agents::EncryptionKey::derive)

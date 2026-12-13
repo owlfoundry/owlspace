@@ -212,7 +212,7 @@ impl Dispatch {
             return Err(DeliveryError::Stale);
         }
         store::check_carrier(&mut tx, key, &d, fence.carrier_epoch).await?;
-        self.set_transport(tx, key, d, refusal).await
+        self.set_transport(tx, key, d, refusal, false).await
     }
 
     pub(super) async fn managed_transport(
@@ -220,6 +220,7 @@ impl Dispatch {
         caller: Executor<'_>,
         attempt: AttemptFence,
         refusal: Option<Refusal>,
+        cloud_offer: Option<&super::Offer>,
     ) -> Result<TransportDisposition> {
         let key = attempt.key();
         let (mut tx, d, _) = self.agent_tx(caller, key, Policy::Read).await?;
@@ -228,7 +229,20 @@ impl Dispatch {
         {
             return Err(DeliveryError::Stale);
         }
-        self.set_transport(tx, key, d, refusal).await
+        if let Some(offer) = cloud_offer {
+            let accepted = crate::cloud_agents::record_intent(&mut tx, attempt, offer).await?;
+            if !accepted {
+                return Err(DeliveryError::Stale);
+            }
+            // A replay is normally handled by set_transport's AlreadyAccepted fast path.
+            // An intent insertion and receipt must still commit together on that path.
+            if matches!(d.state.as_str(), "receipted" | "claimed") {
+                tx.commit().await?;
+                self.committed(Some(OffsetDateTime::now_utc()));
+                return Ok(TransportDisposition::AlreadyAccepted);
+            }
+        }
+        self.set_transport(tx, key, d, refusal, false).await
     }
 
     async fn set_transport(
@@ -237,8 +251,9 @@ impl Dispatch {
         key: Key,
         d: Delivery,
         refusal: Option<Refusal>,
+        deferred_after_receipt: bool,
     ) -> Result<TransportDisposition> {
-        if matches!(d.state.as_str(), "receipted" | "claimed") {
+        if d.state == "claimed" || (d.state == "receipted" && !deferred_after_receipt) {
             return Ok(TransportDisposition::AlreadyAccepted);
         }
         let now = store::now(&mut tx).await?;
@@ -328,16 +343,25 @@ impl Dispatch {
         .await
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "keep claim fences and claim effects in the owning transaction"
-    )]
     pub(super) async fn claim_as(
         &self,
         caller: Executor<'_>,
         attempt: AttemptFence,
         applied: Option<i64>,
         expected_epoch: Option<i64>,
+    ) -> Result<Claim> {
+        self.claim_with_worker(caller, attempt, applied, expected_epoch, None)
+            .await
+    }
+
+    #[allow(clippy::too_many_lines)]
+    pub(super) async fn claim_with_worker(
+        &self,
+        caller: Executor<'_>,
+        attempt: AttemptFence,
+        applied: Option<i64>,
+        expected_epoch: Option<i64>,
+        worker: Option<Uuid>,
     ) -> Result<Claim> {
         let k = attempt.key();
         let (mut tx, d, admission) = self
@@ -388,6 +412,38 @@ impl Dispatch {
         }
         let carrier_epoch = transport_fence(&mut tx, k, &d, caller).await?;
         check_binding(&mut tx, k, &d, applied).await?;
+        if let Some(worker) = worker {
+            if !crate::cloud_agents::fence_pending_claim(&mut tx, attempt, worker).await? {
+                return Err(DeliveryError::Stale);
+            }
+            // This transaction already holds the Workspace fence. Serialize the blocker
+            // check with claim and completion on every Core replica.
+            if d.purpose == "attention"
+                && let Some(channel) = d.channel_id
+            {
+                let blocker: Option<(Uuid, Uuid)> = sqlx::query_as(
+                    "SELECT id,claim_generation FROM deliveries
+                    WHERE (organization_id,workspace_id,channel_id,target_agent_id)=($1,$2,$3,$4)
+                      AND id<>$5 AND state='claimed' AND purpose='attention' AND lease_until>clock_timestamp()
+                    ORDER BY reserved_at,id LIMIT 1"
+                ).bind(k.scope.organization_id).bind(k.scope.workspace_id).bind(channel)
+                 .bind(d.target_agent_id).bind(k.id).fetch_optional(&mut *tx).await?;
+                if let Some((delivery_id, claim_generation)) = blocker {
+                    self.set_transport(
+                        tx,
+                        k,
+                        d,
+                        Some(Refusal::Deferred(AttentionBlocker {
+                            delivery_id,
+                            claim_generation,
+                        })),
+                        true,
+                    )
+                    .await?;
+                    return Err(DeliveryError::Stale);
+                }
+            }
+        }
         let range = if let Some(range) = d.replay_range() {
             Some(range)
         } else if d.channel_id.is_some() {
@@ -482,7 +538,7 @@ impl Dispatch {
     /// # Errors
     /// Returns a masked authority, stale fence, or persistence error.
     pub async fn renew(&self, bearer: &str, fence: ClaimFence, running: bool) -> Result<HeldClaim> {
-        self.observe(Executor::Agent(bearer), fence, true, running, None)
+        self.observe(Executor::Agent(bearer), fence, true, running, None, None)
             .await
     }
 
@@ -501,6 +557,7 @@ impl Dispatch {
             false,
             true,
             route_resolution,
+            None,
         )
         .await
         .map(|_| ())
@@ -513,10 +570,16 @@ impl Dispatch {
         renew: bool,
         running: bool,
         route_resolution: Option<RouteResolution>,
+        worker: Option<Uuid>,
     ) -> Result<HeldClaim> {
         let k = fence.attempt.key();
         let (mut tx, d, admission) = self.held_tx(caller, fence, true).await?;
         admission?;
+        if let Some(worker) = worker
+            && !crate::cloud_agents::fence_worker_mutation(&mut tx, fence, worker, false).await?
+        {
+            return Err(DeliveryError::Stale);
+        }
         let mut lease = held(&mut tx, k, &d).await?;
         let now = store::now(&mut tx).await?;
         if lease.lease_until <= now {
@@ -570,7 +633,7 @@ impl Dispatch {
         operation: Uuid,
         outcome: CompletionOutcome,
     ) -> Result<Completion> {
-        self.complete_as(Executor::Agent(bearer), fence, operation, outcome)
+        self.complete_as(Executor::Agent(bearer), fence, operation, outcome, None)
             .await
     }
 
@@ -580,6 +643,7 @@ impl Dispatch {
         fence: ClaimFence,
         operation: Uuid,
         outcome: CompletionOutcome,
+        worker: Option<Uuid>,
     ) -> Result<Completion> {
         let k = fence.attempt.key();
         let (mut tx, d, admission) = self
@@ -598,6 +662,11 @@ impl Dispatch {
         }
         if d.attempt_generation != fence.attempt.attempt_generation
             || d.claim_generation != Some(fence.claim_generation)
+        {
+            return Err(DeliveryError::Stale);
+        }
+        if let Some(worker) = worker
+            && !crate::cloud_agents::fence_worker_mutation(&mut tx, fence, worker, true).await?
         {
             return Err(DeliveryError::Stale);
         }
