@@ -1,0 +1,309 @@
+import { useEffect, useState } from "react";
+import { useLocation } from "react-router";
+import { api, ApiError, required, type Schema } from "../api/session";
+import {
+  Avatar,
+  Button,
+  ErrorState,
+  Field,
+  Pill,
+  Select,
+  Skeleton,
+} from "../components/ui/Primitives";
+import {
+  authorizedData,
+  localOnly,
+  ScopeFields,
+  selectedScopes,
+  VerifiedForm,
+  type ScopeSelection,
+} from "../components/ui/Operations";
+import { useAction } from "../components/ui/action";
+import type { operations } from "../generated/browser-api";
+import { AuthFrame, LocalLogin, OwlAuthButton, signOut } from "./Auth";
+
+const restart =
+  "This authorization request is invalid or expired. Start a new connection from your MCP client.";
+type Inspection = Schema<"OAuthConsentResponse">;
+type ConsentQuery = operations["prepare_oauth_consent"]["parameters"]["query"];
+
+function authorizationQuery(search: string): ConsentQuery {
+  const params = new URLSearchParams(search);
+  const read = (key: keyof ConsentQuery) => {
+    if (params.getAll(key).length > 1) throw new Error(restart);
+    return params.get(key) ?? undefined;
+  };
+  const scope = read("scope");
+  const state = read("state");
+  return {
+    client_id: read("client_id") ?? "",
+    redirect_uri: read("redirect_uri") ?? "",
+    response_type: read("response_type") ?? "",
+    code_challenge: read("code_challenge") ?? "",
+    code_challenge_method: read("code_challenge_method") ?? "",
+    resource: read("resource") ?? "",
+    ...(scope !== undefined && { scope }),
+    ...(state !== undefined && { state }),
+  };
+}
+
+async function decide(body: Schema<"OAuthConsentDecision">) {
+  try {
+    const { redirect_url } = authorizedData(
+      await api.POST("/api/browser/oauth/consent", { body }),
+    );
+    window.location.assign(redirect_url);
+  } catch (error) {
+    if (error instanceof ApiError && [400, 404, 409].includes(error.status))
+      throw new Error(restart, { cause: error });
+    throw error;
+  }
+}
+
+function ConsentDecision({
+  inspection,
+  capabilities,
+}: {
+  inspection: Inspection;
+  capabilities: Schema<"CapabilitiesResponse">;
+}) {
+  const [orgId, setOrgId] = useState(
+    inspection.organizations[0]?.organization_id ?? "",
+  );
+  const [selection, setSelection] = useState<ScopeSelection>({});
+  const deny = useAction();
+  const org = inspection.organizations.find(
+    (entry) => entry.organization_id === orgId,
+  );
+  const choices = (org?.workspaces ?? []).map((ws) => ({
+    id: ws.workspace_id,
+    name: ws.workspace_name,
+    canWrite: ws.scopes.includes("write"),
+  }));
+  const workspaces = selectedScopes(choices, selection);
+  const { client, request_token } = inspection;
+  return (
+    <>
+      <div className="operation-card consent-client">
+        <div className="row spread operation-wrap">
+          <strong>{client.client_name}</strong>
+          <Pill>MCP only</Pill>
+        </div>
+        <span className="muted">Client identity · {client.identity_host}</span>
+        <dl className="operation-facts">
+          <div>
+            <dt>Redirect destination</dt>
+            <dd>
+              <code dir="ltr">{client.redirect_uri}</code>
+            </dd>
+          </div>
+          <div>
+            <dt>Requested scope</dt>
+            <dd>
+              <code>mcp</code> · Access to the Workspaces you select
+            </dd>
+          </div>
+        </dl>
+      </div>
+      <VerifiedForm
+        label="Approve access"
+        local={localOnly(capabilities)}
+        disabled={
+          deny.pending ||
+          !org ||
+          workspaces.length === 0 ||
+          workspaces.length > 100
+        }
+        alternative={(pending) => (
+          <Button
+            disabled={pending || deny.pending}
+            onClick={() =>
+              void deny.run(() => decide({ decision: "deny", request_token }))
+            }
+          >
+            {deny.pending ? "Denying…" : "Deny access"}
+          </Button>
+        )}
+        onSubmit={async () => {
+          if (org)
+            await decide({
+              decision: "approve",
+              request_token,
+              organization_id: org.organization_id,
+              workspaces,
+            });
+        }}
+      >
+        {(pending) => (
+          <>
+            {capabilities.tenancy_mode === "multi_organization" &&
+            inspection.organizations.length > 0 ? (
+              <Field label="Organization">
+                <Select
+                  value={orgId}
+                  disabled={pending || deny.pending}
+                  onChange={(event) => {
+                    setOrgId(event.target.value);
+                    setSelection({});
+                  }}
+                >
+                  {inspection.organizations.map((entry) => (
+                    <option
+                      key={entry.organization_id}
+                      value={entry.organization_id}
+                    >
+                      {entry.organization_name}
+                    </option>
+                  ))}
+                </Select>
+              </Field>
+            ) : (
+              org && (
+                <p className="muted">
+                  Organization · <strong>{org.organization_name}</strong>
+                </p>
+              )
+            )}
+            <fieldset
+              className="operation-fieldset"
+              disabled={pending || deny.pending}
+            >
+              <ScopeFields
+                choices={choices}
+                selected={selection}
+                update={setSelection}
+              />
+            </fieldset>
+            {workspaces.length > 100 && (
+              <p role="alert">Select up to 100 Workspaces.</p>
+            )}
+            <p className="muted">
+              This request expires after 10 minutes. OwlSpace returns you to the
+              client after your decision.
+            </p>
+            <ErrorState error={deny.error} />
+          </>
+        )}
+      </VerifiedForm>
+    </>
+  );
+}
+
+function SignedConsent({
+  search,
+  session,
+  capabilities,
+}: {
+  search: string;
+  session: Schema<"SessionContext">;
+  capabilities: Schema<"CapabilitiesResponse">;
+}) {
+  const [state, setState] = useState<
+    { inspection: Inspection } | { error: unknown }
+  >();
+  const logout = useAction();
+  useEffect(() => {
+    const controller = new AbortController();
+    async function inspect() {
+      try {
+        const query = authorizationQuery(search);
+        if (
+          !query.client_id ||
+          !query.redirect_uri ||
+          !query.resource ||
+          !query.code_challenge ||
+          query.response_type !== "code" ||
+          query.code_challenge_method !== "S256"
+        )
+          throw new Error(restart);
+        const inspection = required(
+          await api.GET("/api/browser/oauth/consent", {
+            params: { query },
+            signal: controller.signal,
+          }),
+        );
+        if (!controller.signal.aborted) setState({ inspection });
+      } catch (error) {
+        if (!controller.signal.aborted)
+          setState({
+            error:
+              error instanceof ApiError && error.status === 400
+                ? new Error(restart)
+                : error,
+          });
+      }
+    }
+    void inspect();
+    return () => controller.abort();
+  }, [search]);
+  return (
+    <AuthFrame
+      kicker="OwlSpace · Remote MCP"
+      title="Authorize an MCP client"
+      detail="Review the client and choose what it can access."
+      wide
+    >
+      <div className="row spread operation-wrap consent-account">
+        <div className="row">
+          <Avatar name={session.display_name} />
+          <div>
+            <strong>{session.display_name}</strong>
+            {session.email && <p className="muted">{session.email}</p>}
+          </div>
+        </div>
+        <Button
+          variant="quiet"
+          disabled={logout.pending}
+          onClick={() => void logout.run(signOut)}
+        >
+          Switch account
+        </Button>
+      </div>
+      <ErrorState error={logout.error} />
+      {state === undefined ? (
+        <Skeleton label="Checking authorization request" />
+      ) : "inspection" in state ? (
+        <ConsentDecision
+          inspection={state.inspection}
+          capabilities={capabilities}
+        />
+      ) : (
+        <ErrorState error={state.error} />
+      )}
+    </AuthFrame>
+  );
+}
+
+export function OAuthConsent({
+  session,
+  capabilities,
+}: {
+  session: Schema<"SessionContext"> | null;
+  capabilities: Schema<"CapabilitiesResponse">;
+}) {
+  const { pathname, search } = useLocation();
+  if (session)
+    return (
+      <SignedConsent
+        search={search}
+        session={session}
+        capabilities={capabilities}
+      />
+    );
+  return (
+    <AuthFrame
+      kicker="OwlSpace · Remote MCP"
+      title="Sign in to review access"
+      detail="Your authorization request will be waiting here after you sign in."
+    >
+      {capabilities.auth_local_password && <LocalLogin onSuccess={() => {}} />}
+      {capabilities.auth_owlauth && (
+        <OwlAuthButton
+          returnTo={pathname + search}
+          consent
+          primary={!capabilities.auth_local_password}
+        />
+      )}
+    </AuthFrame>
+  );
+}

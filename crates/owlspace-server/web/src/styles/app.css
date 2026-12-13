@@ -558,14 +558,14 @@ dialog::backdrop {
   flex-shrink: 0;
 }
 .nav-link:hover,
-.nav-link[aria-current="page"] {
+.nav-link:is([aria-current="page"], [data-current-section="true"]) {
   color: var(--owl-ink);
   background: var(--owl-surface-hover);
 }
-.nav-link[aria-current="page"] {
+.nav-link:is([aria-current="page"], [data-current-section="true"]) {
   font-weight: 640;
 }
-.nav-link[aria-current="page"] svg {
+.nav-link:is([aria-current="page"], [data-current-section="true"]) svg {
   color: var(--owl-accent);
 }
 .sidebar-bottom {

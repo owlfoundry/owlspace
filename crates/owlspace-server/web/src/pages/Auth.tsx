@@ -36,11 +36,13 @@ export function AuthFrame({
   detail,
   children,
   kicker = "OwlSpace",
+  wide = false,
 }: {
   title: string;
   detail?: string | undefined;
   children: ReactNode;
   kicker?: string;
+  wide?: boolean;
 }) {
   return (
     <main className="entry">
@@ -48,7 +50,7 @@ export function AuthFrame({
         <img src={appUrl("favicon.svg")} alt="" width="30" height="30" />
         OwlSpace
       </div>
-      <section className="entry-card">
+      <section className={wide ? "entry-card entry-card--wide" : "entry-card"}>
         <header>
           <p className="eyebrow">{kicker}</p>
           <h1>{title}</h1>
@@ -102,12 +104,14 @@ export async function signOut() {
   clearIdentity();
 }
 
-function OwlAuthButton({
+export function OwlAuthButton({
   returnTo,
   primary = false,
+  consent = false,
 }: {
   returnTo: string | null;
   primary?: boolean;
+  consent?: boolean;
 }) {
   const action = useAction();
   return (
@@ -118,14 +122,18 @@ function OwlAuthButton({
         onClick={() =>
           void action.run(async () => {
             const invite = returnTo && isInvitation(returnTo);
+            const target =
+              returnTo && (invite || consent)
+                ? new URL(appUrl(returnTo))
+                : null;
             const result = required(
               await api.POST("/api/browser/auth/owlauth/login", {
                 body: {
-                  return_to: invite ? new URL(appUrl(returnTo)).pathname : null,
+                  return_to: target ? target.pathname + target.search : null,
                 },
               }),
             );
-            rememberReturn(invite ? null : returnTo);
+            rememberReturn(invite || consent ? null : returnTo);
             const hosted = new URL(result.hosted_url);
             if (hosted.protocol !== "https:" && hosted.protocol !== "http:")
               throw new Error("OwlAuth returned an invalid sign-in address.");
@@ -140,7 +148,7 @@ function OwlAuthButton({
   );
 }
 
-function LocalLogin({ onSuccess }: { onSuccess: () => void }) {
+export function LocalLogin({ onSuccess }: { onSuccess: () => void }) {
   const action = useAction();
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -562,6 +570,7 @@ export function PasswordForm({ forced = false }: { forced?: boolean }) {
               .response,
           );
           clearIdentity();
+          if (location.pathname === "/oauth/consent") return;
           navigate("/login", {
             replace: true,
             state: {

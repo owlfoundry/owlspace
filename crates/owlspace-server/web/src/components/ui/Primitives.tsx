@@ -142,11 +142,13 @@ export function Dialog({
   close,
   title,
   children,
+  dismissible = true,
 }: {
   open: boolean;
   close: () => void;
   title: string;
   children: ReactNode;
+  dismissible?: boolean;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const id = useId();
@@ -167,13 +169,18 @@ export function Dialog({
       aria-labelledby={id}
       onCancel={(event) => {
         event.preventDefault();
-        close();
+        if (dismissible) close();
       }}
     >
       <div className="dialog-content">
         <header className="row spread">
           <h2 id={id}>{title}</h2>
-          <Button variant="quiet" aria-label="Close dialog" onClick={close}>
+          <Button
+            variant="quiet"
+            aria-label="Close dialog"
+            disabled={!dismissible}
+            onClick={close}
+          >
             ×
           </Button>
         </header>

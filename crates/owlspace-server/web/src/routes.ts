@@ -3,13 +3,21 @@ import type { Schema } from "./api/session";
 export type Org = Schema<"SessionOrganization">;
 export type Workspace = Schema<"SessionWorkspace">;
 export type Tenancy = Schema<"TenancyMode">;
-export const sections = ["overview", "members", "settings", "account"] as const;
+export const sections = [
+  "overview",
+  "members",
+  "fleet",
+  "settings",
+  "account",
+  "credentials",
+] as const;
 export type Section = (typeof sections)[number];
 
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
 const invite = /^\/invite\/[0-9a-f]{64}$/;
 export function safeReturn(path: unknown): string | null {
   if (typeof path !== "string" || !path.startsWith("/")) return null;
+  if (path === "/account" || path === "/account/credentials") return path;
   const parts = path.slice(1).split("/");
   const section =
     parts.length > 1 && sections.some((entry) => entry === parts.at(-1));

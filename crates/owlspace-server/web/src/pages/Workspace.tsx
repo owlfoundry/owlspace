@@ -10,7 +10,6 @@ import {
 import {
   Avatar,
   Button,
-  CodeBlock,
   Dialog,
   ErrorState,
   Field,
@@ -18,6 +17,7 @@ import {
   Pill,
   Toast,
 } from "../components/ui/Primitives";
+import { ProjectPicker } from "../components/ProjectPicker";
 import { field, useAction } from "../components/ui/action";
 import {
   workspacePath,
@@ -135,10 +135,15 @@ export function Overview({ org, workspace, tenancy }: WorkspaceProps) {
       <section className="section">
         <h2>Connect from your terminal</h2>
         <p>
-          Check your installed OwlSpace CLI and see the commands available to
-          connect this Workspace.
+          Enroll a local Machine and connect the Agents that will work in this
+          Workspace.
         </p>
-        <CodeBlock code="owlspace --help" prompt />
+        <Link
+          className="button"
+          to={`${workspacePath(tenancy, org, workspace, "fleet")}${org.suspended || org.role === "viewer" ? "" : "?setup=1"}`}
+        >
+          Open Fleet setup →
+        </Link>
       </section>
     </>
   );
@@ -262,6 +267,11 @@ export function WorkspaceSettings({ org, workspace, tenancy }: WorkspaceProps) {
   const readOnly = isReadOnly(org, workspace) || !workspaceAdmin;
   const path = { org: org.organization_id, workspace: workspace.workspace_id };
   const active = workspace.lifecycle === "active";
+  const canEditProjects =
+    active &&
+    !org.suspended &&
+    org.role !== "viewer" &&
+    workspace.effective_role !== "viewer";
   return (
     <>
       <WorkspaceHeading
@@ -313,6 +323,15 @@ export function WorkspaceSettings({ org, workspace, tenancy }: WorkspaceProps) {
             </Button>
           )}
         </form>
+      </section>
+      <section className="section">
+        <h2>Local projects</h2>
+        <ProjectPicker
+          scope={path}
+          label="Workspace default project"
+          canSelect={canEditProjects}
+          canManageProjects={canEditProjects}
+        />
       </section>
       <section className="section">
         <h2>Lifecycle</h2>

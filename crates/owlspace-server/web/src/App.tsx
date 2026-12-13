@@ -39,6 +39,9 @@ import {
   Signup,
   signOut,
 } from "./pages/Auth";
+import { AccountTabs, Credentials } from "./pages/Credentials";
+import { Fleet } from "./pages/Fleet";
+import { OAuthConsent } from "./pages/OAuthConsent";
 import { Members } from "./pages/Members";
 import {
   Account,
@@ -70,6 +73,11 @@ const navigation: { section: Section; label: string; icon: string }[] = [
     section: "members",
     label: "Members & invites",
     icon: "M2.5 15v-2a3 3 0 0 1 3-3h4a3 3 0 0 1 3 3v2 M5 5.8a2.5 2.5 0 1 0 5 0 2.5 2.5 0 0 0-5 0 M12.5 10.3a3 3 0 0 1 3 3V15 M12.2 3.6a2.4 2.4 0 0 1 0 4.5",
+  },
+  {
+    section: "fleet",
+    label: "Fleet",
+    icon: "M2.5 3.5h13v7h-13z M6 14.5h6 M9 10.5v4 M5 7h.1 M8 7h.1",
   },
   {
     section: "settings",
@@ -214,6 +222,11 @@ function Shell({
       scope: section === "account" ? "Account" : "Workspace",
       run: () => open(workspacePath(tenancy, org, workspace, section)),
     })),
+    {
+      label: "Credentials",
+      scope: "Account",
+      run: () => open(workspacePath(tenancy, org, workspace, "credentials")),
+    },
     ...org.workspaces
       .filter((ws) => ws.workspace_id !== workspace.workspace_id)
       .map((ws) => ({
@@ -324,6 +337,11 @@ function Shell({
             key={item.section}
             end
             className="nav-link"
+            data-current-section={
+              item.section === "account" && section === "credentials"
+                ? "true"
+                : undefined
+            }
             to={workspacePath(tenancy, org, workspace, item.section)}
             onClick={() => setDrawer(false)}
             title={item.label}
@@ -402,7 +420,9 @@ function Shell({
           <span>{workspace.name}</span>
           <span className="topbar-divider">/</span>
           <strong>
-            {navigation.find((item) => item.section === section)?.label}
+            {section === "credentials"
+              ? "Credentials"
+              : navigation.find((item) => item.section === section)?.label}
           </strong>
           <Button
             variant="quiet"
@@ -496,8 +516,13 @@ function AvailableWorkspaces({
         session={session}
         capabilities={capabilities}
       >
-        <div key={`${scope.workspace.workspace_id}:${scope.section}`}>
+        <div
+          key={`${scope.org.organization_id}:${scope.workspace.workspace_id}:${scope.section}`}
+        >
           {scope.section === "overview" && <Overview {...props} />}
+          {scope.section === "fleet" && (
+            <Fleet {...props} capabilities={capabilities} />
+          )}
           {scope.section === "members" && (
             <Members
               {...props}
@@ -506,20 +531,49 @@ function AvailableWorkspaces({
             />
           )}
           {scope.section === "settings" && <WorkspaceSettings {...props} />}
-          {scope.section === "account" && (
-            <Account
-              session={session}
-              local={capabilities.auth_local_password}
-            />
+          {(scope.section === "account" || scope.section === "credentials") && (
+            <>
+              <AccountTabs
+                profile={workspacePath(
+                  tenancy,
+                  scope.org,
+                  scope.workspace,
+                  "account",
+                )}
+                credentials={workspacePath(
+                  tenancy,
+                  scope.org,
+                  scope.workspace,
+                  "credentials",
+                )}
+              />
+              {scope.section === "account" ? (
+                <Account
+                  session={session}
+                  local={capabilities.auth_local_password}
+                />
+              ) : (
+                <Credentials
+                  session={session}
+                  capabilities={capabilities}
+                  initialOrg={scope.org}
+                />
+              )}
+            </>
           )}
         </div>
       </Shell>
     );
   }
-  if (pathname === "/account")
+  if (pathname === "/account" || pathname === "/account/credentials")
     return (
       <AuthFrame title="Your preferences">
-        <Account session={session} local={capabilities.auth_local_password} />
+        <AccountTabs profile="/account" credentials="/account/credentials" />
+        {pathname === "/account" ? (
+          <Account session={session} local={capabilities.auth_local_password} />
+        ) : (
+          <Credentials session={session} capabilities={capabilities} />
+        )}
       </AuthFrame>
     );
   const empty = session.organizations.length === 0;
@@ -653,6 +707,16 @@ function Experience() {
       <Route
         path="/invite/:token"
         element={<Invite session={session.data} />}
+      />
+      <Route
+        path="/oauth/consent"
+        element={
+          <OAuthConsent
+            key={where.search}
+            session={session.data}
+            capabilities={capabilities.data}
+          />
+        }
       />
       <Route path="/reset-password/:token" element={<ResetPassword />} />
       <Route path="/reset-password" element={<ResetComplete />} />

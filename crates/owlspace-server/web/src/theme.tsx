@@ -1,17 +1,30 @@
-import { useEffect, useState } from "react";
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useState,
+  type ReactNode,
+} from "react";
 import { Select } from "./components/ui/Primitives";
 
 type Theme = "system" | "light" | "dark";
+const storageKey = "owlspace.theme";
+const ThemeContext = createContext<{
+  theme: Theme;
+  choose: (_theme: Theme) => void;
+}>({ theme: "system", choose: () => {} });
+
 function read(): Theme {
   try {
-    const stored = localStorage.getItem("owlspace.theme");
+    const stored = localStorage.getItem(storageKey);
     if (stored === "light" || stored === "dark") return stored;
   } catch {
     /* The system setting still works without storage. */
   }
   return "system";
 }
-export function ThemePicker({ compact = false }: { compact?: boolean }) {
+
+export function ThemeProvider({ children }: { children: ReactNode }) {
   const [theme, setTheme] = useState<Theme>(read);
   useEffect(() => {
     const media = matchMedia("(prefers-color-scheme: dark)");
@@ -21,32 +34,41 @@ export function ThemePicker({ compact = false }: { compact?: boolean }) {
     };
     apply();
     const sync = (event: StorageEvent) => {
-      if (event.key === "owlspace.theme") setTheme(read());
+      if (event.key === storageKey) setTheme(read());
     };
-    const change = () => setTheme(read());
     media.addEventListener("change", apply);
     window.addEventListener("storage", sync);
-    window.addEventListener("owlspace-theme", change);
     return () => {
       media.removeEventListener("change", apply);
       window.removeEventListener("storage", sync);
-      window.removeEventListener("owlspace-theme", change);
     };
   }, [theme]);
+  const choose = (value: Theme) => {
+    setTheme(value);
+    try {
+      localStorage.setItem(storageKey, value);
+    } catch {
+      /* Keep this choice in memory. */
+    }
+  };
+  return (
+    <ThemeContext.Provider value={{ theme, choose }}>
+      {children}
+    </ThemeContext.Provider>
+  );
+}
+
+export function ThemePicker({ compact = false }: { compact?: boolean }) {
+  const { theme, choose } = useContext(ThemeContext);
   return (
     <Select
       className={compact ? "theme-compact" : ""}
       aria-label={compact ? "Sidebar theme preference" : "Theme preference"}
       value={theme}
       onChange={(event) => {
-        const value = event.target.value as Theme;
-        setTheme(value);
-        try {
-          localStorage.setItem("owlspace.theme", value);
-          window.dispatchEvent(new Event("owlspace-theme"));
-        } catch {
-          /* Keep the current selection in memory. */
-        }
+        const value = event.target.value;
+        if (value === "system" || value === "light" || value === "dark")
+          choose(value);
       }}
     >
       <option value="system">System</option>

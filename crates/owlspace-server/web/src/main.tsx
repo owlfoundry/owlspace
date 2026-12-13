@@ -5,9 +5,11 @@ import { createRoot } from "react-dom/client";
 import { BrowserRouter } from "react-router";
 import { QueryClientProvider } from "@tanstack/react-query";
 
+import { ThemeProvider } from "./theme";
 import { App } from "./App";
 import { appUrl, basePath, queryClient } from "./api/session";
 import "./styles/app.css";
+import "./styles/operations.css";
 
 const root = document.getElementById("root");
 if (root) {
@@ -15,7 +17,9 @@ if (root) {
     <StrictMode>
       <QueryClientProvider client={queryClient}>
         <BrowserRouter basename={basePath}>
-          <App />
+          <ThemeProvider>
+            <App />
+          </ThemeProvider>
         </BrowserRouter>
       </QueryClientProvider>
     </StrictMode>,

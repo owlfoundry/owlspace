@@ -133,6 +133,13 @@ api.use({
     const start = requests.get(request);
     if (start !== epoch) throw stale();
     if (response.status === 401 && active) {
+      // A rejected password and an expired session both use 401.
+      if (
+        new URL(request.url).pathname === "/api/browser/auth/confirm-password"
+      ) {
+        const current = await readSession();
+        if (current) return response;
+      }
       clearIdentity();
       throw stale();
     }
