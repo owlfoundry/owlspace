@@ -209,6 +209,7 @@ function AnchorGroup({
   cardLink,
   open,
   change,
+  pending,
   register,
   tab,
 }: {
@@ -219,6 +220,7 @@ function AnchorGroup({
   cardLink: (_notice: Notice) => string | null;
   open: (_notice: Notice) => void;
   change: (_action: Action, _notices: Notice[]) => void;
+  pending: boolean;
 }) {
   const [expanded, setExpanded] = useState(false);
   const anchorQuery = useQuery({
@@ -320,6 +322,7 @@ function AnchorGroup({
         {rows.some((notice) => !notice.read_at) && (
           <Button
             variant="quiet"
+            disabled={pending}
             onClick={() =>
               change(
                 "read",
@@ -332,7 +335,7 @@ function AnchorGroup({
         )}
         <Button
           variant="quiet"
-          disabled={rows.length === 0}
+          disabled={pending || rows.length === 0}
           onClick={() => change(group.done ? "reopen" : "done", rows)}
         >
           {group.done ? "Reopen shown" : "Done with shown"}
@@ -507,6 +510,7 @@ export function Inbox({
             group={group}
             cardLink={cardLink}
             open={open}
+            pending={action.pending}
             change={(kind, notices) =>
               void action.run(() => mutate(kind, notices))
             }
