@@ -33,12 +33,27 @@ pub enum Request {
         installation_id: Uuid,
         operation_id: Uuid,
     },
+    DeliveryInputFetched(DeliveryInputFetched),
     Stop {},
     StopForce {},
     StopForUpgrade {
         generation: Uuid,
         automatic: bool,
     },
+}
+
+/// Non-secret observation sent only after a successful fenced delivery fetch.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeliveryInputFetched {
+    pub alias: ProfileAlias,
+    pub installation_id: Uuid,
+    pub workspace_id: Uuid,
+    pub agent_id: Uuid,
+    pub delivery_id: Uuid,
+    pub attempt_generation: i64,
+    pub claim_generation: Uuid,
+    pub carrier_epoch: i64,
 }
 
 /// Identity fence for abandoning a local removal after its drain completed.
@@ -57,6 +72,7 @@ pub enum Response {
     Status { daemon: DaemonStatus },
     Reload { profiles: Vec<ProfileOutcome> },
     Drained,
+    FetchObserved,
     Stopped { disposition: StopDisposition },
     RecoveryPending,
     LedgerUnreadable,

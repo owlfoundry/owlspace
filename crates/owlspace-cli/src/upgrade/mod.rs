@@ -530,6 +530,7 @@ async fn stage(
 ) -> std::result::Result<Staged, Error> {
     let id = Uuid::new_v4();
     let dir = swap::stage_dir(exe, id)?;
+    #[cfg_attr(not(unix), allow(unused_mut))]
     let mut mkdir = fs::DirBuilder::new();
     #[cfg(unix)]
     {

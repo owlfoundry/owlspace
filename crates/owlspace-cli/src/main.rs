@@ -380,6 +380,24 @@ impl Command {
 #[tokio::main]
 async fn main() -> ExitCode {
     let args: Vec<_> = std::env::args_os().collect();
+    #[cfg(windows)]
+    if args.get(1).is_some_and(|arg| arg == "__pty-helper") {
+        return match tokio::task::spawn_blocking(move || {
+            owlspace_cli::daemon::pty_helper(args.into_iter().skip(2).collect())
+        })
+        .await
+        {
+            Ok(Ok(())) => ExitCode::SUCCESS,
+            Ok(Err(err)) => {
+                eprintln!("pty helper failed: {}", err.kind());
+                ExitCode::FAILURE
+            }
+            Err(_) => {
+                eprintln!("pty helper join failed");
+                ExitCode::FAILURE
+            }
+        };
+    }
     let json_output = args
         .iter()
         .skip(1)
@@ -417,6 +435,7 @@ async fn main() -> ExitCode {
     let mut context = Context {
         options: &cli.options,
         scope: Scope::default(),
+        installation_id: None,
     };
     let result = cli.command.run(&mut context).await;
     display(&context.scope, cli.options.json, result)

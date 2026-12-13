@@ -13,6 +13,7 @@ use crate::{Failure, Options, Result, Scope, read_secret, secret_text};
 pub(super) struct Context<'a> {
     pub options: &'a Options,
     pub scope: Scope,
+    pub installation_id: Option<Uuid>,
 }
 
 pub(super) struct SelectedProfile {
@@ -74,6 +75,7 @@ pub(super) enum Authority {
 
 impl Context<'_> {
     pub fn record_profile(&mut self, alias: &ProfileAlias, profile: &Profile) {
+        self.installation_id = Some(profile.installation_id);
         self.scope.profile = Some(alias.to_string());
         self.scope.origin = Some(profile.origin().into());
         self.scope.organization_id = Some(profile.organization_id);

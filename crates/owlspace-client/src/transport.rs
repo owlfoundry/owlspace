@@ -246,7 +246,7 @@ pub(crate) async fn json_read<T: DeserializeOwned>(
     decode_json(send_request(request, surface, true).await?).await
 }
 
-async fn decode_json<T: DeserializeOwned>(
+pub(crate) async fn decode_json<T: DeserializeOwned>(
     (response, mutation): (Response, bool),
 ) -> Result<T, ClientError> {
     let bytes = response

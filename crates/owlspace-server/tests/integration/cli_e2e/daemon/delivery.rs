@@ -9,6 +9,9 @@ use tokio::process::Child;
 
 use super::*;
 
+#[path = "native.rs"]
+mod native;
+
 const RUNTIME: &str = r"
 import json, os, pathlib, select, subprocess, sys
 root = pathlib.Path(sys.argv[1])
@@ -26,14 +29,13 @@ send(type='adopted', native_thread_id=native)
 send(type='running', steer=steer, input_id=turn['input_id'])
 cursor = turn['input'].get('omitted_after_seq')
 if cursor is not None:
-    # This fixture configures its local state path explicitly. The daemon never
-    # forwards OWLSPACE_HOME (or any other OWLSPACE_ variable) to the runtime.
-    env = dict(os.environ, OWLSPACE_HOME=str(root / 'home'))
+    # The daemon strips inherited OWLSPACE_* secrets and passes only its trusted
+    # non-secret OWLSPACE_HOME so scoped CLI calls resolve the active state root.
     command = [sys.argv[2], *turn['tool'][1:], '--json', '--non-interactive', 'delivery', 'input']
     for field, flag in [('delivery_id', '--delivery'), ('attempt_generation', '--attempt-generation'),
                         ('claim_generation', '--claim-generation'), ('carrier_epoch', '--carrier-epoch')]:
         command.extend([flag, str(turn[field])])
-    page = json.loads(subprocess.check_output([*command, '--cursor', str(cursor)], env=env, timeout=8))['data']
+    page = json.loads(subprocess.check_output([*command, '--cursor', str(cursor)], timeout=8))['data']
     log(event='page', delivery=turn['delivery_id'], cursor=cursor, kind=page['kind'],
         epoch=page['thread_epoch'], upper=page['to_seq'], seqs=[message['seq'] for message in page['messages']])
 while True:
@@ -56,6 +58,8 @@ while True:
 
 #[derive(Default)]
 struct Traffic {
+    deny_bindings: AtomicBool,
+    binding_reads: AtomicUsize,
     pause_claim: AtomicBool,
     pause_complete: AtomicBool,
     slow_report: AtomicBool,
@@ -67,6 +71,12 @@ struct Traffic {
 
 async fn observe(State(traffic): State<Arc<Traffic>>, request: Request, next: Next) -> Response {
     let path = request.uri().path();
+    if path == "/api/machine/bindings" && request.method() == Method::GET {
+        traffic.binding_reads.fetch_add(1, Ordering::Relaxed);
+        if traffic.deny_bindings.load(Ordering::Relaxed) {
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        }
+    }
     if path.contains("/deliveries/") {
         if path.ends_with("/claim") {
             traffic.claims.fetch_add(1, Ordering::Relaxed);
@@ -113,6 +123,10 @@ struct Harness {
 
 impl Harness {
     async fn load(live_steer: bool) -> Option<Self> {
+        Self::load_with(live_steer, None).await
+    }
+
+    async fn load_with(live_steer: bool, native: Option<native::Channel>) -> Option<Self> {
         let binary = cli_binary()?;
         let (database, url, pool) = common::postgres_migrated().await?;
         let f = kanban::fixture(url, pool).await;
@@ -138,36 +152,40 @@ impl Harness {
         let owner = owner(&f).await;
         let (machine_id, metadata) = setup_profiles(&cli, &f, &owner, &origin).await;
         let (agent, secret) = register_agent(&f, &owner, machine_id).await;
-        let runtime = sandbox.join("exec_fixture.py");
-        fs::write(&runtime, RUNTIME).unwrap();
-        if live_steer {
-            fs::write(sandbox.join("live-steer"), "").unwrap();
+        if let Some(native) = native {
+            native.connect(&cli, agent, &secret).await;
+        } else {
+            let runtime = sandbox.join("exec_fixture.py");
+            fs::write(&runtime, RUNTIME).unwrap();
+            if live_steer {
+                fs::write(sandbox.join("live-steer"), "").unwrap();
+            }
+            cli.scoped(
+                &[
+                    "integrate",
+                    "connect",
+                    "--agent",
+                    &agent.to_string(),
+                    "--harness",
+                    "exec",
+                    "--channel",
+                    "exec",
+                    "--exec-bin",
+                    "python3",
+                    "--exec-arg",
+                    runtime.to_str().unwrap(),
+                    "--exec-arg",
+                    sandbox.to_str().unwrap(),
+                    "--exec-arg",
+                    cli.binary.to_str().unwrap(),
+                    "--yes",
+                    "--agent-secret-stdin",
+                ],
+                Some(&secret),
+                0,
+            )
+            .await;
         }
-        cli.scoped(
-            &[
-                "integrate",
-                "connect",
-                "--agent",
-                &agent.to_string(),
-                "--harness",
-                "exec",
-                "--channel",
-                "exec",
-                "--exec-bin",
-                "python3",
-                "--exec-arg",
-                runtime.to_str().unwrap(),
-                "--exec-arg",
-                sandbox.to_str().unwrap(),
-                "--exec-arg",
-                cli.binary.to_str().unwrap(),
-                "--yes",
-                "--agent-secret-stdin",
-            ],
-            Some(&secret),
-            0,
-        )
-        .await;
         let client = OwlSpaceClient::new(&origin).unwrap();
         let pat = client
             .workspace_pat(
@@ -216,7 +234,20 @@ impl Harness {
     }
 
     async fn start(&self, after_epoch: i64) -> (Child, i64) {
-        let child = tokio::process::Command::new(&self.cli.binary)
+        self.start_with(after_epoch, |_| {}).await
+    }
+
+    async fn start_with(
+        &self,
+        after_epoch: i64,
+        configure: impl FnOnce(&mut tokio::process::Command),
+    ) -> (Child, i64) {
+        let mut command = tokio::process::Command::new(&self.cli.binary);
+        configure(&mut command);
+        if let Some(bin) = self.cli.fixture_path() {
+            command.env("PATH", bin);
+        }
+        let child = command
             .arg("daemon")
             .env("OWLSPACE_HOME", &self.cli.home)
             .env("HOME", &self.sandbox)
@@ -471,7 +502,7 @@ async fn pg17_cli_daemon_card_work_renews_and_steers_exact_attention_input() {
                 .join(h.cli.workspace.to_string())
         )
     );
-    assert_eq!(launch["inherited_owlspace"], json!([]));
+    assert_eq!(launch["inherited_owlspace"], json!(["OWLSPACE_HOME"]));
     assert!(launch["turn"]["input"]["description_preview"].is_string());
     let receipt = h.attempt(work, 1);
     assert_eq!(receipt["plan"]["cwd"], launch["cwd"]);

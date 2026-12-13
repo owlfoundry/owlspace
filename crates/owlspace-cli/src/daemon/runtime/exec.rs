@@ -1,10 +1,10 @@
-use std::{env, ffi::OsStr, io, path::Path, process::Stdio, time::Duration};
+use std::{io, path::Path, process::Stdio, time::Duration};
 
 use owlspace_types::dispatch::DeliveryOutcome;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::{
-    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
+    io::{AsyncReadExt, AsyncWriteExt, BufReader},
     process::{ChildStderr, ChildStdin, ChildStdout, Command as ProcessCommand},
     sync::{mpsc, oneshot},
     time::{self, Instant},
@@ -15,7 +15,10 @@ use crate::state::integrations::IntegrationExec;
 
 use super::{
     ActiveInvocation, Command, Event, InvocationRef, PinnedTurn, RuntimeAdapter, SteerResult,
-    StopEvidence, TurnInput, TurnOutcome, process::Tree,
+    StopEvidence, TurnInput, TurnOutcome,
+    native::{executable, scrub_with_home},
+    process::Tree,
+    stdio,
 };
 
 const MAX_INPUT: usize = 256 * 1024;
@@ -41,47 +44,15 @@ impl Exec {
         }
         Ok(hex::encode(hash.finalize()))
     }
-
-    fn executable(&self) -> Option<std::path::PathBuf> {
-        let name = Path::new(&self.0.executable);
-        if name.is_absolute() {
-            return executable(name.to_path_buf());
-        }
-        if name.components().count() != 1 {
-            return None;
-        }
-        let paths = env::var_os("PATH")?;
-        env::split_paths(&paths)
-            .filter(|path| path.is_absolute())
-            .find_map(|dir| executable(dir.join(name)))
-    }
-}
-
-fn executable(path: std::path::PathBuf) -> Option<std::path::PathBuf> {
-    #[cfg(windows)]
-    let path = match path.extension() {
-        None => path.with_extension("exe"),
-        Some(ext) if ext.eq_ignore_ascii_case("exe") => path,
-        _ => return None,
-    };
-    let meta = path.metadata().ok()?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        if meta.permissions().mode() & 0o111 == 0 {
-            return None;
-        }
-    }
-    meta.is_file().then_some(path)
 }
 
 impl RuntimeAdapter for Exec {
     fn probe(&self) -> Option<String> {
-        self.fingerprint(&self.executable()?).ok()
+        self.fingerprint(&executable(&self.0.executable)?).ok()
     }
 
     fn start(&self, turn: PinnedTurn) -> io::Result<ActiveInvocation> {
-        let program = self.executable().ok_or(io::ErrorKind::NotFound)?;
+        let program = executable(&self.0.executable).ok_or(io::ErrorKind::NotFound)?;
         if self.fingerprint(&program)? != turn.runtime_identity {
             return Err(io::ErrorKind::InvalidData.into());
         }
@@ -97,11 +68,7 @@ impl RuntimeAdapter for Exec {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        for (key, _) in env::vars_os() {
-            if owlspace_key(&key) {
-                command.env_remove(key);
-            }
-        }
+        scrub_with_home(&mut command, turn.state_root.as_deref());
         let tree = Tree::spawn(command)?;
         let (commands, rx) = mpsc::channel(4);
         let (tx, events) = mpsc::channel(8);
@@ -117,12 +84,6 @@ impl RuntimeAdapter for Exec {
         // The exec protocol has no external journal or same-ID replay guarantee.
         SteerResult::Unknown
     }
-}
-
-fn owlspace_key(key: &OsStr) -> bool {
-    key.as_encoded_bytes()
-        .get(..9)
-        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"OWLSPACE_"))
 }
 
 #[derive(Serialize)]
@@ -166,12 +127,7 @@ enum WireEvent {
 }
 
 fn encode(value: &WireInput<'_>) -> io::Result<Vec<u8>> {
-    let mut bytes = serde_json::to_vec(value)?;
-    if bytes.len() >= MAX_INPUT {
-        return Err(io::ErrorKind::InvalidData.into());
-    }
-    bytes.push(b'\n');
-    Ok(bytes)
+    stdio::encode(value, MAX_INPUT)
 }
 
 async fn write(stdin: &mut ChildStdin, bytes: &[u8]) -> bool {
@@ -179,36 +135,6 @@ async fn write(stdin: &mut ChildStdin, bytes: &[u8]) -> bool {
         time::timeout(WRITE, stdin.write_all(bytes)).await,
         Ok(Ok(()))
     )
-}
-
-// Keep partially read lines across cancelled select branches. `read_until` has
-// no size bound; `read_line` is not cancellation-safe.
-async fn line<R: tokio::io::AsyncBufRead + Unpin>(
-    reader: &mut R,
-    pending: &mut Vec<u8>,
-) -> io::Result<Option<WireEvent>> {
-    loop {
-        let chunk = reader.fill_buf().await?;
-        if chunk.is_empty() {
-            return if pending.is_empty() {
-                Ok(None)
-            } else {
-                Err(io::ErrorKind::UnexpectedEof.into())
-            };
-        }
-        let end = chunk.iter().position(|&b| b == b'\n');
-        let n = end.map_or(chunk.len(), |end| end + 1);
-        if pending.len() + n > MAX_EVENT {
-            return Err(io::ErrorKind::InvalidData.into());
-        }
-        pending.extend_from_slice(&chunk[..n]);
-        reader.consume(n);
-        if end.is_some() {
-            let item = serde_json::from_slice(pending);
-            pending.clear();
-            return Ok(Some(item?));
-        }
-    }
 }
 
 async fn own(
@@ -246,7 +172,7 @@ async fn own(
                     }
                     Some(Command::Stop) | None => { outcome = TurnOutcome::Interrupted; break; }
                 },
-                item = line(&mut stdout, &mut pending) => match item {
+                item = stdio::line::<_, WireEvent>(&mut stdout, &mut pending, MAX_EVENT) => match item {
                     Ok(Some(WireEvent::Running { steer: supported, input_id: confirmed_input })) if !running => {
                         if confirmed_input.is_some_and(|confirmed| confirmed != input_id) { break; }
                         running = true;
@@ -328,7 +254,7 @@ pub(super) async fn drain_tree(
     let (gone, eof) = tokio::join!(tree.finish(exited), async {
         match pipes_done {
             Some(eof) => eof,
-            None => time::timeout(Duration::from_secs(2), drain)
+            None => time::timeout(Duration::from_secs(3), drain)
                 .await
                 .unwrap_or(false),
         }

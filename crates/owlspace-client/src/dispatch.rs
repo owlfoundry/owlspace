@@ -2,13 +2,14 @@ use owlspace_types::{
     dispatch as dto,
     kanban::{NotifyRequest, NotifyResponse},
 };
+use reqwest::{Method, StatusCode};
 use uuid::Uuid;
 
 use crate::{
     AgentCredential, ClientError, ScopedPat, WorkspaceClient,
     error::Surface,
     kanban::card_segment,
-    transport::{empty, endpoint, idempotency},
+    transport::{decode_json, empty, endpoint, idempotency, send},
 };
 
 pub use dto::ReadDeliveryInput as DeliveryInputQuery;
@@ -92,14 +93,24 @@ impl WorkspaceClient<AgentCredential> {
         format!("/deliveries/{delivery}/claim"),
         json(request)
     );
-    endpoint!(
-        delivery_input(delivery: Uuid, query: &DeliveryInputQuery) -> dto::DeliveryInput,
-        General,
-        json,
-        GET,
-        format!("/deliveries/{delivery}/input"),
-        query(query)
-    );
+    /// Read the input of the exact delivery fenced by the Agent's active claim.
+    /// # Errors
+    /// Returns a transport or protocol error unless Core responds with `200 OK` and valid input.
+    pub async fn delivery_input(
+        &self,
+        delivery: Uuid,
+        query: &DeliveryInputQuery,
+    ) -> Result<dto::DeliveryInput, ClientError> {
+        let request = self
+            .request(Method::GET, &format!("/deliveries/{delivery}/input"))
+            .query(query);
+        let received = send(request, Surface::General).await?;
+        // Callers use this read as evidence of fenced native input adoption.
+        if received.0.status() != StatusCode::OK {
+            return Err(ClientError::Protocol);
+        }
+        decode_json(received).await
+    }
     endpoint!(
         reconcile_delivery(
             delivery: Uuid,

@@ -3,13 +3,32 @@ use std::{io, path::PathBuf};
 use owlspace_types::dispatch::DeliveryOutcome;
 use serde::Serialize;
 
-use crate::state::InvocationRef;
+use crate::state::{InvocationRef, qualifications::Qualification};
 use tokio::sync::{mpsc, oneshot};
 use uuid::Uuid;
 
+mod acp;
+mod claude;
+mod codex;
 mod exec;
+mod fetch;
+mod native;
+mod openclaw;
+mod pi;
 mod process;
-pub(super) use exec::Exec;
+#[cfg(test)]
+mod protocol_tests;
+mod pty;
+pub(super) mod qualification;
+mod registry;
+mod rpc;
+mod stdio;
+mod websocket;
+pub(super) use fetch::observed_fetch;
+pub(super) use native::RemoteMcp;
+#[cfg(windows)]
+pub(super) use pty::helper as pty_helper;
+pub(super) use registry::resolve;
 
 #[derive(Clone, Serialize)]
 pub(super) struct TurnInput {
@@ -27,7 +46,10 @@ pub(super) struct TurnInput {
 pub(super) struct PinnedTurn {
     pub invocation: InvocationRef,
     pub cwd: PathBuf,
+    pub state_root: Option<PathBuf>,
     pub runtime_identity: String,
+    pub fetched: super::ipc::DeliveryInputFetched,
+    pub remote_mcp: Option<RemoteMcp>,
     pub input: TurnInput,
 }
 
@@ -84,9 +106,54 @@ pub(super) struct ActiveInvocation {
     pub events: mpsc::Receiver<Event>,
 }
 
-pub(super) trait RuntimeAdapter {
+pub(super) trait RuntimeAdapter: Send + Sync {
     /// Return the identity of the available, locally configured runtime.
     fn probe(&self) -> Option<String>;
     fn start(&self, turn: PinnedTurn) -> io::Result<ActiveInvocation>;
     fn reconcile(&self, invocation: &InvocationRef, input_id: Uuid) -> SteerResult;
+
+    fn allows_resume(&self) -> bool {
+        true
+    }
+
+    fn allows_steer(&self) -> bool {
+        true
+    }
+}
+
+pub(super) fn qualified(
+    adapter: Box<dyn RuntimeAdapter>,
+    capabilities: Qualification,
+) -> Box<dyn RuntimeAdapter> {
+    Box::new(Qualified {
+        adapter,
+        capabilities,
+    })
+}
+
+struct Qualified {
+    adapter: Box<dyn RuntimeAdapter>,
+    capabilities: Qualification,
+}
+
+impl RuntimeAdapter for Qualified {
+    fn probe(&self) -> Option<String> {
+        self.adapter.probe()
+    }
+
+    fn start(&self, turn: PinnedTurn) -> io::Result<ActiveInvocation> {
+        self.adapter.start(turn)
+    }
+
+    fn reconcile(&self, invocation: &InvocationRef, input_id: Uuid) -> SteerResult {
+        self.adapter.reconcile(invocation, input_id)
+    }
+
+    fn allows_resume(&self) -> bool {
+        self.capabilities.native_resume
+    }
+
+    fn allows_steer(&self) -> bool {
+        self.capabilities.live_steer
+    }
 }

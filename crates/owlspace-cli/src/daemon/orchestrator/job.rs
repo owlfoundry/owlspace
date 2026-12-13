@@ -30,8 +30,8 @@ use crate::state::{
 
 use super::{AgentClient, Blocker, Context, Execution, Limits, Refresh, pinning};
 use crate::daemon::runtime::{
-    ActiveInvocation, Command, Event, Exec, PinnedTurn, RuntimeAdapter, SteerResult, StopEvidence,
-    TurnInput, TurnOutcome,
+    ActiveInvocation, Command, Event, PinnedTurn, RemoteMcp, RuntimeAdapter, SteerResult,
+    StopEvidence, TurnInput, TurnOutcome,
 };
 
 const REQUEST: Duration = Duration::from_secs(3);
@@ -59,7 +59,7 @@ pub(super) struct Control {
 pub(super) struct Job {
     pub key: AttemptKey,
     pub plan: AttemptPlan,
-    pub exec: Option<Exec>,
+    pub adapter: Option<Box<dyn RuntimeAdapter>>,
     pub client: AgentClient,
     pub context: Arc<Context>,
     pub limits: Limits,
@@ -354,11 +354,16 @@ impl Job {
         let Some((mut authority, input)) = self.acquire(recover).await else {
             return;
         };
-        let Some(exec) = self.exec.as_ref() else {
+        let Some(adapter) = self.adapter.as_ref() else {
             authority.complete(DeliveryOutcome::Failed).await;
             return;
         };
-        if self.context.revalidate(&self.plan, exec).is_none() || !authority.current() {
+        if self
+            .context
+            .revalidate(&self.plan, adapter.as_ref())
+            .is_none()
+            || !authority.current()
+        {
             if authority.current() {
                 authority.complete(DeliveryOutcome::Failed).await;
             }
@@ -385,10 +390,10 @@ impl Job {
                 ControlOutcome::Uncertain => return,
             }
         }
-        let Some(exec) = self.exec.take() else {
+        let Some(adapter) = self.adapter.take() else {
             return;
         };
-        self.invoke(exec, scope, &mut authority, turn).await;
+        self.invoke(adapter, scope, &mut authority, turn).await;
     }
 
     async fn acquire(&mut self, recover: bool) -> Option<(Authority, DeliveryInput)> {
@@ -415,11 +420,11 @@ impl Job {
         let lease = if let Some(lease) = lease {
             lease
         } else {
-            let Some(exec) = self.exec.as_ref() else {
+            let Some(adapter) = self.adapter.as_ref() else {
                 settle(&self.context, self.key);
                 return None;
             };
-            let Some(version) = self.context.revalidate(&self.plan, exec) else {
+            let Some(version) = self.context.revalidate(&self.plan, adapter.as_ref()) else {
                 settle(&self.context, self.key);
                 return None;
             };
@@ -530,6 +535,19 @@ impl Job {
         }
     }
 
+    fn fetch_fence(&self, turn: &TurnInput) -> crate::daemon::ipc::DeliveryInputFetched {
+        crate::daemon::ipc::DeliveryInputFetched {
+            alias: self.context.alias.clone(),
+            installation_id: self.context.profile.installation_id,
+            workspace_id: self.key.workspace_id,
+            agent_id: self.plan.offer.target_agent_id,
+            delivery_id: turn.delivery_id,
+            attempt_generation: turn.attempt_generation,
+            claim_generation: turn.claim_generation,
+            carrier_epoch: turn.carrier_epoch,
+        }
+    }
+
     fn intent(
         &self,
         authority: &Authority,
@@ -552,11 +570,13 @@ impl Job {
         input_id: Option<Uuid>,
         evidence: Evidence,
     ) {
-        if let (Some(exec), Some(invocation), Some(input_id)) = (&self.exec, invocation, input_id) {
-            // Exec cannot attest a native outcome after loss of its I/O owner.
-            let _ = exec.reconcile(invocation, input_id);
+        if let (Some(adapter), Some(invocation), Some(input_id)) =
+            (&self.adapter, invocation, input_id)
+        {
+            // The adapter may not be able to attest a native outcome after loss of its I/O owner.
+            let _ = adapter.reconcile(invocation, input_id);
         }
-        // The old exec process is not ours to signal by a PID from disk. The
+        // The old runtime process is not ours to signal by a PID from disk. The
         // binding was removed before its send intent, so it cannot be reused.
         let isolated = evidence == Evidence::LeaseExpired || self.isolate();
         match reconcile(&self.client, self.key).await {
@@ -676,14 +696,17 @@ impl Job {
     )]
     async fn invoke(
         &mut self,
-        exec: Exec,
+        adapter: Box<dyn RuntimeAdapter>,
         scope: Option<ThreadScope>,
         authority: &mut Authority,
         mut turn: TurnInput,
     ) {
         if self.execution.is_none()
             || !authority.current()
-            || self.context.revalidate(&self.plan, &exec).is_none()
+            || self
+                .context
+                .revalidate(&self.plan, adapter.as_ref())
+                .is_none()
         {
             return;
         }
@@ -692,6 +715,9 @@ impl Job {
             && !authority.channel_current(channel, epoch).await
         {
             return;
+        }
+        if !adapter.allows_resume() {
+            turn.resume_thread = None;
         }
         if turn.resume_thread.is_some() {
             turn.input = incremental(&turn.input);
@@ -715,10 +741,20 @@ impl Job {
             return;
         };
         let mut adopted = turn.resume_thread.clone();
-        let Ok(mut active) = exec.start(PinnedTurn {
+        let Ok(mut active) = adapter.start(PinnedTurn {
             cwd: self.plan.cwd.clone(),
+            state_root: self
+                .context
+                .state
+                .state_root()
+                .map(std::path::Path::to_path_buf),
             runtime_identity: self.plan.runtime_identity.clone(),
             invocation,
+            fetched: self.fetch_fence(&turn),
+            remote_mcp: (self.plan.channel == "acp").then(|| RemoteMcp {
+                origin: self.context.profile.origin().to_owned(),
+                credentials: self.context.state.credentials_for(&self.context.profile),
+            }),
             input: turn,
         }) else {
             self.finish(
@@ -745,8 +781,11 @@ impl Job {
                 biased;
                 _ = stop.changed() => break request_stop(&mut active).await,
                 control = self.controls.recv(), if running && pending.is_none() => {
-                    if let Some(control) = control {
-                        match self.steer_or_replace(&exec, authority, &mut active, &mut adopted, work_input_id, control).await {
+                    if let Some(mut control) = control {
+                        // These channels only accept a locator. Fetching under the work
+                        // claim's fence cannot deliver the attention payload.
+                        control.may_interrupt &= adapter.allows_resume() && !matches!(self.plan.channel.as_str(), "interactive-pty" | "one-shot");
+                        match self.steer_or_replace(adapter.as_ref(), authority, &mut active, &mut adopted, work_input_id, control).await {
                             Steered::Keep => (),
                             Steered::Replace(next, id, reply) => {
                                 active = next;
@@ -763,8 +802,8 @@ impl Job {
                 event = active.events.recv() => match event {
                     Some(Event::Running { steer, confirmed_input }) => {
                         running = true;
-                        can_steer = steer;
-                        self.publish(authority, true, steer);
+                        can_steer = steer && adapter.allows_steer();
+                        self.publish(authority, true, can_steer);
                         if let Some((id, reply)) = pending.take() {
                             let result = if confirmed_input == Some(id) { SteerResult::Incorporated(id) } else { SteerResult::Unknown };
                             let _ = reply.send(result);
@@ -825,7 +864,7 @@ impl Job {
 
     async fn steer_or_replace(
         &self,
-        exec: &Exec,
+        adapter: &dyn RuntimeAdapter,
         work: &mut Authority,
         active: &mut ActiveInvocation,
         adopted: &mut Option<String>,
@@ -839,7 +878,7 @@ impl Job {
     ) -> Steered {
         if !work.confirm().await
             || !attention.current()
-            || self.context.revalidate(&self.plan, exec).is_none()
+            || self.context.revalidate(&self.plan, adapter).is_none()
         {
             let _ = result.send(SteerResult::NotIncorporatedNoLateArrival);
             return Steered::Keep;
@@ -864,25 +903,12 @@ impl Job {
             let _ = result.send(SteerResult::Unknown);
             return Steered::Keep;
         }
-        let (reply, acted) = oneshot::channel();
-        attention.stamp(&mut turn);
-        let steer = TurnInput {
-            input: incremental(&turn.input),
-            ..turn.clone()
+        let acted = if adapter.allows_steer() {
+            attention.stamp(&mut turn);
+            send_steer(active, &turn).await
+        } else {
+            SteerResult::NotIncorporatedNoLateArrival
         };
-        if active
-            .commands
-            .try_send(Command::Steer(steer, reply))
-            .is_err()
-        {
-            let _ = result.send(SteerResult::Unknown);
-            return Steered::Keep;
-        }
-        let acted = time::timeout(Duration::from_secs(5), acted)
-            .await
-            .ok()
-            .and_then(Result::ok)
-            .unwrap_or(SteerResult::Unknown);
         if acted != SteerResult::NotIncorporatedNoLateArrival || !may_interrupt {
             let _ = result.send(acted);
             return Steered::Keep;
@@ -904,7 +930,7 @@ impl Job {
         if !work.confirm().await
             || !attention.confirm().await
             || !work.current()
-            || self.context.revalidate(&self.plan, exec).is_none()
+            || self.context.revalidate(&self.plan, adapter).is_none()
         {
             // The steer was declined and the old process is quiescent. The
             // attention owner must still prove Core closed the work claim
@@ -921,10 +947,20 @@ impl Job {
             let _ = result.send(SteerResult::Unknown);
             return Steered::Stopped(stopped, TurnOutcome::Interrupted);
         };
-        if let Ok(next) = exec.start(PinnedTurn {
+        if let Ok(next) = adapter.start(PinnedTurn {
             cwd: self.plan.cwd.clone(),
+            state_root: self
+                .context
+                .state
+                .state_root()
+                .map(std::path::Path::to_path_buf),
             runtime_identity: self.plan.runtime_identity.clone(),
             invocation,
+            fetched: self.fetch_fence(&turn),
+            remote_mcp: (self.plan.channel == "acp").then(|| RemoteMcp {
+                origin: self.context.profile.origin().to_owned(),
+                credentials: self.context.state.credentials_for(&self.context.profile),
+            }),
             input: turn,
         }) {
             Steered::Replace(next, id, result)
@@ -996,6 +1032,26 @@ enum Steered {
     Keep,
     Replace(ActiveInvocation, Uuid, oneshot::Sender<SteerResult>),
     Stopped(StopEvidence, TurnOutcome),
+}
+
+async fn send_steer(active: &ActiveInvocation, turn: &TurnInput) -> SteerResult {
+    let (reply, acted) = oneshot::channel();
+    let steer = TurnInput {
+        input: incremental(&turn.input),
+        ..turn.clone()
+    };
+    if active
+        .commands
+        .try_send(Command::Steer(steer, reply))
+        .is_err()
+    {
+        return SteerResult::Unknown;
+    }
+    time::timeout(Duration::from_secs(5), acted)
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .unwrap_or(SteerResult::Unknown)
 }
 
 async fn request_stop(active: &mut ActiveInvocation) -> (StopEvidence, TurnOutcome) {

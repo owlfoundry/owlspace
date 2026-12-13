@@ -16,7 +16,8 @@ use tokio::{
 use uuid::Uuid;
 
 use crate::state::{
-    CredentialIdentity, Profile, ProfileAlias, ProfileState, StateError, StateHome, StateResult,
+    AgentKey, CredentialIdentity, Profile, ProfileAlias, ProfileState, StateError, StateHome,
+    StateResult,
 };
 
 use super::{
@@ -24,6 +25,7 @@ use super::{
     carrier::{Carrier, unauthorized},
     orchestrator, projects,
     report::{self, Report, Settings},
+    runtime::qualification::Inventory,
 };
 
 const MAX_BACKOFF: Duration = Duration::from_secs(60);
@@ -70,6 +72,7 @@ impl Prepared {
         home: &StateHome,
         alias: &ProfileAlias,
         roots: &[PathBuf],
+        inventory: Inventory,
     ) -> StateResult<Self> {
         let state = home.profile(alias)?;
         let identity = state.profile()?;
@@ -85,7 +88,7 @@ impl Prepared {
         let settings = Settings {
             overrides: state.local_agents()?.unwrap_or_default(),
             directories: projects::discover(&state.projects()?, roots),
-            harnesses: report::detect(),
+            inventory,
         };
         let stored_version = state
             .synced_agents()?
@@ -142,6 +145,16 @@ pub(super) struct Running {
 }
 
 impl Running {
+    pub(super) fn accepts_fetch(&self, fetch: &super::ipc::DeliveryInputFetched) -> bool {
+        fetch.installation_id == self.installation_id
+            && !self.draining.load(std::sync::atomic::Ordering::Acquire)
+            && self
+                .epochs
+                .borrow()
+                .get(&fetch.workspace_id)
+                .is_some_and(|epoch| *epoch.borrow() == Some(fetch.carrier_epoch))
+    }
+
     pub(super) fn start(alias: ProfileAlias, generation: Uuid, prepared: Prepared) -> Self {
         let state = prepared.state.clone();
         let installation_id = prepared.identity.installation_id;
@@ -175,7 +188,7 @@ impl Running {
             profile: identity.clone(),
             state: state.clone(),
             serial: serial.clone(),
-            alias,
+            alias: alias.clone(),
             settings: updates.clone(),
             applied: applied_rx,
             refresh: refresh.clone(),
@@ -189,6 +202,7 @@ impl Running {
             delivery_stop,
         )));
         let task = ProfileLoop {
+            alias,
             prepared,
             updates,
             applied,
@@ -199,6 +213,7 @@ impl Running {
             revoked,
             reports,
             report_rx,
+            snapshot: None,
             status: status_tx,
             epochs: epoch_tx,
             workers: Workers::new(),
@@ -243,6 +258,16 @@ impl Running {
         Refresh::trigger(&self.refresh, None);
     }
 
+    pub(super) fn refresh_inventory(&self, inventory: &Inventory) {
+        self.settings.send_if_modified(|settings| {
+            if settings.inventory == *inventory {
+                return false;
+            }
+            settings.inventory = inventory.clone();
+            true
+        });
+    }
+
     pub(super) fn same_credential(&self, prepared: &Prepared) -> bool {
         self.installation_id == prepared.identity.installation_id
             && self.identity.machine_id == prepared.identity.machine_id
@@ -258,6 +283,7 @@ impl Running {
 }
 
 struct ProfileLoop {
+    alias: ProfileAlias,
     prepared: Prepared,
     updates: watch::Receiver<Settings>,
     applied: watch::Sender<Applied>,
@@ -268,6 +294,7 @@ struct ProfileLoop {
     revoked: watch::Sender<bool>,
     reports: watch::Sender<Option<Arc<Report>>>,
     report_rx: watch::Receiver<Option<Arc<Report>>>,
+    snapshot: Option<MachineBindingSnapshot>,
     status: watch::Sender<ProfileStatus>,
     workers: Workers,
     epochs: watch::Sender<Epochs>,
@@ -307,13 +334,20 @@ impl ProfileLoop {
                 _ = self.stop.changed() => return ProfileCondition::Draining,
                 _ = self.revoke.changed() => return ProfileCondition::Revoked,
                 _ = self.triggers.changed() => { next.get_or_insert(Instant::now()); }
+                _ = self.updates.changed() => self.report_runtime(),
                 () = deadline(next) => {
                     let wanted = *self.triggers.borrow_and_update();
-                    let result = tokio::select! {
-                        biased;
-                        _ = self.stop.changed() => return ProfileCondition::Draining,
-                        _ = self.revoke.changed() => return ProfileCondition::Revoked,
-                        result = self.prepared.machine.get_bindings() => result,
+                    let machine = self.prepared.machine.clone();
+                    let fetch = machine.get_bindings();
+                    tokio::pin!(fetch);
+                    let result = loop {
+                        tokio::select! {
+                            biased;
+                            _ = self.stop.changed() => return ProfileCondition::Draining,
+                            _ = self.revoke.changed() => return ProfileCondition::Revoked,
+                            _ = self.updates.changed() => self.report_runtime(),
+                            result = &mut fetch => break result,
+                        }
                     };
                     if result.as_ref().is_err_and(unauthorized) { return ProfileCondition::Revoked; }
                     let version = match result {
@@ -409,13 +443,36 @@ impl ProfileLoop {
                 ProfileCondition::Attached
             };
         });
+        self.snapshot = Some(snapshot);
         if changed {
-            let report = self.updates.borrow_and_update().report(&snapshot);
-            self.status
-                .send_modify(|status| status.unavailable_agents = report.unavailable);
-            self.reports.send_replace(Some(Arc::new(report)));
+            self.report_runtime();
         }
         Some(version)
+    }
+
+    fn report_runtime(&mut self) {
+        // Settings can change while bindings are unchanged or Core's binding GET
+        // is stalled. Publish against the last snapshot we actually applied.
+        let settings = self.updates.borrow_and_update().clone();
+        let Some(snapshot) = &self.snapshot else {
+            return;
+        };
+        let report = settings.report(snapshot, |key: AgentKey| {
+            self.prepared
+                .state
+                .integration(
+                    &self.alias,
+                    self.prepared.identity.installation_id,
+                    key.workspace_id,
+                    key.agent_id,
+                )
+                .selection()
+                .ok()
+                .flatten()
+        });
+        self.status
+            .send_modify(|status| status.unavailable_agents = report.unavailable);
+        self.reports.send_replace(Some(Arc::new(report)));
     }
 
     async fn replace_workers(&mut self, desired: &BTreeSet<Uuid>) {

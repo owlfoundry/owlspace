@@ -27,6 +27,17 @@ use uuid::Uuid;
 use crate::state::{ProfileAlias, StateError, StateHome};
 use ipc::{Request, Response};
 use profile::{Prepared, Running, load_failure};
+use runtime::qualification::Inventory;
+pub use runtime::qualification::{discover as discover_harnesses, qualify as qualify_harness};
+
+#[cfg(windows)]
+#[doc(hidden)]
+/// Run the private ConPTY subprocess inside the parent daemon's Job Object.
+/// # Errors
+/// Returns an error if the PTY or its child cannot start.
+pub fn pty_helper(args: Vec<std::ffi::OsString>) -> io::Result<()> {
+    runtime::pty_helper(args)
+}
 
 const DRAIN_WINDOW: Duration = Duration::from_secs(3);
 const MAX_CONNECTIONS: usize = 16;
@@ -155,12 +166,17 @@ impl Supervisor {
     async fn reload(&mut self) -> Result<Vec<ProfileOutcome>, StateError> {
         let roots = self.home.config()?.scan_roots;
         let candidates = self.home.daemon_profile_candidates()?;
+        let inventory = if candidates.is_empty() {
+            Inventory::default()
+        } else {
+            Inventory::load(&self.home).await
+        };
         let mut present = BTreeSet::new();
         let mut outcomes = Vec::new();
         let revalidation_deadline = Instant::now() + Duration::from_secs(2);
         for alias in candidates {
             let key = alias.as_str().to_owned();
-            match Prepared::load(&self.home, &alias, &roots) {
+            match Prepared::load(&self.home, &alias, &roots, inventory.clone()) {
                 Ok(prepared) => {
                     present.insert(key.clone());
                     self.blocked.remove(&key);
@@ -370,6 +386,18 @@ impl Supervisor {
                 self.drain_profile(&alias, installation_id, operation_id)
                     .await
             }
+            Request::DeliveryInputFetched(fetch) => {
+                if self
+                    .profiles
+                    .get(fetch.alias.as_str())
+                    .is_some_and(|profile| profile.accepts_fetch(&fetch))
+                    && runtime::observed_fetch(&fetch)
+                {
+                    Response::FetchObserved
+                } else {
+                    Response::ProfileChanged
+                }
+            }
             Request::Stop {} => self.stop(false, None).await,
             Request::StopForce {} => self.stop(true, None).await,
             Request::StopForUpgrade {
@@ -429,6 +457,9 @@ pub async fn run_with_mode(home: StateHome, service_managed: bool) -> Result<(),
     let (shutdown, mut stop) = watch::channel(false);
     let mut connections = JoinSet::new();
     let mut signals = Signals::new()?;
+    let mut inventory_refresh = time::interval(inventory_refresh_interval());
+    inventory_refresh.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
+    inventory_refresh.tick().await;
     loop {
         tokio::select! {
             _ = stop.changed() => break,
@@ -437,6 +468,15 @@ pub async fn run_with_mode(home: StateHome, service_managed: bool) -> Result<(),
                 connections.spawn(serve(stream, Arc::clone(&supervisor), shutdown.clone()));
             }
             _ = connections.join_next(), if !connections.is_empty() => (),
+            _ = inventory_refresh.tick() => {
+                let owner = supervisor.lock().await;
+                if !owner.profiles.is_empty() {
+                    let inventory = Inventory::load(&owner.home).await;
+                    for profile in owner.profiles.values() {
+                        profile.refresh_inventory(&inventory);
+                    }
+                }
+            }
             result = signals.next() => {
                 result?;
                 let response = supervisor.lock().await.handle(Request::Stop {}).await;
@@ -447,6 +487,19 @@ pub async fn run_with_mode(home: StateHome, service_managed: bool) -> Result<(),
     }
     connections.shutdown().await;
     Ok(())
+}
+
+fn inventory_refresh_interval() -> Duration {
+    // The PG integration suite drives a real daemon without waiting five minutes.
+    #[cfg(debug_assertions)]
+    if let Some(millis) = std::env::var("OWLSPACE_TEST_INVENTORY_INTERVAL_MS")
+        .ok()
+        .and_then(|value| value.parse::<u64>().ok())
+        .filter(|millis| (100..=300_000).contains(millis))
+    {
+        return Duration::from_millis(millis);
+    }
+    Duration::from_secs(300)
 }
 
 async fn serve(

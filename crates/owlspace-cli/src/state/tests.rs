@@ -55,6 +55,13 @@ fn write_profile(home: &StateHome, backend: CredentialBackend) -> ProfileState {
     home.profile(&alias).unwrap()
 }
 
+pub(crate) fn testing_credentials(root: PathBuf) -> CredentialStore {
+    let home = StateHome::open(root).unwrap();
+    write_profile(&home, CredentialBackend::File)
+        .credentials()
+        .unwrap()
+}
+
 #[test]
 fn alias_rejects_paths_device_names_and_casefold_collisions() {
     for alias in [

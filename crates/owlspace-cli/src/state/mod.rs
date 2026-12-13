@@ -5,13 +5,14 @@ mod enrollment;
 pub mod integrations;
 mod ledger;
 mod profiles;
+pub(crate) mod qualifications;
 mod runtime;
 mod storage;
 #[cfg(any(windows, test))]
 mod windows_acl;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use std::{
     fmt, fs, io,
@@ -41,7 +42,8 @@ pub use runtime::{
     AgentConfigs, AgentKey, BindingConfig, EffectiveRuntimeConfig, WorkspaceRoute,
     merge_runtime_config,
 };
-use storage::{Format, Lock};
+use storage::Format;
+pub(crate) use storage::Lock;
 
 pub type StateResult<T> = Result<T, StateError>;
 
@@ -320,6 +322,49 @@ pub struct StateHome {
 }
 
 impl StateHome {
+    #[must_use]
+    pub(crate) fn root(&self) -> &Path {
+        &self.root
+    }
+
+    /// Create an isolated, file-backed profile inside a disposable qualification root.
+    pub(crate) fn create_trial_profile(
+        &self,
+        alias: &ProfileAlias,
+        origin: &str,
+        organization_id: Uuid,
+        workspace_id: Uuid,
+        agent_id: Uuid,
+        secret: Secret,
+    ) -> StateResult<Profile> {
+        let profile = Profile {
+            origin: deployment_origin(origin)?.into(),
+            organization_id,
+            machine_id: Uuid::new_v4(),
+            installation_id: Uuid::new_v4(),
+            kind: MachineKind::LocalDaemon,
+            name: "qualification".into(),
+            credential_backend: CredentialBackend::File,
+        };
+        let state = self.profile_path(alias);
+        storage::private_dir(&self.root.join("profiles"))?;
+        storage::private_dir(&state.dir)?;
+        storage::save(
+            &state.dir.join("profile.toml"),
+            Format::Toml,
+            &profile,
+            true,
+        )?;
+        state.credentials_for(&profile).put(
+            CredentialIdentity::Agent {
+                workspace_id,
+                agent_id,
+            },
+            secret,
+        )?;
+        Ok(profile)
+    }
+
     /// Resolve `OWLSPACE_HOME`, or the current OS user's default. Creates private state directories.
     /// # Errors
     /// Rejects unsafe paths, unavailable home directories and invalid permissions.
@@ -656,6 +701,11 @@ pub struct ProfileState {
 }
 
 impl ProfileState {
+    #[must_use]
+    pub(crate) fn state_root(&self) -> Option<&Path> {
+        self.dir.parent().and_then(Path::parent)
+    }
+
     /// Read profile identity and its persisted credential backend.
     /// # Errors
     /// Returns missing, unsafe, invalid or future state errors.

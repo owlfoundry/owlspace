@@ -1,0 +1,301 @@
+use std::{
+    env,
+    ffi::OsStr,
+    io,
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+use owlspace_client::OwlSpaceClient;
+use owlspace_types::dispatch::DeliveryOutcome;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use tokio::{process, sync::mpsc, time};
+
+use super::{
+    ActiveInvocation, Command, Event, PinnedTurn, SteerResult, StopEvidence, TurnInput,
+    TurnOutcome, stdio::WRITE,
+};
+
+pub(in crate::daemon) struct RemoteMcp {
+    pub origin: String,
+    pub credentials: crate::state::CredentialStore,
+}
+
+impl RemoteMcp {
+    pub(super) async fn for_acp(
+        &self,
+        fence: &crate::daemon::ipc::DeliveryInputFetched,
+    ) -> Option<Value> {
+        let client = OwlSpaceClient::new(&self.origin).ok()?;
+        let expected = format!("{}/api/mcp", self.origin.trim_end_matches('/'));
+        let capabilities = time::timeout(Duration::from_secs(2), client.capabilities())
+            .await
+            .ok()?
+            .ok()?;
+        let url = capabilities.mcp_url.filter(|url| url == &expected)?;
+        let secret = self
+            .credentials
+            .get(crate::state::CredentialIdentity::Agent {
+                workspace_id: fence.workspace_id,
+                agent_id: fence.agent_id,
+            })
+            .ok()?;
+        // Never forward a machine credential or externally supplied URL.
+        let secret = secret.expose();
+        if !secret.starts_with("owls_agent_") {
+            return None;
+        }
+        Some(json!({"type":"http","name":"owlspace","url":url,
+            "headers":[{"name":"Authorization","value":format!("Bearer {secret}")}] }))
+    }
+}
+
+pub(super) struct Launch {
+    pub harness: &'static str,
+    pub channel: &'static str,
+    pub executable: &'static str,
+    pub args: Vec<String>,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+}
+
+impl Launch {
+    pub(super) fn identity(&self) -> Option<String> {
+        Some(self.fingerprint(&executable(self.executable)?))
+    }
+
+    fn fingerprint(&self, path: &Path) -> String {
+        let mut hash = Sha256::new();
+        for field in [
+            self.harness.as_bytes(),
+            self.channel.as_bytes(),
+            path.as_os_str().as_encoded_bytes(),
+        ] {
+            hash.update((field.len() as u64).to_le_bytes());
+            hash.update(field);
+        }
+        // An in-place upgrade must invalidate pinned work even when PATH stays the same.
+        if let Ok(metadata) = path.metadata() {
+            hash.update(metadata.len().to_le_bytes());
+            if let Ok(mtime) = metadata.modified() {
+                hash.update(format!("{mtime:?}").as_bytes());
+            }
+        }
+        hash.update((self.args.len() as u64).to_le_bytes());
+        for field in self
+            .args
+            .iter()
+            .map(String::as_str)
+            .map(Some)
+            .chain([self.model.as_deref(), self.effort.as_deref()])
+        {
+            hash.update([u8::from(field.is_some())]);
+            if let Some(field) = field {
+                hash.update((field.len() as u64).to_le_bytes());
+                hash.update(field.as_bytes());
+            }
+        }
+        hex::encode(hash.finalize())
+    }
+
+    pub(super) fn command(&self, turn: &PinnedTurn) -> io::Result<process::Command> {
+        let program = executable(self.executable).ok_or(io::ErrorKind::NotFound)?;
+        if self.fingerprint(&program) != turn.runtime_identity {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        let mut command = process::Command::new(program);
+        command.args(&self.args).current_dir(&turn.cwd);
+        scrub_with_home(&mut command, turn.state_root.as_deref());
+        Ok(command)
+    }
+}
+
+pub(super) fn executable(program: impl AsRef<Path>) -> Option<PathBuf> {
+    let program = program.as_ref();
+    if program.is_absolute() {
+        return canonical_executable(program);
+    }
+    if program.components().count() != 1 {
+        return None;
+    }
+    env::split_paths(&env::var_os("PATH")?)
+        .filter(|dir| dir.is_absolute())
+        .find_map(|dir| canonical_executable(&dir.join(program)))
+}
+
+fn canonical_executable(path: &Path) -> Option<PathBuf> {
+    #[cfg(windows)]
+    let path = match path.extension() {
+        None => path.with_extension("exe"),
+        Some(ext) if ext.eq_ignore_ascii_case("exe") => path.to_owned(),
+        _ => return None,
+    };
+    let meta = path.metadata().ok()?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if meta.permissions().mode() & 0o111 == 0 {
+            return None;
+        }
+    }
+    if meta.is_file() {
+        path.canonicalize().ok()
+    } else {
+        None
+    }
+}
+
+pub(super) fn owlspace_key(key: &OsStr) -> bool {
+    key.as_encoded_bytes()
+        .get(..9)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"OWLSPACE_"))
+}
+
+pub(super) fn scrub(command: &mut process::Command) {
+    for (key, _) in env::vars_os() {
+        if owlspace_key(&key) {
+            command.env_remove(key);
+        }
+    }
+}
+
+pub(super) fn tool_search_path() -> Option<std::ffi::OsString> {
+    let exe = env::current_exe().ok()?;
+    if !exe
+        .file_stem()
+        .is_some_and(|stem| stem.eq_ignore_ascii_case("owlspace"))
+    {
+        return None;
+    }
+    let dir = exe.parent()?.to_path_buf();
+    let mut dirs: Vec<PathBuf> =
+        env::var_os("PATH").map_or_default(|path| env::split_paths(&path).collect());
+    if !dirs.iter().any(|existing| existing == &dir) {
+        dirs.push(dir);
+    }
+    env::join_paths(dirs).ok()
+}
+
+pub(super) fn scrub_with_home(command: &mut process::Command, state_root: Option<&Path>) {
+    scrub(command);
+    if let Some(root) = state_root {
+        command.env("OWLSPACE_HOME", root);
+        if let Some(path) = tool_search_path() {
+            command.env("PATH", path);
+        }
+    }
+}
+
+impl TurnInput {
+    pub(super) fn input_locator(&self) -> String {
+        // The tool vector contains a validated profile alias and typed selectors;
+        // all appended fields are typed fences. No work content or credentials.
+        format!(
+            "{} --non-interactive --json delivery input --delivery {} --attempt-generation {} --claim-generation {} --carrier-epoch {}",
+            self.tool.join(" "),
+            self.delivery_id,
+            self.attempt_generation,
+            self.claim_generation,
+            self.carrier_epoch
+        )
+    }
+
+    pub(super) fn prompt(&self) -> String {
+        if self.tool.is_empty() {
+            // Synthetic qualification carries no deployment scope or tool entry point.
+            return format!(
+                "{} Qualification input: {}",
+                self.input["qualification"].as_str().unwrap_or_default(),
+                self.input_id
+            );
+        }
+        format!(
+            "Handle this OwlSpace delivery. Use the scoped OwlSpace CLI for updates and never wait for interactive input. If the input is paginated, add --cursor to this exact command: {}\n\n{}",
+            self.input_locator(),
+            serde_json::to_string(self).expect("serializable turn input")
+        )
+    }
+}
+
+pub(super) struct Driver {
+    pub commands: mpsc::Receiver<Command>,
+    pub events: mpsc::Sender<Event>,
+}
+
+impl Driver {
+    pub(super) fn open(turn: &PinnedTurn) -> (ActiveInvocation, Self) {
+        let (commands, rx) = mpsc::channel(4);
+        let (tx, events) = mpsc::channel(8);
+        (
+            ActiveInvocation {
+                invocation: turn.invocation.clone(),
+                commands,
+                events,
+            },
+            Self {
+                commands: rx,
+                events: tx,
+            },
+        )
+    }
+
+    pub(super) fn adopt(&self, id: String) -> io::Result<()> {
+        self.events
+            .try_send(Event::Adopted {
+                native_thread_id: id,
+            })
+            .map_err(|_| io::ErrorKind::BrokenPipe.into())
+    }
+
+    pub(super) fn running(&self, input: &TurnInput, steer: bool) -> io::Result<()> {
+        self.events
+            .try_send(Event::Running {
+                steer,
+                confirmed_input: Some(input.input_id),
+            })
+            .map_err(|_| io::ErrorKind::BrokenPipe.into())
+    }
+
+    // This channel does not support live steer. Read and reject each command
+    // that was never sent before waiting for an actual stop or owner exit.
+    pub(super) async fn stop(&mut self) {
+        while let Some(Command::Steer(_, reply)) = self.commands.recv().await {
+            let _ = reply.send(SteerResult::NotIncorporatedNoLateArrival);
+        }
+    }
+
+    pub(super) async fn finish(self, outcome: TurnOutcome, stop: StopEvidence) {
+        let _ = time::timeout(WRITE, self.events.send(Event::Finished { outcome, stop })).await;
+    }
+}
+
+pub(super) fn explicit(success: bool) -> TurnOutcome {
+    TurnOutcome::ExplicitResult {
+        outcome: if success {
+            DeliveryOutcome::Succeeded
+        } else {
+            DeliveryOutcome::Failed
+        },
+        summary: None,
+    }
+}
+
+pub(super) fn intervention(reason: &'static str) -> TurnOutcome {
+    TurnOutcome::Intervention {
+        reason: reason.to_owned(),
+    }
+}
+
+pub(super) fn invalid() -> io::Error {
+    io::ErrorKind::InvalidData.into()
+}
+
+pub(super) fn required_str(value: &Value) -> io::Result<&str> {
+    value
+        .as_str()
+        .filter(|s| !s.is_empty() && s.len() <= 4096 && !s.chars().any(char::is_control))
+        .ok_or_else(invalid)
+}
+
+pub(super) const STOP_GRACE: Duration = Duration::from_millis(600);
