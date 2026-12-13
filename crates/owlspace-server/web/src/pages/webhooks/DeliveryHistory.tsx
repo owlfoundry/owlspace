@@ -1,6 +1,9 @@
+import { codeLabel } from "../../i18n/labels";
+import { formatDate } from "../../i18n/locale";
+import { useLocale } from "../../i18n/provider";
 import { useInfiniteQuery } from "@tanstack/react-query";
 import { api, required } from "../../api/session";
-import { readable, titleCase, type Scope } from "../../api/workspace";
+import { readable, type Scope } from "../../api/workspace";
 import {
   Button,
   Dialog,
@@ -26,6 +29,7 @@ export function Deliveries({
   entry: Webhook;
   close: () => void;
 }) {
+  const { locale, t } = useLocale();
   const history = useInfiniteQuery({
     queryKey: [...hookKey(scope, defaults), entry.id, "deliveries"],
     initialPageParam: "",
@@ -48,7 +52,7 @@ export function Deliveries({
   const deliveries =
     readable(history)?.pages.flatMap((page) => page.deliveries) ?? [];
   return (
-    <Dialog open close={close} title="Delivery history">
+    <Dialog open close={close} title={t("deliveryHistory.deliveryHistory")}>
       <p className="collab-name">
         <code>{entry.url}</code>
       </p>
@@ -56,35 +60,35 @@ export function Deliveries({
         disabled={history.isFetching}
         onClick={() => void history.refetch()}
       >
-        Refresh history
+        {t("deliveryHistory.refreshHistory")}
       </Button>
       <ErrorState error={history.error} />
       {history.isPending ? (
-        <Skeleton label="Loading deliveries" />
+        <Skeleton label={t("deliveryHistory.loadingDeliveries")} />
       ) : !deliveries.length ? (
-        <p className="muted">No deliveries recorded.</p>
+        <p className="muted">{t("deliveryHistory.noDeliveriesRecorded")}</p>
       ) : (
         <div className="history-scroll">
           <table className="history-table">
             <thead>
               <tr>
-                <th scope="col">Event</th>
-                <th scope="col">Status</th>
-                <th scope="col">Attempts</th>
-                <th scope="col">Recorded</th>
+                <th scope="col">{t("scheduleDialog.event")}</th>
+                <th scope="col">{t("deliveryHistory.status")}</th>
+                <th scope="col">{t("deliveryHistory.attempts")}</th>
+                <th scope="col">{t("deliveryHistory.recorded")}</th>
               </tr>
             </thead>
             <tbody>
               {deliveries.map((row) => (
                 <tr key={row.id}>
                   <td>
-                    <strong>{row.event_type}</strong>
+                    <strong>{codeLabel(t, row.event_type)}</strong>
                     {row.outcome_code && (
-                      <small>{titleCase(row.outcome_code)}</small>
+                      <small>{codeLabel(t, row.outcome_code)}</small>
                     )}
                   </td>
                   <td>
-                    <Pill>{titleCase(row.state)}</Pill>
+                    <Pill>{codeLabel(t, row.state)}</Pill>
                     {row.last_http_status != null && (
                       <small>HTTP {row.last_http_status}</small>
                     )}
@@ -92,7 +96,7 @@ export function Deliveries({
                   <td>{row.attempt_count}</td>
                   <td>
                     <time dateTime={row.created_at}>
-                      {new Date(row.created_at).toLocaleString()}
+                      {formatDate(locale, row.created_at)}
                     </time>
                   </td>
                 </tr>
@@ -106,7 +110,7 @@ export function Deliveries({
           disabled={history.isFetchingNextPage}
           onClick={() => void history.fetchNextPage()}
         >
-          Load more deliveries
+          {t("deliveryHistory.loadMoreDeliveries")}
         </Button>
       )}
     </Dialog>

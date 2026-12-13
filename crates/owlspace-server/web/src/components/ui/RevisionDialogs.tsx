@@ -1,3 +1,4 @@
+import { useLocale } from "../../i18n/provider";
 import { type ReactNode, useState } from "react";
 import { isRevisionConflict, useAction } from "./action";
 import { Button, Dialog, ErrorState } from "./index";
@@ -15,26 +16,30 @@ export function EditConflict({
   refresh: () => Promise<unknown>;
   children: ReactNode;
 }) {
+  const { t } = useLocale();
   const hasLatest = latestRevision > revision;
   return (
     <div className="stack">
-      <p role="alert">
-        This item changed since revision {revision}. Your draft is still here.
-      </p>
+      <p role="alert">{t("revision.draftPreserved", { revision })}</p>
       {hasLatest ? (
         <>
           <details open>
-            <summary>Review saved revision {latestRevision}</summary>
+            <summary>
+              {t("revisionDialogs.reviewSavedRevision")} {latestRevision}
+            </summary>
             {children}
           </details>
           <p className="meta">
-            Using the latest revision keeps your draft. Review it before saving
-            over the current settings.
+            {t("revisionDialogs.usingTheLatestRevisionKeepsYourDraft")}
           </p>
-          <Button onClick={acceptLatest}>Use latest revision</Button>
+          <Button onClick={acceptLatest}>
+            {t("revisionDialogs.useLatestRevision")}
+          </Button>
         </>
       ) : (
-        <Button onClick={() => void refresh()}>Refresh saved version</Button>
+        <Button onClick={() => void refresh()}>
+          {t("revisionDialogs.refreshSavedVersion")}
+        </Button>
       )}
     </div>
   );
@@ -59,6 +64,7 @@ export function RevisionDelete({
   refresh: () => Promise<unknown>;
   children: ReactNode;
 }) {
+  const { t } = useLocale();
   const [reviewed] = useState({ revision, children });
   const action = useAction();
   const changed =
@@ -69,8 +75,7 @@ export function RevisionDelete({
       {reviewed.children}
       {changed ? (
         <p role="alert">
-          This item changed. Close this dialog and reopen it to review the
-          current revision before deleting.
+          {t("revisionDialogs.thisItemChangedCloseThisDialogAnd")}
         </p>
       ) : (
         <ErrorState error={action.error} />

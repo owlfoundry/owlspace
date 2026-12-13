@@ -1,3 +1,4 @@
+import { ValidationError } from "../i18n/validation-error.ts";
 import { QueryClient, useQuery } from "@tanstack/react-query";
 import type { Middleware } from "openapi-fetch";
 import { useSyncExternalStore } from "react";
@@ -107,7 +108,7 @@ export function ensureOk(response: Response) {
 export function required<T>(result: { data?: T; response: Response }): T {
   ensureOk(result.response);
   if (result.data === undefined)
-    throw new Error("The server returned an empty response.");
+    throw new ValidationError("validation.emptyResponse");
   return result.data;
 }
 

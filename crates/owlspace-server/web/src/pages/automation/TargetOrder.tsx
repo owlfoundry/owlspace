@@ -1,3 +1,4 @@
+import { useLocale } from "../../i18n/provider";
 import {
   AgentBadge,
   Icon,
@@ -19,6 +20,7 @@ export function TargetOrder({
   set: (_ids: string[]) => void;
   disabled: boolean;
 }) {
+  const { t } = useLocale();
   const remaining = agents.filter(
     (agent) =>
       agent.credential_active &&
@@ -36,9 +38,9 @@ export function TargetOrder({
   }
   return (
     <fieldset className="collab-fieldset" disabled={disabled}>
-      <legend>Target Agents · fallback order</legend>
+      <legend>{t("targetOrder.agentPriority")}</legend>
       <p className="meta">
-        OwlSpace selects the first eligible Agent at firing time.
+        {t("targetOrder.owlspaceSelectsTheFirstEligibleAgentAt")}
       </p>
       <ol className="collab-list">
         {ids.map((id, index) => (
@@ -59,7 +61,9 @@ export function TargetOrder({
                 <Button
                   variant="quiet"
                   disabled={!index}
-                  aria-label={`Move ${agentLabel(agents, id)} up`}
+                  aria-label={t("automation.targetUp", {
+                    name: agentLabel(agents, id),
+                  })}
                   onClick={() => move(index, -1)}
                 >
                   <Icon name="up" />
@@ -67,7 +71,9 @@ export function TargetOrder({
                 <Button
                   variant="quiet"
                   disabled={index === ids.length - 1}
-                  aria-label={`Move ${agentLabel(agents, id)} down`}
+                  aria-label={t("automation.targetDown", {
+                    name: agentLabel(agents, id),
+                  })}
                   onClick={() => move(index, 1)}
                 >
                   <Icon name="down" />
@@ -76,7 +82,7 @@ export function TargetOrder({
                   variant="quiet-danger"
                   onClick={() => set(ids.filter((entry) => entry !== id))}
                 >
-                  Remove
+                  {t("common.remove")}
                 </Button>
               </div>
             </div>
@@ -84,7 +90,7 @@ export function TargetOrder({
         ))}
       </ol>
       {remaining.length > 0 && (
-        <Field label="Add target Agent">
+        <Field label={t("targetOrder.addTargetAgent")}>
           <Combobox
             value=""
             disabled={disabled}
@@ -92,7 +98,7 @@ export function TargetOrder({
               if (nextValue) set([...ids, nextValue]);
             }}
           >
-            <Option value="">Select an Agent</Option>
+            <Option value="">{t("targetOrder.selectAnAgent")}</Option>
             {remaining.map((agent) => (
               <Option
                 key={agent.agent_id}
@@ -107,7 +113,7 @@ export function TargetOrder({
       )}
       {!ids.length && !remaining.length && (
         <p className="muted">
-          No Agents with the automation delivery purpose are visible.
+          {t("targetOrder.noAgentsWithTheAutomationDeliveryPurpose")}
         </p>
       )}
     </fieldset>

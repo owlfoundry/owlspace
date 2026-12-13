@@ -1,3 +1,4 @@
+import { isSettingPage, type SettingPage } from "./shell/settings";
 import type { Schema } from "./api/session";
 
 export type Org = Schema<"SessionOrganization">;
@@ -35,6 +36,12 @@ function workspaceRoute(path: string, multi: boolean) {
   if (!(sections as readonly string[]).includes(section)) return null;
   let reference: string | undefined;
   if (
+    section === "settings" &&
+    tail.length === 1 &&
+    isSettingPage(tail[0] ?? "")
+  )
+    reference = tail[0];
+  else if (
     ["boards", "channels", "dms"].includes(section) &&
     tail.length === 1 &&
     uuid.test(tail[0] ?? "")
@@ -99,6 +106,15 @@ export function workspacePath(
   const prefix =
     tenancy === "multi_organization" ? `/${org.organization_id}` : "";
   return `${prefix}/${workspace.workspace_id}${section && section !== "overview" ? `/${section}` : ""}`;
+}
+
+export function settingsPath(
+  tenancy: Tenancy,
+  org: Org,
+  workspace: Workspace,
+  page: SettingPage = "account",
+) {
+  return `${workspacePath(tenancy, org, workspace, "settings")}/${page}`;
 }
 
 export function defaultWorkspace(organizations: Org[]) {

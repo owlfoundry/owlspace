@@ -1,3 +1,5 @@
+import { codeLabel } from "../../i18n/labels";
+import { useLocale, type Key } from "../../i18n/provider";
 import { useId, useState } from "react";
 import { api, appUrl, ensureOk, type Schema } from "../../api/session";
 import { Time } from "../../components/ui/Operations";
@@ -83,20 +85,35 @@ export function AgentIdentity({
 }: {
   agent: Schema<"AgentRegistration">;
 }) {
+  const { t } = useLocale();
   // A desired harness is not an observation of the running process.
-  const icon = iconUrl(agent.observed_runtime_state?.effective.harness);
+  const harness = agent.observed_runtime_state?.effective.harness;
+  const icon = iconUrl(harness);
+  const mono =
+    !!harness &&
+    [
+      "cline",
+      "cursor",
+      "copilot",
+      "githubcopilot",
+      "opencode",
+      "windsurf",
+    ].includes(harness);
   return (
     <div className="row agent-identity">
       <AgentBadge
         name={agent.name}
         status={agent.presence}
+        mono={mono}
         {...(icon ? { image: icon } : {})}
       />
       <div>
         <strong>{agent.name}</strong>
         <div className="row agent-status">
-          {agent.presence} <span aria-hidden="true">·</span>{" "}
-          {agent.credential_active ? "Credential active" : "Credential revoked"}
+          {codeLabel(t, agent.presence)} <span aria-hidden="true">·</span>{" "}
+          {agent.credential_active
+            ? t("runtime.credentialActive")
+            : t("cloud.revoked")}
         </div>
       </div>
     </div>
@@ -108,13 +125,14 @@ export function ObservedHarnesses({
 }: {
   observed?: Schema<"ObservedMachineRuntimeCapabilities"> | null | undefined;
 }) {
+  const { t } = useLocale();
   return (
     <div className="machine-observation">
       <div className="row spread operation-wrap">
-        <h3>Detected runtimes</h3>
+        <h3>{t("runtime.detectedRuntimes")}</h3>
         {observed && (
           <p className="muted">
-            Reported <Time value={observed.reported_at} />
+            {t("runtime.reported")} <Time value={observed.reported_at} />
           </p>
         )}
       </div>
@@ -132,7 +150,9 @@ export function ObservedHarnesses({
                     <Pill key={channel}>{channel}</Pill>
                   ))
                 ) : (
-                  <span className="muted">No verified channels</span>
+                  <span className="muted">
+                    {t("runtime.noVerifiedChannels")}
+                  </span>
                 )}
               </li>
             );
@@ -141,24 +161,24 @@ export function ObservedHarnesses({
       ) : (
         <p className="muted">
           {observed
-            ? "No runtimes detected in the last report."
-            : "This Machine hasn’t reported runtime capabilities."}
+            ? t("runtime.noRuntimesDetectedInTheLastReport")
+            : t("runtime.thisMachineHasnTReportedRuntimeCapabilities")}
         </p>
       )}
     </div>
   );
 }
 
-const sourceName: Record<Schema<"RuntimeConfigSource">, string> = {
-  local_override: "Local override",
-  remote_desired: "Remote desired configuration",
-  auto_detected: "Auto-detected",
-};
+const sourceName = {
+  local_override: "runtime.sourceLocal",
+  remote_desired: "runtime.sourceRemote",
+  auto_detected: "runtime.sourceAuto",
+} satisfies Record<Schema<"RuntimeConfigSource">, Key>;
 const runtimeFields = [
-  { key: "harness", label: "Harness", max: 64 },
-  { key: "channel", label: "Channel", max: 64 },
-  { key: "model", label: "Model", max: 128 },
-  { key: "reasoning_effort", label: "Reasoning effort", max: 32 },
+  { key: "harness", label: "runtime.fieldHarness", max: 64 },
+  { key: "channel", label: "runtime.fieldChannel", max: 64 },
+  { key: "model", label: "runtime.fieldModel", max: 128 },
+  { key: "reasoning_effort", label: "runtime.fieldEffort", max: 32 },
 ] as const;
 
 function RuntimeValues({
@@ -166,18 +186,19 @@ function RuntimeValues({
 }: {
   config?: Schema<"AgentRuntimeConfig"> | null | undefined;
 }) {
+  const { t } = useLocale();
   return (
     <dl className="operation-facts">
       {runtimeFields.map(({ key, label }) => (
         <div key={key}>
-          <dt>{label}</dt>
+          <dt>{t(label)}</dt>
           <dd>
             <code>{config?.[key] ?? "—"}</code>
           </dd>
         </div>
       ))}
       <div>
-        <dt>Concurrent turns</dt>
+        <dt>{t("runtime.concurrentTurns")}</dt>
         <dd>{config?.max_concurrent_turns ?? "—"}</dd>
       </div>
     </dl>
@@ -198,6 +219,7 @@ export function AgentRuntime({
   edit: boolean;
   refresh: () => Promise<unknown>;
 }) {
+  const { t } = useLocale();
   const action = useAction();
   const harnessId = useId();
   const channelId = useId();
@@ -223,10 +245,8 @@ export function AgentRuntime({
     <div className="runtime-comparison">
       <section className="operation-card stack">
         <div>
-          <h3>Desired runtime</h3>
-          <p className="muted">
-            Empty fields defer to the Machine’s runtime selection.
-          </p>
+          <h3>{t("runtime.configuredRuntime")}</h3>
+          <p className="muted">{t("runtime.emptyFieldsDeferToTheMachineS")}</p>
         </div>
         {edit ? (
           <form
@@ -246,7 +266,7 @@ export function AgentRuntime({
             }}
           >
             <div className="runtime-fields">
-              <Field label="Harness">
+              <Field label={t("runtime.harness")}>
                 <Input
                   name="harness"
                   value={harness}
@@ -262,7 +282,7 @@ export function AgentRuntime({
                   </option>
                 ))}
               </datalist>
-              <Field label="Channel">
+              <Field label={t("runtime.channel")}>
                 <Input
                   name="channel"
                   defaultValue={config?.channel ?? ""}
@@ -276,7 +296,7 @@ export function AgentRuntime({
                 ))}
               </datalist>
               {runtimeFields.slice(2).map(({ key, label, max }) => (
-                <Field label={label} key={key}>
+                <Field label={t(label)} key={key}>
                   <Input
                     name={key}
                     defaultValue={config?.[key] ?? ""}
@@ -284,7 +304,7 @@ export function AgentRuntime({
                   />
                 </Field>
               ))}
-              <Field label="Concurrent turns">
+              <Field label={t("runtime.concurrentTurns")}>
                 <Input
                   name="max_concurrent_turns"
                   defaultValue={config?.max_concurrent_turns ?? ""}
@@ -297,14 +317,16 @@ export function AgentRuntime({
             <ErrorState error={action.error} />
             <div className="row operation-wrap">
               <Button type="submit" disabled={action.pending}>
-                {action.pending ? "Saving…" : "Save desired runtime"}
+                {action.pending
+                  ? t("auth.saving")
+                  : t("runtime.saveRuntimeConfiguration")}
               </Button>
               <Button
                 variant="quiet"
                 disabled={action.pending || !config}
                 onClick={() => void save({})}
               >
-                Clear desired runtime
+                {t("runtime.clearRuntimeConfiguration")}
               </Button>
             </div>
           </form>
@@ -314,20 +336,22 @@ export function AgentRuntime({
       </section>
       <section className="operation-card stack">
         <div>
-          <h3>Observed runtime</h3>
-          <p className="muted">Effective settings reported by the Machine.</p>
+          <h3>{t("runtime.observedRuntime")}</h3>
+          <p className="muted">
+            {t("runtime.effectiveSettingsReportedByTheMachine")}
+          </p>
         </div>
         {observed ? (
           <>
-            <Pill>{sourceName[observed.config_source]}</Pill>
+            <Pill>{t(sourceName[observed.config_source])}</Pill>
             <RuntimeValues config={observed.effective} />
             <p className="muted">
-              Reported <Time value={observed.reported_at} />
+              {t("runtime.reported")} <Time value={observed.reported_at} />
             </p>
           </>
         ) : (
           <p className="muted">
-            Unavailable · No runtime state has been reported for this Agent.
+            {t("runtime.unavailableNoRuntimeStateHasBeenReported")}
           </p>
         )}
       </section>

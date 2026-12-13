@@ -1,3 +1,7 @@
+import { ValidationError } from "../i18n/validation-error.ts";
+import { LanguagePicker } from "../i18n/LanguagePicker";
+import { roleLabels } from "../i18n/labels";
+import { useLocale } from "../i18n/provider";
 import { useState, type FormEvent, type ReactNode } from "react";
 import {
   Link,
@@ -37,7 +41,7 @@ export function AuthFrame({
   title,
   detail,
   children,
-  kicker = "OwlSpace",
+  kicker,
   wide = false,
 }: {
   title: string;
@@ -50,11 +54,12 @@ export function AuthFrame({
     <main className="entry">
       <div className="entry-brand">
         <img src={appUrl("favicon.svg")} alt="" width="30" height="30" />
-        OwlSpace
+        <span>OwlSpace</span>
+        <LanguagePicker />
       </div>
       <section className={wide ? "entry-card entry-card--wide" : "entry-card"}>
         <header>
-          <p className="eyebrow">{kicker}</p>
+          {kicker && <p className="eyebrow">{kicker}</p>}
           <h1>{title}</h1>
           {detail && <p className="lead">{detail}</p>}
         </header>
@@ -65,14 +70,15 @@ export function AuthFrame({
 }
 
 function IdentityFields({ registration = false }: { registration?: boolean }) {
+  const { t } = useLocale();
   return (
     <>
       {registration && (
-        <Field label="Display name">
+        <Field label={t("auth.name")}>
           <Input name="display_name" autoComplete="name" required />
         </Field>
       )}
-      <Field label="Email">
+      <Field label={t("auth.email")}>
         <Input
           name="email"
           type="email"
@@ -80,7 +86,7 @@ function IdentityFields({ registration = false }: { registration?: boolean }) {
           required
         />
       </Field>
-      <Field label="Password">
+      <Field label={t("auth.password")}>
         <Input
           name="password"
           type="password"
@@ -115,6 +121,7 @@ export function OwlAuthButton({
   primary?: boolean;
   consent?: boolean;
 }) {
+  const { t } = useLocale();
   const action = useAction();
   return (
     <>
@@ -138,12 +145,12 @@ export function OwlAuthButton({
             rememberReturn(invite || consent ? null : returnTo);
             const hosted = new URL(result.hosted_url);
             if (hosted.protocol !== "https:" && hosted.protocol !== "http:")
-              throw new Error("OwlAuth returned an invalid sign-in address.");
+              throw new ValidationError("validation.loginAddress");
             location.assign(hosted.href);
           })
         }
       >
-        Continue with OwlAuth
+        {t("auth.continueOwlAuth")}
       </Button>
       <ErrorState error={action.error} />
     </>
@@ -151,6 +158,7 @@ export function OwlAuthButton({
 }
 
 export function LocalLogin({ onSuccess }: { onSuccess: () => void }) {
+  const { t } = useLocale();
   const action = useAction();
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -173,7 +181,7 @@ export function LocalLogin({ onSuccess }: { onSuccess: () => void }) {
       <IdentityFields />
       <ErrorState error={action.error} />
       <Button variant="primary" type="submit" disabled={action.pending}>
-        {action.pending ? "Signing in…" : "Sign in"}
+        {t(action.pending ? "auth.signingIn" : "auth.signIn")}
       </Button>
     </form>
   );
@@ -184,16 +192,13 @@ export function Login({
 }: {
   capabilities: Schema<"CapabilitiesResponse">;
 }) {
+  const { t } = useLocale();
   const location = useLocation();
   const navigate = useNavigate();
   const setup = useSetup();
   const returnTo = safeReturn(location.state?.returnTo);
   return (
-    <AuthFrame
-      kicker="Welcome"
-      title="Sign in to OwlSpace"
-      detail="Access your Workspaces and the people and agents working with you."
-    >
+    <AuthFrame title={t("auth.signIn")}>
       {location.state?.confirmation && (
         <p className="confirmation" role="status">
           {String(location.state.confirmation)}
@@ -201,9 +206,9 @@ export function Login({
       )}
       {setup.data && (
         <div className="callout">
-          <strong>First time here?</strong>
-          <p>Set up the owner account and default Workspace.</p>
-          <Link to="/setup">Start setup →</Link>
+          <strong>{t("auth.setupFirst")}</strong>
+          <p>{t("auth.setUpTheOwnerAccountAndDefault")}</p>
+          <Link to="/setup">{t("auth.startSetup")}</Link>
         </div>
       )}
       {setup.isError && (
@@ -224,7 +229,8 @@ export function Login({
       )}
       {capabilities.auth_local_signup && (
         <p className="entry-foot">
-          New to OwlSpace? <Link to="/signup">Create account</Link>
+          {t("auth.noAccount")}{" "}
+          <Link to="/signup">{t("auth.createAccount")}</Link>
         </p>
       )}
     </AuthFrame>
@@ -232,18 +238,15 @@ export function Login({
 }
 
 export function Setup() {
+  const { t } = useLocale();
   const navigate = useNavigate();
   const setup = useSetup();
   const action = useAction();
   if (setup.data === false) return <Navigate to="/login" replace />;
   return (
-    <AuthFrame
-      kicker="First-run setup"
-      title="Set up OwlSpace"
-      detail="Create the owner account. OwlSpace will provision your default Workspace."
-    >
+    <AuthFrame title={t("auth.owner")}>
       {setup.isPending ? (
-        <Skeleton label="Checking setup availability" />
+        <Skeleton label={t("auth.checkingSetup")} />
       ) : setup.isError ? (
         <ErrorState error={setup.error} again={() => void setup.refetch()} />
       ) : (
@@ -264,8 +267,7 @@ export function Setup() {
               navigate("/login", {
                 replace: true,
                 state: {
-                  confirmation:
-                    "Setup complete. Sign in with your new owner account.",
+                  confirmation: t("auth.setupDone"),
                 },
               });
             });
@@ -274,7 +276,9 @@ export function Setup() {
           <IdentityFields registration />
           <ErrorState error={action.error} />
           <Button variant="primary" type="submit" disabled={action.pending}>
-            {action.pending ? "Setting up…" : "Create owner account"}
+            {action.pending
+              ? t("auth.settingUp")
+              : t("auth.createOwnerAccount")}
           </Button>
         </form>
       )}
@@ -283,14 +287,15 @@ export function Setup() {
 }
 
 export function Signup({ enabled }: { enabled: boolean }) {
+  const { t } = useLocale();
   const navigate = useNavigate();
   const action = useAction();
   if (!enabled) return <Navigate to="/login" replace />;
   return (
     <AuthFrame
-      kicker="New account"
-      title="Create your account"
-      detail="Join this OwlSpace deployment with your email address."
+      kicker={t("auth.newAccount")}
+      title={t("auth.createYourAccount")}
+      detail={t("auth.joinThisOwlspaceDeploymentWithYourEmail")}
     >
       <form
         className="stack"
@@ -307,11 +312,11 @@ export function Signup({ enabled }: { enabled: boolean }) {
         <IdentityFields registration />
         <ErrorState error={action.error} />
         <Button variant="primary" type="submit" disabled={action.pending}>
-          Create account
+          {t("auth.createAccount")}
         </Button>
       </form>
       <p className="entry-foot">
-        Already have an account? <Link to="/login">Sign in</Link>
+        {t("auth.existingAccount")} <Link to="/login">{t("auth.signIn")}</Link>
       </p>
     </AuthFrame>
   );
@@ -322,6 +327,7 @@ export function Invite({
 }: {
   session: Schema<"SessionContext"> | null;
 }) {
+  const { t } = useLocale();
   const { token = "" } = useParams();
   const navigate = useNavigate();
   const action = useAction();
@@ -355,12 +361,12 @@ export function Invite({
       [400, 404, 409, 410].includes(preview.error.status))
   ) {
     return (
-      <AuthFrame kicker="Invitation" title="Invitation unavailable">
+      <AuthFrame kicker={t("auth.invitation")} title={t("auth.invalidInvite")}>
         <EmptyState
-          title="Ask for a new invitation"
-          detail="This link may have expired, been revoked, or already been used."
+          title={t("auth.askInvite")}
+          detail={t("auth.invalidInviteDetail")}
         >
-          <Link to="/login">Back to sign in</Link>
+          <Link to="/login">{t("auth.back")}</Link>
         </EmptyState>
       </AuthFrame>
     );
@@ -368,15 +374,19 @@ export function Invite({
   const invite = preview.data;
   return (
     <AuthFrame
-      kicker="Invitation"
-      title={invite ? `Join ${invite.organization_name}` : "Open invitation"}
+      kicker={t("auth.invitation")}
+      title={
+        invite
+          ? t("auth.joinNamed", { organization: invite.organization_name })
+          : t("auth.openInvitation")
+      }
       detail={
         invite?.workspace_name
-          ? `You’ve been invited to the ${invite.workspace_name} Workspace.`
+          ? t("auth.invitedTo", { workspace: invite.workspace_name })
           : undefined
       }
     >
-      {preview.isPending && <Skeleton label="Checking invitation" />}
+      {preview.isPending && <Skeleton label={t("auth.checkingInvite")} />}
       {preview.isError && (
         <ErrorState
           error={preview.error}
@@ -386,15 +396,15 @@ export function Invite({
       {invite && (
         <>
           <div className="row spread">
-            <span>Invitation role</span>
-            <Pill>{invite.role}</Pill>
+            <span>{t("auth.inviteRole")}</span>
+            <Pill>{t(roleLabels[invite.role])}</Pill>
           </div>
           {session ? (
             <div className="stack">
               <p>
-                Accept as{" "}
-                <strong>{session.email ?? session.display_name}</strong>, or
-                switch to another account.
+                {t("auth.acceptAccount", {
+                  account: session.email ?? session.display_name,
+                })}
               </p>
               <ErrorState error={action.error} />
               <Button
@@ -402,14 +412,14 @@ export function Invite({
                 disabled={action.pending}
                 onClick={join}
               >
-                Accept invitation
+                {t("auth.acceptInvite")}
               </Button>
               <Button
                 variant="quiet"
                 disabled={action.pending}
                 onClick={() => void action.run(signOut)}
               >
-                Sign out and switch account
+                {t("auth.switch")}
               </Button>
             </div>
           ) : (
@@ -447,7 +457,7 @@ export function Invite({
                       type="submit"
                       disabled={action.pending}
                     >
-                      Create account and join
+                      {t("auth.createAndJoin")}
                     </Button>
                   </form>
                 ))}
@@ -466,8 +476,8 @@ export function Invite({
                     onClick={() => setExistingAccount(!existingAccount)}
                   >
                     {existingAccount
-                      ? "Create a new account instead"
-                      : "Already registered? Sign in to accept"}
+                      ? t("auth.createANewAccountInstead")
+                      : t("auth.alreadyRegisteredSignInToAccept")}
                   </Button>
                 </p>
               )}
@@ -480,14 +490,15 @@ export function Invite({
 }
 
 export function ResetPassword() {
+  const { t } = useLocale();
   const { token = "" } = useParams();
   const navigate = useNavigate();
   const action = useAction();
   return (
     <AuthFrame
-      kicker="Account recovery"
-      title="Reset your password"
-      detail="This is a one-time link issued by the instance owner. Choose a new password for your account."
+      kicker={t("auth.recovery")}
+      title={t("auth.resetTitle")}
+      detail={t("auth.resetDetail")}
     >
       <form
         className="stack"
@@ -515,7 +526,7 @@ export function ResetPassword() {
           });
         }}
       >
-        <Field label="New password">
+        <Field label={t("auth.newPassword")}>
           <Input
             type="password"
             name="new_password"
@@ -525,34 +536,36 @@ export function ResetPassword() {
         </Field>
         <ErrorState error={action.error} />
         <Button type="submit" variant="primary" disabled={action.pending}>
-          Reset password
+          {t("auth.resetPassword")}
         </Button>
       </form>
       <p className="entry-foot">
-        <Link to="/login">Back to sign in</Link>
+        <Link to="/login">{t("auth.back")}</Link>
       </p>
     </AuthFrame>
   );
 }
 
 export function ResetComplete() {
+  const { t } = useLocale();
   const here = useLocation();
   if (here.state?.resetComplete !== true)
     return <Navigate replace to="/login" />;
   return (
     <AuthFrame
-      kicker="Account recovery"
-      title="Password reset complete"
-      detail="You can sign in using the new password."
+      kicker={t("auth.recovery")}
+      title={t("auth.resetDone")}
+      detail={t("auth.resetDoneDetail")}
     >
       <Link className="button button--primary" to="/login" replace>
-        Back to sign in
+        {t("auth.back")}
       </Link>
     </AuthFrame>
   );
 }
 
 export function PasswordForm({ forced = false }: { forced?: boolean }) {
+  const { t } = useLocale();
   const navigate = useNavigate();
   const location = useLocation();
   const action = useAction();
@@ -563,7 +576,7 @@ export function PasswordForm({ forced = false }: { forced?: boolean }) {
       variant={forced ? "primary" : "secondary"}
       disabled={action.pending}
     >
-      Change password
+      {t("auth.changePassword")}
     </Button>
   );
   return (
@@ -587,14 +600,13 @@ export function PasswordForm({ forced = false }: { forced?: boolean }) {
             replace: true,
             state: {
               returnTo: safeReturn(location.pathname),
-              confirmation:
-                "Password changed. Sign in again with your new password.",
+              confirmation: t("auth.passwordChanged"),
             },
           });
         });
       }}
     >
-      <PasswordField label="Current password">
+      <PasswordField label={t("auth.currentPassword")}>
         <Input
           type="password"
           name="current_password"
@@ -602,7 +614,7 @@ export function PasswordForm({ forced = false }: { forced?: boolean }) {
           required
         />
       </PasswordField>
-      <PasswordField label="New password">
+      <PasswordField label={t("auth.newPassword")}>
         <Input
           type="password"
           name="new_password"
@@ -617,12 +629,13 @@ export function PasswordForm({ forced = false }: { forced?: boolean }) {
 }
 
 export function PasswordGate() {
+  const { t } = useLocale();
   const action = useAction();
   return (
     <AuthFrame
-      kicker="Account security"
-      title="Change your temporary password"
-      detail="Set a new password before continuing to your Workspaces."
+      kicker={t("auth.security")}
+      title={t("auth.changeTemporary")}
+      detail={t("auth.changeTemporaryDetail")}
     >
       <PasswordForm forced />
       <ErrorState error={action.error} />
@@ -631,7 +644,7 @@ export function PasswordGate() {
         disabled={action.pending}
         onClick={() => void action.run(signOut)}
       >
-        Sign out
+        {t("nav.signOut")}
       </Button>
     </AuthFrame>
   );

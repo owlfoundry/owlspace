@@ -1,3 +1,4 @@
+import { useLocale } from "../../i18n/provider";
 import { useEffect, useRef, useState } from "react";
 import { formatBytes } from "../../api/format";
 import { Button } from "./Button";
@@ -13,6 +14,7 @@ export function FileDropzone({
   required?: boolean;
   disabled?: boolean;
 }) {
+  const { t } = useLocale();
   const label = useFieldLabel();
   const input = useRef<HTMLInputElement>(null);
   const button = useRef<HTMLButtonElement>(null);
@@ -102,12 +104,14 @@ export function FileDropzone({
         {file ? (
           <span>
             <strong>{file.name}</strong>
-            <small>{formatBytes(file.size)} · Change file</small>
+            <small>
+              {formatBytes(file.size)} {t("filePicker.changeFile")}
+            </small>
           </span>
         ) : (
           <span>
-            <strong>Choose a file</strong>
-            <small>or drag it here</small>
+            <strong>{t("filePicker.chooseAFile")}</strong>
+            <small>{t("filePicker.orDragItHere")}</small>
           </span>
         )}
       </button>
@@ -116,14 +120,14 @@ export function FileDropzone({
           variant="quiet"
           size="sm"
           icon={<Icon name="close" />}
-          aria-label={`Remove ${file.name}`}
+          aria-label={t("common.removeNamed", { name: file.name })}
           disabled={disabled}
           onClick={remove}
         />
       )}
       {invalid && (
         <small role="alert" className="picker-error">
-          Choose a file to upload.
+          {t("filePicker.chooseAFileToUpload")}
         </small>
       )}
     </div>
@@ -148,6 +152,7 @@ export function InlineFileTrigger({
   onFiles: (_files: File[]) => void;
   attachments?: readonly AttachmentChip[];
 }) {
+  const { t } = useLocale();
   const input = useRef<HTMLInputElement>(null);
   return (
     <div className="inline-attachments">
@@ -169,8 +174,8 @@ export function InlineFileTrigger({
         variant="quiet"
         size="sm"
         disabled={disabled}
-        aria-label="Add attachments"
-        title="Add attachments"
+        aria-label={t("filePicker.addAttachments")}
+        title={t("filePicker.addAttachments")}
         icon={<Icon name="attachment" />}
         onClick={() => input.current?.click()}
       />
@@ -183,7 +188,7 @@ export function InlineFileTrigger({
               type="button"
               disabled={disabled}
               title={attachment.detail}
-              aria-label={`Remove ${attachment.name}`}
+              aria-label={t("common.removeNamed", { name: attachment.name })}
               onClick={attachment.remove}
             >
               <span>{attachment.name}</span>

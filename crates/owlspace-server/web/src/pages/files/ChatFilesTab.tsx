@@ -1,3 +1,5 @@
+import { languageTag } from "../../i18n/locale";
+import { useLocale } from "../../i18n/provider";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { Link } from "react-router";
@@ -39,6 +41,7 @@ export function ChatFilesTab({
   account: string;
   writable: boolean;
 }) {
+  const { t } = useLocale();
   const channels = readable(useQuery(channelsOptions(scope)));
   const storage = useQuery({
     queryKey: workspaceKey(scope, "files", "usage"),
@@ -78,23 +81,18 @@ export function ChatFilesTab({
   }
   return (
     <>
-      <div className="row collab-wrap">
-        <Pill>Temporary</Pill>
-        <p className="muted">
-          Files from discussions you can read. Expired or evicted files retain
-          metadata.
-        </p>
-      </div>
       {usage && (
         <p className="meta">
-          Visible usage {bytes(usage.used)} · Organization pool{" "}
-          {bytes(usage.limit)} ·{" "}
+          {t("chatFilesTab.visibleUsage")} {bytes(usage.used)}{" "}
+          {t("chatFilesTab.organizationPool")} {bytes(usage.limit)} ·{" "}
           {usage.retention_seconds == null
-            ? "No time-based expiry"
-            : `Retention ${Math.ceil(usage.retention_seconds / 3600)} hours`}
+            ? t("chatFilesTab.noTimeBasedExpiry")
+            : t("files.retentionHours", {
+                count: Math.ceil(usage.retention_seconds / 3600),
+              })}
         </p>
       )}
-      {query.isPending && <Skeleton label="Loading files" />}
+      {query.isPending && <Skeleton label={t("files.loading")} />}
       <ErrorState error={query.error} />
       {files &&
         (files.length ? (
@@ -115,8 +113,10 @@ export function ChatFilesTab({
           </ul>
         ) : (
           <EmptyState
-            title="No Chat Files"
-            detail="Files shared in readable discussions appear here."
+            title={t("files.noChat")}
+            detail={t(
+              "chatFilesTab.filesSharedInReadableDiscussionsAppearHere",
+            )}
           />
         ))}
       {query.hasNextPage && (
@@ -124,7 +124,7 @@ export function ChatFilesTab({
           disabled={query.isFetchingNextPage}
           onClick={() => void query.fetchNextPage()}
         >
-          Load more files
+          {t("files.more")}
         </Button>
       )}
     </>
@@ -170,6 +170,7 @@ export function AttachmentRow({
   privateSource?: boolean;
   sourceLink?: string | undefined;
 }) {
+  const { t, locale } = useLocale();
   const [preview, setPreview] = useState<string>();
   const [promote, setPromote] = useState(false);
   const [remove, setRemove] = useState(false);
@@ -188,12 +189,14 @@ export function AttachmentRow({
           <strong>{file.filename}</strong>
           <span className="meta">
             {bytes(file.size_bytes)} ·{" "}
-            {new Date(file.created_at).toLocaleDateString()}
-            {!file.available && " · Unavailable"}
+            {new Intl.DateTimeFormat(languageTag(locale), {
+              dateStyle: "medium",
+            }).format(new Date(file.created_at))}
           </span>
+          {!file.available && <Pill>{t("files.unavailable")}</Pill>}
         </div>
         <div className="row collab-wrap">
-          {sourceLink && <Link to={sourceLink}>View source</Link>}
+          {sourceLink && <Link to={sourceLink}>{t("files.viewSource")}</Link>}
           {file.available && (
             <>
               <Button
@@ -202,7 +205,7 @@ export function AttachmentRow({
                   void action.run(() => downloadAttachment(scope, file.id))
                 }
               >
-                Download
+                {t("common.download")}
               </Button>
               {format && (
                 <Button
@@ -218,26 +221,27 @@ export function AttachmentRow({
                               error instanceof ApiError &&
                               error.status === 400
                             )
-                              throw new Error(
-                                "Inline preview is unavailable on this deployment. You can still download the file.",
-                                { cause: error },
-                              );
+                              throw new Error(t("validation.inlinePreview"), {
+                                cause: error,
+                              });
                             throw error;
                           }
                         })
                   }
                 >
-                  {preview ? "Close preview" : "Preview"}
+                  {preview
+                    ? t("chatFilesTab.closePreview")
+                    : t("chatFilesTab.preview")}
                 </Button>
               )}
               {canPromote && (
                 <Button variant="quiet" onClick={() => setPromote(true)}>
-                  Promote to Space Files
+                  {t("files.promote")}
                 </Button>
               )}
               {canDelete && (
                 <Button variant="quiet-danger" onClick={() => setRemove(true)}>
-                  Remove
+                  {t("common.remove")}
                 </Button>
               )}
             </>
@@ -271,14 +275,11 @@ export function AttachmentRow({
       )}
       <Dialog
         open={remove}
-        title="Remove Chat File"
+        title={t("files.removeChat")}
         close={() => setRemove(false)}
         dismissible={!action.pending}
       >
-        <p>
-          Remove the bytes for <strong>{file.filename}</strong>? Its metadata
-          remains in the discussion.
-        </p>
+        <p>{t("files.removeBytes", { name: file.filename })}</p>
         <ErrorState error={action.error} />
         <Button
           disabled={action.pending}
@@ -297,7 +298,7 @@ export function AttachmentRow({
             })
           }
         >
-          Remove file
+          {t("files.remove")}
         </Button>
       </Dialog>
     </li>

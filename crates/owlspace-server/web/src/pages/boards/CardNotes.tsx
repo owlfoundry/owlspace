@@ -1,3 +1,7 @@
+import { codeLabel } from "../../i18n/labels";
+import { InspectorCollection } from "./InspectorCollection";
+import { formatDate } from "../../i18n/locale";
+import { useLocale } from "../../i18n/provider";
 import { useQueries, useQuery } from "@tanstack/react-query";
 import { useRef, useState, type ReactNode } from "react";
 import { Link } from "react-router";
@@ -21,7 +25,6 @@ import {
   accessLost,
   cardApi,
   readable,
-  titleCase,
   workspaceKey,
   type Scope,
 } from "../../api/workspace";
@@ -67,6 +70,7 @@ export function RevisionEditor({
   render: (_text: string) => ReactNode;
   actions?: ReactNode;
 }) {
+  const { t } = useLocale();
   const [draft, setDraft] = useState<{
     text: string;
     base: number;
@@ -97,7 +101,7 @@ export function RevisionEditor({
           setDraft({ text: value, base: revision, compare: false })
         }
       >
-        Edit {label}
+        {t("automationEntry.edit")} {label}
       </Button>
     );
     return (
@@ -129,7 +133,7 @@ export function RevisionEditor({
         commit(draft.base);
       }}
     >
-      <Field label={`Edit ${label}`}>
+      <Field label={t("common.editNamed", { name: label })}>
         {multiline ? (
           <Textarea {...common} rows={5} />
         ) : (
@@ -138,16 +142,17 @@ export function RevisionEditor({
       </Field>
       {conflict ? (
         <div className="product-conflict" role="status">
-          <strong>{titleCase(label)} changed on the server</strong>
+          <strong>{t("card.fieldConflict", { field: label })}</strong>
           <p>
-            Your draft is still above. Server revision{" "}
-            {conflict.current ?? revision}; your edit started at revision{" "}
-            {draft.base}.
+            {t("card.fieldConflictDetail", {
+              current: conflict.current ?? revision,
+              base: draft.base,
+            })}
           </p>
           {conflict.detail && <p>{conflict.detail}</p>}
           {draft.compare && (
             <div className="revision-current">
-              <small>Current server version</small>
+              <small>{t("cardNotes.currentServerVersion")}</small>
               {render(value)}
             </div>
           )}
@@ -159,7 +164,7 @@ export function RevisionEditor({
                 void reload();
               }}
             >
-              Reload / Compare
+              {t("settingsForm.reloadCompare")}
             </Button>
             <Button
               type="button"
@@ -170,7 +175,7 @@ export function RevisionEditor({
               }
               onClick={() => commit(revision)}
             >
-              Retry against revision {revision}
+              {t("card.retryEdit", { revision: conflict.current ?? revision })}
             </Button>
           </div>
         </div>
@@ -180,7 +185,7 @@ export function RevisionEditor({
       <div className="product-actions">
         {!conflict && (
           <Button variant="primary" type="submit" disabled={action.pending}>
-            Save {label}
+            {t("cardNotes.save")} {label}
           </Button>
         )}
         <Button
@@ -188,7 +193,7 @@ export function RevisionEditor({
           disabled={action.pending}
           onClick={() => setDraft(null)}
         >
-          Cancel edit
+          {t("cardNotes.cancelEdit")}
         </Button>
       </div>
     </form>
@@ -284,6 +289,7 @@ function CommentComposer({
   people: People;
   refresh: () => Promise<unknown>;
 }) {
+  const { t } = useLocale();
   const [body, setBody] = useState("");
   const [file, setFile] = useState<File>();
   const [base, setBase] = useState(card.revision);
@@ -319,7 +325,7 @@ function CommentComposer({
     ...people.agents.map((agent) => ({
       value: agent.agent_id,
       label: agent.name,
-      description: "Agent",
+      description: t("discussions.agent"),
       icon: <AgentBadge name={agent.name} status={agent.presence} />,
     })),
   ];
@@ -329,18 +335,18 @@ function CommentComposer({
   }
   return (
     <Composer
-      label="Write a comment"
+      label={t("cardNotes.writeAComment")}
       textarea={{
         ref: field,
         value: body,
         disabled: action.pending,
-        placeholder: "Share an update or handoff…",
+        placeholder: t("cardNotes.shareAnUpdateOrHandoff"),
         onChange: ({ currentTarget }) => edit(currentTarget.value),
       }}
       onSubmit={() => {
         if (!conflict) post(base);
       }}
-      submit={action.pending ? "Posting…" : "Post comment"}
+      submit={action.pending ? t("card.posting") : t("card.postComment")}
       submitDisabled={conflict || (!file && !body.trim())}
       busy={action.pending}
       tools={
@@ -382,16 +388,15 @@ function CommentComposer({
     >
       {conflict ? (
         <div className="product-conflict" role="status">
-          <p>
-            The Card changed since revision {base}. Your comment draft is
-            preserved.
-          </p>
-          <Button onClick={() => void refresh()}>Reload / Compare</Button>
+          <p>{t("card.commentConflict", { revision: base })}</p>
+          <Button onClick={() => void refresh()}>
+            {t("settingsForm.reloadCompare")}
+          </Button>
           <Button
             disabled={action.pending || card.revision === base}
             onClick={() => post(card.revision)}
           >
-            Retry comment at revision {card.revision}
+            {t("card.retryComment", { revision: card.revision })}
           </Button>
         </div>
       ) : (
@@ -416,6 +421,7 @@ function CommentItem({
   cardLink: (_id: string) => string;
   refresh: () => Promise<unknown>;
 }) {
+  const { locale, t } = useLocale();
   const action = useAction();
   const author =
     people.roster.find(
@@ -424,7 +430,7 @@ function CommentItem({
     people.agents.find(
       ({ agent_id }) => agent_id === comment.author_principal_id,
     )?.name ??
-    "Workspace contributor";
+    t("card.workspaceContributor");
   const render = (text: string) => (
     <SafeMarkdown
       body={text}
@@ -437,16 +443,16 @@ function CommentItem({
       <header>
         <strong>{author}</strong>
         <time dateTime={comment.created_at}>
-          {new Date(comment.created_at).toLocaleString()}
+          {formatDate(locale, comment.created_at)}
         </time>
-        {comment.edited_at && <small>Edited</small>}
+        {comment.edited_at && <small>{t("cardNotes.edited")}</small>}
       </header>
       {comment.deleted_at ? (
-        <p className="muted">Comment deleted</p>
+        <p className="muted">{t("cardNotes.commentDeleted")}</p>
       ) : own ? (
         <>
           <RevisionEditor
-            label="comment"
+            label={t("cardNotes.comment")}
             multiline
             value={comment.body}
             revision={comment.revision}
@@ -467,7 +473,7 @@ function CommentItem({
             }}
           />
           <details className="comment-delete">
-            <summary>Delete comment</summary>
+            <summary>{t("cardNotes.deleteComment")}</summary>
             <Button
               variant="danger"
               disabled={action.pending}
@@ -485,7 +491,7 @@ function CommentItem({
                 })
               }
             >
-              Confirm delete
+              {t("cardNotes.confirmDelete")}
             </Button>
           </details>
           <ErrorState error={action.error} />
@@ -521,6 +527,7 @@ function PinnedVersion({
   };
   close: () => void;
 }) {
+  const { t } = useLocale();
   const { path_id, version_id } = artifact.target;
   const version = useQuery({
     queryKey: workspaceKey(scope, "files", "version", path_id, version_id),
@@ -536,8 +543,8 @@ function PinnedVersion({
   const data = readable(version);
   return (
     <Dialog open title={artifact.title} close={close}>
-      <p className="meta">Pinned Space File version</p>
-      {version.isPending && <p>Loading version…</p>}
+      <p className="meta">{t("cardNotes.pinnedSpaceFileVersion")}</p>
+      {version.isPending && <p>{t("cardNotes.loadingVersion")}</p>}
       {data && (
         <>
           <SpaceVersionFacts version={data} />
@@ -547,7 +554,7 @@ function PinnedVersion({
               void action.run(() => downloadVersion(scope, path_id, version_id))
             }
           >
-            Download pinned version
+            {t("cardNotes.downloadPinnedVersion")}
           </Button>
         </>
       )}
@@ -571,6 +578,7 @@ export function CardAttachments({
   account: string;
   refresh: () => Promise<unknown>;
 }) {
+  const { t } = useLocale();
   const path = { ...scope, card: card.id };
   const action = useAction();
   const artifacts = useQuery({
@@ -610,15 +618,18 @@ export function CardAttachments({
   const all = attachments.flatMap((query) => readable(query) ?? []);
   return (
     <section className="inspector-section">
-      <h3>Attachments</h3>
+      <h3>{t("cardNotes.attachments")}</h3>
       {!!pins.length && (
-        <ul aria-label="Pinned Space Files" className="inspector-list">
+        <ul
+          aria-label={t("cardNotes.pinnedSpaceFiles")}
+          className="inspector-list"
+        >
           {pins.map((item) => (
             <li key={item.id}>
               <Button variant="quiet" onClick={() => setPin(item.id)}>
                 {item.title}
               </Button>
-              <span className="meta">Pinned version</span>
+              <span className="meta">{t("cardNotes.pinnedVersion")}</span>
             </li>
           ))}
         </ul>
@@ -633,7 +644,7 @@ export function CardAttachments({
       )}
       <ErrorState error={artifacts.error} />
       {!all.length && !attachments.some((query) => query.isPending) && (
-        <p className="muted">No attachments.</p>
+        <p className="muted">{t("cardNotes.noAttachments")}</p>
       )}
       {!!all.length && (
         <ul className="inspector-list">
@@ -651,7 +662,7 @@ export function CardAttachments({
                 {attachment.filename}
               </Button>
               {!attachment.available && (
-                <span className="muted">Unavailable</span>
+                <span className="muted">{t("files.unavailable")}</span>
               )}
               {writable &&
                 attachment.owner_kind === "card_comment" &&
@@ -663,7 +674,9 @@ export function CardAttachments({
                   <Button
                     variant="quiet"
                     disabled={action.pending}
-                    aria-label={`Remove ${attachment.filename}`}
+                    aria-label={t("common.removeNamed", {
+                      name: attachment.filename,
+                    })}
                     onClick={() =>
                       void action.run(async () => {
                         await removeAttachment(
@@ -675,7 +688,7 @@ export function CardAttachments({
                       })
                     }
                   >
-                    Remove
+                    {t("common.remove")}
                   </Button>
                 )}
             </li>
@@ -697,11 +710,11 @@ export function CardAttachments({
             });
           }}
         >
-          <Field label="Attach a file">
+          <Field label={t("cardNotes.attachAFile")}>
             <FileDropzone name="file" required />
           </Field>
           <Button type="submit" disabled={action.pending}>
-            Upload attachment
+            {t("cardNotes.uploadAttachment")}
           </Button>
         </form>
       )}
@@ -731,6 +744,7 @@ export function CardDiscussion({
   cardLink: (_id: string) => string;
   refresh: () => Promise<unknown>;
 }) {
+  const { t } = useLocale();
   const path = { ...scope, card: card.id };
   const channels = useQuery({
     ...channelsOptions(scope),
@@ -740,10 +754,10 @@ export function CardDiscussion({
   return (
     <>
       <section className="inspector-section">
-        <h3>Comments</h3>
+        <h3>{t("cardNotes.comments")}</h3>
         <ErrorState error={comments.error} />
         {!entries.length && !comments.isPending && !comments.error && (
-          <p className="muted">No comments yet.</p>
+          <p className="muted">{t("cardNotes.noCommentsYet")}</p>
         )}
         {entries.map((comment) => (
           <CommentItem
@@ -765,18 +779,17 @@ export function CardDiscussion({
           />
         )}
       </section>
-      <section className="inspector-section">
-        <h3>Linked discussions</h3>
-        {!card.linked_discussions.length && !card.linked_comments.length && (
-          <p className="muted">No linked discussions.</p>
-        )}
+      <InspectorCollection
+        title={t("card.discussions")}
+        count={card.linked_discussions.length + card.linked_comments.length}
+      >
         {card.linked_discussions.map((discussion) => {
           const channel = readable(channels)?.find(
             ({ id }) => id === discussion.channel_id,
           );
           const title = discussion.channel_name
             ? `#${discussion.channel_name}`
-            : "Direct message";
+            : t("chat.directMessage");
           const to =
             channel &&
             `${cardLink(card.id).replace(/\/cards\/[^/]+$/, "")}/${isDm(channel.kind) ? "dms" : "channels"}/${channel.id}?message=${discussion.message_id}`;
@@ -784,7 +797,7 @@ export function CardDiscussion({
             <article className="discussion-summary" key={discussion.message_id}>
               {to ? <Link to={to}>{title}</Link> : <strong>{title}</strong>}
               {discussion.created_from_message && (
-                <span className="meta-pill">Source</span>
+                <span className="meta-pill">{t("cardNotes.source")}</span>
               )}
               <p>{discussion.snippet}</p>
             </article>
@@ -796,10 +809,10 @@ export function CardDiscussion({
             key={link.comment_id}
             to={cardLink(link.card_id)}
           >
-            Related Card comment
+            {t("cardNotes.relatedCardComment")}
           </Link>
         ))}
-      </section>
+      </InspectorCollection>
       <Activity scope={scope} card={card.id} people={people} />
     </>
   );
@@ -814,6 +827,7 @@ function Activity({
   card: string;
   people: People;
 }) {
+  const { locale, t } = useLocale();
   const activity = useQuery({
     queryKey: workspaceKey(scope, "cards", card, "activity"),
     queryFn: async ({ signal }) =>
@@ -831,7 +845,7 @@ function Activity({
   );
   return (
     <section className="inspector-section">
-      <h3>Activity</h3>
+      <h3>{t("cardNotes.activity")}</h3>
       <ErrorState error={activity.error} />
       <ol className="card-activity">
         {events.map((event) => {
@@ -842,7 +856,7 @@ function Activity({
             people.agents.find(
               ({ agent_id }) => agent_id === event.actor_principal_id,
             )?.name ??
-            titleCase(event.principal_kind);
+            codeLabel(t, event.principal_kind);
           const summary = event.summary;
           const note =
             typeof summary === "object" && summary
@@ -854,11 +868,11 @@ function Activity({
               : null;
           return (
             <li key={event.id}>
-              <strong>{titleCase(event.operation)}</strong>
+              <strong>{codeLabel(t, event.operation)}</strong>
               <small>
                 {name} ·{" "}
                 <time dateTime={event.created_at}>
-                  {new Date(event.created_at).toLocaleString()}
+                  {formatDate(locale, event.created_at)}
                 </time>
               </small>
               {typeof note === "string" && note && <SafeMarkdown body={note} />}

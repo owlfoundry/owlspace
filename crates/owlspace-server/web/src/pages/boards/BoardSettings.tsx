@@ -1,10 +1,11 @@
+import { codeLabel } from "../../i18n/labels";
+import { useLocale } from "../../i18n/provider";
 import { useQuery } from "@tanstack/react-query";
 import { api, required, type Schema } from "../../api/session";
 import {
   boardApi,
   categories,
   readable,
-  titleCase,
   workspaceApi,
   workspaceKey,
   type Scope,
@@ -29,6 +30,8 @@ import {
   Input,
   SettingRow,
   SettingsCard,
+  SegmentedControl,
+  NumberStepper,
   Select,
   Option,
   ToggleSwitch,
@@ -49,6 +52,7 @@ export function AddColumn({
   refresh: () => Promise<unknown>;
   close: () => void;
 }) {
+  const { t } = useLocale();
   const action = useAction();
   return (
     <form
@@ -84,14 +88,14 @@ export function AddColumn({
       }}
     >
       <fieldset className="operation-fieldset stack" disabled={action.pending}>
-        <Field label="Column name">
+        <Field label={t("board.columnName")}>
           <Input autoFocus name="name" required maxLength={128} />
         </Field>
-        <Field label="Category">
+        <Field label={t("board.category")}>
           <Select name="category" disabled={action.pending}>
             {categories.map((category) => (
               <Option key={category} value={category}>
-                {titleCase(category)}
+                {codeLabel(t, category)}
               </Option>
             ))}
           </Select>
@@ -99,7 +103,7 @@ export function AddColumn({
       </fieldset>
       <ErrorState error={action.error} />
       <Button type="submit" variant="primary" disabled={action.pending}>
-        Create column
+        {t("board.createColumn")}
       </Button>
     </form>
   );
@@ -115,6 +119,7 @@ function ColumnSettings({
   column: Column;
   refresh: () => Promise<unknown>;
 }) {
+  const { t } = useLocale();
   return (
     <SettingsForm
       className="column-settings"
@@ -124,7 +129,7 @@ function ColumnSettings({
         default: column.is_default_for_category ? "yes" : "no",
       }}
       fence={`${board.revision}:${column.revision}`}
-      label="Save column"
+      label={t("board.saveColumn")}
       refresh={refresh}
       commit={async (values) => {
         checkRevision(
@@ -146,10 +151,10 @@ function ColumnSettings({
       {(values, set, locked) => (
         <>
           <span className="muted">
-            {titleCase(column.category)}
-            {column.is_default_for_category ? " · Default" : ""}
+            {codeLabel(t, column.category)}
+            {column.is_default_for_category ? t("boardSettings.default") : ""}
           </span>
-          <Field label="Name">
+          <Field label={t("common.name")}>
             <Input
               value={values.name}
               onChange={(e) => set("name", e.currentTarget.value)}
@@ -157,7 +162,7 @@ function ColumnSettings({
               maxLength={128}
             />
           </Field>
-          <Field label="Order">
+          <Field label={t("common.order")}>
             <Input
               type="number"
               min={0}
@@ -176,7 +181,7 @@ function ColumnSettings({
                 set("default", e.currentTarget.checked ? "yes" : "no")
               }
             />{" "}
-            Default for category
+            {t("boardSettings.defaultForCategory")}
           </label>
         </>
       )}
@@ -198,12 +203,15 @@ function RetireColumn({
   cards: Card[];
   refresh: () => Promise<unknown>;
 }) {
+  const { t } = useLocale();
   const action = useAction();
   const needTarget = column.is_default_for_category || cards.length > 0;
   if (needTarget && !alternatives.length) return null;
   return (
     <details className="product-settings">
-      <summary>Retire {column.name}</summary>
+      <summary>
+        {t("boardSettings.retire")} {column.name}
+      </summary>
       <form
         className="product-form"
         onSubmit={(event) => {
@@ -250,16 +258,18 @@ function RetireColumn({
         >
           {needTarget ? (
             <p className="muted">
-              Move {cards.length} live {cards.length === 1 ? "Card" : "Cards"}{" "}
-              to another {titleCase(column.category)} column.
+              {t("board.moveRemaining", {
+                count: cards.length,
+                category: codeLabel(t, column.category),
+              })}
             </p>
           ) : (
-            <p className="muted">This column is empty.</p>
+            <p className="muted">{t("boardSettings.thisColumnIsEmpty")}</p>
           )}
           {needTarget && (
-            <Field label="Move Cards to">
+            <Field label={t("boardSettings.moveCardsTo")}>
               <Select name="destination" required disabled={action.pending}>
-                <Option value="">Choose a column</Option>
+                <Option value="">{t("board.chooseColumn")}</Option>
                 {alternatives.map(({ id, name }) => (
                   <Option key={id} value={id}>
                     {name}
@@ -271,7 +281,7 @@ function RetireColumn({
         </fieldset>
         <ErrorState error={action.error} />
         <Button type="submit" variant="danger" disabled={action.pending}>
-          Confirm retirement
+          {t("boardSettings.confirmRetirement")}
         </Button>
       </form>
     </details>
@@ -297,6 +307,7 @@ export function BoardSettings({
   canManage: boolean;
   refresh: () => Promise<unknown>;
 }) {
+  const { t } = useLocale();
   const policy = useQuery({
     queryKey: workspaceKey(scope, "auto-archive"),
     queryFn: async ({ signal }) =>
@@ -315,8 +326,8 @@ export function BoardSettings({
   return (
     <div className="product-form">
       <SettingsCard
-        title="Loop Guard"
-        detail="Control automatic Agent wakeups on this Board."
+        title={t("limits.automatic")}
+        detail={t("boardSettings.controlAutomaticAgentWakeupsOnThisBoard")}
       >
         <SettingsForm
           fields={{
@@ -325,7 +336,7 @@ export function BoardSettings({
           }}
           fence={board.revision}
           className="settings-rows"
-          label="Save Board Loop Guard"
+          label={t("boardSettings.saveBoardAutomaticRunLimits")}
           disabled={!canWrite}
           refresh={refresh}
           commit={(values) =>
@@ -339,7 +350,7 @@ export function BoardSettings({
             <>
               <GuardThreshold
                 name="warning"
-                label="Warning threshold"
+                label={t("limits.warning")}
                 effective={board.effective_loop_guard?.warning}
                 draft={{
                   value: values.warning,
@@ -349,7 +360,7 @@ export function BoardSettings({
               />
               <GuardThreshold
                 name="hard_stop"
-                label="Hard stop threshold"
+                label={t("limits.hardStop")}
                 effective={board.effective_loop_guard?.hard_stop}
                 draft={{
                   value: values.hard_stop,
@@ -361,7 +372,7 @@ export function BoardSettings({
           )}
         </SettingsForm>
       </SettingsCard>
-      <SettingsCard title="Work and attention">
+      <SettingsCard title={t("boardSettings.workAndAttention")}>
         {canWrite ? (
           <SettingsForm
             fields={{
@@ -370,7 +381,7 @@ export function BoardSettings({
             }}
             fence={board.revision}
             className="settings-rows"
-            label="Save Board settings"
+            label={t("board.settingsSave")}
             refresh={refresh}
             commit={(values) =>
               save({
@@ -382,7 +393,7 @@ export function BoardSettings({
           >
             {(values, set, locked) => (
               <>
-                <SettingRow label="Board name">
+                <SettingRow label={t("board.name")}>
                   <Input
                     value={values.name}
                     onChange={(e) => set("name", e.currentTarget.value)}
@@ -390,36 +401,40 @@ export function BoardSettings({
                     maxLength={128}
                   />
                 </SettingRow>
-                <SettingRow label="Assigned Agent attention">
+                <SettingRow label={t("boardSettings.assignedAgentAttention")}>
                   <Select
                     value={values.attention}
                     disabled={locked}
                     onValueChange={(nextValue) => set("attention", nextValue)}
                   >
-                    <Option value="only_mention">Mentions only</Option>
-                    <Option value="all">All eligible updates</Option>
+                    <Option value="only_mention">
+                      {t("boardSettings.mentionsOnly")}
+                    </Option>
+                    <Option value="all">
+                      {t("boardSettings.allEligibleUpdates")}
+                    </Option>
                   </Select>
                 </SettingRow>
               </>
             )}
           </SettingsForm>
         ) : (
-          <SettingRow label="Assigned Agent attention">
+          <SettingRow label={t("boardSettings.assignedAgentAttention")}>
             {board.assigned_agent_attention === "all"
-              ? "All eligible updates"
-              : "Mentions only"}
+              ? t("boardSettings.allEligibleUpdates")
+              : t("boardSettings.mentionsOnly")}
           </SettingRow>
         )}
       </SettingsCard>
       {board.effective_loop_guard && (
         <details className="product-settings">
-          <summary>Agent wakeup limits</summary>
+          <summary>{t("boardSettings.agentWakeupLimits")}</summary>
           <p className="muted">
             {(["warning", "hard_stop"] as const)
               .map((limit) => {
                 const threshold = board.effective_loop_guard?.[limit];
                 return threshold
-                  ? `${titleCase(limit)}: ${threshold.value === 0 ? "off" : threshold.value} (${threshold.source})`
+                  ? `${codeLabel(t, limit)}: ${threshold.value === 0 ? t("loopGuard.off") : threshold.value} (${t(`guard.source.${threshold.source}`)})`
                   : "";
               })
               .join(" · ")}
@@ -431,7 +446,7 @@ export function BoardSettings({
                 hard_stop: String(board.loop_guard_hard_stop_override ?? ""),
               }}
               fence={board.revision}
-              label="Save wakeup limits"
+              label={t("boardSettings.saveWakeupLimits")}
               refresh={refresh}
               commit={(values) =>
                 save({
@@ -444,7 +459,7 @@ export function BoardSettings({
             >
               {(values, set) => (
                 <>
-                  <Field label="Warning (0 off; blank inherits)">
+                  <Field label={t("boardSettings.warning0OffBlankInherits")}>
                     <Input
                       type="number"
                       min={0}
@@ -452,7 +467,7 @@ export function BoardSettings({
                       onChange={(e) => set("warning", e.currentTarget.value)}
                     />
                   </Field>
-                  <Field label="Hard stop (0 off; blank inherits)">
+                  <Field label={t("boardSettings.hardStop0OffBlankInherits")}>
                     <Input
                       type="number"
                       min={0}
@@ -467,18 +482,31 @@ export function BoardSettings({
         </details>
       )}
       <SettingsCard
-        title="Terminal auto-archive"
-        detail="Applies to Done and Cancelled."
+        title={t("boardSettings.terminalAutoArchive")}
+        detail={t("boardSettings.appliesToDoneAndCancelled")}
       >
         <SettingRow
-          label="Effective interval"
-          hint={`Workspace: ${days === undefined ? "unavailable" : days === null ? "off" : `${days} days`} · Board: ${override == null ? "inherited" : override === 0 ? "off" : `${override} days`}`}
+          label={t("boardSettings.effectiveInterval")}
+          hint={t("board.archiveSummary", {
+            workspace:
+              days === undefined
+                ? t("files.unavailable")
+                : days === null
+                  ? t("loopGuard.off")
+                  : t("board.archiveDays", { count: days }),
+            board:
+              override == null
+                ? t("loopGuard.inherit")
+                : override === 0
+                  ? t("loopGuard.off")
+                  : t("board.archiveDays", { count: override }),
+          })}
         >
           {effective === undefined
-            ? "Unavailable"
+            ? t("files.unavailable")
             : !effective
-              ? "Off"
-              : `${effective} days`}
+              ? t("loopGuard.off")
+              : t("board.archiveDays", { count: effective })}
         </SettingRow>
         {canManage && (
           <>
@@ -487,7 +515,7 @@ export function BoardSettings({
               fields={{ days: String(days ?? "") }}
               fence={days ?? null}
               disabled={days === undefined}
-              label="Save Workspace interval"
+              label={t("boardSettings.saveWorkspaceInterval")}
               refresh={() => policy.refetch()}
               commit={async (values) => {
                 if (days === undefined) return;
@@ -504,8 +532,8 @@ export function BoardSettings({
             >
               {(values, set) => (
                 <SettingRow
-                  label="Workspace days"
-                  hint="Leave blank to turn off."
+                  label={t("boardSettings.workspaceDays")}
+                  hint={t("boardSettings.leaveBlankToTurnOff")}
                 >
                   <Input
                     type="number"
@@ -520,7 +548,7 @@ export function BoardSettings({
               className="settings-rows"
               fields={{ days: String(override ?? "") }}
               fence={board.revision}
-              label="Save Board interval"
+              label={t("boardSettings.saveBoardInterval")}
               refresh={refresh}
               commit={(values) =>
                 save({
@@ -530,17 +558,46 @@ export function BoardSettings({
                 })
               }
             >
-              {(values, set) => (
-                <SettingRow
-                  label="Board days"
-                  hint="Enter 0 to turn off or leave blank to inherit."
-                >
-                  <Input
-                    type="number"
-                    min={0}
-                    value={values.days}
-                    onChange={(e) => set("days", e.currentTarget.value)}
-                  />
+              {(values, set, locked) => (
+                <SettingRow label={t("boardSettings.boardInterval")}>
+                  <div className="stack">
+                    <SegmentedControl
+                      label={t("boardSettings.boardArchiveInterval")}
+                      disabled={locked}
+                      value={
+                        values.days === ""
+                          ? "inherit"
+                          : values.days === "0"
+                            ? "off"
+                            : "custom"
+                      }
+                      options={[
+                        { value: "inherit", label: t("loopGuard.inherit") },
+                        { value: "off", label: t("loopGuard.off") },
+                        { value: "custom", label: t("loopGuard.custom") },
+                      ]}
+                      onChange={(mode) =>
+                        set(
+                          "days",
+                          mode === "inherit"
+                            ? ""
+                            : mode === "off"
+                              ? "0"
+                              : String(effective || 30),
+                        )
+                      }
+                    />
+                    {values.days !== "" && values.days !== "0" && (
+                      <NumberStepper
+                        label={t("boardSettings.days")}
+                        value={values.days}
+                        min={1}
+                        required
+                        disabled={locked}
+                        onChange={(value) => set("days", value)}
+                      />
+                    )}
+                  </div>
                 </SettingRow>
               )}
             </SettingsForm>
@@ -549,11 +606,11 @@ export function BoardSettings({
         <ErrorState error={policy.error} />
       </SettingsCard>
       <details className="product-settings">
-        <summary>Board project</summary>
+        <summary>{t("boardSettings.boardProject")}</summary>
         <ProjectPicker
           scope={scope}
-          label="Board project"
-          emptyLabel="Inherit Workspace default"
+          label={t("boardSettings.boardProject")}
+          emptyLabel={t("boardSettings.inheritWorkspaceDefault")}
           selection={board.project_id ?? null}
           canSelect={canWrite}
           canManageProjects={canWrite}
@@ -564,7 +621,7 @@ export function BoardSettings({
         />
       </details>
       <details className="product-settings">
-        <summary>Columns</summary>
+        <summary>{t("board.columns")}</summary>
         {columns.map((column) =>
           canWrite ? (
             <div key={column.id}>
@@ -588,7 +645,7 @@ export function BoardSettings({
             </div>
           ) : (
             <p key={column.id}>
-              {column.name} · {titleCase(column.category)}
+              {column.name} · {codeLabel(t, column.category)}
             </p>
           ),
         )}

@@ -1,3 +1,5 @@
+import { formatDate } from "../../i18n/locale";
+import { useLocale } from "../../i18n/provider";
 import { AgentBadge, Avatar, Icon } from "../../components/ui";
 import { useQuery } from "@tanstack/react-query";
 import { useRef, useState } from "react";
@@ -44,13 +46,14 @@ function LinkCard({
   close: () => void;
   onError: (_error: unknown) => void;
 }) {
+  const { t } = useLocale();
   const cards = useQuery(cardsOptions(path));
   const action = useAction();
   const attempt = useRef<{ id: string; key: string } | undefined>(undefined);
   return (
     <Dialog
       open
-      title="Link a Card"
+      title={t("message.linkACard")}
       close={close}
       dismissible={!action.pending}
     >
@@ -98,9 +101,9 @@ function LinkCard({
           });
         }}
       >
-        <Field label="Card">
+        <Field label={t("nav.card")}>
           <Combobox name="card" required>
-            <Option value="">Select a Card</Option>
+            <Option value="">{t("message.selectACard")}</Option>
             {readable(cards)?.map((card) => (
               <Option key={card.id} value={card.id}>
                 #{card.card_number} {card.title}
@@ -110,7 +113,7 @@ function LinkCard({
         </Field>
         <ErrorState error={cards.error ?? action.error} />
         <Button type="submit" disabled={action.pending} variant="primary">
-          Link Card
+          {t("message.linkCard")}
         </Button>
       </form>
     </Dialog>
@@ -128,6 +131,7 @@ function CreateFromMessage({
   close: () => void;
   onError: (_error: unknown) => void;
 }) {
+  const { t } = useLocale();
   const boards = useQuery(boardsOptions(path));
   const [boardId, setBoardId] = useState("");
   const columns = useQuery({
@@ -142,7 +146,7 @@ function CreateFromMessage({
   return (
     <Dialog
       open
-      title="Create Card from message"
+      title={t("message.createCardFromMessage")}
       close={close}
       dismissible={!action.pending}
     >
@@ -180,7 +184,7 @@ function CreateFromMessage({
           });
         }}
       >
-        <Field label="Card title">
+        <Field label={t("card.title")}>
           <Input
             name="title"
             maxLength={256}
@@ -190,13 +194,13 @@ function CreateFromMessage({
             }
           />
         </Field>
-        <Field label="Board">
+        <Field label={t("message.board")}>
           <Combobox
             value={boardId}
             onValueChange={(nextValue) => setBoardId(nextValue)}
             required
           >
-            <Option value="">Select a Board</Option>
+            <Option value="">{t("message.selectABoard")}</Option>
             {readable(boards)?.map((item) => (
               <Option key={item.id} value={item.id}>
                 {item.name}
@@ -205,7 +209,7 @@ function CreateFromMessage({
           </Combobox>
         </Field>
         {board && (
-          <Field label="Backlog column">
+          <Field label={t("message.backlogColumn")}>
             <Combobox name="column" key={board.id} required>
               {backlog.map((column) => (
                 <Option key={column.id} value={column.id}>
@@ -225,7 +229,7 @@ function CreateFromMessage({
           }
           variant="primary"
         >
-          Create Card
+          {t("card.create")}
         </Button>
       </form>
     </Dialog>
@@ -259,6 +263,7 @@ export function MessageRow({
   selected: boolean;
   onError: (_error: unknown) => void;
 }) {
+  const { locale, t } = useLocale();
   const [dialog, setDialog] = useState<"link" | "create">();
   const owns = entry.author_account_id === account;
   const agent = entry.author_account_id
@@ -267,7 +272,7 @@ export function MessageRow({
   const name = entry.author_account_id
     ? (people.roster.find(
         (person) => person.account_id === entry.author_account_id,
-      )?.display_name ?? "Workspace member")
+      )?.display_name ?? t("chat.authorMember"))
     : (agent?.name ?? "Agent");
   const attachments = useQuery({
     queryKey: workspaceKey(
@@ -305,14 +310,14 @@ export function MessageRow({
         )}
         <strong>{name}</strong>
         <time className="meta" dateTime={entry.created_at}>
-          {new Date(entry.created_at).toLocaleString(undefined, {
+          {formatDate(locale, entry.created_at, {
             dateStyle: "medium",
             timeStyle: "short",
           })}
         </time>
       </div>
       {entry.deleted_at ? (
-        <span className="muted">Message removed</span>
+        <span className="muted">{t("message.messageRemoved")}</span>
       ) : (
         <>
           <SafeMarkdown
@@ -321,7 +326,10 @@ export function MessageRow({
             cardLink={cardLink}
           />
           {!!links.size && (
-            <ul className="discussion-card-strip" aria-label="Linked Cards">
+            <ul
+              className="discussion-card-strip"
+              aria-label={t("message.linkedCards")}
+            >
               {entry.linked_cards
                 .filter(({ card_id }) => links.has(card_id))
                 .map((card) => (
@@ -337,7 +345,7 @@ export function MessageRow({
             </ul>
           )}
           {(readable(attachments)?.length ?? 0) > 0 && (
-            <ul className="collab-list" aria-label="Message files">
+            <ul className="collab-list" aria-label={t("message.messageFiles")}>
               {readable(attachments)?.map((file) => (
                 <AttachmentRow
                   key={file.id}
@@ -361,7 +369,7 @@ export function MessageRow({
                   icon={<Icon name="link" />}
                   onClick={() => setDialog("link")}
                 >
-                  Link Card
+                  {t("message.linkCard")}
                 </Button>
               )}
               <Button
@@ -369,7 +377,7 @@ export function MessageRow({
                 icon={<Icon name="plus" />}
                 onClick={() => setDialog("create")}
               >
-                Create Card from message
+                {t("message.createCardFromMessage")}
               </Button>
             </div>
           )}

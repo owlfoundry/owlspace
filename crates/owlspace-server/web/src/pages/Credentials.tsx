@@ -1,3 +1,4 @@
+import { useLocale, type Key } from "../i18n/provider";
 import { SegmentedControl } from "../components/ui";
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
@@ -39,13 +40,17 @@ export function AccountTabs({
   profile: string;
   credentials: string;
 }) {
+  const { t } = useLocale();
   return (
-    <nav aria-label="Account settings" className="operation-tabs">
+    <nav
+      aria-label={t("credentials.accountSettings")}
+      className="operation-tabs"
+    >
       <NavLink to={profile} end>
-        Profile &amp; theme
+        {t("credentials.profileAmpTheme")}
       </NavLink>
       <NavLink to={credentials} end>
-        Credentials
+        {t("credentials.credentials")}
       </NavLink>
     </nav>
   );
@@ -64,18 +69,20 @@ type Entry = {
   setup?: string | null | undefined;
   workspaces: Schema<"PatWorkspace">[];
 };
-const issueTitles: Record<IssueKind, string> = {
-  mcp: "MCP API key",
-  pat: "Scoped PAT",
-  code: "One-time setup code",
-};
-const kinds: Record<Kind, string> = {
-  oauth: "OAuth grant",
-  pat: "Personal access token",
-  code: "Pending setup code",
-};
+const issueTitles = {
+  mcp: "credential.issueMcp",
+  pat: "credential.issuePat",
+  code: "credentials.cliSignInCode",
+} satisfies Record<IssueKind, Key>;
+const kinds = {
+  oauth: "credential.oauthGrant",
+  pat: "credential.personalToken",
+  code: "credential.pendingCode",
+} satisfies Record<Kind, Key>;
 const surfaceName = (surface: Schema<"PatSurface">) =>
-  surface === "mcp_only" ? "MCP only" : "All supported surfaces";
+  surface === "mcp_only"
+    ? ("oauth.only" as const)
+    : ("credentials.fullAccess" as const);
 
 function IssueCredential({
   org,
@@ -88,6 +95,7 @@ function IssueCredential({
   close: () => void;
   issued: () => void;
 }) {
+  const { t } = useLocale();
   const [reveal, setReveal] = useState<Reveal | null>(null);
   const [issuing, setIssuing] = useState(false);
   const [kind, setKind] = useState<IssueKind>("mcp");
@@ -103,11 +111,16 @@ function IssueCredential({
   const workspaces = selectedScopes(choices, selection);
   if (reveal) return <SecretReveal reveal={reveal} close={close} />;
   return (
-    <Dialog title="Create credential" open close={close} dismissible={!issuing}>
+    <Dialog
+      title={t("credentials.createCredential")}
+      open
+      close={close}
+      dismissible={!issuing}
+    >
       <VerifiedForm
         onPendingChange={setIssuing}
         local={localOnly(modes)}
-        label={`Create ${issueTitles[kind]}`}
+        label={t("credentials.createCredential")}
         disabled={workspaces.length === 0 || workspaces.length > 100}
         onSubmit={async (form) => {
           const date = field(form, "expires");
@@ -129,12 +142,11 @@ function IssueCredential({
               await api.POST("/api/browser/pat-exchange-codes", { body }),
             );
             setReveal({
-              label: "One-time setup code",
+              label: t("credentials.cliSignInCode"),
               value: data.code,
               setupId: data.exchange.setup_id,
               command: "owlspace auth exchange --profile default",
-              detail:
-                "Paste the code into the hidden prompt within 10 minutes. The command does not contain the code.",
+              detail: t("credentials.pasteTheCodeIntoTheHiddenPrompt"),
             });
           } else {
             const data = authorizedData(
@@ -147,7 +159,7 @@ function IssueCredential({
       >
         {(pending) => (
           <fieldset className="operation-fieldset stack" disabled={pending}>
-            <Field label="Credential type">
+            <Field label={t("credentials.credentialType")}>
               <Select
                 value={kind}
                 onValueChange={(nextValue) => {
@@ -158,34 +170,34 @@ function IssueCredential({
               >
                 {Object.entries(issueTitles).map(([id, title]) => (
                   <Option key={id} value={id}>
-                    {title}
+                    {t(title)}
                   </Option>
                 ))}
               </Select>
             </Field>
             <p className="muted">
               {kind === "code"
-                ? "Redeem this single-use code with the OwlSpace CLI within 10 minutes."
+                ? t("credentials.redeemThisSingleUseCodeWithThe")
                 : kind === "mcp"
-                  ? "Connect a client to Remote MCP with a fixed scope."
-                  : "Use a personal token across supported CLI, API, and MCP surfaces."}
+                  ? t("credentials.connectAClientToRemoteMcpWith")
+                  : t("credentials.useAPersonalTokenAcrossSupportedCli")}
             </p>
-            <Field label="Label">
+            <Field label={t("credentials.label")}>
               <Input
                 name="label"
-                placeholder="e.g. Desktop MCP client"
+                placeholder={t("credentials.eGDesktopMcpClient")}
                 maxLength={100}
                 required
               />
             </Field>
             {kind === "code" && (
-              <Field label="Token surface">
+              <Field label={t("credentials.tokenSurface")}>
                 <SegmentedControl
                   name="surface"
                   defaultValue="all"
                   options={[
-                    { value: "mcp_only", label: "MCP only" },
-                    { value: "all", label: "Full access" },
+                    { value: "mcp_only", label: t("oauth.only") },
+                    { value: "all", label: t("credentials.fullAccess") },
                   ]}
                 />
               </Field>
@@ -193,8 +205,8 @@ function IssueCredential({
             <Field
               label={
                 kind === "code"
-                  ? "Redeemed token expiry (optional)"
-                  : "Expires (optional)"
+                  ? t("credentials.redeemedTokenExpiryOptional")
+                  : t("credentials.expiresOptional")
               }
             >
               <Input name="expires" type="datetime-local" />
@@ -204,9 +216,7 @@ function IssueCredential({
               selected={selection}
               update={setSelection}
             />
-            {workspaces.length > 100 && (
-              <p role="alert">Select up to 100 Workspaces.</p>
-            )}
+            {workspaces.length > 100 && <p role="alert">{t("oauth.limit")}</p>}
           </fieldset>
         )}
       </VerifiedForm>
@@ -240,6 +250,7 @@ function CredentialList({
   org: Org;
   capabilities: AuthModes;
 }) {
+  const { t } = useLocale();
   const params = { path: { org: org.organization_id } };
   const grants = useQuery({
     queryKey: ["oauth-grants", org.organization_id],
@@ -296,18 +307,18 @@ function CredentialList({
   return (
     <section
       className="operation-section"
-      aria-label="Organization credentials"
+      aria-label={t("credentials.organizationCredentials")}
     >
       <header className="row spread operation-wrap operation-section-head">
         <div>
-          <h2>Issued credentials</h2>
+          <h2>{t("credentials.issuedCredentials")}</h2>
           <p className="muted">
             {org.name} ·{" "}
             {pending
-              ? "Loading…"
+              ? t("credentials.loading")
               : error
-                ? "Partial results"
-                : `${entries.length} total`}
+                ? t("credentials.partialResults")
+                : t("credential.total", { count: entries.length })}
           </p>
         </div>
         <Button
@@ -315,15 +326,15 @@ function CredentialList({
           disabled={org.suspended || !org.workspaces.length}
           onClick={() => setDialog("issue")}
         >
-          Create credential
+          {t("credentials.createCredential")}
         </Button>
       </header>
       <ErrorState error={error} again={refresh} />
-      {pending && <Skeleton label="Loading credentials" />}
+      {pending && <Skeleton label={t("credentials.loadingCredentials")} />}
       {!pending && !error && !entries.length && (
         <EmptyState
-          title="No credentials issued"
-          detail="Create a credential for a client, or approve an MCP connection to see it here."
+          title={t("credentials.noCredentialsIssued")}
+          detail={t("credentials.createACredentialForAClientOr")}
         />
       )}
       {entries.length > 0 && (
@@ -332,32 +343,46 @@ function CredentialList({
             <li key={`${entry.kind}:${entry.id}`} className="operation-card">
               <div className="row spread operation-wrap">
                 <div>
-                  <p className="eyebrow">{kinds[entry.kind]}</p>
+                  <p className="eyebrow">{t(kinds[entry.kind])}</p>
                   <h2>{entry.label}</h2>
                 </div>
                 <Button
                   onClick={() => setDialog(entry)}
-                  aria-label={`${entry.kind === "code" ? "Cancel" : "Revoke"} ${entry.label}`}
+                  aria-label={t(
+                    entry.kind === "code"
+                      ? "credential.cancelNamed"
+                      : "credential.revokeNamed",
+                    { name: entry.label },
+                  )}
                 >
-                  {entry.kind === "code" ? "Cancel code" : "Revoke"}
+                  {entry.kind === "code"
+                    ? t("credentials.cancelCode")
+                    : t("members.revoke")}
                 </Button>
               </div>
               <dl className="operation-facts credential-facts">
                 <div>
-                  <dt>Surface</dt>
+                  <dt>{t("credentials.surface")}</dt>
                   <dd>
-                    <Pill>{surfaceName(entry.surface)}</Pill>
+                    <Pill>{t(surfaceName(entry.surface))}</Pill>
                   </dd>
                 </div>
                 <div>
-                  <dt>{entry.kind === "code" ? "Code expires" : "Expires"}</dt>
+                  <dt>
+                    {entry.kind === "code"
+                      ? t("credentials.codeExpires")
+                      : t("members.expires")}
+                  </dt>
                   <dd>
-                    <Time value={entry.expires} fallback="No expiry" />
+                    <Time
+                      value={entry.expires}
+                      fallback={t("credential.noExpiry")}
+                    />
                   </dd>
                 </div>
                 {entry.created && (
                   <div>
-                    <dt>Created</dt>
+                    <dt>{t("credentials.created")}</dt>
                     <dd>
                       <Time value={entry.created} />
                     </dd>
@@ -365,9 +390,12 @@ function CredentialList({
                 )}
                 {entry.kind === "code" && (
                   <div>
-                    <dt>Redeemed token expires</dt>
+                    <dt>{t("credentials.redeemedTokenExpires")}</dt>
                     <dd>
-                      <Time value={entry.patExpires} fallback="No expiry" />
+                      <Time
+                        value={entry.patExpires}
+                        fallback={t("credential.noExpiry")}
+                      />
                     </dd>
                   </div>
                 )}
@@ -376,13 +404,13 @@ function CredentialList({
                 {entry.workspaces.map((ws) => (
                   <Pill key={ws.workspace_id}>
                     {names.get(ws.workspace_id) ?? ws.workspace_id} ·{" "}
-                    {ws.scope === "write" ? "Read and write" : "Read"}
+                    {ws.scope === "write" ? t("oauth.write") : t("common.read")}
                   </Pill>
                 ))}
               </div>
               {entry.setup && (
                 <p className="muted credential-setup">
-                  Setup ID <code dir="ltr">{entry.setup}</code>
+                  {t("secrets.setupId")} <code dir="ltr">{entry.setup}</code>
                 </p>
               )}
             </li>
@@ -401,11 +429,15 @@ function CredentialList({
         <ConfirmAction
           title={
             dialog.kind === "code"
-              ? "Cancel this setup code?"
-              : "Revoke this credential?"
+              ? t("credentials.cancelThisSetupCode")
+              : t("credentials.revokeThisCredential")
           }
-          label={dialog.kind === "code" ? "Cancel code" : "Revoke"}
-          detail={`“${dialog.label}” will stop working immediately.`}
+          label={
+            dialog.kind === "code"
+              ? t("credentials.cancelCode")
+              : t("members.revoke")
+          }
+          detail={t("credential.stop", { name: dialog.label })}
           close={() => setDialog(null)}
           perform={async () => {
             await removeCredential(org.organization_id, dialog);
@@ -426,6 +458,7 @@ export function Credentials({
   capabilities: Schema<"CapabilitiesResponse">;
   initialOrg?: Org;
 }) {
+  const { t } = useLocale();
   const [orgId, setOrgId] = useState(
     initialOrg?.organization_id ??
       session.organizations[0]?.organization_id ??
@@ -438,12 +471,12 @@ export function Credentials({
   return (
     <>
       <WorkspaceHeading
-        title="Credentials"
-        detail="Manage the clients, tokens, and one-time codes that can access your Workspaces."
+        title={t("credentials.credentials")}
+        detail={t("credentials.manageTheClientsTokensAndOneTime")}
       />
       {capabilities.tenancy_mode === "multi_organization" && org && (
         <div className="operation-filter">
-          <Field label="Credential Organization">
+          <Field label={t("credentials.credentialOrganization")}>
             <Select
               value={org.organization_id}
               onValueChange={(nextValue) => setOrgId(nextValue)}
@@ -468,8 +501,8 @@ export function Credentials({
         />
       ) : (
         <EmptyState
-          title="No Organization access"
-          detail="Join an Organization before creating credentials."
+          title={t("credentials.noOrganizationAccess")}
+          detail={t("credentials.joinAnOrganizationBeforeCreatingCredentials")}
         />
       )}
     </>

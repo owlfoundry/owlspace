@@ -1,3 +1,6 @@
+import { ValidationError } from "../../i18n/validation-error";
+import { ApiError } from "../../api/session";
+import { useLocale, type Key } from "../../i18n/provider";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { Button } from "./Button";
 import { StatusIcon } from "./StatusIcon";
@@ -20,11 +23,12 @@ export function BlockingGate({
   question: string;
   children: ReactNode;
 }) {
+  const { t } = useLocale();
   return (
     <aside className="gate">
       <small className="gate-label">
         <StatusIcon kind="blocked" />
-        Decision for {owner}
+        {t("decision.for", { name: owner })}
       </small>
       <p>{question}</p>
       {children}
@@ -41,7 +45,8 @@ export function CodeBlock({
   code: string;
   prompt?: boolean;
 }) {
-  const [status, setStatus] = useState("");
+  const { t } = useLocale();
+  const [status, setStatus] = useState<"common.copied" | "common.copyFailed">();
   return (
     <div className="code-block">
       <pre>
@@ -58,12 +63,12 @@ export function CodeBlock({
         variant="quiet"
         onClick={() =>
           void navigator.clipboard.writeText(code).then(
-            () => setStatus("Copied"),
-            () => setStatus("Copy failed"),
+            () => setStatus("common.copied"),
+            () => setStatus("common.copyFailed"),
           )
         }
       >
-        {status || "Copy"}
+        {t(status ?? "common.copy")}
       </Button>
     </div>
   );
@@ -83,6 +88,7 @@ export function Dialog({
   dismissible?: boolean;
   kind?: "command-palette" | "navigation";
 }) {
+  const { t } = useLocale();
   const dialog = useRef<HTMLDialogElement>(null);
   const id = useId();
   useEffect(() => {
@@ -90,6 +96,11 @@ export function Dialog({
     const element = dialog.current;
     const focus = document.activeElement;
     element?.showModal();
+    if (
+      element?.contains(document.activeElement) &&
+      document.activeElement?.matches(".dialog-header button")
+    )
+      element.focus();
     return () => {
       element?.close();
       if (focus instanceof HTMLElement && focus.isConnected) focus.focus();
@@ -99,6 +110,7 @@ export function Dialog({
   return (
     <dialog
       ref={dialog}
+      tabIndex={-1}
       data-dialog-kind={kind}
       aria-labelledby={id}
       onCancel={(event) => {
@@ -110,7 +122,7 @@ export function Dialog({
         <h2 id={id}>{title}</h2>
         <Button
           variant="quiet"
-          aria-label="Close dialog"
+          aria-label={t("common.close")}
           disabled={!dismissible}
           onClick={close}
         >
@@ -168,6 +180,18 @@ export function Toast({ message }: { message: string }) {
     </div>
   );
 }
+const requestErrors: Readonly<
+  Partial<Record<number, Extract<Key, `error.${string}`>>>
+> = {
+  400: "error.invalid",
+  401: "error.auth",
+  403: "error.forbidden",
+  404: "error.unavailable",
+  409: "error.conflict",
+  422: "error.invalid",
+  429: "error.rateLimit",
+};
+
 export function ErrorState({
   error,
   again,
@@ -175,14 +199,21 @@ export function ErrorState({
   error: unknown;
   again?: () => void;
 }) {
+  const { t } = useLocale();
   if (!error || (error instanceof DOMException && error.name === "AbortError"))
     return null;
   return (
     <div className="error" role="alert">
-      {error instanceof Error ? error.message : "Something went wrong."}
+      {error instanceof ApiError
+        ? t(requestErrors[error.status] ?? "error.request")
+        : error instanceof ValidationError
+          ? t(error.key)
+          : error instanceof Error
+            ? error.message
+            : t("error.generic")}
       {again && (
         <Button variant="quiet" onClick={again}>
-          Try again
+          {t("common.retry")}
         </Button>
       )}
     </div>

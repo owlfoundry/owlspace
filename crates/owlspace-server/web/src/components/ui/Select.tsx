@@ -1,3 +1,4 @@
+import { useLocale } from "../../i18n/provider";
 import {
   Children,
   Fragment,
@@ -204,7 +205,7 @@ function Picker({
   carrier,
   disabled,
   className = "",
-  placeholder = "Choose an option",
+  placeholder,
   icon,
   selectedIcon,
   triggerLabel,
@@ -226,6 +227,7 @@ function Picker({
   required?: boolean;
   invalid?: boolean | undefined;
 }) {
+  const { t } = useLocale();
   const id = useId();
   const label = useFieldLabel();
   const explicitLabel = props["aria-label"];
@@ -347,8 +349,8 @@ function Picker({
 
   const visibleLabel =
     multiple && values.length
-      ? `Add or remove · ${values.length}`
-      : (triggerLabel ?? placeholder);
+      ? t("select.selectionCount", { count: values.length })
+      : (triggerLabel ?? placeholder ?? t("select.chooseAnOption"));
   const labelledBy = explicitLabel
     ? undefined
     : label["aria-labelledby"]
@@ -373,7 +375,9 @@ function Picker({
                 key={value}
                 type="button"
                 disabled={disabled}
-                aria-label={`Remove ${item?.label ?? value}`}
+                aria-label={t("common.removeNamed", {
+                  name: item?.label ?? value,
+                })}
                 onClick={() => {
                   trigger.current?.focus();
                   remove?.(value);
@@ -418,7 +422,7 @@ function Picker({
       {carrier?.(trigger)}
       {invalid && (
         <small className="picker-error" id={`${id}-error`} role="alert">
-          Choose an option.
+          {t("select.chooseAnOption")}
         </small>
       )}
       {menuOpen && (
@@ -437,15 +441,15 @@ function Picker({
                 role="combobox"
                 aria-label={
                   explicitLabel
-                    ? `Search ${explicitLabel.toLocaleLowerCase()}`
-                    : "Search options"
+                    ? t("select.searchNamed", { label: explicitLabel })
+                    : t("select.searchOptions2")
                 }
                 aria-expanded="true"
                 aria-autocomplete="list"
                 aria-controls={`${id}-list`}
                 aria-activedescendant={activeId}
                 value={query}
-                placeholder="Search options…"
+                placeholder={t("select.searchOptions")}
                 onChange={({ currentTarget }) => {
                   setQuery(currentTarget.value);
                   setActive(undefined);
@@ -461,7 +465,7 @@ function Picker({
             tabIndex={searchable ? undefined : -1}
             aria-label={
               explicitLabel ??
-              (label["aria-labelledby"] ? undefined : "Options")
+              (label["aria-labelledby"] ? undefined : t("select.options"))
             }
             aria-labelledby={
               explicitLabel ? undefined : label["aria-labelledby"]
@@ -505,7 +509,9 @@ function Picker({
           </div>
           {!shown.length && (
             <p className="picker-empty" role="status">
-              {query ? "No matching options" : "No options available"}
+              {query
+                ? t("select.noMatchingOptions")
+                : t("select.noOptionsAvailable")}
             </p>
           )}
         </div>

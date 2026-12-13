@@ -1,3 +1,6 @@
+import { codeLabel } from "../i18n/labels";
+import { sectionLabels } from "./TopBar";
+import { useLocale, type Translate } from "../i18n/provider";
 import type { ReactNode } from "react";
 import { NavLink, useLocation } from "react-router";
 import type { Board, People } from "../api/boards";
@@ -16,13 +19,14 @@ export function discussionIdentity(
   channel: Schema<"Channel">,
   account: string,
   people: People,
+  t: Translate,
 ) {
   if (channel.kind === "dm") {
     const agent = people.agents.find(
       (item) => item.agent_id === channel.dm_agent_id,
     );
     return {
-      name: agent?.name ?? "Agent DM",
+      name: agent?.name ?? t("chat.agentDm"),
       presence: agent?.presence ?? "unknown",
     };
   }
@@ -33,11 +37,11 @@ export function discussionIdentity(
         : channel.human_low_account_id;
     const member = people.roster.find((person) => person.account_id === peer);
     return {
-      name: member?.display_name ?? "Human DM",
+      name: member?.display_name ?? t("chat.humanDm"),
       presence: member?.presence ?? "unknown",
     };
   }
-  return { name: channel.name ?? "Channel", presence: "unknown" };
+  return { name: channel.name ?? t("chat.channel"), presence: "unknown" };
 }
 
 export function Sidebar({
@@ -55,7 +59,6 @@ export function Sidebar({
   allowed,
   canCreateChannel,
   canOpenDm,
-  surfaceLinks,
   close,
   onSearch,
   onSignOut,
@@ -74,7 +77,6 @@ export function Sidebar({
   allowed: ReadonlySet<Section>;
   canCreateChannel: boolean;
   canOpenDm: boolean;
-  surfaceLinks: { href: string; label: string; surface_id: string }[];
   close: () => void;
   onSearch: () => void;
   onSignOut: () => void;
@@ -82,6 +84,7 @@ export function Sidebar({
   signOutNotice: ReactNode;
   collapse?: ReactNode;
 }) {
+  const { t } = useLocale();
   const to = (next: Section) => workspacePath(tenancy, org, workspace, next);
   const location = useLocation();
   const allCards =
@@ -105,12 +108,12 @@ export function Sidebar({
             (section === "credentials" && next === "account") ||
             undefined
           }
-          title={label ?? item.label}
+          title={label ?? t(sectionLabels[next])}
           to={to(next)}
           onClick={close}
         >
           <NavIcon path={item.icon} />
-          <span>{label ?? item.label}</span>
+          <span>{label ?? t(sectionLabels[next])}</span>
           {after}
         </NavLink>
       )
@@ -118,7 +121,7 @@ export function Sidebar({
   };
   function discussionGroup(direct: boolean) {
     const view = direct ? "dms" : "channels";
-    const name = direct ? "Direct messages" : "Channels";
+    const name = direct ? t("nav.dms") : t("nav.channels");
     const canCreate = direct ? canOpenDm : canCreateChannel;
     const icon = navItem(view)?.icon ?? "";
     return (
@@ -132,8 +135,8 @@ export function Sidebar({
               className="nav-add"
               to={`${to(view)}?new=1`}
               onClick={close}
-              aria-label={direct ? "Open direct message" : "Create Channel"}
-              title={direct ? "Open direct message" : "Create Channel"}
+              aria-label={direct ? t("chat.openDm") : t("chat.createChannel")}
+              title={direct ? t("chat.openDm") : t("chat.createChannel")}
             >
               <Icon name="plus" />
             </NavLink>
@@ -146,6 +149,7 @@ export function Sidebar({
               channel,
               session.account_id,
               people,
+              t,
             );
             return (
               <NavLink
@@ -164,14 +168,17 @@ export function Sidebar({
                   <span
                     className={`presence-dot presence-dot--${identity.presence}`}
                     role="img"
-                    aria-label={identity.presence}
+                    aria-label={codeLabel(t, identity.presence)}
                   />
                 ) : (
                   <NavIcon path={icon} />
                 )}
                 <span>{identity.name}</span>
                 {channel.has_unread_mention ? (
-                  <bdi className="nav-cue" aria-label="Unread mention">
+                  <bdi
+                    className="nav-cue"
+                    aria-label={t("common.unreadMention")}
+                  >
                     @
                   </bdi>
                 ) : (
@@ -179,7 +186,7 @@ export function Sidebar({
                     <span
                       className="nav-cue-dot"
                       role="img"
-                      aria-label="Unread"
+                      aria-label={t("common.unread")}
                     />
                   )
                 )}
@@ -198,42 +205,50 @@ export function Sidebar({
       <button
         className="search-trigger"
         type="button"
-        aria-label="Open command palette"
+        aria-label={t("nav.openPalette")}
         onClick={onSearch}
       >
         <Icon name="search" />
-        <span>Go to…</span>
+        <span>{t("nav.search")}</span>
         <Kbd>
           {/Mac|iPhone|iPad/.test(navigator.platform) ? "⌘ K" : "Ctrl K"}
         </Kbd>
       </button>
-      <nav className="workspace-nav" aria-label="Workspace navigation">
+      <nav className="workspace-nav" aria-label={t("nav.workspace")}>
         {resource(
           "inbox",
-          "Inbox",
+          t("nav.inbox"),
           unread > 0 ? (
-            <bdi className="inbox-count" aria-label={`${unread} unread groups`}>
+            <bdi
+              className="inbox-count"
+              aria-label={t("nav.unreadGroups", { count: unread })}
+            >
               {unread}
             </bdi>
           ) : null,
         )}
         <div className="nav-group">
           <div className="nav-section-heading">
-            <NavLink className="nav-label" to={to("boards")} onClick={close}>
-              Boards
+            <NavLink
+              className="nav-label"
+              to={to("boards")}
+              state={{ boardDirectory: true }}
+              onClick={close}
+            >
+              {t("nav.boards")}
             </NavLink>
           </div>
           <NavLink
             end
             className="nav-link"
-            aria-label="All cards"
+            aria-label={t("nav.allCards")}
             aria-current={allCards ? "page" : false}
             data-current-section={allCards || undefined}
             to={`${to("boards")}?scope=workspace`}
             onClick={close}
           >
             <NavIcon path="M3 4h12v10H3zM6 7h6m-6 3h4" />
-            <span>All cards</span>
+            <span>{t("nav.allCards")}</span>
           </NavLink>
           {boards.map((board) => (
             <NavLink
@@ -254,33 +269,12 @@ export function Sidebar({
         </div>
         {discussionGroup(false)}
         {discussionGroup(true)}
-        <div className="nav-group">
-          <div className="nav-section-heading">
-            <span className="nav-label">Workspace</span>
-          </div>
-          {resource("files")}
-          {resource("automation")}
-          {resource("fleet")}
-          {resource("webhooks", "Webhooks")}
-          {resource("overview", "Overview")}
-          {resource("members", "Members")}
-          {resource("settings", "Settings")}
-          {surfaceLinks.map((surface) => (
-            <a
-              className="nav-link"
-              key={surface.surface_id}
-              href={surface.href}
-              title={surface.label}
-            >
-              <NavIcon path="M5 12l8-8M7 4h6v6 M13 12v3H3V5h3" />
-              <span>{surface.label}</span>
-            </a>
-          ))}
-        </div>
+        <div className="nav-group">{resource("files", t("nav.files"))}</div>
       </nav>
       <footer className="sidebar-bottom">
+        {resource("settings", t("settings"))}
         <div className="theme-row">
-          <span>Theme</span>
+          <span>{t("settings.theme")}</span>
           <ThemePicker compact />
         </div>
         <div className="profile-row">
@@ -288,7 +282,7 @@ export function Sidebar({
             className="profile-link"
             to={to("account")}
             onClick={close}
-            aria-label="Account and theme"
+            aria-label={t("nav.account")}
           >
             <Avatar name={session.display_name} />
             <span>
@@ -300,8 +294,8 @@ export function Sidebar({
             variant="quiet"
             size="sm"
             className="logout"
-            aria-label="Sign out"
-            title="Sign out"
+            aria-label={t("nav.signOut")}
+            title={t("nav.signOut")}
             pending={signingOut}
             icon={<Icon name="logout" />}
             onClick={onSignOut}

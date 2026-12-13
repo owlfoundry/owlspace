@@ -1,3 +1,5 @@
+import { ValidationError } from "../../i18n/validation-error.ts";
+import { useLocale } from "../../i18n/provider";
 import { useQueries, useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { api, ensureOk, required, type Schema } from "../../api/session";
@@ -31,6 +33,7 @@ function GroupName({
   close: () => void;
   refresh: () => void;
 }) {
+  const { t } = useLocale();
   const action = useAction();
   const title = group ? "Rename Group" : "Create Group";
   return (
@@ -47,7 +50,7 @@ function GroupName({
           event.preventDefault();
           const name = field(new FormData(event.currentTarget), "name").trim();
           void action.run(async () => {
-            if (!name) throw new Error("Enter a Group name.");
+            if (!name) throw new ValidationError("validation.groupName");
             const body = { name };
             ensureOk(
               (group
@@ -69,7 +72,7 @@ function GroupName({
           });
         }}
       >
-        <Field label="Group name">
+        <Field label={t("groups.groupName")}>
           <Input
             name="name"
             defaultValue={group?.name ?? ""}
@@ -100,6 +103,7 @@ function GroupControls({
   editable: boolean;
   refresh: () => Promise<unknown>;
 }) {
+  const { t } = useLocale();
   const [dialog, setDialog] = useState<"rename" | "delete" | null>(null);
   const [remove, setRemove] = useState<{
     kind: "machine" | "principal";
@@ -131,7 +135,7 @@ function GroupControls({
   );
   for (const binding of agentBindings)
     for (const agent of binding.data?.agents ?? [])
-      members.set(agent.agent_id, `${agent.name} (Agent)`);
+      members.set(agent.agent_id, t("fleet.namedAgent", { name: agent.name }));
   const candidates = Array.from(members).filter(
     ([id]) => !group.principal_ids.includes(id),
   );
@@ -146,16 +150,18 @@ function GroupControls({
     <div className="stack group-controls">
       {group.name !== "default" && editable && (
         <div className="row operation-wrap">
-          <Button onClick={() => setDialog("rename")}>Rename Group</Button>
+          <Button onClick={() => setDialog("rename")}>
+            {t("groups.renameGroup")}
+          </Button>
           <Button variant="quiet" onClick={() => setDialog("delete")}>
-            Delete Group
+            {t("groups.deleteGroup")}
           </Button>
         </div>
       )}
       <div className="operation-card stack">
-        <h3>Machine dispatch grants</h3>
+        <h3>{t("groups.machineDispatchGrants")}</h3>
         {group.machine_grants.length === 0 && (
-          <p className="muted">No Machines granted.</p>
+          <p className="muted">{t("groups.noMachinesGranted")}</p>
         )}
         {group.machine_grants.map((grant) => {
           const name =
@@ -164,7 +170,7 @@ function GroupControls({
           return (
             <div className="row spread operation-wrap" key={grant.machine_id}>
               <span>
-                {name} {grant.automatic && <Pill>Automatic</Pill>}
+                {name} {grant.automatic && <Pill>{t("groups.automatic")}</Pill>}
               </span>
               {editable && (
                 <Button
@@ -173,7 +179,7 @@ function GroupControls({
                     setRemove({ kind: "machine", id: grant.machine_id, name })
                   }
                 >
-                  Remove grant
+                  {t("groups.removeGrant")}
                 </Button>
               )}
             </div>
@@ -202,10 +208,10 @@ function GroupControls({
               });
             }}
           >
-            <Field label="Machine to grant">
+            <Field label={t("groups.machineToGrant")}>
               <Combobox name="machine" defaultValue="" required>
                 <Option value="" disabled>
-                  Choose a Machine
+                  {t("groups.chooseAMachine")}
                 </Option>
                 {ungranted.map((machine) => (
                   <Option key={machine.machine_id} value={machine.machine_id}>
@@ -215,13 +221,13 @@ function GroupControls({
               </Combobox>
             </Field>
             <Button type="submit" disabled={action.pending}>
-              Grant dispatch
+              {t("groups.grantDispatch")}
             </Button>
           </form>
         )}
       </div>
       <div className="operation-card stack">
-        <h3>Explicit Group members</h3>
+        <h3>{t("groups.explicitGroupMembers")}</h3>
         <ErrorState
           error={
             memberships.error ??
@@ -230,7 +236,7 @@ function GroupControls({
         />
         {group.principal_ids.length === 0 && (
           <p className="muted">
-            No explicit members. Workspace default access applies separately.
+            {t("groups.noExplicitMembersWorkspaceDefaultAccessApplies")}
           </p>
         )}
         {group.principal_ids.map((id) => (
@@ -247,7 +253,7 @@ function GroupControls({
                   })
                 }
               >
-                Remove member
+                {t("groups.removeMember")}
               </Button>
             )}
           </div>
@@ -275,10 +281,10 @@ function GroupControls({
               });
             }}
           >
-            <Field label="Member to add">
+            <Field label={t("groups.memberToAdd")}>
               <Combobox name="principal" defaultValue="" required>
                 <Option value="" disabled>
-                  Choose a member
+                  {t("members.chooseAMember")}
                 </Option>
                 {candidates.map(([id, name]) => (
                   <Option key={id} value={id}>
@@ -288,7 +294,7 @@ function GroupControls({
               </Combobox>
             </Field>
             <Button type="submit" disabled={action.pending}>
-              Add member
+              {t("groups.addMember")}
             </Button>
           </form>
         )}
@@ -304,9 +310,9 @@ function GroupControls({
       )}
       {dialog === "delete" && (
         <ConfirmAction
-          title="Delete Group?"
-          label="Delete Group"
-          detail={`Deleting “${group.name}” removes all its members and dispatch grants.`}
+          title={t("groups.deleteGroup2")}
+          label={t("groups.deleteGroup")}
+          detail={t("fleet.deleteGroupWarning", { name: group.name })}
           close={() => setDialog(null)}
           perform={async () => {
             ensureOk(
@@ -325,11 +331,14 @@ function GroupControls({
         <ConfirmAction
           title={
             remove.kind === "machine"
-              ? "Remove dispatch grant?"
-              : "Remove Group member?"
+              ? t("groups.removeDispatchGrant")
+              : t("groups.removeGroupMember")
           }
-          label="Remove"
-          detail={`Remove “${remove.name}” from “${group.name}”. This can affect dispatches that depend on this Group.`}
+          label={t("common.remove")}
+          detail={t("fleet.removeFromGroup", {
+            person: remove.name,
+            group: group.name,
+          })}
           close={() => setRemove(null)}
           perform={async () => {
             ensureOk(
@@ -361,6 +370,7 @@ export function DispatchGroups({
   machines: Machine[];
   editable: boolean;
 }) {
+  const { t } = useLocale();
   const groups = useQuery({
     queryKey: ["workspace-groups", scope],
     queryFn: async ({ signal }) =>
@@ -377,17 +387,15 @@ export function DispatchGroups({
     <section className="operation-section">
       <header className="row spread operation-wrap operation-section-head">
         <div>
-          <h2>Dispatch Groups</h2>
-          <p className="muted">
-            Groups control which Machines principals can dispatch to in this
-            Workspace.
-          </p>
+          <h2>{t("groups.dispatchGroups")}</h2>
         </div>
         {editable && (
-          <Button onClick={() => setCreate(true)}>Create Group</Button>
+          <Button onClick={() => setCreate(true)}>
+            {t("groups.createGroup")}
+          </Button>
         )}
       </header>
-      {groups.isPending && <Skeleton label="Loading Groups" />}
+      {groups.isPending && <Skeleton label={t("groups.loadingGroups")} />}
       <ErrorState error={groups.error} again={() => void groups.refetch()} />
       {!!groups.data?.length && (
         <ul className="operation-list">
@@ -397,10 +405,14 @@ export function DispatchGroups({
                 <div>
                   <strong>{group.name}</strong>
                   <p className="muted">
-                    {group.machine_grants.length} Machine{" "}
-                    {group.machine_grants.length === 1 ? "grant" : "grants"} ·{" "}
-                    {group.principal_ids.length} explicit{" "}
-                    {group.principal_ids.length === 1 ? "member" : "members"}
+                    {group.machine_grants.length} {t("groups.machine")}{" "}
+                    {group.machine_grants.length === 1
+                      ? t("groups.grant")
+                      : t("groups.grants")}{" "}
+                    · {group.principal_ids.length} {t("groups.explicit")}{" "}
+                    {group.principal_ids.length === 1
+                      ? t("settings.member2")
+                      : t("groups.members")}
                   </p>
                 </div>
                 <Button
@@ -411,7 +423,9 @@ export function DispatchGroups({
                     )
                   }
                 >
-                  {expanded === group.group_id ? "Hide Group" : "View Group"}
+                  {expanded === group.group_id
+                    ? t("groups.hideGroup")
+                    : t("groups.viewGroup")}
                 </Button>
               </div>
               {expanded === group.group_id && (

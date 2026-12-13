@@ -1,4 +1,9 @@
+import { ValidationError } from "../i18n/validation-error.ts";
+import { formatDate } from "../i18n/locale";
 import { useState } from "react";
+import { useLocale, type Translate } from "../i18n/provider";
+import { roleLabels } from "../i18n/labels";
+import { authorized, VerifiedForm } from "../components/ui/Operations";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "react-router";
 import { openDm, refreshDiscussions } from "../api/discussions";
@@ -36,15 +41,16 @@ import {
 } from "./Workspace";
 
 const roles = ["viewer", "member", "admin"] as const;
-const roleChoices = roles.map((role) => (
-  <Option key={role} value={role}>
-    {role}
-  </Option>
-));
+const roleChoices = (t: Translate) =>
+  roles.map((role) => (
+    <Option key={role} value={role}>
+      {t(roleLabels[role])}
+    </Option>
+  ));
 const readRole = (data: FormData): Schema<"WorkspaceRole"> => {
   const role = field(data, "role");
   if (role === "viewer" || role === "member" || role === "admin") return role;
-  throw new Error("Select a valid role.");
+  throw new ValidationError("validation.role");
 };
 
 export function Members({
@@ -52,8 +58,8 @@ export function Members({
   workspace,
   tenancy,
   session,
-  local,
-}: WorkspaceProps & { session: Schema<"SessionContext">; local: boolean }) {
+}: WorkspaceProps & { session: Schema<"SessionContext"> }) {
+  const { t } = useLocale();
   const path = { org: org.organization_id, workspace: workspace.workspace_id };
   const navigate = useNavigate();
   const dm = useAction();
@@ -61,94 +67,77 @@ export function Members({
   const workspaceAdmin = workspace.effective_role === "admin";
   const readOnly = isReadOnly(org, workspace);
   const allowWorkspace = canManageWorkspace(org, workspace) && !readOnly;
-  const allowOrganization = organizationAdmin && !org.suspended;
-  const [scope, setScope] = useState<"workspace" | "organization">("workspace");
   return (
     <>
-      <WorkspaceHeading
-        title="Members &amp; invites"
-        detail={`Review access to ${workspace.name} and invite collaborators.`}
-      />
+      <WorkspaceHeading title={t("settings.members")} />
       {(readOnly || workspace.effective_role === "viewer") && (
         <p className="callout">
           {org.suspended
-            ? "This Organization is suspended. Membership changes are paused."
+            ? t("members.thisOrganizationIsSuspendedMembershipChangesAre")
             : workspace.lifecycle !== "active"
-              ? "This Workspace is archived. Its memberships are read-only."
-              : "Your Workspace access is read-only."}
+              ? t("members.thisWorkspaceIsArchivedItsMembershipsAre")
+              : t("members.yourWorkspaceAccessIsReadOnly")}
         </p>
       )}
-      {organizationAdmin && (
-        <div className="segmented" role="group" aria-label="Membership scope">
-          <Button
-            variant="quiet"
-            aria-pressed={scope === "workspace"}
-            onClick={() => setScope("workspace")}
-          >
-            Workspace
-          </Button>
-          <Button
-            variant="quiet"
-            aria-pressed={scope === "organization"}
-            onClick={() => setScope("organization")}
-          >
-            Organization
-          </Button>
-        </div>
+      <WorkspaceMembers
+        path={path}
+        viewAdmin={workspaceAdmin}
+        editable={allowWorkspace}
+        canListOrg={organizationAdmin}
+        self={session.account_id}
+        startDm={
+          readOnly
+            ? undefined
+            : (id) =>
+                void dm.run(async () => {
+                  const discussion = await openDm(path, "human", id);
+                  void refreshDiscussions(path);
+                  navigate(
+                    `${workspacePath(tenancy, org, workspace, "dms")}/${discussion.id}`,
+                  );
+                })
+        }
+        dmPending={dm.pending}
+      />
+      <ErrorState error={dm.error} />
+      {workspaceAdmin && (
+        <Invites
+          key="workspace"
+          path={path}
+          scope="workspace"
+          editable={allowWorkspace}
+        />
       )}
-      {scope === "workspace" || !organizationAdmin ? (
-        <>
-          <WorkspaceMembers
-            path={path}
-            viewAdmin={workspaceAdmin}
-            editable={allowWorkspace}
-            canListOrg={organizationAdmin}
-            self={session.account_id}
-            startDm={
-              readOnly
-                ? undefined
-                : (id) =>
-                    void dm.run(async () => {
-                      const discussion = await openDm(path, "human", id);
-                      void refreshDiscussions(path);
-                      navigate(
-                        `${workspacePath(tenancy, org, workspace, "dms")}/${discussion.id}`,
-                      );
-                    })
-            }
-            dmPending={dm.pending}
-          />
-          <ErrorState error={dm.error} />
-          {workspaceAdmin && (
-            <Invites
-              key="workspace"
-              path={path}
-              scope="workspace"
-              editable={allowWorkspace}
-            />
-          )}
-        </>
-      ) : (
-        <>
-          <OrgMembers
-            path={path}
-            editable={allowOrganization}
-            self={session.account_id}
-            canReset={
-              local &&
-              org.role === "owner" &&
-              tenancy === "single_organization" &&
-              allowOrganization
-            }
-          />
-          <Invites
-            key="organization"
-            path={path}
-            scope="organization"
-            editable={allowOrganization}
-          />
-        </>
-      )}
+    </>
+  );
+}
+
+export function OrganizationMemberships({
+  org,
+  workspace,
+  tenancy,
+  session,
+  passwordReset,
+}: WorkspaceProps & {
+  session: Schema<"SessionContext">;
+  passwordReset: boolean;
+}) {
+  if (!isOrgAdmin(org)) return null;
+  const path = { org: org.organization_id, workspace: workspace.workspace_id };
+  return (
+    <>
+      <OrgMembers
+        path={path}
+        editable={!org.suspended}
+        owner={org.role === "owner"}
+        self={session.account_id}
+        canReset={
+          passwordReset &&
+          org.role === "owner" &&
+          tenancy === "single_organization"
+        }
+      />
+      <Invites path={path} scope="organization" editable={!org.suspended} />
     </>
   );
 }
@@ -195,6 +184,7 @@ function WorkspaceMembers({
   startDm: ((_id: string) => void) | undefined;
   dmPending: boolean;
 }) {
+  const { t } = useLocale();
   const client = useQueryClient();
   const key = ["workspace-members", path];
   const query = useQuery({
@@ -263,11 +253,13 @@ function WorkspaceMembers({
     });
   return (
     <section className="section">
-      <h2>Workspace members</h2>
+      <h2>{t("members.workspaceMembers")}</h2>
       <p>
         {viewAdmin
-          ? "Manage explicit Workspace membership grants. Other collaborators may enter through Organization access."
-          : "People with access to this Workspace."}
+          ? t(
+              "members.manageExplicitWorkspaceMembershipGrantsOtherCollaborators",
+            )
+          : t("members.peopleWithAccessToThisWorkspace")}
       </p>
       {(query.isFetching || roster.isFetching) && !displayed.length && (
         <Skeleton />
@@ -298,14 +290,16 @@ function WorkspaceMembers({
                       variant="quiet"
                       disabled={dmPending}
                       onClick={() => startDm(person.account_id)}
-                      aria-label={`Message ${person.display_name}`}
+                      aria-label={t("members.messageNamed", {
+                        name: person.display_name,
+                      })}
                     >
-                      Message
+                      {t("chat.message")}
                     </Button>
                   )}
                 {editable && person.account_id !== self && "role" in person && (
                   <Button variant="quiet" onClick={() => setTarget(person)}>
-                    Edit role
+                    {t("members.editRole")}
                   </Button>
                 )}
               </div>
@@ -316,8 +310,8 @@ function WorkspaceMembers({
         !query.isFetching &&
         !roster.isFetching && (
           <EmptyState
-            title="No explicit Workspace memberships"
-            detail="Workspace access can also be inherited from the Organization."
+            title={t("members.noExplicitWorkspaceMemberships")}
+            detail={t("members.workspaceAccessCanAlsoBeInheritedFrom")}
           />
         )
       )}
@@ -330,9 +324,9 @@ function WorkspaceMembers({
             void set(field(data, "account"), readRole(data));
           }}
         >
-          <Field label="Organization member">
+          <Field label={t("members.organizationMember")}>
             <Combobox name="account" required>
-              <Option value="">Choose a member</Option>
+              <Option value="">{t("members.chooseAMember")}</Option>
               {candidates.map((person) => (
                 <Option key={person.account_id} value={person.account_id}>
                   {person.display_name}
@@ -340,11 +334,11 @@ function WorkspaceMembers({
               ))}
             </Combobox>
           </Field>
-          <Field label="Workspace role">
-            <Select name="role">{roleChoices}</Select>
+          <Field label={t("members.workspaceRole")}>
+            <Select name="role">{roleChoices(t)}</Select>
           </Field>
           <Button type="submit" disabled={action.pending}>
-            Add Workspace access
+            {t("members.addWorkspaceAccess")}
           </Button>
         </form>
       )}
@@ -352,7 +346,7 @@ function WorkspaceMembers({
       <Dialog
         open={target !== null}
         close={() => setTarget(null)}
-        title="Edit Workspace access"
+        title={t("members.editWorkspaceAccess")}
       >
         {target && (
           <form
@@ -366,15 +360,15 @@ function WorkspaceMembers({
             }}
           >
             <p>{target.display_name}</p>
-            <Field label="Workspace role">
+            <Field label={t("members.workspaceRole")}>
               <Select name="role" defaultValue={target.role}>
-                {roleChoices}
+                {roleChoices(t)}
               </Select>
             </Field>
             <ErrorState error={action.error} />
             <div className="row">
               <Button variant="primary" type="submit" disabled={action.pending}>
-                Save role
+                {t("members.saveRole")}
               </Button>
               <Button
                 variant="danger"
@@ -397,7 +391,7 @@ function WorkspaceMembers({
                   })
                 }
               >
-                Remove Workspace access
+                {t("members.removeWorkspaceAccess")}
               </Button>
             </div>
           </form>
@@ -412,52 +406,111 @@ function OrgMembers({
   editable,
   self,
   canReset,
+  owner,
 }: {
   path: ScopePath;
   editable: boolean;
   self: string;
   canReset: boolean;
+  owner: boolean;
 }) {
+  const { t } = useLocale();
+  const [edit, setEdit] = useState<Schema<"OrgMembership"> | null>(null);
   const members = useOrgMembers(path);
   const [reset, setReset] = useState<Schema<"OrgMembership"> | null>(null);
   const [url, setUrl] = useState("");
   const action = useAction();
   return (
     <section className="section">
-      <h2>Organization members</h2>
-      <p>Organization roles apply across all Workspaces.</p>
+      <h2>{t("org.members")}</h2>
       {members.isPending && <Skeleton />}
       <ErrorState error={members.error} again={() => void members.refetch()} />
       <ul className="people">
         {members.data?.map((person) => (
           <li key={person.account_id} className="row spread">
-            <Person name={person.display_name} role={person.role} />
-            {editable && canReset && person.account_id !== self && (
-              <Button
-                variant="quiet"
-                onClick={() => {
-                  setUrl("");
-                  setReset(person);
-                }}
-              >
-                Issue password reset
-              </Button>
-            )}
+            <Person
+              name={person.display_name}
+              role={t(roleLabels[person.role])}
+            />
+            <div className="row operation-wrap">
+              {editable &&
+                person.account_id !== self &&
+                (owner ||
+                  person.role === "member" ||
+                  person.role === "viewer") && (
+                  <Button variant="quiet" onClick={() => setEdit(person)}>
+                    {t("org.changeRole")}
+                  </Button>
+                )}
+              {editable && canReset && person.account_id !== self && (
+                <Button
+                  variant="quiet"
+                  onClick={() => {
+                    setUrl("");
+                    setReset(person);
+                  }}
+                >
+                  {t("members.issuePasswordReset")}
+                </Button>
+              )}
+            </div>
           </li>
         ))}
       </ul>
+      {edit && (
+        <Dialog open close={() => setEdit(null)} title={t("org.changeRole")}>
+          <VerifiedForm
+            label={t("common.save")}
+            onSubmit={async (data) => {
+              const value = field(data, "role");
+              if (
+                value !== "viewer" &&
+                value !== "member" &&
+                !(owner && (value === "admin" || value === "owner"))
+              )
+                return;
+              authorized(
+                await api.PUT(
+                  "/api/browser/organizations/{org}/members/{account}",
+                  {
+                    params: {
+                      path: { org: path.org, account: edit.account_id },
+                    },
+                    body: { role: value },
+                  },
+                ),
+              );
+              setEdit(null);
+              await members.refetch();
+            }}
+          >
+            <Field label={edit.display_name}>
+              <Select name="role" defaultValue={edit.role}>
+                {(owner
+                  ? ([...roles, "owner"] as const)
+                  : roles.slice(0, 2)
+                ).map((role) => (
+                  <Option key={role} value={role}>
+                    {t(roleLabels[role])}
+                  </Option>
+                ))}
+              </Select>
+            </Field>
+          </VerifiedForm>
+        </Dialog>
+      )}
       <Dialog
         open={reset !== null}
         close={() => {
           setReset(null);
           setUrl("");
         }}
-        title="Issue password reset"
+        title={t("members.issuePasswordReset")}
       >
         {reset &&
           (url ? (
             <>
-              <p>Copy this one-time link now. It expires in 10 minutes.</p>
+              <p>{t("members.copyThisOneTimeLinkNowIt")}</p>
               <CodeBlock code={url} />
             </>
           ) : (
@@ -486,12 +539,8 @@ function OrgMembers({
                 });
               }}
             >
-              <p>
-                Confirm your password to issue a one-time link for{" "}
-                {reset.display_name}. Only accounts with a local password can
-                use this link.
-              </p>
-              <Field label="Your password">
+              <p>{t("members.confirmReset", { name: reset.display_name })}</p>
+              <Field label={t("members.yourPassword")}>
                 <Input
                   name="password"
                   type="password"
@@ -501,7 +550,7 @@ function OrgMembers({
               </Field>
               <ErrorState error={action.error} />
               <Button variant="primary" type="submit" disabled={action.pending}>
-                Create password reset link
+                {t("members.createPasswordResetLink")}
               </Button>
             </form>
           ))}
@@ -519,6 +568,7 @@ function Invites({
   scope: "organization" | "workspace";
   editable: boolean;
 }) {
+  const { locale, t } = useLocale();
   const action = useAction();
   const [url, setUrl] = useState("");
   const [create, setCreate] = useState(false);
@@ -541,7 +591,7 @@ function Invites({
   return (
     <section className="section">
       <div className="row spread">
-        <h2>Invitation links</h2>
+        <h2>{t("members.invitationLinks")}</h2>
         {editable && (
           <Button
             variant="primary"
@@ -550,17 +600,17 @@ function Invites({
               setCreate(true);
             }}
           >
-            Create invitation
+            {t("members.createInvitation")}
           </Button>
         )}
       </div>
-      <p>Share one-time links with the people you want to invite.</p>
+      <p>{t("members.shareOneTimeLinksWithThePeople")}</p>
       {invites.isPending && <Skeleton />}
       <ErrorState error={invites.error} again={() => void invites.refetch()} />
       {invites.data?.length === 0 && (
         <EmptyState
-          title="No invitation links"
-          detail="New invitations appear here until they expire, are used, or are revoked."
+          title={t("members.noInvitationLinks")}
+          detail={t("members.newInvitationsAppearHereUntilTheyExpire")}
         />
       )}
       {invites.data && invites.data.length > 0 && (
@@ -568,13 +618,18 @@ function Invites({
           {invites.data.map((invite) => (
             <li className="row spread" key={invite.invite_id}>
               <div className="row">
-                <Pill>{invite.role}</Pill>
+                <Pill>{t(roleLabels[invite.role])}</Pill>
                 <small>
-                  {invite.uses_count} / {invite.max_uses ?? "unlimited"} used
+                  {invite.uses_count} /{" "}
+                  {invite.max_uses ?? t("members.unlimited")}{" "}
+                  {t("members.used")}
                 </small>
                 {invite.expires_at && (
                   <small>
-                    Expires {new Date(invite.expires_at).toLocaleDateString()}
+                    {t("members.expires")}{" "}
+                    {formatDate(locale, invite.expires_at, {
+                      dateStyle: "medium",
+                    })}
                   </small>
                 )}
               </div>
@@ -602,7 +657,7 @@ function Invites({
                     })
                   }
                 >
-                  Revoke
+                  {t("members.revoke")}
                 </Button>
               )}
             </li>
@@ -616,14 +671,11 @@ function Invites({
           setCreate(false);
           setUrl("");
         }}
-        title="Create one-time invitation"
+        title={t("members.createOneTimeInvitation")}
       >
         {url ? (
           <>
-            <p>
-              Copy the link now. OwlSpace will not show it again after you close
-              this dialog.
-            </p>
+            <p>{t("members.copyTheLinkNowOwlspaceWillNot")}</p>
             <CodeBlock code={url} />
           </>
         ) : (
@@ -650,23 +702,21 @@ function Invites({
                       )),
                 );
                 if (!issued.token)
-                  throw new Error(
-                    "The invitation exists, but its one-time token is unavailable.",
-                  );
+                  throw new ValidationError("validation.inviteToken");
                 setUrl(appUrl(`/invite/${issued.token}`));
                 await invites.refetch();
               });
             }}
           >
-            <Field label="Invitation role">
+            <Field label={t("auth.inviteRole")}>
               <Select name="role" defaultValue="member">
-                {roleChoices}
+                {roleChoices(t)}
               </Select>
             </Field>
-            <p>The link can be used once and expires in seven days.</p>
+            <p>{t("members.theLinkCanBeUsedOnceAnd")}</p>
             <ErrorState error={action.error} />
             <Button type="submit" variant="primary" disabled={action.pending}>
-              Create invitation link
+              {t("members.createInvitationLink")}
             </Button>
           </form>
         )}

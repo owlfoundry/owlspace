@@ -1,3 +1,4 @@
+import { useLocale } from "../../i18n/provider";
 import { useQuery } from "@tanstack/react-query";
 import { api, queryClient, required } from "../../api/session";
 import { readable, workspaceKey, type Scope } from "../../api/workspace";
@@ -17,6 +18,7 @@ export function WorkspaceInheritance({
   scope: Scope;
   writable: boolean;
 }) {
+  const { t } = useLocale();
   const action = useAction();
   const queryKey = workspaceKey(scope, "webhooks", "inheritance");
   const query = useQuery({
@@ -27,11 +29,15 @@ export function WorkspaceInheritance({
   const inheritance = readable(query);
   return (
     <SettingsCard
-      title="Organization defaults"
-      detail="Inherit Organization subscriptions in addition to webhooks registered below."
+      title={t("webhooks.organizationDefaults")}
+      detail={t(
+        "workspaceInheritance.inheritOrganizationSubscriptionsInAdditionToWebhooks",
+      )}
     >
       {inheritance && (
-        <SettingRow label="Inherit Organization webhooks">
+        <SettingRow
+          label={t("workspaceInheritance.inheritOrganizationWebhooks")}
+        >
           <ToggleSwitch
             checked={inheritance.inherit_org_webhooks}
             disabled={!writable || action.pending}

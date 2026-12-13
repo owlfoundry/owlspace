@@ -1,3 +1,4 @@
+import { useLocale } from "../i18n/provider";
 import { useEffect, useState } from "react";
 import { useLocation } from "react-router";
 import { api, ApiError, required, type Schema } from "../api/session";
@@ -23,15 +24,14 @@ import { useAction } from "../components/ui/action";
 import type { operations } from "../generated/browser-api";
 import { AuthFrame, LocalLogin, OwlAuthButton, signOut } from "./Auth";
 
-const restart =
-  "This authorization request is invalid or expired. Start a new connection from your MCP client.";
+class ExpiredRequest extends Error {}
 type Inspection = Schema<"OAuthConsentResponse">;
 type ConsentQuery = operations["prepare_oauth_consent"]["parameters"]["query"];
 
 function authorizationQuery(search: string): ConsentQuery {
   const params = new URLSearchParams(search);
   const read = (key: keyof ConsentQuery) => {
-    if (params.getAll(key).length > 1) throw new Error(restart);
+    if (params.getAll(key).length > 1) throw new ExpiredRequest();
     return params.get(key) ?? undefined;
   };
   const scope = read("scope");
@@ -56,7 +56,7 @@ async function decide(body: Schema<"OAuthConsentDecision">) {
     window.location.assign(redirect_url);
   } catch (error) {
     if (error instanceof ApiError && [400, 404, 409].includes(error.status))
-      throw new Error(restart, { cause: error });
+      throw new ExpiredRequest(undefined, { cause: error });
     throw error;
   }
 }
@@ -68,6 +68,7 @@ function ConsentDecision({
   inspection: Inspection;
   capabilities: Schema<"CapabilitiesResponse">;
 }) {
+  const { t } = useLocale();
   const [orgId, setOrgId] = useState(
     inspection.organizations[0]?.organization_id ?? "",
   );
@@ -88,26 +89,28 @@ function ConsentDecision({
       <div className="operation-card consent-client">
         <div className="row spread operation-wrap">
           <strong>{client.client_name}</strong>
-          <Pill>MCP only</Pill>
+          <Pill>{t("oauth.only")}</Pill>
         </div>
-        <span className="muted">Client identity · {client.identity_host}</span>
+        <span className="muted">
+          {t("oauth.identity")} {client.identity_host}
+        </span>
         <dl className="operation-facts">
           <div>
-            <dt>Redirect destination</dt>
+            <dt>{t("oauth.destination")}</dt>
             <dd>
               <code dir="ltr">{client.redirect_uri}</code>
             </dd>
           </div>
           <div>
-            <dt>Requested scope</dt>
+            <dt>{t("oauth.scope")}</dt>
             <dd>
-              <code>mcp</code> · Access to the Workspaces you select
+              <code>mcp</code> {t("oauth.access")}
             </dd>
           </div>
         </dl>
       </div>
       <VerifiedForm
-        label="Approve access"
+        label={t("oauth.approve")}
         local={localOnly(capabilities)}
         disabled={
           deny.pending ||
@@ -122,7 +125,7 @@ function ConsentDecision({
               void deny.run(() => decide({ decision: "deny", request_token }))
             }
           >
-            {deny.pending ? "Denying…" : "Deny access"}
+            {deny.pending ? t("oauth.denying") : t("oauth.deny")}
           </Button>
         )}
         onSubmit={async () => {
@@ -139,7 +142,7 @@ function ConsentDecision({
           <>
             {capabilities.tenancy_mode === "multi_organization" &&
             inspection.organizations.length > 0 ? (
-              <Field label="Organization">
+              <Field label={t("organization")}>
                 <Combobox
                   value={orgId}
                   disabled={pending || deny.pending}
@@ -161,7 +164,7 @@ function ConsentDecision({
             ) : (
               org && (
                 <p className="muted">
-                  Organization · <strong>{org.organization_name}</strong>
+                  {t("oauth.orgLabel")} <strong>{org.organization_name}</strong>
                 </p>
               )
             )}
@@ -175,14 +178,15 @@ function ConsentDecision({
                 update={setSelection}
               />
             </fieldset>
-            {workspaces.length > 100 && (
-              <p role="alert">Select up to 100 Workspaces.</p>
-            )}
-            <p className="muted">
-              This request expires after 10 minutes. OwlSpace returns you to the
-              client after your decision.
-            </p>
-            <ErrorState error={deny.error} />
+            {workspaces.length > 100 && <p role="alert">{t("oauth.limit")}</p>}
+            <p className="muted">{t("oauth.expires")}</p>
+            <ErrorState
+              error={
+                deny.error instanceof ExpiredRequest
+                  ? new Error(t("oauth.expired"))
+                  : deny.error
+              }
+            />
           </>
         )}
       </VerifiedForm>
@@ -199,6 +203,7 @@ function SignedConsent({
   session: Schema<"SessionContext">;
   capabilities: Schema<"CapabilitiesResponse">;
 }) {
+  const { t } = useLocale();
   const [state, setState] = useState<
     { inspection: Inspection } | { error: unknown }
   >();
@@ -216,7 +221,7 @@ function SignedConsent({
           query.response_type !== "code" ||
           query.code_challenge_method !== "S256"
         )
-          throw new Error(restart);
+          throw new ExpiredRequest();
         const inspection = required(
           await api.GET("/api/browser/oauth/consent", {
             params: { query },
@@ -229,7 +234,7 @@ function SignedConsent({
           setState({
             error:
               error instanceof ApiError && error.status === 400
-                ? new Error(restart)
+                ? new ExpiredRequest()
                 : error,
           });
       }
@@ -239,9 +244,9 @@ function SignedConsent({
   }, [search]);
   return (
     <AuthFrame
-      kicker="OwlSpace · Remote MCP"
-      title="Authorize an MCP client"
-      detail="Review the client and choose what it can access."
+      kicker={t("oauth.remoteMcp")}
+      title={t("oauth.title")}
+      detail={t("oauth.review")}
       wide
     >
       <div className="row spread operation-wrap consent-account">
@@ -257,19 +262,25 @@ function SignedConsent({
           disabled={logout.pending}
           onClick={() => void logout.run(signOut)}
         >
-          Switch account
+          {t("oauth.switch")}
         </Button>
       </div>
       <ErrorState error={logout.error} />
       {state === undefined ? (
-        <Skeleton label="Checking authorization request" />
+        <Skeleton label={t("oauth.checking")} />
       ) : "inspection" in state ? (
         <ConsentDecision
           inspection={state.inspection}
           capabilities={capabilities}
         />
       ) : (
-        <ErrorState error={state.error} />
+        <ErrorState
+          error={
+            state.error instanceof ExpiredRequest
+              ? new Error(t("oauth.expired"))
+              : state.error
+          }
+        />
       )}
     </AuthFrame>
   );
@@ -282,6 +293,7 @@ export function OAuthConsent({
   session: Schema<"SessionContext"> | null;
   capabilities: Schema<"CapabilitiesResponse">;
 }) {
+  const { t } = useLocale();
   const { pathname, search } = useLocation();
   if (session)
     return (
@@ -293,9 +305,9 @@ export function OAuthConsent({
     );
   return (
     <AuthFrame
-      kicker="OwlSpace · Remote MCP"
-      title="Sign in to review access"
-      detail="Your authorization request will be waiting here after you sign in."
+      kicker={t("oauth.remoteMcp")}
+      title={t("oauth.signIn")}
+      detail={t("oauth.waiting")}
     >
       {capabilities.auth_local_password && <LocalLogin onSuccess={() => {}} />}
       {capabilities.auth_owlauth && (

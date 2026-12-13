@@ -1,3 +1,4 @@
+import { ValidationError } from "../i18n/validation-error.ts";
 import { useEffect } from "react";
 import {
   api,
@@ -99,7 +100,7 @@ export async function changePush(
   const { keys } = subscription.toJSON();
   try {
     if (!keys?.auth || !keys.p256dh)
-      throw new Error("The browser did not provide push keys.");
+      throw new ValidationError("validation.pushKeys");
     const endpointHash = await fingerprint(subscription.endpoint);
     const { id } = required(
       await api.PUT(subscriptionsApi, {

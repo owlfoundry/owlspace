@@ -1,3 +1,4 @@
+import { useLocale } from "../../i18n/provider";
 import { useEffect, useState } from "react";
 import { Dialog, Input, Kbd } from "./index";
 
@@ -12,8 +13,14 @@ export function CommandPalette({
   close: () => void;
   commands: Command[];
 }) {
+  const { t } = useLocale();
   return (
-    <Dialog open={open} close={close} title="Go to…" kind="command-palette">
+    <Dialog
+      open={open}
+      close={close}
+      title={t("nav.search")}
+      kind="command-palette"
+    >
       {open && <CommandSearch commands={commands} close={close} />}
     </Dialog>
   );
@@ -26,6 +33,7 @@ function CommandSearch({
   commands: Command[];
   close: () => void;
 }) {
+  const { t } = useLocale();
   const [query, setQuery] = useState("");
   const [picked, setPicked] = useState(0);
   const matches = commands.filter(({ label, scope }) =>
@@ -45,8 +53,8 @@ function CommandSearch({
     <>
       <Input
         autoFocus
-        aria-label="Search navigation"
-        placeholder="Search pages and Workspaces…"
+        aria-label={t("commandPalette.searchNavigation")}
+        placeholder={t("commandPalette.searchPagesAndWorkspaces")}
         value={query}
         onChange={(event) => {
           setQuery(event.target.value);
@@ -74,7 +82,7 @@ function CommandSearch({
         className="command-list"
         id="command-results"
         role="listbox"
-        aria-label="Navigation results"
+        aria-label={t("commandPalette.navigationResults")}
       >
         {matches.map((command, i) => (
           <li
@@ -90,10 +98,13 @@ function CommandSearch({
           </li>
         ))}
       </ul>
-      {!matches.length && <p className="muted">No matching destinations.</p>}
+      {!matches.length && (
+        <p className="muted">{t("commandPalette.noMatchingDestinations")}</p>
+      )}
       <footer className="row muted">
         <Kbd>↑</Kbd>
-        <Kbd>↓</Kbd> Navigate <Kbd>Enter</Kbd> Open
+        <Kbd>↓</Kbd> {t("commandPalette.navigate")}{" "}
+        <Kbd>{t("commandPalette.enter")}</Kbd> {t("commandPalette.open")}
       </footer>
     </>
   );

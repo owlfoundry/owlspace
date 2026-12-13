@@ -375,3 +375,22 @@ a.nav-label:hover {
     line-height: 1.15;
   }
 }
+
+.settings-nav-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  padding: 16px 10px;
+  min-width: 0;
+  overflow: auto;
+}
+.settings-nav {
+  display: grid;
+  gap: 16px;
+}
+.settings-nav .nav-label {
+  margin: 0 8px 4px;
+}
+.settings-back {
+  gap: 8px;
+}

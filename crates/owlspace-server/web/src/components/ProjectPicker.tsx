@@ -1,3 +1,5 @@
+import { ValidationError } from "../i18n/validation-error.ts";
+import { useLocale } from "../i18n/provider";
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { api, ensureOk, required, type Schema } from "../api/session";
@@ -52,6 +54,7 @@ function MachineDirectory({
   project: Project | undefined;
   canMap: boolean;
 }) {
+  const { t } = useLocale();
   const path = { ...scope, machine: machine.machine_id };
   const directories = useQuery({
     queryKey: ["machine-directories", path.org, path.workspace, path.machine],
@@ -83,14 +86,14 @@ function MachineDirectory({
           <Pill tone={resolved ? "neutral" : "warning"}>
             {resolved
               ? mapping
-                ? "Explicit mapping"
-                : "Automatic match"
-              : "Greenfield fallback"}
+                ? t("projectPicker.explicitMapping")
+                : t("projectPicker.automaticMatch")
+              : t("projectPicker.defaultWorkingDirectory")}
           </Pill>
         )}
       </div>
       {directories.isPending && (
-        <Skeleton label="Loading reported directories" />
+        <Skeleton label={t("projectPicker.loadingReportedDirectories")} />
       )}
       <ErrorState
         error={directories.error}
@@ -105,20 +108,20 @@ function MachineDirectory({
           ) : (
             <p className="muted">
               {mapping
-                ? "The mapped path is no longer reported."
+                ? t("projectPicker.theMappedPathIsNoLongerReported")
                 : matches.length > 1
-                  ? "More than one directory uses this project name."
+                  ? t("projectPicker.moreThanOneDirectoryUsesThisProject")
                   : project
-                    ? "No reported directory matches this project."
-                    : "No project selected for this preview."}{" "}
-              Runs without a resolved directory use the Machine’s greenfield
-              location.
+                    ? t("projectPicker.noReportedDirectoryMatchesThisProject")
+                    : t("projectPicker.noProjectSelectedForThisPreview")}{" "}
+              {t("projectPicker.runsUseTheDefaultWorkingDirectory")}
             </p>
           )}
           {data.directories.length > 0 && (
             <details className="operation-details">
               <summary>
-                Reported directories · {data.directories.length}
+                {t("projectPicker.reportedDirectories")}{" "}
+                {data.directories.length}
               </summary>
               <ul className="directory-list">
                 {data.directories.map((dir) => (
@@ -131,7 +134,9 @@ function MachineDirectory({
             </details>
           )}
           {canMap && project && (data.directories.length > 0 || mapping) && (
-            <Field label={`Directory override for ${machine.name}`}>
+            <Field
+              label={t("project.overrideNamed", { machine: machine.name })}
+            >
               <Combobox
                 value={mapping ?? ""}
                 disabled={save.pending}
@@ -155,11 +160,13 @@ function MachineDirectory({
                   });
                 }}
               >
-                <Option value="">Match by project name</Option>
+                <Option value="">
+                  {t("projectPicker.matchByProjectName")}
+                </Option>
                 {mapping &&
                   !data.directories.some((dir) => dir.path === mapping) && (
                     <Option value={mapping} disabled>
-                      Unavailable: {mapping}
+                      {t("projectPicker.unavailable")} {mapping}
                     </Option>
                   )}
                 {data.directories.map((dir) => (
@@ -190,11 +197,12 @@ function CreateProject({
   close: () => void;
   created: () => void;
 }) {
+  const { t } = useLocale();
   const action = useAction();
   return (
     <Dialog
       open
-      title="Create Workspace project"
+      title={t("projectPicker.createWorkspaceProject")}
       close={() => {
         if (!action.pending) close();
       }}
@@ -205,7 +213,7 @@ function CreateProject({
           event.preventDefault();
           const name = field(new FormData(event.currentTarget), "name").trim();
           void action.run(async () => {
-            if (!name) throw new Error("Enter a project name.");
+            if (!name) throw new ValidationError("validation.projectName");
             required(
               await api.POST(
                 "/api/browser/organizations/{org}/workspaces/{workspace}/projects",
@@ -218,8 +226,8 @@ function CreateProject({
         }}
       >
         <Field
-          label="Project name"
-          hint="Use the same name as a Machine directory to match it automatically."
+          label={t("projectPicker.projectName")}
+          hint={t("projectPicker.useTheSameNameAsAMachine")}
         >
           <Input
             name="name"
@@ -230,7 +238,7 @@ function CreateProject({
         </Field>
         <ErrorState error={action.error} />
         <Button variant="primary" type="submit" disabled={action.pending}>
-          Create project
+          {t("projectPicker.createProject")}
         </Button>
       </form>
     </Dialog>
@@ -240,12 +248,13 @@ function CreateProject({
 export function ProjectPicker({
   scope,
   label,
-  emptyLabel = "Greenfield (no project)",
+  emptyLabel,
   selection,
   onSelect,
   canSelect,
   canManageProjects,
 }: PickerProps) {
+  const { t } = useLocale();
   const projects = useQuery({
     queryKey: ["workspace-projects", scope.org, scope.workspace],
     queryFn: async ({ signal }) =>
@@ -257,6 +266,9 @@ export function ProjectPicker({
       ),
   });
   const machines = useQuery(workspaceMachineOptions(scope));
+  const localMachines = machines.data?.filter(
+    (machine) => machine.kind === "local_daemon",
+  );
   const [create, setCreate] = useState(false);
   const save = useAction();
   const projectId =
@@ -267,7 +279,7 @@ export function ProjectPicker({
   return (
     <div className="stack project-picker">
       {projects.isPending ? (
-        <Skeleton label="Loading Workspace projects" />
+        <Skeleton label={t("projectPicker.loadingWorkspaceProjects")} />
       ) : (
         projects.data && (
           <div className="row operation-wrap project-controls">
@@ -296,10 +308,10 @@ export function ProjectPicker({
                   });
                 }}
               >
-                <Option value="">{emptyLabel}</Option>
+                <Option value="">{emptyLabel ?? t("project.none")}</Option>
                 {projectId && !project && (
                   <Option value={projectId} disabled>
-                    Project unavailable
+                    {t("projectPicker.projectUnavailable")}
                   </Option>
                 )}
                 {projects.data.projects.map((entry) => (
@@ -310,7 +322,9 @@ export function ProjectPicker({
               </Combobox>
             </Field>
             {canManageProjects && (
-              <Button onClick={() => setCreate(true)}>New project</Button>
+              <Button onClick={() => setCreate(true)}>
+                {t("projectPicker.newProject")}
+              </Button>
             )}
           </div>
         )
@@ -321,25 +335,25 @@ export function ProjectPicker({
       />
       <ErrorState error={save.error} />
       <div className="project-directory-intro">
-        <h3>Machine directories</h3>
+        <h3>{t("projectPicker.machineDirectories")}</h3>
         <p className="muted">
-          Paths live on the Machine. Add or update a local directory with{" "}
+          {t("projectPicker.pathsLiveOnTheMachineAddOr")}{" "}
           <code>owlspace project add</code>.
         </p>
       </div>
-      {machines.isPending && <Skeleton label="Loading attached Machines" />}
+      {machines.isPending && (
+        <Skeleton label={t("projectPicker.loadingAttachedMachines")} />
+      )}
       <ErrorState
         error={machines.error}
         again={() => void machines.refetch()}
       />
-      {machines.data?.length === 0 && (
-        <p className="muted">
-          No visible Machines are attached to this Workspace.
-        </p>
+      {localMachines?.length === 0 && (
+        <p className="muted">{t("projectPicker.noLocalMachinesAreAttached")}</p>
       )}
-      {!!machines.data?.length && (
+      {!!localMachines?.length && (
         <ul className="operation-list">
-          {machines.data.map((machine) => (
+          {localMachines.map((machine) => (
             <MachineDirectory
               key={`${machine.machine_id}:${projectId ?? "none"}`}
               scope={scope}

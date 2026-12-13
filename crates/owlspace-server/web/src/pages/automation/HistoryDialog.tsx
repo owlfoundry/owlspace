@@ -1,9 +1,11 @@
+import { formatDate } from "../../i18n/locale";
+import { codeLabel } from "../../i18n/labels";
+import { useLocale } from "../../i18n/provider";
 import { useInfiniteQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { api, required } from "../../api/session";
 import {
   readable,
-  titleCase,
   workspaceApi,
   workspaceKey,
   type Scope,
@@ -21,7 +23,6 @@ import {
   type Agent,
   scheduleApi,
   triggerApi,
-  time,
   agentLabel,
 } from "./model";
 
@@ -38,6 +39,7 @@ export function History({
   agents: Agent[];
   close: () => void;
 }) {
+  const { locale, t } = useLocale();
   const [changes, setChanges] = useState(false);
   const runs = useInfiniteQuery({
     queryKey: workspaceKey(scope, "automation", kind, entry.id, "runs"),
@@ -91,44 +93,52 @@ export function History({
     readable(runs)?.pages.flatMap((page) => [...page.runs]) ?? [];
   const view = changes ? activity : runs;
   return (
-    <Dialog open title={`${entry.name} · History`} close={close}>
-      <nav className="collab-tabs row" aria-label="History type">
+    <Dialog
+      open
+      title={t("automation.historyFor", { name: entry.name })}
+      close={close}
+    >
+      <nav
+        className="collab-tabs row"
+        aria-label={t("historyDialog.historyType")}
+      >
         <Button
           variant="quiet"
           aria-pressed={!changes}
           onClick={() => setChanges(false)}
         >
-          Run history
+          {t("historyDialog.runHistory")}
         </Button>
         <Button
           variant="quiet"
           aria-pressed={changes}
           onClick={() => setChanges(true)}
         >
-          Change history
+          {t("historyDialog.changeHistory")}
         </Button>
       </nav>
       <ErrorState error={view.error} />
       {view.isPending ? (
-        <Skeleton label="Loading history" />
+        <Skeleton label={t("historyDialog.loadingHistory")} />
       ) : changes ? (
         <ul className="collab-list">
           {history.map((event) => (
             <li className="collab-item" key={event.event_id}>
               <strong>
-                {titleCase(
+                {codeLabel(
+                  t,
                   event.event_type.split(".").at(-1) ?? event.event_type,
                 )}
               </strong>
               <span className="meta">
-                {time(event.occurred_at)} · Revision{" "}
-                {event.resource_revision ?? "—"}
+                {formatDate(locale, event.occurred_at)}{" "}
+                {t("historyDialog.revision")} {event.resource_revision ?? "—"}
               </span>
             </li>
           ))}
           {!history.length && (
             <li className="collab-item muted">
-              No changes in these retained events.
+              {t("historyDialog.noChangesInTheseRetainedEvents")}
             </li>
           )}
         </ul>
@@ -140,18 +150,20 @@ export function History({
                 <strong>
                   {run.selected_agent_id
                     ? agentLabel(agents, run.selected_agent_id)
-                    : "No Agent selected"}
+                    : t("historyDialog.noAgentSelected")}
                 </strong>
-                <Pill>{titleCase(run.state)}</Pill>
+                <Pill>{codeLabel(t, run.state)}</Pill>
               </div>
               <span className="meta">
-                {time(run.created_at)}
-                {run.reason && ` · ${titleCase(run.reason)}`}
+                {formatDate(locale, run.created_at)}
+                {run.reason && ` · ${codeLabel(t, run.reason)}`}
               </span>
             </li>
           ))}
           {!executions.length && (
-            <li className="collab-item muted">No runs recorded.</li>
+            <li className="collab-item muted">
+              {t("historyDialog.noRunsRecorded")}
+            </li>
           )}
         </ul>
       )}
@@ -160,7 +172,7 @@ export function History({
           disabled={view.isFetchingNextPage}
           onClick={() => void view.fetchNextPage()}
         >
-          Load more {changes ? "changes" : "runs"}
+          {t(changes ? "automation.loadChanges" : "automation.loadRuns")}
         </Button>
       )}
     </Dialog>

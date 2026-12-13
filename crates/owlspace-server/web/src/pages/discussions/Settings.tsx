@@ -1,3 +1,4 @@
+import { useLocale } from "../../i18n/provider";
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { checkRevision, type People } from "../../api/boards";
@@ -15,7 +16,7 @@ import {
   required,
   type Schema,
 } from "../../api/session";
-import { readable, titleCase, type Scope } from "../../api/workspace";
+import { readable, type Scope } from "../../api/workspace";
 import {
   GuardThreshold,
   guardDraftValue,
@@ -52,14 +53,15 @@ export function ChannelCreationPolicy({
   scope: Scope;
   editable: boolean;
 }) {
+  const { t } = useLocale();
   const action = useAction();
   const options = channelPolicyOptions(scope);
   const query = useQuery(options);
   const policy = readable(query);
   return (
     <SettingsCard
-      title="Channel creation"
-      detail="Choose who can create public and private Channels in this Workspace."
+      title={t("settings.channelCreation")}
+      detail={t("settings.chooseWhoCanCreatePublicAndPrivate")}
     >
       <ErrorState error={query.error} />
       {policy && (
@@ -92,15 +94,21 @@ export function ChannelCreationPolicy({
           {(["public", "private"] as const).map((kind) => (
             <SettingRow
               key={kind}
-              label={`${titleCase(kind)} Channel creation`}
+              label={t(
+                kind === "public"
+                  ? "chat.publicCreation"
+                  : "chat.privateCreation",
+              )}
             >
               <Select
                 name={kind}
                 defaultValue={policy[kind]}
                 disabled={!editable || action.pending}
               >
-                <Option value="members_and_admins">Members and admins</Option>
-                <Option value="admins_only">Admins only</Option>
+                <Option value="members_and_admins">
+                  {t("settings.membersAndAdmins")}
+                </Option>
+                <Option value="admins_only">{t("settings.adminsOnly")}</Option>
               </Select>
             </SettingRow>
           ))}
@@ -108,7 +116,7 @@ export function ChannelCreationPolicy({
           {editable && (
             <FormActions>
               <Button disabled={action.pending} type="submit">
-                Save creation policy
+                {t("settings.saveCreationPolicy")}
               </Button>
             </FormActions>
           )}
@@ -128,6 +136,7 @@ function Memberships({
   channel: Channel;
   people: People;
 }) {
+  const { t } = useLocale();
   const action = useAction();
   const [kind, setKind] = useState<"human" | "agent">("human");
   const change = (
@@ -146,11 +155,11 @@ function Memberships({
     });
   return (
     <section className="stack">
-      <h3>Members &amp; managers</h3>
+      <h3>{t("settings.membersAmpManagers")}</h3>
       <p className="muted">
         {channel.kind === "private"
-          ? "Invite each Agent explicitly before it can participate in this private Channel."
-          : "Assign explicit managers and collaborators."}
+          ? t("settings.inviteEachAgentExplicitlyBeforeItCan")
+          : t("settings.assignExplicitManagersAndCollaborators")}
       </p>
       <ul className="collab-list">
         {channel.members.map((entry) => {
@@ -160,7 +169,7 @@ function Memberships({
           const label =
             kind === "human"
               ? (people.roster.find((member) => member.account_id === id)
-                  ?.display_name ?? "Workspace member")
+                  ?.display_name ?? t("chat.authorMember"))
               : (people.agents.find((agent) => agent.agent_id === id)?.name ??
                 "Agent");
           return (
@@ -169,7 +178,7 @@ function Memberships({
                 <strong>{label}</strong>
                 <div className="row collab-wrap">
                   <Select
-                    aria-label={`${label} role`}
+                    aria-label={t("chat.roleNamed", { name: label })}
                     disabled={action.pending}
                     value={entry.role}
                     onValueChange={(nextValue) =>
@@ -180,16 +189,16 @@ function Memberships({
                       )
                     }
                   >
-                    <Option value="member">Member</Option>
-                    <Option value="manager">Manager</Option>
+                    <Option value="member">{t("settings.member")}</Option>
+                    <Option value="manager">{t("settings.manager")}</Option>
                   </Select>
                   <Button
                     variant="quiet-danger"
                     disabled={action.pending}
                     onClick={() => void change(kind, id, null)}
-                    aria-label={`Remove ${label}`}
+                    aria-label={t("common.removeNamed", { name: label })}
                   >
-                    Remove
+                    {t("common.remove")}
                   </Button>
                 </div>
               </div>
@@ -213,7 +222,7 @@ function Memberships({
           className="operation-fieldset collab-form-grid"
           disabled={action.pending}
         >
-          <Field label="Invite type">
+          <Field label={t("settings.inviteType")}>
             <Select
               disabled={action.pending}
               value={kind}
@@ -221,11 +230,17 @@ function Memberships({
                 setKind(nextValue === "agent" ? "agent" : "human")
               }
             >
-              <Option value="human">Human</Option>
-              <Option value="agent">Agent</Option>
+              <Option value="human">{t("settings.human")}</Option>
+              <Option value="agent">{t("discussions.agent")}</Option>
             </Select>
           </Field>
-          <Field label={kind === "human" ? "Workspace member" : "Agent"}>
+          <Field
+            label={
+              kind === "human"
+                ? t("discussions.workspaceMember")
+                : t("discussions.agent")
+            }
+          >
             <Combobox
               key={kind}
               name="identity"
@@ -233,7 +248,11 @@ function Memberships({
               disabled={action.pending}
             >
               <Option value="">
-                Select {kind === "human" ? "a member" : "an Agent"}
+                {t(
+                  kind === "human"
+                    ? "members.chooseAMember"
+                    : "targetOrder.selectAnAgent",
+                )}
               </Option>
               {(kind === "human"
                 ? people.roster.map((p) => ({
@@ -257,16 +276,17 @@ function Memberships({
                 ))}
             </Combobox>
           </Field>
-          <Field label="Role">
+          <Field label={t("settings.role")}>
             <Select name="role" disabled={action.pending}>
-              <Option value="member">Member</Option>
-              <Option value="manager">Manager</Option>
+              <Option value="member">{t("settings.member")}</Option>
+              <Option value="manager">{t("settings.manager")}</Option>
             </Select>
           </Field>
         </fieldset>
         <ErrorState error={action.error} />
         <Button type="submit" disabled={action.pending}>
-          Invite {kind === "human" ? "member" : "Agent"}
+          {t("settings.invite")}{" "}
+          {kind === "human" ? t("settings.member2") : t("discussions.agent")}
         </Button>
       </form>
     </section>
@@ -288,6 +308,7 @@ export function ChannelSettings({
   close: () => void;
   onError: (_error: unknown) => void;
 }) {
+  const { t } = useLocale();
   const action = useAction();
   const [confirm, setConfirm] = useState(false);
   async function request(body: Schema<"UpdateChannel">) {
@@ -305,21 +326,18 @@ export function ChannelSettings({
   return (
     <Dialog
       open
-      title="Channel settings"
+      title={t("chat.settings")}
       close={close}
       dismissible={!action.pending}
     >
       {confirm ? (
         <div className="stack">
-          <h3>Make #{channel.name} private?</h3>
-          <p>
-            Only authorized members and admins will retain access. This change
-            is one-way.
-          </p>
+          <h3>{t("chat.makePrivateNamed", { name: channel.name ?? "" })}</h3>
+          <p>{t("settings.onlyAuthorizedMembersAndAdminsWillRetain")}</p>
           <ErrorState error={action.error} />
           <div className="row">
             <Button onClick={() => setConfirm(false)} disabled={action.pending}>
-              Back
+              {t("settings.back")}
             </Button>
             <Button
               disabled={action.pending}
@@ -334,7 +352,7 @@ export function ChannelSettings({
                 })
               }
             >
-              Make private
+              {t("settings.makePrivate")}
             </Button>
           </div>
         </div>
@@ -352,7 +370,7 @@ export function ChannelSettings({
             fence={channel.revision}
             action={action}
             className="stack channel-settings-fields"
-            label="Save Channel settings"
+            label={t("settings.saveChannelSettings")}
             refresh={() => refreshDiscussions(path)}
             commit={(values) =>
               request({
@@ -375,8 +393,8 @@ export function ChannelSettings({
           >
             {(values, set, locked) => (
               <>
-                <SettingsCard title="Channel details">
-                  <SettingRow label="Channel name">
+                <SettingsCard title={t("settings.channelDetails")}>
+                  <SettingRow label={t("chat.channelName")}>
                     <Input
                       value={values.name}
                       onChange={(event) =>
@@ -386,7 +404,7 @@ export function ChannelSettings({
                       readOnly={channel.is_default}
                     />
                   </SettingRow>
-                  <SettingRow label="Topic">
+                  <SettingRow label={t("chat.topic")}>
                     <Input
                       value={values.topic}
                       onChange={(event) =>
@@ -394,7 +412,7 @@ export function ChannelSettings({
                       }
                     />
                   </SettingRow>
-                  <SettingRow label="Agent instructions">
+                  <SettingRow label={t("settings.agentInstructions")}>
                     <Textarea
                       value={values.instructions}
                       onChange={(event) =>
@@ -402,25 +420,31 @@ export function ChannelSettings({
                       }
                     />
                   </SettingRow>
-                  <SettingRow label="Posting policy">
+                  <SettingRow label={t("settings.postingPolicy")}>
                     <Select
                       value={values.posting_policy}
                       onValueChange={(value) => set("posting_policy", value)}
                       disabled={locked}
                     >
-                      <Option value="all_members">All members</Option>
-                      <Option value="writers_only">Writers only</Option>
-                      <Option value="managers_only">Managers only</Option>
+                      <Option value="all_members">
+                        {t("settings.allMembers")}
+                      </Option>
+                      <Option value="writers_only">
+                        {t("settings.writersOnly")}
+                      </Option>
+                      <Option value="managers_only">
+                        {t("settings.managersOnly")}
+                      </Option>
                     </Select>
                   </SettingRow>
                 </SettingsCard>
                 <SettingsCard
-                  title="Loop Guard"
-                  detail="Control how many automatic Agent wakes this Channel allows."
+                  title={t("limits.automatic")}
+                  detail={t("settings.controlHowManyAutomaticAgentWakesThis")}
                 >
                   <GuardThreshold
                     name="warning"
-                    label="Warning threshold"
+                    label={t("limits.warning")}
                     effective={channel.effective_loop_guard?.warning}
                     draft={{
                       value: values.warning,
@@ -430,7 +454,7 @@ export function ChannelSettings({
                   />
                   <GuardThreshold
                     name="hard_stop"
-                    label="Hard stop threshold"
+                    label={t("limits.hardStop")}
                     effective={channel.effective_loop_guard?.hard_stop}
                     draft={{
                       value: values.hard_stop,
@@ -444,7 +468,7 @@ export function ChannelSettings({
           </SettingsForm>
           <ProjectPicker
             scope={path}
-            label="Channel project"
+            label={t("settings.channelProject")}
             selection={channel.project_id ?? null}
             canSelect={!action.pending}
             canManageProjects={canManageProjects}
@@ -459,7 +483,7 @@ export function ChannelSettings({
           <Memberships path={path} channel={channel} people={people} />
           {channel.kind === "public" && !channel.is_default && (
             <Button disabled={action.pending} onClick={() => setConfirm(true)}>
-              Change visibility
+              {t("settings.changeVisibility")}
             </Button>
           )}
         </div>

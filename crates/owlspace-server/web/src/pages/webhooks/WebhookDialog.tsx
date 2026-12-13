@@ -1,3 +1,5 @@
+import { ValidationError } from "../../i18n/validation-error.ts";
+import { useLocale } from "../../i18n/provider";
 import { draftLocked } from "../../components/ui/draft-lock";
 import { useState } from "react";
 import { EventPicker } from "./EventPicker";
@@ -36,6 +38,7 @@ export function RegistrationForm({
   entry?: Webhook;
   close: () => void;
 }) {
+  const { t } = useLocale();
   const action = useAction();
   const [showSecret, setShowSecret] = useState(false);
   const draft = useRevisionDraft(latest);
@@ -45,7 +48,9 @@ export function RegistrationForm({
     <Dialog
       open
       close={close}
-      title={entry ? "Edit webhook" : "Create webhook"}
+      title={
+        entry ? t("registration.editWebhook") : t("webhooks.createWebhook")
+      }
       dismissible={!action.pending}
     >
       <form
@@ -61,7 +66,7 @@ export function RegistrationForm({
           const enabled = data.get("enabled") === "on";
           if (!event_types.length) {
             void action.run(async () => {
-              throw new Error("Choose at least one event.");
+              throw new ValidationError("validation.webhookEvents");
             });
             return;
           }
@@ -116,11 +121,11 @@ export function RegistrationForm({
             <p className="collab-name">
               <code>{entry.url}</code>
               <span className="meta">
-                To change the destination URL, create a new webhook.
+                {t("webhookDialog.toChangeTheDestinationUrlCreateA")}
               </span>
             </p>
           ) : (
-            <Field label="HTTPS destination">
+            <Field label={t("webhookDialog.httpsDestination")}>
               <Input
                 name="url"
                 type="url"
@@ -131,15 +136,21 @@ export function RegistrationForm({
             </Field>
           )}
           <SettingsCard
-            title="Delivery settings"
-            detail="OwlSpace signs each outbound payload with your HMAC key."
+            title={t("webhookDialog.deliverySettings")}
+            detail={t("webhookDialog.owlspaceSignsEachOutboundPayloadWithYour")}
           >
             <SettingRow
-              label={entry ? "Replace signing secret" : "Signing secret"}
+              label={
+                entry
+                  ? t("webhookDialog.replaceSigningSecret")
+                  : t("cloud.signingSecret")
+              }
               hint={
                 entry
-                  ? "Leave blank to keep the existing key."
-                  : "Enter 43 base64url characters without padding. Keep a copy in your receiver."
+                  ? t("webhookDialog.leaveBlankToKeepTheExistingKey")
+                  : t(
+                      "webhookDialog.enter43Base64UrlCharactersWithoutPaddingKeep",
+                    )
               }
             >
               <div className="secret-control">
@@ -158,12 +169,16 @@ export function RegistrationForm({
                   disabled={action.pending}
                   variant="quiet"
                   aria-label={
-                    showSecret ? "Hide signing secret" : "Show signing secret"
+                    showSecret
+                      ? t("webhookDialog.hideSigningSecret")
+                      : t("webhookDialog.showSigningSecret")
                   }
                   aria-pressed={showSecret}
                   onClick={() => setShowSecret(!showSecret)}
                 >
-                  {showSecret ? "Hide" : "Show"}
+                  {showSecret
+                    ? t("webhookDialog.hide")
+                    : t("webhookDialog.show")}
                 </Button>
               </div>
             </SettingRow>
@@ -173,8 +188,8 @@ export function RegistrationForm({
               disabled={action.pending}
             />
             <SettingRow
-              label="Enabled"
-              hint="Deliver subscribed events to this endpoint."
+              label={t("common.yes")}
+              hint={t("webhookDialog.deliverSubscribedEventsToThisEndpoint")}
             >
               <ToggleSwitch
                 name="enabled"
@@ -192,9 +207,9 @@ export function RegistrationForm({
             refresh={() => refreshHooks(scope, defaults)}
           >
             <dl className="collab-facts">
-              <dt>Status</dt>
-              <dd>{latest.enabled ? "Enabled" : "Disabled"}</dd>
-              <dt>Subscribed events</dt>
+              <dt>{t("deliveryHistory.status")}</dt>
+              <dd>{latest.enabled ? t("common.yes") : t("common.no")}</dd>
+              <dt>{t("eventPicker.subscribedEvents")}</dt>
               <dd>{latest.event_types.join(", ")}</dd>
             </dl>
           </EditConflict>
@@ -202,7 +217,9 @@ export function RegistrationForm({
         <ErrorState error={action.error} />
         <FormActions>
           <Button type="submit" variant="primary" disabled={locked}>
-            {entry ? "Save webhook" : "Create webhook"}
+            {entry
+              ? t("webhookDialog.saveWebhook")
+              : t("webhooks.createWebhook")}
           </Button>
         </FormActions>
       </form>

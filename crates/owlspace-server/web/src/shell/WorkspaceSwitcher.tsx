@@ -1,3 +1,4 @@
+import { useLocale } from "../i18n/provider";
 import type { Schema } from "../api/session";
 import { Combobox, Icon, WorkspaceMark } from "../components/ui";
 import type { WorkspaceProps } from "../pages/Workspace";
@@ -19,10 +20,11 @@ export function WorkspaceSwitcher({
   create: () => void;
   open: (_path: string) => void;
 }) {
+  const { t } = useLocale();
   return (
     <div className="workspace-switchers">
       <Combobox
-        aria-label="Switch Workspace"
+        aria-label={t("nav.switchWorkspace")}
         className="workspace-switcher"
         value={workspace.workspace_id}
         onValueChange={(id) => {
@@ -39,13 +41,15 @@ export function WorkspaceSwitcher({
             label: item.name,
             icon: <WorkspaceMark name={item.name} />,
             description:
-              item.lifecycle !== "active" ? "Archived · Read only" : undefined,
+              item.lifecycle !== "active"
+                ? t("workspace.archivedReadOnly")
+                : undefined,
           })),
           ...(allowCreate
             ? [
                 {
                   value: createWorkspace,
-                  label: "Create Workspace",
+                  label: t("workspace.createWorkspace"),
                   group: "Actions",
                   icon: <Icon name="plus" />,
                 },
@@ -55,7 +59,7 @@ export function WorkspaceSwitcher({
       />
       {tenancy === "multi_organization" && (
         <Combobox
-          aria-label="Switch Organization"
+          aria-label={t("nav.switchOrganization")}
           className="organization-switcher"
           value={org.organization_id}
           onValueChange={(id) => {

@@ -1,10 +1,10 @@
+import { useLocale } from "../i18n/provider";
 import { useState } from "react";
 import { guardMode, guardOverride } from "../api/loop-guard";
 import { useQuery } from "@tanstack/react-query";
 import { api, queryClient, required, type Schema } from "../api/session";
 import {
   readable,
-  titleCase,
   workspaceApi,
   workspaceKey,
   type Scope,
@@ -60,6 +60,7 @@ export function GuardThreshold({
   draft?: { value: string; change: (_value: string) => void };
   effective?: Threshold | undefined;
 }) {
+  const { t } = useLocale();
   const [localMode, setMode] = useState(guardMode(value));
   const [localCustom, setCustom] = useState(
     String(
@@ -86,15 +87,18 @@ export function GuardThreshold({
       hint={
         effective && (
           <Pill>
-            Effective: {effective.value === 0 ? "Off" : effective.value} ·{" "}
-            {titleCase(effective.source)}
+            {t("guard.effective", {
+              value:
+                effective.value === 0 ? t("loopGuard.off") : effective.value,
+              source: t(`guard.source.${effective.source}`),
+            })}
           </Pill>
         )
       }
     >
       <div className="stack guard-mode">
         <SegmentedControl
-          label={`${label} mode`}
+          label={t("guard.mode", { label })}
           value={mode}
           disabled={disabled}
           onChange={(next) => {
@@ -109,9 +113,9 @@ export function GuardThreshold({
             } else setMode(next);
           }}
           options={[
-            { value: "inherit", label: "Inherit" },
-            { value: "custom", label: "Custom" },
-            { value: "off", label: "Off" },
+            { value: "inherit", label: t("loopGuard.inherit") },
+            { value: "custom", label: t("loopGuard.custom") },
+            { value: "off", label: t("loopGuard.off") },
           ]}
         />
         {mode === "custom" ? (
@@ -147,6 +151,7 @@ export function GuardPolicy({
   canReadOrg?: boolean;
   editable: boolean;
 }) {
+  const { t } = useLocale();
   const action = useAction();
   const orgPath = { org: scope.org };
   const organizationKey = ["organization-guard", scope.org] as const;
@@ -178,17 +183,22 @@ export function GuardPolicy({
   }
   return (
     <section className="section">
-      <h2>{organization ? "Organization Loop Guard" : "Loop Guard"}</h2>
+      <h2>
+        {organization
+          ? t("loopGuard.organizationAutomaticRunLimits")
+          : t("limits.automatic")}
+      </h2>
       <p className="muted">
-        Warning notifies people. Hard stop pauses subsequent automatic Agent
-        wakeups.
+        {t("loopGuard.warningNotifiesPeopleHardStopPausesSubsequent")}
       </p>
-      {current.isPending && <Skeleton label="Loading Loop Guard policy" />}
+      {current.isPending && (
+        <Skeleton label={t("loopGuard.loadingAutomaticRunLimitsPolicy")} />
+      )}
       <ErrorState error={current.error} />
       {policy && (
         <SettingsCard
-          title="Thresholds"
-          detail="Choose how many wakes a thread can issue before Loop Guard intervenes."
+          title={t("limits.thresholds")}
+          detail={t("loopGuard.chooseHowManyWakesAThreadCan")}
         >
           <form
             key={`${policy.warning}:${policy.hard_stop}`}
@@ -223,14 +233,14 @@ export function GuardPolicy({
             >
               <GuardThreshold
                 name="warning"
-                label="Warning threshold"
+                label={t("limits.warning")}
                 disabled={!editable || action.pending}
                 value={policy.warning}
                 effective={effective("warning")}
               />
               <GuardThreshold
                 name="hard_stop"
-                label="Hard stop threshold"
+                label={t("limits.hardStop")}
                 disabled={!editable || action.pending}
                 value={policy.hard_stop}
                 effective={effective("hard_stop")}
@@ -240,7 +250,7 @@ export function GuardPolicy({
             {editable && (
               <FormActions>
                 <Button type="submit" disabled={action.pending}>
-                  Save Loop Guard
+                  {t("limits.save")}
                 </Button>
               </FormActions>
             )}
@@ -258,20 +268,18 @@ export function GuardPaused({
   allowResume: boolean;
   resume: (_request: string) => Promise<void>;
 }) {
+  const { t } = useLocale();
   const action = useAction();
   return (
     <aside className="notice stack" role="status">
-      <strong>Loop Guard paused</strong>
-      <span>
-        Resume resets the wakeup counter. It does not dispatch an Agent or
-        resolve a Blocking Gate.
-      </span>
+      <strong>{t("loopGuard.automaticRunLimitsPaused")}</strong>
+      <span>{t("loopGuard.resumeResetsTheWakeupCounterItDoes")}</span>
       {allowResume && (
         <Button
           disabled={action.pending}
           onClick={() => void action.run(() => resume(crypto.randomUUID()))}
         >
-          Resume
+          {t("limits.resume")}
         </Button>
       )}
       <ErrorState error={action.error} />

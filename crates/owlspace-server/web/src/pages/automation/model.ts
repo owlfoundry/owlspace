@@ -28,12 +28,6 @@ export type Agent = Schema<"AgentRegistration">;
 
 export type Change = "pause" | "resume" | "delete";
 
-export const time = (value: string) =>
-  new Date(value).toLocaleString(undefined, {
-    dateStyle: "medium",
-    timeStyle: "short",
-  });
-
 export const agentLabel = (agents: Agent[], id: string) =>
   agents.find((agent) => agent.agent_id === id)?.name ?? id;
 

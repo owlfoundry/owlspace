@@ -1,3 +1,6 @@
+import { priorityLabels } from "../../i18n/labels";
+import { useLocale } from "../../i18n/provider";
+import { RefreshCue, SurfaceSkeleton } from "../../components/ui/Loading";
 import { useQuery } from "@tanstack/react-query";
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Link, useLocation, useNavigate } from "react-router";
@@ -22,7 +25,6 @@ import {
   boardApi,
   priorities,
   readable,
-  titleCase,
   type Scope,
 } from "../../api/workspace";
 import { refreshWorkspace } from "../../api/ws";
@@ -83,6 +85,7 @@ function CardFace({
   select: boolean;
   dragging: (_card: Card | null) => void;
 }) {
+  const { t } = useLocale();
   const details = useQuery(cardOptions(scope, card.id));
   const snapshot = readable(details);
   if (accessLost(details.error)) return null;
@@ -138,11 +141,11 @@ function CardFace({
       </Link>
       {snapshot?.blocking_gate ? (
         <div className="gate-cue">
-          <StatusIcon kind="blocked" /> Decision needed
+          <StatusIcon kind="blocked" /> {t("card.decision")}
         </div>
       ) : blocked ? (
         <div>
-          <span className="meta-pill">Waiting on prerequisite</span>
+          <span className="meta-pill">{t("card.waiting")}</span>
         </div>
       ) : null}
       {!!assignees.length && (
@@ -164,7 +167,7 @@ function CardFace({
         <div className="card-meta">
           {card.priority !== "none" && (
             <span className="meta-pill">
-              {titleCase(card.priority)} priority
+              {t(priorityLabels[card.priority])}
             </span>
           )}
           {tags.map((tag) => (
@@ -175,7 +178,10 @@ function CardFace({
           {milestone && <span className="meta-pill">{milestone.name}</span>}
           {card.sub_cards_total > 0 && (
             <span className="meta-pill">
-              {card.sub_cards_done}/{card.sub_cards_total} sub-cards
+              {t("board.childProgress", {
+                done: card.sub_cards_done,
+                total: card.sub_cards_total,
+              })}
             </span>
           )}
           {writable && !snapshot?.blocking_gate && (
@@ -206,6 +212,7 @@ function CreateCard({
   close: () => void;
   initial: string;
 }) {
+  const { t } = useLocale();
   const action = useAction();
   return (
     <form
@@ -237,10 +244,10 @@ function CreateCard({
         });
       }}
     >
-      <Field label="Card title">
+      <Field label={t("card.title")}>
         <Input autoFocus required name="title" maxLength={256} />
       </Field>
-      <Field label="Column">
+      <Field label={t("board.column")}>
         <Select name="column" defaultValue={initial}>
           {columns
             .filter((entry) => entry.category === "backlog")
@@ -251,18 +258,18 @@ function CreateCard({
             ))}
         </Select>
       </Field>
-      <Field label="Priority">
+      <Field label={t("board.priority")}>
         <Select name="priority">
           {priorities.map((value) => (
             <Option key={value} value={value}>
-              {titleCase(value)}
+              {t(priorityLabels[value])}
             </Option>
           ))}
         </Select>
       </Field>
       <ErrorState error={action.error} />
       <Button type="submit" variant="primary" disabled={action.pending}>
-        Create Card
+        {t("card.create")}
       </Button>
     </form>
   );
@@ -275,6 +282,7 @@ function InspectorFrame({
   children: ReactNode;
   close: () => void;
 }) {
+  const { t } = useLocale();
   const ref = useRef<HTMLDialogElement>(null);
   useLayoutEffect(() => {
     const dialog = ref.current;
@@ -295,14 +303,14 @@ function InspectorFrame({
   return (
     <dialog
       className="inspector-frame"
-      aria-label="Card inspector"
+      aria-label={t("card.inspector")}
       ref={ref}
       onCancel={(event) => {
         event.preventDefault();
         close();
       }}
     >
-      <aside className="card-inspector" aria-label="Card details">
+      <aside className="card-inspector" aria-label={t("card.details")}>
         {children}
       </aside>
     </dialog>
@@ -336,6 +344,7 @@ export function BoardSurface({
   back: () => void;
   open: (_id: string, _context: ReturnContext) => void;
 }) {
+  const { t } = useLocale();
   const where = useLocation();
   const navigate = useNavigate();
   const boardQuery = useQuery(boardOptions(scope, boardId));
@@ -426,7 +435,7 @@ export function BoardSurface({
   )
     return (
       <div className="product-page">
-        <Link to={`${root}/boards`}>‹ Boards</Link>
+        <Link to={`${root}/boards`}>{t("boards.back")}</Link>
         <ErrorState
           error={boardQuery.error ?? columnsQuery.error ?? cardsQuery.error}
         />
@@ -436,7 +445,7 @@ export function BoardSurface({
     return (
       <div className="product-page">
         {boardQuery.isPending ? (
-          <Skeleton label="Loading Board" />
+          <SurfaceSkeleton kind="board" />
         ) : (
           <ErrorState
             error={boardQuery.error}
@@ -447,11 +456,15 @@ export function BoardSurface({
     );
   return (
     <div className="product-page board-page">
-      <WorkspaceHeading title={board.name} detail="Board workspace">
+      <WorkspaceHeading title={board.name} detail={t("board.workspace")}>
         <div className="product-actions">
-          <Button onClick={() => setDialog("settings")}>Board settings</Button>
+          <Button onClick={() => setDialog("settings")}>
+            {t("board.settings")}
+          </Button>
           {writable && (
-            <Button onClick={() => setDialog("columns")}>New column</Button>
+            <Button onClick={() => setDialog("columns")}>
+              {t("board.newColumn")}
+            </Button>
           )}
           {writable && !!columns.length && (
             <Button
@@ -463,13 +476,16 @@ export function BoardSurface({
                 )
               }
             >
-              New Card
+              {t("board.newCard")}
             </Button>
           )}
         </div>
       </WorkspaceHeading>
       <div className="board-layout" data-inspector={hasInspector || undefined}>
         <div className="board-work">
+          <RefreshCue
+            active={!!columns && (columnsQuery.isFetching || all.isFetching)}
+          />
           <CardViewToolbar
             model={model}
             changeFilter={changeFilter}
@@ -488,22 +504,22 @@ export function BoardSurface({
           {(columnsQuery.isPending ||
             (cardsQuery.isPending &&
               !views.views.error &&
-              !views.effective.error)) && (
-            <Skeleton label="Loading Columns and Cards" />
-          )}
+              !views.effective.error)) && <SurfaceSkeleton kind="board" />}
           {cards?.length === 0 &&
             !all.isPending &&
             (boardCards.length > 0 || local || search.trim() || !!view ? (
               <EmptyState
-                title="No cards match current filter"
-                detail="Clear the filters to see all active Cards on this Board."
+                title={t("board.noMatching")}
+                detail={t("boardColumns.clearTheFiltersToSeeAllActive")}
               >
-                <Button onClick={() => changeView("all")}>Clear filters</Button>
+                <Button onClick={() => changeView("all")}>
+                  {t("common.clearFilters")}
+                </Button>
               </EmptyState>
             ) : (
               <EmptyState
-                title="This Board is empty"
-                detail="Cards will appear in their workflow Columns."
+                title={t("board.empty")}
+                detail={t("boardColumns.cardsWillAppearInTheirWorkflowColumns")}
               />
             ))}
           <div className="board-columns" ref={scroll}>
@@ -516,7 +532,7 @@ export function BoardSurface({
                 <section
                   className="board-column ui-column"
                   key={column.id}
-                  aria-label={`${column.name} column`}
+                  aria-label={t("board.columnNamed", { name: column.name })}
                   data-drop={drop === column.id || undefined}
                   onDragOver={(event) => {
                     if (drag && canMove(drag, column)) {
@@ -565,16 +581,18 @@ export function BoardSurface({
                       />
                     ))}
                     {cards && !entries.length && (
-                      <p className="column-empty">No cards</p>
+                      <p className="column-empty">{t("board.noCards")}</p>
                     )}
                     {writable && column.category === "backlog" && (
                       <Button
                         variant="quiet"
                         className="column-add"
-                        aria-label={`Add Card to ${column.name}`}
+                        aria-label={t("board.addCardNamed", {
+                          name: column.name,
+                        })}
                         onClick={() => setNewCard(column.id)}
                       >
-                        + Add Card
+                        {t("board.addCard")}
                       </Button>
                     )}
                   </div>
@@ -605,11 +623,11 @@ export function BoardSurface({
                 openCard={(id) => open(id, currentReturn(card.id))}
               />
             )}
-            {cardLoading && <Skeleton label="Loading Card details" />}
+            {cardLoading && <Skeleton label={t("card.loading")} />}
             {!!cardError && (
               <>
                 <Button variant="quiet" onClick={back}>
-                  Back to Board
+                  {t("board.back")}
                 </Button>
                 <ErrorState error={cardError} />
               </>
@@ -620,7 +638,7 @@ export function BoardSurface({
       <Dialog
         open={newCard !== null}
         close={() => setNewCard(null)}
-        title="New Card"
+        title={t("board.newCard")}
       >
         {newCard !== null && (
           <CreateCard
@@ -636,7 +654,7 @@ export function BoardSurface({
       <Dialog
         open={dialog === "columns"}
         close={() => setDialog(null)}
-        title="New column"
+        title={t("board.newColumn")}
       >
         {dialog === "columns" && (
           <AddColumn
@@ -651,7 +669,7 @@ export function BoardSurface({
       <Dialog
         open={dialog === "settings"}
         close={() => setDialog(null)}
-        title="Board settings"
+        title={t("board.settings")}
       >
         {dialog === "settings" && (
           <BoardSettings
@@ -669,7 +687,7 @@ export function BoardSurface({
       <Dialog
         open={dialog === "views"}
         close={() => setDialog(null)}
-        title="Manage Saved Views"
+        title={t("board.views")}
       >
         {dialog === "views" && (
           <SavedViewManager

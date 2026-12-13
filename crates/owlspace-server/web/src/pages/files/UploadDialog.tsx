@@ -1,3 +1,5 @@
+import { ValidationError } from "../../i18n/validation-error.ts";
+import { useLocale } from "../../i18n/provider";
 import { draftLocked } from "../../components/ui/draft-lock";
 import { useRef } from "react";
 import { fileRevision, publishFile } from "../../api/files";
@@ -29,6 +31,7 @@ export function Upload({
   current?: Schema<"SpaceFilePath">;
   close: () => void;
 }) {
+  const { t } = useLocale();
   const action = useAction();
   const attempt = useRef<
     { path: string; file: File; revision: number; key: string } | undefined
@@ -39,7 +42,11 @@ export function Upload({
     <Dialog
       open
       close={close}
-      title={current ? "Upload new version" : "Upload Space File"}
+      title={
+        current
+          ? t("spaceFilesTab.uploadNewVersion")
+          : t("uploadDialog.uploadSpaceFile")
+      }
       dismissible={!action.pending}
     >
       <form
@@ -63,9 +70,7 @@ export function Upload({
               ? last.revision
               : (current?.revision ?? (await fileRevision(scope, path)));
             if (!current && !same && revision > 0)
-              throw new Error(
-                "This path already exists. Open it to upload a new version.",
-              );
+              throw new ValidationError("validation.existingFile");
             const key = same ? last.key : crypto.randomUUID();
             attempt.current = { path, file, revision, key };
             try {
@@ -86,28 +91,29 @@ export function Upload({
         >
           {current ? (
             <p>
-              <code>{current.canonical_path}</code> · revision{" "}
-              {current.revision}
+              <code>{current.canonical_path}</code>{" "}
+              {t("files.versionRevision", { revision: current.revision })}
             </p>
           ) : (
-            <Field label="Workspace-relative path">
+            <Field label={t("uploadDialog.workspaceRelativePath")}>
               <Input name="path" required />
             </Field>
           )}
-          <Field label="File">
+          <Field label={t("common.file")}>
             <FileDropzone name="file" required disabled={action.pending} />
           </Field>
         </fieldset>
         {conflicted ? (
           <p role="alert">
-            This file changed. Close this dialog and reopen it to review the
-            current revision before uploading.
+            {t("uploadDialog.thisFileChangedCloseThisDialogAnd")}
           </p>
         ) : (
           <ErrorState error={action.error} />
         )}
         <Button variant="primary" type="submit" disabled={locked}>
-          {action.pending ? "Uploading…" : "Publish file"}
+          {action.pending
+            ? t("uploadDialog.uploading")
+            : t("uploadDialog.publishFile")}
         </Button>
       </form>
     </Dialog>

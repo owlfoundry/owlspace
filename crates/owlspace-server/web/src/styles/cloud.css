@@ -1,0 +1,105 @@
+.cloud-row {
+  flex-wrap: wrap;
+}
+.cloud-provider-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.cloud-provider-card {
+  min-inline-size: 0;
+  min-block-size: 96px;
+  display: grid;
+  align-content: center;
+  justify-items: start;
+  gap: 9px;
+  padding: 12px;
+  color: var(--owl-ink);
+  text-align: start;
+  background: var(--owl-surface);
+  border: 1px solid var(--owl-border);
+  border-radius: var(--radius-md);
+  transition:
+    background-color 120ms var(--owl-easing),
+    border-color 120ms var(--owl-easing);
+}
+.cloud-provider-card:hover {
+  background: var(--owl-surface-hover);
+  border-color: var(--owl-border-strong);
+}
+.provider-icon {
+  object-fit: contain;
+  flex: none;
+}
+[data-theme="dark"] [data-mono="true"] {
+  filter: invert(1);
+}
+.cloud-connections,
+.cloud-connection {
+  display: grid;
+  gap: 12px;
+  min-inline-size: 0;
+}
+.cloud-connection {
+  border: 1px solid var(--owl-border);
+  border-radius: var(--radius-md);
+  padding: 14px;
+  overflow-wrap: anywhere;
+}
+.cloud-provider p {
+  margin: 0;
+  font-size: 0.85rem;
+}
+.cloud-details-card {
+  border-block-start: 1px solid var(--owl-border);
+  padding-block-start: 10px;
+}
+.cloud-details-card .segmented {
+  align-self: start;
+  max-inline-size: 100%;
+  flex-wrap: wrap;
+}
+.cloud-detail h3 small {
+  color: var(--owl-muted);
+}
+.cloud-catalog-group li {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.cloud-missing {
+  color: var(--owl-danger);
+}
+.cloud-advanced {
+  border-block-start: 1px solid var(--owl-border);
+  padding-block: 8px;
+}
+.cloud-advanced-body:not([hidden]) {
+  display: grid;
+  gap: 12px;
+  margin-block-start: 8px;
+}
+.cloud-field-row {
+  border: 1px solid var(--owl-border);
+  border-radius: var(--radius-md);
+  padding: 8px;
+}
+.cloud-steps ol {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.cloud-steps li {
+  border-radius: 99px;
+  background: var(--owl-sidebar);
+  color: var(--owl-muted);
+  padding: 4px 8px;
+}
+.cloud-steps [data-current] {
+  background: var(--owl-accent);
+  color: var(--owl-accent-ink);
+}

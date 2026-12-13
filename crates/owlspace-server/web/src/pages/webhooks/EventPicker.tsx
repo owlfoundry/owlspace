@@ -1,10 +1,7 @@
+import { codeLabel } from "../../i18n/labels";
+import { useLocale } from "../../i18n/provider";
 import { useState } from "react";
-import { titleCase } from "../../api/workspace";
 import { Button, MultiSelect, SettingRow } from "../../components/ui";
-
-function eventLabel(event: string) {
-  return event.split(".").map(titleCase).join(" · ");
-}
 
 export function EventPicker({
   catalog,
@@ -15,27 +12,28 @@ export function EventPicker({
   initial: string[];
   disabled: boolean;
 }) {
+  const { t } = useLocale();
   const [selected, setSelected] = useState(() =>
     catalog.filter((item) => initial.includes(item)),
   );
   const options = [...catalog].sort().map((value) => ({
     value,
-    label: eventLabel(value),
+    label: codeLabel(t, value),
     description: value,
     keywords: value,
-    group: titleCase(value.split(".")[0] ?? "Events"),
+    group: t("notice.card"),
   }));
   return (
     <SettingRow
-      label="Subscribed events"
-      hint="Select the changes your receiver needs."
+      label={t("eventPicker.subscribedEvents")}
+      hint={t("eventPicker.selectTheChangesYourReceiverNeeds")}
     >
       <div className="stack event-picker">
         {selected.map((value) => (
           <input key={value} type="hidden" name="event" value={value} />
         ))}
         <MultiSelect
-          placeholder="Choose events"
+          placeholder={t("eventPicker.chooseEvents")}
           disabled={disabled}
           options={options}
           values={selected}
@@ -50,7 +48,7 @@ export function EventPicker({
             }
             onClick={() => setSelected([...catalog])}
           >
-            Select all
+            {t("eventPicker.selectAll")}
           </Button>
           <Button
             size="sm"
@@ -58,7 +56,7 @@ export function EventPicker({
             disabled={disabled || !selected.length}
             onClick={() => setSelected([])}
           >
-            Clear
+            {t("eventPicker.clear")}
           </Button>
         </div>
       </div>

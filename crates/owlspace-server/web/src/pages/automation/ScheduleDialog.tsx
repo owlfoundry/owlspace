@@ -1,3 +1,5 @@
+import { codeLabel } from "../../i18n/labels";
+import { useLocale } from "../../i18n/provider";
 import { draftLocked } from "../../components/ui/draft-lock";
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
@@ -36,12 +38,11 @@ import {
   triggerApi,
   triggers,
   agentLabel,
-  time,
 } from "./model";
 import { TargetOrder } from "./TargetOrder";
 import { TimingPicker } from "./TimingPicker";
 import { TriggerFields } from "./TriggerDialog";
-import { scheduleTiming } from "./timing";
+import { scheduleTiming, schedulePreview } from "./timing";
 
 export function EditAutomation({
   scope,
@@ -56,6 +57,7 @@ export function EditAutomation({
   agents: Agent[];
   close: () => void;
 }) {
+  const { locale, t } = useLocale();
   const action = useAction();
   const withKey = useRequestKey();
   const draft = useRevisionDraft(latest);
@@ -67,6 +69,7 @@ export function EditAutomation({
   const [timing, setTiming] = useState<Schema<"ScheduleTiming">["kind"]>(
     priorSchedule?.timing.kind ?? "interval",
   );
+  const [timezone, setTimezone] = useState(priorSchedule?.timezone ?? "UTC");
   const [failureLimit, setFailureLimit] = useState(
     String(priorSchedule?.failure_limit ?? 3),
   );
@@ -89,7 +92,15 @@ export function EditAutomation({
     <Dialog
       open
       close={close}
-      title={`${entry ? "Edit" : "Create"} ${isSchedule ? "schedule" : "event trigger"}`}
+      title={t(
+        isSchedule
+          ? entry
+            ? "automation.editSchedule"
+            : "automation.createSchedule"
+          : entry
+            ? "automation.editTrigger"
+            : "automation.createTrigger",
+      )}
       dismissible={!action.pending}
     >
       <form
@@ -193,9 +204,13 @@ export function EditAutomation({
           disabled={action.pending}
         >
           <SettingsCard
-            title={isSchedule ? "Schedule details" : "Trigger details"}
+            title={
+              isSchedule
+                ? t("scheduleDialog.scheduleDetails")
+                : t("scheduleDialog.triggerDetails")
+            }
           >
-            <SettingRow label="Name">
+            <SettingRow label={t("common.name")}>
               <Input
                 name="name"
                 required
@@ -203,7 +218,7 @@ export function EditAutomation({
                 defaultValue={entry?.name ?? ""}
               />
             </SettingRow>
-            <SettingRow label="Board scope">
+            <SettingRow label={t("scheduleDialog.boardScope")}>
               <Combobox
                 value={board}
                 disabled={action.pending}
@@ -212,9 +227,11 @@ export function EditAutomation({
                   setToColumnId("");
                 }}
               >
-                <Option value="">Whole Workspace</Option>
+                <Option value="">{t("scheduleDialog.wholeWorkspace")}</Option>
                 {board && !readable(boards)?.some(({ id }) => id === board) && (
-                  <Option value={board}>Current Board</Option>
+                  <Option value={board}>
+                    {t("scheduleDialog.currentBoard")}
+                  </Option>
                 )}
                 {readable(boards)?.map((item) => (
                   <Option value={item.id} key={item.id}>
@@ -230,18 +247,22 @@ export function EditAutomation({
                   disabled={action.pending}
                   mode={timing}
                   setMode={setTiming}
+                  timezone={timezone.trim()}
                 />
-                <SettingRow label="Timezone">
+                <SettingRow label={t("scheduleDialog.timezone")}>
                   <Input
                     name="timezone"
                     required
-                    defaultValue={priorSchedule?.timezone ?? "UTC"}
+                    value={timezone}
+                    onChange={({ currentTarget }) =>
+                      setTimezone(currentTarget.value)
+                    }
                   />
                 </SettingRow>
-                <SettingRow label="Failure limit">
+                <SettingRow label={t("scheduleDialog.failureLimit")}>
                   <NumberStepper
                     name="failure"
-                    label="Failure limit"
+                    label={t("scheduleDialog.failureLimit")}
                     min={1}
                     required
                     value={failureLimit}
@@ -262,7 +283,13 @@ export function EditAutomation({
                 setToColumnId={setToColumnId}
               />
             )}
-            <SettingRow label={isSchedule ? "Prompt" : "Instructions"}>
+            <SettingRow
+              label={
+                isSchedule
+                  ? t("scheduleDialog.prompt")
+                  : t("cloud.instructions")
+              }
+            >
               <Textarea
                 name="instructions"
                 required
@@ -288,16 +315,16 @@ export function EditAutomation({
             refresh={refresh}
           >
             <dl className="collab-facts">
-              <dt>Name</dt>
+              <dt>{t("common.name")}</dt>
               <dd>{latest.name}</dd>
-              <dt>Board scope</dt>
+              <dt>{t("scheduleDialog.boardScope")}</dt>
               <dd>
                 {latest.board_id
                   ? (readable(boards)?.find(({ id }) => id === latest.board_id)
                       ?.name ?? latest.board_id)
-                  : "Whole Workspace"}
+                  : t("scheduleDialog.wholeWorkspace")}
               </dd>
-              <dt>Target order</dt>
+              <dt>{t("automationEntry.targetOrder")}</dt>
               <dd>
                 {latest.target_agent_ids
                   .map((id) => agentLabel(agents, id))
@@ -305,37 +332,32 @@ export function EditAutomation({
               </dd>
               {"timing" in latest ? (
                 <>
-                  <dt>Timing</dt>
+                  <dt>{t("scheduleDialog.timing")}</dt>
                   <dd>
-                    {latest.timing.kind === "cron"
-                      ? latest.timing.cron_expr
-                      : latest.timing.kind === "once"
-                        ? time(latest.timing.once_at)
-                        : `Every ${latest.timing.interval_seconds} seconds`}{" "}
-                    · {latest.timezone}
+                    {schedulePreview(latest.timing, latest.timezone, locale)}
                   </dd>
-                  <dt>Failure limit</dt>
+                  <dt>{t("scheduleDialog.failureLimit")}</dt>
                   <dd>{latest.failure_limit}</dd>
-                  <dt>Prompt</dt>
+                  <dt>{t("scheduleDialog.prompt")}</dt>
                   <dd>{latest.prompt}</dd>
                 </>
               ) : (
                 <>
-                  <dt>Event</dt>
-                  <dd>{latest.event_type}</dd>
+                  <dt>{t("scheduleDialog.event")}</dt>
+                  <dd>{codeLabel(t, latest.event_type)}</dd>
                   {latest.event_type === "card.moved" && (
                     <>
-                      <dt>Destination column</dt>
+                      <dt>{t("scheduleDialog.destinationColumn")}</dt>
                       <dd>
                         {latest.to_column_id
                           ? (destinations.find(
                               ({ id }) => id === latest.to_column_id,
                             )?.name ?? latest.to_column_id)
-                          : "Any column"}
+                          : t("boardToolbar.anyColumn")}
                       </dd>
                     </>
                   )}
-                  <dt>Instructions</dt>
+                  <dt>{t("cloud.instructions")}</dt>
                   <dd>{latest.instructions}</dd>
                 </>
               )}
@@ -350,10 +372,10 @@ export function EditAutomation({
             disabled={locked || !targetIds.length}
           >
             {entry
-              ? "Save changes"
+              ? t("common.save")
               : isSchedule
-                ? "Create schedule"
-                : "Create event trigger"}
+                ? t("automation.createSchedule")
+                : t("automation.createEventTrigger")}
           </Button>
         </FormActions>
       </form>

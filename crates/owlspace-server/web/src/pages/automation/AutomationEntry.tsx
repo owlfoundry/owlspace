@@ -1,6 +1,9 @@
+import { codeLabel } from "../../i18n/labels";
+import { useLocale } from "../../i18n/provider";
+import { schedulePreview } from "./timing";
 import { useState } from "react";
 import { api, required } from "../../api/session";
-import { titleCase, type Scope } from "../../api/workspace";
+import { type Scope } from "../../api/workspace";
 import { refreshWorkspace } from "../../api/ws";
 import { AgentBadge, Button, ErrorState, Pill } from "../../components/ui";
 import { useAction } from "../../components/ui/action";
@@ -13,7 +16,6 @@ import {
   type Change,
   scheduleApi,
   triggerApi,
-  time,
   agentLabel,
 } from "./model";
 import { EditAutomation } from "./ScheduleDialog";
@@ -32,6 +34,7 @@ export function Entry({
   agents: Agent[];
   writable: boolean;
 }) {
+  const { locale, t } = useLocale();
   const [dialog, setDialog] = useState<"edit" | "history" | "delete">();
   const action = useAction();
   const withKey = useRequestKey();
@@ -68,12 +71,8 @@ export function Entry({
   }
   const detail =
     "timing" in entry
-      ? entry.timing.kind === "cron"
-        ? `Cron · ${entry.timing.cron_expr} · ${entry.timezone}`
-        : entry.timing.kind === "once"
-          ? `Once · ${time(entry.timing.once_at)}`
-          : `Every ${entry.timing.interval_seconds} seconds`
-      : entry.event_type;
+      ? schedulePreview(entry.timing, entry.timezone, locale)
+      : codeLabel(t, entry.event_type);
   return (
     <li className="collab-item">
       <div className="row collab-wrap spread">
@@ -81,9 +80,12 @@ export function Entry({
           <strong>{entry.name}</strong>
           <span className="meta">{detail}</span>
         </div>
-        <Pill>{titleCase(entry.state)}</Pill>
+        <Pill>{codeLabel(t, entry.state)}</Pill>
       </div>
-      <ol className="automation-targets" aria-label="Target order">
+      <ol
+        className="automation-targets"
+        aria-label={t("automationEntry.targetOrder")}
+      >
         {entry.target_agent_ids.map((id) => {
           const name = agentLabel(agents, id);
           return (
@@ -101,10 +103,14 @@ export function Entry({
         })}
       </ol>
       <div className="row collab-wrap">
-        <Button onClick={() => setDialog("history")}>History</Button>
+        <Button onClick={() => setDialog("history")}>
+          {t("automationEntry.history")}
+        </Button>
         {writable && entry.state !== "deleted" && (
           <>
-            <Button onClick={() => setDialog("edit")}>Edit</Button>
+            <Button onClick={() => setDialog("edit")}>
+              {t("automationEntry.edit")}
+            </Button>
             {(entry.state === "active" || entry.state === "paused") && (
               <Button
                 disabled={action.pending}
@@ -118,11 +124,13 @@ export function Entry({
                   })
                 }
               >
-                {entry.state === "active" ? "Pause" : "Resume"}
+                {entry.state === "active"
+                  ? t("automationEntry.pause")
+                  : t("limits.resume")}
               </Button>
             )}
             <Button variant="quiet-danger" onClick={() => setDialog("delete")}>
-              Delete
+              {t("automationEntry.delete")}
             </Button>
           </>
         )}
@@ -150,14 +158,12 @@ export function Entry({
         <RevisionDelete
           revision={entry.revision}
           close={() => setDialog(undefined)}
-          title="Delete automation"
-          label="Delete automation"
+          title={t("automationEntry.deleteAutomation")}
+          label={t("automationEntry.deleteAutomation")}
           remove={(revision) => change("delete", revision)}
           refresh={refresh}
         >
-          <p>
-            Delete <strong>{entry.name}</strong> and stop future runs?
-          </p>
+          <p>{t("automation.deleteNamed", { name: entry.name })}</p>
         </RevisionDelete>
       )}
     </li>

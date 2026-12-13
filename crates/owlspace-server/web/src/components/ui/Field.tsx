@@ -1,3 +1,4 @@
+import { useLocale } from "../../i18n/provider";
 import {
   createContext,
   useContext,
@@ -123,10 +124,11 @@ export function NumberStepper({
   label: string;
 }) {
   const number = value === "" ? min : Number(value);
+  const { t } = useLocale();
   return (
     <div className="number-stepper">
       <Button
-        aria-label={`Decrease ${label}`}
+        aria-label={t("field.decrease", { label })}
         icon={<Icon name="minus" />}
         disabled={disabled || number <= min}
         onClick={() => onChange(String(Math.max(min, number - 1)))}
@@ -143,7 +145,7 @@ export function NumberStepper({
         onChange={({ currentTarget }) => onChange(currentTarget.value)}
       />
       <Button
-        aria-label={`Increase ${label}`}
+        aria-label={t("field.increase", { label })}
         icon={<Icon name="plus" />}
         disabled={disabled || (max !== undefined && number >= max)}
         onClick={() => onChange(String(number + 1))}

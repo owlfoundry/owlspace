@@ -1,6 +1,7 @@
+import { useLocale } from "../i18n/provider";
 import { useQuery } from "@tanstack/react-query";
-import { Link, useLocation, useNavigate } from "react-router";
-import { cardOptions } from "../api/boards";
+import { Link, Navigate, useLocation, useNavigate } from "react-router";
+import { boardsOptions, cardOptions } from "../api/boards";
 import { accessLost, readable } from "../api/workspace";
 import { ErrorState, Skeleton } from "../components/ui";
 import { workspacePath } from "../routes";
@@ -25,6 +26,7 @@ export function Boards({
   reference: string | undefined;
   account: string;
 }) {
+  const { t } = useLocale();
   const { org, workspace, tenancy } = props;
   const scope = { org: org.organization_id, workspace: workspace.workspace_id };
   const navigate = useNavigate();
@@ -33,6 +35,11 @@ export function Boards({
   const writable =
     !isReadOnly(org, workspace) && workspace.effective_role !== "viewer";
   const canManage = writable && canManageWorkspace(org, workspace);
+  const landing =
+    section === "boards" &&
+    !reference &&
+    new URLSearchParams(where.search).get("scope") !== "workspace";
+  const primary = useQuery({ ...boardsOptions(scope), enabled: landing });
   const cardQuery = useQuery({
     ...cardOptions(scope, reference ?? ""),
     enabled: section === "cards" && !!reference,
@@ -64,6 +71,16 @@ export function Boards({
   };
   const open = (id: string, boardReturn: ReturnContext) =>
     navigate(`${root}/cards/${id}`, { state: { boardReturn } });
+  const first = landing ? readable(primary)?.[0] : undefined;
+  if (
+    first &&
+    !(
+      where.state &&
+      typeof where.state === "object" &&
+      "boardDirectory" in where.state
+    )
+  )
+    return <Navigate replace to={`${root}/boards/${first.id}`} />;
   if (!boardId)
     return section === "boards" ? (
       new URLSearchParams(where.search).get("scope") === "workspace" ? (
@@ -80,9 +97,9 @@ export function Boards({
       )
     ) : (
       <div className="product-page">
-        <Link to={`${root}/boards`}>‹ Boards</Link>
+        <Link to={`${root}/boards`}>{t("boards.back")}</Link>
         {cardQuery.isPending ? (
-          <Skeleton label="Loading Card" />
+          <Skeleton label={t("boards.loadingCard")} />
         ) : (
           <ErrorState
             error={cardQuery.error}

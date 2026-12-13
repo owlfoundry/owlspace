@@ -1,6 +1,7 @@
+import { codeLabel } from "../../i18n/labels";
+import { useLocale } from "../../i18n/provider";
 import { useEffect, useState, type ReactNode } from "react";
 import { RevisionConflict } from "../../api/boards";
-import { titleCase } from "../../api/workspace";
 import { Button } from "./Button";
 import { ErrorState } from "./Surface";
 import { useAction } from "./action";
@@ -32,6 +33,7 @@ export function SettingsForm<Key extends string>({
     _locked: boolean,
   ) => ReactNode;
 }) {
+  const { t } = useLocale();
   type Edits = { fence: typeof fence; edits: Partial<Record<Key, string>> };
   const [draft, setDraft] = useState<Edits | null>(null);
   const [saved, setSaved] = useState<Edits | null>(null);
@@ -97,16 +99,16 @@ export function SettingsForm<Key extends string>({
         )}
         {conflict && (
           <div className="product-conflict" role="status">
-            <p>Settings changed on the server. Your edits are still here.</p>
+            <p>{t("settingsForm.settingsChangedOnTheServerYourEdits")}</p>
             {waitingForCurrent ? (
-              <p>Reload to confirm the latest server values before retrying.</p>
+              <p>{t("settingsForm.reloadToConfirmTheLatestServerValues")}</p>
             ) : (
               <p>
-                Current server values:{" "}
+                {t("settingsForm.currentServerValues")}{" "}
                 {Object.entries(fields)
                   .map(
                     ([key, value]) =>
-                      `${titleCase(key)}: ${value === "" ? "—" : String(value)}`,
+                      `${codeLabel(t, key)}: ${value === "" ? "—" : String(value)}`,
                   )
                   .join(" · ")}
               </p>
@@ -120,7 +122,7 @@ export function SettingsForm<Key extends string>({
                   })
                 }
               >
-                Reload / Compare
+                {t("settingsForm.reloadCompare")}
               </Button>
               <Button
                 type="button"
@@ -134,7 +136,7 @@ export function SettingsForm<Key extends string>({
                     submit();
                 }}
               >
-                Retry changes
+                {t("settingsForm.retryChanges")}
               </Button>
               <Button
                 type="button"
@@ -143,7 +145,7 @@ export function SettingsForm<Key extends string>({
                   setRejectedFence(undefined);
                 }}
               >
-                Discard edits
+                {t("settingsForm.discardEdits")}
               </Button>
             </div>
           </div>
@@ -151,7 +153,7 @@ export function SettingsForm<Key extends string>({
       </fieldset>
       {awaitingRefresh && !action.pending && (
         <div className="product-conflict" role="status">
-          <p>Changes were saved. Refresh to confirm the latest settings.</p>
+          <p>{t("settingsForm.changesWereSavedRefreshToConfirmThe")}</p>
           <Button
             onClick={() =>
               void action.run(async () => {
@@ -159,7 +161,7 @@ export function SettingsForm<Key extends string>({
               })
             }
           >
-            Refresh settings
+            {t("settingsForm.refreshSettings")}
           </Button>
         </div>
       )}

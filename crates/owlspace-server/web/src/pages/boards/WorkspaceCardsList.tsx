@@ -1,8 +1,10 @@
+import { codeLabel, priorityLabels } from "../../i18n/labels";
+import { useLocale } from "../../i18n/provider";
 import { useQuery } from "@tanstack/react-query";
 import { useLayoutEffect, useRef, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router";
 import { boardsOptions, cardsOptions } from "../../api/boards";
-import { readable, titleCase, type Scope } from "../../api/workspace";
+import { readable, type Scope } from "../../api/workspace";
 import {
   Button,
   Dialog,
@@ -34,6 +36,7 @@ export function WorkspaceCards({
   canManage: boolean;
   open: (_id: string, _context: ReturnContext) => void;
 }) {
+  const { t } = useLocale();
   const where = useLocation();
   const navigate = useNavigate();
   const [manage, setManage] = useState(false);
@@ -71,14 +74,14 @@ export function WorkspaceCards({
   return (
     <div className="product-page workspace-cards-page">
       <WorkspaceHeading
-        title="All workspace cards"
-        detail={`Browse Cards across the Boards in ${props.workspace.name}.`}
+        title={t("boardList.allWorkspaceCards")}
+        detail={t("board.browseAllIn", { name: props.workspace.name })}
       >
         {boards.length > 0 && (
           <Combobox
-            aria-label="Go to Board"
+            aria-label={t("workspaceCardsList.goToBoard")}
             value=""
-            placeholder="Go to Board…"
+            placeholder={t("workspaceCardsList.goToBoard2")}
             options={boards.map((board) => ({
               value: board.id,
               label: board.name,
@@ -106,7 +109,7 @@ export function WorkspaceCards({
         !views.views.error &&
         !views.effective.error) ||
         (cards?.length === 0 && allCards.isPending)) && (
-        <Skeleton label="Loading Workspace Cards" />
+        <Skeleton label={t("workspaceCardsList.loadingWorkspaceCards")} />
       )}
       {cards?.length === 0 &&
         !allCards.isPending &&
@@ -115,28 +118,33 @@ export function WorkspaceCards({
         local ||
         view ? (
           <EmptyState
-            title="No cards match current filter"
-            detail="Clear the filters to see all active Cards in this Workspace."
+            title={t("board.noMatching")}
+            detail={t("workspaceCardsList.clearTheFiltersToSeeAllActive")}
           >
-            <Button onClick={() => changeView("all")}>Clear filters</Button>
+            <Button onClick={() => changeView("all")}>
+              {t("common.clearFilters")}
+            </Button>
           </EmptyState>
         ) : (
           <EmptyState
-            title="No Cards yet"
-            detail="Create a Card in any Board to see it here."
+            title={t("workspaceCardsList.noCardsYet")}
+            detail={t("workspaceCardsList.createACardInAnyBoardTo")}
           >
-            <Link to={base}>Browse Boards</Link>
+            <Link to={base}>{t("workspaceCardsList.browseBoards")}</Link>
           </EmptyState>
         ))}
       {!!cards?.length && (
-        <ul className="workspace-card-rows" aria-label="Workspace Cards">
+        <ul
+          className="workspace-card-rows"
+          aria-label={t("workspaceCardsList.workspaceCards")}
+        >
           {cards.map((entry) => {
             const board = boards.find(({ id }) => id === entry.board_id);
             return (
               <li key={entry.id}>
                 <span
                   className="workspace-card-status"
-                  aria-label={titleCase(entry.category)}
+                  aria-label={codeLabel(t, entry.category)}
                 >
                   <StatusIcon kind={entry.category} />
                 </span>
@@ -175,7 +183,9 @@ export function WorkspaceCards({
                   </Link>
                 )}
                 <span className="workspace-card-priority">
-                  {entry.priority === "none" ? "—" : titleCase(entry.priority)}
+                  {entry.priority === "none"
+                    ? "—"
+                    : t(priorityLabels[entry.priority])}
                 </span>
               </li>
             );
@@ -185,7 +195,7 @@ export function WorkspaceCards({
       <Dialog
         open={manage}
         close={() => setManage(false)}
-        title="Manage Saved Views"
+        title={t("board.views")}
       >
         {manage && (
           <SavedViewManager

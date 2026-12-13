@@ -1,3 +1,4 @@
+import { useLocale } from "../i18n/provider";
 import { SegmentedControl } from "../components/ui";
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
@@ -17,6 +18,7 @@ import { Registration } from "./webhooks/Registration";
 import { RegistrationForm } from "./webhooks/WebhookDialog";
 
 export function Webhooks({ org, workspace }: WorkspaceProps) {
+  const { t } = useLocale();
   const scope = { org: org.organization_id, workspace: workspace.workspace_id };
   const orgAdmin = isOrgAdmin(org);
   const workspaceAdmin = workspace.effective_role === "admin";
@@ -43,31 +45,33 @@ export function Webhooks({ org, workspace }: WorkspaceProps) {
   const result = readable(hooks);
   return (
     <div className="collab-surface">
-      <WorkspaceHeading
-        title="Outbound webhooks"
-        detail="Send selected Card events to a verified HTTPS receiver."
-      >
+      <WorkspaceHeading title={t("webhooks.outboundWebhooks")}>
         {writable && result && (
           <Button variant="primary" onClick={() => setCreate(true)}>
-            Create webhook
+            {t("webhooks.createWebhook")}
           </Button>
         )}
       </WorkspaceHeading>
       {!canDelete ? (
         <EmptyState
-          title="Admin access required"
-          detail="Workspace and Organization administrators manage webhook subscriptions."
+          title={t("webhooks.adminAccessRequired")}
+          detail={t(
+            "webhooks.workspaceAndOrganizationAdministratorsManageWebhookSubscriptions",
+          )}
         />
       ) : (
         <>
           {orgAdmin && workspaceAdmin && (
             <div className="collab-tabs">
               <SegmentedControl
-                label="Webhook scope"
+                label={t("webhooks.webhookScope")}
                 value={defaults ? "organization" : "workspace"}
                 options={[
-                  { value: "workspace", label: "Workspace" },
-                  { value: "organization", label: "Organization defaults" },
+                  { value: "workspace", label: t("workspace") },
+                  {
+                    value: "organization",
+                    label: t("webhooks.organizationDefaults"),
+                  },
                 ]}
                 onChange={(next) =>
                   setSearch(
@@ -82,12 +86,12 @@ export function Webhooks({ org, workspace }: WorkspaceProps) {
           )}
           <p className="muted">
             {defaults
-              ? `Default subscriptions for ${org.name}. Workspaces can opt out of inheritance.`
-              : `Additional subscriptions for ${workspace.name}.`}
+              ? t("webhook.orgDetail", { name: org.name })
+              : t("webhook.workspaceDetail", { name: workspace.name })}
           </p>
           <ErrorState error={hooks.error} />
           {hooks.isPending && (
-            <Skeleton label="Loading webhook registrations" />
+            <Skeleton label={t("webhooks.loadingWebhookRegistrations")} />
           )}
           {result &&
             (result.webhooks.length ? (
@@ -106,8 +110,8 @@ export function Webhooks({ org, workspace }: WorkspaceProps) {
               </ul>
             ) : (
               <EmptyState
-                title="No webhooks registered"
-                detail="Choose a destination and the events it should receive."
+                title={t("webhooks.noWebhooksRegistered")}
+                detail={t("webhooks.chooseADestinationAndTheEventsIt")}
               />
             ))}
           {create && result && (

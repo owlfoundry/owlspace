@@ -1,3 +1,6 @@
+import { ValidationError } from "../../i18n/validation-error.ts";
+import { formatDate } from "../../i18n/locale";
+import { useLocale } from "../../i18n/provider";
 import {
   useLayoutEffect,
   useRef,
@@ -52,8 +55,7 @@ export function authorizedData<T>(result: {
   error?: unknown;
 }): T {
   const data = authorized(result);
-  if (data === undefined)
-    throw new Error("The server returned an empty response.");
+  if (data === undefined) throw new ValidationError("validation.emptyResponse");
   return data;
 }
 
@@ -74,6 +76,7 @@ export function VerifiedForm({
   disabled?: boolean;
   alternative?: (_pending: boolean) => ReactNode;
 }) {
+  const { t } = useLocale();
   const action = useAction();
   const mounted = useRef(false);
   useLayoutEffect(() => {
@@ -101,8 +104,7 @@ export function VerifiedForm({
           );
           data.delete("step_up_password");
           if (!mounted.current) return;
-          if (response.status === 401)
-            throw new Error("That password is incorrect. Try again.");
+          if (response.status === 401) throw new Error(t("auth.wrongPassword"));
           authorized({ response });
         }
         await onSubmit(data);
@@ -121,14 +123,16 @@ export function VerifiedForm({
       variant="primary"
       disabled={action.pending || disabled}
     >
-      {action.pending ? "Working…" : label}
+      {action.pending
+        ? t(needsPassword ? "auth.verifying" : "auth.saving")
+        : label}
     </Button>
   );
   return (
     <form className="stack" onSubmit={submit}>
       {typeof children === "function" ? children(action.pending) : children}
       {needsPassword && (
-        <Field label="Confirm your password">
+        <Field label={t("auth.confirm")}>
           <Input
             name="step_up_password"
             type="password"
@@ -139,7 +143,7 @@ export function VerifiedForm({
       )}
       {action.error instanceof PasswordNeeded ? (
         <p className="muted" role="status">
-          Confirm your password to continue.
+          {t("auth.confirmContinue")}
         </p>
       ) : (
         <ErrorState error={action.error} />
@@ -170,24 +174,25 @@ export function SecretReveal({
   reveal: Reveal;
   close: () => void;
 }) {
+  const { t } = useLocale();
   return (
     <Dialog title={reveal.label} open close={close}>
-      <p className="callout">Copy this secret now. It won’t be shown again.</p>
-      <div className="stack" aria-label="One-time secret">
+      <p className="callout">{t("secrets.copyNow")}</p>
+      <div className="stack" aria-label={t("secrets.oneTime")}>
         <CodeBlock code={reveal.value} />
       </div>
       {reveal.setupId && (
         <p className="muted">
-          Setup ID <code dir="ltr">{reveal.setupId}</code>
+          {t("secrets.setupId")} <code dir="ltr">{reveal.setupId}</code>
         </p>
       )}
       {reveal.command && (
-        <div className="stack" aria-label="Terminal command">
+        <div className="stack" aria-label={t("secrets.command")}>
           <CodeBlock code={reveal.command} prompt />
           {reveal.detail && <p className="muted">{reveal.detail}</p>}
         </div>
       )}
-      <Button onClick={close}>Done</Button>
+      <Button onClick={close}>{t("common.done")}</Button>
     </Dialog>
   );
 }
@@ -205,6 +210,7 @@ export function ConfirmAction({
   close: () => void;
   perform: () => Promise<void>;
 }) {
+  const { t } = useLocale();
   const action = useAction();
   return (
     <Dialog
@@ -218,7 +224,7 @@ export function ConfirmAction({
       <ErrorState error={action.error} />
       <div className="row operation-actions">
         <Button disabled={action.pending} onClick={close}>
-          Cancel
+          {t("common.cancel")}
         </Button>
         <Button
           variant="danger"
@@ -230,7 +236,7 @@ export function ConfirmAction({
             })
           }
         >
-          {action.pending ? "Working…" : label}
+          {action.pending ? t("auth.saving") : label}
         </Button>
       </div>
     </Dialog>
@@ -260,9 +266,10 @@ export function ScopeFields({
   selected: ScopeSelection;
   update: (_next: ScopeSelection) => void;
 }) {
+  const { t } = useLocale();
   return (
     <fieldset className="scope-choices">
-      <legend>Workspace access</legend>
+      <legend>{t("oauth.workspaceAccess")}</legend>
       {choices.length ? (
         choices.map(({ id, name, canWrite }) => (
           <div className="scope-choice" key={id}>
@@ -280,7 +287,7 @@ export function ScopeFields({
             </label>
             {canWrite && selected[id] ? (
               <Select
-                aria-label={`Access for ${name}`}
+                aria-label={t("oauth.accessNamed", { name })}
                 value={selected[id]}
                 onValueChange={(nextValue) =>
                   update({
@@ -289,18 +296,18 @@ export function ScopeFields({
                   })
                 }
               >
-                <Option value="read">Read</Option>
-                <Option value="write">Read and write</Option>
+                <Option value="read">{t("oauth.read")}</Option>
+                <Option value="write">{t("oauth.write")}</Option>
               </Select>
             ) : (
               <span className="muted">
-                {canWrite ? "Read or write" : "Read only"}
+                {canWrite ? t("operations.readOrWrite") : t("common.readOnly")}
               </span>
             )}
           </div>
         ))
       ) : (
-        <p className="muted">No Workspaces are available.</p>
+        <p className="muted">{t("oauth.noWorkspaces")}</p>
       )}
     </fieldset>
   );
@@ -313,9 +320,10 @@ export function Time({
   value?: string | null | undefined;
   fallback?: string;
 }) {
+  const { locale } = useLocale();
   return value ? (
     <time dateTime={value} title={value}>
-      {new Date(value).toLocaleString(undefined, {
+      {formatDate(locale, value, {
         dateStyle: "medium",
         timeStyle: "short",
       })}

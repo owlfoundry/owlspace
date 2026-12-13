@@ -1,3 +1,4 @@
+import { useLocale } from "../i18n/provider";
 import { useState } from "react";
 import { useSearchParams } from "react-router";
 import { Button, SegmentedControl } from "../components/ui";
@@ -13,6 +14,7 @@ export function Files({
   tenancy,
   account,
 }: WorkspaceProps & { account: string }) {
+  const { t } = useLocale();
   const scope = { org: org.organization_id, workspace: workspace.workspace_id };
   const writable =
     !isReadOnly(org, workspace) && workspace.effective_role !== "viewer";
@@ -21,23 +23,20 @@ export function Files({
   const [upload, setUpload] = useState(false);
   return (
     <div className="collab-surface">
-      <WorkspaceHeading
-        title="Files"
-        detail="Versioned Workspace files and temporary discussion attachments."
-      >
+      <WorkspaceHeading title={t("nav.files")}>
         {!chat && writable && (
           <Button variant="primary" onClick={() => setUpload(true)}>
-            Upload file
+            {t("files.upload")}
           </Button>
         )}
       </WorkspaceHeading>
       <div className="collab-tabs">
         <SegmentedControl
-          label="File type"
+          label={t("files.type")}
           value={chat ? "chat" : "space"}
           options={[
-            { value: "space", label: "Space Files" },
-            { value: "chat", label: "Chat Files" },
+            { value: "space", label: t("files.space") },
+            { value: "chat", label: t("files.chat") },
           ]}
           onChange={(next) =>
             setParams(next === "chat" ? { show: "chat" } : {})

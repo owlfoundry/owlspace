@@ -1,3 +1,7 @@
+import { workspaceCapabilities } from "../api/capabilities";
+import { useLocale } from "../i18n/provider";
+import { SettingsNav } from "./SettingsNav";
+import { visibleSettings } from "./settings";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useState, type ReactNode } from "react";
 import { useLocation, useNavigate } from "react-router";
@@ -14,15 +18,14 @@ import { signOut } from "../pages/Auth";
 import {
   CreateWorkspace,
   canManageWorkspace,
-  isOrgAdmin,
   isReadOnly,
   type WorkspaceProps,
 } from "../pages/Workspace";
-import { workspacePath, type Section } from "../routes";
+import { settingsPath, workspacePath, type Section } from "../routes";
 import { Sidebar, discussionIdentity } from "./Sidebar";
 import { WorkspaceSwitcher } from "./WorkspaceSwitcher";
 import { commandPaletteShortcut } from "./keyboard";
-import { TopBar } from "./TopBar";
+import { TopBar, sectionLabels } from "./TopBar";
 import { navigation, Icon } from "./navigation";
 
 function sameOriginPath(href: string | null | undefined) {
@@ -35,6 +38,7 @@ function sameOriginPath(href: string | null | undefined) {
 }
 
 function Notices({ notices }: { notices: Schema<"DeploymentNotice">[] }) {
+  const { t } = useLocale();
   const [hidden, setHidden] = useState(
     () =>
       new Set(
@@ -61,12 +65,13 @@ function Notices({ notices }: { notices: Schema<"DeploymentNotice">[] }) {
           return (
             <aside className="notice row spread" key={notice.notice_id}>
               <div>
-                {notice.message} {href && <a href={href}>Learn more</a>}
+                {notice.message}{" "}
+                {href && <a href={href}>{t("common.learnMore")}</a>}
               </div>
               {notice.dismissible && (
                 <Button
                   variant="quiet"
-                  aria-label="Dismiss notice"
+                  aria-label={t("common.dismissNotice")}
                   onClick={() => {
                     try {
                       localStorage.setItem(
@@ -106,6 +111,9 @@ export function AppShell({
   children: ReactNode;
 }) {
   const navigate = useNavigate();
+  const { t } = useLocale();
+  const authority = workspaceCapabilities(org, workspace);
+  const settings = section === "settings";
   const where = useLocation();
   const [collapsed, setCollapsed] = useState(false);
   const [drawer, setDrawer] = useState(false);
@@ -123,7 +131,7 @@ export function AppShell({
   const discussions = readable(useQuery(channelsOptions(scope))) ?? [];
   const people = usePeople(scope);
   const readOnly = isReadOnly(org, workspace);
-  const workspaceWrite = !readOnly && workspace.effective_role !== "viewer";
+  const workspaceWrite = authority.workspaceWrite;
   const policy = readable(
     useQuery({ ...channelPolicyOptions(scope), enabled: workspaceWrite }),
   );
@@ -134,7 +142,7 @@ export function AppShell({
       policy?.private === "members_and_admins");
   const quickCards = useQuery({ ...cardsOptions(scope), enabled: palette });
   const logout = useAction();
-  const allowCreate = isOrgAdmin(org) && !org.suspended;
+  const allowCreate = authority.organizationWrite;
   const surfaceLinks = capabilities.surfaces.flatMap((surface) => {
     const href = sameOriginPath(surface.href);
     return href ? [{ ...surface, href }] : [];
@@ -162,32 +170,36 @@ export function AppShell({
     window.addEventListener("keydown", keydown);
     return () => window.removeEventListener("keydown", keydown);
   }, []);
-  const availableNavigation = navigation.filter(
-    ({ section }) =>
-      section !== "webhooks" ||
-      workspace.effective_role === "admin" ||
-      isOrgAdmin(org),
+  const availableNavigation = navigation.filter(({ section }) =>
+    ["boards", "inbox", "channels", "dms", "files", "settings"].includes(
+      section,
+    ),
   );
   const commands: Command[] = [
-    ...availableNavigation.map(({ section, label }) => ({
-      label,
-      scope: section === "account" ? "Account" : "Workspace",
-      run: () => open(workspacePath(tenancy, org, workspace, section)),
+    ...availableNavigation.map(({ section }) => ({
+      label: t(sectionLabels[section]),
+      scope: t("workspace"),
+      run: () =>
+        open(
+          section === "settings"
+            ? settingsPath(tenancy, org, workspace)
+            : workspacePath(tenancy, org, workspace, section),
+        ),
     })),
-    {
-      label: "Credentials",
-      scope: "Account",
-      run: () => open(workspacePath(tenancy, org, workspace, "credentials")),
-    },
+    ...visibleSettings(authority).map((item) => ({
+      label: t(item.key),
+      scope: t(item.group),
+      run: () => open(settingsPath(tenancy, org, workspace, item.page)),
+    })),
     ...boards.map((board) => ({
       label: board.name,
-      scope: "Boards",
+      scope: t("nav.boards"),
       run: () =>
         open(`${workspacePath(tenancy, org, workspace, "boards")}/${board.id}`),
     })),
     ...(readable(quickCards) ?? []).map((card) => ({
       label: `#${card.card_number} ${card.title}`,
-      scope: "Cards",
+      scope: t("boardSettings.cards"),
       run: () =>
         open(`${workspacePath(tenancy, org, workspace, "cards")}/${card.id}`),
     })),
@@ -208,7 +220,7 @@ export function AppShell({
     section === "boards"
       ? !reference &&
         new URLSearchParams(where.search).get("scope") === "workspace"
-        ? "All cards"
+        ? t("nav.allCards")
         : boards.find((item) => item.id === reference)?.name
       : section === "channels" || section === "dms"
         ? (() => {
@@ -222,6 +234,7 @@ export function AppShell({
               channel,
               session.account_id,
               people,
+              t,
             );
             return section === "channels" ? `#${name}` : name;
           })()
@@ -245,7 +258,6 @@ export function AppShell({
       canCreateChannel={canCreateChannel}
       canOpenDm={!readOnly}
       allowed={new Set(availableNavigation.map((item) => item.section))}
-      surfaceLinks={surfaceLinks}
       close={() => setDrawer(false)}
       onSearch={search}
       onSignOut={() => void logout.run(signOut)}
@@ -271,7 +283,11 @@ export function AppShell({
             variant="quiet"
             size="sm"
             className="collapse"
-            aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
+            aria-label={
+              collapsed
+                ? t("appShell.expandSidebar")
+                : t("appShell.collapseSidebar")
+            }
             onClick={() => setCollapsed(!collapsed)}
           >
             <Icon path="M3 3h12v12H3z M7 3v12" />
@@ -283,9 +299,21 @@ export function AppShell({
   return (
     <div className={`shell${collapsed ? " shell--collapsed" : ""}`}>
       <a className="skip-link" href="#workspace-content">
-        Skip to content
+        {t("nav.skip")}
       </a>
-      <aside className="sidebar ui-sidebar">{menu()}</aside>
+      <aside className="sidebar ui-sidebar">
+        {settings ? (
+          <SettingsNav
+            org={org}
+            workspace={workspace}
+            tenancy={tenancy}
+            page={reference}
+            close={() => setDrawer(false)}
+          />
+        ) : (
+          menu()
+        )}
+      </aside>
       <div className="shell-main">
         <TopBar
           section={section}
@@ -305,8 +333,8 @@ export function AppShell({
           {isReadOnly(org, workspace) && (
             <aside className="notice">
               {org.suspended
-                ? "Organization suspended. Workspace data is read-only."
-                : "Workspace archived. Data is read-only."}
+                ? t("appShell.organizationSuspendedWorkspaceDataIsReadOnly")
+                : t("appShell.workspaceArchivedDataIsReadOnly")}
             </aside>
           )}
           {children}
@@ -315,10 +343,22 @@ export function AppShell({
       <Dialog
         open={drawer}
         close={() => setDrawer(false)}
-        title="Navigation"
+        title={t("nav.title")}
         kind="navigation"
       >
-        <div className="mobile-sidebar">{menu(true)}</div>
+        <div className="mobile-sidebar">
+          {settings ? (
+            <SettingsNav
+              org={org}
+              workspace={workspace}
+              tenancy={tenancy}
+              page={reference}
+              close={() => setDrawer(false)}
+            />
+          ) : (
+            menu(true)
+          )}
+        </div>
       </Dialog>
       <CommandPalette
         open={palette}

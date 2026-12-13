@@ -1,3 +1,6 @@
+import { formatDate } from "../../i18n/locale";
+import { useLocale } from "../../i18n/provider";
+import { RefreshCue, SurfaceSkeleton } from "../../components/ui/Loading";
 import { useInfiniteQuery } from "@tanstack/react-query";
 import { useRef, useState } from "react";
 import { useSearchParams } from "react-router";
@@ -32,7 +35,6 @@ import {
   EmptyState,
   ErrorState,
   Pill,
-  Skeleton,
 } from "../../components/ui";
 import { useAction } from "../../components/ui/action";
 import { MessageRow } from "./Message";
@@ -62,6 +64,7 @@ function Compose({
   canWrite: boolean;
   onError: (_error: unknown) => void;
 }) {
+  const { t } = useLocale();
   const [draft, setDraft] = useState("");
   const [mentions, setMentions] = useState<Mention[]>([]);
   const [uncertain, setUncertain] = useState(false);
@@ -150,31 +153,35 @@ function Compose({
   const locked = action.pending || uncertain;
   return (
     <Composer
-      label="Message"
+      label={t("chat.message")}
       textarea={{
         ref: textarea,
         value: draft,
         maxLength: 16384,
         disabled: locked,
-        placeholder: "Write a message…",
+        placeholder: t("timeline.writeAMessage"),
         onChange: ({ currentTarget }) => setDraft(currentTarget.value),
       }}
       onSubmit={send}
       submit={
-        action.pending ? "Sending…" : uncertain ? "Retry send" : "Send message"
+        action.pending
+          ? t("chat.sending")
+          : uncertain
+            ? t("chat.retrySend")
+            : t("chat.send")
       }
       submitDisabled={!file && !draft.trim()}
       busy={action.pending}
       attachments={
         mentions.length > 0 && (
-          <div className="picker-chips" aria-label="Selected mentions">
+          <div className="picker-chips" aria-label={t("chat.mentions")}>
             {mentions.map((mention) => (
               <button
                 className="picker-chip"
                 key={`${mention.kind}:${mention.id}`}
                 type="button"
                 disabled={locked}
-                aria-label={`Remove mention of ${mention.label}`}
+                aria-label={t("chat.removeMention", { name: mention.label })}
                 onClick={() =>
                   setMentions((items) =>
                     items.filter(({ id }) => id !== mention.id),
@@ -244,8 +251,7 @@ function Compose({
       <ErrorState error={action.error} />
       {uncertain && (
         <p className="muted" role="status">
-          Delivery is unconfirmed. Retry this message without creating a second
-          submission.
+          {t("timeline.deliveryIsUnconfirmedRetryThisMessageWithout")}
         </p>
       )}
     </Composer>
@@ -265,6 +271,7 @@ function AgentActivity({
   canRetry: boolean;
   onError: (_error: unknown) => void;
 }) {
+  const { t } = useLocale();
   const action = useAction();
   const request = useRef<string | undefined>(undefined);
   const name =
@@ -275,7 +282,11 @@ function AgentActivity({
       <div className="row collab-wrap spread">
         <div className="row collab-wrap">
           <strong>{name}</strong>
-          <Pill>{activity.status === "thinking" ? "Thinking" : "Failed"}</Pill>
+          <Pill>
+            {activity.status === "thinking"
+              ? t("timeline.thinking")
+              : t("timeline.failed")}
+          </Pill>
           {activity.status === "failed" && activity.reason && (
             <span>{activity.reason.replaceAll("_", " ")}</span>
           )}
@@ -308,7 +319,7 @@ function AgentActivity({
               })
             }
           >
-            {action.pending ? "Retrying…" : "Retry"}
+            {action.pending ? t("timeline.retrying") : t("timeline.retry")}
           </Button>
         )}
       </div>
@@ -344,6 +355,7 @@ export function Timeline({
   cardLink: (_id: string) => string;
   onError: (_error: unknown) => void;
 }) {
+  const { locale, t } = useLocale();
   const [settings, setSettings] = useState(false);
   const [newContext, setNewContext] = useState(false);
   const action = useAction();
@@ -393,8 +405,8 @@ export function Timeline({
   if (accessLost(history.error))
     return (
       <EmptyState
-        title="Discussion unavailable"
-        detail="The current account no longer has access to this discussion."
+        title={t("chat.unavailable")}
+        detail={t("timeline.theCurrentAccountNoLongerHasAccess")}
       />
     );
   return (
@@ -405,11 +417,15 @@ export function Timeline({
             <h1>{title}</h1>
             <span className="meta">
               {channel.kind === "dm"
-                ? "Agent DM"
+                ? t("chat.agentDm")
                 : channel.kind === "human_dm"
-                  ? "Human DM"
-                  : `${channel.kind === "private" ? "Private" : "Public"} Channel`}
-              {channel.archived_at && " · Archived"}
+                  ? t("chat.humanDm")
+                  : t(
+                      channel.kind === "private"
+                        ? "chat.privateChannel"
+                        : "chat.publicChannel",
+                    )}
+              {channel.archived_at && t("common.archivedSuffix")}
             </span>
             {channel.topic && <p>{channel.topic}</p>}
           </div>
@@ -429,17 +445,17 @@ export function Timeline({
                   })
                 }
               >
-                Mark visible messages read
+                {t("chat.markRead")}
               </Button>
             )}
             {manager && (
               <Button size="sm" onClick={() => setSettings(true)}>
-                Channel settings
+                {t("chat.settings")}
               </Button>
             )}
             {(manager || (channel.kind === "dm" && canSend)) && (
               <Button size="sm" onClick={() => setNewContext(true)}>
-                New context
+                {t("chat.resetContext")}
               </Button>
             )}
           </div>
@@ -447,7 +463,7 @@ export function Timeline({
         {channel.kind === "dm" && canSend && (
           <ProjectPicker
             scope={path}
-            label="Agent DM project"
+            label={t("timeline.agentDmProject")}
             selection={channel.project_id ?? null}
             canSelect
             canManageProjects={canWrite}
@@ -483,20 +499,22 @@ export function Timeline({
         )}
         <ErrorState error={action.error ?? history.error} />
       </header>
-      {history.isPending && <Skeleton label="Loading messages" />}
-      {!history.isPending && !entries.length && (
-        <EmptyState
-          title="No messages yet"
-          detail="Messages and context resets appear together in this timeline."
-        />
+      {history.isPending && <SurfaceSkeleton kind="timeline" />}
+      {history.isSuccess && !entries.length && (
+        <EmptyState title={t("chat.noMessages")} detail="" />
       )}
+      <RefreshCue
+        active={
+          !!entries.length && history.isFetching && !history.isFetchingNextPage
+        }
+      />
       <ol className="discussion-messages">
         {entries.map((entry) =>
           entry.entry_kind === "context_divider" ? (
             <li key={entry.id} className="discussion-context">
-              <span>New context</span>
+              <span>{t("chat.resetContext")}</span>
               <time className="meta" dateTime={entry.created_at}>
-                {new Date(entry.created_at).toLocaleString(undefined, {
+                {formatDate(locale, entry.created_at, {
                   dateStyle: "medium",
                   timeStyle: "short",
                 })}
@@ -526,11 +544,11 @@ export function Timeline({
           disabled={history.isFetchingNextPage}
           onClick={() => void history.fetchNextPage()}
         >
-          Load next messages
+          {t("chat.moreMessages")}
         </Button>
       )}
       {channel.agent_activities.length > 0 && (
-        <ul className="collab-list" aria-label="Agent activity">
+        <ul className="collab-list" aria-label={t("chat.agentActivity")}>
           {channel.agent_activities.map((activity) => (
             <AgentActivity
               key={activity.delivery_id}
@@ -553,10 +571,7 @@ export function Timeline({
           onError={onError}
         />
       ) : (
-        <aside className="notice">
-          This discussion is read-only for your account. History remains
-          available.
-        </aside>
+        <aside className="notice">{t("chat.readOnly")}</aside>
       )}
       {settings && manager && (
         <ChannelSettings
@@ -571,13 +586,10 @@ export function Timeline({
       <Dialog
         open={newContext}
         close={() => setNewContext(false)}
-        title="Start new context"
+        title={t("chat.resetContext")}
         dismissible={!action.pending}
       >
-        <p>
-          Start a new Agent context. Existing messages stay visible above the
-          divider.
-        </p>
+        <p>{t("chat.resetWarning")}</p>
         <ErrorState error={action.error} />
         <Button
           disabled={action.pending}
@@ -594,7 +606,7 @@ export function Timeline({
             })
           }
         >
-          Start new context
+          {t("chat.resetContext")}
         </Button>
       </Dialog>
     </section>

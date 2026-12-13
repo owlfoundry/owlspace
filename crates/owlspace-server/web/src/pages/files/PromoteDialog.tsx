@@ -1,3 +1,4 @@
+import { useLocale } from "../../i18n/provider";
 import { useState } from "react";
 import { attachmentApi } from "../../api/attachments";
 import { fileRevision } from "../../api/files";
@@ -22,6 +23,7 @@ export function Promotion({
   close: () => void;
   privateSource: boolean;
 }) {
+  const { t } = useLocale();
   const action = useAction();
   const [path, setPath] = useState("");
   const [target, setTarget] = useState<{
@@ -33,7 +35,7 @@ export function Promotion({
     <Dialog
       open
       close={close}
-      title="Promote to Space Files"
+      title={t("files.promote")}
       dismissible={!action.pending}
     >
       <form
@@ -64,10 +66,10 @@ export function Promotion({
         }}
       >
         <p>
-          Destination Workspace: <strong>{workspace}</strong>
+          {t("promoteDialog.destinationWorkspace")} <strong>{workspace}</strong>
         </p>
         {!target ? (
-          <Field label="Destination path">
+          <Field label={t("promoteDialog.destinationPath")}>
             <Input
               required
               value={path}
@@ -76,14 +78,14 @@ export function Promotion({
           </Field>
         ) : (
           <p>
-            Destination path: <code>{target.path}</code>
-            {target.expected_revision > 0 && " · Publishes a new version"}
+            {t("promoteDialog.destinationPath2")} <code>{target.path}</code>
+            {target.expected_revision > 0 &&
+              t("promoteDialog.publishesANewVersion")}
           </p>
         )}
         <aside className="notice">
-          A Space File is visible to anyone with file access in {workspace}.{" "}
-          {privateSource &&
-            "This can include people who cannot read the private discussion or DM."}
+          {t("files.promoteVisibility", { workspace })}
+          {privateSource && t("files.privatePromotion")}
         </aside>
         <ErrorState error={action.error} />
         <div className="row">
@@ -92,11 +94,13 @@ export function Promotion({
               disabled={action.pending}
               onClick={() => setTarget(undefined)}
             >
-              Edit destination
+              {t("promoteDialog.editDestination")}
             </Button>
           )}
           <Button type="submit" variant="primary" disabled={action.pending}>
-            {target ? "Confirm promotion" : "Review destination"}
+            {target
+              ? t("promoteDialog.confirmPromotion")
+              : t("promoteDialog.reviewDestination")}
           </Button>
         </div>
       </form>

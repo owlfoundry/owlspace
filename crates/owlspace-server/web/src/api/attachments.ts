@@ -1,3 +1,4 @@
+import { ValidationError } from "../i18n/validation-error.ts";
 import { api, ensureOk, required, type Schema } from "./session";
 import { workspaceApi, type Scope } from "./workspace";
 
@@ -19,7 +20,7 @@ export async function uploadAttachmentBytes(
   }
   const url = new URL(upload.url);
   if (!trustedTransport(url) || url.username || url.password)
-    throw new Error("The upload destination is not available.");
+    throw new ValidationError("validation.uploadUnavailable");
   ensureOk(
     await fetch(url, {
       method: "PUT",
@@ -59,7 +60,7 @@ export function downloadTicket(value: string) {
     url.origin !== location.origin &&
     (!trustedTransport(url) || url.username || url.password)
   )
-    throw new Error("The download destination is not available.");
+    throw new ValidationError("validation.downloadUnavailable");
   const link = document.createElement("a");
   link.href = url.href;
   link.rel = "noreferrer";
@@ -95,6 +96,6 @@ export async function attachmentPreview(scope: Scope, id: string) {
     url.password ||
     url.hostname === location.hostname
   )
-    throw new Error("An isolated preview is unavailable.");
+    throw new ValidationError("validation.previewUnavailable");
   return url.href;
 }

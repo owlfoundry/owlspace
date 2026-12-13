@@ -1,3 +1,4 @@
+import { useLocale } from "./i18n/provider";
 import {
   createContext,
   useContext,
@@ -59,17 +60,24 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
 }
 
 export function ThemePicker({ compact = false }: { compact?: boolean }) {
+  const { t } = useLocale();
   const { theme, choose } = useContext(ThemeContext);
   return (
     <SegmentedControl
-      label={compact ? "Sidebar theme preference" : "Theme preference"}
+      label={
+        compact ? t("theme.sidebarThemePreference") : t("theme.themePreference")
+      }
       compact={compact}
       value={theme}
       onChange={choose}
       options={[
-        { value: "light", label: "Light", icon: <Icon name="sun" /> },
-        { value: "dark", label: "Dark", icon: <Icon name="moon" /> },
-        { value: "system", label: "System", icon: <Icon name="monitor" /> },
+        { value: "light", label: t("theme.light"), icon: <Icon name="sun" /> },
+        { value: "dark", label: t("theme.dark"), icon: <Icon name="moon" /> },
+        {
+          value: "system",
+          label: t("theme.system"),
+          icon: <Icon name="monitor" />,
+        },
       ]}
     />
   );

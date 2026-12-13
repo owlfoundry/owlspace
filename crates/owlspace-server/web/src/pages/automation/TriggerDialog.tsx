@@ -1,25 +1,18 @@
+import { codeLabel } from "../../i18n/labels";
+import { useLocale } from "../../i18n/provider";
 import type { Column } from "../../api/boards";
 import { Combobox, Select, SettingRow, StatusIcon } from "../../components/ui";
 import { events } from "./model";
 
 const descriptions = {
-  "card.created": ["Card created", "A new Card is added to a Board."],
-  "card.moved": ["Card moved", "A Card enters a different column."],
-  "card.commented": ["Comment added", "A comment is posted on a Card."],
-  "card.comment_updated": [
-    "Comment edited",
-    "An existing Card comment changes.",
-  ],
-  "card.comment_deleted": ["Comment deleted", "A Card comment is removed."],
-  "card.ready_unassigned": [
-    "Ready Card without an Agent",
-    "A Card becomes ready without an execution Agent.",
-  ],
-  "card.prerequisite_reopened": [
-    "Prerequisite reopened",
-    "A completed dependency is reopened.",
-  ],
-} satisfies Record<(typeof events)[number], [string, string]>;
+  "card.created": "automation.describeCreated",
+  "card.moved": "automation.describeMoved",
+  "card.commented": "automation.describeComment",
+  "card.comment_updated": "automation.describeCommentEdit",
+  "card.comment_deleted": "automation.describeCommentDelete",
+  "card.ready_unassigned": "automation.describeUnassigned",
+  "card.prerequisite_reopened": "automation.describeReopened",
+} as const;
 
 export function TriggerFields({
   eventType,
@@ -40,9 +33,10 @@ export function TriggerFields({
   setEventType: (_event: string) => void;
   setToColumnId: (_id: string) => void;
 }) {
+  const { t } = useLocale();
   return (
     <>
-      <SettingRow label="Event">
+      <SettingRow label={t("scheduleDialog.event")}>
         <Select
           value={eventType}
           disabled={disabled}
@@ -56,8 +50,8 @@ export function TriggerFields({
               : []),
             ...events.map((value) => ({
               value,
-              label: descriptions[value][0],
-              description: descriptions[value][1],
+              label: codeLabel(t, value),
+              description: t(descriptions[value]),
               keywords: value,
             })),
           ]}
@@ -65,23 +59,23 @@ export function TriggerFields({
       </SettingRow>
       {!!board && eventType === "card.moved" && (
         <SettingRow
-          label="Destination column"
-          hint="Run for any destination or one specific column."
+          label={t("scheduleDialog.destinationColumn")}
+          hint={t("triggerDialog.runForAnyDestinationOrOneSpecific")}
         >
           <Combobox
             value={toColumnId}
             disabled={disabled}
             onValueChange={setToColumnId}
             options={[
-              { value: "", label: "Any column" },
+              { value: "", label: t("boardToolbar.anyColumn") },
               ...(toColumnId &&
               !destinations.some(({ id }) => id === toColumnId)
                 ? [
                     {
                       value: toColumnId,
                       label: loading
-                        ? "Loading current column…"
-                        : "Current column",
+                        ? t("automation.currentColumnLoading")
+                        : t("automation.currentColumn"),
                     },
                   ]
                 : []),

@@ -4,6 +4,7 @@ import { onIdentityCleared, queryClient, revalidateSession } from "./session";
 import type { Scope } from "./workspace";
 
 function inWorkspace(key: QueryKey, { org, workspace }: Scope) {
+  if (key[0] === "cloud-binding") return key[1] === org && key[3] === workspace;
   if (key[0] === "workspace") return key[1] === org && key[2] === workspace;
   const path = key[1];
   if (typeof path === "object" && path !== null)

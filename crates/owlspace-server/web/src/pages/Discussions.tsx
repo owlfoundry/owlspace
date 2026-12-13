@@ -1,3 +1,5 @@
+import { useLocale, type Translate } from "../i18n/provider";
+import { SurfaceSkeleton } from "../components/ui/Loading";
 import { SegmentedControl } from "../components/ui";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
@@ -28,7 +30,6 @@ import {
   Input,
   Pill,
   Select,
-  Skeleton,
   Option,
   Combobox,
 } from "../components/ui";
@@ -43,11 +44,16 @@ import {
 import { Timeline } from "./discussions/Timeline";
 
 type Channel = Schema<"Channel">;
-function channelTitle(channel: Channel, account: string, people: People) {
+function channelTitle(
+  channel: Channel,
+  account: string,
+  people: People,
+  t: Translate,
+) {
   if (channel.kind === "dm")
     return (
       people.agents.find((agent) => agent.agent_id === channel.dm_agent_id)
-        ?.name ?? "Agent DM"
+        ?.name ?? t("chat.agentDm")
     );
   if (channel.kind === "human_dm") {
     const peer =
@@ -56,10 +62,10 @@ function channelTitle(channel: Channel, account: string, people: People) {
         : channel.human_low_account_id;
     return (
       people.roster.find((person) => person.account_id === peer)
-        ?.display_name ?? "Human DM"
+        ?.display_name ?? t("chat.humanDm")
     );
   }
-  return `#${channel.name ?? "channel"}`;
+  return `#${channel.name ?? t("chat.channel")}`;
 }
 
 function OpenDirect({
@@ -77,13 +83,14 @@ function OpenDirect({
   select: (_id: string) => void;
   close: () => void;
 }) {
+  const { t } = useLocale();
   const action = useAction();
   const [kind, setKind] = useState<"human" | "agent">("human");
   return (
     <Dialog
       open
       close={close}
-      title="Open direct message"
+      title={t("chat.openDm")}
       dismissible={!action.pending}
     >
       <form
@@ -101,22 +108,32 @@ function OpenDirect({
         }}
       >
         {canWrite && (
-          <Field label="Conversation type">
+          <Field label={t("chat.type")}>
             <Select
               value={kind}
               onValueChange={(nextValue) =>
                 setKind(nextValue === "agent" ? "agent" : "human")
               }
             >
-              <Option value="human">Human DM</Option>
-              <Option value="agent">Agent DM</Option>
+              <Option value="human">{t("chat.humanDm")}</Option>
+              <Option value="agent">{t("chat.agentDm")}</Option>
             </Select>
           </Field>
         )}
-        <Field label={kind === "human" ? "Workspace member" : "Agent"}>
+        <Field
+          label={
+            kind === "human"
+              ? t("discussions.workspaceMember")
+              : t("discussions.agent")
+          }
+        >
           <Combobox key={kind} name="target" required>
             <Option value="">
-              Choose {kind === "human" ? "a member" : "an Agent"}
+              {t(
+                kind === "human"
+                  ? "members.chooseAMember"
+                  : "targetOrder.selectAnAgent",
+              )}
             </Option>
             {kind === "human"
               ? people.roster
@@ -141,7 +158,7 @@ function OpenDirect({
         </Field>
         <ErrorState error={action.error} />
         <Button type="submit" variant="primary" disabled={action.pending}>
-          Open conversation
+          {t("chat.open")}
         </Button>
       </form>
     </Dialog>
@@ -159,12 +176,13 @@ function CreateChannel({
   select: (_id: string) => void;
   close: () => void;
 }) {
+  const { t } = useLocale();
   const action = useAction();
   return (
     <Dialog
       open
       close={close}
-      title="Create Channel"
+      title={t("chat.createChannel")}
       dismissible={!action.pending}
     >
       <form
@@ -193,10 +211,10 @@ function CreateChannel({
           });
         }}
       >
-        <Field label="Channel name">
+        <Field label={t("chat.channelName")}>
           <Input name="name" autoFocus required />
         </Field>
-        <Field label="Visibility">
+        <Field label={t("chat.visibility")}>
           <SegmentedControl
             name="visibility"
             options={kinds.map((kind) => ({
@@ -205,12 +223,12 @@ function CreateChannel({
             }))}
           />
         </Field>
-        <Field label="Topic">
+        <Field label={t("chat.topic")}>
           <Input name="topic" />
         </Field>
         <ErrorState error={action.error} />
         <Button type="submit" variant="primary" disabled={action.pending}>
-          Create Channel
+          {t("chat.createChannel")}
         </Button>
       </form>
     </Dialog>
@@ -242,6 +260,7 @@ function Selected({
   unread: boolean;
   cardLink: (_id: string) => string;
 }) {
+  const { t } = useLocale();
   const path = { ...scope, channel: id };
   const detail = useQuery({
     ...channelOptions(path),
@@ -268,21 +287,21 @@ function Selected({
   if (lost || (channel && isDm(channel.kind) !== direct))
     return (
       <EmptyState
-        title="Discussion unavailable"
-        detail="The current account cannot read this discussion."
+        title={t("chat.unavailable")}
+        detail={t("chat.unavailableDetail")}
       />
     );
   if (!channel)
     return detail.error ? (
       <ErrorState error={detail.error} again={() => void detail.refetch()} />
     ) : (
-      <Skeleton label="Loading discussion" />
+      <SurfaceSkeleton kind="timeline" />
     );
   return (
     <Timeline
       path={path}
       channel={channel}
-      title={channelTitle(channel, account, people)}
+      title={channelTitle(channel, account, people, t)}
       people={people}
       account={account}
       workspace={workspace}
@@ -308,6 +327,7 @@ export function Discussions({
   reference: string | undefined;
   account: string;
 }) {
+  const { t } = useLocale();
   const scope = { org: org.organization_id, workspace: workspace.workspace_id };
   const readOnly = isReadOnly(org, workspace);
   const workspaceWrite = !readOnly && workspace.effective_role !== "viewer";
@@ -358,16 +378,13 @@ export function Discussions({
     >
       {!selected && (
         <WorkspaceHeading
-          title={direct ? "Direct messages" : "Channels"}
-          detail={
-            direct
-              ? "Private conversations with people and Agents in this Workspace."
-              : "Workspace discussions with people and Agents."
+          title={
+            direct ? t("discussions.directMessages") : t("discussions.channels")
           }
         >
           {(direct ? !readOnly : kinds.length > 0) && (
             <Button variant="primary" onClick={() => setOpen(true)}>
-              {direct ? "Open DM" : "Create Channel"}
+              {direct ? t("discussions.openDm") : t("chat.createChannel")}
             </Button>
           )}
         </WorkspaceHeading>
@@ -375,14 +392,24 @@ export function Discussions({
       <div className="discussion-layout">
         <nav
           className="discussion-list"
-          aria-label={direct ? "Direct messages" : "Channel list"}
+          aria-label={
+            direct
+              ? t("discussions.directMessages")
+              : t("discussions.channelList")
+          }
         >
-          <h2>{direct ? "Conversations" : "Workspace channels"}</h2>
+          <h2>
+            {direct
+              ? t("discussions.conversations")
+              : t("discussions.workspaceChannels")}
+          </h2>
           <ErrorState error={list.error} />
-          {list.isPending && <Skeleton label="Loading discussions" />}
-          {!list.isPending && !items.length && (
+          {list.isPending && <SurfaceSkeleton kind="list" />}
+          {list.isSuccess && !items.length && (
             <p className="muted">
-              {direct ? "No direct messages yet." : "No readable Channels."}
+              {direct
+                ? t("discussions.noDirectMessagesYet")
+                : t("discussions.noReadableChannels")}
             </p>
           )}
           {items.map((channel) => (
@@ -393,27 +420,27 @@ export function Discussions({
               className="discussion-link"
             >
               <span className="discussion-link-label">
-                <strong>{channelTitle(channel, account, people)}</strong>
+                <strong>{channelTitle(channel, account, people, t)}</strong>
                 <span className="meta">
                   {channel.kind === "dm"
-                    ? "Agent"
+                    ? t("chat.agentDm")
                     : channel.kind === "human_dm"
-                      ? "Human"
+                      ? t("chat.humanDm")
                       : channel.kind === "private"
-                        ? "Private"
-                        : "Public"}
-                  {channel.archived_at && " · Archived"}
+                        ? t("chat.privateChannel")
+                        : t("chat.publicChannel")}
+                  {channel.archived_at && t("common.archivedSuffix")}
                 </span>
               </span>
               {channel.has_unread && (
                 <span
                   className="discussion-unread"
-                  aria-label="Unread"
+                  aria-label={t("common.unread")}
                   role="img"
                 />
               )}
               {channel.has_unread_mention && (
-                <span aria-label="Unread mention" role="img">
+                <span aria-label={t("common.unreadMention")} role="img">
                   <Pill>@</Pill>
                 </span>
               )}
@@ -435,16 +462,16 @@ export function Discussions({
             grants={{ workspaceWrite, workspaceAdmin, readOnly }}
             cardLink={cardLink}
           />
-        ) : (
+        ) : list.isSuccess && items.length > 0 ? (
           <EmptyState
-            title={direct ? "Choose a conversation" : "Choose a Channel"}
-            detail={
+            title={
               direct
-                ? "Open a DM with a Workspace member or Agent."
-                : "Choose a public or private discussion from the list."
+                ? t("discussions.chooseAConversation")
+                : t("discussions.chooseAChannel")
             }
+            detail=""
           />
-        )}
+        ) : null}
       </div>
       {open &&
         (direct ? !readOnly : kinds.length > 0) &&

@@ -1,3 +1,4 @@
+import { useLocale } from "../../i18n/provider";
 import { useState } from "react";
 import { api, ensureOk } from "../../api/session";
 import { type Scope } from "../../api/workspace";
@@ -27,26 +28,34 @@ export function Registration({
   writable: boolean;
   canDelete: boolean;
 }) {
+  const { t } = useLocale();
   const [mode, setMode] = useState<"edit" | "deliveries" | "delete">();
   return (
     <li className="collab-item">
       <div className="row spread collab-wrap">
         <strong className="collab-name">{entry.url}</strong>
-        <Pill>{entry.enabled ? "Enabled" : "Disabled"}</Pill>
+        <Pill>{entry.enabled ? t("common.yes") : t("common.no")}</Pill>
       </div>
-      <div className="row collab-wrap" aria-label="Subscribed events">
+      <div
+        className="row collab-wrap"
+        aria-label={t("eventPicker.subscribedEvents")}
+      >
         {entry.event_types.map((value) => (
           <Pill key={value}>{value}</Pill>
         ))}
       </div>
       <div className="row collab-wrap">
-        <Button onClick={() => setMode("deliveries")}>Delivery history</Button>
+        <Button onClick={() => setMode("deliveries")}>
+          {t("deliveryHistory.deliveryHistory")}
+        </Button>
         {writable && (
-          <Button onClick={() => setMode("edit")}>Edit webhook</Button>
+          <Button onClick={() => setMode("edit")}>
+            {t("registration.editWebhook")}
+          </Button>
         )}
         {canDelete && (
           <Button variant="quiet-danger" onClick={() => setMode("delete")}>
-            Delete webhook
+            {t("registration.deleteWebhook")}
           </Button>
         )}
       </div>
@@ -71,8 +80,8 @@ export function Registration({
         <RevisionDelete
           revision={entry.revision}
           close={() => setMode(undefined)}
-          title="Delete webhook"
-          label="Delete webhook"
+          title={t("registration.deleteWebhook")}
+          label={t("registration.deleteWebhook")}
           refresh={() => refreshHooks(scope, defaults)}
           remove={async (revision) => {
             const query = { expected_revision: revision };
@@ -89,9 +98,7 @@ export function Registration({
             ensureOk(result.response);
           }}
         >
-          <p>
-            Delete <strong>{entry.url}</strong> and its delivery history?
-          </p>
+          <p>{t("webhook.deleteNamed", { endpoint: entry.url })}</p>
         </RevisionDelete>
       )}
     </li>

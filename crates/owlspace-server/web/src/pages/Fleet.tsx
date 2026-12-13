@@ -1,3 +1,6 @@
+import { Connections, useCloudConnections } from "./cloud/Connections";
+import { workspaceCapabilities } from "../api/capabilities";
+import { useLocale } from "../i18n/provider";
 import { useQueries, useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { useSearchParams } from "react-router";
@@ -28,12 +31,7 @@ import {
   ToggleSwitch,
 } from "../components/ui";
 import { useAction } from "../components/ui/action";
-import {
-  canManageWorkspace,
-  isReadOnly,
-  WorkspaceHeading,
-  type WorkspaceProps,
-} from "./Workspace";
+import { WorkspaceHeading, type WorkspaceProps } from "./Workspace";
 import {
   MachineAgents,
   machineBindingOptions,
@@ -55,20 +53,17 @@ function EnrollMachine({
   modes: AuthModes;
   close: () => void;
 }) {
+  const { t } = useLocale();
   const [reveal, setReveal] = useState<Reveal | null>(null);
   const [issuing, setIssuing] = useState(false);
   if (reveal) return <SecretReveal reveal={reveal} close={close} />;
   return (
-    <Dialog title="Enroll a Machine" open close={close} dismissible={!issuing}>
-      <p>
-        Generate a one-time enrollment token, then run the setup command on the
-        Machine you want to connect. Local harnesses run as that Machine’s OS
-        user.
-      </p>
+    <Dialog title={t("fleet.enroll")} open close={close} dismissible={!issuing}>
+      <p>{t("fleet.enrollNote")}</p>
       <VerifiedForm
         onPendingChange={setIssuing}
         local={localOnly(modes)}
-        label="Generate enrollment token"
+        label={t("fleet.issueToken")}
         onSubmit={async (form) => {
           const workspace_ids =
             canAttach && form.has("attach") ? [scope.workspace] : [];
@@ -82,16 +77,17 @@ function EnrollMachine({
             ),
           );
           setReveal({
-            label: "Machine enrollment token",
+            label: t("fleet.machineEnrollmentToken"),
             value: data.code,
             command: `owlspace enroll ${location.origin} --profile default`,
-            detail:
-              "Paste the token into the hidden prompt, or use --token-stdin with a secure input source. Local harnesses run as the OS user.",
+            detail: t("fleet.pasteTheTokenIntoTheHiddenPrompt"),
           });
         }}
       >
         {canAttach && (
-          <SettingRow label={`Attach to ${workspaceName} at enrollment`}>
+          <SettingRow
+            label={t("fleet.attachOnEnroll", { workspace: workspaceName })}
+          >
             <ToggleSwitch name="attach" />
           </SettingRow>
         )}
@@ -122,6 +118,7 @@ function MachineCard({
   modes: AuthModes;
   refresh: () => void;
 }) {
+  const { t } = useLocale();
   const [instructions, setInstructions] = useState(false);
   const [confirm, setConfirm] = useState<"revoke" | "detach" | null>(null);
   const action = useAction();
@@ -139,34 +136,36 @@ function MachineCard({
             <h2>{machine.name}</h2>
             <p className="muted">
               {machine.kind === "local_daemon"
-                ? "Local Machine"
-                : "Managed service"}
+                ? t("fleet.localMachine")
+                : t("fleet.managedService")}
             </p>
           </div>
         </div>
         <div className="row operation-wrap machine-status">
           <Pill tone={machine.credential_active ? "neutral" : "warning"}>
             {machine.credential_active
-              ? "Presence unknown"
-              : "Credential revoked"}
+              ? machine.kind === "local_daemon"
+                ? t("fleet.presenceUnknown")
+                : t("fleet.configured")
+              : t("cloud.revoked")}
           </Pill>
         </div>
       </header>
       <div className="stack fleet-machine-body">
         <div className="row spread operation-wrap">
           <div className="row operation-wrap">
-            <span className="muted">Visible Workspaces</span>
+            <span className="muted">{t("fleet.visibleWorkspaces")}</span>
             {workspaces.length ? (
               workspaces.map((name, index) => <Pill key={index}>{name}</Pill>)
             ) : (
-              <span className="muted">None attached</span>
+              <span className="muted">{t("fleet.notAttached")}</span>
             )}
           </div>
           {manageable && (
             <div className="row operation-wrap">
               {attached ? (
                 <Button onClick={() => setConfirm("detach")}>
-                  Detach Workspace
+                  {t("fleet.detach")}
                 </Button>
               ) : (
                 writable &&
@@ -187,7 +186,9 @@ function MachineCard({
                       })
                     }
                   >
-                    {action.pending ? "Attaching…" : "Attach to Workspace"}
+                    {action.pending
+                      ? t("fleet.attaching")
+                      : t("fleet.attachToWorkspace")}
                   </Button>
                 )
               )}
@@ -196,7 +197,7 @@ function MachineCard({
                   variant="quiet-danger"
                   onClick={() => setConfirm("revoke")}
                 >
-                  Revoke Machine credential
+                  {t("fleet.revoke")}
                 </Button>
               )}
             </div>
@@ -206,7 +207,7 @@ function MachineCard({
         <ObservedHarnesses observed={machine.observed_runtime_capabilities} />
         {attached && (
           <>
-            {binding.isPending && <Skeleton label="Loading Agents" />}
+            {binding.isPending && <Skeleton label={t("fleet.loadingAgents")} />}
             <ErrorState
               error={binding.error}
               again={() => void binding.refetch()}
@@ -228,8 +229,8 @@ function MachineCard({
                 onClick={() => setInstructions(!instructions)}
               >
                 {instructions
-                  ? "Hide Machine instructions"
-                  : "Machine instructions"}
+                  ? t("fleet.hideMachineInstructions")
+                  : t("fleet.machineInstructions")}
               </Button>
             </div>
             {instructions && (
@@ -245,16 +246,17 @@ function MachineCard({
         <ConfirmAction
           title={
             confirm === "revoke"
-              ? "Revoke Machine credential?"
-              : "Detach Machine?"
+              ? t("fleet.revokeMachineCredential")
+              : t("fleet.detachMachine")
           }
-          label={
-            confirm === "revoke" ? "Revoke credential" : "Detach Workspace"
-          }
+          label={confirm === "revoke" ? t("cloud.revoke") : t("fleet.detach")}
           detail={
             confirm === "revoke"
-              ? `“${machine.name}” will lose its connection credential across this Organization.`
-              : `Detach “${machine.name}” from ${workspaceName} and remove its Agents in this Workspace.`
+              ? t("fleet.machineRevokeWarning", { name: machine.name })
+              : t("fleet.machineDetachWarning", {
+                  name: machine.name,
+                  workspace: workspaceName,
+                })
           }
           close={() => setConfirm(null)}
           perform={async () => {
@@ -286,21 +288,37 @@ function MachineCard({
 export function Fleet({
   org,
   workspace,
+  tenancy,
   capabilities,
-}: WorkspaceProps & { capabilities: AuthModes }) {
+  personal = false,
+  account,
+}: WorkspaceProps & {
+  capabilities: AuthModes;
+  personal?: boolean;
+  account: string;
+}) {
+  const { t } = useLocale();
+  const auth = workspaceCapabilities(org, workspace);
+  const cloud = useCloudConnections(
+    org.organization_id,
+    !personal && auth.organizationAdmin,
+  );
+  const knownCloud = new Set(
+    (!personal && auth.organizationAdmin ? cloud.data : undefined)?.map(
+      (conn) => conn.machine_id,
+    ),
+  );
   const [search, setSearch] = useSearchParams();
   const [enroll, setEnroll] = useState(false);
+  const [connectOpen, setConnectOpen] = useState(false);
   const scope = { org: org.organization_id, workspace: workspace.workspace_id };
-  const writable =
-    !isReadOnly(org, workspace) &&
-    org.role !== "viewer" &&
-    workspace.effective_role !== "viewer";
-  const canEnroll = !org.suspended && org.role !== "viewer";
-  const canManage = canManageWorkspace(org, workspace);
+  const writable = auth.workspaceWrite;
+  const canEnroll = auth.machineEnroll;
+  const canManage = auth.workspaceAdmin && !personal;
   const openSetup = canEnroll && (enroll || search.get("setup") === "1");
   const orgMachines = useQuery({
     queryKey: ["organization-machines", scope.org],
-    enabled: org.role !== "viewer",
+    enabled: auth.organizationMember,
     queryFn: async ({ signal }) =>
       required(
         await api.GET("/api/browser/organizations/{org}/machines", {
@@ -309,12 +327,15 @@ export function Fleet({
         }),
       ),
   });
-  const attached = useQuery(workspaceMachineOptions(scope));
+  const attached = useQuery({
+    ...workspaceMachineOptions(scope),
+    enabled: !personal || auth.workspaceMember,
+  });
   const otherWorkspaces = org.workspaces.filter(
     (candidate) => candidate.workspace_id !== scope.workspace,
   );
   const otherBindings = useQueries({
-    queries: otherWorkspaces.map((candidate) =>
+    queries: (personal ? [] : otherWorkspaces).map((candidate) =>
       workspaceMachineOptions({
         org: scope.org,
         workspace: candidate.workspace_id,
@@ -331,14 +352,23 @@ export function Fleet({
   const attachedIds = new Set(
     attached.data?.map((machine) => machine.machine_id),
   );
-  const machines = [
-    ...(attached.data ?? []),
-    ...(orgMachines.data ?? []).filter(
-      (machine) => !attachedIds.has(machine.machine_id),
-    ),
-  ];
+  const machines = (
+    personal
+      ? (orgMachines.data ?? [])
+      : [
+          ...(attached.data ?? []),
+          ...(orgMachines.data ?? []).filter(
+            (machine) => !attachedIds.has(machine.machine_id),
+          ),
+        ]
+  ).filter((machine) =>
+    personal
+      ? machine.kind === "local_daemon"
+      : !knownCloud.has(machine.machine_id),
+  );
   const pending =
-    attached.isPending || (org.role !== "viewer" && orgMachines.isPending);
+    (!personal && attached.isPending) ||
+    (auth.organizationMember && orgMachines.isPending);
   const errors =
     attached.error ??
     orgMachines.error ??
@@ -346,24 +376,35 @@ export function Fleet({
   return (
     <div className="operations-page">
       <WorkspaceHeading
-        title="Fleet"
-        detail={`Connect Machines and manage the Agents that run in ${workspace.name}.`}
+        title={t(personal ? "settings.machines" : "settings.agents")}
       >
-        {canEnroll && (
-          <Button variant="primary" onClick={() => setEnroll(true)}>
-            Enroll a Machine
+        {!personal && auth.organizationWrite ? (
+          <Button variant="primary" onClick={() => setConnectOpen(true)}>
+            {t("cloud.connect")}
           </Button>
+        ) : (
+          canEnroll && (
+            <Button variant="primary" onClick={() => setEnroll(true)}>
+              {t("fleet.enroll")}
+            </Button>
+          )
         )}
       </WorkspaceHeading>
-      <section className="operation-section" aria-label="Machines">
+      <section className="operation-section" aria-label={t("fleet.machines")}>
         <header className="row spread operation-wrap operation-section-head">
           <div>
-            <h2>Machines</h2>
+            <h2>
+              {machines.some((machine) => machine.kind !== "local_daemon")
+                ? t("fleet.machines")
+                : t("fleet.localMachines")}
+            </h2>
             <p className="muted">
               {org.name} / {workspace.name}
             </p>
           </div>
-          {!pending && <Pill>{machines.length} visible</Pill>}
+          {!pending && (
+            <Pill>{t("fleet.countVisible", { count: machines.length })}</Pill>
+          )}
         </header>
         <ErrorState
           error={errors}
@@ -372,14 +413,14 @@ export function Fleet({
             otherBindings.forEach((binding) => void binding.refetch());
           }}
         />
-        {pending && <Skeleton label="Loading Machines" />}
+        {pending && <Skeleton label={t("fleet.loadingMachines")} />}
         {!pending && !errors && machines.length === 0 && (
           <EmptyState
-            title="No visible Machines"
+            title={t("fleet.noMachines")}
             detail={
               canEnroll
-                ? "Enroll a Machine from your terminal, then attach it here to register Agents."
-                : "Machines attached to this Workspace appear here when you have access."
+                ? t("fleet.enrollAMachineFromYourTerminalThen")
+                : t("fleet.machinesAttachedToThisWorkspaceAppearHere")
             }
           />
         )}
@@ -417,16 +458,28 @@ export function Fleet({
         )}
       </section>
       <SettingsCard
-        title="Local projects"
-        detail="Choose where work starts on each Machine."
+        title={t("fleet.projects")}
+        detail={t("fleet.chooseWhereWorkStartsOnEachMachine")}
       >
         <ProjectPicker
           scope={scope}
-          label="Workspace default project"
+          label={t("fleet.projectDefault")}
           canSelect={writable}
           canManageProjects={writable}
         />
       </SettingsCard>
+      {!personal && auth.organizationAdmin && (
+        <Connections
+          org={org}
+          workspace={workspace}
+          tenancy={tenancy}
+          modes={capabilities}
+          account={account}
+          embedded
+          connect={{ open: connectOpen, change: setConnectOpen }}
+          {...(canEnroll ? { local: () => setEnroll(true) } : {})}
+        />
+      )}
       {canManage && (
         <DispatchGroups
           scope={scope}

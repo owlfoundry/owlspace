@@ -1,3 +1,5 @@
+import { useLocale } from "../i18n/provider";
+import { SurfaceSkeleton } from "../components/ui/Loading";
 import { SegmentedControl } from "../components/ui";
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
@@ -5,13 +7,14 @@ import { useSearchParams } from "react-router";
 import { usePeople } from "../api/boards";
 import { api, required } from "../api/session";
 import { readable, workspaceKey } from "../api/workspace";
-import { Button, EmptyState, ErrorState, Skeleton } from "../components/ui";
+import { Button, EmptyState, ErrorState } from "../components/ui";
 import { isReadOnly, WorkspaceHeading, type WorkspaceProps } from "./Workspace";
 import { type Config, schedules, triggers } from "./automation/model";
 import { Entry } from "./automation/AutomationEntry";
 import { EditAutomation } from "./automation/ScheduleDialog";
 
 export function Automation({ org, workspace }: WorkspaceProps) {
+  const { t } = useLocale();
   const scope = { org: org.organization_id, workspace: workspace.workspace_id };
   const writable =
     !isReadOnly(org, workspace) && workspace.effective_role !== "viewer";
@@ -32,23 +35,22 @@ export function Automation({ org, workspace }: WorkspaceProps) {
   const items = readable(query) ?? [];
   return (
     <div className="collab-surface">
-      <WorkspaceHeading
-        title="Automation"
-        detail="Schedule Agent work and respond to Workspace events."
-      >
+      <WorkspaceHeading title={t("automation.automation")}>
         {writable && (
           <Button variant="primary" onClick={() => setCreate(true)}>
-            {isSchedule ? "Create schedule" : "Create event trigger"}
+            {isSchedule
+              ? t("automation.createSchedule")
+              : t("automation.createEventTrigger")}
           </Button>
         )}
       </WorkspaceHeading>
       <div className="collab-tabs">
         <SegmentedControl
-          label="Automation type"
+          label={t("automation.automationType")}
           value={kind}
           options={[
-            { value: "schedule", label: "Schedules" },
-            { value: "event_trigger", label: "Event triggers" },
+            { value: "schedule", label: t("automation.schedules") },
+            { value: "event_trigger", label: t("automation.eventTriggers") },
           ]}
           onChange={(next) =>
             setSearch(next === "event_trigger" ? { show: "triggers" } : {})
@@ -57,7 +59,7 @@ export function Automation({ org, workspace }: WorkspaceProps) {
       </div>
       <ErrorState error={query.error} />
       {query.isPending ? (
-        <Skeleton label="Loading automation" />
+        <SurfaceSkeleton kind="list" />
       ) : items.length ? (
         <ul className="collab-list">
           {items.map((entry) => (
@@ -73,11 +75,15 @@ export function Automation({ org, workspace }: WorkspaceProps) {
         </ul>
       ) : (
         <EmptyState
-          title={isSchedule ? "No schedules" : "No event triggers"}
+          title={
+            isSchedule
+              ? t("automation.noSchedules")
+              : t("automation.noEventTriggers")
+          }
           detail={
             isSchedule
-              ? "Set a time and ordered Agent targets to run work."
-              : "Choose a Card event and the Agents that should respond."
+              ? t("automation.setATimeAndOrderedAgentTargets")
+              : t("automation.chooseACardEventAndTheAgents")
           }
         />
       )}

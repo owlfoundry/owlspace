@@ -1,5 +1,7 @@
+import { codeLabel } from "../../i18n/labels";
+import { formatDate } from "../../i18n/locale";
+import { useLocale } from "../../i18n/provider";
 import { canMove, type Card, type Column, type People } from "../../api/boards";
-import { titleCase } from "../../api/workspace";
 import { AgentBadge, Select, Option, StatusIcon } from "../../components/ui";
 
 export function PriorityIcon({ value }: { value: Card["priority"] }) {
@@ -50,6 +52,7 @@ export function Execution({
   people: People;
   full?: boolean;
 }) {
+  const { locale, t } = useLocale();
   const agent = people.agents.find(
     (entry) => entry.agent_id === card.execution_agent_id,
   );
@@ -64,8 +67,8 @@ export function Execution({
             status={agent?.presence ?? "unknown"}
           />
           <span>
-            {agent?.name ?? "Execution Agent"}
-            {full && ` · ${titleCase(agent?.presence ?? "unknown")}`}
+            {agent?.name ?? t("card.executionAgent")}
+            {full && ` · ${codeLabel(t, agent?.presence ?? "unknown")}`}
           </span>
         </>
       )}
@@ -74,18 +77,21 @@ export function Execution({
           className="meta-pill"
           title={
             observation.observed_at
-              ? `Observed ${new Date(observation.observed_at).toLocaleString()}`
+              ? t("card.observedAt", {
+                  time: formatDate(locale, observation.observed_at),
+                })
               : undefined
           }
         >
-          Task · {titleCase(observation.status)}
+          {t("cardPresentation.task")} {codeLabel(t, observation.status)}
         </span>
       )}
       {full && observation && (
         <small className="muted">
-          Delivery <bdi dir="ltr">{observation.delivery_id}</bdi>
+          {t("cardPresentation.delivery")}{" "}
+          <bdi dir="ltr">{observation.delivery_id}</bdi>
           {observation.observed_at &&
-            ` · ${new Date(observation.observed_at).toLocaleString()}`}
+            ` · ${formatDate(locale, observation.observed_at)}`}
         </small>
       )}
     </div>
@@ -102,6 +108,7 @@ export function MoveSelect({
   move: (_to: Column) => void;
   disabled?: boolean;
 }) {
+  const { t } = useLocale();
   const available = columns.filter((column) => canMove(card, column));
   if (!available.length) return null;
   return (
@@ -109,13 +116,13 @@ export function MoveSelect({
       className="card-move"
       value=""
       disabled={disabled}
-      aria-label={`Move ${cardText(card)}`}
+      aria-label={t("card.moveNamed", { name: cardText(card) })}
       onValueChange={(nextValue) => {
         const to = available.find(({ id }) => id === nextValue);
         if (to) move(to);
       }}
     >
-      <Option value="">Move…</Option>
+      <Option value="">{t("board.move")}</Option>
       {available.map((column) => (
         <Option
           key={column.id}

@@ -1,3 +1,7 @@
+import { codeLabel } from "../i18n/labels";
+import { formatDate } from "../i18n/locale";
+import { useLocale, type Translate } from "../i18n/provider";
+import { SurfaceSkeleton } from "../components/ui/Loading";
 import { noticeIds, visibleNotices } from "../api/inbox-selection";
 import { SegmentedControl, SettingsCard, SettingRow } from "../components/ui";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
@@ -14,7 +18,6 @@ import {
   accessLost,
   inboxApi,
   readable,
-  titleCase,
   workspaceKey,
   type Scope,
 } from "../api/workspace";
@@ -25,7 +28,6 @@ import {
   EmptyState,
   ErrorState,
   Icon,
-  Skeleton,
   ToggleSwitch,
 } from "../components/ui";
 import { StatusIcon } from "../components/ui/StatusIcon";
@@ -34,13 +36,28 @@ import { workspacePath } from "../routes";
 import { WorkspaceHeading, type WorkspaceProps } from "./Workspace";
 
 const tabs = ["needs_action", "mention", "system", "update", "done"] as const;
-const labels = {
-  needs_action: "Needs action",
-  mention: "Mentions",
-  system: "System",
-  update: "Updates",
-  done: "Done",
-};
+const sourceLabels = {
+  card: "notice.card",
+  message: "notice.message",
+  channel: "notice.channel",
+  workspace: "notice.workspace",
+  agent: "notice.agent",
+  automation: "notice.automation",
+} as const;
+const sourceLabel = (source: string) =>
+  Object.hasOwn(sourceLabels, source)
+    ? sourceLabels[source as keyof typeof sourceLabels]
+    : ("notice.unknown" as const);
+function noticeTitle(notice: Notice, t: Translate) {
+  if (notice.reason === "blocking_gate_opened") return t("notice.decision");
+  const detail = codeLabel(t, notice.reason);
+  return (
+    notice.title ??
+    (detail === t("display.unknown")
+      ? t(sourceLabel(notice.source_kind))
+      : detail)
+  );
+}
 type Tab = (typeof tabs)[number];
 type Notice = Schema<"InboxNotice">;
 type Group = Schema<"InboxGroup">;
@@ -59,6 +76,7 @@ function Preferences({
   account: string;
   vapid: string | null | undefined;
 }) {
+  const { t } = useLocale();
   const supported = !!vapid && pushSupported();
   const pushKey = ["push", account];
   const status = useQuery({
@@ -85,15 +103,15 @@ function Preferences({
         onClick={() => setExpanded(!expanded)}
         icon={<Icon name="chevron" />}
       >
-        Notification settings
+        {t("inbox.settings")}
       </Button>
       <div id={preferencesId} hidden={!expanded}>
         <SettingsCard
-          title="Browser reminders"
-          detail="Choose which Inbox categories can send reminders to this browser."
+          title={t("inbox.reminders")}
+          detail={t("inbox.reminderHelp")}
         >
           {supported && (
-            <SettingRow label="Web Push">
+            <SettingRow label={t("inbox.push")}>
               <ToggleSwitch
                 checked={!!status.data}
                 disabled={action.pending || status.isPending}
@@ -113,7 +131,7 @@ function Preferences({
               .map((tab) => {
                 const key = `push_${tab}` as const;
                 return (
-                  <SettingRow key={tab} label={labels[tab]}>
+                  <SettingRow key={tab} label={t(`notice.${tab}`)}>
                     <ToggleSwitch
                       checked={!!settings.data?.[key]}
                       disabled={action.pending}
@@ -155,6 +173,7 @@ function NoticeRows({
   cardLink: (_notice: Notice) => string | null;
   open: (_notice: Notice) => void;
 }) {
+  const { locale, t } = useLocale();
   // Only mounted rows participate in a bulk action. Hidden or unmounted
   // anchors remove their registration in the same commit.
   useLayoutEffect(() => {
@@ -165,13 +184,15 @@ function NoticeRows({
     <ul className="notice-list">
       {notices.map((notice) => {
         const link = cardLink(notice);
-        const title = notice.title ?? titleCase(notice.reason);
+        const title = noticeTitle(notice, t);
         return (
           <li key={notice.id}>
             <span
               className={`notice-dot${alerting(notice) ? " notice-dot--gate" : ""}`}
               data-unread={!notice.read_at || undefined}
-              aria-label={notice.read_at ? "Read" : "Unread"}
+              aria-label={
+                notice.read_at ? t("common.read") : t("common.unread")
+              }
             />
             <div>
               {link ? (
@@ -204,7 +225,7 @@ function NoticeRows({
               {notice.body && <p>{notice.body}</p>}
             </div>
             <time dateTime={notice.created_at}>
-              {new Date(notice.created_at).toLocaleString(undefined, {
+              {formatDate(locale, notice.created_at, {
                 month: "short",
                 day: "numeric",
                 hour: "numeric",
@@ -237,6 +258,7 @@ function AnchorGroup({
   change: (_action: Action, _notices: Notice[]) => void;
   pending: boolean;
 }) {
+  const { t } = useLocale();
   const [expanded, setExpanded] = useState(false);
   const anchorQuery = useQuery({
     ...cardOptions(scope, group.anchor_id),
@@ -289,12 +311,13 @@ function AnchorGroup({
     (group.anchor_kind === "card" && accessLost(anchorQuery.error))
   )
     return null;
-  const source = titleCase(latest.source_kind);
-  const subject = anchor?.title ?? latest.title ?? titleCase(group.anchor_kind);
+  const source = t(sourceLabel(latest.source_kind));
+  const subject =
+    anchor?.title ?? latest.title ?? t(sourceLabel(group.anchor_kind));
   const meta = [
-    anchor ? `#${anchor.card_number}` : titleCase(group.anchor_kind),
+    anchor ? `#${anchor.card_number}` : t(sourceLabel(group.anchor_kind)),
     source,
-    labels[group.category],
+    t(`notice.${group.category}`),
   ];
   return (
     <article className="inbox-group">
@@ -312,7 +335,7 @@ function AnchorGroup({
           onClick={() => setExpanded(!expanded)}
           aria-expanded={expanded}
         >
-          {expanded ? "Collapse" : "Expand"}
+          {expanded ? t("inbox.collapse") : t("inbox.expand")}
           <span className="sr-only"> {subject}</span>
         </Button>
       </header>
@@ -331,7 +354,7 @@ function AnchorGroup({
             disabled={notices.isFetchingNextPage}
             onClick={() => void notices.fetchNextPage()}
           >
-            Load more notices
+            {t("inbox.loadNotices")}
           </Button>
         )}
         {rows.some((notice) => !notice.read_at) && (
@@ -345,7 +368,7 @@ function AnchorGroup({
               )
             }
           >
-            Mark shown read
+            {t("inbox.markRead")}
           </Button>
         )}
         <Button
@@ -353,7 +376,7 @@ function AnchorGroup({
           disabled={pending || rows.length === 0}
           onClick={() => change(group.done ? "reopen" : "done", rows)}
         >
-          {group.done ? "Reopen shown" : "Done with shown"}
+          {group.done ? t("inbox.reopenShown") : t("inbox.doneWithShown")}
         </Button>
       </footer>
     </article>
@@ -367,6 +390,7 @@ export function Inbox({
   account,
   vapid,
 }: WorkspaceProps & { account: string; vapid: string | null | undefined }) {
+  const { t } = useLocale();
   const [tab, setTab] = useState<Tab>("needs_action");
   const [selected, setSelected] = useState<Notice | null>(null);
   const scope = { org: org.organization_id, workspace: workspace.workspace_id };
@@ -436,15 +460,15 @@ export function Inbox({
   );
   return (
     <div className="product-page inbox-page">
-      <WorkspaceHeading
-        title="Inbox"
-        detail={`Notifications from ${workspace.name}.`}
-      />
+      <WorkspaceHeading title={t("nav.inbox")} />
       <div className="inbox-toolbar">
         <SegmentedControl
-          label="Inbox categories"
+          label={t("inbox.categories")}
           value={tab}
-          options={tabs.map((value) => ({ value, label: labels[value] }))}
+          options={tabs.map((value) => ({
+            value,
+            label: t(`notice.${value}`),
+          }))}
           onChange={(entry) => {
             setTab(entry);
             setSelected(null);
@@ -456,22 +480,24 @@ export function Inbox({
         error={query.error ?? action.error}
         {...(query.error ? { again: () => void query.refetch() } : {})}
       />
-      {query.isPending && <Skeleton label="Loading Inbox" />}
+      {query.isPending && <SurfaceSkeleton kind="list" />}
       {groups?.length === 0 && (
         <EmptyState
           title={
-            tab === "done" ? "Nothing marked done" : "You’re all caught up"
+            tab === "done"
+              ? t("inbox.nothingMarkedDone")
+              : t("inbox.youReAllCaughtUp")
           }
           detail={
             tab === "done"
-              ? "Notices you mark done will appear here."
-              : `New ${labels[tab].toLowerCase()} notices will appear here.`
+              ? t("inbox.noticesYouMarkDoneWillAppearHere")
+              : t("notice.emptyHelp")
           }
         />
       )}
       {!!shown.length && (
         <div className="inbox-bulk">
-          <span>Shown notices</span>
+          <span>{t("inbox.shown")}</span>
           <Button
             variant="quiet"
             disabled={
@@ -486,7 +512,7 @@ export function Inbox({
               )
             }
           >
-            Mark shown notices read
+            {t("inbox.markNoticesRead")}
           </Button>
           <Button
             variant="quiet"
@@ -498,17 +524,17 @@ export function Inbox({
             }
           >
             {tab === "done"
-              ? "Reopen shown notices"
-              : "Done with shown notices"}
+              ? t("inbox.reopenShownNotices")
+              : t("inbox.doneWithShownNotices")}
           </Button>
         </div>
       )}
       {selected && !accessLost(query.error) && (
         <section className="inbox-selection">
-          <h2>{selected.title ?? titleCase(selected.reason)}</h2>
+          <h2>{noticeTitle(selected, t)}</h2>
           <p>{selected.body}</p>
           <Button variant="quiet" onClick={() => setSelected(null)}>
-            Close notice
+            {t("inbox.close")}
           </Button>
         </section>
       )}
@@ -534,7 +560,7 @@ export function Inbox({
           disabled={query.isFetchingNextPage}
           onClick={() => void query.fetchNextPage()}
         >
-          Load more groups
+          {t("inbox.loadGroups")}
         </Button>
       )}
     </div>

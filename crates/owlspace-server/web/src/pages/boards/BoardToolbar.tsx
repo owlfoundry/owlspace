@@ -1,3 +1,5 @@
+import { codeLabel, priorityLabels } from "../../i18n/labels";
+import { useLocale } from "../../i18n/provider";
 import { useId, useState } from "react";
 import { pickedValues, resolveCardView } from "../../api/card-views";
 import { useQuery } from "@tanstack/react-query";
@@ -13,7 +15,6 @@ import {
   categories,
   priorities,
   readable,
-  titleCase,
   type Scope,
 } from "../../api/workspace";
 import {
@@ -158,6 +159,7 @@ export function CardViewToolbar({
   changeView: (_id: string) => void;
   manage: () => void;
 }) {
+  const { t } = useLocale();
   const {
     views,
     boardId,
@@ -190,17 +192,17 @@ export function CardViewToolbar({
         <div className="board-search">
           <Icon name="search" />
           <Input
-            aria-label="Search cards"
+            aria-label={t("board.searchLabel")}
             type="search"
             value={search}
-            placeholder="Search cards…"
+            placeholder={t("board.search")}
             onChange={({ currentTarget }) =>
               changeFilter("q", currentTarget.value)
             }
           />
         </div>
         <Button variant="quiet" size="sm" onClick={manage}>
-          Manage views
+          {t("board.manageViews")}
         </Button>
         <Button
           size="sm"
@@ -209,17 +211,18 @@ export function CardViewToolbar({
           onClick={() => setExpanded(!showFilters)}
           icon={<Icon name="chevron" />}
         >
-          Filters{local ? " · Applied" : ""}
+          {t("common.filters")}
+          {local ? t("boardToolbar.applied") : ""}
         </Button>
       </div>
       <div className="board-filter-strip" id={filterId} hidden={!showFilters}>
         {columns ? (
-          <Field label="Column">
+          <Field label={t("board.column")}>
             <Select
               value={actualColumn?.id ?? ""}
               onValueChange={(value) => changeFilter("column", value)}
             >
-              <Option value="">Any column</Option>
+              <Option value="">{t("boardToolbar.anyColumn")}</Option>
               {columns.map((column) => (
                 <Option
                   key={column.id}
@@ -232,49 +235,49 @@ export function CardViewToolbar({
             </Select>
           </Field>
         ) : (
-          <Field label="Category">
+          <Field label={t("board.category")}>
             <MultiSelect
               values={category}
-              placeholder="Any category"
+              placeholder={t("boardToolbar.anyCategory")}
               onValuesChange={(items) =>
                 changeFilter("category", items.join(","))
               }
               options={categories.map((value) => ({
                 value,
-                label: titleCase(value),
+                label: codeLabel(t, value),
                 icon: <StatusIcon kind={value} />,
               }))}
             />
           </Field>
         )}
-        <Field label="Priority">
+        <Field label={t("board.priority")}>
           <MultiSelect
             values={priority}
-            placeholder="Any priority"
+            placeholder={t("board.anyPriority")}
             onValuesChange={(items) =>
               changeFilter("priority", items.join(","))
             }
             options={priorities.map((value) => ({
               value,
-              label: titleCase(value),
+              label: t(priorityLabels[value]),
               icon: <PriorityIcon value={value} />,
             }))}
           />
         </Field>
-        <Field label="Labels">
+        <Field label={t("card.labels")}>
           <MultiSelect
             values={label}
-            placeholder="Any label"
+            placeholder={t("boardToolbar.anyLabel")}
             onValuesChange={(items) => changeFilter("label", items.join(","))}
             options={labels
               .filter((item) => !item.archived_at)
               .map((item) => ({ value: item.id, label: item.name }))}
           />
         </Field>
-        <Field label="Milestones">
+        <Field label={t("boardToolbar.milestones")}>
           <MultiSelect
             values={milestone}
-            placeholder="Any milestone"
+            placeholder={t("boardToolbar.anyMilestone")}
             onValuesChange={(items) =>
               changeFilter("milestone", items.join(","))
             }
@@ -283,10 +286,10 @@ export function CardViewToolbar({
               .map((item) => ({ value: item.id, label: item.name }))}
           />
         </Field>
-        <Field label="Assignees">
+        <Field label={t("card.assignees")}>
           <MultiSelect
             values={assignee}
-            placeholder="Any assignee"
+            placeholder={t("boardToolbar.anyAssignee")}
             onValuesChange={(items) =>
               changeFilter("assignee", items.join(","))
             }

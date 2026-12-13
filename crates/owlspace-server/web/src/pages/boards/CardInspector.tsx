@@ -1,3 +1,6 @@
+import { codeLabel, priorityLabels } from "../../i18n/labels";
+import { InspectorCollection } from "./InspectorCollection";
+import { useLocale } from "../../i18n/provider";
 import { AgentBadge, Avatar, MultiSelect } from "../../components/ui";
 import { PriorityIcon } from "./CardPresentation";
 import { useQuery } from "@tanstack/react-query";
@@ -24,7 +27,6 @@ import {
   cardApi,
   priorities,
   readable,
-  titleCase,
   workspaceKey,
   type Scope,
 } from "../../api/workspace";
@@ -87,6 +89,7 @@ function Gate({
   scope,
   refresh,
 }: Model) {
+  const { t } = useLocale();
   const [opening, setOpening] = useState(false);
   const action = useAction();
   const path = { ...scope, card: card.id };
@@ -124,7 +127,7 @@ function Gate({
           aria-expanded={opening}
           onClick={() => setOpening(!opening)}
         >
-          {opening ? "Cancel gate" : "Open Blocking Gate"}
+          {opening ? t("cardInspector.cancelGate") : t("card.requestDecision")}
         </Button>
         {opening && (
           <form
@@ -143,16 +146,16 @@ function Gate({
               });
             }}
           >
-            <Field label="Decision question">
+            <Field label={t("card.decisionQuestion")}>
               <Textarea
                 name="reason"
                 required
                 rows={3}
-                placeholder="What needs a decision?"
+                placeholder={t("card.whatDecision")}
               />
             </Field>
             <Button type="submit" disabled={action.pending}>
-              Open gate
+              {t("cardInspector.openGate")}
             </Button>
             <ErrorState error={action.error} />
           </form>
@@ -174,16 +177,18 @@ function Gate({
       tabIndex={-1}
       id="blocking-gate"
       className="inspector-gate"
-      aria-label="Open Blocking Gate"
+      aria-label={t("card.requestDecision")}
     >
       <div className="gate-heading">
         <StatusIcon kind="blocked" />
-        <strong>Decision needed</strong>
+        <strong>{t("card.decision")}</strong>
       </div>
       <small>
         {owners.length
-          ? `Decision for ${owners.map(({ display_name }) => display_name).join(", ")}`
-          : "Decision for a Workspace colleague"}
+          ? t("decision.for", {
+              name: owners.map(({ display_name }) => display_name).join(", "),
+            })
+          : t("cardInspector.decisionForAWorkspaceColleague")}
       </small>
       <p>{gate.reason}</p>
       {writable && (
@@ -210,21 +215,23 @@ function Gate({
             );
           }}
         >
-          <Field label="Resolve into">
+          <Field label={t("cardInspector.resolveInto")}>
             <Select name="destination" defaultValue={legal[0]}>
               {legal.map((category) => (
                 <Option key={category} value={category}>
-                  {titleCase(category)}
+                  {codeLabel(t, category)}
                 </Option>
               ))}
             </Select>
           </Field>
           {!satisfied(card, cards) && (
             <small>
-              Ready becomes available when prerequisites are complete.
+              {t(
+                "cardInspector.readyBecomesAvailableWhenPrerequisitesAreComplete",
+              )}
             </small>
           )}
-          <Field label="Resolution note">
+          <Field label={t("cardInspector.resolutionNote")}>
             <Textarea name="note" rows={2} />
           </Field>
           <Button
@@ -232,7 +239,7 @@ function Gate({
             type="submit"
             disabled={!legal.length || action.pending}
           >
-            Resolve gate
+            {t("cardInspector.resolveGate")}
           </Button>
         </form>
       )}
@@ -256,6 +263,7 @@ function Properties({
   cardLink,
   openCard,
 }: Model) {
+  const { t } = useLocale();
   const action = useAction();
   const path = { ...scope, card: card.id };
   const patch = (changes: Schema<"CardPatch">) =>
@@ -268,6 +276,19 @@ function Properties({
     });
   const children = cards.filter(
     (child) => child.parent_card_id === card.id && !child.archived_at,
+  );
+  const [addingChild, setAddingChild] = useState(false);
+  const ancestors = new Set([card.id]);
+  for (
+    let id = card.parent_card_id;
+    id && !ancestors.has(id);
+    id = cards.find((item) => item.id === id)?.parent_card_id ?? null
+  ) {
+    ancestors.add(id);
+  }
+  const subcardOptions = cards.filter(
+    (item) =>
+      !item.archived_at && !item.parent_card_id && !ancestors.has(item.id),
   );
   const parent = cards.find(({ id }) => id === card.parent_card_id);
   const assigned = people.members.filter(({ principal_id }) =>
@@ -310,12 +331,12 @@ function Properties({
   }
   return (
     <section className="inspector-section">
-      <h3>Properties</h3>
+      <h3>{t("card.properties")}</h3>
       <div className="inspector-property">
-        <span>Column</span>
+        <span>{t("board.column")}</span>
         <span>
           {columns.find(({ id }) => id === card.column_id)?.name ??
-            titleCase(card.category)}
+            codeLabel(t, card.category)}
         </span>
       </div>
       {writable && !card.blocking_gate && (
@@ -345,7 +366,7 @@ function Properties({
         />
       )}
       {writable ? (
-        <Field label="Priority">
+        <Field label={t("board.priority")}>
           <Select
             value={card.priority}
             disabled={action.pending}
@@ -360,22 +381,22 @@ function Properties({
                 value={priority}
                 icon={<PriorityIcon value={priority} />}
               >
-                {titleCase(priority)}
+                {t(priorityLabels[priority])}
               </Option>
             ))}
           </Select>
         </Field>
       ) : (
         <div className="inspector-property">
-          <span>Priority</span>
-          <span>{titleCase(card.priority)}</span>
+          <span>{t("board.priority")}</span>
+          <span>{t(priorityLabels[card.priority])}</span>
         </div>
       )}
       {writable && people.members.length ? (
-        <Field label="Assignees">
+        <Field label={t("card.assignees")}>
           <MultiSelect
             closeOnChoose
-            placeholder="Add human assignees…"
+            placeholder={t("card.addAssignees")}
             disabled={action.pending}
             values={assigned.map((person) => person.principal_id)}
             options={people.members.map((person) => ({
@@ -394,18 +415,18 @@ function Properties({
         </Field>
       ) : (
         <div className="inspector-property">
-          <span>Assignees</span>
+          <span>{t("card.assignees")}</span>
           <span>
             {assigned.map(({ display_name }) => display_name).join(", ") ||
               (card.assignee_principal_ids.length > 0
-                ? "No visible human assignees"
-                : "Unassigned")}
+                ? t("cardInspector.noVisibleHumanAssignees")
+                : t("cardInspector.unassigned"))}
           </span>
         </div>
       )}
       <Execution full card={card} people={people} />
       {writable && (
-        <Field label="Execution Agent">
+        <Field label={t("card.agent")}>
           <Combobox
             value={card.execution_agent_id ?? ""}
             disabled={action.pending}
@@ -420,13 +441,13 @@ function Properties({
                 });
             }}
           >
-            <Option value="">No execution Agent</Option>
+            <Option value="">{t("card.noAgent")}</Option>
             {card.execution_agent_id &&
               !people.agents.some(
                 ({ agent_id }) => agent_id === card.execution_agent_id,
               ) && (
                 <Option value={card.execution_agent_id} disabled>
-                  Current Agent · Unknown
+                  {t("cardInspector.currentAgentUnknown")}
                 </Option>
               )}
             {people.agents.map((agent) => (
@@ -436,17 +457,17 @@ function Properties({
                 icon={<AgentBadge name={agent.name} status={agent.presence} />}
                 disabled={!agent.credential_active || !agent.owner_can_write}
               >
-                {agent.name} · {titleCase(agent.presence)}
+                {agent.name} · {codeLabel(t, agent.presence)}
               </Option>
             ))}
           </Combobox>
         </Field>
       )}
       {writable ? (
-        <Field label="Labels">
+        <Field label={t("card.labels")}>
           <MultiSelect
             closeOnChoose
-            placeholder="Add labels…"
+            placeholder={t("card.addLabels")}
             disabled={action.pending}
             values={tags.map((tag) => tag.id)}
             options={labels
@@ -457,7 +478,7 @@ function Properties({
                 value: tag.id,
                 label: tag.name,
                 description: tag.archived_at
-                  ? "Archived · Can be removed"
+                  ? t("card.archivedCanRemove")
                   : undefined,
               }))}
             onValuesChange={(labelIds) => {
@@ -470,21 +491,21 @@ function Properties({
         </Field>
       ) : (
         <div className="inspector-property">
-          <span>Labels</span>
+          <span>{t("card.labels")}</span>
           <span>
             {tags.length
               ? tags.map((tag) => (
                   <span className="meta-pill" key={tag.id}>
                     {tag.name}
-                    {tag.archived_at && " · Archived"}
+                    {tag.archived_at && t("cardInspector.archived")}
                   </span>
                 ))
-              : "None"}
+              : t("cardInspector.none")}
           </span>
         </div>
       )}
       {writable ? (
-        <Field label="Milestone">
+        <Field label={t("card.milestone")}>
           <Combobox
             value={card.milestone_id ?? ""}
             disabled={action.pending}
@@ -492,7 +513,7 @@ function Properties({
               void patch({ milestone_id: nextValue || null })
             }
           >
-            <Option value="">No milestone</Option>
+            <Option value="">{t("card.noMilestone")}</Option>
             {milestones
               .filter(
                 (entry) => !entry.archived_at || entry.id === card.milestone_id,
@@ -504,24 +525,24 @@ function Properties({
                   disabled={!!entry.archived_at}
                 >
                   {entry.name}
-                  {entry.archived_at && " · Archived"}
+                  {entry.archived_at && t("common.archivedSuffix")}
                 </Option>
               ))}
           </Combobox>
         </Field>
       ) : (
         <div className="inspector-property">
-          <span>Milestone</span>
-          <span>{milestone?.name ?? "None"}</span>
+          <span>{t("card.milestone")}</span>
+          <span>{milestone?.name ?? t("cardInspector.none")}</span>
         </div>
       )}
       <details className="product-settings">
-        <summary>Card project</summary>
+        <summary>{t("card.project")}</summary>
         <ProjectPicker
           scope={scope}
-          label="Card project"
+          label={t("card.project")}
           selection={card.project_id ?? null}
-          emptyLabel="Inherit Board or Workspace"
+          emptyLabel={t("cardInspector.inheritBoardOrWorkspace")}
           canSelect={writable}
           canManageProjects={canManage}
           onSelect={async (id) => {
@@ -535,7 +556,7 @@ function Properties({
       </details>
       {parent && (
         <div className="inspector-property">
-          <span>Parent</span>
+          <span>{t("card.parent")}</span>
           <Link
             to={cardLink(parent.id)}
             onClick={(event) => open(event, parent.id)}
@@ -545,7 +566,7 @@ function Properties({
         </div>
       )}
       {writable && (
-        <Field label="Parent Card">
+        <Field label={t("card.parentCard")}>
           <Combobox
             value={card.parent_card_id ?? ""}
             disabled={action.pending}
@@ -553,7 +574,7 @@ function Properties({
               void patch({ parent_card_id: nextValue || null })
             }
           >
-            <Option value="">No parent</Option>
+            <Option value="">{t("card.noParent")}</Option>
             {cards
               .filter(
                 (item) =>
@@ -569,28 +590,57 @@ function Properties({
           </Combobox>
         </Field>
       )}
-      {card.sub_cards_total > 0 && (
-        <div className="inspector-subcards">
-          <h4>
-            Sub-cards{" "}
-            <span className="meta-pill">
-              {card.sub_cards_done}/{card.sub_cards_total}
-            </span>
-          </h4>
-          <ul className="inspector-list">
-            {children.map((item) => (
-              <li key={item.id}>
-                <StatusIcon kind={item.category} />
-                <Link
-                  to={cardLink(item.id)}
-                  onClick={(event) => open(event, item.id)}
-                >
-                  {reference(item)}
-                </Link>
-              </li>
+      <InspectorCollection
+        title={t("card.children")}
+        count={card.sub_cards_total}
+        className="inspector-collection--child"
+        add={t("card.addSubcard")}
+        onAdd={
+          writable && subcardOptions.length
+            ? () => setAddingChild(!addingChild)
+            : undefined
+        }
+      >
+        <ul className="inspector-list">
+          {children.map((item) => (
+            <li key={item.id}>
+              <StatusIcon kind={item.category} />
+              <Link
+                to={cardLink(item.id)}
+                onClick={(event) => open(event, item.id)}
+              >
+                {reference(item)}
+              </Link>
+            </li>
+          ))}
+        </ul>
+      </InspectorCollection>
+      {writable && addingChild && (
+        <Field label={t("card.addSubcard")}>
+          <Combobox
+            value=""
+            disabled={action.pending}
+            onValueChange={(id) => {
+              const child = subcardOptions.find((option) => option.id === id);
+              if (!child) return;
+              void action.run(async () => {
+                try {
+                  await patchCard(scope, child, { parent_card_id: card.id });
+                  setAddingChild(false);
+                } finally {
+                  await refresh();
+                }
+              });
+            }}
+          >
+            <Option value="">{t("card.choose")}</Option>
+            {subcardOptions.map((child) => (
+              <Option key={child.id} value={child.id}>
+                {reference(child)}
+              </Option>
             ))}
-          </ul>
-        </div>
+          </Combobox>
+        </Field>
       )}
       <ErrorState error={action.error} />
     </section>
@@ -606,8 +656,16 @@ function Dependencies({
   cardLink,
   openCard,
 }: Model) {
+  const { t } = useLocale();
   const action = useAction();
   const dependencies = card.prerequisite_ids;
+  const [adding, setAdding] = useState(false);
+  const candidates = cards.filter(
+    (item) =>
+      item.id !== card.id &&
+      !item.archived_at &&
+      !dependencies.includes(item.id),
+  );
   async function manage(id: string, remove: boolean) {
     const path = { ...scope, card: card.id, prerequisite: id };
     try {
@@ -626,77 +684,88 @@ function Dependencies({
     }
   }
   return (
-    <section className="inspector-section">
-      <h3>Dependencies</h3>
-      {!dependencies.length && <p className="muted">No prerequisites.</p>}
-      <ul className="inspector-list">
-        {dependencies.map((id) => {
-          const dependency = cards.find((item) => item.id === id);
-          return (
-            <li key={id}>
-              <Link
-                className="meta-pill"
-                to={cardLink(id)}
-                onClick={(event) => {
-                  if (
-                    !event.altKey &&
-                    !event.ctrlKey &&
-                    !event.metaKey &&
-                    !event.shiftKey
-                  ) {
-                    event.preventDefault();
-                    openCard(id);
-                  }
-                }}
-              >
-                {dependency ? reference(dependency) : "Prerequisite"}
-              </Link>
-              {writable && (
-                <Button
-                  aria-label={`Remove ${dependency ? reference(dependency) : "prerequisite"}`}
-                  variant="quiet-danger"
-                  disabled={action.pending}
-                  onClick={() => void action.run(() => manage(id, true))}
+    <div>
+      <InspectorCollection
+        title={t("card.dependencies")}
+        count={dependencies.length}
+        add={t("card.addDependency")}
+        onAdd={
+          writable && candidates.length ? () => setAdding(!adding) : undefined
+        }
+      >
+        <ul className="inspector-list">
+          {dependencies.map((id) => {
+            const dependency = cards.find((item) => item.id === id);
+            return (
+              <li key={id}>
+                <Link
+                  className="meta-pill"
+                  to={cardLink(id)}
+                  onClick={(event) => {
+                    if (
+                      !event.altKey &&
+                      !event.ctrlKey &&
+                      !event.metaKey &&
+                      !event.shiftKey
+                    ) {
+                      event.preventDefault();
+                      openCard(id);
+                    }
+                  }}
                 >
-                  Remove
-                </Button>
-              )}
-            </li>
-          );
-        })}
-      </ul>
-      {writable && (
-        <Field label="Add prerequisite">
+                  {dependency
+                    ? reference(dependency)
+                    : t("cardInspector.prerequisite")}
+                </Link>
+                {writable && (
+                  <Button
+                    aria-label={t("common.removeNamed", {
+                      name: dependency
+                        ? reference(dependency)
+                        : t("cardInspector.prerequisite"),
+                    })}
+                    variant="quiet-danger"
+                    disabled={action.pending}
+                    onClick={() => void action.run(() => manage(id, true))}
+                  >
+                    {t("common.remove")}
+                  </Button>
+                )}
+              </li>
+            );
+          })}
+        </ul>
+      </InspectorCollection>
+      {writable && adding && (
+        <Field label={t("card.addDependency")}>
           <Combobox
             value=""
             disabled={action.pending}
             onValueChange={(nextValue) => {
               const id = nextValue;
-              if (id) void action.run(() => manage(id, false));
+              if (id)
+                void action.run(async () => {
+                  await manage(id, false);
+                  setAdding(false);
+                });
             }}
           >
-            <Option value="">Choose a Card</Option>
-            {cards
-              .filter(
-                (item) =>
-                  item.id !== card.id &&
-                  !item.archived_at &&
-                  !dependencies.includes(item.id),
-              )
-              .map((item) => (
-                <Option key={item.id} value={item.id}>
-                  {reference(item)}
-                </Option>
-              ))}
+            <Option value="">{t("card.choose")}</Option>
+            {candidates.map((item) => (
+              <Option key={item.id} value={item.id}>
+                {reference(item)}
+              </Option>
+            ))}
           </Combobox>
         </Field>
       )}
       <ErrorState error={action.error} />
-    </section>
+    </div>
   );
 }
 
 export function CardInspector(model: Model) {
+  const { t } = useLocale();
   const {
     scope,
     card,
@@ -735,7 +804,7 @@ export function CardInspector(model: Model) {
     text.trim() ? (
       <SafeMarkdown body={text} />
     ) : (
-      <p className="muted">No description.</p>
+      <p className="muted">{t("card.noDescription")}</p>
     );
   const headerActions = (
     <>
@@ -759,7 +828,9 @@ export function CardInspector(model: Model) {
             })
           }
         >
-          {followed ? "Unfollow Card" : "Follow Card"}
+          {followed
+            ? t("cardInspector.unfollowCard")
+            : t("cardInspector.followCard")}
         </Button>
       )}
       <Button
@@ -772,7 +843,7 @@ export function CardInspector(model: Model) {
           })
         }
       >
-        {copied ? "Link copied" : "Copy link"}
+        {copied ? t("cardInspector.linkCopied") : t("cardInspector.copyLink")}
       </Button>
     </>
   );
@@ -784,15 +855,15 @@ export function CardInspector(model: Model) {
           <CardNumber card={card} />
           <span>
             {columns.find(({ id }) => id === card.column_id)?.name ??
-              titleCase(card.category)}
+              codeLabel(t, card.category)}
           </span>
           <Button variant="quiet" className="inspector-back" onClick={back}>
-            Back to Board
+            {t("board.back")}
           </Button>
         </div>
         {writable ? (
           <RevisionEditor
-            label="title"
+            label={t("cardInspector.title")}
             value={card.title}
             revision={card.revision}
             render={renderTitle}
@@ -806,7 +877,7 @@ export function CardInspector(model: Model) {
             <div className="inspector-actions">{headerActions}</div>
           </>
         )}
-        {card.archived_at && <p className="muted">Archived Card</p>}
+        {card.archived_at && <p className="muted">{t("card.archived")}</p>}
         <ErrorState error={action.error ?? following.error} />
       </div>
       {card.loop_guard_paused === true && (
@@ -830,10 +901,10 @@ export function CardInspector(model: Model) {
       <Gate {...model} />
       <Properties {...model} />
       <section className="inspector-section">
-        <h3>Description</h3>
+        <h3>{t("card.description")}</h3>
         {writable ? (
           <RevisionEditor
-            label="description"
+            label={t("cardInspector.description")}
             multiline
             value={card.description ?? ""}
             revision={card.revision}

@@ -1,3 +1,5 @@
+import { useLocale } from "../../i18n/provider";
+import { SurfaceSkeleton } from "../../components/ui/Loading";
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { Link, useNavigate } from "react-router";
@@ -12,7 +14,6 @@ import {
   ErrorState,
   Field,
   Input,
-  Skeleton,
 } from "../../components/ui";
 import { field, useAction } from "../../components/ui/action";
 import { workspacePath } from "../../routes";
@@ -27,6 +28,7 @@ export function BoardList({
   props: WorkspaceProps;
   writable: boolean;
 }) {
+  const { t } = useLocale();
   const boards = useQuery(boardsOptions(scope));
   const [create, setCreate] = useState(false);
   const action = useAction();
@@ -39,33 +41,30 @@ export function BoardList({
   );
   return (
     <div className="product-page board-directory">
-      <WorkspaceHeading
-        title="Boards"
-        detail={`Organize work in ${props.workspace.name}.`}
-      >
+      <WorkspaceHeading title={t("nav.boards")}>
         <div className="product-actions">
           <Link
             className="button button--secondary"
             to={`${base}?scope=workspace`}
           >
-            All workspace cards
+            {t("boardList.allWorkspaceCards")}
           </Link>
           {writable && (
             <Button variant="primary" onClick={() => setCreate(true)}>
-              New Board
+              {t("board.new")}
             </Button>
           )}
         </div>
       </WorkspaceHeading>
       <ErrorState error={boards.error} again={() => void boards.refetch()} />
-      {boards.isPending && <Skeleton label="Loading Boards" />}
+      {boards.isPending && <SurfaceSkeleton kind="board" />}
       {readable(boards)?.length === 0 && (
         <EmptyState
-          title="No Boards yet"
+          title={t("board.noBoards")}
           detail={
             writable
-              ? "Create a Board to organize work into Columns and Cards."
-              : "Boards appear here when a colleague creates them."
+              ? t("boardList.createABoardToOrganizeWorkInto")
+              : t("boardList.boardsAppearHereWhenAColleagueCreates")
           }
         />
       )}
@@ -82,7 +81,11 @@ export function BoardList({
           </li>
         ))}
       </ul>
-      <Dialog open={create} close={() => setCreate(false)} title="Create Board">
+      <Dialog
+        open={create}
+        close={() => setCreate(false)}
+        title={t("board.create")}
+      >
         <form
           className="product-form"
           onSubmit={(event) => {
@@ -100,12 +103,12 @@ export function BoardList({
             });
           }}
         >
-          <Field label="Board name">
+          <Field label={t("board.name")}>
             <Input name="name" autoFocus required maxLength={128} />
           </Field>
           <ErrorState error={action.error} />
           <Button type="submit" variant="primary" disabled={action.pending}>
-            Create Board
+            {t("board.create")}
           </Button>
         </form>
       </Dialog>

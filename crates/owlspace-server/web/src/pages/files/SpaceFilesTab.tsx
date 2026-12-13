@@ -1,3 +1,4 @@
+import { useLocale } from "../../i18n/provider";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { downloadVersion, spaceFilesApi } from "../../api/files";
@@ -20,15 +21,16 @@ export function SpaceVersionFacts({
 }: {
   version: Schema<"SpaceFileVersion">;
 }) {
+  const { t } = useLocale();
   return (
     <dl className="collab-facts">
-      <dt>Version ID</dt>
+      <dt>{t("files.versionId")}</dt>
       <dd>
         <code>{version.version_id}</code>
       </dd>
-      <dt>Size</dt>
+      <dt>{t("common.size")}</dt>
       <dd>{bytes(version.size_bytes)}</dd>
-      <dt>Type</dt>
+      <dt>{t("common.type")}</dt>
       <dd>{version.content_type}</dd>
       <dt>SHA-256</dt>
       <dd>
@@ -47,6 +49,7 @@ export function SpaceFilesTab({
   account: string;
   writable: boolean;
 }) {
+  const { t } = useLocale();
   const query = useInfiniteQuery({
     queryKey: workspaceKey(scope, "files", "space"),
     initialPageParam: "",
@@ -62,14 +65,7 @@ export function SpaceFilesTab({
   const files = readable(query)?.pages.flatMap((page) => page.paths);
   return (
     <>
-      <div className="row collab-wrap">
-        <Pill>Versioned</Pill>
-        <p className="muted">
-          Files shared with Workspace readers. Each publication creates an
-          immutable version.
-        </p>
-      </div>
-      {query.isPending && <Skeleton label="Loading files" />}
+      {query.isPending && <Skeleton label={t("files.loading")} />}
       <ErrorState error={query.error} />
       {files &&
         (files.length ? (
@@ -86,8 +82,8 @@ export function SpaceFilesTab({
           </ul>
         ) : (
           <EmptyState
-            title="No Space Files"
-            detail="Publish a file to share it with this Workspace."
+            title={t("files.noSpace")}
+            detail={t("spaceFilesTab.publishAFileToShareItWith")}
           />
         ))}
       {query.hasNextPage && (
@@ -95,7 +91,7 @@ export function SpaceFilesTab({
           disabled={query.isFetchingNextPage}
           onClick={() => void query.fetchNextPage()}
         >
-          Load more files
+          {t("files.more")}
         </Button>
       )}
     </>
@@ -113,6 +109,7 @@ function SpaceItem({
   writable: boolean;
   account: string;
 }) {
+  const { t } = useLocale();
   const [expanded, setExpanded] = useState(false);
   const [upload, setUpload] = useState<Schema<"SpaceFilePath">>();
   const [remove, setRemove] = useState(false);
@@ -136,16 +133,20 @@ function SpaceItem({
       <div className="row spread collab-wrap">
         <div className="collab-name">
           <strong>{entry.canonical_path}</strong>
-          <span className="meta">Revision {entry.revision}</span>
+          <Pill>
+            <bdi>v{entry.revision}</bdi>
+          </Pill>
         </div>
         <Button onClick={() => setExpanded(!expanded)} aria-expanded={expanded}>
-          {expanded ? "Hide details" : "File details"}
+          {expanded ? t("common.hideDetails") : t("spaceFilesTab.fileDetails")}
         </Button>
       </div>
       {expanded && (
         <>
           <ErrorState error={detail.error} />
-          {detail.isPending && <Skeleton label="Loading file" />}
+          {detail.isPending && (
+            <Skeleton label={t("spaceFilesTab.loadingFile")} />
+          )}
           {version && current && (
             <div className="stack">
               <SpaceVersionFacts version={version} />
@@ -158,7 +159,7 @@ function SpaceItem({
                     )
                   }
                 >
-                  Download current version
+                  {t("spaceFilesTab.downloadCurrentVersion")}
                 </Button>
                 {writable && (
                   <>
@@ -166,14 +167,14 @@ function SpaceItem({
                       disabled={current.revision < entry.revision}
                       onClick={() => setUpload(current)}
                     >
-                      Upload new version
+                      {t("spaceFilesTab.uploadNewVersion")}
                     </Button>
                     <Button
                       variant="quiet"
                       disabled={current.revision < entry.revision}
                       onClick={() => setRemove(true)}
                     >
-                      Delete path
+                      {t("spaceFilesTab.deletePath")}
                     </Button>
                   </>
                 )}
@@ -191,8 +192,8 @@ function SpaceItem({
                   revision={current.revision}
                   latestRevision={Math.max(current.revision, entry.revision)}
                   close={() => setRemove(false)}
-                  title="Delete Space File"
-                  label="Delete path"
+                  title={t("spaceFilesTab.deleteSpaceFile")}
+                  label={t("spaceFilesTab.deletePath")}
                   refresh={() => refreshFiles(scope)}
                   remove={async (revision) => {
                     required(
@@ -206,9 +207,10 @@ function SpaceItem({
                   }}
                 >
                   <p>
-                    Delete <strong>{current.canonical_path}</strong> at revision{" "}
-                    {current.revision}? Pinned versions remain available to
-                    their authorized readers.
+                    {t("files.confirmDeletePath", {
+                      path: current.canonical_path,
+                      revision: current.revision,
+                    })}
                   </p>
                 </RevisionDelete>
               )}

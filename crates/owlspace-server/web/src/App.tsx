@@ -1,3 +1,10 @@
+import { workspaceCapabilities } from "./api/capabilities";
+import { useLocale } from "./i18n/provider";
+import {
+  isSettingPage,
+  visibleSettings,
+  type SettingPage,
+} from "./shell/settings";
 import { lazy, Suspense, useEffect, useState } from "react";
 import { Link, Navigate, Route, Routes, useLocation } from "react-router";
 import {
@@ -20,20 +27,31 @@ import {
   signOut,
 } from "./pages/Auth";
 import { AccountTabs, Credentials } from "./pages/Credentials";
-import { Fleet } from "./pages/Fleet";
 import { OAuthConsent } from "./pages/OAuthConsent";
-import { Members } from "./pages/Members";
-import { Account, Overview, WorkspaceSettings } from "./pages/Workspace";
+import { Members, OrganizationMemberships } from "./pages/Members";
+import { OrganizationWorkspaces } from "./pages/OrganizationWorkspaces";
+import { Account, WorkspaceSettings } from "./pages/Workspace";
 import {
   defaultWorkspace,
+  settingsPath,
   rememberedReturn,
   rememberReturn,
   resolveWorkspace,
   safeReturn,
   workspacePath,
 } from "./routes";
+import { SurfaceSkeleton } from "./components/ui/Loading";
 import { AppShell } from "./shell/AppShell";
-import { navigation } from "./shell/navigation";
+
+const Fleet = lazy(() =>
+  import("./pages/Fleet").then(({ Fleet }) => ({ default: Fleet })),
+);
+
+const Connections = lazy(() =>
+  import("./pages/cloud/Connections").then(({ Connections }) => ({
+    default: Connections,
+  })),
+);
 
 const Boards = lazy(() =>
   import("./pages/Boards").then(({ Boards }) => ({ default: Boards })),
@@ -76,7 +94,8 @@ function AvailableWorkspaces({
   session: Schema<"SessionContext">;
   capabilities: Schema<"CapabilitiesResponse">;
 }) {
-  const { pathname } = useLocation();
+  const { pathname, search } = useLocation();
+  const { t } = useLocale();
   const logout = useAction();
   const tenancy = capabilities.tenancy_mode;
   const scopedOrg = pathname.startsWith("/organization/")
@@ -104,6 +123,39 @@ function AvailableWorkspaces({
       : resolveWorkspace(pathname, tenancy, session.organizations);
   if (scope) {
     const props = { org: scope.org, workspace: scope.workspace, tenancy };
+    const legacy = {
+      fleet: "agents",
+      members: "members",
+      automation: "automation",
+      webhooks: "webhooks",
+      account: "account",
+      credentials: "credentials",
+    } as const;
+    const authority = workspaceCapabilities(scope.org, scope.workspace);
+    const oldPage = legacy[scope.section as keyof typeof legacy];
+    if (scope.section === "overview")
+      return (
+        <Navigate
+          replace
+          to={workspacePath(tenancy, scope.org, scope.workspace, "boards")}
+        />
+      );
+    if (oldPage || (scope.section === "settings" && !scope.reference)) {
+      const page =
+        oldPage ?? (authority.workspaceAdmin ? "general" : "account");
+      return (
+        <Navigate
+          replace
+          to={settingsPath(tenancy, scope.org, scope.workspace, page) + search}
+        />
+      );
+    }
+    const page =
+      scope.section === "settings" && isSettingPage(scope.reference ?? "")
+        ? (scope.reference as SettingPage)
+        : undefined;
+    const allowSettings =
+      page && visibleSettings(authority).some((item) => item.page === page);
     return (
       <AppShell
         {...props}
@@ -113,15 +165,15 @@ function AvailableWorkspaces({
         capabilities={capabilities}
       >
         <div
-          key={`${scope.org.organization_id}:${scope.workspace.workspace_id}:${scope.section === "cards" ? "boards" : scope.section}`}
+          key={`${scope.org.organization_id}:${scope.workspace.workspace_id}:${scope.section === "cards" ? "boards" : scope.section}:${page ?? ""}`}
         >
           <Suspense
             fallback={
               <Skeleton
                 label={
                   scope.section === "cards"
-                    ? "Loading Cards"
-                    : `Loading ${navigation.find(({ section }) => section === scope.section)?.label ?? "Workspace"}`
+                    ? t("app.loadingCards")
+                    : t("app.loadingWorkspace")
                 }
               />
             }
@@ -149,53 +201,75 @@ function AvailableWorkspaces({
                 account={session.account_id}
               />
             )}
-            {scope.section === "automation" && <Automation {...props} />}
-            {scope.section === "webhooks" && <Webhooks {...props} />}
             {scope.section === "files" && (
               <Files {...props} account={session.account_id} />
             )}
           </Suspense>
-          {scope.section === "overview" && <Overview {...props} />}
-          {scope.section === "fleet" && (
-            <Fleet {...props} capabilities={capabilities} />
+          {page && !allowSettings && (
+            <EmptyState
+              title={t("settings.denied")}
+              detail={t("settings.deniedDetail")}
+            >
+              <Link to={settingsPath(tenancy, scope.org, scope.workspace)}>
+                {t("settings.account")}
+              </Link>
+            </EmptyState>
           )}
-          {scope.section === "members" && (
-            <Members
-              {...props}
-              session={session}
-              local={capabilities.auth_local_password}
-            />
-          )}
-          {scope.section === "settings" && <WorkspaceSettings {...props} />}
-          {(scope.section === "account" || scope.section === "credentials") && (
-            <>
-              <AccountTabs
-                profile={workspacePath(
-                  tenancy,
-                  scope.org,
-                  scope.workspace,
-                  "account",
-                )}
-                credentials={workspacePath(
-                  tenancy,
-                  scope.org,
-                  scope.workspace,
-                  "credentials",
-                )}
-              />
-              {scope.section === "account" ? (
+          {allowSettings && (
+            <Suspense fallback={<SurfaceSkeleton kind="settings" />}>
+              {page === "automation" && <Automation {...props} />}
+              {page === "webhooks" && <Webhooks {...props} />}
+              {(page === "agents" || page === "my-machines") && (
+                <Fleet
+                  {...props}
+                  capabilities={capabilities}
+                  personal={page === "my-machines"}
+                  account={session.account_id}
+                />
+              )}
+              {page === "members" && <Members {...props} session={session} />}
+              {(page === "general" ||
+                page === "limits" ||
+                page === "organization") && (
+                <WorkspaceSettings {...props} page={page} />
+              )}
+              {page === "organization" && (
+                <>
+                  <OrganizationWorkspaces {...props} />
+                  <Link
+                    to={`${settingsPath(tenancy, scope.org, scope.workspace, "webhooks")}?scope=organization`}
+                  >
+                    {t("org.webhookDefaults")}
+                  </Link>
+                  <OrganizationMemberships
+                    {...props}
+                    session={session}
+                    passwordReset={capabilities.auth_local_password}
+                  />
+                </>
+              )}
+              {page === "account" && (
                 <Account
                   session={session}
                   local={capabilities.auth_local_password}
                 />
-              ) : (
+              )}
+              {page === "cloud" && (
+                <Connections
+                  {...props}
+                  modes={capabilities}
+                  account={session.account_id}
+                  orgWide
+                />
+              )}
+              {page === "credentials" && (
                 <Credentials
                   session={session}
                   capabilities={capabilities}
                   initialOrg={scope.org}
                 />
               )}
-            </>
+            </Suspense>
           )}
         </div>
       </AppShell>
@@ -203,7 +277,7 @@ function AvailableWorkspaces({
   }
   if (pathname === "/account" || pathname === "/account/credentials")
     return (
-      <AuthFrame title="Your preferences">
+      <AuthFrame title={t("app.yourPreferences")}>
         <AccountTabs profile="/account" credentials="/account/credentials" />
         {pathname === "/account" ? (
           <Account session={session} local={capabilities.auth_local_password} />
@@ -215,15 +289,17 @@ function AvailableWorkspaces({
   const empty = session.organizations.length === 0;
   return (
     <AuthFrame
-      kicker="Access"
-      title={empty ? "You’re signed in" : "Open a Workspace"}
-      detail={`Signed in as ${session.email ?? session.display_name}.`}
+      kicker={t("cloud.access")}
+      title={empty ? t("app.youReSignedIn") : t("app.openAWorkspace")}
+      detail={t("app.signedInAs", {
+        account: session.email ?? session.display_name,
+      })}
     >
       {empty ? (
         <>
           <EmptyState
-            title="No Organization access yet"
-            detail="Ask an Organization owner for an invitation. If you operate this instance, run the owner command on the host."
+            title={t("app.noOrganizationAccessYet")}
+            detail={t("app.askAnOrganizationOwnerForAnInvitation")}
           />
           {tenancy === "single_organization" && (
             <code className="command-hint">
@@ -235,8 +311,8 @@ function AvailableWorkspaces({
         <>
           <p className="muted">
             {pathname === "/" || scopedOrg
-              ? "No accessible default Workspace was found. Choose a Workspace you can access."
-              : "This link does not point to a Workspace you can currently access."}
+              ? t("app.noAccessibleDefaultWorkspaceWasFoundChoose")
+              : t("app.thisLinkDoesNotPointToA")}
           </p>
           {organizations.flatMap((org) =>
             org.workspaces.map((ws) => (
@@ -249,22 +325,23 @@ function AvailableWorkspaces({
               </Link>
             )),
           )}
-          {scopedOrg && <Link to="/">All accessible Workspaces</Link>}
+          {scopedOrg && <Link to="/">{t("app.allAccessibleWorkspaces")}</Link>}
         </>
       )}
-      <Link to="/account">Account &amp; theme</Link>
+      <Link to="/account">{t("app.accountAmpTheme")}</Link>
       <ErrorState error={logout.error} />
       <Button
         disabled={logout.pending}
         onClick={() => void logout.run(signOut)}
       >
-        Sign out
+        {t("nav.signOut")}
       </Button>
     </AuthFrame>
   );
 }
 
 function Experience() {
+  const { t } = useLocale();
   const session = useSession();
   const capabilities = useCapabilities(!!session.data);
   const where = useLocation();
@@ -274,8 +351,8 @@ function Experience() {
   )
     return (
       <AuthFrame
-        title="Connection interrupted"
-        detail="OwlSpace couldn’t verify your session or deployment settings."
+        title={t("app.connectionInterrupted")}
+        detail={t("app.owlspaceCouldnTVerifyYourSessionOr")}
       >
         <ErrorState
           error={session.error ?? capabilities.error}
@@ -293,8 +370,8 @@ function Experience() {
           document.cookie
             .split(";")
             .some((entry) => entry.trim() === "owlspace_logged_in=1")
-            ? "Checking your session"
-            : "Opening OwlSpace"
+            ? t("app.checkingYourSession")
+            : t("app.openingOwlspace")
         }
       >
         <Skeleton />

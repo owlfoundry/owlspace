@@ -1,3 +1,4 @@
+import { useLocale } from "../../i18n/provider";
 import type { ComponentPropsWithRef, ReactNode } from "react";
 import { Button } from "./Button";
 import { Textarea } from "./Field";
@@ -65,11 +66,12 @@ export function MentionPicker({
   disabled?: boolean;
   choose: (_value: string) => void;
 }) {
+  const { t } = useLocale();
   return options.length ? (
     <Combobox
-      aria-label="Mention someone"
+      aria-label={t("composer.mentionSomeone")}
       value=""
-      placeholder="Mention"
+      placeholder={t("composer.mention")}
       className="composer-mention"
       icon={<Icon name="mention" />}
       options={options}

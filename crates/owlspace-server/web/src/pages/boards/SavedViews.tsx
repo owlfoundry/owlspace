@@ -1,3 +1,4 @@
+import { useLocale } from "../../i18n/provider";
 import { resolveCardView } from "../../api/card-views";
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
@@ -47,7 +48,9 @@ export function useViews(scope: Scope, board: string | null) {
   return { views, effective };
 }
 const visibility = (view: Schema<"SavedView">) =>
-  view.owner_account_id ? "Personal" : "Shared (Workspace)";
+  view.owner_account_id
+    ? ("savedViews.personal" as const)
+    : ("savedViews.sharedWorkspace" as const);
 export function SavedViewSelect({
   model,
   board,
@@ -59,6 +62,7 @@ export function SavedViewSelect({
   selected: string;
   select: (_id: string) => void;
 }) {
+  const { t } = useLocale();
   const views =
     readable(model.views)?.filter(
       (view) => (view.board_id ?? null) === board,
@@ -67,7 +71,7 @@ export function SavedViewSelect({
   return (
     <div className="board-view-picker">
       <Combobox
-        aria-label="Saved view"
+        aria-label={t("savedViews.savedView")}
         value={
           resolveCardView(selected, board, views, defaultView?.definition)
             .selected
@@ -75,18 +79,22 @@ export function SavedViewSelect({
         onValueChange={(nextValue) => select(nextValue)}
       >
         <Option value="default">
-          Default
+          {t("board.defaultView")}
           {defaultView?.source === "personal"
-            ? " · Personal"
+            ? t("savedViews.personal2")
             : defaultView?.source === "workspace"
-              ? " · Shared"
+              ? t("savedViews.shared")
               : ""}
         </Option>
-        <Option value="all">All cards</Option>
+        <Option value="all">{t("nav.allCards")}</Option>
         {([true, false] as const).map((personal) => (
           <OptionGroup
             key={String(personal)}
-            label={personal ? "Personal" : "Shared (Workspace)"}
+            label={
+              personal
+                ? t("savedViews.personal")
+                : t("savedViews.sharedWorkspace")
+            }
           >
             {views
               .filter((view) => Boolean(view.owner_account_id) === personal)
@@ -122,6 +130,7 @@ export function SavedViewManager({
   select: (_id: string) => void;
   filters: Schema<"SavedViewFilters">;
 }) {
+  const { t } = useLocale();
   const action = useAction();
   const [conflict, setConflict] = useState<{
     target: "personal" | "workspace";
@@ -196,11 +205,12 @@ export function SavedViewManager({
   return (
     <div className="product-form">
       <p className="muted">
-        Save the current filters for{" "}
-        {board ? "this Board" : "all Workspace Cards"}. Search is local.
-        {board
-          ? " Saved Views store the workflow category, not an individual custom column."
-          : ""}
+        {t("savedViews.scopeHelp", {
+          scope: t(
+            board ? "savedViews.thisBoard" : "savedViews.allWorkspaceCards",
+          ),
+        })}
+        {board ? t("savedViews.savedViewsStoreTheWorkflowCategoryNot") : ""}
       </p>
       <SavedViewSelect
         model={model}
@@ -235,23 +245,25 @@ export function SavedViewManager({
           });
         }}
       >
-        <Field label="New view name">
+        <Field label={t("savedViews.newViewName")}>
           <Input name="name" required maxLength={128} />
         </Field>
-        <Field label="Visibility">
+        <Field label={t("chat.visibility")}>
           <Combobox name="visibility">
-            <Option value="personal">Personal</Option>
-            {canWrite && <Option value="shared">Shared (Workspace)</Option>}
+            <Option value="personal">{t("savedViews.personal")}</Option>
+            {canWrite && (
+              <Option value="shared">{t("savedViews.sharedWorkspace")}</Option>
+            )}
           </Combobox>
         </Field>
         <Button type="submit" variant="primary" disabled={action.pending}>
-          Create saved view
+          {t("savedViews.createSavedView")}
         </Button>
       </form>
       {view && (
         <section className="product-form" key={view.id}>
           <h3>
-            {view.name} <span className="meta-pill">{visibility(view)}</span>
+            {view.name} <span className="meta-pill">{t(visibility(view))}</span>
           </h3>
           {(view.owner_account_id === account ||
             (!view.owner_account_id && canWrite)) && (
@@ -275,7 +287,7 @@ export function SavedViewManager({
                 });
               }}
             >
-              <Field label="View name">
+              <Field label={t("savedViews.viewName")}>
                 <Input
                   name="name"
                   defaultValue={view.name}
@@ -284,7 +296,7 @@ export function SavedViewManager({
                 />
               </Field>
               <Button type="submit" disabled={action.pending}>
-                Update with current filters
+                {t("savedViews.updateWithCurrentFilters")}
               </Button>
             </form>
           )}
@@ -299,7 +311,7 @@ export function SavedViewManager({
                 )
               }
             >
-              Set personal default
+              {t("savedViews.setPersonalDefault")}
             </Button>
             {canManage && !view.owner_account_id && (
               <Button
@@ -312,7 +324,7 @@ export function SavedViewManager({
                   )
                 }
               >
-                Set shared default
+                {t("savedViews.setSharedDefault")}
               </Button>
             )}
             {(view.owner_account_id === account ||
@@ -337,7 +349,7 @@ export function SavedViewManager({
                   })
                 }
               >
-                Delete saved view
+                {t("savedViews.deleteSavedView")}
               </Button>
             )}
           </div>
@@ -345,26 +357,23 @@ export function SavedViewManager({
       )}
       {current?.source === "personal" && current.view_id && (
         <Button onClick={() => clearDefault("personal", current.view_id!)}>
-          Clear personal default
+          {t("savedViews.clearPersonalDefault")}
         </Button>
       )}
       {canManage && current?.source === "workspace" && current.view_id && (
         <Button onClick={() => clearDefault("workspace", current.view_id!)}>
-          Clear shared default
+          {t("savedViews.clearSharedDefault")}
         </Button>
       )}
       {conflict && (
         <div className="product-conflict" role="status">
-          <p>
-            The stored {conflict.target === "personal" ? "personal" : "shared"}{" "}
-            default differs. Confirm replacing it.
-          </p>
+          <p>{t("savedViews.replaceDefault")}</p>
           <Button
             onClick={() =>
               setDefault(conflict.target, conflict.view, conflict.current)
             }
           >
-            Replace current default
+            {t("savedViews.replaceCurrentDefault")}
           </Button>
         </div>
       )}
