@@ -3,3 +3,6 @@
 pub mod state;
 
 pub mod daemon;
+
+mod harnesses;
+pub use harnesses::default_channel;

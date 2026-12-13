@@ -102,15 +102,12 @@ fn session(mode: &str, requested: Option<&str>) -> String {
     id
 }
 
-fn cancel_trial() -> bool {
-    // Success, exact resume, then explicit interruption of a running trial.
-    let count = fs::read_to_string(".trial-count")
-        .ok()
-        .and_then(|n| n.parse::<u32>().ok())
-        .unwrap_or(0)
-        + 1;
-    fs::write(".trial-count", count.to_string()).unwrap();
-    count == 3
+fn cancel_trial(line: &str) -> bool {
+    line.contains("local protocol check for cancellation")
+}
+
+fn end_on_cancel() -> bool {
+    env::current_exe().unwrap().with_extension("end-on-cancel").is_file()
 }
 
 fn spawn_writer() -> std::process::Child {
@@ -167,22 +164,27 @@ fn claude(mode: &str, args: &[String]) {
         r#"{{"type":"result","session_id":"00000000-0000-0000-0000-000000000000","user_message_uuid":{input},"is_error":true,"subtype":"error_during_execution"}}"#
     ));
     let mut writer = (mode == "claude-writer").then(spawn_writer);
-    if writer.is_some() || (line.contains("local protocol check") && cancel_trial()) {
+    let success = format!(
+        r#"{{"type":"result","session_id":"{id}","user_message_uuid":{input},"is_error":false,"subtype":"success","stop_reason":"end_turn","num_turns":1}}"#
+    );
+    if writer.is_some() || cancel_trial(&line) {
         send(format!(
             r#"{{"type":"assistant","session_id":"{id}","parent_tool_use_id":null}}"#
         ));
         let interrupt = read();
         expect(&interrupt, &["interrupt"]);
-        if let Some(writer) = &mut writer {
-            fs::write(".writer-terminal", "result while writer is live").unwrap();
-            send(format!(
-                r#"{{"type":"result","session_id":"{id}","user_message_uuid":{input},"is_error":true,"subtype":"error_during_execution"}}"#
-            ));
-            writer.wait().unwrap();
+        if end_on_cancel() {
+            send(&success);
         } else {
+            if writer.is_some() {
+                fs::write(".writer-terminal", "result while writer is live").unwrap();
+            }
             send(format!(
                 r#"{{"type":"result","session_id":"{id}","user_message_uuid":{input},"is_error":true,"terminal_reason":"aborted_streaming"}}"#
             ));
+            if let Some(writer) = &mut writer {
+                writer.wait().unwrap();
+            }
         }
     } else if mode == "claude-permission" {
         send(
@@ -199,9 +201,7 @@ fn claude(mode: &str, args: &[String]) {
         ));
     } else {
         hold();
-        send(format!(
-            r#"{{"type":"result","session_id":"{id}","user_message_uuid":{input},"is_error":false,"subtype":"success","stop_reason":"end_turn","num_turns":1}}"#
-        ));
+        send(success);
     }
 }
 
@@ -276,13 +276,19 @@ fn acp(mode: &str) {
         expect(&read(), &["session/cancel", &id]);
         fs::write("trace", "verified").unwrap();
         reply(&prompt, r#"{"stopReason":"cancelled"}"#);
+    } else if mode == "acp-immediate-end" {
+        reply(&prompt, r#"{"stopReason":"end_turn"}"#);
     } else {
         send(format!(
             r#"{{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"{id}","update":{{"sessionUpdate":"agent_message_chunk","content":{{"type":"text","text":"working"}}}}}}}}"#
         ));
-        if prompt.contains("local protocol check") && cancel_trial() {
+        if cancel_trial(&prompt) {
             expect(&read(), &["session/cancel", &id]);
-            reply(&prompt, r#"{"stopReason":"cancelled"}"#);
+            if end_on_cancel() {
+                reply(&prompt, r#"{"stopReason":"end_turn"}"#);
+            } else {
+                reply(&prompt, r#"{"stopReason":"cancelled"}"#);
+            }
         } else {
             hold();
             reply(&prompt, r#"{"stopReason":"end_turn"}"#);
@@ -332,7 +338,7 @@ fn codex(mode: &str) {
         expect(&read(), &["turn/interrupt", &id, "pinned"]);
         turn_event("completed", "pinned", "interrupted");
     } else if mode == "codex-steer"
-        || (start.contains("local protocol check") && cancel_trial())
+        || cancel_trial(&start)
         || Path::new(".fixture-steer").exists()
     {
         let steer = read();
@@ -355,7 +361,7 @@ fn codex(mode: &str) {
             turn_event("completed", "pinned", "completed");
         } else {
             expect(&read(), &["turn/interrupt", &id, "pinned"]);
-            turn_event("completed", "pinned", "interrupted");
+            turn_event("completed", "pinned", if end_on_cancel() { "completed" } else { "interrupted" });
         }
     } else {
         hold();
@@ -404,7 +410,43 @@ fn pi(mode: &str) {
         ))
     };
     respond("prompt", &request);
-    if mode == "pi-steer" {
+    let message = |request: &str| {
+        send(format!(
+            r#"{{"type":"message_end","message":{{"role":"user","content":{}}}}}"#,
+            field(request, "message")
+        ))
+    };
+    let assistant_end = r#"{"type":"message_end","message":{"role":"assistant","stopReason":"stop"}}"#;
+    let stop = |natural: bool| {
+        let clear = read();
+        expect(&clear, &[r#""type":"clear_queue""#]);
+        if natural {
+            send(assistant_end);
+        }
+        respond("clear_queue", &clear);
+        let abort = read();
+        expect(&abort, &[r#""type":"abort""#]);
+        send(format!(r#"{{"type":"agent_settled","aborted":{}}}"#, !natural));
+        respond("abort", &abort);
+        if natural {
+            state(&read());
+        }
+    };
+    if mode == "pi-end-on-stop" {
+        message(&request);
+        stop(true);
+        return;
+    }
+    if request.contains("local protocol check") {
+        message(&request);
+        if cancel_trial(&request) {
+            let steer = read();
+            respond("steer", &steer);
+            message(&steer);
+            stop(end_on_cancel());
+            return;
+        }
+    } else if mode == "pi-steer" {
         send(r#"{"type":"agent_end"}"#);
         let await_file = |file: &str| {
             let started = std::time::Instant::now();
@@ -412,12 +454,6 @@ fn pi(mode: &str) {
                 thread::sleep(Duration::from_millis(10));
             }
             assert!(Path::new(file).exists());
-        };
-        let message = |request: &str| {
-            send(format!(
-                r#"{{"type":"message_end","message":{{"role":"user","content":{}}}}}"#,
-                field(request, "message")
-            ))
         };
         await_file("prompt-active");
         message(&request);
@@ -427,23 +463,24 @@ fn pi(mode: &str) {
         message(&request);
         await_file("steer-active");
         message(&steer);
-        send(r#"{"type":"message_end","message":{"role":"assistant","stopReason":"stop"}}"#);
-        send(r#"{"type":"agent_settled","aborted":false}"#);
-        state(&read());
+    } else {
+        send(r#"{"type":"extension_ui_request","method":"confirm","id":"permission"}"#);
+        expect(
+            &read(),
+            &["permission", "extension_ui_response", r#""cancelled":true"#],
+        );
+        let request = read();
+        expect(&request, &["clear_queue"]);
+        respond("clear_queue", &request);
+        let request = read();
+        expect(&request, &[r#""type":"abort""#]);
+        fs::write("trace", "verified").unwrap();
+        respond("abort", &request);
         return;
     }
-    send(r#"{"type":"extension_ui_request","method":"confirm","id":"permission"}"#);
-    expect(
-        &read(),
-        &["permission", "extension_ui_response", r#""cancelled":true"#],
-    );
-    let request = read();
-    expect(&request, &["clear_queue"]);
-    respond("clear_queue", &request);
-    let request = read();
-    expect(&request, &[r#""type":"abort""#]);
-    fs::write("trace", "verified").unwrap();
-    respond("abort", &request);
+    send(assistant_end);
+    send(r#"{"type":"agent_settled","aborted":false}"#);
+    state(&read());
 }
 
 fn locator(args: &[String], flag: &str) {
@@ -502,7 +539,39 @@ fn main() {
     if args.get(1).is_some_and(|arg| arg == "--version") {
         let version = fs::read_to_string(Path::new(&args[0]).with_extension("version"))
             .unwrap_or_else(|_| "9.8.7".into());
-        send(format!("{program} {version}"));
+        let count = Path::new(&args[0]).with_extension("probe-count");
+        if count.is_file() {
+            fs::OpenOptions::new().append(true).open(count).unwrap().write_all(b"probe\n").unwrap();
+        }
+        match version.as_str() {
+            "isolated-home" => {
+                let home = env::var_os("HOME").unwrap();
+                assert_eq!(Path::new(&home), env::current_dir().unwrap().canonicalize().unwrap());
+                for name in ["USERPROFILE", "XDG_CACHE_HOME", "CODEX_HOME", "TMPDIR"] {
+                    assert_eq!(env::var_os(name).as_ref(), Some(&home));
+                }
+                assert_eq!(env::var("DO_NOT_TRACK").unwrap(), "1");
+                assert!(env::var_os("OWLSPACE_HOME").is_none());
+                fs::write(Path::new(&home).join("version-cache"), "initialized").unwrap();
+                fs::write(Path::new(&args[0]).with_extension("probe-home"), home.to_str().unwrap()).unwrap();
+                send(format!("{program} 9.8.7"));
+            }
+            "stderr-only" => eprintln!("{program} 9.8.7"),
+            "max-stdout" => {
+                let prefix = format!("{program} 9.8.7 ");
+                send(format!("{prefix}{}", "x".repeat(16 * 1024 - prefix.len() - 1)));
+            }
+            "oversized" | "timeout" => {
+                let home = env::var("HOME").unwrap();
+                fs::write(Path::new(&args[0]).with_extension("probe-home"), home).unwrap();
+                if version == "oversized" {
+                    send(format!("{program} 9.8.7 {}", "x".repeat(16 * 1024)));
+                }
+                // Keep the working directory in use until the probe kills and reaps us.
+                thread::sleep(Duration::from_secs(10));
+            }
+            _ => send(format!("{program} {version}")),
+        }
         return;
     }
     let mode = match program {
@@ -511,6 +580,9 @@ fn main() {
         "claude" | "codex" | "pi" => program,
         "openclaw" if args.get(1).is_some_and(|arg| arg == "agent") => "openclaw-one-shot",
         "openclaw" if args.get(1).is_some_and(|arg| arg == "config") => "config",
+        "opencode" if Path::new(&args[0]).with_extension("immediate-end").is_file() => {
+            "acp-immediate-end"
+        }
         "a13n-harness-ui" | "agy" | "opencode" | "gemini" | "cursor-agent" => "acp",
         _ => args.get(1).map_or("", String::as_str),
     };
@@ -518,8 +590,9 @@ fn main() {
         "claude" | "claude-error" | "claude-lost" | "claude-pty" | "claude-permission"
         | "claude-writer" => claude(mode, &args),
         "codex" | "codex-steer" | "codex-permission" => codex(mode),
-        "acp" | "acp-permission" | "acp-http" | "acp-http-rejected" | "acp-writer" => acp(mode),
-        "pi" | "pi-steer" => pi(mode),
+        "acp" | "acp-permission" | "acp-http" | "acp-http-rejected" | "acp-writer"
+        | "acp-immediate-end" => acp(mode),
+        "pi" | "pi-steer" | "pi-end-on-stop" => pi(mode),
         "config" => send(format!(r#"{{"defaults":{{"workspace":{}}}}}"#, cwd())),
         "openclaw-one-shot" if args.get(1).is_some_and(|arg| arg == "config") => {
             send(format!(r#"{{"defaults":{{"workspace":{}}}}}"#, cwd()))

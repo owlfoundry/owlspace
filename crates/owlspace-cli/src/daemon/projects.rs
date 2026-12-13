@@ -8,12 +8,11 @@ use std::{
 use owlspace_types::fleet::ProjectDirectory;
 use serde::Deserialize;
 
-use crate::state::LocalProject;
+use crate::state::{LocalProject, MAX_PROJECT_DIRECTORIES};
 
-const MAX_ENTRIES: usize = 4096;
-const MAX_DEPTH: usize = 3;
-const MAX_FILE: u64 = 128 * 1024;
-const MAX_DIRECTORIES: usize = 64;
+const MAX_ENTRIES: usize = 16_384;
+const MAX_DEPTH: usize = 4;
+const MAX_FILE: u64 = 4 * 1024 * 1024;
 
 pub(super) fn discover(manual: &[LocalProject], scan_roots: &[PathBuf]) -> Vec<ProjectDirectory> {
     let home =
@@ -109,7 +108,7 @@ struct Scan {
 
 impl Scan {
     fn take(&mut self) -> bool {
-        if self.budget == 0 || self.directories.len() >= MAX_DIRECTORIES {
+        if self.budget == 0 || self.directories.len() >= MAX_PROJECT_DIRECTORIES {
             return false;
         }
         self.budget -= 1;
@@ -117,7 +116,9 @@ impl Scan {
     }
 
     fn add(&mut self, path: &Path, name: Option<&str>) {
-        if self.directories.len() >= MAX_DIRECTORIES || !plain(path).is_some_and(|m| m.is_dir()) {
+        if self.directories.len() >= MAX_PROJECT_DIRECTORIES
+            || !plain(path).is_some_and(|m| m.is_dir())
+        {
             return;
         }
         let Some(name) = name.or_else(|| path.file_name()?.to_str()) else {
@@ -353,7 +354,8 @@ mod tests {
         let base = temp.path().canonicalize().unwrap();
         let explicit = base.join("scan");
         let manual = create_project(&explicit, "a/b/manual");
-        create_project(&explicit, "a/b/manual/too-deep");
+        create_project(&explicit, "a/b/manual/last-level");
+        create_project(&explicit, "a/b/manual/last-level/too-deep");
         let hidden = create_project(&base, "not-a-project-source");
         symlink(&hidden, explicit.join("os-link")).unwrap();
         let codex = create_project(&base, "codex-source");
@@ -430,34 +432,61 @@ mod tests {
                 "harness-source",
                 "opencode-source",
                 "Manual label",
+                "last-level",
                 "yaml-source"
             ]
         );
     }
 
     #[test]
-    fn discovery_honors_entry_and_report_caps() {
+    fn scan_caps_the_project_directory_inventory() {
         let temp = tempfile::tempdir().unwrap();
-        let base = temp.path().canonicalize().unwrap();
-        for index in 0..70 {
-            create_project(&base, &format!("project-{index}"));
-        }
-        assert_eq!(
-            collect(&[], std::slice::from_ref(&base), None, None).len(),
-            MAX_DIRECTORIES
-        );
-        let empty = base.join("empty");
-        fs::create_dir(&empty).unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        // Seed the index so the boundary check needs only two real project directories.
         let mut scan = Scan {
             budget: MAX_ENTRIES,
-            directories: BTreeMap::new(),
+            directories: (0..MAX_PROJECT_DIRECTORIES - 1)
+                .map(|index| {
+                    let name = format!("existing-{index}");
+                    let path = root.join(&name);
+                    let entry = ProjectDirectory {
+                        name,
+                        path: path.to_str().unwrap().into(),
+                    };
+                    (path, entry)
+                })
+                .collect(),
         };
-        for _ in 0..MAX_ENTRIES {
-            let _ = scan.take();
-        }
+        let last = create_project(&root, "last");
+        scan.add(&last, None);
+        assert!(scan.directories.contains_key(&last));
+        assert_eq!(scan.directories.len(), MAX_PROJECT_DIRECTORIES);
         assert!(!scan.take());
-        let mut many_roots = vec![empty; MAX_ENTRIES];
-        many_roots.push(base);
-        assert_eq!(collect(&[], &many_roots, None, None), []);
+        let excess = create_project(&root, "excess");
+        scan.add(&excess, None);
+        assert!(!scan.directories.contains_key(&excess));
+    }
+
+    #[test]
+    fn discovery_stops_after_the_entry_budget() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = temp.path().canonicalize().unwrap();
+        let project = create_project(&base, "project");
+        let mut roots = vec![PathBuf::from("relative"); MAX_ENTRIES - 1];
+        roots.push(project.clone());
+        assert_eq!(collect(&[], &roots, None, None).len(), 1);
+        roots.insert(0, PathBuf::from("relative"));
+        assert_eq!(collect(&[], &roots, None, None), []);
+    }
+
+    #[test]
+    fn project_metadata_file_size_limit_is_inclusive() {
+        let temp = tempfile::tempdir().unwrap();
+        let file = temp.path().canonicalize().unwrap().join("metadata");
+        let writer = fs::File::create(&file).unwrap();
+        writer.set_len(MAX_FILE).unwrap();
+        assert_eq!(text(&file).unwrap().len() as u64, MAX_FILE);
+        writer.set_len(MAX_FILE + 1).unwrap();
+        assert!(text(&file).is_none());
     }
 }

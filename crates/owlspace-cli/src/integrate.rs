@@ -1,8 +1,9 @@
 use clap::{Args, Subcommand};
-use owlspace_cli::state::{
-    CredentialIdentity, StateHome,
-    integrations::{
-        AssetState, HARNESS_CHANNELS, IntegrationExec, IntegrationReport, IntegrationSelection,
+use owlspace_cli::{
+    default_channel,
+    state::{
+        CredentialIdentity, StateHome,
+        integrations::{AssetState, IntegrationExec, IntegrationReport, IntegrationSelection},
     },
 };
 use owlspace_client::{AgentCredential, ClientError};
@@ -74,18 +75,15 @@ impl SelectionArgs {
             }
             return Ok(None);
         };
-        let (_, channels) = HARNESS_CHANNELS
-            .iter()
-            .find(|(name, _)| *name == harness)
-            .ok_or_else(|| {
-                Failure::input(
-                    "invalid_harness",
-                    "Select a harness from owlspace integrate discover.",
-                )
-            })?;
+        let default = default_channel(&harness).ok_or_else(|| {
+            Failure::input(
+                "invalid_harness",
+                "Select a harness from owlspace integrate discover.",
+            )
+        })?;
         let selection = IntegrationSelection {
             harness,
-            channel: channel.unwrap_or(channels[0]).into(),
+            channel: channel.unwrap_or(default).into(),
             exec: match (self.exec_bin, self.exec_arg) {
                 (Some(executable), args) => Some(IntegrationExec { executable, args }),
                 (None, args) if args.is_empty() => None,

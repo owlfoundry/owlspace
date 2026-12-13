@@ -13,6 +13,9 @@ use super::{
 const PROJECTS: &str = "projects.json";
 const REMOVAL: &str = "profile-removal.json";
 
+/// Maximum number of project directories in one Machine report.
+pub const MAX_PROJECT_DIRECTORIES: usize = 2048;
+
 #[derive(Deserialize, Serialize)]
 struct RemovalMarker {
     installation_id: Uuid,

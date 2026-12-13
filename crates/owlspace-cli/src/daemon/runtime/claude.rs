@@ -28,7 +28,7 @@ impl RuntimeAdapter for Claude {
             command.arg("--session-id").arg(id.to_string());
             id
         };
-        if self.0.channel == "interactive-pty" {
+        if self.0.channel.protocol == crate::harnesses::Protocol::ClaudePty {
             return super::pty::start(command, turn, session);
         }
         let io = Stdio::spawn(command)?;
@@ -135,16 +135,11 @@ async fn run(
     loop {
         let frame: Value = tokio::select! {
             () = driver.stop() => {
-                let id = Uuid::new_v4();
-                let _ = time::timeout(STOP_GRACE, async {
-                    io.send(&json!({"type":"control_request","request_id":id,"request":{"subtype":"interrupt"}})).await?;
-                    while let Some(frame) = io.next::<Value>().await? {
-                        if let Some(reply) = decline(&frame) { io.send(&reply).await?; }
-                        if matching_result(&frame, session, turn.input.input_id) { break; }
-                    }
-                    Ok::<_, io::Error>(())
-                }).await;
-                return Ok(TurnOutcome::Interrupted);
+                return Ok(time::timeout(STOP_GRACE, interrupt(io, session, turn.input.input_id))
+                    .await
+                    .ok()
+                    .and_then(Result::ok)
+                    .unwrap_or(TurnOutcome::Uncertain));
             }
             () = &mut deadline, if !running => return Ok(intervention("claude_run_start_unconfirmed")),
             frame = io.next() => match frame? { Some(frame) => frame, None => return Ok(TurnOutcome::Uncertain) },
@@ -176,6 +171,21 @@ async fn run(
             return Ok(terminal(&frame));
         }
     }
+}
+
+async fn interrupt(io: &mut Stdio, session: Uuid, input: Uuid) -> io::Result<TurnOutcome> {
+    let id = Uuid::new_v4();
+    io.send(&json!({"type":"control_request","request_id":id,"request":{"subtype":"interrupt"}}))
+        .await?;
+    while let Some(frame) = io.next::<Value>().await? {
+        if let Some(reply) = decline(&frame) {
+            io.send(&reply).await?;
+        }
+        if matching_result(&frame, session, input) {
+            return Ok(terminal(&frame));
+        }
+    }
+    Ok(TurnOutcome::Uncertain)
 }
 
 #[cfg(test)]

@@ -7,9 +7,12 @@ use owlspace_types::fleet::{
 };
 use tokio::{sync::watch, time};
 
-use crate::state::{
-    AgentConfigs, AgentKey, EffectiveRuntimeConfig, integrations::IntegrationSelection,
-    merge_runtime_config,
+use crate::{
+    harnesses::{self, canonical_harness},
+    state::{
+        AgentConfigs, AgentKey, EffectiveRuntimeConfig, integrations::IntegrationSelection,
+        merge_runtime_config,
+    },
 };
 
 use super::{
@@ -71,20 +74,12 @@ pub(super) fn sanitize(config: &mut AgentRuntimeConfig) -> bool {
     }
     if config
         .max_concurrent_turns
-        .is_some_and(|n| !(1..=64).contains(&n))
+        .is_some_and(|n| !(1..=256).contains(&n))
     {
         config.max_concurrent_turns = None;
         valid = false;
     }
     valid
-}
-
-fn canonical_harness(harness: &str) -> &str {
-    if harness == "agy" {
-        "antigravity"
-    } else {
-        harness
-    }
 }
 
 impl Settings {
@@ -128,15 +123,15 @@ impl Settings {
         if !sanitize(config) {
             return None;
         }
-        if let Some(harness) = &mut config.harness {
-            *harness = canonical_harness(harness).to_owned();
+        let harness = config.harness.as_deref().and_then(harnesses::find);
+        if let Some(harness) = harness {
+            config.harness = Some(harness.canonical_id.into());
+            if let Some(channel) = config.channel.as_deref().and_then(|id| harness.channel(id)) {
+                config.channel = Some(channel.canonical_id.into());
+            }
         }
-        if config.harness.as_deref() == Some("openclaw")
-            && config.channel.as_deref() == Some("gateway")
-        {
-            config.channel = Some("gateway-ws".into());
-        }
-        if config.harness.as_deref() != Some("exec") {
+        let custom = harness.is_some_and(harnesses::HarnessSpec::is_exec);
+        if !custom {
             let harnesses = self.inventory.report();
             let (harness, channel) = harnesses
                 .iter()
@@ -155,26 +150,31 @@ impl Settings {
             config.harness = Some(harness);
             config.channel = Some(channel);
         } else if config.channel.is_none() {
-            config.channel = Some("exec".into());
+            config.channel = Some(harness?.channels.first()?.canonical_id.into());
         }
         let selection = IntegrationSelection {
             harness: config.harness.clone()?,
             channel: config.channel.clone()?,
-            exec: manifest
-                .and_then(|item| item.exec)
-                .filter(|_| config.harness.as_deref() == Some("exec")),
+            exec: manifest.and_then(|item| item.exec).filter(|_| custom),
         };
         selection.validate().ok()?;
-        let adapter = runtime::resolve(&selection, config)?;
-        adapter.probe()?;
-        let adapter = if selection.harness == "exec" {
-            adapter
+        let record = if custom {
+            None
         } else {
-            let capabilities = self
-                .inventory
-                .capabilities(&selection.harness, &selection.channel)?
-                .clone();
-            runtime::qualified(adapter, capabilities)
+            Some(
+                self.inventory
+                    .record(&selection.harness, &selection.channel)?,
+            )
+        };
+        let adapter = runtime::resolve(
+            &selection,
+            config,
+            record.map(|record| &record.installation),
+        )?;
+        adapter.probe()?;
+        let adapter = match record {
+            Some(record) => runtime::qualified(adapter, record.evidence.clone()),
+            None => adapter,
         };
         Some((selection, adapter))
     }
@@ -210,7 +210,7 @@ impl Settings {
         loop {
             runtime.push(ReportRuntimeState {
                 harnesses: self.inventory.report(),
-                agents: agents.by_ref().take(256).collect(),
+                agents: agents.by_ref().take(2048).collect(),
             });
             if agents.peek().is_none() {
                 break;
@@ -294,6 +294,18 @@ async fn wait_for_update<T>(receiver: &mut watch::Receiver<T>) {
 }
 
 #[test]
+fn runtime_config_accepts_concurrency_up_to_256() {
+    for (limit, valid) in [(0, false), (1, true), (65, true), (256, true), (257, false)] {
+        let mut config = AgentRuntimeConfig {
+            max_concurrent_turns: Some(limit),
+            ..Default::default()
+        };
+        assert_eq!(sanitize(&mut config), valid);
+        assert_eq!(config.max_concurrent_turns, valid.then_some(limit));
+    }
+}
+
+#[test]
 fn runtime_report_preserves_field_precedence_and_bounds_each_batch() {
     use owlspace_types::fleet::{MachineBinding, MachineBindingAgent, RuntimeConfigSource};
     use std::collections::BTreeMap;
@@ -336,10 +348,10 @@ fn runtime_report_preserves_field_precedence_and_bounds_each_batch() {
             default_agent_id: None,
             default_project: None,
             project_mappings: vec![],
-            agents: (1..=257)
+            agents: (1..=2049)
                 .map(|id| MachineBindingAgent {
                     agent_id: Uuid::from_u128(id),
-                    desired_runtime_config: Some(if id == 257 {
+                    desired_runtime_config: Some(if id == 2049 {
                         AgentRuntimeConfig {
                             channel: Some("incompatible".into()),
                             ..remote.clone()
@@ -357,13 +369,13 @@ fn runtime_report_preserves_field_precedence_and_bounds_each_batch() {
         .iter()
         .map(|batch| batch.agents.len())
         .collect();
-    assert_eq!(sizes, [256, 1]);
-    assert_eq!(report.unavailable, 257);
+    assert_eq!(sizes, [2048, 1]);
+    assert_eq!(report.unavailable, 2049);
     assert!(
         report
             .runtime
             .iter()
-            .all(|batch| batch.harnesses.len() <= 16)
+            .all(|batch| batch.harnesses.len() <= 1024)
     );
     let agent = &report.runtime[0].agents[0];
     assert_eq!(agent.agent_id, first);
