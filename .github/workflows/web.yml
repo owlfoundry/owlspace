@@ -63,4 +63,4 @@ jobs:
         run: |
           make web-check
           make web-build
-          pnpm --dir crates/owlspace-server/web run test:dist
+          (cd crates/owlspace-server/web && pnpm run test:dist)
