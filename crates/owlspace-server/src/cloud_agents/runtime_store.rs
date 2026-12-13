@@ -45,6 +45,7 @@ pub(super) struct Run {
     pub last_error: Option<String>,
     pub external_operation: Option<String>,
     pub context_create_started_at: Option<OffsetDateTime>,
+    pub turn_submit_started_at: Option<OffsetDateTime>,
     pub approval_ids: Option<Json<PendingApprovals>>,
     pub stop_attempts: i32,
 }
@@ -382,6 +383,25 @@ pub(super) async fn start_context_create(pool: &PgPool, run: &Run) -> sqlx::Resu
         SET context_create_started_at=statement_timestamp() WHERE {OWNED}
         AND state='submitting' AND external_operation='create'
         AND stop_requested_at IS NULL AND context_create_started_at IS NULL"
+    )))
+    .bind(run.organization_id)
+    .bind(run.workspace_id)
+    .bind(run.delivery_id)
+    .bind(run.attempt_generation)
+    .bind(run.worker_lease_token)
+    .execute(pool)
+    .await?
+    .rows_affected()
+        != 0)
+}
+
+/// Authorize one fresh turn submission under the current worker lease, before external I/O.
+pub(super) async fn start_turn_submit(pool: &PgPool, run: &Run) -> sqlx::Result<bool> {
+    Ok(sqlx::query(AssertSqlSafe(format!(
+        "UPDATE cloud_delivery_runs
+        SET turn_submit_started_at=statement_timestamp() WHERE {OWNED}
+        AND state='submitting' AND external_operation='submit'
+        AND stop_requested_at IS NULL AND turn_submit_started_at IS NULL"
     )))
     .bind(run.organization_id)
     .bind(run.workspace_id)
