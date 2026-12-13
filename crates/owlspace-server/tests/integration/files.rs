@@ -323,10 +323,8 @@ async fn s3_space_files_and_verification_scenarios() {
     );
     let staged_headers = read_s3(&client, &store, &stage.stage_key).await;
     assert_eq!(staged_headers.headers()["content-encoding"], "gzip");
-    assert_eq!(
-        staged_headers.headers()["cache-control"],
-        "public, max-age=600"
-    );
+    // Presigned GETs enforce response-cache-control=no-store over any staged object header (spec/06).
+    assert_eq!(staged_headers.headers()["cache-control"], "no-store");
     let published = files
         .publish_upload_intent(caller, scope, stage.intent_id)
         .await
@@ -341,7 +339,7 @@ async fn s3_space_files_and_verification_scenarios() {
     let sealed = read_s3(&client, &store, &published.storage_key).await;
     assert_eq!(sealed.status(), StatusCode::OK);
     assert!(!sealed.headers().contains_key("content-encoding"));
-    assert!(!sealed.headers().contains_key("cache-control"));
+    assert_eq!(sealed.headers()["cache-control"], "no-store");
     assert_eq!(&sealed.bytes().await.unwrap()[..], b"abcd");
 
     // Bypass the staging signature using the fixture's privileged credentials to verify the

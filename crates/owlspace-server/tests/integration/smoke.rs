@@ -356,6 +356,14 @@ async fn core_builder_verifies_schema_and_keeps_browser_extensions_out_of_machin
         browser.as_object_mut().unwrap().remove("notices").unwrap()[0]["notice_id"],
         "example-notice"
     );
+    assert_eq!(
+        browser
+            .as_object_mut()
+            .unwrap()
+            .remove("auth_local_signup")
+            .unwrap(),
+        json!(false)
+    );
     assert_eq!(browser, shared);
     let anonymous = json_body(request(&app, "/api/browser/capabilities", false).await).await;
     assert_eq!(anonymous["surfaces"], json!([]));
