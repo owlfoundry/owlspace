@@ -1,3 +1,4 @@
+import { cardListQuerySerializer } from "./card-views";
 import { queryOptions, useQueries, useQuery } from "@tanstack/react-query";
 import { workspaceMachineOptions } from "../components/ProjectPicker";
 import { api, ApiError, required, type Schema } from "./session";
@@ -53,7 +54,7 @@ export const cardListOptions = (
       // Card lists accept one comma-separated value for each of their five array filters.
       const options = {
         signal,
-        querySerializer: { array: { style: "form", explode: false } },
+        querySerializer: cardListQuerySerializer,
       } as const;
       return required(
         board

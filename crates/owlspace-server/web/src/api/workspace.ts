@@ -1,3 +1,4 @@
+import { isAccessLossStatus } from "./inbox-selection";
 import { ApiError, type Schema } from "./session";
 
 export const workspaceApi =
@@ -29,6 +30,6 @@ export const priorities = [
 export const titleCase = (value: string) =>
   value.charAt(0).toUpperCase() + value.slice(1).replaceAll("_", " ");
 export const accessLost = (error: unknown) =>
-  error instanceof ApiError && (error.status === 403 || error.status === 404);
+  error instanceof ApiError && isAccessLossStatus(error.status);
 export const readable = <T>(query: { data: T | undefined; error: unknown }) =>
   accessLost(query.error) ? undefined : query.data;

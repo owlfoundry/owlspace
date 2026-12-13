@@ -1,0 +1,690 @@
+import { useQuery } from "@tanstack/react-query";
+import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { Link, useLocation, useNavigate } from "react-router";
+import { api, type Schema } from "../../api/session";
+import {
+  boardOptions,
+  cardOptions,
+  cardsOptions,
+  checkRevision,
+  columnsOptions,
+  canMove,
+  moveCard,
+  nextPosition,
+  type Board,
+  type Card,
+  type CardSnapshot,
+  type Column,
+  type People,
+} from "../../api/boards";
+import {
+  accessLost,
+  boardApi,
+  priorities,
+  readable,
+  titleCase,
+  type Scope,
+} from "../../api/workspace";
+import { refreshWorkspace } from "../../api/ws";
+import {
+  Avatar,
+  Button,
+  Dialog,
+  EmptyState,
+  ErrorState,
+  Field,
+  Input,
+  Select,
+  Skeleton,
+  Option,
+} from "../../components/ui";
+import { StatusIcon } from "../../components/ui/StatusIcon";
+import { field, useAction } from "../../components/ui/action";
+import { workspacePath } from "../../routes";
+import { WorkspaceHeading, type WorkspaceProps } from "../Workspace";
+import { CardNumber, Execution, MoveSelect } from "./CardPresentation";
+import { AddColumn, BoardSettings } from "./BoardSettings";
+import { CardInspector } from "./CardInspector";
+import { SavedViewManager } from "./SavedViews";
+import { type ReturnContext } from "./cardNavigation";
+import { useCardView, CardViewToolbar } from "./BoardToolbar";
+
+const terminal = (card: Card) =>
+  card.category === "done" || card.category === "cancelled";
+
+function CardFace({
+  scope,
+  card,
+  cards,
+  labels,
+  milestones,
+  people,
+  href,
+  returnTo,
+  open,
+  columns,
+  writable,
+  move,
+  select,
+  dragging,
+}: {
+  scope: Scope;
+  card: Card;
+  cards: Card[];
+  labels: Schema<"Label">[];
+  milestones: Schema<"Milestone">[];
+  people: People;
+  href: string;
+  returnTo: () => ReturnContext;
+  open: (_id: string, _context: ReturnContext) => void;
+  columns: Column[];
+  writable: boolean;
+  move: (_card: Card, _column: Column) => void;
+  select: boolean;
+  dragging: (_card: Card | null) => void;
+}) {
+  const details = useQuery(cardOptions(scope, card.id));
+  const snapshot = readable(details);
+  if (accessLost(details.error)) return null;
+  const blocked = snapshot?.prerequisite_ids.some((id) => {
+    const match = cards.find((item) => item.id === id);
+    return match && !terminal(match);
+  });
+  const tags = labels.filter(
+    (label) => !label.archived_at && card.label_ids.includes(label.id),
+  );
+  const milestone = milestones.find(
+    (milestone) => !milestone.archived_at && milestone.id === card.milestone_id,
+  );
+  const assignees = people.members.filter(({ principal_id }) =>
+    snapshot?.assignee_principal_ids.includes(principal_id),
+  );
+  return (
+    <article
+      className={`board-card ui-card${snapshot?.blocking_gate ? " ui-card--gate" : ""}`}
+      data-selected={select || undefined}
+      draggable={writable && !snapshot?.blocking_gate}
+      onDragStart={(event) => {
+        if (!writable || snapshot?.blocking_gate) {
+          event.preventDefault();
+          return;
+        }
+        event.dataTransfer.setData("text/plain", card.id);
+        event.dataTransfer.effectAllowed = "move";
+        dragging(card);
+      }}
+      onDragEnd={() => dragging(null)}
+    >
+      <Link
+        className="board-card-link"
+        id={`board-card-${card.id}`}
+        to={href}
+        onClick={(event) => {
+          if (
+            event.metaKey ||
+            event.ctrlKey ||
+            event.altKey ||
+            event.shiftKey ||
+            event.button !== 0
+          )
+            return;
+          // The browser link remains canonical for opening in a new tab.
+          event.preventDefault();
+          open(card.id, returnTo());
+        }}
+      >
+        <CardNumber card={card} />
+        <strong>{card.title}</strong>
+      </Link>
+      {snapshot?.blocking_gate ? (
+        <div className="gate-cue">
+          <StatusIcon kind="blocked" /> Decision needed
+        </div>
+      ) : blocked ? (
+        <div>
+          <span className="meta-pill">Waiting on prerequisite</span>
+        </div>
+      ) : null}
+      {!!assignees.length && (
+        <div className="card-assignees">
+          {assignees.map((person) => (
+            <span key={person.account_id}>
+              <Avatar name={person.display_name} />
+              {person.display_name}
+            </span>
+          ))}
+        </div>
+      )}
+      <Execution card={card} people={people} />
+      {(card.priority !== "none" ||
+        tags.length > 0 ||
+        milestone ||
+        card.sub_cards_total > 0 ||
+        (writable && !snapshot?.blocking_gate)) && (
+        <div className="card-meta">
+          {card.priority !== "none" && (
+            <span className="meta-pill">
+              {titleCase(card.priority)} priority
+            </span>
+          )}
+          {tags.map((tag) => (
+            <span className="meta-pill" key={tag.id}>
+              {tag.name}
+            </span>
+          ))}
+          {milestone && <span className="meta-pill">{milestone.name}</span>}
+          {card.sub_cards_total > 0 && (
+            <span className="meta-pill">
+              {card.sub_cards_done}/{card.sub_cards_total} sub-cards
+            </span>
+          )}
+          {writable && !snapshot?.blocking_gate && (
+            <MoveSelect
+              card={snapshot ?? card}
+              columns={columns}
+              move={(to) => move(snapshot ?? card, to)}
+            />
+          )}
+        </div>
+      )}
+    </article>
+  );
+}
+
+function CreateCard({
+  scope,
+  board,
+  columns,
+  cards,
+  close,
+  initial,
+}: {
+  scope: Scope;
+  board: Board;
+  columns: Column[];
+  cards: Card[];
+  close: () => void;
+  initial: string;
+}) {
+  const action = useAction();
+  return (
+    <form
+      className="product-form"
+      onSubmit={(event) => {
+        event.preventDefault();
+        const data = new FormData(event.currentTarget);
+        const column = columns.find(({ id }) => id === field(data, "column"));
+        if (!column) return;
+        const priority = priorities.find(
+          (value) => value === field(data, "priority"),
+        );
+        void action.run(async () => {
+          checkRevision(
+            await api.POST(`${boardApi}/cards`, {
+              params: { path: { ...scope, board: board.id } },
+              body: {
+                title: field(data, "title"),
+                column_id: column.id,
+                position: nextPosition(cards, column.id),
+                priority: priority ?? "none",
+                expected_board_revision: board.revision,
+                expected_column_revision: column.revision,
+              },
+            }),
+          );
+          await refreshWorkspace(scope, `board:${board.id}`);
+          close();
+        });
+      }}
+    >
+      <Field label="Card title">
+        <Input autoFocus required name="title" maxLength={256} />
+      </Field>
+      <Field label="Column">
+        <Select name="column" defaultValue={initial}>
+          {columns
+            .filter((entry) => entry.category === "backlog")
+            .map((entry) => (
+              <Option key={entry.id} value={entry.id}>
+                {entry.name}
+              </Option>
+            ))}
+        </Select>
+      </Field>
+      <Field label="Priority">
+        <Select name="priority">
+          {priorities.map((value) => (
+            <Option key={value} value={value}>
+              {titleCase(value)}
+            </Option>
+          ))}
+        </Select>
+      </Field>
+      <ErrorState error={action.error} />
+      <Button type="submit" variant="primary" disabled={action.pending}>
+        Create Card
+      </Button>
+    </form>
+  );
+}
+
+function InspectorFrame({
+  children,
+  close,
+}: {
+  children: ReactNode;
+  close: () => void;
+}) {
+  const ref = useRef<HTMLDialogElement>(null);
+  useLayoutEffect(() => {
+    const dialog = ref.current;
+    if (!dialog) return;
+    const viewport = matchMedia("(width < 820px)");
+    const show = () => {
+      dialog.close();
+      if (viewport.matches) dialog.showModal();
+      else dialog.show();
+    };
+    show();
+    viewport.addEventListener("change", show);
+    return () => {
+      viewport.removeEventListener("change", show);
+      dialog.close();
+    };
+  }, []);
+  return (
+    <dialog
+      className="inspector-frame"
+      aria-label="Card inspector"
+      ref={ref}
+      onCancel={(event) => {
+        event.preventDefault();
+        close();
+      }}
+    >
+      <aside className="card-inspector" aria-label="Card details">
+        {children}
+      </aside>
+    </dialog>
+  );
+}
+
+export function BoardSurface({
+  props,
+  scope,
+  boardId,
+  card,
+  cardLoading,
+  cardError,
+  context,
+  account,
+  writable,
+  canManage,
+  back,
+  open,
+}: {
+  props: WorkspaceProps;
+  scope: Scope;
+  boardId: string;
+  card: CardSnapshot | undefined;
+  cardLoading: boolean;
+  cardError?: unknown;
+  context: ReturnContext | undefined;
+  account: string;
+  writable: boolean;
+  canManage: boolean;
+  back: () => void;
+  open: (_id: string, _context: ReturnContext) => void;
+}) {
+  const where = useLocation();
+  const navigate = useNavigate();
+  const boardQuery = useQuery(boardOptions(scope, boardId));
+  const columnsQuery = useQuery(columnsOptions(scope, boardId));
+  const all = useQuery(cardsOptions(scope, true));
+  const [dialog, setDialog] = useState<"settings" | "columns" | "views" | null>(
+    null,
+  );
+  const [newCard, setNewCard] = useState<string | null>(null);
+  const [drag, setDrag] = useState<Card | null>(null);
+  const [drop, setDrop] = useState<string | null>(null);
+  const action = useAction();
+  const scroll = useRef<HTMLDivElement>(null);
+  const previousCard = useRef<ReturnContext | undefined>(undefined);
+  const columns = readable(columnsQuery) ?? [];
+  const model = useCardView(
+    scope,
+    boardId,
+    context?.workspaceList ? "" : (context?.search ?? where.search),
+    columns,
+  );
+  const {
+    params,
+    views,
+    selected,
+    filters,
+    labels,
+    milestones,
+    people,
+    local,
+    search,
+    view,
+    cards,
+    cardsQuery,
+  } = model;
+  const board = readable(boardQuery);
+  const allCards = readable(all) ?? [];
+  const boardCards = allCards.filter(
+    (entry) => entry.board_id === boardId && !entry.archived_at,
+  );
+  const root = workspacePath(props.tenancy, props.org, props.workspace);
+  const boardUrl = `${root}/boards/${boardId}`;
+  const refresh = () => refreshWorkspace(scope, `board:${boardId}`);
+  const refreshAll = () => refreshWorkspace(scope);
+  const currentReturn = (focus: string): ReturnContext =>
+    context ?? {
+      board: boardId,
+      search: where.search,
+      focus,
+      scroll: scroll.current?.scrollLeft ?? 0,
+    };
+  const hasInspector = !!(card || cardLoading || cardError);
+  useLayoutEffect(() => {
+    if (hasInspector) {
+      previousCard.current = context;
+      return;
+    }
+    if (previousCard.current && scroll.current) {
+      scroll.current.scrollLeft = previousCard.current.scroll;
+      document
+        .getElementById(`board-card-${previousCard.current.focus}`)
+        ?.focus({ preventScroll: true });
+    }
+    previousCard.current = undefined;
+  }, [hasInspector, context]);
+  function changeFilter(key: string, value: string) {
+    if (value) params.set(key, value);
+    else params.delete(key);
+    navigate(`${boardUrl}?${params}`, { replace: true });
+  }
+  function changeView(view: string) {
+    navigate(`${boardUrl}?view=${view}`, { replace: true });
+  }
+  function move(item: Card, to: Column) {
+    if (!board) return;
+    void action.run(async () => {
+      try {
+        await moveCard(scope, board, columns, boardCards, item, to);
+      } finally {
+        await refresh();
+      }
+    });
+  }
+  if (
+    accessLost(boardQuery.error) ||
+    accessLost(columnsQuery.error) ||
+    accessLost(cardsQuery.error)
+  )
+    return (
+      <div className="product-page">
+        <Link to={`${root}/boards`}>‹ Boards</Link>
+        <ErrorState
+          error={boardQuery.error ?? columnsQuery.error ?? cardsQuery.error}
+        />
+      </div>
+    );
+  if (!board)
+    return (
+      <div className="product-page">
+        {boardQuery.isPending ? (
+          <Skeleton label="Loading Board" />
+        ) : (
+          <ErrorState
+            error={boardQuery.error}
+            again={() => void boardQuery.refetch()}
+          />
+        )}
+      </div>
+    );
+  return (
+    <div className="product-page board-page">
+      <WorkspaceHeading title={board.name} detail="Board workspace">
+        <div className="product-actions">
+          <Button onClick={() => setDialog("settings")}>Board settings</Button>
+          {writable && (
+            <Button onClick={() => setDialog("columns")}>New column</Button>
+          )}
+          {writable && !!columns.length && (
+            <Button
+              variant="primary"
+              onClick={() =>
+                setNewCard(
+                  columns.find(({ category }) => category === "backlog")?.id ??
+                    "",
+                )
+              }
+            >
+              New Card
+            </Button>
+          )}
+        </div>
+      </WorkspaceHeading>
+      <div className="board-layout" data-inspector={hasInspector || undefined}>
+        <div className="board-work">
+          <CardViewToolbar
+            model={model}
+            changeFilter={changeFilter}
+            changeView={changeView}
+            manage={() => setDialog("views")}
+          />
+          <ErrorState
+            error={
+              columnsQuery.error ??
+              cardsQuery.error ??
+              views.views.error ??
+              views.effective.error ??
+              action.error
+            }
+          />
+          {(columnsQuery.isPending ||
+            (cardsQuery.isPending &&
+              !views.views.error &&
+              !views.effective.error)) && (
+            <Skeleton label="Loading Columns and Cards" />
+          )}
+          {cards?.length === 0 &&
+            !all.isPending &&
+            (boardCards.length > 0 || local || search.trim() || !!view ? (
+              <EmptyState
+                title="No cards match current filter"
+                detail="Clear the filters to see all active Cards on this Board."
+              >
+                <Button onClick={() => changeView("all")}>Clear filters</Button>
+              </EmptyState>
+            ) : (
+              <EmptyState
+                title="This Board is empty"
+                detail="Cards will appear in their workflow Columns."
+              />
+            ))}
+          <div className="board-columns" ref={scroll}>
+            {columns.map((column) => {
+              const entries =
+                cards
+                  ?.filter((item) => item.column_id === column.id)
+                  .sort((a, b) => a.position - b.position) ?? [];
+              return (
+                <section
+                  className="board-column ui-column"
+                  key={column.id}
+                  aria-label={`${column.name} column`}
+                  data-drop={drop === column.id || undefined}
+                  onDragOver={(event) => {
+                    if (drag && canMove(drag, column)) {
+                      event.preventDefault();
+                      event.dataTransfer.dropEffect = "move";
+                      setDrop(column.id);
+                    }
+                  }}
+                  onDragLeave={(event) => {
+                    if (
+                      !(event.relatedTarget instanceof Node) ||
+                      !event.currentTarget.contains(event.relatedTarget)
+                    )
+                      setDrop(null);
+                  }}
+                  onDrop={(event) => {
+                    event.preventDefault();
+                    if (drag && canMove(drag, column)) move(drag, column);
+                    setDrop(null);
+                    setDrag(null);
+                  }}
+                >
+                  <header>
+                    <StatusIcon kind={column.category} />
+                    <h2>{column.name}</h2>
+                    <span className="column-count">{entries.length}</span>
+                  </header>
+                  <div className="column-cards">
+                    {entries.map((item) => (
+                      <CardFace
+                        key={item.id}
+                        scope={scope}
+                        card={item}
+                        cards={allCards}
+                        labels={labels}
+                        milestones={milestones}
+                        people={people}
+                        href={`${root}/cards/${item.id}`}
+                        returnTo={() => currentReturn(item.id)}
+                        open={open}
+                        columns={columns}
+                        writable={writable}
+                        move={move}
+                        select={card?.id === item.id}
+                        dragging={setDrag}
+                      />
+                    ))}
+                    {cards && !entries.length && (
+                      <p className="column-empty">No cards</p>
+                    )}
+                    {writable && column.category === "backlog" && (
+                      <Button
+                        variant="quiet"
+                        className="column-add"
+                        aria-label={`Add Card to ${column.name}`}
+                        onClick={() => setNewCard(column.id)}
+                      >
+                        + Add Card
+                      </Button>
+                    )}
+                  </div>
+                </section>
+              );
+            })}
+          </div>
+        </div>
+        {hasInspector && (
+          <InspectorFrame close={back}>
+            {card && (
+              <CardInspector
+                key={card.id}
+                scope={scope}
+                account={account}
+                board={board}
+                columns={columns}
+                card={card}
+                cards={allCards}
+                labels={labels}
+                milestones={milestones}
+                people={people}
+                writable={writable && !card.archived_at}
+                canManage={canManage}
+                back={back}
+                refresh={refreshAll}
+                cardLink={(id) => `${root}/cards/${id}`}
+                openCard={(id) => open(id, currentReturn(card.id))}
+              />
+            )}
+            {cardLoading && <Skeleton label="Loading Card details" />}
+            {!!cardError && (
+              <>
+                <Button variant="quiet" onClick={back}>
+                  Back to Board
+                </Button>
+                <ErrorState error={cardError} />
+              </>
+            )}
+          </InspectorFrame>
+        )}
+      </div>
+      <Dialog
+        open={newCard !== null}
+        close={() => setNewCard(null)}
+        title="New Card"
+      >
+        {newCard !== null && (
+          <CreateCard
+            scope={scope}
+            board={board}
+            columns={columns}
+            cards={boardCards}
+            close={() => setNewCard(null)}
+            initial={newCard}
+          />
+        )}
+      </Dialog>
+      <Dialog
+        open={dialog === "columns"}
+        close={() => setDialog(null)}
+        title="New column"
+      >
+        {dialog === "columns" && (
+          <AddColumn
+            scope={scope}
+            board={board}
+            columns={columns}
+            refresh={refresh}
+            close={() => setDialog(null)}
+          />
+        )}
+      </Dialog>
+      <Dialog
+        open={dialog === "settings"}
+        close={() => setDialog(null)}
+        title="Board settings"
+      >
+        {dialog === "settings" && (
+          <BoardSettings
+            key={board.id}
+            scope={scope}
+            board={board}
+            columns={columns}
+            cards={boardCards}
+            canWrite={writable}
+            canManage={canManage}
+            refresh={refreshAll}
+          />
+        )}
+      </Dialog>
+      <Dialog
+        open={dialog === "views"}
+        close={() => setDialog(null)}
+        title="Manage Saved Views"
+      >
+        {dialog === "views" && (
+          <SavedViewManager
+            scope={scope}
+            board={boardId}
+            account={account}
+            canWrite={writable}
+            canManage={canManage}
+            model={views}
+            selected={selected}
+            select={changeView}
+            filters={filters}
+          />
+        )}
+      </Dialog>
+    </div>
+  );
+}

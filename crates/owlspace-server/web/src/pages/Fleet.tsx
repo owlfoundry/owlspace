@@ -22,8 +22,11 @@ import {
   EmptyState,
   ErrorState,
   Pill,
+  SettingRow,
+  SettingsCard,
   Skeleton,
-} from "../components/ui/Primitives";
+  ToggleSwitch,
+} from "../components/ui";
 import { useAction } from "../components/ui/action";
 import {
   canManageWorkspace,
@@ -88,10 +91,9 @@ function EnrollMachine({
         }}
       >
         {canAttach && (
-          <label className="row scope-choice">
-            <input type="checkbox" name="attach" />
-            <span>Attach to {workspaceName} at enrollment</span>
-          </label>
+          <SettingRow label={`Attach to ${workspaceName} at enrollment`}>
+            <ToggleSwitch name="attach" />
+          </SettingRow>
         )}
       </VerifiedForm>
     </Dialog>
@@ -190,7 +192,10 @@ function MachineCard({
                 )
               )}
               {machine.credential_active && (
-                <Button variant="quiet" onClick={() => setConfirm("revoke")}>
+                <Button
+                  variant="quiet-danger"
+                  onClick={() => setConfirm("revoke")}
+                >
                   Revoke Machine credential
                 </Button>
               )}
@@ -411,18 +416,17 @@ export function Fleet({
           </ul>
         )}
       </section>
-      <section className="operation-section" aria-label="Local projects">
-        <header className="operation-section-head">
-          <h2>Local projects</h2>
-          <p className="muted">Choose where work starts on each Machine.</p>
-        </header>
+      <SettingsCard
+        title="Local projects"
+        detail="Choose where work starts on each Machine."
+      >
         <ProjectPicker
           scope={scope}
           label="Workspace default project"
           canSelect={writable}
           canManageProjects={writable}
         />
-      </section>
+      </SettingsCard>
       {canManage && (
         <DispatchGroups
           scope={scope}

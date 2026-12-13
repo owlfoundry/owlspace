@@ -10,9 +10,10 @@ import {
   Field,
   Input,
   Pill,
-  Select,
   Skeleton,
-} from "../../components/ui/Primitives";
+  Combobox,
+  Option,
+} from "../../components/ui";
 import { field, useAction } from "../../components/ui/action";
 import { machineBindingOptions } from "./Agents";
 
@@ -202,16 +203,16 @@ function GroupControls({
             }}
           >
             <Field label="Machine to grant">
-              <Select name="machine" defaultValue="" required>
-                <option value="" disabled>
+              <Combobox name="machine" defaultValue="" required>
+                <Option value="" disabled>
                   Choose a Machine
-                </option>
+                </Option>
                 {ungranted.map((machine) => (
-                  <option key={machine.machine_id} value={machine.machine_id}>
+                  <Option key={machine.machine_id} value={machine.machine_id}>
                     {machine.name}
-                  </option>
+                  </Option>
                 ))}
-              </Select>
+              </Combobox>
             </Field>
             <Button type="submit" disabled={action.pending}>
               Grant dispatch
@@ -275,16 +276,16 @@ function GroupControls({
             }}
           >
             <Field label="Member to add">
-              <Select name="principal" defaultValue="" required>
-                <option value="" disabled>
+              <Combobox name="principal" defaultValue="" required>
+                <Option value="" disabled>
                   Choose a member
-                </option>
+                </Option>
                 {candidates.map(([id, name]) => (
-                  <option key={id} value={id}>
+                  <Option key={id} value={id}>
                     {name}
-                  </option>
+                  </Option>
                 ))}
-              </Select>
+              </Combobox>
             </Field>
             <Button type="submit" disabled={action.pending}>
               Add member

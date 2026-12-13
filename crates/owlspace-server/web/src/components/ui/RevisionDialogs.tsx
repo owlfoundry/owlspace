@@ -1,6 +1,6 @@
 import { type ReactNode, useState } from "react";
 import { isRevisionConflict, useAction } from "./action";
-import { Button, Dialog, ErrorState } from "./Primitives";
+import { Button, Dialog, ErrorState } from "./index";
 
 export function EditConflict({
   revision,

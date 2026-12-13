@@ -1,6 +1,7 @@
+import { SegmentedControl } from "../components/ui";
 import { useQuery } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
-import { Link, useNavigate } from "react-router";
+import { useEffect, useRef, useState } from "react";
+import { Link, useNavigate, useSearchParams } from "react-router";
 import { usePeople, type People } from "../api/boards";
 import {
   channelOptions,
@@ -28,7 +29,9 @@ import {
   Pill,
   Select,
   Skeleton,
-} from "../components/ui/Primitives";
+  Option,
+  Combobox,
+} from "../components/ui";
 import { field, useAction } from "../components/ui/action";
 import { workspacePath } from "../routes";
 import {
@@ -92,8 +95,8 @@ function OpenDirect({
             void action.run(async () => {
               const channel = await openDm(scope, kind, id);
               void refreshDiscussions(scope);
-              select(channel.id);
               close();
+              select(channel.id);
             });
         }}
       >
@@ -101,27 +104,27 @@ function OpenDirect({
           <Field label="Conversation type">
             <Select
               value={kind}
-              onChange={({ target }) =>
-                setKind(target.value === "agent" ? "agent" : "human")
+              onValueChange={(nextValue) =>
+                setKind(nextValue === "agent" ? "agent" : "human")
               }
             >
-              <option value="human">Human DM</option>
-              <option value="agent">Agent DM</option>
+              <Option value="human">Human DM</Option>
+              <Option value="agent">Agent DM</Option>
             </Select>
           </Field>
         )}
         <Field label={kind === "human" ? "Workspace member" : "Agent"}>
-          <Select key={kind} name="target" required>
-            <option value="">
+          <Combobox key={kind} name="target" required>
+            <Option value="">
               Choose {kind === "human" ? "a member" : "an Agent"}
-            </option>
+            </Option>
             {kind === "human"
               ? people.roster
                   .filter((person) => person.account_id !== account)
                   .map((person) => (
-                    <option key={person.account_id} value={person.account_id}>
+                    <Option key={person.account_id} value={person.account_id}>
                       {person.display_name}
-                    </option>
+                    </Option>
                   ))
               : people.agents
                   .filter(
@@ -130,11 +133,11 @@ function OpenDirect({
                       agent.delivery_purposes.includes("attention"),
                   )
                   .map((agent) => (
-                    <option key={agent.agent_id} value={agent.agent_id}>
+                    <Option key={agent.agent_id} value={agent.agent_id}>
                       {agent.name}
-                    </option>
+                    </Option>
                   ))}
-          </Select>
+          </Combobox>
         </Field>
         <ErrorState error={action.error} />
         <Button type="submit" variant="primary" disabled={action.pending}>
@@ -185,8 +188,8 @@ function CreateChannel({
               }),
             );
             void refreshDiscussions(scope);
-            select(channel.id);
             close();
+            select(channel.id);
           });
         }}
       >
@@ -194,13 +197,13 @@ function CreateChannel({
           <Input name="name" autoFocus required />
         </Field>
         <Field label="Visibility">
-          <Select name="visibility">
-            {kinds.map((kind) => (
-              <option key={kind} value={kind}>
-                {kind === "public" ? "Public" : "Private"}
-              </option>
-            ))}
-          </Select>
+          <SegmentedControl
+            name="visibility"
+            options={kinds.map((kind) => ({
+              value: kind,
+              label: kind === "public" ? "Public" : "Private",
+            }))}
+          />
         </Field>
         <Field label="Topic">
           <Input name="topic" />
@@ -245,16 +248,23 @@ function Selected({
     refetchOnMount: "always",
   });
   // A previously opened URL needs fresh authorization before mounting history.
-  const channel =
-    detail.isFetchedAfterMount && detail.isSuccess ? detail.data : undefined;
+  // A transient refetch failure after authorization must not discard active drafts.
+  const authorized = useRef(false);
+  const fresh = detail.isFetchedAfterMount && detail.isSuccess;
   const lost = accessLost(detail.error);
+  const channel =
+    fresh || (authorized.current && !lost) ? detail.data : undefined;
   useEffect(() => {
-    if (lost)
+    if (lost) {
+      authorized.current = false;
       queryClient.removeQueries({
         queryKey: workspaceKey(scope, "channels", id),
         predicate: (query) => query.queryKey.length > 5,
       });
-  }, [lost, id, scope.org, scope.workspace]);
+    } else if (fresh) {
+      authorized.current = true;
+    }
+  }, [fresh, lost, id, scope.org, scope.workspace]);
   if (lost || (channel && isDm(channel.kind) !== direct))
     return (
       <EmptyState
@@ -303,7 +313,18 @@ export function Discussions({
   const workspaceWrite = !readOnly && workspace.effective_role !== "viewer";
   const workspaceAdmin = canManageWorkspace(org, workspace);
   const navigate = useNavigate();
-  const [open, setOpen] = useState(false);
+  const [search, setSearch] = useSearchParams();
+  const open = search.get("new") === "1";
+  const setOpen = (value: boolean) =>
+    setSearch(
+      (previous) => {
+        const next = new URLSearchParams(previous);
+        if (value) next.set("new", "1");
+        else next.delete("new");
+        return next;
+      },
+      { replace: true },
+    );
   const list = useQuery(channelsOptions(scope));
   const creation = useQuery({
     ...channelPolicyOptions(scope),
@@ -330,25 +351,28 @@ export function Discussions({
     `${workspacePath(tenancy, org, workspace, "cards")}/${id}`;
   const select = (id: string) => navigate(`${base}/${id}`);
   return (
-    <div className="collab-surface discussion-surface">
-      <WorkspaceHeading
-        title={direct ? "Direct messages" : "Channels"}
-        detail={
-          direct
-            ? "Private conversations with people and Agents in this Workspace."
-            : "Workspace discussions with people and Agents."
-        }
-      >
-        {(direct ? !readOnly : kinds.length > 0) && (
-          <Button variant="primary" onClick={() => setOpen(true)}>
-            {direct ? "Open DM" : "Create Channel"}
-          </Button>
-        )}
-      </WorkspaceHeading>
-      <div
-        className="discussion-layout"
-        data-selected={selected ? "true" : "false"}
-      >
+    <div
+      className="collab-surface discussion-surface"
+      data-focused-thread={reference ? "true" : undefined}
+      data-selected-thread={selected ? "true" : undefined}
+    >
+      {!selected && (
+        <WorkspaceHeading
+          title={direct ? "Direct messages" : "Channels"}
+          detail={
+            direct
+              ? "Private conversations with people and Agents in this Workspace."
+              : "Workspace discussions with people and Agents."
+          }
+        >
+          {(direct ? !readOnly : kinds.length > 0) && (
+            <Button variant="primary" onClick={() => setOpen(true)}>
+              {direct ? "Open DM" : "Create Channel"}
+            </Button>
+          )}
+        </WorkspaceHeading>
+      )}
+      <div className="discussion-layout">
         <nav
           className="discussion-list"
           aria-label={direct ? "Direct messages" : "Channel list"}
@@ -423,6 +447,7 @@ export function Discussions({
         )}
       </div>
       {open &&
+        (direct ? !readOnly : kinds.length > 0) &&
         (direct ? (
           <OpenDirect
             scope={scope}

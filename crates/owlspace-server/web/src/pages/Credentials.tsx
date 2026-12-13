@@ -1,3 +1,4 @@
+import { SegmentedControl } from "../components/ui";
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { NavLink } from "react-router";
@@ -25,7 +26,8 @@ import {
   Pill,
   Select,
   Skeleton,
-} from "../components/ui/Primitives";
+  Option,
+} from "../components/ui";
 import { field } from "../components/ui/action";
 import type { Org } from "../routes";
 import { WorkspaceHeading } from "./Workspace";
@@ -148,16 +150,16 @@ function IssueCredential({
             <Field label="Credential type">
               <Select
                 value={kind}
-                onChange={(event) => {
-                  const type = event.target.value;
+                onValueChange={(nextValue) => {
+                  const type = nextValue;
                   if (type === "mcp" || type === "pat" || type === "code")
                     setKind(type);
                 }}
               >
                 {Object.entries(issueTitles).map(([id, title]) => (
-                  <option key={id} value={id}>
+                  <Option key={id} value={id}>
                     {title}
-                  </option>
+                  </Option>
                 ))}
               </Select>
             </Field>
@@ -178,10 +180,14 @@ function IssueCredential({
             </Field>
             {kind === "code" && (
               <Field label="Token surface">
-                <Select name="surface" defaultValue="all">
-                  <option value="all">All supported surfaces</option>
-                  <option value="mcp_only">MCP only</option>
-                </Select>
+                <SegmentedControl
+                  name="surface"
+                  defaultValue="all"
+                  options={[
+                    { value: "mcp_only", label: "MCP only" },
+                    { value: "all", label: "Full access" },
+                  ]}
+                />
               </Field>
             )}
             <Field
@@ -440,15 +446,15 @@ export function Credentials({
           <Field label="Credential Organization">
             <Select
               value={org.organization_id}
-              onChange={(event) => setOrgId(event.target.value)}
+              onValueChange={(nextValue) => setOrgId(nextValue)}
             >
               {session.organizations.map((entry) => (
-                <option
+                <Option
                   key={entry.organization_id}
                   value={entry.organization_id}
                 >
                   {entry.name}
-                </option>
+                </Option>
               ))}
             </Select>
           </Field>

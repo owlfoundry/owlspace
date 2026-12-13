@@ -19,23 +19,32 @@ import {
 import { accessLost, readable, workspaceKey } from "../../api/workspace";
 import { GuardPaused } from "../../components/LoopGuard";
 import { ProjectPicker } from "../../components/ProjectPicker";
+import { formatBytes } from "../../api/format";
 import {
+  AgentBadge,
+  Avatar,
+  Composer,
+  InlineFileTrigger,
+  MentionPicker,
+  Icon,
   Button,
   Dialog,
   EmptyState,
   ErrorState,
-  Field,
   Pill,
-  Select,
   Skeleton,
-  Textarea,
-} from "../../components/ui/Primitives";
-import { field, useAction } from "../../components/ui/action";
+} from "../../components/ui";
+import { useAction } from "../../components/ui/action";
 import { MessageRow } from "./Message";
 import { ChannelSettings } from "./Settings";
 
 type Snapshot = Schema<"ChannelSnapshot">;
-type Mention = { id: string; label: string; kind: "agent" | "human" };
+type Mention = {
+  id: string;
+  label: string;
+  kind: "agent" | "human";
+  presence?: Schema<"AgentPresence">;
+};
 const pageSize = 50;
 
 function Compose({
@@ -55,10 +64,8 @@ function Compose({
 }) {
   const [draft, setDraft] = useState("");
   const [mentions, setMentions] = useState<Mention[]>([]);
-  const [showPicker, setShowPicker] = useState(false);
   const [uncertain, setUncertain] = useState(false);
   const [file, setFile] = useState<File | null>(null);
-  const input = useRef<HTMLInputElement>(null);
   const textarea = useRef<HTMLTextAreaElement>(null);
   const action = useAction();
   const attempt = useRef<Parameters<typeof sendMessage>[2] | undefined>(
@@ -98,6 +105,7 @@ function Compose({
                 id: agent.agent_id,
                 label: agent.name,
                 kind: "agent",
+                presence: agent.presence,
               }))),
       ]
     : [];
@@ -136,131 +144,111 @@ function Compose({
       setDraft("");
       setMentions([]);
       setFile(null);
-      if (input.current) input.current.value = "";
       await refreshDiscussions(path);
     });
   }
+  const locked = action.pending || uncertain;
   return (
-    <>
-      <form
-        className="discussion-compose stack"
-        onSubmit={(event) => {
-          event.preventDefault();
-          send();
-        }}
-      >
-        <Field label="Message">
-          <Textarea
-            ref={textarea}
-            value={draft}
-            rows={3}
-            maxLength={16384}
-            disabled={action.pending || uncertain}
-            placeholder="Write a message…"
-            onChange={({ target }) => setDraft(target.value)}
-          />
-        </Field>
-        {!!mentions.length && (
-          <div className="row collab-wrap" aria-label="Selected mentions">
+    <Composer
+      label="Message"
+      textarea={{
+        ref: textarea,
+        value: draft,
+        maxLength: 16384,
+        disabled: locked,
+        placeholder: "Write a message…",
+        onChange: ({ currentTarget }) => setDraft(currentTarget.value),
+      }}
+      onSubmit={send}
+      submit={
+        action.pending ? "Sending…" : uncertain ? "Retry send" : "Send message"
+      }
+      submitDisabled={!file && !draft.trim()}
+      busy={action.pending}
+      attachments={
+        mentions.length > 0 && (
+          <div className="picker-chips" aria-label="Selected mentions">
             {mentions.map((mention) => (
-              <Button
+              <button
+                className="picker-chip"
                 key={`${mention.kind}:${mention.id}`}
-                variant="quiet"
-                disabled={action.pending || uncertain}
+                type="button"
+                disabled={locked}
+                aria-label={`Remove mention of ${mention.label}`}
                 onClick={() =>
                   setMentions((items) =>
                     items.filter(({ id }) => id !== mention.id),
                   )
                 }
               >
-                @{mention.label} ×
-              </Button>
+                <span>@{mention.label}</span>
+                <Icon name="close" />
+              </button>
             ))}
           </div>
-        )}
-        <div className="row spread collab-wrap">
-          <div className="row collab-wrap">
-            {!!options.length && (
-              <Button
-                disabled={action.pending || uncertain}
-                onClick={() => setShowPicker(true)}
-              >
-                @ Mention
-              </Button>
-            )}
-            {canWrite && (
-              <label className="discussion-file-label">
-                <span>Attach file</span>
-                <input
-                  ref={input}
-                  type="file"
-                  disabled={action.pending || uncertain}
-                  onChange={({ target }) => setFile(target.files?.[0] ?? null)}
-                />
-              </label>
-            )}
-          </div>
-          <Button
-            type="submit"
-            variant="primary"
-            disabled={action.pending || (!file && !draft.trim())}
-          >
-            {action.pending
-              ? "Sending…"
-              : uncertain
-                ? "Retry send"
-                : "Send message"}
-          </Button>
-        </div>
-        <ErrorState error={action.error} />
-        {uncertain && (
-          <p className="muted" role="status">
-            Delivery is unconfirmed. Retry this message without creating a
-            second submission.
-          </p>
-        )}
-      </form>
-      <Dialog
-        open={showPicker}
-        close={() => setShowPicker(false)}
-        title="Mention someone"
-      >
-        <form
-          className="stack"
-          onSubmit={(event) => {
-            event.preventDefault();
-            const value = field(new FormData(event.currentTarget), "mention");
-            const next = options.find(({ id }) => id === value);
-            if (!next) return;
-            setMentions((items) => [...items, next]);
-            setDraft(
-              (body) =>
-                `${body}${body && !/\s$/u.test(body) ? " " : ""}@${next.label} `,
-            );
-            setShowPicker(false);
-          }}
-        >
-          <Field label="Member or Agent">
-            <Select name="mention" required>
-              <option value="">Select a mention</option>
-              {options
-                .filter(
-                  (option) => !mentions.some(({ id }) => id === option.id),
-                )
-                .map((option) => (
-                  <option key={option.id} value={option.id}>
-                    {option.label} ·{" "}
-                    {option.kind === "agent" ? "Agent" : "Member"}
-                  </option>
-                ))}
-            </Select>
-          </Field>
-          <Button type="submit" variant="primary">
-            Insert mention
-          </Button>
-        </form>
-      </Dialog>
-    </>
+        )
+      }
+      tools={
+        <>
+          {canWrite && (
+            <InlineFileTrigger
+              disabled={locked}
+              multiple={false}
+              onFiles={([next]) => setFile(next ?? null)}
+              attachments={
+                file
+                  ? [
+                      {
+                        key: file.name,
+                        name: file.name,
+                        detail: formatBytes(file.size),
+                        remove: () => setFile(null),
+                      },
+                    ]
+                  : []
+              }
+            />
+          )}
+          <MentionPicker
+            disabled={locked}
+            options={options
+              .filter((option) => !mentions.some(({ id }) => id === option.id))
+              .map((option) => ({
+                value: option.id,
+                label: option.label,
+                description: option.kind === "agent" ? "Agent" : "Member",
+                icon:
+                  option.kind === "agent" ? (
+                    <AgentBadge
+                      name={option.label}
+                      status={option.presence ?? "unknown"}
+                    />
+                  ) : (
+                    <Avatar name={option.label} />
+                  ),
+              }))}
+            choose={(value) => {
+              const next = options.find(({ id }) => id === value);
+              if (!next) return;
+              setMentions((items) => [...items, next]);
+              setDraft(
+                (body) =>
+                  `${body}${body && !/\s$/u.test(body) ? " " : ""}@${next.label} `,
+              );
+              textarea.current?.focus();
+            }}
+          />
+        </>
+      }
+    >
+      <ErrorState error={action.error} />
+      {uncertain && (
+        <p className="muted" role="status">
+          Delivery is unconfirmed. Retry this message without creating a second
+          submission.
+        </p>
+      )}
+    </Composer>
   );
 }
 
@@ -414,7 +402,7 @@ export function Timeline({
       <header className="discussion-header stack">
         <div className="row spread collab-wrap">
           <div className="collab-name">
-            <h2>{title}</h2>
+            <h1>{title}</h1>
             <span className="meta">
               {channel.kind === "dm"
                 ? "Agent DM"
@@ -423,10 +411,12 @@ export function Timeline({
                   : `${channel.kind === "private" ? "Private" : "Public"} Channel`}
               {channel.archived_at && " · Archived"}
             </span>
+            {channel.topic && <p>{channel.topic}</p>}
           </div>
           <div className="row collab-wrap">
             {unread && lastRead !== undefined && (
               <Button
+                size="sm"
                 disabled={action.pending}
                 onClick={() =>
                   void refresh(async () => {
@@ -443,16 +433,17 @@ export function Timeline({
               </Button>
             )}
             {manager && (
-              <Button onClick={() => setSettings(true)}>
+              <Button size="sm" onClick={() => setSettings(true)}>
                 Channel settings
               </Button>
             )}
             {(manager || (channel.kind === "dm" && canSend)) && (
-              <Button onClick={() => setNewContext(true)}>New context</Button>
+              <Button size="sm" onClick={() => setNewContext(true)}>
+                New context
+              </Button>
             )}
           </div>
         </div>
-        {channel.topic && <p>{channel.topic}</p>}
         {channel.kind === "dm" && canSend && (
           <ProjectPicker
             scope={path}

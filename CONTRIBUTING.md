@@ -30,7 +30,7 @@ Install [Rust](https://rustup.rs/) (pinned by `rust-toolchain.toml`), Node.js 24
 | `make contracts`        | Export OpenAPI 3.1 contracts and regenerate `web/` and `worker/` TypeScript types.                 |
 | `make contracts-check`  | Export OpenAPI 3.1 contracts and fail on TypeScript contract drift.                                |
 | `make deny`             | Run `cargo-deny` advisory, license, ban, and source checks (requires `cargo-deny`).                |
-| `make web-check`        | Run ESLint, Prettier, and strict `tsc` checks for `crates/owlspace-server/web/`.                   |
+| `make web-check`        | Run ESLint, Prettier, strict `tsc`, and Node unit tests for the embedded PWA.                      |
 | `make web-build`        | Build the embedded PWA Vite bundle.                                                                |
 | `make worker-check`     | Run ESLint, Prettier, and strict `tsc` checks for `deploy/cloudflare/worker/`.                     |
 | `make site-check`       | Run Astro typecheck, ESLint, and Prettier checks for `site/`.                                      |
@@ -42,7 +42,7 @@ Install [Rust](https://rustup.rs/) (pinned by `rust-toolchain.toml`), Node.js 24
 
 Source builds of `owlspace-server` require the bundle produced by `make web-install web-build`. The packaged crate already includes the bundle; no Node.js process runs during Cargo compilation.
 
-Run `make web-test-e2e` for Chromium tests against the compiled server and disposable PostgreSQL 17 databases. The suite uses system Chrome when available. Otherwise run `pnpm --dir crates/owlspace-server/web exec playwright install chromium` first.
+`make web-check` includes pure Node tests. After `make web-build`, run `pnpm --dir crates/owlspace-server/web run test:dist` to check the complete asset manifest and CSP invariants. Use local browser inspection for visual review; the repository test suite does not start a browser.
 
 Run `make gateway-contract-test` to exercise the Rust Gateway and local Wrangler against the same Core fixture.
 

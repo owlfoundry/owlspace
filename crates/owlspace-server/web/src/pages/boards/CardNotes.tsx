@@ -14,7 +14,7 @@ import {
   type People,
 } from "../../api/boards";
 import { downloadVersion, spaceFilesApi } from "../../api/files";
-import { SpaceVersionFacts } from "../Files";
+import { SpaceVersionFacts } from "../files/SpaceFilesTab";
 import { channelsOptions, isDm } from "../../api/discussions";
 import { api, required, type Schema } from "../../api/session";
 import {
@@ -25,15 +25,20 @@ import {
   workspaceKey,
   type Scope,
 } from "../../api/workspace";
+import { formatBytes } from "../../api/format";
 import {
+  AgentBadge,
+  Composer,
+  InlineFileTrigger,
+  MentionPicker,
+  FileDropzone,
   Button,
   Dialog,
   ErrorState,
   Field,
   Input,
-  Select,
   Textarea,
-} from "../../components/ui/Primitives";
+} from "../../components/ui";
 import { SafeMarkdown } from "../../components/SafeMarkdown";
 import { useAction } from "../../components/ui/action";
 
@@ -51,6 +56,7 @@ export function RevisionEditor({
   save,
   reload,
   render,
+  actions,
 }: {
   label: string;
   value: string;
@@ -59,6 +65,7 @@ export function RevisionEditor({
   save: (_text: string, _revision: number) => Promise<void>;
   reload: () => Promise<unknown>;
   render: (_text: string) => ReactNode;
+  actions?: ReactNode;
 }) {
   const [draft, setDraft] = useState<{
     text: string;
@@ -81,20 +88,32 @@ export function RevisionEditor({
       }
     });
   }
-  if (!draft)
+  if (!draft) {
+    const edit = (
+      <Button
+        variant={actions ? "secondary" : "quiet"}
+        size={actions ? "sm" : "md"}
+        onClick={() =>
+          setDraft({ text: value, base: revision, compare: false })
+        }
+      >
+        Edit {label}
+      </Button>
+    );
     return (
       <div className="revision-read">
         {render(value)}
-        <Button
-          variant="quiet"
-          onClick={() =>
-            setDraft({ text: value, base: revision, compare: false })
-          }
-        >
-          Edit {label}
-        </Button>
+        {actions ? (
+          <div className="inspector-actions">
+            {edit}
+            {actions}
+          </div>
+        ) : (
+          edit
+        )}
       </div>
     );
+  }
   const common = {
     autoFocus: true,
     value: draft.text,
@@ -202,6 +221,7 @@ async function attachFile(
   path: Scope & { card: string },
   revision: number,
   file: File,
+  comment?: Pick<Schema<"WriteComment">, "body" | "mentioned_agent_ids">,
 ) {
   const key = crypto.randomUUID();
   const result = await api.POST(intentApi, {
@@ -234,7 +254,10 @@ async function attachFile(
       path,
       {
         expected_revision: revision,
-        body: "",
+        body: comment?.body ?? "",
+        ...(comment?.mentioned_agent_ids
+          ? { mentioned_agent_ids: comment.mentioned_agent_ids }
+          : {}),
         upload_intent_ids: [intent.intent_id],
         filenames: { [intent.intent_id]: file.name },
       },
@@ -250,34 +273,6 @@ async function attachFile(
   }
 }
 
-function AgentMention({
-  people,
-  add,
-}: {
-  people: People;
-  add: (_name: string) => void;
-}) {
-  return people.agents.length ? (
-    <Select
-      aria-label="Mention Agent"
-      value=""
-      onChange={(event) => {
-        const agent = people.agents.find(
-          ({ agent_id }) => agent_id === event.currentTarget.value,
-        );
-        if (agent) add(agent.name);
-      }}
-    >
-      <option value="">@ Mention Agent</option>
-      {people.agents.map(({ agent_id, name }) => (
-        <option key={agent_id} value={agent_id}>
-          {name}
-        </option>
-      ))}
-    </Select>
-  ) : null;
-}
-
 function CommentComposer({
   card,
   path,
@@ -290,22 +285,27 @@ function CommentComposer({
   refresh: () => Promise<unknown>;
 }) {
   const [body, setBody] = useState("");
+  const [file, setFile] = useState<File>();
   const [base, setBase] = useState(card.revision);
   const action = useAction();
   const field = useRef<HTMLTextAreaElement>(null);
   function post(expected: number) {
+    if (!body.trim() && !file) return;
     void action.run(async () => {
       try {
-        await writeComment(
-          path,
-          {
-            expected_revision: expected,
-            body,
-            mentioned_agent_ids: agentMentions(body, people.agents),
-          },
-          crypto.randomUUID(),
-        );
+        const content = {
+          body,
+          mentioned_agent_ids: agentMentions(body, people.agents),
+        };
+        if (file) await attachFile(path, expected, file, content);
+        else
+          await writeComment(
+            path,
+            { expected_revision: expected, ...content },
+            crypto.randomUUID(),
+          );
         setBody("");
+        setFile(undefined);
         await refresh();
       } catch (error) {
         if (error instanceof RevisionConflict || accessLost(error))
@@ -314,36 +314,73 @@ function CommentComposer({
       }
     });
   }
+  const conflict = action.error instanceof RevisionConflict;
+  const mentions = [
+    ...people.agents.map((agent) => ({
+      value: agent.agent_id,
+      label: agent.name,
+      description: "Agent",
+      icon: <AgentBadge name={agent.name} status={agent.presence} />,
+    })),
+  ];
+  function edit(next: string) {
+    if (!body && !file) setBase(card.revision);
+    setBody(next);
+  }
   return (
-    <form
-      className="product-form"
-      onSubmit={(event) => {
-        event.preventDefault();
-        post(base);
+    <Composer
+      label="Write a comment"
+      textarea={{
+        ref: field,
+        value: body,
+        disabled: action.pending,
+        placeholder: "Share an update or handoff…",
+        onChange: ({ currentTarget }) => edit(currentTarget.value),
       }}
+      onSubmit={() => {
+        if (!conflict) post(base);
+      }}
+      submit={action.pending ? "Posting…" : "Post comment"}
+      submitDisabled={conflict || (!file && !body.trim())}
+      busy={action.pending}
+      tools={
+        <>
+          <InlineFileTrigger
+            multiple={false}
+            disabled={action.pending}
+            onFiles={([next]) => {
+              if (!body && !file) setBase(card.revision);
+              setFile(next);
+            }}
+            attachments={
+              file
+                ? [
+                    {
+                      key: file.name,
+                      name: file.name,
+                      detail: formatBytes(file.size),
+                      remove: () => setFile(undefined),
+                    },
+                  ]
+                : []
+            }
+          />
+          <MentionPicker
+            options={mentions}
+            disabled={action.pending}
+            choose={(id) => {
+              const next = mentions.find((item) => item.value === id);
+              if (!next) return;
+              edit(
+                `${body}${body && !/\s$/u.test(body) ? " " : ""}@${next.label} `,
+              );
+              field.current?.focus();
+            }}
+          />
+        </>
+      }
     >
-      <Field label="Write a comment">
-        <Textarea
-          ref={field}
-          value={body}
-          placeholder="Share an update or handoff…"
-          required
-          rows={3}
-          onChange={(event) => {
-            if (!body) setBase(card.revision);
-            setBody(event.currentTarget.value);
-          }}
-        />
-      </Field>
-      <AgentMention
-        people={people}
-        add={(name) => {
-          if (!body) setBase(card.revision);
-          setBody(`${body}${body && !body.endsWith(" ") ? " " : ""}@${name} `);
-          field.current?.focus();
-        }}
-      />
-      {action.error instanceof RevisionConflict ? (
+      {conflict ? (
         <div className="product-conflict" role="status">
           <p>
             The Card changed since revision {base}. Your comment draft is
@@ -358,14 +395,9 @@ function CommentComposer({
           </Button>
         </div>
       ) : (
-        <>
-          <ErrorState error={action.error} />
-          <Button type="submit" disabled={action.pending || !body.trim()}>
-            Post comment
-          </Button>
-        </>
+        <ErrorState error={action.error} />
       )}
-    </form>
+    </Composer>
   );
 }
 
@@ -666,7 +698,7 @@ export function CardAttachments({
           }}
         >
           <Field label="Attach a file">
-            <Input type="file" name="file" required />
+            <FileDropzone name="file" required />
           </Field>
           <Button type="submit" disabled={action.pending}>
             Upload attachment

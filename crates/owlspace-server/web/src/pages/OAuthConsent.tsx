@@ -7,9 +7,10 @@ import {
   ErrorState,
   Field,
   Pill,
-  Select,
   Skeleton,
-} from "../components/ui/Primitives";
+  Combobox,
+  Option,
+} from "../components/ui";
 import {
   authorizedData,
   localOnly,
@@ -139,23 +140,23 @@ function ConsentDecision({
             {capabilities.tenancy_mode === "multi_organization" &&
             inspection.organizations.length > 0 ? (
               <Field label="Organization">
-                <Select
+                <Combobox
                   value={orgId}
                   disabled={pending || deny.pending}
-                  onChange={(event) => {
-                    setOrgId(event.target.value);
+                  onValueChange={(nextValue) => {
+                    setOrgId(nextValue);
                     setSelection({});
                   }}
                 >
                   {inspection.organizations.map((entry) => (
-                    <option
+                    <Option
                       key={entry.organization_id}
                       value={entry.organization_id}
                     >
                       {entry.organization_name}
-                    </option>
+                    </Option>
                   ))}
-                </Select>
+                </Combobox>
               </Field>
             ) : (
               org && (

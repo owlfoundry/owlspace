@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
-import type { People } from "../../api/boards";
+import { checkRevision, type People } from "../../api/boards";
 import {
   channelApi,
   channelPolicyOptions,
@@ -16,17 +16,27 @@ import {
   type Schema,
 } from "../../api/session";
 import { readable, titleCase, type Scope } from "../../api/workspace";
-import { GuardThreshold, readThreshold } from "../../components/LoopGuard";
+import {
+  GuardThreshold,
+  guardDraftValue,
+  parseGuardDraft,
+} from "../../components/LoopGuard";
 import { ProjectPicker } from "../../components/ProjectPicker";
 import {
   Button,
   Dialog,
   ErrorState,
   Field,
+  FormActions,
   Input,
+  SettingRow,
+  SettingsCard,
   Select,
   Textarea,
-} from "../../components/ui/Primitives";
+  Option,
+  Combobox,
+} from "../../components/ui";
+import { SettingsForm } from "../../components/ui/SettingsForm";
 import { field, useAction } from "../../components/ui/action";
 
 const postingOptions = [
@@ -47,15 +57,14 @@ export function ChannelCreationPolicy({
   const query = useQuery(options);
   const policy = readable(query);
   return (
-    <section className="section">
-      <h2>Channel creation</h2>
-      <p className="muted">
-        Choose who can create public and private Channels in this Workspace.
-      </p>
+    <SettingsCard
+      title="Channel creation"
+      detail="Choose who can create public and private Channels in this Workspace."
+    >
       <ErrorState error={query.error} />
       {policy && (
         <form
-          className="stack settings-form"
+          className="settings-card-form"
           key={`${policy.public}:${policy.private}`}
           onSubmit={(event) => {
             event.preventDefault();
@@ -81,26 +90,31 @@ export function ChannelCreationPolicy({
           }}
         >
           {(["public", "private"] as const).map((kind) => (
-            <Field key={kind} label={`${titleCase(kind)} Channel creation`}>
+            <SettingRow
+              key={kind}
+              label={`${titleCase(kind)} Channel creation`}
+            >
               <Select
                 name={kind}
                 defaultValue={policy[kind]}
                 disabled={!editable || action.pending}
               >
-                <option value="members_and_admins">Members and admins</option>
-                <option value="admins_only">Admins only</option>
+                <Option value="members_and_admins">Members and admins</Option>
+                <Option value="admins_only">Admins only</Option>
               </Select>
-            </Field>
+            </SettingRow>
           ))}
           <ErrorState error={action.error} />
           {editable && (
-            <Button disabled={action.pending} type="submit">
-              Save creation policy
-            </Button>
+            <FormActions>
+              <Button disabled={action.pending} type="submit">
+                Save creation policy
+              </Button>
+            </FormActions>
           )}
         </form>
       )}
-    </section>
+    </SettingsCard>
   );
 }
 
@@ -158,19 +172,19 @@ function Memberships({
                     aria-label={`${label} role`}
                     disabled={action.pending}
                     value={entry.role}
-                    onChange={({ target }) =>
+                    onValueChange={(nextValue) =>
                       void change(
                         kind,
                         id,
-                        target.value === "manager" ? "manager" : "member",
+                        nextValue === "manager" ? "manager" : "member",
                       )
                     }
                   >
-                    <option value="member">Member</option>
-                    <option value="manager">Manager</option>
+                    <Option value="member">Member</Option>
+                    <Option value="manager">Manager</Option>
                   </Select>
                   <Button
-                    variant="quiet"
+                    variant="quiet-danger"
                     disabled={action.pending}
                     onClick={() => void change(kind, id, null)}
                     aria-label={`Remove ${label}`}
@@ -195,23 +209,32 @@ function Memberships({
           );
         }}
       >
-        <div className="collab-form-grid">
+        <fieldset
+          className="operation-fieldset collab-form-grid"
+          disabled={action.pending}
+        >
           <Field label="Invite type">
             <Select
+              disabled={action.pending}
               value={kind}
-              onChange={({ target }) =>
-                setKind(target.value === "agent" ? "agent" : "human")
+              onValueChange={(nextValue) =>
+                setKind(nextValue === "agent" ? "agent" : "human")
               }
             >
-              <option value="human">Human</option>
-              <option value="agent">Agent</option>
+              <Option value="human">Human</Option>
+              <Option value="agent">Agent</Option>
             </Select>
           </Field>
           <Field label={kind === "human" ? "Workspace member" : "Agent"}>
-            <Select key={kind} name="identity" required>
-              <option value="">
+            <Combobox
+              key={kind}
+              name="identity"
+              required
+              disabled={action.pending}
+            >
+              <Option value="">
                 Select {kind === "human" ? "a member" : "an Agent"}
-              </option>
+              </Option>
               {(kind === "human"
                 ? people.roster.map((p) => ({
                     id: p.account_id,
@@ -228,19 +251,19 @@ function Memberships({
                     ),
                 )
                 .map(({ id, name }) => (
-                  <option value={id} key={id}>
+                  <Option value={id} key={id}>
                     {name}
-                  </option>
+                  </Option>
                 ))}
-            </Select>
+            </Combobox>
           </Field>
           <Field label="Role">
-            <Select name="role">
-              <option value="member">Member</option>
-              <option value="manager">Manager</option>
+            <Select name="role" disabled={action.pending}>
+              <Option value="member">Member</Option>
+              <Option value="manager">Manager</Option>
             </Select>
           </Field>
-        </div>
+        </fieldset>
         <ErrorState error={action.error} />
         <Button type="submit" disabled={action.pending}>
           Invite {kind === "human" ? "member" : "Agent"}
@@ -267,13 +290,16 @@ export function ChannelSettings({
 }) {
   const action = useAction();
   const [confirm, setConfirm] = useState(false);
-  async function update(body: Schema<"UpdateChannel">) {
+  async function request(body: Schema<"UpdateChannel">) {
     try {
-      required(await api.PATCH(channelApi, { params: { path }, body }));
+      checkRevision(await api.PATCH(channelApi, { params: { path }, body }));
     } catch (error) {
       onError(error);
       throw error;
     }
+  }
+  async function update(body: Schema<"UpdateChannel">) {
+    await request(body);
     await refreshDiscussions(path);
   }
   return (
@@ -314,83 +340,113 @@ export function ChannelSettings({
         </div>
       ) : (
         <div className="stack collab-settings">
-          <form
-            key={channel.revision}
-            className="stack"
-            onSubmit={(event) => {
-              event.preventDefault();
-              const data = new FormData(event.currentTarget);
-              const posting_policy = postingOptions.find(
-                (value) => value === field(data, "posting_policy"),
-              );
-              void action.run(() =>
-                update({
-                  action: "update",
-                  expected_revision: channel.revision,
-                  name: field(data, "name"),
-                  topic: field(data, "topic"),
-                  instructions: field(data, "instructions"),
-                  posting_policy: posting_policy ?? "writers_only",
-                  project_id: channel.project_id ?? null,
-                  loop_guard_warning_override: readThreshold(data, "warning"),
-                  loop_guard_hard_stop_override: readThreshold(
-                    data,
-                    "hard_stop",
-                  ),
-                }),
-              );
+          <SettingsForm
+            fields={{
+              name: channel.name ?? "",
+              topic: channel.topic ?? "",
+              instructions: channel.instructions ?? "",
+              posting_policy: channel.posting_policy ?? "writers_only",
+              warning: guardDraftValue(channel.loop_guard_warning_override),
+              hard_stop: guardDraftValue(channel.loop_guard_hard_stop_override),
             }}
+            fence={channel.revision}
+            action={action}
+            className="stack channel-settings-fields"
+            label="Save Channel settings"
+            refresh={() => refreshDiscussions(path)}
+            commit={(values) =>
+              request({
+                action: "update",
+                expected_revision: channel.revision,
+                name: values.name,
+                topic: values.topic,
+                instructions: values.instructions,
+                posting_policy:
+                  postingOptions.find(
+                    (value) => value === values.posting_policy,
+                  ) ?? "writers_only",
+                project_id: channel.project_id ?? null,
+                loop_guard_warning_override: parseGuardDraft(values.warning),
+                loop_guard_hard_stop_override: parseGuardDraft(
+                  values.hard_stop,
+                ),
+              })
+            }
           >
-            <Field label="Channel name">
-              <Input
-                name="name"
-                defaultValue={channel.name ?? ""}
-                required
-                readOnly={channel.is_default}
-              />
-            </Field>
-            <Field label="Topic">
-              <Input name="topic" defaultValue={channel.topic} />
-            </Field>
-            <Field label="Agent instructions">
-              <Textarea
-                name="instructions"
-                defaultValue={channel.instructions}
-              />
-            </Field>
-            <Field label="Posting policy">
-              <Select
-                name="posting_policy"
-                defaultValue={channel.posting_policy ?? "writers_only"}
-              >
-                <option value="all_members">All members</option>
-                <option value="writers_only">Writers only</option>
-                <option value="managers_only">Managers only</option>
-              </Select>
-            </Field>
-            <h3>Loop Guard</h3>
-            <GuardThreshold
-              name="warning"
-              label="Warning threshold"
-              value={channel.loop_guard_warning_override}
-              effective={channel.effective_loop_guard?.warning}
-            />
-            <GuardThreshold
-              name="hard_stop"
-              label="Hard stop threshold"
-              value={channel.loop_guard_hard_stop_override}
-              effective={channel.effective_loop_guard?.hard_stop}
-            />
-            <ErrorState error={action.error} />
-            <Button type="submit" variant="primary" disabled={action.pending}>
-              Save Channel settings
-            </Button>
-          </form>
+            {(values, set, locked) => (
+              <>
+                <SettingsCard title="Channel details">
+                  <SettingRow label="Channel name">
+                    <Input
+                      value={values.name}
+                      onChange={(event) =>
+                        set("name", event.currentTarget.value)
+                      }
+                      required
+                      readOnly={channel.is_default}
+                    />
+                  </SettingRow>
+                  <SettingRow label="Topic">
+                    <Input
+                      value={values.topic}
+                      onChange={(event) =>
+                        set("topic", event.currentTarget.value)
+                      }
+                    />
+                  </SettingRow>
+                  <SettingRow label="Agent instructions">
+                    <Textarea
+                      value={values.instructions}
+                      onChange={(event) =>
+                        set("instructions", event.currentTarget.value)
+                      }
+                    />
+                  </SettingRow>
+                  <SettingRow label="Posting policy">
+                    <Select
+                      value={values.posting_policy}
+                      onValueChange={(value) => set("posting_policy", value)}
+                      disabled={locked}
+                    >
+                      <Option value="all_members">All members</Option>
+                      <Option value="writers_only">Writers only</Option>
+                      <Option value="managers_only">Managers only</Option>
+                    </Select>
+                  </SettingRow>
+                </SettingsCard>
+                <SettingsCard
+                  title="Loop Guard"
+                  detail="Control how many automatic Agent wakes this Channel allows."
+                >
+                  <GuardThreshold
+                    name="warning"
+                    label="Warning threshold"
+                    effective={channel.effective_loop_guard?.warning}
+                    draft={{
+                      value: values.warning,
+                      change: (value) => set("warning", value),
+                    }}
+                    disabled={locked}
+                  />
+                  <GuardThreshold
+                    name="hard_stop"
+                    label="Hard stop threshold"
+                    effective={channel.effective_loop_guard?.hard_stop}
+                    draft={{
+                      value: values.hard_stop,
+                      change: (value) => set("hard_stop", value),
+                    }}
+                    disabled={locked}
+                  />
+                </SettingsCard>
+              </>
+            )}
+          </SettingsForm>
           <ProjectPicker
             scope={path}
             label="Channel project"
             selection={channel.project_id ?? null}
-            canSelect
+            canSelect={!action.pending}
             canManageProjects={canManageProjects}
             onSelect={(project_id) =>
               update({
@@ -402,7 +458,9 @@ export function ChannelSettings({
           />
           <Memberships path={path} channel={channel} people={people} />
           {channel.kind === "public" && !channel.is_default && (
-            <Button onClick={() => setConfirm(true)}>Change visibility</Button>
+            <Button disabled={action.pending} onClick={() => setConfirm(true)}>
+              Change visibility
+            </Button>
           )}
         </div>
       )}

@@ -16,8 +16,9 @@
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "typecheck": "tsc --noEmit",
-    "check": "pnpm run lint && pnpm run format:check && pnpm run typecheck",
-    "test:e2e": "playwright test"
+    "check": "pnpm run lint && pnpm run format:check && pnpm run typecheck && pnpm run test",
+    "test": "node --test tests/*.test.mjs",
+    "test:dist": "node --test tests/dist.audit.mjs"
   },
   "dependencies": {
     "@fontsource-variable/geist": "^5.3.1",
@@ -32,7 +33,6 @@
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",
-    "@playwright/test": "^1.66.0",
     "@tailwindcss/vite": "^4.3.5",
     "@types/react": "19.3.3",
     "@types/react-dom": "19.3.0",

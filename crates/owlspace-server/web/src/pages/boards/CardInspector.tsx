@@ -1,3 +1,5 @@
+import { AgentBadge, Avatar, MultiSelect } from "../../components/ui";
+import { PriorityIcon } from "./CardPresentation";
 import { useQuery } from "@tanstack/react-query";
 import { useLayoutEffect, useRef, useState } from "react";
 import { Link, useLocation } from "react-router";
@@ -34,7 +36,9 @@ import {
   Field,
   Select,
   Textarea,
-} from "../../components/ui/Primitives";
+  Option,
+  Combobox,
+} from "../../components/ui";
 import { StatusIcon } from "../../components/ui/StatusIcon";
 import { field, useAction } from "../../components/ui/action";
 import { CardNumber, Execution, MoveSelect } from "./CardPresentation";
@@ -209,9 +213,9 @@ function Gate({
           <Field label="Resolve into">
             <Select name="destination" defaultValue={legal[0]}>
               {legal.map((category) => (
-                <option key={category} value={category}>
+                <Option key={category} value={category}>
                   {titleCase(category)}
-                </option>
+                </Option>
               ))}
             </Select>
           </Field>
@@ -261,12 +265,6 @@ function Properties({
       } finally {
         await refresh();
       }
-    });
-  const toggleLabel = (id: string) =>
-    void patch({
-      label_ids: card.label_ids.includes(id)
-        ? card.label_ids.filter((label) => label !== id)
-        : [...card.label_ids, id],
     });
   const children = cards.filter(
     (child) => child.parent_card_id === card.id && !child.archived_at,
@@ -351,17 +349,19 @@ function Properties({
           <Select
             value={card.priority}
             disabled={action.pending}
-            onChange={(event) => {
-              const priority = priorities.find(
-                (item) => item === event.currentTarget.value,
-              );
+            onValueChange={(nextValue) => {
+              const priority = priorities.find((item) => item === nextValue);
               if (priority) void patch({ priority });
             }}
           >
             {priorities.map((priority) => (
-              <option key={priority} value={priority}>
+              <Option
+                key={priority}
+                value={priority}
+                icon={<PriorityIcon value={priority} />}
+              >
                 {titleCase(priority)}
-              </option>
+              </Option>
             ))}
           </Select>
         </Field>
@@ -371,50 +371,46 @@ function Properties({
           <span>{titleCase(card.priority)}</span>
         </div>
       )}
-      <div className="inspector-property">
-        <span>Assignees</span>
-        <span>
-          {assigned.map(({ display_name }) => display_name).join(", ") ||
-            (card.assignee_principal_ids.length > 0
-              ? "No visible human assignees"
-              : "Unassigned")}
-        </span>
-      </div>
-      {writable && !!people.members.length && (
-        <details className="product-settings">
-          <summary>Manage human assignees</summary>
-          <div className="product-checklist">
-            {people.members.map((person) => (
-              <label className="product-check" key={person.principal_id}>
-                <input
-                  type="checkbox"
-                  checked={card.assignee_principal_ids.includes(
-                    person.principal_id,
-                  )}
-                  disabled={action.pending}
-                  onChange={(event) => {
-                    const principals = event.currentTarget.checked
-                      ? [...card.assignee_principal_ids, person.principal_id]
-                      : card.assignee_principal_ids.filter(
-                          (id) => id !== person.principal_id,
-                        );
-                    assign(principals, { kind: "keep" });
-                  }}
-                />{" "}
-                {person.display_name}
-              </label>
-            ))}
-          </div>
-        </details>
+      {writable && people.members.length ? (
+        <Field label="Assignees">
+          <MultiSelect
+            closeOnChoose
+            placeholder="Add human assignees…"
+            disabled={action.pending}
+            values={assigned.map((person) => person.principal_id)}
+            options={people.members.map((person) => ({
+              value: person.principal_id,
+              label: person.display_name,
+              icon: <Avatar name={person.display_name} />,
+            }))}
+            onValuesChange={(humanIds) => {
+              const others = card.assignee_principal_ids.filter(
+                (id) =>
+                  !people.members.some((person) => person.principal_id === id),
+              );
+              assign([...others, ...humanIds], { kind: "keep" });
+            }}
+          />
+        </Field>
+      ) : (
+        <div className="inspector-property">
+          <span>Assignees</span>
+          <span>
+            {assigned.map(({ display_name }) => display_name).join(", ") ||
+              (card.assignee_principal_ids.length > 0
+                ? "No visible human assignees"
+                : "Unassigned")}
+          </span>
+        </div>
       )}
       <Execution full card={card} people={people} />
       {writable && (
         <Field label="Execution Agent">
-          <Select
+          <Combobox
             value={card.execution_agent_id ?? ""}
             disabled={action.pending}
-            onChange={(event) => {
-              const agent = event.currentTarget.value;
+            onValueChange={(nextValue) => {
+              const agent = nextValue;
               if (!agent)
                 assign(card.assignee_principal_ids, { kind: "clear" });
               else
@@ -424,92 +420,94 @@ function Properties({
                 });
             }}
           >
-            <option value="">No execution Agent</option>
+            <Option value="">No execution Agent</Option>
             {card.execution_agent_id &&
               !people.agents.some(
                 ({ agent_id }) => agent_id === card.execution_agent_id,
               ) && (
-                <option value={card.execution_agent_id} disabled>
+                <Option value={card.execution_agent_id} disabled>
                   Current Agent · Unknown
-                </option>
+                </Option>
               )}
             {people.agents.map((agent) => (
-              <option
+              <Option
                 key={agent.agent_id}
                 value={agent.agent_id}
+                icon={<AgentBadge name={agent.name} status={agent.presence} />}
                 disabled={!agent.credential_active || !agent.owner_can_write}
               >
                 {agent.name} · {titleCase(agent.presence)}
-              </option>
+              </Option>
             ))}
-          </Select>
+          </Combobox>
         </Field>
       )}
-      <div className="inspector-property">
-        <span>Labels</span>
-        <span>
-          {tags.length
-            ? tags.map((tag) => (
-                <span className="meta-pill" key={tag.id}>
-                  {tag.name}
-                  {tag.archived_at && " · Archived"}
-                </span>
-              ))
-            : "None"}
-        </span>
-      </div>
-      {writable &&
-        labels.some(
-          (label) => !label.archived_at || card.label_ids.includes(label.id),
-        ) && (
-          <details className="product-settings">
-            <summary>Manage labels</summary>
-            <div className="product-checklist">
-              {labels
-                .filter(
-                  (label) =>
-                    !label.archived_at || card.label_ids.includes(label.id),
-                )
-                .map((tag) => (
-                  <label className="product-check" key={tag.id}>
-                    <input
-                      type="checkbox"
-                      disabled={action.pending}
-                      checked={card.label_ids.includes(tag.id)}
-                      onChange={() => toggleLabel(tag.id)}
-                    />{" "}
+      {writable ? (
+        <Field label="Labels">
+          <MultiSelect
+            closeOnChoose
+            placeholder="Add labels…"
+            disabled={action.pending}
+            values={tags.map((tag) => tag.id)}
+            options={labels
+              .filter(
+                (tag) => !tag.archived_at || card.label_ids.includes(tag.id),
+              )
+              .map((tag) => ({
+                value: tag.id,
+                label: tag.name,
+                description: tag.archived_at
+                  ? "Archived · Can be removed"
+                  : undefined,
+              }))}
+            onValuesChange={(labelIds) => {
+              const hidden = card.label_ids.filter(
+                (id) => !labels.some((tag) => tag.id === id),
+              );
+              void patch({ label_ids: [...hidden, ...labelIds] });
+            }}
+          />
+        </Field>
+      ) : (
+        <div className="inspector-property">
+          <span>Labels</span>
+          <span>
+            {tags.length
+              ? tags.map((tag) => (
+                  <span className="meta-pill" key={tag.id}>
                     {tag.name}
                     {tag.archived_at && " · Archived"}
-                  </label>
-                ))}
-            </div>
-          </details>
-        )}
+                  </span>
+                ))
+              : "None"}
+          </span>
+        </div>
+      )}
       {writable ? (
         <Field label="Milestone">
-          <Select
+          <Combobox
             value={card.milestone_id ?? ""}
             disabled={action.pending}
-            onChange={(event) =>
-              void patch({ milestone_id: event.currentTarget.value || null })
+            onValueChange={(nextValue) =>
+              void patch({ milestone_id: nextValue || null })
             }
           >
-            <option value="">No milestone</option>
+            <Option value="">No milestone</Option>
             {milestones
               .filter(
                 (entry) => !entry.archived_at || entry.id === card.milestone_id,
               )
               .map((entry) => (
-                <option
+                <Option
                   key={entry.id}
                   value={entry.id}
                   disabled={!!entry.archived_at}
                 >
                   {entry.name}
                   {entry.archived_at && " · Archived"}
-                </option>
+                </Option>
               ))}
-          </Select>
+          </Combobox>
         </Field>
       ) : (
         <div className="inspector-property">
@@ -548,14 +546,14 @@ function Properties({
       )}
       {writable && (
         <Field label="Parent Card">
-          <Select
+          <Combobox
             value={card.parent_card_id ?? ""}
             disabled={action.pending}
-            onChange={(event) =>
-              void patch({ parent_card_id: event.currentTarget.value || null })
+            onValueChange={(nextValue) =>
+              void patch({ parent_card_id: nextValue || null })
             }
           >
-            <option value="">No parent</option>
+            <Option value="">No parent</Option>
             {cards
               .filter(
                 (item) =>
@@ -564,11 +562,11 @@ function Properties({
                   !children.some(({ id }) => id === item.id),
               )
               .map((item) => (
-                <option key={item.id} value={item.id}>
+                <Option key={item.id} value={item.id}>
                   {reference(item)}
-                </option>
+                </Option>
               ))}
-          </Select>
+          </Combobox>
         </Field>
       )}
       {card.sub_cards_total > 0 && (
@@ -656,7 +654,7 @@ function Dependencies({
               {writable && (
                 <Button
                   aria-label={`Remove ${dependency ? reference(dependency) : "prerequisite"}`}
-                  variant="quiet"
+                  variant="quiet-danger"
                   disabled={action.pending}
                   onClick={() => void action.run(() => manage(id, true))}
                 >
@@ -669,15 +667,15 @@ function Dependencies({
       </ul>
       {writable && (
         <Field label="Add prerequisite">
-          <Select
+          <Combobox
             value=""
             disabled={action.pending}
-            onChange={(event) => {
-              const id = event.currentTarget.value;
+            onValueChange={(nextValue) => {
+              const id = nextValue;
               if (id) void action.run(() => manage(id, false));
             }}
           >
-            <option value="">Choose a Card</option>
+            <Option value="">Choose a Card</Option>
             {cards
               .filter(
                 (item) =>
@@ -686,11 +684,11 @@ function Dependencies({
                   !dependencies.includes(item.id),
               )
               .map((item) => (
-                <option key={item.id} value={item.id}>
+                <Option key={item.id} value={item.id}>
                   {reference(item)}
-                </option>
+                </Option>
               ))}
-          </Select>
+          </Combobox>
         </Field>
       )}
       <ErrorState error={action.error} />
@@ -739,6 +737,45 @@ export function CardInspector(model: Model) {
     ) : (
       <p className="muted">No description.</p>
     );
+  const headerActions = (
+    <>
+      {writable && !!readable(following) && (
+        <Button
+          size="sm"
+          disabled={action.pending}
+          aria-pressed={followed}
+          onClick={() =>
+            void action.run(async () => {
+              try {
+                checkRevision(
+                  await api.PUT(`${cardApi}/follow`, {
+                    params: { path },
+                    body: { state: followed ? "unfollowed" : "following" },
+                  }),
+                );
+              } finally {
+                await following.refetch();
+              }
+            })
+          }
+        >
+          {followed ? "Unfollow Card" : "Follow Card"}
+        </Button>
+      )}
+      <Button
+        size="sm"
+        disabled={action.pending}
+        onClick={() =>
+          void action.run(async () => {
+            await navigator.clipboard.writeText(appUrl(cardLink(card.id)));
+            setCopied(true);
+          })
+        }
+      >
+        {copied ? "Link copied" : "Copy link"}
+      </Button>
+    </>
+  );
   return (
     <div className="inspector-inner">
       <div className="inspector-top" ref={title} tabIndex={-1}>
@@ -759,50 +796,17 @@ export function CardInspector(model: Model) {
             value={card.title}
             revision={card.revision}
             render={renderTitle}
+            actions={headerActions}
             reload={refresh}
             save={(text, revision) => save(revision, { title: text })}
           />
         ) : (
-          renderTitle(card.title)
+          <>
+            {renderTitle(card.title)}
+            <div className="inspector-actions">{headerActions}</div>
+          </>
         )}
         {card.archived_at && <p className="muted">Archived Card</p>}
-        <div className="product-actions">
-          {writable && !!readable(following) && (
-            <Button
-              variant="quiet"
-              disabled={action.pending}
-              aria-pressed={followed}
-              onClick={() =>
-                void action.run(async () => {
-                  try {
-                    checkRevision(
-                      await api.PUT(`${cardApi}/follow`, {
-                        params: { path },
-                        body: { state: followed ? "unfollowed" : "following" },
-                      }),
-                    );
-                  } finally {
-                    await following.refetch();
-                  }
-                })
-              }
-            >
-              {followed ? "Unfollow Card" : "Follow Card"}
-            </Button>
-          )}
-          <Button
-            variant="quiet"
-            disabled={action.pending}
-            onClick={() =>
-              void action.run(async () => {
-                await navigator.clipboard.writeText(appUrl(cardLink(card.id)));
-                setCopied(true);
-              })
-            }
-          >
-            {copied ? "Link copied" : "Copy link"}
-          </Button>
-        </div>
         <ErrorState error={action.error ?? following.error} />
       </div>
       {card.loop_guard_paused === true && (

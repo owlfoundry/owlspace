@@ -3,13 +3,7 @@ import tsParser from "@typescript-eslint/parser";
 
 export default [
   {
-    ignores: [
-      "dist/**",
-      "node_modules/**",
-      "src/generated/**",
-      "test-results/**",
-      "playwright-report/**",
-    ],
+    ignores: ["dist/**", "node_modules/**", "src/generated/**"],
   },
   js.configs.recommended,
   {

@@ -1,0 +1,63 @@
+import type { ReactNode } from "react";
+
+const shapes = {
+  chevron: <path d="m4 6 4 4 4-4" />,
+  check: <path d="m3 8 3 3 7-7" />,
+  close: <path d="m4 4 8 8m0-8-8 8" />,
+  plus: <path d="M8 3v10M3 8h10" />,
+  minus: <path d="M3 8h10" />,
+  search: (
+    <>
+      <circle cx="7" cy="7" r="4" />
+      <path d="m10 10 3 3" />
+    </>
+  ),
+  folder: <path d="M2 12.5h12v-8H8L6 3H2z" />,
+  upload: <path d="M8 11V2m-3.5 3.5L8 2l3.5 3.5M2.5 10v3.5h11V10" />,
+  attachment: (
+    <path d="m5.5 9.5 5-5a2 2 0 0 1 3 3l-6 6a3.25 3.25 0 0 1-4.5-4.7l6-6" />
+  ),
+  mention: (
+    <>
+      <circle cx="8" cy="8" r="2.4" />
+      <path d="M10.5 5.5V9c0 1.5 2.4 1.6 2.7-.6a5.4 5.4 0 1 0-2.6 4.4" />
+    </>
+  ),
+  sun: (
+    <>
+      <circle cx="8" cy="8" r="2.8" />
+      <path d="M8 1v1.5M8 13.5V15M1 8h1.5M13.5 8H15M3 3l1.1 1.1m7.8 7.8L13 13M13 3l-1.1 1.1m-7.8 7.8L3 13" />
+    </>
+  ),
+  moon: <path d="M13.5 9A5.7 5.7 0 0 1 7 2.4a5.7 5.7 0 1 0 6.5 6.6z" />,
+  monitor: <path d="M2 3h12v8H2zM8 11v2m-3 0h6" />,
+  logout: <path d="M7 3H3v10h4m3-8 3 3-3 3m-4-3h7" />,
+  up: <path d="m4 10 4-4 4 4" />,
+  down: <path d="m4 6 4 4 4-4" />,
+  link: (
+    <path d="m7 4 1.5-1.5a3 3 0 0 1 4 4L11 8M5 8 3.5 9.5a3 3 0 0 0 4 4L9 12m-3-2 4-4" />
+  ),
+} satisfies Record<string, ReactNode>;
+
+export function Icon({
+  name,
+  className = "",
+}: {
+  name: keyof typeof shapes;
+  className?: string;
+}) {
+  return (
+    <svg
+      viewBox="0 0 16 16"
+      className={`ui-icon ${className}`}
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.4"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      {shapes[name]}
+    </svg>
+  );
+}

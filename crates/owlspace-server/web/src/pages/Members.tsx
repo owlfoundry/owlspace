@@ -23,7 +23,9 @@ import {
   Pill,
   Select,
   Skeleton,
-} from "../components/ui/Primitives";
+  Option,
+  Combobox,
+} from "../components/ui";
 import { field, useAction } from "../components/ui/action";
 import {
   canManageWorkspace,
@@ -35,9 +37,9 @@ import {
 
 const roles = ["viewer", "member", "admin"] as const;
 const roleChoices = roles.map((role) => (
-  <option key={role} value={role}>
+  <Option key={role} value={role}>
     {role}
-  </option>
+  </Option>
 ));
 const readRole = (data: FormData): Schema<"WorkspaceRole"> => {
   const role = field(data, "role");
@@ -329,14 +331,14 @@ function WorkspaceMembers({
           }}
         >
           <Field label="Organization member">
-            <Select name="account" required>
-              <option value="">Choose a member</option>
+            <Combobox name="account" required>
+              <Option value="">Choose a member</Option>
               {candidates.map((person) => (
-                <option key={person.account_id} value={person.account_id}>
+                <Option key={person.account_id} value={person.account_id}>
                   {person.display_name}
-                </option>
+                </Option>
               ))}
-            </Select>
+            </Combobox>
           </Field>
           <Field label="Workspace role">
             <Select name="role">{roleChoices}</Select>

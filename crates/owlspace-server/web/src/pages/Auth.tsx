@@ -24,10 +24,12 @@ import {
   EmptyState,
   ErrorState,
   Field,
+  FormActions,
   Input,
   Pill,
+  SettingRow,
   Skeleton,
-} from "../components/ui/Primitives";
+} from "../components/ui";
 import { field, useAction } from "../components/ui/action";
 import { isInvitation, safeReturn, rememberReturn } from "../routes";
 
@@ -554,9 +556,19 @@ export function PasswordForm({ forced = false }: { forced?: boolean }) {
   const navigate = useNavigate();
   const location = useLocation();
   const action = useAction();
+  const PasswordField = forced ? Field : SettingRow;
+  const submit = (
+    <Button
+      type="submit"
+      variant={forced ? "primary" : "secondary"}
+      disabled={action.pending}
+    >
+      Change password
+    </Button>
+  );
   return (
     <form
-      className="stack settings-form"
+      className={forced ? "stack settings-form" : "settings-card-form"}
       onSubmit={(event) => {
         event.preventDefault();
         const data = new FormData(event.currentTarget);
@@ -582,30 +594,24 @@ export function PasswordForm({ forced = false }: { forced?: boolean }) {
         });
       }}
     >
-      <Field label="Current password">
+      <PasswordField label="Current password">
         <Input
           type="password"
           name="current_password"
           autoComplete="current-password"
           required
         />
-      </Field>
-      <Field label="New password">
+      </PasswordField>
+      <PasswordField label="New password">
         <Input
           type="password"
           name="new_password"
           autoComplete="new-password"
           required
         />
-      </Field>
+      </PasswordField>
       <ErrorState error={action.error} />
-      <Button
-        type="submit"
-        variant={forced ? "primary" : "secondary"}
-        disabled={action.pending}
-      >
-        Change password
-      </Button>
+      {forced ? submit : <FormActions>{submit}</FormActions>}
     </form>
   );
 }

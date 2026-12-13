@@ -8,7 +8,7 @@ import {
   Field,
   Input,
   Pill,
-} from "../../components/ui/Primitives";
+} from "../../components/ui";
 import { field, useAction } from "../../components/ui/action";
 import type { ProjectScope } from "../../components/ProjectPicker";
 

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Dialog, Input, Kbd } from "./Primitives";
+import { Dialog, Input, Kbd } from "./index";
 
 export type Command = { label: string; scope: string; run: () => void };
 
@@ -13,7 +13,7 @@ export function CommandPalette({
   commands: Command[];
 }) {
   return (
-    <Dialog open={open} close={close} title="Go to…">
+    <Dialog open={open} close={close} title="Go to…" kind="command-palette">
       {open && <CommandSearch commands={commands} close={close} />}
     </Dialog>
   );

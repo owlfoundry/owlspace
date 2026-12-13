@@ -15,10 +15,15 @@ import {
   Dialog,
   ErrorState,
   Field,
+  FormActions,
   Input,
   Pill,
+  SettingRow,
+  SettingsCard,
   Toast,
-} from "../components/ui/Primitives";
+  ToggleSwitch,
+  WorkspaceMark,
+} from "../components/ui";
 import { GuardPolicy } from "../components/LoopGuard";
 import { readable } from "../api/workspace";
 import { ChannelCreationPolicy } from "./discussions/Settings";
@@ -75,9 +80,7 @@ export function Overview({ org, workspace, tenancy }: WorkspaceProps) {
       <section className="workspace-summary panel">
         <div className="row spread">
           <div className="row">
-            <span className="workspace-mark" aria-hidden="true">
-              {Array.from(workspace.name)[0]?.toUpperCase()}
-            </span>
+            <WorkspaceMark name={workspace.name} />
             <div>
               <h2>{workspace.name}</h2>
               <p>{org.name}</p>
@@ -278,7 +281,7 @@ export function WorkspaceSettings({ org, workspace, tenancy }: WorkspaceProps) {
     org.role !== "viewer" &&
     workspace.effective_role !== "viewer";
   return (
-    <>
+    <div className="settings-page">
       <WorkspaceHeading
         title="Workspace settings"
         detail="Manage the Workspace name and availability."
@@ -292,10 +295,12 @@ export function WorkspaceSettings({ org, workspace, tenancy }: WorkspaceProps) {
               : "This Workspace is archived. Reopen it to edit its settings."}
         </p>
       )}
-      <section className="section">
-        <h2>General</h2>
+      <SettingsCard
+        title="General"
+        detail="The name appears in navigation and on shared work."
+      >
         <form
-          className="stack settings-form"
+          className="settings-card-form"
           onSubmit={(event) => {
             event.preventDefault();
             const name = field(new FormData(event.currentTarget), "name");
@@ -313,57 +318,63 @@ export function WorkspaceSettings({ org, workspace, tenancy }: WorkspaceProps) {
             });
           }}
         >
-          <Field label="Workspace name">
+          <SettingRow label="Workspace name">
             <Input
               name="name"
               defaultValue={workspace.name}
               disabled={readOnly}
               required
             />
-          </Field>
+          </SettingRow>
           <ErrorState error={rename.error} />
           {!readOnly && (
-            <Button variant="primary" type="submit" disabled={rename.pending}>
-              Save changes
-            </Button>
+            <FormActions>
+              <Button variant="primary" type="submit" disabled={rename.pending}>
+                Save changes
+              </Button>
+            </FormActions>
           )}
         </form>
-      </section>
-      <section className="section">
-        <h2>Local projects</h2>
+      </SettingsCard>
+      <SettingsCard
+        title="Local projects"
+        detail="Choose where work starts on attached Machines."
+      >
         <ProjectPicker
           scope={path}
           label="Workspace default project"
           canSelect={canEditProjects}
           canManageProjects={canEditProjects}
         />
-      </section>
-      <section className="section">
-        <h2>Lifecycle</h2>
-        <p>
-          {workspace.is_default
-            ? "The default Workspace stays available for new collaborators."
-            : "Archived Workspaces remain visible with read-only access."}
-        </p>
-        {isOrgAdmin(org) && !org.suspended && !workspace.is_default && (
-          <Button
-            variant={active ? "danger" : "secondary"}
-            onClick={() => setConfirm(true)}
-          >
-            {active ? "Archive Workspace" : "Reopen Workspace"}
-          </Button>
-        )}
-      </section>
-      <section className="section">
-        <h2>Organization</h2>
-        <p>
-          {org.name} · Your role: {org.role}
-        </p>
+      </SettingsCard>
+      <SettingsCard title="Lifecycle">
+        <SettingRow
+          label={active ? "Active" : "Archived"}
+          hint={
+            workspace.is_default
+              ? "The default Workspace stays available for new collaborators."
+              : "Archived Workspaces remain visible with read-only access."
+          }
+        >
+          {isOrgAdmin(org) && !org.suspended && !workspace.is_default && (
+            <Button
+              variant={active ? "danger" : "secondary"}
+              onClick={() => setConfirm(true)}
+            >
+              {active ? "Archive Workspace" : "Reopen Workspace"}
+            </Button>
+          )}
+        </SettingRow>
+      </SettingsCard>
+      <SettingsCard
+        title="Organization"
+        detail={`${org.name} · Your role: ${org.role}`}
+      >
         {!org.suspended &&
           isOrgAdmin(org) &&
           tenancy === "multi_organization" && (
             <form
-              className="stack settings-form"
+              className="settings-card-form"
               onSubmit={(event) => {
                 event.preventDefault();
                 const name = field(new FormData(event.currentTarget), "name");
@@ -381,19 +392,23 @@ export function WorkspaceSettings({ org, workspace, tenancy }: WorkspaceProps) {
                 });
               }}
             >
-              <Field label="Organization name">
+              <SettingRow label="Organization name">
                 <Input name="name" defaultValue={org.name} required />
-              </Field>
+              </SettingRow>
               <ErrorState error={orgRename.error} />
-              <Button type="submit" disabled={orgRename.pending}>
-                Save Organization name
-              </Button>
+              <FormActions>
+                <Button type="submit" disabled={orgRename.pending}>
+                  Save Organization name
+                </Button>
+              </FormActions>
             </form>
           )}
         {tenancy === "multi_organization" && (
-          <Button onClick={() => setCreate(true)}>Create Organization</Button>
+          <FormActions>
+            <Button onClick={() => setCreate(true)}>Create Organization</Button>
+          </FormActions>
         )}
-      </section>
+      </SettingsCard>
       {workspace.effective_role === "admin" && (
         <>
           <ChannelCreationPolicy scope={path} editable={!readOnly} />
@@ -449,7 +464,7 @@ export function WorkspaceSettings({ org, workspace, tenancy }: WorkspaceProps) {
         </Button>
       </Dialog>
       <Toast message={message} />
-    </>
+    </div>
   );
 }
 
@@ -464,24 +479,19 @@ export function Account({
   const logout = useAction();
   const [message, setMessage] = useState("");
   return (
-    <>
+    <div className="settings-page">
       <WorkspaceHeading
         title="Account &amp; theme"
         detail="Manage your profile and how OwlSpace looks on this device."
       />
       <PresencePreference account={session.account_id} />
-      <section className="section">
-        <div className="row">
-          <Avatar name={session.display_name} />
-          <div>
-            <h2>Profile</h2>
-            <span className="muted">
-              {session.email ?? "No email available"}
-            </span>
-          </div>
-        </div>
+      <SettingsCard
+        title="Profile"
+        detail={session.email ?? "No email available"}
+        actions={<Avatar name={session.display_name} />}
+      >
         <form
-          className="stack settings-form"
+          className="settings-card-form"
           onSubmit={(event) => {
             event.preventDefault();
             const display_name = field(
@@ -498,52 +508,53 @@ export function Account({
             });
           }}
         >
-          <Field label="Display name">
+          <SettingRow label="Display name">
             <Input
               name="display_name"
               defaultValue={session.display_name}
               required
             />
-          </Field>
+          </SettingRow>
           <ErrorState error={profile.error} />
-          <Button type="submit" variant="primary" disabled={profile.pending}>
-            Save profile
-          </Button>
+          <FormActions>
+            <Button type="submit" variant="primary" disabled={profile.pending}>
+              Save profile
+            </Button>
+          </FormActions>
         </form>
-      </section>
-      <section className="section">
-        <h2>Appearance</h2>
-        <p>System follows your device’s light or dark preference.</p>
-        <div className="settings-form">
-          <ThemePicker />
-        </div>
-      </section>
-      {local && (
-        <section className="section">
-          <h2>Change password</h2>
-          <p>
-            For accounts that use a local password. OwlAuth passwords are
-            managed by your identity provider.
-          </p>
-          <PasswordForm />
-        </section>
-      )}
-      <section className="section">
-        <h2>Session</h2>
-        <p>
-          Sign out from this browser. Any unsaved account or Workspace changes
-          will be cleared.
-        </p>
-        <ErrorState error={logout.error} />
-        <Button
-          disabled={logout.pending}
-          onClick={() => void logout.run(signOut)}
+      </SettingsCard>
+      <SettingsCard title="Appearance">
+        <SettingRow
+          label="Theme"
+          hint="System follows your device’s light or dark preference."
         >
-          Sign out
-        </Button>
-      </section>
+          <ThemePicker />
+        </SettingRow>
+      </SettingsCard>
+      {local && (
+        <SettingsCard
+          title="Change password"
+          detail="Update the password for your local OwlSpace account."
+        >
+          <PasswordForm />
+        </SettingsCard>
+      )}
+      <SettingsCard title="Session">
+        <SettingRow
+          label="This browser"
+          hint="Signing out clears unsaved account and Workspace changes."
+        >
+          <Button
+            disabled={logout.pending}
+            onClick={() => void logout.run(signOut)}
+          >
+            Sign out
+          </Button>
+        </SettingRow>
+        <ErrorState error={logout.error} />
+      </SettingsCard>
       <Toast message={message} />
-    </>
+    </div>
   );
 }
 
@@ -559,14 +570,14 @@ function PresencePreference({ account }: { account: string }) {
   const action = useAction();
   const preferences = readable(query);
   return (
-    <section className="section">
-      <h2>Workspace presence</h2>
-      <p className="muted">Choose how you appear to other Workspace members.</p>
+    <SettingsCard title="Workspace presence">
       <ErrorState error={query.error ?? action.error} />
       {preferences && (
-        <label className="row">
-          <input
-            type="checkbox"
+        <SettingRow
+          label="Appear offline"
+          hint="Hide your online status from other Workspace members."
+        >
+          <ToggleSwitch
             checked={preferences.appear_offline ?? false}
             disabled={action.pending}
             onChange={({ target }) => {
@@ -580,10 +591,9 @@ function PresencePreference({ account }: { account: string }) {
                 queryClient.setQueryData(queryKey, next);
               });
             }}
-          />{" "}
-          Appear offline
-        </label>
+          />
+        </SettingRow>
       )}
-    </section>
+    </SettingsCard>
   );
 }

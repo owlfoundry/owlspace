@@ -1,3 +1,4 @@
+import { AgentBadge, Avatar, Icon } from "../../components/ui";
 import { useQuery } from "@tanstack/react-query";
 import { useRef, useState } from "react";
 import { Link } from "react-router";
@@ -23,10 +24,11 @@ import {
   ErrorState,
   Field,
   Input,
-  Select,
-} from "../../components/ui/Primitives";
+  Combobox,
+  Option,
+} from "../../components/ui";
 import { field, useAction } from "../../components/ui/action";
-import { AttachmentRow } from "../Files";
+import { AttachmentRow } from "../files/ChatFilesTab";
 
 type Message = Schema<"Message">;
 const route = `${channelApi}/messages/{message}` as const;
@@ -97,14 +99,14 @@ function LinkCard({
         }}
       >
         <Field label="Card">
-          <Select name="card" required>
-            <option value="">Select a Card</option>
+          <Combobox name="card" required>
+            <Option value="">Select a Card</Option>
             {readable(cards)?.map((card) => (
-              <option key={card.id} value={card.id}>
+              <Option key={card.id} value={card.id}>
                 #{card.card_number} {card.title}
-              </option>
+              </Option>
             ))}
-          </Select>
+          </Combobox>
         </Field>
         <ErrorState error={cards.error ?? action.error} />
         <Button type="submit" disabled={action.pending} variant="primary">
@@ -189,28 +191,28 @@ function CreateFromMessage({
           />
         </Field>
         <Field label="Board">
-          <Select
+          <Combobox
             value={boardId}
-            onChange={({ target }) => setBoardId(target.value)}
+            onValueChange={(nextValue) => setBoardId(nextValue)}
             required
           >
-            <option value="">Select a Board</option>
+            <Option value="">Select a Board</Option>
             {readable(boards)?.map((item) => (
-              <option key={item.id} value={item.id}>
+              <Option key={item.id} value={item.id}>
                 {item.name}
-              </option>
+              </Option>
             ))}
-          </Select>
+          </Combobox>
         </Field>
         {board && (
           <Field label="Backlog column">
-            <Select name="column" key={board.id} required>
+            <Combobox name="column" key={board.id} required>
               {backlog.map((column) => (
-                <option key={column.id} value={column.id}>
+                <Option key={column.id} value={column.id}>
                   {column.name}
-                </option>
+                </Option>
               ))}
-            </Select>
+            </Combobox>
           </Field>
         )}
         <ErrorState
@@ -259,11 +261,14 @@ export function MessageRow({
 }) {
   const [dialog, setDialog] = useState<"link" | "create">();
   const owns = entry.author_account_id === account;
+  const agent = entry.author_account_id
+    ? undefined
+    : people.agents.find((item) => item.agent_id === entry.author_principal_id);
   const name = entry.author_account_id
     ? (people.roster.find(
         (person) => person.account_id === entry.author_account_id,
       )?.display_name ?? "Workspace member")
-    : "Agent";
+    : (agent?.name ?? "Agent");
   const attachments = useQuery({
     queryKey: workspaceKey(
       path,
@@ -292,7 +297,12 @@ export function MessageRow({
       aria-current={selected ? "true" : undefined}
       id={`message-${entry.id}`}
     >
-      <div className="row collab-wrap">
+      <div className="row collab-wrap discussion-author">
+        {entry.author_account_id ? (
+          <Avatar name={name} />
+        ) : (
+          <AgentBadge name={name} status={agent?.presence ?? "unknown"} />
+        )}
         <strong>{name}</strong>
         <time className="meta" dateTime={entry.created_at}>
           {new Date(entry.created_at).toLocaleString(undefined, {
@@ -346,11 +356,19 @@ export function MessageRow({
           {canWrite && (
             <div className="row collab-wrap discussion-message-actions">
               {owns && canSend && (
-                <Button variant="quiet" onClick={() => setDialog("link")}>
+                <Button
+                  size="sm"
+                  icon={<Icon name="link" />}
+                  onClick={() => setDialog("link")}
+                >
                   Link Card
                 </Button>
               )}
-              <Button variant="quiet" onClick={() => setDialog("create")}>
+              <Button
+                size="sm"
+                icon={<Icon name="plus" />}
+                onClick={() => setDialog("create")}
+              >
                 Create Card from message
               </Button>
             </div>

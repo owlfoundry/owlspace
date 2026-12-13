@@ -8,9 +8,11 @@ import {
   Field,
   Input,
   Pill,
-  Select,
   Skeleton,
-} from "./ui/Primitives";
+  Combobox,
+  Option,
+  Icon,
+} from "./ui";
 import { field, useAction } from "./ui/action";
 
 export type ProjectScope = { org: string; workspace: string };
@@ -130,11 +132,11 @@ function MachineDirectory({
           )}
           {canMap && project && (data.directories.length > 0 || mapping) && (
             <Field label={`Directory override for ${machine.name}`}>
-              <Select
+              <Combobox
                 value={mapping ?? ""}
                 disabled={save.pending}
-                onChange={(event) => {
-                  const selected = event.target.value;
+                onValueChange={(nextValue) => {
+                  const selected = nextValue;
                   void save.run(async () => {
                     ensureOk(
                       (
@@ -153,19 +155,23 @@ function MachineDirectory({
                   });
                 }}
               >
-                <option value="">Match by project name</option>
+                <Option value="">Match by project name</Option>
                 {mapping &&
                   !data.directories.some((dir) => dir.path === mapping) && (
-                    <option value={mapping} disabled>
+                    <Option value={mapping} disabled>
                       Unavailable: {mapping}
-                    </option>
+                    </Option>
                   )}
                 {data.directories.map((dir) => (
-                  <option key={dir.path} dir="ltr" value={dir.path}>
+                  <Option
+                    key={dir.path}
+                    value={dir.path}
+                    icon={<Icon name="folder" />}
+                  >
                     {dir.name} · {dir.path}
-                  </option>
+                  </Option>
                 ))}
-              </Select>
+              </Combobox>
             </Field>
           )}
           <ErrorState error={save.error} />
@@ -266,11 +272,11 @@ export function ProjectPicker({
         projects.data && (
           <div className="row operation-wrap project-controls">
             <Field label={label}>
-              <Select
+              <Combobox
                 value={projectId ?? ""}
                 disabled={!canSelect || save.pending}
-                onChange={(event) => {
-                  const id = event.target.value || null;
+                onValueChange={(nextValue) => {
+                  const id = nextValue || null;
                   void save.run(async () => {
                     if (onSelect) await onSelect(id);
                     else {
@@ -290,18 +296,18 @@ export function ProjectPicker({
                   });
                 }}
               >
-                <option value="">{emptyLabel}</option>
+                <Option value="">{emptyLabel}</Option>
                 {projectId && !project && (
-                  <option value={projectId} disabled>
+                  <Option value={projectId} disabled>
                     Project unavailable
-                  </option>
+                  </Option>
                 )}
                 {projects.data.projects.map((entry) => (
-                  <option key={entry.project_id} value={entry.project_id}>
+                  <Option key={entry.project_id} value={entry.project_id}>
                     {entry.name}
-                  </option>
+                  </Option>
                 ))}
-              </Select>
+              </Combobox>
             </Field>
             {canManageProjects && (
               <Button onClick={() => setCreate(true)}>New project</Button>

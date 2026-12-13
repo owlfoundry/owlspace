@@ -18,7 +18,8 @@ import {
   Input,
   Skeleton,
   Textarea,
-} from "../../components/ui/Primitives";
+  ToggleSwitch,
+} from "../../components/ui";
 import { field, useAction } from "../../components/ui/action";
 import {
   AgentIdentity,
@@ -196,8 +197,7 @@ export function RegisterAgent({
               <legend>Agent permissions</legend>
               {permissions.map(({ value, label }) => (
                 <label key={value} className="row scope-choice">
-                  <input
-                    type="checkbox"
+                  <ToggleSwitch
                     name="permissions"
                     value={value}
                     defaultChecked={value === "read"}

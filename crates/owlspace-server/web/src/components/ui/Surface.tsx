@@ -1,56 +1,7 @@
-import {
-  useEffect,
-  useId,
-  useRef,
-  useState,
-  type ButtonHTMLAttributes,
-  type InputHTMLAttributes,
-  type ReactNode,
-  type SelectHTMLAttributes,
-  type ComponentPropsWithRef,
-} from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { Button } from "./Button";
+import { StatusIcon } from "./StatusIcon";
 
-export function Button({
-  variant = "secondary",
-  className = "",
-  ...props
-}: ButtonHTMLAttributes<HTMLButtonElement> & {
-  variant?: "primary" | "secondary" | "quiet" | "decision" | "danger";
-}) {
-  return (
-    <button
-      type="button"
-      {...props}
-      className={`button button--${variant} ${className}`}
-    />
-  );
-}
-export function Input(props: InputHTMLAttributes<HTMLInputElement>) {
-  return <input {...props} className={`control ${props.className ?? ""}`} />;
-}
-export function Textarea(props: ComponentPropsWithRef<"textarea">) {
-  return <textarea {...props} className={`control ${props.className ?? ""}`} />;
-}
-export function Select(props: SelectHTMLAttributes<HTMLSelectElement>) {
-  return <select {...props} className={`control ${props.className ?? ""}`} />;
-}
-export function Field({
-  label,
-  children,
-  hint,
-}: {
-  label: string;
-  children: ReactNode;
-  hint?: string;
-}) {
-  return (
-    <label className="field">
-      <span>{label}</span>
-      {children}
-      {hint && <small>{hint}</small>}
-    </label>
-  );
-}
 export function Pill({
   children,
   tone = "neutral",
@@ -59,29 +10,6 @@ export function Pill({
   tone?: "neutral" | "success" | "warning" | "danger";
 }) {
   return <span className={`pill pill--${tone}`}>{children}</span>;
-}
-export function Avatar({ name }: { name: string }) {
-  return (
-    <span className="avatar" aria-hidden="true">
-      {Array.from(name.trim())[0]?.toLocaleUpperCase() ?? "?"}
-    </span>
-  );
-}
-export function AgentBadge({
-  name,
-  image,
-  status,
-}: {
-  name: string;
-  image?: string;
-  status: "online" | "busy" | "offline" | "unknown";
-}) {
-  return (
-    <span className="agent-badge" role="img" aria-label={`${name}: ${status}`}>
-      {image ? <img src={image} alt="" /> : Array.from(name)[0]}
-      <i className={`presence presence--${status}`} />
-    </span>
-  );
 }
 export function BlockingGate({
   owner,
@@ -94,7 +22,10 @@ export function BlockingGate({
 }) {
   return (
     <aside className="gate">
-      <small>Decision for {owner}</small>
+      <small className="gate-label">
+        <StatusIcon kind="blocked" />
+        Decision for {owner}
+      </small>
       <p>{question}</p>
       {children}
     </aside>
@@ -143,12 +74,14 @@ export function Dialog({
   title,
   children,
   dismissible = true,
+  kind,
 }: {
   open: boolean;
   close: () => void;
   title: string;
   children: ReactNode;
   dismissible?: boolean;
+  kind?: "command-palette" | "navigation";
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const id = useId();
@@ -166,26 +99,25 @@ export function Dialog({
   return (
     <dialog
       ref={dialog}
+      data-dialog-kind={kind}
       aria-labelledby={id}
       onCancel={(event) => {
         event.preventDefault();
         if (dismissible) close();
       }}
     >
-      <div className="dialog-content">
-        <header className="row spread">
-          <h2 id={id}>{title}</h2>
-          <Button
-            variant="quiet"
-            aria-label="Close dialog"
-            disabled={!dismissible}
-            onClick={close}
-          >
-            ×
-          </Button>
-        </header>
-        {children}
-      </div>
+      <header className="dialog-header row spread">
+        <h2 id={id}>{title}</h2>
+        <Button
+          variant="quiet"
+          aria-label="Close dialog"
+          disabled={!dismissible}
+          onClick={close}
+        >
+          ×
+        </Button>
+      </header>
+      <div className="dialog-content">{children}</div>
     </dialog>
   );
 }

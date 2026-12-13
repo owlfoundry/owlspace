@@ -1,5 +1,7 @@
+import { noticeIds, visibleNotices } from "../api/inbox-selection";
+import { SegmentedControl, SettingsCard, SettingRow } from "../components/ui";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
-import { useCallback, useLayoutEffect, useMemo, useState } from "react";
+import { useCallback, useId, useLayoutEffect, useMemo, useState } from "react";
 import { Link, useNavigate } from "react-router";
 import {
   api,
@@ -22,8 +24,10 @@ import {
   Button,
   EmptyState,
   ErrorState,
+  Icon,
   Skeleton,
-} from "../components/ui/Primitives";
+  ToggleSwitch,
+} from "../components/ui";
 import { StatusIcon } from "../components/ui/StatusIcon";
 import { useAction } from "../components/ui/action";
 import { workspacePath } from "../routes";
@@ -70,61 +74,71 @@ function Preferences({
       ),
   });
   const action = useAction();
+  const [expanded, setExpanded] = useState(false);
+  const preferencesId = useId();
   return (
-    <details className="product-settings inbox-preferences">
-      <summary>Notification preferences</summary>
-      <p className="muted">
-        Choose which Inbox categories can send reminders to this browser.
-      </p>
-      {supported && (
-        <label className="product-check">
-          <input
-            type="checkbox"
-            checked={!!status.data}
-            disabled={action.pending || status.isPending}
-            onChange={(event) => {
-              const enabled = event.currentTarget.checked;
-              void action.run(async () => {
-                await changePush(account, vapid, enabled);
-                await status.refetch();
-              });
-            }}
-          />{" "}
-          Enable Web Push on this device
-        </label>
-      )}
-      {readable(settings) &&
-        tabs
-          .filter((tab) => tab !== "done")
-          .map((tab) => {
-            const key = `push_${tab}` as const;
-            return (
-              <label className="product-check" key={tab}>
-                <input
-                  type="checkbox"
-                  checked={!!settings.data?.[key]}
-                  disabled={action.pending}
-                  onChange={(event) => {
-                    const checked = event.currentTarget.checked;
-                    void action.run(async () => {
-                      queryClient.setQueryData(
-                        preferencesKey(account),
-                        required(
-                          await api.PATCH(
-                            "/api/browser/notification-preferences",
-                            { body: { [key]: checked } },
-                          ),
-                        ),
-                      );
-                    });
-                  }}
-                />{" "}
-                {labels[tab]}
-              </label>
-            );
-          })}
-      <ErrorState error={settings.error ?? status.error ?? action.error} />
-    </details>
+    <section className="inbox-preferences">
+      <Button
+        size="sm"
+        aria-expanded={expanded}
+        aria-controls={preferencesId}
+        onClick={() => setExpanded(!expanded)}
+        icon={<Icon name="chevron" />}
+      >
+        Notification settings
+      </Button>
+      <div id={preferencesId} hidden={!expanded}>
+        <SettingsCard
+          title="Browser reminders"
+          detail="Choose which Inbox categories can send reminders to this browser."
+        >
+          {supported && (
+            <SettingRow label="Web Push">
+              <ToggleSwitch
+                checked={!!status.data}
+                disabled={action.pending || status.isPending}
+                onChange={(event) => {
+                  const enabled = event.currentTarget.checked;
+                  void action.run(async () => {
+                    await changePush(account, vapid, enabled);
+                    await status.refetch();
+                  });
+                }}
+              />
+            </SettingRow>
+          )}
+          {readable(settings) &&
+            tabs
+              .filter((tab) => tab !== "done")
+              .map((tab) => {
+                const key = `push_${tab}` as const;
+                return (
+                  <SettingRow key={tab} label={labels[tab]}>
+                    <ToggleSwitch
+                      checked={!!settings.data?.[key]}
+                      disabled={action.pending}
+                      onChange={(event) => {
+                        const checked = event.currentTarget.checked;
+                        void action.run(async () => {
+                          queryClient.setQueryData(
+                            preferencesKey(account),
+                            required(
+                              await api.PATCH(
+                                "/api/browser/notification-preferences",
+                                { body: { [key]: checked } },
+                              ),
+                            ),
+                          );
+                        });
+                      }}
+                    />
+                  </SettingRow>
+                );
+              })}
+          <ErrorState error={settings.error ?? status.error ?? action.error} />
+        </SettingsCard>
+      </div>
+    </section>
   );
 }
 
@@ -162,6 +176,7 @@ function NoticeRows({
             <div>
               {link ? (
                 <Link
+                  className="notice-title"
                   to={link}
                   onClick={(event) => {
                     if (
@@ -179,7 +194,7 @@ function NoticeRows({
                 </Link>
               ) : (
                 <button
-                  className="text-button"
+                  className="text-button notice-title"
                   type="button"
                   onClick={() => open(notice)}
                 >
@@ -321,7 +336,7 @@ function AnchorGroup({
         )}
         {rows.some((notice) => !notice.read_at) && (
           <Button
-            variant="quiet"
+            size="sm"
             disabled={pending}
             onClick={() =>
               change(
@@ -334,7 +349,7 @@ function AnchorGroup({
           </Button>
         )}
         <Button
-          variant="quiet"
+          size="sm"
           disabled={pending || rows.length === 0}
           onClick={() => change(group.done ? "reopen" : "done", rows)}
         >
@@ -382,7 +397,7 @@ export function Inbox({
       ? `${workspacePath(tenancy, org, workspace, "cards")}/${notice.anchor_id}${alerting(notice) ? "#blocking-gate" : ""}`
       : null;
   async function mutate(kind: Action, notices: Notice[]) {
-    const ids = [...new Set(notices.map(({ id }) => id))];
+    const ids = noticeIds(notices);
     for (let i = 0; i < ids.length; i += 100)
       ensureOk(
         (
@@ -415,29 +430,26 @@ export function Inbox({
       return next;
     });
   }, []);
-  const shown =
-    groups?.flatMap((group) => visibleGroups.get(groupKey(group, tab)) ?? []) ??
-    [];
+  const shown = visibleNotices(
+    groups?.map((group) => groupKey(group, tab)) ?? [],
+    visibleGroups,
+  );
   return (
     <div className="product-page inbox-page">
       <WorkspaceHeading
         title="Inbox"
         detail={`Notifications from ${workspace.name}.`}
       />
-      <div className="inbox-toolbar" aria-label="Inbox categories">
-        {tabs.map((entry) => (
-          <button
-            type="button"
-            aria-pressed={entry === tab}
-            key={entry}
-            onClick={() => {
-              setTab(entry);
-              setSelected(null);
-            }}
-          >
-            {labels[entry]}
-          </button>
-        ))}
+      <div className="inbox-toolbar">
+        <SegmentedControl
+          label="Inbox categories"
+          value={tab}
+          options={tabs.map((value) => ({ value, label: labels[value] }))}
+          onChange={(entry) => {
+            setTab(entry);
+            setSelected(null);
+          }}
+        />
       </div>
       <Preferences account={account} vapid={vapid} />
       <ErrorState

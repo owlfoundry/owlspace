@@ -1,6 +1,37 @@
 import { canMove, type Card, type Column, type People } from "../../api/boards";
 import { titleCase } from "../../api/workspace";
-import { AgentBadge, Select } from "../../components/ui/Primitives";
+import { AgentBadge, Select, Option, StatusIcon } from "../../components/ui";
+
+export function PriorityIcon({ value }: { value: Card["priority"] }) {
+  return (
+    <svg
+      viewBox="0 0 16 16"
+      className="ui-icon priority-icon"
+      data-priority={value}
+      aria-hidden="true"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.6"
+      strokeLinecap="round"
+    >
+      {value === "none" ? (
+        <path d="M3 8h10" />
+      ) : value === "urgent" ? (
+        <path d="M8 3v6m0 3h.1" />
+      ) : (
+        <path
+          d={
+            value === "low"
+              ? "M3 12v-3"
+              : value === "medium"
+                ? "M3 12v-3m5 3V6"
+                : "M3 12v-3m5 3V6m5 6V3"
+          }
+        />
+      )}
+    </svg>
+  );
+}
 
 export const cardText = (card: Card) => `#${card.card_number}`;
 export function CardNumber({ card }: { card: Card }) {
@@ -79,16 +110,20 @@ export function MoveSelect({
       value=""
       disabled={disabled}
       aria-label={`Move ${cardText(card)}`}
-      onChange={(event) => {
-        const to = available.find(({ id }) => id === event.currentTarget.value);
+      onValueChange={(nextValue) => {
+        const to = available.find(({ id }) => id === nextValue);
         if (to) move(to);
       }}
     >
-      <option value="">Move…</option>
+      <Option value="">Move…</Option>
       {available.map((column) => (
-        <option key={column.id} value={column.id}>
+        <Option
+          key={column.id}
+          value={column.id}
+          icon={<StatusIcon kind={column.category} />}
+        >
           {column.name}
-        </option>
+        </Option>
       ))}
     </Select>
   );

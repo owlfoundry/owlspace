@@ -1,3 +1,4 @@
+import { reviewedRevision } from "../../api/revision-draft";
 import { useRef, useState } from "react";
 import { ApiError } from "../../api/session";
 
@@ -31,9 +32,11 @@ export function useRevisionDraft<T extends { revision: number }>(latest?: T) {
   const [rejected, setRejected] = useState<number>();
   return {
     initial,
-    revision,
-    conflicted: rejected !== undefined && rejected === revision,
-    acceptLatest: () => setRevision(latest?.revision),
+    ...reviewedRevision(revision, rejected, latest?.revision),
+    acceptLatest: () =>
+      setRevision(
+        reviewedRevision(revision, rejected, latest?.revision, true).revision,
+      ),
     reject: () => setRejected(revision),
   };
 }

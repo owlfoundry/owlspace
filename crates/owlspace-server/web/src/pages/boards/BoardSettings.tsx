@@ -1,5 +1,4 @@
 import { useQuery } from "@tanstack/react-query";
-import { useState, type ReactNode } from "react";
 import { api, required, type Schema } from "../../api/session";
 import {
   boardApi,
@@ -13,20 +12,28 @@ import {
 import {
   checkRevision,
   patchBoard,
-  RevisionConflict,
   type Board,
   type Card,
   type Column,
 } from "../../api/boards";
-import { GuardThreshold, readThreshold } from "../../components/LoopGuard";
+import {
+  GuardThreshold,
+  guardDraftValue,
+  parseGuardDraft,
+} from "../../components/LoopGuard";
 import { ProjectPicker } from "../../components/ProjectPicker";
 import {
   Button,
   ErrorState,
   Field,
   Input,
+  SettingRow,
+  SettingsCard,
   Select,
-} from "../../components/ui/Primitives";
+  Option,
+  ToggleSwitch,
+} from "../../components/ui";
+import { SettingsForm } from "../../components/ui/SettingsForm";
 import { field, useAction } from "../../components/ui/action";
 
 export function AddColumn({
@@ -76,18 +83,20 @@ export function AddColumn({
         });
       }}
     >
-      <Field label="Column name">
-        <Input autoFocus name="name" required maxLength={128} />
-      </Field>
-      <Field label="Category">
-        <Select name="category">
-          {categories.map((category) => (
-            <option key={category} value={category}>
-              {titleCase(category)}
-            </option>
-          ))}
-        </Select>
-      </Field>
+      <fieldset className="operation-fieldset stack" disabled={action.pending}>
+        <Field label="Column name">
+          <Input autoFocus name="name" required maxLength={128} />
+        </Field>
+        <Field label="Category">
+          <Select name="category" disabled={action.pending}>
+            {categories.map((category) => (
+              <Option key={category} value={category}>
+                {titleCase(category)}
+              </Option>
+            ))}
+          </Select>
+        </Field>
+      </fieldset>
       <ErrorState error={action.error} />
       <Button type="submit" variant="primary" disabled={action.pending}>
         Create column
@@ -95,140 +104,6 @@ export function AddColumn({
     </form>
   );
 }
-// An edit belongs to the entity, not its latest server revision. Unedited fields
-// continue to follow the server, so an explicit retry only reapplies user input.
-function SettingsForm<Key extends string>({
-  fields,
-  fence,
-  className = "product-form",
-  label,
-  disabled,
-  refresh,
-  commit,
-  children,
-}: {
-  fields: Record<Key, string>;
-  fence: string | number | null;
-  className?: string;
-  label: string;
-  disabled?: boolean;
-  refresh: () => Promise<unknown>;
-  commit: (_values: Record<Key, string>) => Promise<void>;
-  children: (
-    _values: Record<Key, string>,
-    _set: (_key: Key, _value: string) => void,
-  ) => ReactNode;
-}) {
-  const [draft, setDraft] = useState<{
-    fence: typeof fence;
-    edits: Partial<Record<Key, string>>;
-  } | null>(null);
-  const [rejectedFence, setRejectedFence] = useState<typeof fence>();
-  const action = useAction();
-  const values = { ...fields, ...draft?.edits };
-  const waitingForCurrent = rejectedFence === fence;
-  const conflict =
-    !!draft && (rejectedFence !== undefined || draft.fence !== fence);
-  function set(key: Key, value: string) {
-    const edits: Partial<Record<Key, string>> = { ...draft?.edits };
-    if (value === fields[key]) delete edits[key];
-    else edits[key] = value;
-    setDraft(
-      Object.keys(edits).length
-        ? { edits, fence: draft ? draft.fence : fence }
-        : null,
-    );
-    if (!Object.keys(edits).length) setRejectedFence(undefined);
-  }
-  function submit() {
-    void action.run(async () => {
-      try {
-        await commit(values);
-      } catch (error) {
-        if (!(error instanceof RevisionConflict)) throw error;
-        setRejectedFence(fence);
-        await refresh();
-        return;
-      }
-      await refresh();
-      setDraft(null);
-      setRejectedFence(undefined);
-    });
-  }
-  return (
-    <form
-      onSubmit={(event) => {
-        event.preventDefault();
-        if (!conflict && draft && !disabled) submit();
-      }}
-    >
-      <fieldset
-        className={`settings-fields ${className}`}
-        disabled={action.pending || disabled}
-      >
-        {children(values, set)}
-        <Button type="submit" disabled={!draft || conflict}>
-          {label}
-        </Button>
-        {conflict && (
-          <div className="product-conflict" role="status">
-            <p>Settings changed on the server. Your edits are still here.</p>
-            {waitingForCurrent ? (
-              <p>Reload to confirm the latest server values before retrying.</p>
-            ) : (
-              <p>
-                Current server values:{" "}
-                {Object.entries(fields)
-                  .map(
-                    ([key, value]) =>
-                      `${titleCase(key)}: ${value === "" ? "—" : String(value)}`,
-                  )
-                  .join(" · ")}
-              </p>
-            )}
-            <div className="product-actions">
-              <Button
-                type="button"
-                onClick={() =>
-                  void action.run(async () => {
-                    await refresh();
-                  })
-                }
-              >
-                Reload / Compare
-              </Button>
-              <Button
-                type="button"
-                disabled={waitingForCurrent}
-                onClick={(event) => {
-                  if (
-                    draft &&
-                    !disabled &&
-                    event.currentTarget.form?.reportValidity()
-                  )
-                    submit();
-                }}
-              >
-                Retry changes
-              </Button>
-              <Button
-                type="button"
-                onClick={() => {
-                  setDraft(null);
-                  setRejectedFence(undefined);
-                }}
-              >
-                Discard edits
-              </Button>
-            </div>
-          </div>
-        )}
-      </fieldset>
-      <ErrorState error={action.error} />
-    </form>
-  );
-}
-
 function ColumnSettings({
   scope,
   board,
@@ -268,7 +143,7 @@ function ColumnSettings({
         );
       }}
     >
-      {(values, set) => (
+      {(values, set, locked) => (
         <>
           <span className="muted">
             {titleCase(column.category)}
@@ -292,12 +167,11 @@ function ColumnSettings({
             />
           </Field>
           <label className="product-check">
-            <input
-              type="checkbox"
+            <ToggleSwitch
               checked={
                 column.is_default_for_category || values.default === "yes"
               }
-              disabled={column.is_default_for_category}
+              disabled={locked || column.is_default_for_category}
               onChange={(e) =>
                 set("default", e.currentTarget.checked ? "yes" : "no")
               }
@@ -370,26 +244,31 @@ function RetireColumn({
           });
         }}
       >
-        {needTarget ? (
-          <p className="muted">
-            Move {cards.length} live {cards.length === 1 ? "Card" : "Cards"} to
-            another {titleCase(column.category)} column.
-          </p>
-        ) : (
-          <p className="muted">This column is empty.</p>
-        )}
-        {needTarget && (
-          <Field label="Move Cards to">
-            <Select name="destination" required>
-              <option value="">Choose a column</option>
-              {alternatives.map(({ id, name }) => (
-                <option key={id} value={id}>
-                  {name}
-                </option>
-              ))}
-            </Select>
-          </Field>
-        )}
+        <fieldset
+          className="operation-fieldset stack"
+          disabled={action.pending}
+        >
+          {needTarget ? (
+            <p className="muted">
+              Move {cards.length} live {cards.length === 1 ? "Card" : "Cards"}{" "}
+              to another {titleCase(column.category)} column.
+            </p>
+          ) : (
+            <p className="muted">This column is empty.</p>
+          )}
+          {needTarget && (
+            <Field label="Move Cards to">
+              <Select name="destination" required disabled={action.pending}>
+                <Option value="">Choose a column</Option>
+                {alternatives.map(({ id, name }) => (
+                  <Option key={id} value={id}>
+                    {name}
+                  </Option>
+                ))}
+              </Select>
+            </Field>
+          )}
+        </fieldset>
         <ErrorState error={action.error} />
         <Button type="submit" variant="danger" disabled={action.pending}>
           Confirm retirement
@@ -430,56 +309,59 @@ export function BoardSettings({
   });
   const save = (changes: Partial<Schema<"BoardFields">>) =>
     patchBoard(scope, board, changes);
-  const guard = useAction();
   const days = readable(policy)?.days;
   const override = board.auto_archive_completed_days_override;
   const effective = override ?? days;
   return (
     <div className="product-form">
-      <section>
-        <h3>Loop Guard</h3>
-        <form
-          key={board.revision}
-          className="stack"
-          onSubmit={(event) => {
-            event.preventDefault();
-            const data = new FormData(event.currentTarget);
-            void guard.run(async () => {
-              await save({
-                loop_guard_warning_override: readThreshold(data, "warning"),
-                loop_guard_hard_stop_override: readThreshold(data, "hard_stop"),
-              });
-              await refresh();
-            });
+      <SettingsCard
+        title="Loop Guard"
+        detail="Control automatic Agent wakeups on this Board."
+      >
+        <SettingsForm
+          fields={{
+            warning: guardDraftValue(board.loop_guard_warning_override),
+            hard_stop: guardDraftValue(board.loop_guard_hard_stop_override),
           }}
+          fence={board.revision}
+          className="settings-rows"
+          label="Save Board Loop Guard"
+          disabled={!canWrite}
+          refresh={refresh}
+          commit={(values) =>
+            save({
+              loop_guard_warning_override: parseGuardDraft(values.warning),
+              loop_guard_hard_stop_override: parseGuardDraft(values.hard_stop),
+            })
+          }
         >
-          <fieldset
-            className="collab-fieldset"
-            disabled={!canWrite || guard.pending}
-          >
-            <GuardThreshold
-              name="warning"
-              label="Warning threshold"
-              value={board.loop_guard_warning_override}
-              effective={board.effective_loop_guard?.warning}
-            />
-            <GuardThreshold
-              name="hard_stop"
-              label="Hard stop threshold"
-              value={board.loop_guard_hard_stop_override}
-              effective={board.effective_loop_guard?.hard_stop}
-            />
-          </fieldset>
-          <ErrorState error={guard.error} />
-          {canWrite && (
-            <Button type="submit" disabled={guard.pending}>
-              Save Board Loop Guard
-            </Button>
+          {(values, set, locked) => (
+            <>
+              <GuardThreshold
+                name="warning"
+                label="Warning threshold"
+                effective={board.effective_loop_guard?.warning}
+                draft={{
+                  value: values.warning,
+                  change: (value) => set("warning", value),
+                }}
+                disabled={locked}
+              />
+              <GuardThreshold
+                name="hard_stop"
+                label="Hard stop threshold"
+                effective={board.effective_loop_guard?.hard_stop}
+                draft={{
+                  value: values.hard_stop,
+                  change: (value) => set("hard_stop", value),
+                }}
+                disabled={locked}
+              />
+            </>
           )}
-        </form>
-      </section>
-      <section>
-        <h3>Work and attention</h3>
+        </SettingsForm>
+      </SettingsCard>
+      <SettingsCard title="Work and attention">
         {canWrite ? (
           <SettingsForm
             fields={{
@@ -487,6 +369,7 @@ export function BoardSettings({
               attention: board.assigned_agent_attention ?? "only_mention",
             }}
             fence={board.revision}
+            className="settings-rows"
             label="Save Board settings"
             refresh={refresh}
             commit={(values) =>
@@ -497,36 +380,37 @@ export function BoardSettings({
               })
             }
           >
-            {(values, set) => (
+            {(values, set, locked) => (
               <>
-                <Field label="Board name">
+                <SettingRow label="Board name">
                   <Input
                     value={values.name}
                     onChange={(e) => set("name", e.currentTarget.value)}
                     required
                     maxLength={128}
                   />
-                </Field>
-                <Field label="Assigned Agent attention">
+                </SettingRow>
+                <SettingRow label="Assigned Agent attention">
                   <Select
                     value={values.attention}
-                    onChange={(e) => set("attention", e.currentTarget.value)}
+                    disabled={locked}
+                    onValueChange={(nextValue) => set("attention", nextValue)}
                   >
-                    <option value="only_mention">Mentions only</option>
-                    <option value="all">All eligible updates</option>
+                    <Option value="only_mention">Mentions only</Option>
+                    <Option value="all">All eligible updates</Option>
                   </Select>
-                </Field>
+                </SettingRow>
               </>
             )}
           </SettingsForm>
         ) : (
-          <p>
+          <SettingRow label="Assigned Agent attention">
             {board.assigned_agent_attention === "all"
               ? "All eligible updates"
               : "Mentions only"}
-          </p>
+          </SettingRow>
         )}
-      </section>
+      </SettingsCard>
       {board.effective_loop_guard && (
         <details className="product-settings">
           <summary>Agent wakeup limits</summary>
@@ -582,35 +466,24 @@ export function BoardSettings({
           )}
         </details>
       )}
-      <section>
-        <h3>Terminal auto-archive</h3>
-        <p className="muted">
-          Workspace default:{" "}
-          {days === undefined
-            ? "unavailable"
-            : days === null
-              ? "off"
-              : `${days} days`}
-          . Board:{" "}
-          {override == null
-            ? "inherited"
-            : override === 0
-              ? "off (override)"
-              : `${override} days override`}
-          . Effective:{" "}
+      <SettingsCard
+        title="Terminal auto-archive"
+        detail="Applies to Done and Cancelled."
+      >
+        <SettingRow
+          label="Effective interval"
+          hint={`Workspace: ${days === undefined ? "unavailable" : days === null ? "off" : `${days} days`} · Board: ${override == null ? "inherited" : override === 0 ? "off" : `${override} days`}`}
+        >
           {effective === undefined
-            ? "unavailable"
-            : effective === null
-              ? "off"
-              : effective === 0
-                ? "off"
-                : `${effective} days`}
-          . Applies to Done and Cancelled.
-        </p>
+            ? "Unavailable"
+            : !effective
+              ? "Off"
+              : `${effective} days`}
+        </SettingRow>
         {canManage && (
           <>
             <SettingsForm
-              className="product-inline"
+              className="settings-rows"
               fields={{ days: String(days ?? "") }}
               fence={days ?? null}
               disabled={days === undefined}
@@ -630,18 +503,21 @@ export function BoardSettings({
               }}
             >
               {(values, set) => (
-                <Field label="Workspace days (blank turns off)">
+                <SettingRow
+                  label="Workspace days"
+                  hint="Leave blank to turn off."
+                >
                   <Input
                     type="number"
                     min={1}
                     value={values.days}
                     onChange={(e) => set("days", e.currentTarget.value)}
                   />
-                </Field>
+                </SettingRow>
               )}
             </SettingsForm>
             <SettingsForm
-              className="product-inline"
+              className="settings-rows"
               fields={{ days: String(override ?? "") }}
               fence={board.revision}
               label="Save Board interval"
@@ -655,20 +531,23 @@ export function BoardSettings({
               }
             >
               {(values, set) => (
-                <Field label="Board days (0 turns off; blank inherits)">
+                <SettingRow
+                  label="Board days"
+                  hint="Enter 0 to turn off or leave blank to inherit."
+                >
                   <Input
                     type="number"
                     min={0}
                     value={values.days}
                     onChange={(e) => set("days", e.currentTarget.value)}
                   />
-                </Field>
+                </SettingRow>
               )}
             </SettingsForm>
           </>
         )}
         <ErrorState error={policy.error} />
-      </section>
+      </SettingsCard>
       <details className="product-settings">
         <summary>Board project</summary>
         <ProjectPicker

@@ -14,7 +14,9 @@ import {
   Field,
   Input,
   Select,
-} from "./Primitives";
+  ToggleSwitch,
+  Option,
+} from "./index";
 import { field, useAction } from "./action";
 
 export type AuthModes = Pick<
@@ -265,8 +267,7 @@ export function ScopeFields({
         choices.map(({ id, name, canWrite }) => (
           <div className="scope-choice" key={id}>
             <label className="row">
-              <input
-                type="checkbox"
+              <ToggleSwitch
                 checked={!!selected[id]}
                 onChange={(event) =>
                   update({
@@ -281,15 +282,15 @@ export function ScopeFields({
               <Select
                 aria-label={`Access for ${name}`}
                 value={selected[id]}
-                onChange={(event) =>
+                onValueChange={(nextValue) =>
                   update({
                     ...selected,
-                    [id]: event.target.value === "write" ? "write" : "read",
+                    [id]: nextValue === "write" ? "write" : "read",
                   })
                 }
               >
-                <option value="read">Read</option>
-                <option value="write">Read and write</option>
+                <Option value="read">Read</Option>
+                <Option value="write">Read and write</Option>
               </Select>
             ) : (
               <span className="muted">

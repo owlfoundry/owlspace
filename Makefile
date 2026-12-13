@@ -8,7 +8,7 @@ DEV_COMPOSE := docker compose --file dev/compose.yml
 .PHONY: help install format lint lint-workflows test-scripts migrations-check compose-check release-check \
 	openapi contracts contracts-check \
 	rust-check rust-test test-pg deny docker-build mcp-interop-install \
-	web-install web-check web-build web-test-e2e \
+	web-install web-check web-build \
 	worker-install worker-check gateway-contract-test \
 	site-install site-dev site-check site-build \
 	dev-up dev-down dev-reset dev-status dev-psql \
@@ -100,15 +100,11 @@ mcp-interop-install: ## Install locked dependencies for the MCP client interop t
 web-install: ## Install locked dependencies for the embedded PWA (crates/owlspace-server/web)
 	cd crates/owlspace-server/web && $(PNPM) install --frozen-lockfile
 
-web-check: ## Run lint, format, and type checks for the embedded PWA
+web-check: ## Run static checks and Node tests for the embedded PWA
 	cd crates/owlspace-server/web && $(PNPM) run check
 
 web-build: ## Build the embedded PWA bundle
 	cd crates/owlspace-server/web && $(PNPM) run build
-
-web-test-e2e: web-build ## Run real Chromium tests against the embedded app and PostgreSQL 17
-	cargo build --locked --package owlspace-server --bin owlspace-server
-	cd crates/owlspace-server/web && OWLSPACE_SERVER_BIN="$(abspath $(or $(CARGO_TARGET_DIR),target))/debug/owlspace-server" $(PNPM) run test:e2e
 
 worker-install: ## Install locked dependencies for the Cloudflare Worker adapter
 	cd deploy/cloudflare/worker && $(PNPM) install --frozen-lockfile

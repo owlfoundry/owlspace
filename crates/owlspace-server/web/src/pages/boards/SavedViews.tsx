@@ -1,3 +1,4 @@
+import { resolveCardView } from "../../api/card-views";
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import {
@@ -19,8 +20,10 @@ import {
   ErrorState,
   Field,
   Input,
-  Select,
-} from "../../components/ui/Primitives";
+  Combobox,
+  Option,
+  OptionGroup,
+} from "../../components/ui";
 import { field, useAction } from "../../components/ui/action";
 
 const viewsApi = `${workspaceApi}/saved-views` as const;
@@ -62,42 +65,40 @@ export function SavedViewSelect({
     ) ?? [];
   const defaultView = readable(model.effective);
   return (
-    <Field label="Saved view">
-      <Select
+    <div className="board-view-picker">
+      <Combobox
+        aria-label="Saved view"
         value={
-          selected === "default" ||
-          selected === "all" ||
-          views.some(({ id }) => id === selected)
-            ? selected
-            : "all"
+          resolveCardView(selected, board, views, defaultView?.definition)
+            .selected
         }
-        onChange={(event) => select(event.currentTarget.value)}
+        onValueChange={(nextValue) => select(nextValue)}
       >
-        <option value="default">
+        <Option value="default">
           Default
           {defaultView?.source === "personal"
             ? " · Personal"
             : defaultView?.source === "workspace"
               ? " · Shared"
               : ""}
-        </option>
-        <option value="all">All cards</option>
+        </Option>
+        <Option value="all">All cards</Option>
         {([true, false] as const).map((personal) => (
-          <optgroup
+          <OptionGroup
             key={String(personal)}
             label={personal ? "Personal" : "Shared (Workspace)"}
           >
             {views
               .filter((view) => Boolean(view.owner_account_id) === personal)
               .map((view) => (
-                <option key={view.id} value={view.id}>
+                <Option key={view.id} value={view.id}>
                   {view.name}
-                </option>
+                </Option>
               ))}
-          </optgroup>
+          </OptionGroup>
         ))}
-      </Select>
-    </Field>
+      </Combobox>
+    </div>
   );
 }
 export function SavedViewManager({
@@ -238,10 +239,10 @@ export function SavedViewManager({
           <Input name="name" required maxLength={128} />
         </Field>
         <Field label="Visibility">
-          <Select name="visibility">
-            <option value="personal">Personal</option>
-            {canWrite && <option value="shared">Shared (Workspace)</option>}
-          </Select>
+          <Combobox name="visibility">
+            <Option value="personal">Personal</Option>
+            {canWrite && <Option value="shared">Shared (Workspace)</Option>}
+          </Combobox>
         </Field>
         <Button type="submit" variant="primary" disabled={action.pending}>
           Create saved view

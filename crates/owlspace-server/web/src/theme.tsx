@@ -5,7 +5,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { Select } from "./components/ui/Primitives";
+import { Icon, SegmentedControl } from "./components/ui";
 
 type Theme = "system" | "light" | "dark";
 const storageKey = "owlspace.theme";
@@ -61,19 +61,16 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
 export function ThemePicker({ compact = false }: { compact?: boolean }) {
   const { theme, choose } = useContext(ThemeContext);
   return (
-    <Select
-      className={compact ? "theme-compact" : ""}
-      aria-label={compact ? "Sidebar theme preference" : "Theme preference"}
+    <SegmentedControl
+      label={compact ? "Sidebar theme preference" : "Theme preference"}
+      compact={compact}
       value={theme}
-      onChange={(event) => {
-        const value = event.target.value;
-        if (value === "system" || value === "light" || value === "dark")
-          choose(value);
-      }}
-    >
-      <option value="system">System</option>
-      <option value="light">Light</option>
-      <option value="dark">Dark</option>
-    </Select>
+      onChange={choose}
+      options={[
+        { value: "light", label: "Light", icon: <Icon name="sun" /> },
+        { value: "dark", label: "Dark", icon: <Icon name="moon" /> },
+        { value: "system", label: "System", icon: <Icon name="monitor" /> },
+      ]}
+    />
   );
 }

@@ -8,9 +8,11 @@ import { QueryClientProvider } from "@tanstack/react-query";
 import { ThemeProvider } from "./theme";
 import { App } from "./App";
 import { appUrl, basePath, queryClient } from "./api/session";
-import "./styles/app.css";
-import "./styles/operations.css";
-import "./styles/product.css";
+import "./styles/tokens.css";
+import "./styles/base.css";
+import "./styles/primitives.css";
+import "./styles/shell.css";
+import "./styles/surfaces.css";
 
 const root = document.getElementById("root");
 if (root) {
