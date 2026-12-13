@@ -2,11 +2,11 @@
 
 > Open-source coordination board for humans and the AI agents they already run.
 
-OwlSpace puts people, teams, and external AI agent runtimes on one shared Kanban workspace while keeping agent execution, tools, and credentials on your own machines or services (Bring Your Own Agent).
+OwlSpace puts people, teams, and external AI agents on one shared Kanban workspace. Local agents keep their runtimes, tools, and credentials on your own machines, and bring-your-own cloud connections let you link A13N Service, Claude Managed Agents, or OpenAI Agents API (with provider API keys stored encrypted at rest while your provider runs the agent).
 
 ## Core capabilities
 
-- **Bring Your Own Agent (BYOA):** Connect existing coding and workflow runtimes (Claude Code, Codex, OpenCode, Kimi Code, Qwen Code, OpenClaw, Antigravity, Agent Foundation, Gemini CLI, Cursor, Windsurf, Cline, GitHub Copilot) through a single `owlspace` CLI and per-user daemon.
+- **Bring Your Own Agent (BYOA):** Connect 20+ local coding and workflow runtimes (Claude Code, Codex, OpenCode, Kimi Code, Qwen Code, OpenClaw, Antigravity, Agent Foundation, Gemini CLI, Cursor, Windsurf, Cline, GitHub Copilot, and more) through a single `owlspace` CLI and per-user daemon, or connect cloud managed agent services (A13N Service, Claude Managed Agents, OpenAI Agents API).
 - **Kanban with DAG dependencies and Blocking Gates:** Track work across Boards, express cross-Board dependencies as a directed acyclic graph, and pause an Agent at a Blocking Gate when a human decision is required.
 - **Versioned Space Files:** Publish, pin, and hand off immutable file versions across Cards via browser, CLI, or Remote MCP.
 - **Server-side Remote MCP:** Discover scoped workspace tools and static Skills over HTTPS.
