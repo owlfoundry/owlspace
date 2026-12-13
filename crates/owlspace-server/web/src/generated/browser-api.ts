@@ -2970,6 +2970,8 @@ export interface components {
         };
         /** @description Browser capability discovery payload (`GET /api/browser/capabilities`). */
         CapabilitiesResponse: components["schemas"]["DeploymentCapabilities"] & {
+            /** @description Whether this deployment accepts public local email and password signup. */
+            auth_local_signup: boolean;
             /** @description Active deployment banners for the current caller. */
             notices?: components["schemas"]["DeploymentNotice"][] | null;
             /** @description Authorized extension surfaces for the current caller. */

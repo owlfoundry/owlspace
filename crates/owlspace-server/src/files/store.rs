@@ -191,7 +191,7 @@ impl ObjectStore {
     pub(crate) fn supports_preview(&self, app_origin: &Url, content_type: &str) -> bool {
         inline_media(content_type)
             && matches!(self, Self::S3(s3) if s3.host.as_deref().zip(app_origin.host_str())
-                .is_some_and(|(storage, app)| !storage.trim_end_matches('.').eq_ignore_ascii_case(app.trim_end_matches('.'))))
+                .is_some_and(|(storage, app)| isolated_host(storage, app)))
     }
 
     /// Sign a short-lived GET after Core authorizes the current reference.
@@ -223,6 +223,9 @@ impl ObjectStore {
                 action
                     .query_mut()
                     .insert("response-content-type", content_type);
+                action
+                    .query_mut()
+                    .insert("response-cache-control", "no-store");
                 DownloadTarget::S3(action.sign(ttl))
             }
         })
@@ -530,4 +533,10 @@ async fn local_copy(
     drop(output);
     let _ = fs::remove_file(temp).await;
     result
+}
+
+pub(crate) fn isolated_host(storage: &str, app: &str) -> bool {
+    !storage
+        .trim_end_matches('.')
+        .eq_ignore_ascii_case(app.trim_end_matches('.'))
 }

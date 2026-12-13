@@ -40,6 +40,10 @@ Install [Rust](https://rustup.rs/) (pinned by `rust-toolchain.toml`), Node.js 24
 
 `make test-pg` starts a disposable PostgreSQL 17 container unless `OWLSPACE_TEST_POSTGRES_URL` points to an existing test instance. Use a dedicated instance and a PostgreSQL superuser: the suite creates test databases, roles, and a shared `owlspace_template` database. Recreate the test instance when switching to a different set of migrations.
 
+Source builds of `owlspace-server` require the bundle produced by `make web-install web-build`. The packaged crate already includes the bundle; no Node.js process runs during Cargo compilation.
+
+Run `make web-test-e2e` for Chromium tests against the compiled server and disposable PostgreSQL 17 databases. The suite uses system Chrome when available. Otherwise run `pnpm --dir crates/owlspace-server/web exec playwright install chromium` first.
+
 Run `make gateway-contract-test` to exercise the Rust Gateway and local Wrangler against the same Core fixture.
 
 Stage new files before running the hooks so they see them. If a hook changes a file, review and stage the changes, then rerun the checks. Hooks check common file errors (including private keys) and run `cargo fmt --all` when a Rust file under `crates/` matches. `rumdl` formats Markdown and checks relative links and cross-file heading anchors across the repository.

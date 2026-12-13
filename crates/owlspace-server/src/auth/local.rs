@@ -21,6 +21,10 @@ use crate::{
 };
 
 const RESET_PREFIX: &str = "owls_reset_";
+
+pub(crate) fn is_password_reset_token(token: &str) -> bool {
+    Secret::parse(token, RESET_PREFIX).is_ok()
+}
 const DUMMY_HASH: &str =
     "$argon2id$v=19$m=19456,t=2,p=1$c29tZXNhbHQ$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
 

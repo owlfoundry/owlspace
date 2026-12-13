@@ -36,6 +36,9 @@ pub enum MigrationMode {
 /// Redacted Core migration and PostgreSQL startup failures.
 #[derive(Debug, Error)]
 pub enum MigrationError {
+    /// The embedded PWA did not match its verified artifact.
+    #[error("invalid embedded PWA: {0}")]
+    Pwa(String),
     /// An embedded or downstream MCP registration is invalid.
     #[error("invalid MCP catalog: {0}")]
     McpCatalog(String),

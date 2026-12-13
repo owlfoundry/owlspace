@@ -56,6 +56,17 @@ jobs:
           cache-on-failure: true
           save-if: "true"
 
+      - name: Set up Node.js for the embedded PWA
+        uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+
+      - name: Build embedded PWA
+        working-directory: crates/owlspace-server/web
+        run: |
+          corepack pnpm install --frozen-lockfile
+          corepack pnpm run build
+
       - name: Build release server binary
         run: cargo build --release --locked --package owlspace-server --bin owlspace-server
 

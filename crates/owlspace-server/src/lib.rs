@@ -20,6 +20,8 @@ pub mod migrations;
 mod notifications;
 mod outbound;
 mod presence;
+mod pwa;
+mod pwa_integrity;
 
 use std::{future::Future, pin::Pin, sync::Arc};
 
@@ -320,6 +322,7 @@ impl ServerBuilder {
                 auth_owlauth: config.auth_owlauth_enabled,
                 api_capabilities: self.capabilities.api_capabilities(),
             },
+            auth_local_signup: config.auth_local_signup_enabled,
             db: None,
             web_push_vapid_public_key: None,
             webhook_key: None,
@@ -330,6 +333,7 @@ impl ServerBuilder {
         if config.mode == ServerMode::Gateway {
             return build_gateway(&config, state, secret, sockets);
         }
+        let pwa = pwa::Pwa::load(&config)?;
         let notifications = notifications::Runners::configure(
             &config,
             #[cfg(test)]
@@ -408,7 +412,7 @@ impl ServerBuilder {
         let base = (config.mode == ServerMode::All).then(|| probes(state.clone()));
         let core = build_router(
             state,
-            core_api,
+            core_api.fallback(pwa.handler()),
             scheduler.as_ref(),
             drain_worker.as_ref(),
             &jobs,
@@ -561,6 +565,7 @@ async fn core_pool(config: &ServerConfig) -> Result<PgPool, MigrationError> {
 struct AppState {
     mode: ServerMode,
     deployment: DeploymentCapabilities,
+    auth_local_signup: bool,
     db: Option<PgPool>,
     web_push_vapid_public_key: Option<String>,
     webhook_key: Option<Arc<notifications::webhooks::EncryptionKey>>,
@@ -665,6 +670,7 @@ async fn browser_capabilities(
         [(header::CACHE_CONTROL, "private, no-store")],
         Json(CapabilitiesResponse {
             deployment: state.deployment.clone(),
+            auth_local_signup: state.auth_local_signup,
             surfaces: browser.surfaces,
             notices: browser.notices,
             web_push_vapid_public_key: state.web_push_vapid_public_key,

@@ -13,6 +13,7 @@ mod fleet;
 mod http;
 pub(crate) mod kanban;
 mod local;
+pub(crate) use local::is_password_reset_token;
 mod oauth;
 mod owlauth;
 mod pat;
@@ -292,25 +293,12 @@ impl AuthService {
         config: &ServerConfig,
     ) -> Result<Self> {
         let origin = parse_origin(&config.public_origin, "OWLSPACE_PUBLIC_ORIGIN")?;
-        let base = &config.pwa_base_path;
-        if !base.starts_with('/')
-            || base.starts_with("//")
-            || base.split('/').any(|part| {
-                matches!(part, "." | "..")
-                    || !part
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
-            })
-            || base.trim_matches('/').contains("//")
-        {
-            return Err(ConfigError::InvalidEnv("OWLSPACE_PWA_BASE_PATH").into());
-        }
         Ok(Self {
             pool,
             authority,
             tenancy,
             origin: origin.origin().ascii_serialization().into(),
-            base_path: format!("{}/", base.trim_end_matches('/')).into(),
+            base_path: crate::config::normalize_pwa_base_path(&config.pwa_base_path)?.into(),
             local_enabled: config.auth_local_password_enabled,
             signup_enabled: config.auth_local_signup_enabled,
             web_push_enabled: false,

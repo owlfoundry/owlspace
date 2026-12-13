@@ -372,6 +372,7 @@ Both `GET /api/browser/capabilities` (for the embedded PWA) and `GET /api/machin
 
 - `tenancy_mode`: `single_organization` in the open-source binary; `multi_organization` in multi-tenant wrappers.
 - `auth_local_password` and `auth_owlauth`: enabled human authentication providers.
+- `auth_local_signup` (Browser API): whether the deployment accepts public local email and password signup.
 - `mcp_url` (Machine API, only when Remote MCP is available): absolute URL `<origin>/api/mcp` for [Server-side Remote MCP](#server-side-remote-mcp).
 - `api_capabilities`: list of neutral API extension descriptors `{ id, base_path }` advertised by the deployment (empty in the open-source binary; wrappers register extension APIs mounted through `ExtensionRoutes`).
 - `web_push_vapid_public_key` (Browser API, only when Web Push is configured): VAPID public key for opt-in device registration.

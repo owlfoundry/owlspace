@@ -2,6 +2,14 @@
 
 ARG OWLSPACE_BINARY_SOURCE=source
 
+FROM node:24-slim AS pwa
+
+WORKDIR /web
+COPY crates/owlspace-server/web/package.json crates/owlspace-server/web/pnpm-lock.yaml crates/owlspace-server/web/pnpm-workspace.yaml ./
+RUN corepack pnpm install --frozen-lockfile
+COPY crates/owlspace-server/web/ ./
+RUN corepack pnpm run build
+
 FROM rust:1-trixie AS binary-source
 
 WORKDIR /workspace
@@ -13,6 +21,7 @@ COPY crates/owlspace-server/Cargo.toml crates/owlspace-server/build.rs crates/ow
 COPY crates/owlspace-server/src crates/owlspace-server/src
 COPY crates/owlspace-server/migrations crates/owlspace-server/migrations
 COPY crates/owlspace-server/skills crates/owlspace-server/skills
+COPY --from=pwa /web/dist crates/owlspace-server/web/dist
 
 RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,target=/usr/local/cargo/git,sharing=locked \

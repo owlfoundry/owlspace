@@ -122,6 +122,8 @@ pub struct CapabilitiesResponse {
     /// Neutral deployment capabilities.
     #[serde(flatten)]
     pub deployment: DeploymentCapabilities,
+    /// Whether this deployment accepts public local email and password signup.
+    pub auth_local_signup: bool,
     /// Authorized extension surfaces for the current caller.
     pub surfaces: Vec<ExtensionSurface>,
     /// Active deployment banners for the current caller.

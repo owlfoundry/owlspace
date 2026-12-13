@@ -1,13 +1,30 @@
+/// <reference types="vite/client" />
+
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
+import { BrowserRouter } from "react-router";
+import { QueryClientProvider } from "@tanstack/react-query";
 
 import { App } from "./App";
+import { appUrl, basePath, queryClient } from "./api/session";
+import "./styles/app.css";
 
 const root = document.getElementById("root");
-if (root !== null) {
+if (root) {
   createRoot(root).render(
     <StrictMode>
-      <App />
+      <QueryClientProvider client={queryClient}>
+        <BrowserRouter basename={basePath}>
+          <App />
+        </BrowserRouter>
+      </QueryClientProvider>
     </StrictMode>,
   );
+}
+
+// The service worker only presents generic Web Push reminders.
+if ("serviceWorker" in navigator && import.meta.env.PROD) {
+  void navigator.serviceWorker
+    .register(appUrl("sw.js"), { scope: basePath })
+    .catch(() => {});
 }

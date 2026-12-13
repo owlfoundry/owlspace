@@ -13,6 +13,8 @@ deploy
 node_modules
 **/node_modules
 **/dist
+**/playwright-report
+**/test-results
 !dist/docker-binaries
 !dist/docker-binaries/**
 *.log

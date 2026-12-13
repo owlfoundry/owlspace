@@ -62,10 +62,7 @@ jobs:
           shared-key: owlspace-ci-checks-linux-amd64
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      - name: Check formatting and Clippy
-        run: make rust-check
-
-      - name: Set up Node.js for OpenAPI contract verification
+      - name: Set up Node.js for the embedded PWA and contract verification
         uses: actions/setup-node@v7
         with:
           node-version: "24"
@@ -84,9 +81,13 @@ jobs:
           path: ${{ steps.pnpm.outputs.store }}
           key: pnpm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('crates/owlspace-server/web/pnpm-lock.yaml', 'deploy/cloudflare/worker/pnpm-lock.yaml') }}
 
-      - name: Verify generated TypeScript contracts
+      - name: Install PWA dependencies and run formatting and Clippy
         run: |
           make web-install
+          make rust-check
+
+      - name: Verify generated TypeScript contracts
+        run: |
           make worker-install
           make contracts-check
 
@@ -128,7 +129,7 @@ jobs:
           shared-key: owlspace-ci-linux-amd64
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      - name: Set up Node.js for MCP interop tests
+      - name: Set up Node.js for the embedded PWA and MCP interop tests
         uses: actions/setup-node@v7
         with:
           node-version: "24"
@@ -145,15 +146,22 @@ jobs:
         uses: actions/cache@v6
         with:
           path: ${{ steps.pnpm.outputs.store }}
-          key: pnpm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('crates/owlspace-server/tests/interop/mcp/pnpm-lock.yaml') }}
+          key: pnpm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('crates/owlspace-server/web/pnpm-lock.yaml', 'crates/owlspace-server/tests/interop/mcp/pnpm-lock.yaml') }}
 
-      - name: Install MCP interop SDKs
-        run: make mcp-interop-install
+      - name: Install PWA dependencies and MCP interop SDKs
+        run: make web-install mcp-interop-install
 
       - name: Run workspace, PostgreSQL 17, and downstream interop tests
         env:
           OWLSPACE_TEST_POSTGRES_URL: postgres://owlspace@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/postgres
         run: make test-pg
+
+      - name: Install Chromium for PWA journeys
+        working-directory: crates/owlspace-server/web
+        run: pnpm exec playwright install --with-deps chromium
+
+      - name: Run PWA browser journeys
+        run: make web-test-e2e
 
   cli-platforms:
     name: Native CLI tests (${{ matrix.os }})

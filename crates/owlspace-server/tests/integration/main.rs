@@ -15,5 +15,6 @@ mod files;
 mod fleet;
 mod kanban;
 mod oauth;
+mod pwa;
 mod scheduler;
 mod smoke;

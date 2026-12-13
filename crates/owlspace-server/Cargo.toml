@@ -9,7 +9,7 @@ readme = "../../README.md"
 description = "OwlSpace Rust Gateway, Core, scheduler, and embedded PWA server"
 keywords = ["owlspace", "agents", "server", "coordination"]
 categories = ["web-programming::http-server"]
-exclude = ["web/", "tests/interop/mcp/node_modules/"]
+include = ["Cargo.toml", "build.rs", "src/**", "migrations/**", "skills/**", "web/dist/**"]
 
 [[bin]]
 name = "owlspace-server"
@@ -38,6 +38,7 @@ hex = "0.4.3"
 jiff = { version = "1.1", features = ["tzdb-bundle-always"] }
 owlspace-types = { version = "=0.0.0-dev", path = "../owlspace-types" }
 percent-encoding = "2"
+rust-embed = { version = "8", features = ["debug-embed", "interpolate-folder-path"] }
 rusty-s3 = { version = "0.12.0", default-features = false, features = ["rustcrypto"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.151"
@@ -56,6 +57,10 @@ tracing-subscriber = { version = "0.3.22", features = ["env-filter", "fmt"] }
 pulldown-cmark = { version = "0.13", default-features = false }
 
 yaml_serde = "0.10"
+
+[build-dependencies]
+hex = "0.4.3"
+sha2 = "0.11.3"
 
 [dev-dependencies]
 tokio = { version = "1.53.1", features = ["test-util"] }
