@@ -2,7 +2,14 @@ import { useState } from "react";
 import { queryOptions, useQuery } from "@tanstack/react-query";
 import { cloudOrg } from "../../api/cloud";
 import { api, queryClient, required, type Schema } from "../../api/session";
-import { Button, ErrorState, Input, Pill, Skeleton } from "../../components/ui";
+import {
+  Button,
+  ErrorState,
+  Icon,
+  Input,
+  Pill,
+  Skeleton,
+} from "../../components/ui";
 import { useAction } from "../../components/ui/action";
 import { languageTag } from "../../i18n/locale";
 import { useLocale, type Key } from "../../i18n/provider";
@@ -75,6 +82,8 @@ function groups(
 export function Catalog({ path, writable }: { path: Path; writable: boolean }) {
   const read = useQuery(catalogOptions(path));
   const update = useCatalogRefresh(path);
+  const copy = useAction();
+  const [copied, setCopied] = useState("");
   const [search, setSearch] = useState("");
   const { t, locale } = useLocale();
   const refreshed = read.data?.refreshed_at;
@@ -97,14 +106,14 @@ export function Catalog({ path, writable }: { path: Path; writable: boolean }) {
       <div className="row spread cloud-row">
         <div className="row cloud-row">
           {refreshed && (
-            <Pill>
+            <small className="muted">
               {t("cloud.refreshedAt", {
                 time: new Intl.DateTimeFormat(languageTag(locale), {
                   dateStyle: "medium",
                   timeStyle: "short",
                 }).format(new Date(refreshed)),
               })}
-            </Pill>
+            </small>
           )}
           {!!update.error && (
             <Pill tone="danger">{t("cloud.refreshFailed")}</Pill>
@@ -120,7 +129,7 @@ export function Catalog({ path, writable }: { path: Path; writable: boolean }) {
         )}
       </div>
       <ErrorState
-        error={update.error ?? read.error}
+        error={copy.error ?? update.error ?? read.error}
         again={() => void read.refetch()}
       />
       {read.isPending && <Skeleton label={t("cloud.catalogPending")} />}
@@ -149,13 +158,39 @@ export function Catalog({ path, writable }: { path: Path; writable: boolean }) {
                 </h3>
                 <ul className="operation-list">
                   {items.map((item) => (
-                    <li key={item.id}>
-                      <bdi>{item.name || item.id}</bdi>
-                      {item.name && (
-                        <small>
-                          <bdi>{item.id}</bdi>
-                        </small>
-                      )}
+                    <li className="row spread" key={item.id}>
+                      <div className="stack cloud-catalog-resource">
+                        <bdi>{item.name || item.id}</bdi>
+                        {item.name && (
+                          <small>
+                            <bdi>{item.id}</bdi>
+                          </small>
+                        )}
+                      </div>
+                      <Button
+                        variant="quiet"
+                        size="sm"
+                        icon={
+                          <Icon name={copied === item.id ? "check" : "copy"} />
+                        }
+                        aria-label={t(
+                          copied === item.id
+                            ? "common.copied"
+                            : "cloud.copyExternalId",
+                        )}
+                        title={t(
+                          copied === item.id
+                            ? "common.copied"
+                            : "cloud.copyExternalId",
+                        )}
+                        disabled={copy.pending}
+                        onClick={() =>
+                          void copy.run(async () => {
+                            await navigator.clipboard.writeText(item.id);
+                            setCopied(item.id);
+                          })
+                        }
+                      />
                     </li>
                   ))}
                 </ul>

@@ -3,17 +3,17 @@
 }
 .cloud-provider-grid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 10px;
 }
 .cloud-provider-card {
   min-inline-size: 0;
-  min-block-size: 96px;
+  min-block-size: 64px;
   display: grid;
   align-content: center;
   justify-items: start;
-  gap: 9px;
-  padding: 12px;
+  gap: 5px;
+  padding: 8px;
   color: var(--owl-ink);
   text-align: start;
   background: var(--owl-surface);
@@ -22,6 +22,12 @@
   transition:
     background-color 120ms var(--owl-easing),
     border-color 120ms var(--owl-easing);
+}
+@media (width < 450px) {
+  .cloud-provider-card {
+    font-size: 12px;
+    overflow-wrap: anywhere;
+  }
 }
 .cloud-provider-card:hover {
   background: var(--owl-surface-hover);

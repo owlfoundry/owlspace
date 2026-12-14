@@ -14,7 +14,6 @@ import {
   Input,
   NumberStepper,
   Textarea,
-  SettingsCard,
   SettingRow,
   FormActions,
   Combobox,
@@ -203,16 +202,11 @@ export function EditAutomation({
           className="operation-fieldset stack"
           disabled={action.pending}
         >
-          <SettingsCard
-            title={
-              isSchedule
-                ? t("scheduleDialog.scheduleDetails")
-                : t("scheduleDialog.triggerDetails")
-            }
-          >
+          <div className="stack automation-fields">
             <SettingRow label={t("common.name")}>
               <Input
                 name="name"
+                controlSize="md"
                 required
                 maxLength={128}
                 defaultValue={entry?.name ?? ""}
@@ -252,6 +246,7 @@ export function EditAutomation({
                 <SettingRow label={t("scheduleDialog.timezone")}>
                   <Input
                     name="timezone"
+                    controlSize="md"
                     required
                     value={timezone}
                     onChange={({ currentTarget }) =>
@@ -259,17 +254,20 @@ export function EditAutomation({
                     }
                   />
                 </SettingRow>
-                <SettingRow label={t("scheduleDialog.failureLimit")}>
-                  <NumberStepper
-                    name="failure"
-                    label={t("scheduleDialog.failureLimit")}
-                    min={1}
-                    required
-                    value={failureLimit}
-                    onChange={setFailureLimit}
-                    disabled={action.pending}
-                  />
-                </SettingRow>
+                <details className="product-settings">
+                  <summary>{t("automation.advanced")}</summary>
+                  <SettingRow label={t("scheduleDialog.failureLimit")}>
+                    <NumberStepper
+                      name="failure"
+                      label={t("scheduleDialog.failureLimit")}
+                      min={1}
+                      required
+                      value={failureLimit}
+                      onChange={setFailureLimit}
+                      disabled={action.pending}
+                    />
+                  </SettingRow>
+                </details>
               </>
             ) : (
               <TriggerFields
@@ -299,7 +297,7 @@ export function EditAutomation({
                 }
               />
             </SettingRow>
-          </SettingsCard>
+          </div>
           <TargetOrder
             agents={agents}
             ids={targetIds}

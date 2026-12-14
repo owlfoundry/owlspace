@@ -60,6 +60,7 @@ export function RevisionEditor({
   reload,
   render,
   actions,
+  inline = false,
 }: {
   label: string;
   value: string;
@@ -69,6 +70,7 @@ export function RevisionEditor({
   reload: () => Promise<unknown>;
   render: (_text: string) => ReactNode;
   actions?: ReactNode;
+  inline?: boolean;
 }) {
   const { t } = useLocale();
   const [draft, setDraft] = useState<{
@@ -92,6 +94,20 @@ export function RevisionEditor({
       }
     });
   }
+  if (!draft && inline)
+    return (
+      <h2>
+        <button
+          type="button"
+          className="inspector-edit-title"
+          onClick={() =>
+            setDraft({ text: value, base: revision, compare: false })
+          }
+        >
+          {value}
+        </button>
+      </h2>
+    );
   if (!draft) {
     const edit = (
       <Button
@@ -128,6 +144,17 @@ export function RevisionEditor({
   return (
     <form
       className="product-form revision-editor"
+      onKeyDown={(event) => {
+        if (
+          event.key !== "Escape" ||
+          action.pending ||
+          event.nativeEvent.isComposing
+        )
+          return;
+        event.preventDefault();
+        event.stopPropagation();
+        setDraft(null);
+      }}
       onSubmit={(event) => {
         event.preventDefault();
         commit(draft.base);
@@ -184,7 +211,11 @@ export function RevisionEditor({
       )}
       <div className="product-actions">
         {!conflict && (
-          <Button variant="primary" type="submit" disabled={action.pending}>
+          <Button
+            variant="primary"
+            type="submit"
+            disabled={action.pending || draft.text === value}
+          >
             {t("cardNotes.save")} {label}
           </Button>
         )}
@@ -278,7 +309,7 @@ async function attachFile(
   }
 }
 
-function CommentComposer({
+export function CommentComposer({
   card,
   path,
   people,
@@ -753,32 +784,6 @@ export function CardDiscussion({
   const entries = readable(comments) ?? [];
   return (
     <>
-      <section className="inspector-section">
-        <h3>{t("cardNotes.comments")}</h3>
-        <ErrorState error={comments.error} />
-        {!entries.length && !comments.isPending && !comments.error && (
-          <p className="muted">{t("cardNotes.noCommentsYet")}</p>
-        )}
-        {entries.map((comment) => (
-          <CommentItem
-            key={comment.id}
-            comment={comment}
-            own={writable && comment.author_account_id === account}
-            path={path}
-            people={people}
-            cardLink={cardLink}
-            refresh={refresh}
-          />
-        ))}
-        {writable && !accessLost(comments.error) && (
-          <CommentComposer
-            path={path}
-            card={card}
-            people={people}
-            refresh={refresh}
-          />
-        )}
-      </section>
       <InspectorCollection
         title={t("card.discussions")}
         count={card.linked_discussions.length + card.linked_comments.length}
@@ -813,6 +818,24 @@ export function CardDiscussion({
           </Link>
         ))}
       </InspectorCollection>
+      <section className="inspector-section">
+        <h3>{t("cardNotes.comments")}</h3>
+        <ErrorState error={comments.error} />
+        {!entries.length && !comments.isPending && !comments.error && (
+          <p className="muted">{t("cardNotes.noCommentsYet")}</p>
+        )}
+        {entries.map((comment) => (
+          <CommentItem
+            key={comment.id}
+            comment={comment}
+            own={writable && comment.author_account_id === account}
+            path={path}
+            people={people}
+            cardLink={cardLink}
+            refresh={refresh}
+          />
+        ))}
+      </section>
       <Activity scope={scope} card={card.id} people={people} />
     </>
   );

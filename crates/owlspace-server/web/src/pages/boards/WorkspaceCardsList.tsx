@@ -1,11 +1,19 @@
-import { codeLabel, priorityLabels } from "../../i18n/labels";
+import { WorkBar } from "../../shell/WorkBar";
+import { LabelTag, PriorityBadge } from "../../components/ui/Signals";
+import { codeLabel } from "../../i18n/labels";
 import { useLocale } from "../../i18n/provider";
-import { useQuery } from "@tanstack/react-query";
+import { useQueries, useQuery } from "@tanstack/react-query";
 import { useLayoutEffect, useRef, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router";
-import { boardsOptions, cardsOptions } from "../../api/boards";
-import { readable, type Scope } from "../../api/workspace";
 import {
+  boardsOptions,
+  cardOptions,
+  cardsOptions,
+  columnsOptions,
+} from "../../api/boards";
+import { accessLost, readable, type Scope } from "../../api/workspace";
+import {
+  Avatar,
   Button,
   Dialog,
   EmptyState,
@@ -15,7 +23,7 @@ import {
 } from "../../components/ui";
 import { StatusIcon } from "../../components/ui/StatusIcon";
 import { workspacePath } from "../../routes";
-import { WorkspaceHeading, type WorkspaceProps } from "../Workspace";
+import { type WorkspaceProps } from "../Workspace";
 import { CardNumber } from "./CardPresentation";
 import { SavedViewManager } from "./SavedViews";
 import { type ReturnContext } from "./cardNavigation";
@@ -47,6 +55,21 @@ export function WorkspaceCards({
   const model = useCardView(scope, null, where.search, null);
   const { cards, cardsQuery, params, selected, search, local, view, views } =
     model;
+  const boardIds = [...new Set(cards?.map(({ board_id }) => board_id))];
+  const columns = useQueries({
+    queries: boardIds.map((id) => columnsOptions(scope, id)),
+  });
+  const locations = new Map(
+    columns.flatMap((query) =>
+      (readable(query) ?? []).map(
+        (column) => [column.id, column.name] as const,
+      ),
+    ),
+  );
+  const details = useQueries({
+    queries: (cards ?? []).map(({ id }) => cardOptions(scope, id)),
+  });
+
   const allCards = useQuery({
     ...cardsOptions(scope),
     enabled: cards?.length === 0,
@@ -73,10 +96,7 @@ export function WorkspaceCards({
     navigate(`${base}?scope=workspace&view=${id}`, { replace: true });
   return (
     <div className="product-page workspace-cards-page">
-      <WorkspaceHeading
-        title={t("boardList.allWorkspaceCards")}
-        detail={t("board.browseAllIn", { name: props.workspace.name })}
-      >
+      <WorkBar title={<strong>{t("nav.allCards")}</strong>}>
         {boards.length > 0 && (
           <Combobox
             aria-label={t("workspaceCardsList.goToBoard")}
@@ -89,7 +109,7 @@ export function WorkspaceCards({
             onValueChange={(next) => navigate(`${base}/${next}`)}
           />
         )}
-      </WorkspaceHeading>
+      </WorkBar>
       <CardViewToolbar
         model={model}
         changeFilter={changeFilter}
@@ -134,63 +154,132 @@ export function WorkspaceCards({
           </EmptyState>
         ))}
       {!!cards?.length && (
-        <ul
+        <table
           className="workspace-card-rows"
           aria-label={t("workspaceCardsList.workspaceCards")}
         >
-          {cards.map((entry) => {
-            const board = boards.find(({ id }) => id === entry.board_id);
-            return (
-              <li key={entry.id}>
-                <span
-                  className="workspace-card-status"
-                  aria-label={codeLabel(t, entry.category)}
-                >
-                  <StatusIcon kind={entry.category} />
-                </span>
-                <Link
-                  className="workspace-card-title"
-                  id={`workspace-card-${entry.id}`}
-                  to={`${root}/cards/${entry.id}`}
-                  onClick={(event) => {
-                    if (
-                      event.metaKey ||
-                      event.ctrlKey ||
-                      event.altKey ||
-                      event.shiftKey ||
-                      event.button !== 0
-                    )
-                      return;
-                    event.preventDefault();
-                    open(entry.id, {
-                      board: entry.board_id,
-                      search: where.search,
-                      focus: entry.id,
-                      scroll: 0,
-                      workspaceList: true,
-                    });
-                  }}
-                >
-                  <CardNumber card={entry} />
-                  <strong>{entry.title}</strong>
-                </Link>
-                {board && (
-                  <Link
-                    className="workspace-card-board"
-                    to={`${base}/${board.id}`}
-                  >
-                    {board.name}
-                  </Link>
-                )}
-                <span className="workspace-card-priority">
-                  {entry.priority === "none"
-                    ? "—"
-                    : t(priorityLabels[entry.priority])}
-                </span>
-              </li>
-            );
-          })}
-        </ul>
+          <thead>
+            <tr>
+              <th scope="col">
+                <span className="sr-only">{t("deliveryHistory.status")}</span>
+              </th>
+              <th scope="col" className="workspace-card-priority">
+                {t("board.priority")}
+              </th>
+              <th scope="col" className="workspace-card-core">
+                {t("card.title")}
+              </th>
+              <th scope="col" className="workspace-card-origin">
+                {t("board.column")}
+              </th>
+              <th scope="col" className="workspace-card-owners">
+                {t("card.assignees")}
+              </th>
+              <th scope="col" className="workspace-card-labels">
+                {t("card.labels")}
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            {cards.map((entry, index) => {
+              const detail = details[index];
+              if (detail && accessLost(detail.error)) return null;
+              const board = boards.find(({ id }) => id === entry.board_id);
+              const column = locations.get(entry.column_id);
+              const ids = detail && readable(detail)?.assignee_principal_ids;
+              const assignees = model.people.members.filter(
+                ({ principal_id }) => ids?.includes(principal_id),
+              );
+              const tags = model.labels.filter(
+                (label) =>
+                  !label.archived_at && entry.label_ids.includes(label.id),
+              );
+              const origin = [board?.name, column].filter(Boolean).join(" / ");
+              return (
+                <tr key={entry.id}>
+                  <td>
+                    <span
+                      className="workspace-card-status"
+                      title={codeLabel(t, entry.category)}
+                      aria-label={codeLabel(t, entry.category)}
+                    >
+                      <StatusIcon kind={entry.category} />
+                    </span>
+                  </td>
+                  <td className="workspace-card-priority">
+                    <PriorityBadge priority={entry.priority} compact />
+                  </td>
+                  <td className="workspace-card-core">
+                    <Link
+                      className="workspace-card-title"
+                      id={`workspace-card-${entry.id}`}
+                      to={`${root}/cards/${entry.id}`}
+                      onClick={(event) => {
+                        if (
+                          event.metaKey ||
+                          event.ctrlKey ||
+                          event.altKey ||
+                          event.shiftKey ||
+                          event.button !== 0
+                        )
+                          return;
+                        event.preventDefault();
+                        open(entry.id, {
+                          board: entry.board_id,
+                          search: where.search,
+                          focus: entry.id,
+                          scroll: 0,
+                          workspaceList: true,
+                        });
+                      }}
+                    >
+                      <CardNumber card={entry} />
+                      <strong>{entry.title}</strong>
+                    </Link>
+                    {origin && (
+                      <small className="workspace-card-origin-mobile">
+                        {origin}
+                      </small>
+                    )}
+                  </td>
+                  <td className="workspace-card-origin">
+                    {origin && (
+                      <Link to={`${base}/${entry.board_id}`}>{origin}</Link>
+                    )}
+                  </td>
+                  <td className="workspace-card-owners">
+                    <div
+                      className="row"
+                      title={assignees
+                        .map(({ display_name }) => display_name)
+                        .join(", ")}
+                    >
+                      {assignees
+                        .slice(0, 2)
+                        .map(({ principal_id, display_name }) => (
+                          <Avatar
+                            key={principal_id}
+                            name={display_name}
+                            size="sm"
+                          />
+                        ))}
+                      {assignees.length > 2 && (
+                        <small>+{assignees.length - 2}</small>
+                      )}
+                    </div>
+                  </td>
+                  <td className="workspace-card-labels">
+                    <div className="row">
+                      {tags.map((label) => (
+                        <LabelTag key={label.id} label={label} />
+                      ))}
+                    </div>
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
       )}
       <Dialog
         open={manage}

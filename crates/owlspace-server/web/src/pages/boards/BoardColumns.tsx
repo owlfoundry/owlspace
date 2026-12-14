@@ -1,3 +1,6 @@
+import { WorkBar } from "../../shell/WorkBar";
+import { ActionMenu } from "../../components/ui/ActionMenu";
+import { LabelTag, PriorityBadge } from "../../components/ui/Signals";
 import { priorityLabels } from "../../i18n/labels";
 import { useLocale } from "../../i18n/provider";
 import { RefreshCue, SurfaceSkeleton } from "../../components/ui/Loading";
@@ -43,8 +46,8 @@ import {
 import { StatusIcon } from "../../components/ui/StatusIcon";
 import { field, useAction } from "../../components/ui/action";
 import { workspacePath } from "../../routes";
-import { WorkspaceHeading, type WorkspaceProps } from "../Workspace";
-import { CardNumber, Execution, MoveSelect } from "./CardPresentation";
+import { type WorkspaceProps } from "../Workspace";
+import { CardNumber, Execution } from "./CardPresentation";
 import { AddColumn, BoardSettings } from "./BoardSettings";
 import { CardInspector } from "./CardInspector";
 import { SavedViewManager } from "./SavedViews";
@@ -102,6 +105,13 @@ function CardFace({
   const assignees = people.members.filter(({ principal_id }) =>
     snapshot?.assignee_principal_ids.includes(principal_id),
   );
+  const legal =
+    writable && !snapshot?.blocking_gate
+      ? columns.filter(
+          (column) =>
+            column.id !== card.column_id && canMove(snapshot ?? card, column),
+        )
+      : [];
   return (
     <article
       className={`board-card ui-card${snapshot?.blocking_gate ? " ui-card--gate" : ""}`}
@@ -136,7 +146,21 @@ function CardFace({
           open(card.id, returnTo());
         }}
       >
-        <CardNumber card={card} />
+        <span className="board-card-top">
+          {card.priority !== "none" && (
+            <PriorityBadge compact priority={card.priority} />
+          )}
+          <CardNumber card={card} />
+          {assignees.length > 0 && (
+            <span className="board-card-people">
+              {assignees.slice(0, 2).map((person) => (
+                <span key={person.account_id} title={person.display_name}>
+                  <Avatar name={person.display_name} />
+                </span>
+              ))}
+            </span>
+          )}
+        </span>
         <strong>{card.title}</strong>
       </Link>
       {snapshot?.blocking_gate ? (
@@ -148,32 +172,13 @@ function CardFace({
           <span className="meta-pill">{t("card.waiting")}</span>
         </div>
       ) : null}
-      {!!assignees.length && (
-        <div className="card-assignees">
-          {assignees.map((person) => (
-            <span key={person.account_id}>
-              <Avatar name={person.display_name} />
-              {person.display_name}
-            </span>
-          ))}
-        </div>
-      )}
-      <Execution card={card} people={people} />
-      {(card.priority !== "none" ||
-        tags.length > 0 ||
+      {(tags.length > 0 ||
         milestone ||
         card.sub_cards_total > 0 ||
-        (writable && !snapshot?.blocking_gate)) && (
+        card.execution_agent_id) && (
         <div className="card-meta">
-          {card.priority !== "none" && (
-            <span className="meta-pill">
-              {t(priorityLabels[card.priority])}
-            </span>
-          )}
           {tags.map((tag) => (
-            <span className="meta-pill" key={tag.id}>
-              {tag.name}
-            </span>
+            <LabelTag label={tag} key={tag.id} />
           ))}
           {milestone && <span className="meta-pill">{milestone.name}</span>}
           {card.sub_cards_total > 0 && (
@@ -184,13 +189,25 @@ function CardFace({
               })}
             </span>
           )}
-          {writable && !snapshot?.blocking_gate && (
-            <MoveSelect
-              card={snapshot ?? card}
-              columns={columns}
-              move={(to) => move(snapshot ?? card, to)}
-            />
-          )}
+          <Execution card={card} people={people} />
+        </div>
+      )}
+      {legal.length > 0 && (
+        <div className="board-card-menu">
+          <ActionMenu label={t("common.moreActions")}>
+            <small>{t("board.move")}</small>
+            {legal.map((column) => (
+              <Button
+                key={column.id}
+                size="sm"
+                variant="quiet"
+                icon={<StatusIcon kind={column.category} />}
+                onClick={() => move(snapshot ?? card, column)}
+              >
+                {column.name}
+              </Button>
+            ))}
+          </ActionMenu>
         </div>
       )}
     </article>
@@ -287,18 +304,8 @@ function InspectorFrame({
   useLayoutEffect(() => {
     const dialog = ref.current;
     if (!dialog) return;
-    const viewport = matchMedia("(width < 820px)");
-    const show = () => {
-      dialog.close();
-      if (viewport.matches) dialog.showModal();
-      else dialog.show();
-    };
-    show();
-    viewport.addEventListener("change", show);
-    return () => {
-      viewport.removeEventListener("change", show);
-      dialog.close();
-    };
+    dialog.showModal();
+    return () => dialog.close();
   }, []);
   return (
     <dialog
@@ -456,31 +463,32 @@ export function BoardSurface({
     );
   return (
     <div className="product-page board-page">
-      <WorkspaceHeading title={board.name} detail={t("board.workspace")}>
-        <div className="product-actions">
-          <Button onClick={() => setDialog("settings")}>
+      <WorkBar title={<strong>{board.name}</strong>}>
+        {writable && !!columns.length && (
+          <Button
+            size="sm"
+            variant="primary"
+            onClick={() =>
+              setNewCard(
+                columns.find(({ category }) => category === "backlog")?.id ??
+                  "",
+              )
+            }
+          >
+            + {t("board.newCard")}
+          </Button>
+        )}
+        <ActionMenu label={t("common.moreActions")}>
+          <Button variant="quiet" onClick={() => setDialog("settings")}>
             {t("board.settings")}
           </Button>
           {writable && (
-            <Button onClick={() => setDialog("columns")}>
+            <Button variant="quiet" onClick={() => setDialog("columns")}>
               {t("board.newColumn")}
             </Button>
           )}
-          {writable && !!columns.length && (
-            <Button
-              variant="primary"
-              onClick={() =>
-                setNewCard(
-                  columns.find(({ category }) => category === "backlog")?.id ??
-                    "",
-                )
-              }
-            >
-              {t("board.newCard")}
-            </Button>
-          )}
-        </div>
-      </WorkspaceHeading>
+        </ActionMenu>
+      </WorkBar>
       <div className="board-layout" data-inspector={hasInspector || undefined}>
         <div className="board-work">
           <RefreshCue

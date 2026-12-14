@@ -1,3 +1,4 @@
+import { LabelTag, PriorityBadge } from "../../components/ui/Signals";
 import { codeLabel, priorityLabels } from "../../i18n/labels";
 import { useLocale } from "../../i18n/provider";
 import { useId, useState } from "react";
@@ -178,7 +179,7 @@ export function CardViewToolbar({
     people,
   } = model;
   const [expanded, setExpanded] = useState<boolean | undefined>();
-  const showFilters = expanded ?? local;
+  const showFilters = expanded ?? false;
   const filterId = useId();
   return (
     <div className="board-tools">
@@ -188,6 +189,7 @@ export function CardViewToolbar({
           board={boardId}
           selected={selected}
           select={changeView}
+          manage={manage}
         />
         <div className="board-search">
           <Icon name="search" />
@@ -201,9 +203,6 @@ export function CardViewToolbar({
             }
           />
         </div>
-        <Button variant="quiet" size="sm" onClick={manage}>
-          {t("board.manageViews")}
-        </Button>
         <Button
           size="sm"
           aria-expanded={showFilters}
@@ -215,6 +214,38 @@ export function CardViewToolbar({
           {local ? t("boardToolbar.applied") : ""}
         </Button>
       </div>
+      {local && !showFilters && (
+        <div className="board-applied" aria-label={t("common.filters")}>
+          {actualColumn && <span className="pill">{actualColumn.name}</span>}
+          {category.map((value) => (
+            <span className="pill" key={value}>
+              {codeLabel(t, value)}
+            </span>
+          ))}
+          {priority.map((value) => (
+            <PriorityBadge compact key={value} priority={value} />
+          ))}
+          {labels
+            .filter((item) => label.includes(item.id))
+            .map((item) => (
+              <LabelTag label={item} key={item.id} />
+            ))}
+          {milestones
+            .filter((item) => milestone.includes(item.id))
+            .map((item) => (
+              <span className="pill" key={item.id}>
+                {item.name}
+              </span>
+            ))}
+          {people.members
+            .filter((item) => assignee.includes(item.principal_id))
+            .map((item) => (
+              <span className="pill" key={item.principal_id}>
+                {item.display_name}
+              </span>
+            ))}
+        </div>
+      )}
       <div className="board-filter-strip" id={filterId} hidden={!showFilters}>
         {columns ? (
           <Field label={t("board.column")}>
@@ -260,6 +291,7 @@ export function CardViewToolbar({
             options={priorities.map((value) => ({
               value,
               label: t(priorityLabels[value]),
+              presentation: <PriorityBadge priority={value} />,
               icon: <PriorityIcon value={value} />,
             }))}
           />
@@ -271,7 +303,11 @@ export function CardViewToolbar({
             onValuesChange={(items) => changeFilter("label", items.join(","))}
             options={labels
               .filter((item) => !item.archived_at)
-              .map((item) => ({ value: item.id, label: item.name }))}
+              .map((item) => ({
+                value: item.id,
+                label: item.name,
+                presentation: <LabelTag label={item} />,
+              }))}
           />
         </Field>
         <Field label={t("boardToolbar.milestones")}>

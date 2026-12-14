@@ -2,6 +2,7 @@ import { workspaceCapabilities } from "./api/capabilities";
 import { useLocale } from "./i18n/provider";
 import {
   isSettingPage,
+  legacyRuntimeRoute,
   visibleSettings,
   type SettingPage,
 } from "./shell/settings";
@@ -43,13 +44,12 @@ import {
 import { SurfaceSkeleton } from "./components/ui/Loading";
 import { AppShell } from "./shell/AppShell";
 
-const Fleet = lazy(() =>
-  import("./pages/Fleet").then(({ Fleet }) => ({ default: Fleet })),
+const AgentsPage = lazy(() =>
+  import("./pages/Fleet").then(({ AgentsPage }) => ({ default: AgentsPage })),
 );
-
-const Connections = lazy(() =>
-  import("./pages/cloud/Connections").then(({ Connections }) => ({
-    default: Connections,
+const ConnectionsPage = lazy(() =>
+  import("./pages/Fleet").then(({ ConnectionsPage }) => ({
+    default: ConnectionsPage,
   })),
 );
 
@@ -124,7 +124,6 @@ function AvailableWorkspaces({
   if (scope) {
     const props = { org: scope.org, workspace: scope.workspace, tenancy };
     const legacy = {
-      fleet: "agents",
       members: "members",
       automation: "automation",
       webhooks: "webhooks",
@@ -132,6 +131,26 @@ function AvailableWorkspaces({
       credentials: "credentials",
     } as const;
     const authority = workspaceCapabilities(scope.org, scope.workspace);
+    const previousRuntime = legacyRuntimeRoute(scope.section, scope.reference);
+    if (previousRuntime) {
+      const params = new URLSearchParams(search);
+      for (const [key, value] of Object.entries(previousRuntime.query))
+        params.set(key, value);
+      return (
+        <Navigate
+          replace
+          to={{
+            pathname: settingsPath(
+              tenancy,
+              scope.org,
+              scope.workspace,
+              previousRuntime.page,
+            ),
+            search: params.toString(),
+          }}
+        />
+      );
+    }
     const oldPage = legacy[scope.section as keyof typeof legacy];
     if (scope.section === "overview")
       return (
@@ -219,47 +238,38 @@ function AvailableWorkspaces({
             <Suspense fallback={<SurfaceSkeleton kind="settings" />}>
               {page === "automation" && <Automation {...props} />}
               {page === "webhooks" && <Webhooks {...props} />}
-              {(page === "agents" || page === "my-machines") && (
-                <Fleet
+              {page === "agents" && (
+                <AgentsPage
                   {...props}
-                  capabilities={capabilities}
-                  personal={page === "my-machines"}
+                  modes={capabilities}
+                  account={session.account_id}
+                />
+              )}
+              {page === "connections" && (
+                <ConnectionsPage
+                  {...props}
+                  modes={capabilities}
                   account={session.account_id}
                 />
               )}
               {page === "members" && <Members {...props} session={session} />}
-              {(page === "general" ||
-                page === "limits" ||
-                page === "organization") && (
+              {(page === "general" || page === "limits") && (
                 <WorkspaceSettings {...props} page={page} />
               )}
               {page === "organization" && (
-                <>
+                <WorkspaceSettings {...props} page="organization">
                   <OrganizationWorkspaces {...props} />
-                  <Link
-                    to={`${settingsPath(tenancy, scope.org, scope.workspace, "webhooks")}?scope=organization`}
-                  >
-                    {t("org.webhookDefaults")}
-                  </Link>
                   <OrganizationMemberships
                     {...props}
                     session={session}
                     passwordReset={capabilities.auth_local_password}
                   />
-                </>
+                </WorkspaceSettings>
               )}
               {page === "account" && (
                 <Account
                   session={session}
                   local={capabilities.auth_local_password}
-                />
-              )}
-              {page === "cloud" && (
-                <Connections
-                  {...props}
-                  modes={capabilities}
-                  account={session.account_id}
-                  orgWide
                 />
               )}
               {page === "credentials" && (

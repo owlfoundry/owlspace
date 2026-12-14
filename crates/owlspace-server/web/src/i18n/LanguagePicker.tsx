@@ -1,10 +1,11 @@
 import { Option, Select } from "../components/ui";
 import { useLocale } from "./provider";
 
-export function LanguagePicker() {
+export function LanguagePicker({ controlSize }: { controlSize?: "md" } = {}) {
   const { preference, setPreference, t } = useLocale();
   return (
     <Select
+      controlSize={controlSize ?? "md"}
       aria-label={t("language")}
       value={preference}
       onValueChange={(value) => {

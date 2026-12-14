@@ -1,13 +1,15 @@
+import { LabelTag, PriorityBadge } from "../../components/ui/Signals";
+import { LabelManager } from "../../components/LabelManager";
 import { codeLabel, priorityLabels } from "../../i18n/labels";
 import { InspectorCollection } from "./InspectorCollection";
 import { useLocale } from "../../i18n/provider";
 import { AgentBadge, Avatar, MultiSelect } from "../../components/ui";
-import { PriorityIcon } from "./CardPresentation";
 import { useQuery } from "@tanstack/react-query";
 import { useLayoutEffect, useRef, useState } from "react";
 import { Link, useLocation } from "react-router";
 import {
   checkRevision,
+  RevisionConflict,
   moveCard,
   patchCard,
   type Board,
@@ -24,6 +26,7 @@ import {
   type Schema,
 } from "../../api/session";
 import {
+  accessLost,
   cardApi,
   priorities,
   readable,
@@ -34,6 +37,7 @@ import { GuardPaused } from "../../components/LoopGuard";
 import { ProjectPicker } from "../../components/ProjectPicker";
 import {
   Button,
+  Dialog,
   ErrorState,
   Field,
   Select,
@@ -47,6 +51,7 @@ import { CardNumber, Execution, MoveSelect } from "./CardPresentation";
 import {
   CardAttachments,
   CardDiscussion,
+  CommentComposer,
   RevisionEditor,
   SafeMarkdown,
   useCardComments,
@@ -91,6 +96,8 @@ function Gate({
 }: Model) {
   const { t } = useLocale();
   const [opening, setOpening] = useState(false);
+  const [revision, setRevision] = useState<number>();
+  const [destination, setDestination] = useState<string>();
   const action = useAction();
   const path = { ...scope, card: card.id };
   const gate = card.blocking_gate;
@@ -171,6 +178,11 @@ function Gate({
           column.category === category && column.is_default_for_category,
       ),
   );
+  const selected = legal.find((value) => value === destination) ?? legal[0];
+  const target = columns.find(
+    (column) => column.category === selected && column.is_default_for_category,
+  )?.name;
+  const stale = revision !== undefined && revision !== card.revision;
   return (
     <section
       ref={ref}
@@ -183,15 +195,20 @@ function Gate({
         <StatusIcon kind="blocked" />
         <strong>{t("card.decision")}</strong>
       </div>
-      <small>
-        {owners.length
-          ? t("decision.for", {
-              name: owners.map(({ display_name }) => display_name).join(", "),
-            })
-          : t("cardInspector.decisionForAWorkspaceColleague")}
-      </small>
       <p>{gate.reason}</p>
-      {writable && (
+      {owners.length > 0 && (
+        <small>
+          {t("decision.for", {
+            name: owners.map(({ display_name }) => display_name).join(", "),
+          })}
+        </small>
+      )}
+      {writable && revision === undefined && (
+        <Button size="sm" onClick={() => setRevision(card.revision)}>
+          {t("card.resolveDecision")}
+        </Button>
+      )}
+      {writable && revision !== undefined && (
         <form
           className="product-form"
           onSubmit={(event) => {
@@ -200,14 +217,14 @@ function Gate({
             const destination = legal.find(
               (item) => item === field(form, "destination"),
             );
-            if (!destination) return;
+            if (!destination || stale || action.pending) return;
             void perform(async () =>
               checkRevision(
                 await api.POST(`${cardApi}/blocking-gates/{gate}/resolve`, {
                   params: { path: { ...path, gate: gate.id } },
                   body: {
                     destination,
-                    expected_revision: card.revision,
+                    expected_revision: revision,
                     note: field(form, "note") || null,
                   },
                 }),
@@ -216,10 +233,19 @@ function Gate({
           }}
         >
           <Field label={t("cardInspector.resolveInto")}>
-            <Select name="destination" defaultValue={legal[0]}>
+            <Select
+              name="destination"
+              value={selected}
+              onValueChange={setDestination}
+              disabled={action.pending}
+            >
               {legal.map((category) => (
                 <Option key={category} value={category}>
-                  {codeLabel(t, category)}
+                  {columns.find(
+                    (column) =>
+                      column.category === category &&
+                      column.is_default_for_category,
+                  )?.name ?? codeLabel(t, category)}
                 </Option>
               ))}
             </Select>
@@ -232,14 +258,30 @@ function Gate({
             </small>
           )}
           <Field label={t("cardInspector.resolutionNote")}>
-            <Textarea name="note" rows={2} />
+            <Textarea name="note" rows={2} disabled={action.pending} />
           </Field>
+          {(stale ||
+            (action.error instanceof RevisionConflict &&
+              action.error.current !== revision)) && (
+            <div className="row operation-wrap">
+              <p>{t("card.reviewDecision")}</p>
+              <Button
+                size="sm"
+                disabled={!stale || action.pending}
+                onClick={() => setRevision(card.revision)}
+              >
+                {t("card.reviewedDecision")}
+              </Button>
+            </div>
+          )}
           <Button
             className="decision-button"
             type="submit"
-            disabled={!legal.length || action.pending}
+            disabled={!target || stale || action.pending}
           >
-            {t("cardInspector.resolveGate")}
+            {target
+              ? t("card.unblockTo", { column: target })
+              : t("card.resolveDecision")}
           </Button>
         </form>
       )}
@@ -260,8 +302,6 @@ function Properties({
   writable,
   canManage,
   refresh,
-  cardLink,
-  openCard,
 }: Model) {
   const { t } = useLocale();
   const action = useAction();
@@ -274,23 +314,7 @@ function Properties({
         await refresh();
       }
     });
-  const children = cards.filter(
-    (child) => child.parent_card_id === card.id && !child.archived_at,
-  );
-  const [addingChild, setAddingChild] = useState(false);
-  const ancestors = new Set([card.id]);
-  for (
-    let id = card.parent_card_id;
-    id && !ancestors.has(id);
-    id = cards.find((item) => item.id === id)?.parent_card_id ?? null
-  ) {
-    ancestors.add(id);
-  }
-  const subcardOptions = cards.filter(
-    (item) =>
-      !item.archived_at && !item.parent_card_id && !ancestors.has(item.id),
-  );
-  const parent = cards.find(({ id }) => id === card.parent_card_id);
+  const [managingLabels, setManagingLabels] = useState(false);
   const assigned = people.members.filter(({ principal_id }) =>
     card.assignee_principal_ids.includes(principal_id),
   );
@@ -317,54 +341,43 @@ function Properties({
       }
     });
   }
-  function open(event: React.MouseEvent, id: string) {
-    if (
-      event.metaKey ||
-      event.ctrlKey ||
-      event.altKey ||
-      event.shiftKey ||
-      event.button !== 0
-    )
-      return;
-    event.preventDefault();
-    openCard(id);
-  }
   return (
     <section className="inspector-section">
       <h3>{t("card.properties")}</h3>
       <div className="inspector-property">
         <span>{t("board.column")}</span>
-        <span>
-          {columns.find(({ id }) => id === card.column_id)?.name ??
-            codeLabel(t, card.category)}
-        </span>
+        {writable && !card.blocking_gate ? (
+          <MoveSelect
+            card={card}
+            columns={columns}
+            disabled={action.pending}
+            move={(to) =>
+              void action.run(async () => {
+                try {
+                  await moveCard(
+                    scope,
+                    board,
+                    columns,
+                    cards.filter(
+                      (entry) =>
+                        entry.board_id === board.id && !entry.archived_at,
+                    ),
+                    card,
+                    to,
+                  );
+                } finally {
+                  await refresh();
+                }
+              })
+            }
+          />
+        ) : (
+          <span>
+            {columns.find(({ id }) => id === card.column_id)?.name ??
+              codeLabel(t, card.category)}
+          </span>
+        )}
       </div>
-      {writable && !card.blocking_gate && (
-        <MoveSelect
-          card={card}
-          columns={columns}
-          disabled={action.pending}
-          move={(to) =>
-            void action.run(async () => {
-              try {
-                await moveCard(
-                  scope,
-                  board,
-                  columns,
-                  cards.filter(
-                    (entry) =>
-                      entry.board_id === board.id && !entry.archived_at,
-                  ),
-                  card,
-                  to,
-                );
-              } finally {
-                await refresh();
-              }
-            })
-          }
-        />
-      )}
       {writable ? (
         <Field label={t("board.priority")}>
           <Select
@@ -379,7 +392,7 @@ function Properties({
               <Option
                 key={priority}
                 value={priority}
-                icon={<PriorityIcon value={priority} />}
+                presentation={<PriorityBadge compact priority={priority} />}
               >
                 {t(priorityLabels[priority])}
               </Option>
@@ -389,7 +402,7 @@ function Properties({
       ) : (
         <div className="inspector-property">
           <span>{t("board.priority")}</span>
-          <span>{t(priorityLabels[card.priority])}</span>
+          <PriorityBadge priority={card.priority} />
         </div>
       )}
       {writable && people.members.length ? (
@@ -424,7 +437,12 @@ function Properties({
           </span>
         </div>
       )}
-      <Execution full card={card} people={people} />
+      {!writable && (
+        <div className="inspector-property">
+          <span>{t("card.agent")}</span>
+          <Execution full card={card} people={people} />
+        </div>
+      )}
       {writable && (
         <Field label={t("card.agent")}>
           <Combobox
@@ -477,10 +495,16 @@ function Properties({
               .map((tag) => ({
                 value: tag.id,
                 label: tag.name,
+                presentation: <LabelTag label={tag} />,
                 description: tag.archived_at
                   ? t("card.archivedCanRemove")
                   : undefined,
               }))}
+            footer={
+              <Button variant="quiet" onClick={() => setManagingLabels(true)}>
+                {t("labels.manage")}
+              </Button>
+            }
             onValuesChange={(labelIds) => {
               const hidden = card.label_ids.filter(
                 (id) => !labels.some((tag) => tag.id === id),
@@ -494,15 +518,19 @@ function Properties({
           <span>{t("card.labels")}</span>
           <span>
             {tags.length
-              ? tags.map((tag) => (
-                  <span className="meta-pill" key={tag.id}>
-                    {tag.name}
-                    {tag.archived_at && t("cardInspector.archived")}
-                  </span>
-                ))
+              ? tags.map((tag) => <LabelTag label={tag} key={tag.id} />)
               : t("cardInspector.none")}
           </span>
         </div>
+      )}
+      {managingLabels && (
+        <Dialog
+          title={t("labels.manage")}
+          open
+          close={() => setManagingLabels(false)}
+        >
+          <LabelManager scope={scope} canWrite={writable} compact />
+        </Dialog>
       )}
       {writable ? (
         <Field label={t("card.milestone")}>
@@ -554,6 +582,61 @@ function Properties({
           }}
         />
       </details>
+      <ErrorState error={action.error} />
+    </section>
+  );
+}
+
+function CardRelationships({
+  scope,
+  card,
+  cards,
+  writable,
+  refresh,
+  cardLink,
+  openCard,
+}: Model) {
+  const { t } = useLocale();
+  const action = useAction();
+  const patch = (changes: Schema<"CardPatch">) =>
+    action.run(async () => {
+      try {
+        await patchCard(scope, card, changes);
+      } finally {
+        await refresh();
+      }
+    });
+  const children = cards.filter(
+    (child) => child.parent_card_id === card.id && !child.archived_at,
+  );
+  const [addingChild, setAddingChild] = useState(false);
+  const ancestors = new Set([card.id]);
+  for (
+    let id = card.parent_card_id;
+    id && !ancestors.has(id);
+    id = cards.find((item) => item.id === id)?.parent_card_id ?? null
+  ) {
+    ancestors.add(id);
+  }
+  const subcardOptions = cards.filter(
+    (item) =>
+      !item.archived_at && !item.parent_card_id && !ancestors.has(item.id),
+  );
+  const parent = cards.find(({ id }) => id === card.parent_card_id);
+  function open(event: React.MouseEvent, id: string) {
+    if (
+      event.metaKey ||
+      event.ctrlKey ||
+      event.altKey ||
+      event.shiftKey ||
+      event.button !== 0
+    )
+      return;
+    event.preventDefault();
+    openCard(id);
+  }
+  return (
+    <section className="inspector-section">
       {parent && (
         <div className="inspector-property">
           <span>{t("card.parent")}</span>
@@ -766,20 +849,11 @@ function Dependencies({
 
 export function CardInspector(model: Model) {
   const { t } = useLocale();
-  const {
-    scope,
-    card,
-    columns,
-    writable,
-    account,
-    refresh,
-    cardLink,
-    people,
-    back,
-  } = model;
+  const { scope, card, writable, account, refresh, cardLink, people, back } =
+    model;
   const comments = useCardComments(scope, card.id);
   const action = useAction();
-  const title = useRef<HTMLDivElement>(null);
+  const title = useRef<HTMLElement>(null);
   const where = useLocation();
   useLayoutEffect(() => {
     if (where.hash !== "#blocking-gate") title.current?.focus();
@@ -849,92 +923,111 @@ export function CardInspector(model: Model) {
   );
   return (
     <div className="inspector-inner">
-      <div className="inspector-top" ref={title} tabIndex={-1}>
-        <div className="inspector-kicker">
-          <StatusIcon kind={card.category} />
-          <CardNumber card={card} />
-          <span>
-            {columns.find(({ id }) => id === card.column_id)?.name ??
-              codeLabel(t, card.category)}
-          </span>
-          <Button variant="quiet" className="inspector-back" onClick={back}>
-            {t("board.back")}
+      <header className="inspector-kicker" ref={title} tabIndex={-1}>
+        <span>{model.board.name}</span>
+        <span aria-hidden="true">/</span>
+        <CardNumber card={card} />
+        <div className="inspector-actions">
+          {headerActions}
+          <Button
+            variant="quiet"
+            size="sm"
+            aria-label={t("common.close")}
+            onClick={back}
+          >
+            ×
           </Button>
         </div>
-        {writable ? (
-          <RevisionEditor
-            label={t("cardInspector.title")}
-            value={card.title}
-            revision={card.revision}
-            render={renderTitle}
-            actions={headerActions}
-            reload={refresh}
-            save={(text, revision) => save(revision, { title: text })}
+      </header>
+      <div className="inspector-layout">
+        <div className="inspector-main">
+          <div className="inspector-top">
+            {writable ? (
+              <RevisionEditor
+                label={t("cardInspector.title")}
+                value={card.title}
+                revision={card.revision}
+                render={renderTitle}
+                inline
+                reload={refresh}
+                save={(text, revision) => save(revision, { title: text })}
+              />
+            ) : (
+              renderTitle(card.title)
+            )}
+            {card.archived_at && <p className="muted">{t("card.archived")}</p>}
+            <ErrorState error={action.error ?? following.error} />
+          </div>
+          {card.loop_guard_paused === true && (
+            <GuardPaused
+              allowResume={writable}
+              resume={async (key) => {
+                ensureOk(
+                  (
+                    await api.POST(`${cardApi}/loop-guard/resume`, {
+                      params: {
+                        path: { ...scope, card: card.id },
+                        header: { "Idempotency-Key": key },
+                      },
+                    })
+                  ).response,
+                );
+                await refresh();
+              }}
+            />
+          )}
+          <Gate {...model} />
+          <section className="inspector-section">
+            <h3>{t("card.description")}</h3>
+            {writable ? (
+              <RevisionEditor
+                label={t("cardInspector.description")}
+                multiline
+                value={card.description ?? ""}
+                revision={card.revision}
+                render={renderDescription}
+                reload={refresh}
+                save={(text, revision) => save(revision, { description: text })}
+              />
+            ) : (
+              renderDescription(card.description ?? "")
+            )}
+          </section>
+          <CardRelationships {...model} />
+          <Dependencies {...model} />
+          <CardAttachments
+            scope={scope}
+            card={card}
+            comments={readable(comments) ?? []}
+            account={account}
+            writable={writable}
+            refresh={refresh}
           />
-        ) : (
-          <>
-            {renderTitle(card.title)}
-            <div className="inspector-actions">{headerActions}</div>
-          </>
-        )}
-        {card.archived_at && <p className="muted">{t("card.archived")}</p>}
-        <ErrorState error={action.error ?? following.error} />
+          <CardDiscussion
+            scope={scope}
+            card={card}
+            account={account}
+            people={people}
+            writable={writable}
+            refresh={refresh}
+            cardLink={cardLink}
+            comments={comments}
+          />
+        </div>
+        <aside className="inspector-rail">
+          <Properties {...model} />
+        </aside>
       </div>
-      {card.loop_guard_paused === true && (
-        <GuardPaused
-          allowResume={writable}
-          resume={async (key) => {
-            ensureOk(
-              (
-                await api.POST(`${cardApi}/loop-guard/resume`, {
-                  params: {
-                    path: { ...scope, card: card.id },
-                    header: { "Idempotency-Key": key },
-                  },
-                })
-              ).response,
-            );
-            await refresh();
-          }}
-        />
-      )}
-      <Gate {...model} />
-      <Properties {...model} />
-      <section className="inspector-section">
-        <h3>{t("card.description")}</h3>
-        {writable ? (
-          <RevisionEditor
-            label={t("cardInspector.description")}
-            multiline
-            value={card.description ?? ""}
-            revision={card.revision}
-            render={renderDescription}
-            reload={refresh}
-            save={(text, revision) => save(revision, { description: text })}
+      {writable && !accessLost(comments.error) && (
+        <div className="inspector-comment-anchor">
+          <CommentComposer
+            path={path}
+            card={card}
+            people={people}
+            refresh={refresh}
           />
-        ) : (
-          renderDescription(card.description ?? "")
-        )}
-      </section>
-      <Dependencies {...model} />
-      <CardAttachments
-        scope={scope}
-        card={card}
-        comments={readable(comments) ?? []}
-        account={account}
-        writable={writable}
-        refresh={refresh}
-      />
-      <CardDiscussion
-        scope={scope}
-        card={card}
-        account={account}
-        people={people}
-        writable={writable}
-        refresh={refresh}
-        cardLink={cardLink}
-        comments={comments}
-      />
+        </div>
+      )}
     </div>
   );
 }

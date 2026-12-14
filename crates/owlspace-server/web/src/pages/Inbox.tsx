@@ -1,3 +1,6 @@
+import { WorkBar } from "../shell/WorkBar";
+import { ActionMenu } from "../components/ui/ActionMenu";
+import { channelsOptions, isDm } from "../api/discussions";
 import { codeLabel } from "../i18n/labels";
 import { formatDate } from "../i18n/locale";
 import { useLocale, type Translate } from "../i18n/provider";
@@ -5,7 +8,7 @@ import { SurfaceSkeleton } from "../components/ui/Loading";
 import { noticeIds, visibleNotices } from "../api/inbox-selection";
 import { SegmentedControl, SettingsCard, SettingRow } from "../components/ui";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
-import { useCallback, useId, useLayoutEffect, useMemo, useState } from "react";
+import { useCallback, useLayoutEffect, useMemo, useState } from "react";
 import { Link, useNavigate } from "react-router";
 import {
   api,
@@ -25,6 +28,7 @@ import { cardOptions } from "../api/boards";
 import { changePush, hasPush, pushSupported } from "../api/push";
 import {
   Button,
+  Dialog,
   EmptyState,
   ErrorState,
   Icon,
@@ -33,7 +37,7 @@ import {
 import { StatusIcon } from "../components/ui/StatusIcon";
 import { useAction } from "../components/ui/action";
 import { workspacePath } from "../routes";
-import { WorkspaceHeading, type WorkspaceProps } from "./Workspace";
+import { type WorkspaceProps } from "./Workspace";
 
 const tabs = ["needs_action", "mention", "system", "update", "done"] as const;
 const sourceLabels = {
@@ -72,7 +76,9 @@ function preferencesKey(account: string) {
 function Preferences({
   account,
   vapid,
+  close,
 }: {
+  close: () => void;
   account: string;
   vapid: string | null | undefined;
 }) {
@@ -92,71 +98,64 @@ function Preferences({
       ),
   });
   const action = useAction();
-  const [expanded, setExpanded] = useState(false);
-  const preferencesId = useId();
   return (
-    <section className="inbox-preferences">
-      <Button
-        size="sm"
-        aria-expanded={expanded}
-        aria-controls={preferencesId}
-        onClick={() => setExpanded(!expanded)}
-        icon={<Icon name="chevron" />}
+    <Dialog
+      open
+      close={close}
+      title={t("inbox.settings")}
+      dismissible={!action.pending}
+      kind="compact"
+    >
+      <SettingsCard
+        title={t("inbox.reminders")}
+        detail={t("inbox.reminderHelp")}
       >
-        {t("inbox.settings")}
-      </Button>
-      <div id={preferencesId} hidden={!expanded}>
-        <SettingsCard
-          title={t("inbox.reminders")}
-          detail={t("inbox.reminderHelp")}
-        >
-          {supported && (
-            <SettingRow label={t("inbox.push")}>
-              <ToggleSwitch
-                checked={!!status.data}
-                disabled={action.pending || status.isPending}
-                onChange={(event) => {
-                  const enabled = event.currentTarget.checked;
-                  void action.run(async () => {
-                    await changePush(account, vapid, enabled);
-                    await status.refetch();
-                  });
-                }}
-              />
-            </SettingRow>
-          )}
-          {readable(settings) &&
-            tabs
-              .filter((tab) => tab !== "done")
-              .map((tab) => {
-                const key = `push_${tab}` as const;
-                return (
-                  <SettingRow key={tab} label={t(`notice.${tab}`)}>
-                    <ToggleSwitch
-                      checked={!!settings.data?.[key]}
-                      disabled={action.pending}
-                      onChange={(event) => {
-                        const checked = event.currentTarget.checked;
-                        void action.run(async () => {
-                          queryClient.setQueryData(
-                            preferencesKey(account),
-                            required(
-                              await api.PATCH(
-                                "/api/browser/notification-preferences",
-                                { body: { [key]: checked } },
-                              ),
+        {supported && (
+          <SettingRow label={t("inbox.push")}>
+            <ToggleSwitch
+              checked={!!status.data}
+              disabled={action.pending || status.isPending}
+              onChange={(event) => {
+                const enabled = event.currentTarget.checked;
+                void action.run(async () => {
+                  await changePush(account, vapid, enabled);
+                  await status.refetch();
+                });
+              }}
+            />
+          </SettingRow>
+        )}
+        {readable(settings) &&
+          tabs
+            .filter((tab) => tab !== "done")
+            .map((tab) => {
+              const key = `push_${tab}` as const;
+              return (
+                <SettingRow key={tab} label={t(`notice.${tab}`)}>
+                  <ToggleSwitch
+                    checked={!!settings.data?.[key]}
+                    disabled={action.pending}
+                    onChange={(event) => {
+                      const checked = event.currentTarget.checked;
+                      void action.run(async () => {
+                        queryClient.setQueryData(
+                          preferencesKey(account),
+                          required(
+                            await api.PATCH(
+                              "/api/browser/notification-preferences",
+                              { body: { [key]: checked } },
                             ),
-                          );
-                        });
-                      }}
-                    />
-                  </SettingRow>
-                );
-              })}
-          <ErrorState error={settings.error ?? status.error ?? action.error} />
-        </SettingsCard>
-      </div>
-    </section>
+                          ),
+                        );
+                      });
+                    }}
+                  />
+                </SettingRow>
+              );
+            })}
+        <ErrorState error={settings.error ?? status.error ?? action.error} />
+      </SettingsCard>
+    </Dialog>
   );
 }
 
@@ -164,22 +163,12 @@ function NoticeRows({
   notices,
   cardLink,
   open,
-  group,
-  register,
 }: {
-  group: string;
-  register: RegisterRows;
   notices: Notice[];
   cardLink: (_notice: Notice) => string | null;
   open: (_notice: Notice) => void;
 }) {
   const { locale, t } = useLocale();
-  // Only mounted rows participate in a bulk action. Hidden or unmounted
-  // anchors remove their registration in the same commit.
-  useLayoutEffect(() => {
-    register(group, notices);
-    return () => register(group, null);
-  }, [group, notices, register]);
   return (
     <ul className="notice-list">
       {notices.map((notice) => {
@@ -258,7 +247,7 @@ function AnchorGroup({
   change: (_action: Action, _notices: Notice[]) => void;
   pending: boolean;
 }) {
-  const { t } = useLocale();
+  const { t, locale } = useLocale();
   const [expanded, setExpanded] = useState(false);
   const anchorQuery = useQuery({
     ...cardOptions(scope, group.anchor_id),
@@ -297,88 +286,136 @@ function AnchorGroup({
     enabled: expanded,
   });
   const pages = notices.data?.pages;
+  const accessible =
+    !accessLost(notices.error) &&
+    !(group.anchor_kind === "card" && accessLost(anchorQuery.error));
   const rows = useMemo(
     () =>
-      expanded && pages
-        ? pages.flatMap(({ notices }) => notices)
-        : group.notices.slice(0, 5),
-    [expanded, pages, group.notices],
+      accessible
+        ? expanded
+          ? (pages?.flatMap((page) => page.notices) ?? group.notices)
+          : group.notices.slice(0, 1)
+        : [],
+    [accessible, expanded, pages, group.notices],
   );
+  const id = groupKey(group, tab);
+  useLayoutEffect(() => {
+    register(id, rows);
+    return () => register(id, null);
+  }, [id, rows, register]);
   const latest = rows[0];
-  if (
-    !latest ||
-    accessLost(notices.error) ||
-    (group.anchor_kind === "card" && accessLost(anchorQuery.error))
-  )
-    return null;
-  const source = t(sourceLabel(latest.source_kind));
+  if (!latest) return null;
   const subject =
     anchor?.title ?? latest.title ?? t(sourceLabel(group.anchor_kind));
-  const meta = [
-    anchor ? `#${anchor.card_number}` : t(sourceLabel(group.anchor_kind)),
-    source,
-    t(`notice.${group.category}`),
-  ];
-  return (
-    <article className="inbox-group">
-      <header>
-        <span className="inbox-source" aria-hidden="true">
-          {source[0]}
-        </span>
-        <div>
-          <h2>{subject}</h2>
-          <span className="muted">{[...new Set(meta)].join(" · ")}</span>
-        </div>
+  const link = cardLink(latest);
+  const headline = (
+    <>
+      <strong>
+        {anchor && `#${anchor.card_number} `}
+        {subject}
+      </strong>
+      <span className="inbox-reason" data-alert={alerting(latest) || undefined}>
         {alerting(latest) && <StatusIcon kind="blocked" />}
-        <Button
-          variant="quiet"
-          onClick={() => setExpanded(!expanded)}
-          aria-expanded={expanded}
-        >
-          {expanded ? t("inbox.collapse") : t("inbox.expand")}
-          <span className="sr-only"> {subject}</span>
-        </Button>
-      </header>
-      <NoticeRows
-        notices={rows}
-        group={groupKey(group, tab)}
-        register={register}
-        cardLink={cardLink}
-        open={open}
-      />
-      <ErrorState error={notices.error} />
-      <footer>
-        {expanded && notices.hasNextPage && (
+        <span>{latest.body || noticeTitle(latest, t)}</span>
+      </span>
+    </>
+  );
+  const readableRows = rows.filter((notice) => !notice.read_at);
+  return (
+    <article className="inbox-group inbox-tile">
+      <div className="inbox-summary">
+        <span
+          className={`notice-dot${alerting(latest) ? " notice-dot--gate" : ""}`}
+          data-unread={!latest.read_at || undefined}
+          aria-label={t(latest.read_at ? "common.read" : "common.unread")}
+        />
+        {link ? (
+          <Link
+            className="inbox-headline"
+            to={link}
+            onClick={(event) => {
+              if (
+                event.metaKey ||
+                event.ctrlKey ||
+                event.shiftKey ||
+                event.altKey
+              )
+                return;
+              event.preventDefault();
+              open(latest);
+            }}
+          >
+            {headline}
+          </Link>
+        ) : (
+          <button
+            className="inbox-headline"
+            type="button"
+            onClick={() => open(latest)}
+          >
+            {headline}
+          </button>
+        )}
+        <time dateTime={latest.created_at}>
+          {formatDate(locale, latest.created_at, {
+            month: "short",
+            day: "numeric",
+            hour: "numeric",
+            minute: "2-digit",
+          })}
+        </time>
+        <div className="row inbox-quick">
+          {readableRows.length > 0 && (
+            <Button
+              variant="quiet"
+              size="sm"
+              aria-label={t("inbox.markRead")}
+              title={t("inbox.markRead")}
+              icon={<Icon name="check" />}
+              disabled={pending}
+              onClick={() => change("read", readableRows)}
+            />
+          )}
           <Button
             variant="quiet"
-            disabled={notices.isFetchingNextPage}
-            onClick={() => void notices.fetchNextPage()}
-          >
-            {t("inbox.loadNotices")}
-          </Button>
-        )}
-        {rows.some((notice) => !notice.read_at) && (
-          <Button
             size="sm"
+            aria-label={t(
+              group.done ? "inbox.reopenShown" : "inbox.doneWithShown",
+            )}
+            title={t(group.done ? "inbox.reopenShown" : "inbox.doneWithShown")}
+            icon={<Icon name={group.done ? "up" : "close"} />}
             disabled={pending}
-            onClick={() =>
-              change(
-                "read",
-                rows.filter((notice) => !notice.read_at),
-              )
-            }
-          >
-            {t("inbox.markRead")}
-          </Button>
-        )}
-        <Button
-          size="sm"
-          disabled={pending || rows.length === 0}
-          onClick={() => change(group.done ? "reopen" : "done", rows)}
-        >
-          {group.done ? t("inbox.reopenShown") : t("inbox.doneWithShown")}
-        </Button>
-      </footer>
+            onClick={() => change(group.done ? "reopen" : "done", rows)}
+          />
+          {(group.notices.length > 1 || group.has_more_notices) && (
+            <Button
+              variant="quiet"
+              size="sm"
+              aria-label={t(expanded ? "inbox.collapse" : "inbox.expand")}
+              title={t(expanded ? "inbox.collapse" : "inbox.expand")}
+              aria-expanded={expanded}
+              icon={<Icon name={expanded ? "up" : "chevron"} />}
+              onClick={() => setExpanded(!expanded)}
+            />
+          )}
+        </div>
+      </div>
+      {expanded && (
+        <>
+          <NoticeRows notices={rows.slice(1)} cardLink={cardLink} open={open} />
+          {notices.hasNextPage && (
+            <Button
+              variant="quiet"
+              size="sm"
+              disabled={notices.isFetchingNextPage}
+              onClick={() => void notices.fetchNextPage()}
+            >
+              {t("inbox.loadNotices")}
+            </Button>
+          )}
+          <ErrorState error={notices.error} />
+        </>
+      )}
     </article>
   );
 }
@@ -416,10 +453,20 @@ export function Inbox({
     getNextPageParam: (last) => last.next_cursor ?? undefined,
   });
   const groups = readable(query)?.pages.flatMap((page) => page.groups);
-  const cardLink = (notice: Notice) =>
-    notice.anchor_kind === "card"
-      ? `${workspacePath(tenancy, org, workspace, "cards")}/${notice.anchor_id}${alerting(notice) ? "#blocking-gate" : ""}`
-      : null;
+  const channels = useQuery(channelsOptions(scope));
+  const [preferencesOpen, setPreferencesOpen] = useState(false);
+  const cardLink = (notice: Notice) => {
+    if (notice.anchor_kind === "card")
+      return `${workspacePath(tenancy, org, workspace, "cards")}/${notice.anchor_id}${alerting(notice) ? "#blocking-gate" : ""}`;
+    if (notice.anchor_kind === "channel") {
+      const channel = readable(channels)?.find(
+        (item) => item.id === notice.anchor_id,
+      );
+      if (channel)
+        return `${workspacePath(tenancy, org, workspace, isDm(channel.kind) ? "dms" : "channels")}/${channel.id}${notice.source_kind === "message" ? `?${new URLSearchParams({ message: notice.source_id })}` : ""}`;
+    }
+    return null;
+  };
   async function mutate(kind: Action, notices: Notice[]) {
     const ids = noticeIds(notices);
     for (let i = 0; i < ids.length; i += 100)
@@ -458,9 +505,41 @@ export function Inbox({
     groups?.map((group) => groupKey(group, tab)) ?? [],
     visibleGroups,
   );
+  const unreadShown = shown.filter((notice) => !notice.read_at);
   return (
     <div className="product-page inbox-page">
-      <WorkspaceHeading title={t("nav.inbox")} />
+      <WorkBar>
+        <Button
+          variant="quiet"
+          size="sm"
+          icon={<Icon name="settings" />}
+          aria-label={t("inbox.settings")}
+          title={t("inbox.settings")}
+          onClick={() => setPreferencesOpen(true)}
+        />
+        <ActionMenu label={t("common.moreActions")}>
+          <Button
+            variant="quiet"
+            disabled={action.pending || !unreadShown.length}
+            onClick={() => void action.run(() => mutate("read", unreadShown))}
+          >
+            {t("inbox.markShown", { count: unreadShown.length })}
+          </Button>
+          <Button
+            variant="quiet"
+            disabled={action.pending || !shown.length}
+            onClick={() =>
+              void action.run(() =>
+                mutate(tab === "done" ? "reopen" : "done", shown),
+              )
+            }
+          >
+            {t(tab === "done" ? "inbox.reopenCount" : "inbox.doneCount", {
+              count: shown.length,
+            })}
+          </Button>
+        </ActionMenu>
+      </WorkBar>
       <div className="inbox-toolbar">
         <SegmentedControl
           label={t("inbox.categories")}
@@ -475,7 +554,13 @@ export function Inbox({
           }}
         />
       </div>
-      <Preferences account={account} vapid={vapid} />
+      {preferencesOpen && (
+        <Preferences
+          account={account}
+          vapid={vapid}
+          close={() => setPreferencesOpen(false)}
+        />
+      )}
       <ErrorState
         error={query.error ?? action.error}
         {...(query.error ? { again: () => void query.refetch() } : {})}
@@ -494,40 +579,6 @@ export function Inbox({
               : t("notice.emptyHelp")
           }
         />
-      )}
-      {!!shown.length && (
-        <div className="inbox-bulk">
-          <span>{t("inbox.shown")}</span>
-          <Button
-            variant="quiet"
-            disabled={
-              action.pending || !shown.some((notice) => !notice.read_at)
-            }
-            onClick={() =>
-              void action.run(() =>
-                mutate(
-                  "read",
-                  shown.filter((notice) => !notice.read_at),
-                ),
-              )
-            }
-          >
-            {t("inbox.markNoticesRead")}
-          </Button>
-          <Button
-            variant="quiet"
-            disabled={action.pending}
-            onClick={() =>
-              void action.run(() =>
-                mutate(tab === "done" ? "reopen" : "done", shown),
-              )
-            }
-          >
-            {tab === "done"
-              ? t("inbox.reopenShownNotices")
-              : t("inbox.doneWithShownNotices")}
-          </Button>
-        </div>
       )}
       {selected && !accessLost(query.error) && (
         <section className="inbox-selection">

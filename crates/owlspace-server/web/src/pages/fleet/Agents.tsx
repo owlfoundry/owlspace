@@ -1,3 +1,5 @@
+import { codeLabel } from "../../i18n/labels";
+import type { ReactNode } from "react";
 import { ValidationError } from "../../i18n/validation-error.ts";
 import { useLocale } from "../../i18n/provider";
 import { useQuery } from "@tanstack/react-query";
@@ -19,13 +21,15 @@ import {
   Field,
   Input,
   Skeleton,
+  Pill,
   Textarea,
-  ToggleSwitch,
+  Checkbox,
 } from "../../components/ui";
 import { field, useAction } from "../../components/ui/action";
 import {
   AgentIdentity,
   AgentRuntime,
+  ObservedHarnesses,
   type AgentPath,
   type BindingPath,
 } from "./Runtime";
@@ -54,6 +58,8 @@ export function SchedulingInstructions({
       ),
   });
   const save = useAction();
+  const [draft, setDraft] = useState<string>();
+  const dirty = draft !== undefined && draft !== instruction.data?.instructions;
   return (
     <section className="stack">
       <div>
@@ -78,10 +84,10 @@ export function SchedulingInstructions({
       {instruction.data &&
         (edit ? (
           <form
-            className="stack"
-            key={instruction.data.instructions}
+            className="stack instructions-form"
             onSubmit={(event) => {
               event.preventDefault();
+              if (!dirty || save.pending) return;
               const instructions = field(
                 new FormData(event.currentTarget),
                 "instructions",
@@ -100,6 +106,7 @@ export function SchedulingInstructions({
                   ).response,
                 );
                 await instruction.refetch();
+                setDraft(undefined);
               });
             }}
           >
@@ -114,11 +121,17 @@ export function SchedulingInstructions({
                 name="instructions"
                 rows={4}
                 maxLength={16000}
-                defaultValue={instruction.data.instructions}
+                disabled={save.pending}
+                value={draft ?? instruction.data.instructions}
+                onChange={(event) => setDraft(event.currentTarget.value)}
               />
             </Field>
             <ErrorState error={save.error} />
-            <Button type="submit" disabled={save.pending}>
+            <Button
+              type="submit"
+              variant={dirty ? "primary" : "secondary"}
+              disabled={!dirty || save.pending}
+            >
               {save.pending ? t("auth.saving") : t("agents.saveInstructions")}
             </Button>
           </form>
@@ -142,12 +155,14 @@ const permissions = [
 export function RegisterAgent({
   path,
   machine,
+  observed,
   modes,
   close,
   refresh,
 }: {
   path: BindingPath;
   machine: string;
+  observed?: Schema<"MachineRegistration">["observed_runtime_capabilities"];
   modes: AuthModes;
   close: () => void;
   refresh: () => void;
@@ -167,6 +182,7 @@ export function RegisterAgent({
       <p className="muted">
         {t("fleet.registerForMachine", { name: machine })}
       </p>
+      {observed && <ObservedHarnesses observed={observed} />}
       <VerifiedForm
         onPendingChange={setIssuing}
         label={t("agents.registerAgent")}
@@ -214,7 +230,7 @@ export function RegisterAgent({
               <legend>{t("agents.agentPermissions")}</legend>
               {permissions.map(({ value, label }) => (
                 <label key={value} className="row scope-choice">
-                  <ToggleSwitch
+                  <Checkbox
                     name="permissions"
                     value={value}
                     defaultChecked={value === "read"}
@@ -230,13 +246,17 @@ export function RegisterAgent({
   );
 }
 
-function AgentRow({
+export function AgentRow({
   path,
   agent,
   observedMachine,
+  source,
   edit,
+  cleanup,
   refresh,
 }: {
+  source?: ReactNode;
+  cleanup: boolean;
   path: AgentPath;
   agent: Schema<"AgentRegistration">;
   observedMachine?:
@@ -249,8 +269,21 @@ function AgentRow({
   const [confirm, setConfirm] = useState<"revoke" | "remove" | null>(null);
   return (
     <li className="fleet-agent">
-      <div className="row spread operation-wrap">
-        <AgentIdentity agent={agent} />
+      <div className="runtime-row">
+        <AgentIdentity agent={agent} secondary={source} />
+        <Pill
+          tone={
+            !agent.credential_active
+              ? "warning"
+              : agent.presence === "online"
+                ? "success"
+                : "neutral"
+          }
+        >
+          {agent.credential_active
+            ? codeLabel(t, agent.presence)
+            : t("cloud.revoked")}
+        </Pill>
         <Button
           aria-expanded={expanded}
           aria-label={t("fleet.settingsForAgent", { name: agent.name })}
@@ -265,7 +298,7 @@ function AgentRow({
             <p className="muted">
               {t("agents.agentId")} <code dir="ltr">{agent.agent_id}</code>
             </p>
-            {edit && (
+            {cleanup && (
               <div className="row operation-wrap">
                 {agent.credential_active && (
                   <Button variant="quiet" onClick={() => setConfirm("revoke")}>
@@ -337,65 +370,4 @@ export function machineBindingOptions(path: BindingPath) {
         ),
       ),
   };
-}
-
-export function MachineAgents({
-  path,
-  machine,
-  binding,
-  edit,
-  modes,
-  refresh,
-}: {
-  path: BindingPath;
-  machine: Schema<"MachineRegistration">;
-  binding: Schema<"WorkspaceMachine">;
-  edit: boolean;
-  modes: AuthModes;
-  refresh: () => Promise<unknown>;
-}) {
-  const { t } = useLocale();
-  const [register, setRegister] = useState(false);
-  const canRegister =
-    edit && machine.credential_active && machine.kind === "local_daemon";
-  return (
-    <section className="stack machine-agents">
-      <div className="row spread operation-wrap">
-        <h3>
-          {t("agents.agents")}{" "}
-          <span className="muted">· {binding.agents.length}</span>
-        </h3>
-        {canRegister && (
-          <Button onClick={() => setRegister(true)}>
-            {t("agents.registerAgent")}
-          </Button>
-        )}
-      </div>
-      {binding.agents.length === 0 ? (
-        <p className="muted">{t("agents.noAgentsRegisteredOnThisMachineIn")}</p>
-      ) : (
-        <ul className="operation-list agent-list">
-          {binding.agents.map((agent) => (
-            <AgentRow
-              key={agent.agent_id}
-              agent={agent}
-              path={{ ...path, agent: agent.agent_id }}
-              observedMachine={machine.observed_runtime_capabilities}
-              edit={edit}
-              refresh={refresh}
-            />
-          ))}
-        </ul>
-      )}
-      {register && (
-        <RegisterAgent
-          path={path}
-          machine={machine.name}
-          modes={modes}
-          close={() => setRegister(false)}
-          refresh={() => void refresh()}
-        />
-      )}
-    </section>
-  );
 }

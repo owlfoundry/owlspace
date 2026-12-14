@@ -1,3 +1,4 @@
+import { WorkBar } from "../shell/WorkBar";
 import { useLocale, type Translate } from "../i18n/provider";
 import { SurfaceSkeleton } from "../components/ui/Loading";
 import { SegmentedControl } from "../components/ui";
@@ -38,7 +39,6 @@ import { workspacePath } from "../routes";
 import {
   canManageWorkspace,
   isReadOnly,
-  WorkspaceHeading,
   type WorkspaceProps,
 } from "./Workspace";
 import { Timeline } from "./discussions/Timeline";
@@ -219,7 +219,11 @@ function CreateChannel({
             name="visibility"
             options={kinds.map((kind) => ({
               value: kind,
-              label: kind === "public" ? "Public" : "Private",
+              label: t(
+                kind === "public"
+                  ? "chat.publicChannel"
+                  : "chat.privateChannel",
+              ),
             }))}
           />
         </Field>
@@ -372,26 +376,23 @@ export function Discussions({
   const select = (id: string) => navigate(`${base}/${id}`);
   return (
     <div
-      className="collab-surface discussion-surface"
+      className="collab-surface discussion-surface discussion-page"
       data-focused-thread={reference ? "true" : undefined}
       data-selected-thread={selected ? "true" : undefined}
     >
       {!selected && (
-        <WorkspaceHeading
-          title={
-            direct ? t("discussions.directMessages") : t("discussions.channels")
-          }
-        >
+        <WorkBar>
           {(direct ? !readOnly : kinds.length > 0) && (
             <Button variant="primary" onClick={() => setOpen(true)}>
               {direct ? t("discussions.openDm") : t("chat.createChannel")}
             </Button>
           )}
-        </WorkspaceHeading>
+        </WorkBar>
       )}
       <div className="discussion-layout">
         <nav
           className="discussion-list"
+          hidden={!!selected}
           aria-label={
             direct
               ? t("discussions.directMessages")

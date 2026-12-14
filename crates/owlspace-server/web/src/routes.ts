@@ -1,4 +1,8 @@
-import { isSettingPage, type SettingPage } from "./shell/settings";
+import {
+  isSettingPage,
+  legacyRuntimeRoute,
+  type SettingPage,
+} from "./shell/settings.ts";
 import type { Schema } from "./api/session";
 
 export type Org = Schema<"SessionOrganization">;
@@ -38,7 +42,7 @@ function workspaceRoute(path: string, multi: boolean) {
   if (
     section === "settings" &&
     tail.length === 1 &&
-    isSettingPage(tail[0] ?? "")
+    (isSettingPage(tail[0] ?? "") || legacyRuntimeRoute(section, tail[0]))
   )
     reference = tail[0];
   else if (

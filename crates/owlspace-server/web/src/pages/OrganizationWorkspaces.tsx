@@ -54,7 +54,7 @@ export function OrganizationWorkspaces({
         )
       }
     >
-      <ul className="people">
+      <ul className="people organization-workspaces">
         {org.workspaces
           .filter((item) => item.lifecycle !== "deleted")
           .map((item) => (

@@ -803,6 +803,7 @@ export function BindingEditor({
   path,
   catalog,
   current,
+  initialCandidate,
   modes,
   editable,
   done,
@@ -811,6 +812,7 @@ export function BindingEditor({
   path: BindingPath;
   catalog: Catalog;
   current?: Schema<"CloudBinding">;
+  initialCandidate?: string;
   modes: AuthModes;
   editable: boolean;
   done: (_binding: Schema<"CloudBinding">) => void;
@@ -820,7 +822,14 @@ export function BindingEditor({
   const [binding, set] = useState<Binding>(
     current?.binding?.provider_kind === catalog.provider_kind
       ? current.binding
-      : blankBinding(catalog.provider_kind),
+      : {
+          ...blankBinding(catalog.provider_kind),
+          remote_agent_id:
+            initialCandidate &&
+            catalog.agents.some((item) => item.id === initialCandidate)
+              ? initialCandidate
+              : "",
+        },
   );
   const [approve, setApprove] = useState(current?.auto_approve ?? true);
   const save = async () => {

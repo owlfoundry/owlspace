@@ -6,6 +6,8 @@ import { api, required, type Schema } from "../../api/session";
 import { readable, workspaceKey, type Scope } from "../../api/workspace";
 import {
   Button,
+  Dialog,
+  Icon,
   EmptyState,
   ErrorState,
   Pill,
@@ -69,7 +71,7 @@ export function SpaceFilesTab({
       <ErrorState error={query.error} />
       {files &&
         (files.length ? (
-          <ul className="collab-list">
+          <ul className="collab-list space-file-list">
             {files.map((entry) => (
               <SpaceItem
                 key={entry.path_id}
@@ -128,21 +130,46 @@ function SpaceItem({
   });
   const current = readable(detail);
   const version = current?.current_version;
+  const index = entry.canonical_path.lastIndexOf("/");
+  const name = entry.canonical_path.slice(index + 1);
+  const directory = index >= 0 ? entry.canonical_path.slice(0, index + 1) : "";
   return (
-    <li className="collab-item">
-      <div className="row spread collab-wrap">
-        <div className="collab-name">
-          <strong>{entry.canonical_path}</strong>
-          <Pill>
-            <bdi>v{entry.revision}</bdi>
-          </Pill>
-        </div>
-        <Button onClick={() => setExpanded(!expanded)} aria-expanded={expanded}>
-          {expanded ? t("common.hideDetails") : t("spaceFilesTab.fileDetails")}
-        </Button>
-      </div>
+    <li className="space-file-item">
+      <button
+        type="button"
+        className="space-file-row"
+        aria-haspopup="dialog"
+        onClick={() => setExpanded(true)}
+      >
+        <span className="file-mark">
+          <Icon name="file" />
+        </span>
+        <span className="file-name">
+          <strong>
+            <bdi>{name}</bdi>
+          </strong>
+          {directory && (
+            <code className="muted" dir="auto">
+              {directory}
+            </code>
+          )}
+        </span>
+        <Pill>
+          <bdi>r{entry.revision}</bdi>
+        </Pill>
+        <span aria-hidden="true">›</span>
+      </button>
       {expanded && (
-        <>
+        <Dialog
+          open
+          title={name}
+          close={() => setExpanded(false)}
+          kind="file-details"
+          dismissible={!action.pending}
+        >
+          <p className="muted">
+            <code dir="auto">{entry.canonical_path}</code>
+          </p>
           <ErrorState error={detail.error} />
           {detail.isPending && (
             <Skeleton label={t("spaceFilesTab.loadingFile")} />
@@ -204,6 +231,7 @@ function SpaceItem({
                         },
                       }),
                     );
+                    setExpanded(false);
                   }}
                 >
                   <p>
@@ -217,7 +245,7 @@ function SpaceItem({
               <ErrorState error={action.error} />
             </div>
           )}
-        </>
+        </Dialog>
       )}
     </li>
   );

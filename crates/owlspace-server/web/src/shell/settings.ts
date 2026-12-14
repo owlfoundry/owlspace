@@ -15,9 +15,9 @@ export const settingItems = [
     allow: () => true,
   },
   {
-    page: "my-machines",
-    group: "personal",
-    key: "settings.machines",
+    page: "connections",
+    group: "settings.runtime",
+    key: "settings.connections",
     allow: (c: WorkspaceCapabilities) => c.organizationMember,
   },
   {
@@ -34,7 +34,7 @@ export const settingItems = [
   },
   {
     page: "agents",
-    group: "workspace",
+    group: "settings.runtime",
     key: "settings.agents",
     allow: (c: WorkspaceCapabilities) =>
       c.workspaceMember || c.organizationAdmin,
@@ -63,12 +63,6 @@ export const settingItems = [
     key: "settings.organization",
     allow: (c: WorkspaceCapabilities) => c.organizationAdmin,
   },
-  {
-    page: "cloud",
-    group: "organization",
-    key: "settings.cloud",
-    allow: (c: WorkspaceCapabilities) => c.organizationAdmin,
-  },
 ] as const satisfies readonly {
   page: string;
   group: Key;
@@ -81,3 +75,17 @@ export const visibleSettings = (capabilities: WorkspaceCapabilities) =>
 export type SettingPage = (typeof settingItems)[number]["page"];
 export const isSettingPage = (value: string): value is SettingPage =>
   settingItems.some(({ page }) => page === value);
+
+export function legacyRuntimeRoute(section: string, reference?: string) {
+  if (section === "fleet") return { page: "agents", query: {} } as const;
+  if (
+    section === "settings" &&
+    (reference === "my-machines" || reference === "cloud")
+  ) {
+    return {
+      page: "connections",
+      query: { type: reference === "cloud" ? "cloud" : "local" },
+    } as const;
+  }
+  return null;
+}

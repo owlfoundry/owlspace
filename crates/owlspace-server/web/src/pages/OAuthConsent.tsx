@@ -88,7 +88,6 @@ function ConsentDecision({
     <>
       <div className="operation-card consent-client">
         <div className="row spread operation-wrap">
-          <strong>{client.client_name}</strong>
           <Pill>{t("oauth.only")}</Pill>
         </div>
         <span className="muted">
@@ -245,7 +244,13 @@ function SignedConsent({
   return (
     <AuthFrame
       kicker={t("oauth.remoteMcp")}
-      title={t("oauth.title")}
+      title={
+        state && "inspection" in state
+          ? t("oauth.clientRequests", {
+              name: state.inspection.client.client_name,
+            })
+          : t("oauth.title")
+      }
       detail={t("oauth.review")}
       wide
     >

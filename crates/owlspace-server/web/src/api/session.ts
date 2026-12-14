@@ -6,6 +6,10 @@ import { useSyncExternalStore } from "react";
 import type { components } from "../generated/browser-api";
 
 import { createBrowserClient } from "./client";
+import {
+  clearRuntimeAuthorityCache,
+  runtimeAuthorityFingerprint,
+} from "./runtime-authority";
 
 export type Schema<T extends keyof components["schemas"]> =
   components["schemas"][T];
@@ -22,6 +26,7 @@ export const queryClient = new QueryClient({
 
 let epoch = 0;
 let active: Schema<"SessionContext"> | null = null;
+let authorityFingerprint: string | undefined;
 let pending:
   | { task: Promise<Schema<"SessionContext"> | null>; abort: AbortController }
   | undefined;
@@ -69,6 +74,7 @@ export function clearIdentity(broadcast = true) {
   epoch++;
   identityCleanups.forEach((cleanup) => cleanup());
   active = null;
+  authorityFingerprint = undefined;
   pending?.abort.abort();
   pending = undefined;
   void queryClient.cancelQueries();
@@ -129,7 +135,23 @@ function readSession() {
         clearIdentity(false);
         throw stale();
       }
+      const fingerprint = current
+        ? runtimeAuthorityFingerprint(current)
+        : undefined;
+      const authorityChanged =
+        authorityFingerprint !== undefined &&
+        authorityFingerprint !== fingerprint;
       active = current;
+      authorityFingerprint = fingerprint;
+      if (authorityChanged) {
+        // Remount permission-dependent views with the new session before an old
+        // dialog or observer can reuse a permission from the previous session.
+        epoch++;
+        pending = undefined;
+        queryClient.setQueryData(["session", epoch], current);
+        clearRuntimeAuthorityCache(queryClient);
+        subscribers.forEach((notify) => notify());
+      }
       return current;
     });
   pending = { task, abort };

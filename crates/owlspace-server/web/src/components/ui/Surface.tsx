@@ -3,16 +3,32 @@ import { ApiError } from "../../api/session";
 import { useLocale, type Key } from "../../i18n/provider";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { Button } from "./Button";
+import type { LabelSwatch } from "../../lib/labelColor";
 import { StatusIcon } from "./StatusIcon";
+
+const pillSwatches = {
+  success: "emerald",
+  warning: "amber",
+  danger: "crimson",
+  info: "blue",
+  accent: "teal",
+} satisfies Record<string, LabelSwatch>;
 
 export function Pill({
   children,
   tone = "neutral",
 }: {
   children: ReactNode;
-  tone?: "neutral" | "success" | "warning" | "danger";
+  tone?: "neutral" | keyof typeof pillSwatches;
 }) {
-  return <span className={`pill pill--${tone}`}>{children}</span>;
+  return (
+    <span
+      className={`pill pill--${tone}`}
+      data-swatch={tone === "neutral" ? undefined : pillSwatches[tone]}
+    >
+      {children}
+    </span>
+  );
 }
 export function BlockingGate({
   owner,
@@ -86,7 +102,13 @@ export function Dialog({
   title: string;
   children: ReactNode;
   dismissible?: boolean;
-  kind?: "command-palette" | "navigation";
+  kind?:
+    | "command-palette"
+    | "navigation"
+    | "wide"
+    | "compact"
+    | "inspector"
+    | "file-details";
 }) {
   const { t } = useLocale();
   const dialog = useRef<HTMLDialogElement>(null);

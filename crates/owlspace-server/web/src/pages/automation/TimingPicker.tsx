@@ -1,10 +1,10 @@
 import { useLocale } from "../../i18n/provider";
 import { useState } from "react";
 import {
-  Button,
   Input,
   NumberStepper,
   SegmentedControl,
+  Select,
   SettingRow,
 } from "../../components/ui";
 import { schedulePreview, timingPresets, type Timing } from "./timing";
@@ -60,31 +60,30 @@ export function TimingPicker({
               { value: "once", label: t("timing.onceMode") },
             ]}
           />
-          <div
-            className="row"
-            role="group"
+          <Select
             aria-label={t("timingPicker.timingPresets")}
-          >
-            {timingPresets.map((preset) => (
-              <Button
-                key={preset.label}
-                size="sm"
-                className="preset-chip"
-                disabled={disabled}
-                aria-pressed={
+            placeholder={t("timingPicker.timingPresets")}
+            controlSize="md"
+            value={
+              timingPresets.find(
+                (preset) =>
                   mode === preset.mode &&
-                  (mode === "interval" ? interval : cron) === preset.value
-                }
-                onClick={() => {
-                  setMode(preset.mode);
-                  if (preset.mode === "interval") setInterval(preset.value);
-                  else setCron(preset.value);
-                }}
-              >
-                {t(preset.label)}
-              </Button>
-            ))}
-          </div>
+                  (mode === "interval" ? interval : cron) === preset.value,
+              )?.label ?? ""
+            }
+            options={timingPresets.map((preset) => ({
+              value: preset.label,
+              label: t(preset.label),
+            }))}
+            disabled={disabled}
+            onValueChange={(value) => {
+              const preset = timingPresets.find(({ label }) => label === value);
+              if (!preset) return;
+              setMode(preset.mode);
+              if (preset.mode === "interval") setInterval(preset.value);
+              else setCron(preset.value);
+            }}
+          />
         </div>
       </SettingRow>
       {mode === "interval" && (

@@ -27,7 +27,9 @@ export function SettingsNav({
         <span aria-hidden="true">←</span> {t("settings.back")}
       </NavLink>
       <nav aria-label={t("settings")} className="settings-nav">
-        {(["personal", "workspace", "organization"] as const).map((group) => {
+        {(
+          ["personal", "settings.runtime", "workspace", "organization"] as const
+        ).map((group) => {
           const items = links.filter((link) => link.group === group);
           return items.length ? (
             <section key={group} className="nav-group">

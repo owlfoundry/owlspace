@@ -1,4 +1,3 @@
-import { codeLabel } from "../../i18n/labels";
 import { useLocale, type Key } from "../../i18n/provider";
 import { useId, useState } from "react";
 import { api, appUrl, ensureOk, type Schema } from "../../api/session";
@@ -82,10 +81,11 @@ export function MachineMark() {
 
 export function AgentIdentity({
   agent,
+  secondary,
 }: {
   agent: Schema<"AgentRegistration">;
+  secondary?: import("react").ReactNode;
 }) {
-  const { t } = useLocale();
   // A desired harness is not an observation of the running process.
   const harness = agent.observed_runtime_state?.effective.harness;
   const icon = iconUrl(harness);
@@ -110,10 +110,8 @@ export function AgentIdentity({
       <div>
         <strong>{agent.name}</strong>
         <div className="row agent-status">
-          {codeLabel(t, agent.presence)} <span aria-hidden="true">·</span>{" "}
-          {agent.credential_active
-            ? t("runtime.credentialActive")
-            : t("cloud.revoked")}
+          {secondary}
+          {harness && <bdi>{harness}</bdi>}
         </div>
       </div>
     </div>

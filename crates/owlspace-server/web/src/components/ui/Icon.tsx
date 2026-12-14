@@ -1,8 +1,23 @@
 import type { ReactNode } from "react";
 
 const shapes = {
+  lock: (
+    <>
+      <rect x="3.5" y="7" width="9" height="6.5" rx="1.4" />
+      <path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2" />
+    </>
+  ),
+  settings: (
+    <>
+      <circle cx="8" cy="8" r="2.5" />
+      <path d="M8 1.8v2.1m0 8.2v2.1m6.2-6.2h-2.1m-8.2 0H1.8m10.6-4.4-1.5 1.5m-5.8 5.8-1.5 1.5m8.8 0-1.5-1.5M5.1 5.1 3.6 3.6" />
+    </>
+  ),
+  download: <path d="M8 2v8m-3-3 3 3 3-3M3 11v2.5h10V11" />,
+  file: <path d="M4 2.5h5l3 3v8H4zM9 2.5V6h3" />,
   chevron: <path d="m4 6 4 4 4-4" />,
   check: <path d="m3 8 3 3 7-7" />,
+  copy: <path d="M6 6h7v7H6zM10 3H3v7" />,
   close: <path d="m4 4 8 8m0-8-8 8" />,
   plus: <path d="M8 3v10M3 8h10" />,
   minus: <path d="M3 8h10" />,

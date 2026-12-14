@@ -55,3 +55,8 @@ export function cloudAgentCapabilities(
     canUnbind: canCleanup && machineOwner,
   };
 }
+
+export const canReadCloudBinding = (
+  hasConnection: boolean,
+  ownsMachine: boolean,
+) => hasConnection || ownsMachine;

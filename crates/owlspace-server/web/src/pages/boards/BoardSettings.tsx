@@ -1,3 +1,4 @@
+import { LabelManager } from "../../components/LabelManager";
 import { codeLabel } from "../../i18n/labels";
 import { useLocale } from "../../i18n/provider";
 import { useQuery } from "@tanstack/react-query";
@@ -426,6 +427,7 @@ export function BoardSettings({
           </SettingRow>
         )}
       </SettingsCard>
+      <LabelManager scope={scope} canWrite={canWrite} />
       {board.effective_loop_guard && (
         <details className="product-settings">
           <summary>{t("boardSettings.agentWakeupLimits")}</summary>

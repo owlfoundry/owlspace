@@ -1,9 +1,10 @@
+import { WorkBar } from "../shell/WorkBar";
 import { useLocale } from "../i18n/provider";
 import { useState } from "react";
 import { useSearchParams } from "react-router";
 import { Button, SegmentedControl } from "../components/ui";
 import { workspacePath } from "../routes";
-import { isReadOnly, WorkspaceHeading, type WorkspaceProps } from "./Workspace";
+import { isReadOnly, type WorkspaceProps } from "./Workspace";
 import { ChatFilesTab } from "./files/ChatFilesTab";
 import { SpaceFilesTab } from "./files/SpaceFilesTab";
 import { Upload } from "./files/UploadDialog";
@@ -22,14 +23,14 @@ export function Files({
   const chat = params.get("show") === "chat";
   const [upload, setUpload] = useState(false);
   return (
-    <div className="collab-surface">
-      <WorkspaceHeading title={t("nav.files")}>
+    <div className="collab-surface files-page">
+      <WorkBar>
         {!chat && writable && (
           <Button variant="primary" onClick={() => setUpload(true)}>
             {t("files.upload")}
           </Button>
         )}
-      </WorkspaceHeading>
+      </WorkBar>
       <div className="collab-tabs">
         <SegmentedControl
           label={t("files.type")}

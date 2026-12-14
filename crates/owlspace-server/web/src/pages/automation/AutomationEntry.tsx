@@ -1,3 +1,4 @@
+import { ActionMenu } from "../../components/ui/ActionMenu";
 import { codeLabel } from "../../i18n/labels";
 import { useLocale } from "../../i18n/provider";
 import { schedulePreview } from "./timing";
@@ -5,7 +6,13 @@ import { useState } from "react";
 import { api, required } from "../../api/session";
 import { type Scope } from "../../api/workspace";
 import { refreshWorkspace } from "../../api/ws";
-import { AgentBadge, Button, ErrorState, Pill } from "../../components/ui";
+import {
+  AgentBadge,
+  Button,
+  ErrorState,
+  Pill,
+  ToggleSwitch,
+} from "../../components/ui";
 import { useAction } from "../../components/ui/action";
 import { RevisionDelete } from "../../components/ui/RevisionDialogs";
 import {
@@ -74,66 +81,76 @@ export function Entry({
       ? schedulePreview(entry.timing, entry.timezone, locale)
       : codeLabel(t, entry.event_type);
   return (
-    <li className="collab-item">
-      <div className="row collab-wrap spread">
+    <li className="collab-item automation-entry">
+      <div className="automation-entry-row">
         <div className="collab-name">
           <strong>{entry.name}</strong>
           <span className="meta">{detail}</span>
-        </div>
-        <Pill>{codeLabel(t, entry.state)}</Pill>
-      </div>
-      <ol
-        className="automation-targets"
-        aria-label={t("automationEntry.targetOrder")}
-      >
-        {entry.target_agent_ids.map((id) => {
-          const name = agentLabel(agents, id);
-          return (
-            <li key={id}>
-              <AgentBadge
-                name={name}
-                status={
-                  agents.find((agent) => agent.agent_id === id)?.presence ??
-                  "unknown"
-                }
-              />
-              {name}
-            </li>
-          );
-        })}
-      </ol>
-      <div className="row collab-wrap">
-        <Button onClick={() => setDialog("history")}>
-          {t("automationEntry.history")}
-        </Button>
-        {writable && entry.state !== "deleted" && (
-          <>
-            <Button onClick={() => setDialog("edit")}>
-              {t("automationEntry.edit")}
-            </Button>
-            {(entry.state === "active" || entry.state === "paused") && (
-              <Button
-                disabled={action.pending}
-                onClick={() =>
-                  void action.run(async () => {
-                    await change(
-                      entry.state === "active" ? "pause" : "resume",
-                      entry.revision,
-                    );
-                    await refresh();
-                  })
-                }
-              >
-                {entry.state === "active"
-                  ? t("automationEntry.pause")
-                  : t("limits.resume")}
-              </Button>
+          <ol
+            className="automation-targets"
+            aria-label={t("automationEntry.targetOrder")}
+          >
+            {entry.target_agent_ids.slice(0, 2).map((id) => (
+              <li key={id}>
+                <AgentBadge
+                  name={agentLabel(agents, id)}
+                  status={
+                    agents.find((agent) => agent.agent_id === id)?.presence ??
+                    "unknown"
+                  }
+                />
+                <span>{agentLabel(agents, id)}</span>
+              </li>
+            ))}
+            {entry.target_agent_ids.length > 2 && (
+              <li>+{entry.target_agent_ids.length - 2}</li>
             )}
-            <Button variant="quiet-danger" onClick={() => setDialog("delete")}>
-              {t("automationEntry.delete")}
-            </Button>
-          </>
-        )}
+          </ol>
+        </div>
+        <div className="row automation-entry-actions">
+          <Button size="sm" onClick={() => setDialog("history")}>
+            {t("automationEntry.history")}
+          </Button>
+          {writable && entry.state !== "deleted" ? (
+            <>
+              {(entry.state === "active" || entry.state === "paused") && (
+                <ToggleSwitch
+                  checked={entry.state === "active"}
+                  aria-label={t("automation.enabledNamed", {
+                    name: entry.name,
+                  })}
+                  disabled={action.pending}
+                  onChange={(event) => {
+                    const enabled = event.currentTarget.checked;
+                    void action.run(async () => {
+                      try {
+                        await change(
+                          enabled ? "resume" : "pause",
+                          entry.revision,
+                        );
+                      } finally {
+                        await refresh();
+                      }
+                    });
+                  }}
+                />
+              )}
+              <ActionMenu label={t("common.moreActions")}>
+                <Button variant="quiet" onClick={() => setDialog("edit")}>
+                  {t("automationEntry.edit")}
+                </Button>
+                <Button
+                  variant="quiet-danger"
+                  onClick={() => setDialog("delete")}
+                >
+                  {t("automationEntry.delete")}
+                </Button>
+              </ActionMenu>
+            </>
+          ) : (
+            <Pill>{codeLabel(t, entry.state)}</Pill>
+          )}
+        </div>
       </div>
       <ErrorState error={action.error} />
       {dialog === "edit" && (

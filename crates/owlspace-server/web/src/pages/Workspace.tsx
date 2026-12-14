@@ -1,3 +1,4 @@
+import { LabelManager } from "../components/LabelManager";
 import { codeLabel, roleLabels } from "../i18n/labels";
 import { workspaceCapabilities } from "../api/capabilities";
 import { LanguagePicker } from "../i18n/LanguagePicker";
@@ -36,13 +37,14 @@ import { ChannelCreationPolicy } from "./discussions/Settings";
 import { ProjectPicker } from "../components/ProjectPicker";
 import { field, useAction } from "../components/ui/action";
 import {
+  settingsPath,
   workspacePath,
   type Org,
   type Tenancy,
   type Workspace,
 } from "../routes";
 import { ThemePicker } from "../theme";
-import { PasswordForm, signOut } from "./Auth";
+import { ChangePasswordDialog, signOut } from "./Auth";
 
 export type WorkspaceProps = {
   org: Org;
@@ -288,18 +290,28 @@ export function WorkspaceSettings({
   workspace,
   tenancy,
   page = "general",
-}: WorkspaceProps & { page?: "general" | "limits" | "organization" }) {
+  children,
+}: WorkspaceProps & {
+  page?: "general" | "limits" | "organization";
+  children?: React.ReactNode;
+}) {
   const { t } = useLocale();
   const [create, setCreate] = useState(false);
   const [confirm, setConfirm] = useState(false);
   const [message, setMessage] = useState("");
   const rename = useAction();
+  const [draftName, setDraftName] = useState<string>();
+  const [draftAccess, setDraftAccess] = useState<string>();
   const lifecycle = useAction();
   const orgRename = useAction();
+  const [organizationName, setOrganizationName] = useState<string>();
   const workspaceAdmin = canManageWorkspace(org, workspace);
   const readOnly = isReadOnly(org, workspace) || !workspaceAdmin;
   const path = { org: org.organization_id, workspace: workspace.workspace_id };
   const active = workspace.lifecycle === "active";
+  const basicsDirty =
+    (draftName ?? workspace.name) !== workspace.name ||
+    (draftAccess ?? workspace.default_access) !== workspace.default_access;
   const canEditProjects =
     active &&
     !org.suspended &&
@@ -313,10 +325,13 @@ export function WorkspaceSettings({
             ? t("settings.general")
             : page === "limits"
               ? t("settings.limits")
-              : t("settings.organization")
+              : org.name
+        }
+        detail={
+          page === "organization" ? t(roleLabels[org.role]) : workspace.name
         }
       />
-      {readOnly && (
+      {readOnly && page !== "organization" && (
         <p className="callout">
           {org.suspended
             ? t("workspace.thisOrganizationIsSuspendedSettingsAreRead")
@@ -327,7 +342,7 @@ export function WorkspaceSettings({
       )}
       {page === "general" && (
         <>
-          <SettingsCard title={t("settings.general")}>
+          <SettingsCard title={t("workspace.basics")}>
             <form
               className="settings-card-form"
               onSubmit={(event) => {
@@ -354,6 +369,8 @@ export function WorkspaceSettings({
                     ).response,
                   );
                   await reloadSession();
+                  setDraftName(undefined);
+                  setDraftAccess(undefined);
                   setMessage(t("workspace.saved"));
                 });
               }}
@@ -361,15 +378,19 @@ export function WorkspaceSettings({
               <SettingRow label={t("org.workspaceName")}>
                 <Input
                   name="name"
-                  defaultValue={workspace.name}
-                  disabled={readOnly}
+                  controlSize="md"
+                  value={draftName ?? workspace.name}
+                  onChange={(event) => setDraftName(event.currentTarget.value)}
+                  disabled={readOnly || rename.pending}
                   required
                 />
               </SettingRow>
               <SettingRow label={t("org.defaultAccess")}>
                 <Select
                   name="default_access"
-                  defaultValue={workspace.default_access}
+                  controlSize="md"
+                  value={draftAccess ?? workspace.default_access}
+                  onValueChange={setDraftAccess}
                   disabled={readOnly || rename.pending}
                 >
                   <Option value="none">{t("org.accessInvite")}</Option>
@@ -381,9 +402,9 @@ export function WorkspaceSettings({
               {!readOnly && (
                 <FormActions>
                   <Button
-                    variant="primary"
+                    variant={basicsDirty ? "primary" : "secondary"}
                     type="submit"
-                    disabled={rename.pending}
+                    disabled={rename.pending || !basicsDirty}
                   >
                     {t("common.save")}
                   </Button>
@@ -391,6 +412,10 @@ export function WorkspaceSettings({
               )}
             </form>
           </SettingsCard>
+          <LabelManager
+            scope={path}
+            canWrite={workspaceCapabilities(org, workspace).workspaceWrite}
+          />
           <SettingsCard title={t("fleet.projects")}>
             <ProjectPicker
               scope={path}
@@ -399,6 +424,7 @@ export function WorkspaceSettings({
               canManageProjects={canEditProjects}
             />
           </SettingsCard>
+          <ChannelCreationPolicy scope={path} editable={!readOnly} />
           <SettingsCard title={t("workspace.lifecycle")}>
             <SettingRow
               label={active ? t("org.active") : t("org.archived")}
@@ -422,15 +448,9 @@ export function WorkspaceSettings({
           </SettingsCard>
         </>
       )}
-      {page === "organization" && (
+      {page === "organization" && tenancy === "multi_organization" && (
         <>
-          <SettingsCard
-            title={t("organization")}
-            detail={t("org.settingsSummary", {
-              name: org.name,
-              role: t(roleLabels[org.role]),
-            })}
-          >
+          <SettingsCard title={t("org.name")}>
             {!org.suspended &&
               isOrgAdmin(org) &&
               tenancy === "multi_organization" && (
@@ -452,16 +472,32 @@ export function WorkspaceSettings({
                         ).response,
                       );
                       await reloadSession();
+                      setOrganizationName(undefined);
                       setMessage(t("workspace.orgRenamed"));
                     });
                   }}
                 >
                   <SettingRow label={t("workspace.organizationName")}>
-                    <Input name="name" defaultValue={org.name} required />
+                    <Input
+                      name="name"
+                      controlSize="md"
+                      value={organizationName ?? org.name}
+                      onChange={(event) =>
+                        setOrganizationName(event.currentTarget.value)
+                      }
+                      required
+                    />
                   </SettingRow>
                   <ErrorState error={orgRename.error} />
                   <FormActions>
-                    <Button type="submit" disabled={orgRename.pending}>
+                    <Button
+                      type="submit"
+                      disabled={
+                        orgRename.pending ||
+                        !organizationName?.trim() ||
+                        organizationName.trim() === org.name
+                      }
+                    >
                       {t("workspace.saveOrganizationName")}
                     </Button>
                   </FormActions>
@@ -479,7 +515,6 @@ export function WorkspaceSettings({
       )}
       {page === "limits" && workspace.effective_role === "admin" && (
         <>
-          <ChannelCreationPolicy scope={path} editable={!readOnly} />
           <GuardPolicy
             scope={path}
             canReadOrg={isOrgAdmin(org)}
@@ -488,7 +523,23 @@ export function WorkspaceSettings({
         </>
       )}
       {page === "organization" && isOrgAdmin(org) && (
-        <GuardPolicy scope={path} organization editable={!org.suspended} />
+        <>
+          {children}
+          <section className="stack organization-defaults">
+            <h2>{t("webhooks.organizationDefaults")}</h2>
+            <GuardPolicy scope={path} organization editable={!org.suspended} />
+            <SettingsCard title={t("settings.webhooks")}>
+              <SettingRow label={t("org.webhookDefaults")}>
+                <Link
+                  className="button button--secondary button--sm"
+                  to={`${settingsPath(tenancy, org, workspace, "webhooks")}?scope=organization`}
+                >
+                  {t("org.manageWebhookDefaults")}
+                </Link>
+              </SettingRow>
+            </SettingsCard>
+          </section>
+        </>
       )}
       <CreateOrganization open={create} close={() => setCreate(false)} />
       <Dialog
@@ -553,62 +604,107 @@ export function Account({
   const profile = useAction();
   const logout = useAction();
   const [message, setMessage] = useState("");
+  const [draft, setDraft] = useState<string>();
+  const [password, setPassword] = useState(false);
+  const dirty =
+    draft !== undefined &&
+    !!draft.trim() &&
+    draft.trim() !== session.display_name;
   return (
-    <div className="settings-page">
+    <div className="settings-page account-page">
       <WorkspaceHeading title={t("settings.account")} />
-      <PresencePreference account={session.account_id} />
-      <SettingsCard
-        title={t("account.profile")}
-        detail={session.email ?? t("workspace.noEmailAvailable")}
-        actions={<Avatar name={session.display_name} />}
+      <section
+        className="settings-card account-identity"
+        aria-label={t("account.profile")}
       >
-        <form
-          className="settings-card-form"
-          onSubmit={(event) => {
-            event.preventDefault();
-            const display_name = field(
-              new FormData(event.currentTarget),
-              "display_name",
-            );
-            void profile.run(async () => {
-              ensureOk(
-                (await api.PATCH("/api/browser/me", { body: { display_name } }))
-                  .response,
-              );
-              await reloadSession();
-              setMessage(t("workspace.profileSaved"));
-            });
-          }}
-        >
-          <SettingRow label={t("auth.name")}>
-            <Input
-              name="display_name"
-              defaultValue={session.display_name}
-              required
-            />
-          </SettingRow>
-          <ErrorState error={profile.error} />
-          <FormActions>
-            <Button type="submit" variant="primary" disabled={profile.pending}>
-              {t("account.saveProfile")}
-            </Button>
-          </FormActions>
-        </form>
-      </SettingsCard>
-      <SettingsCard title={t("account.appearance")}>
+        <Avatar name={session.display_name} size="lg" />
+        {draft === undefined ? (
+          <div className="account-identity-body">
+            <strong>
+              <bdi>{session.display_name}</bdi>
+            </strong>
+            <span className="muted">
+              <bdi>{session.email ?? t("workspace.noEmailAvailable")}</bdi>
+            </span>
+          </div>
+        ) : (
+          <div className="account-identity-body">
+            <form
+              className="row operation-wrap"
+              onSubmit={(event) => {
+                event.preventDefault();
+                if (!dirty) return;
+                void profile.run(async () => {
+                  ensureOk(
+                    (
+                      await api.PATCH("/api/browser/me", {
+                        body: { display_name: draft.trim() },
+                      })
+                    ).response,
+                  );
+                  await reloadSession();
+                  setDraft(undefined);
+                  setMessage(t("workspace.profileSaved"));
+                });
+              }}
+            >
+              <Input
+                controlSize="md"
+                aria-label={t("auth.name")}
+                autoFocus
+                value={draft}
+                disabled={profile.pending}
+                onChange={(event) => setDraft(event.currentTarget.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Escape" && !profile.pending)
+                    setDraft(undefined);
+                }}
+                required
+              />
+              <Button
+                type="submit"
+                variant="primary"
+                disabled={profile.pending || !dirty}
+              >
+                {t("common.save")}
+              </Button>
+              <Button
+                variant="quiet"
+                disabled={profile.pending}
+                onClick={() => setDraft(undefined)}
+              >
+                {t("common.cancel")}
+              </Button>
+            </form>
+            <span className="muted">
+              <bdi>{session.email ?? t("workspace.noEmailAvailable")}</bdi>
+            </span>
+            <ErrorState error={profile.error} />
+          </div>
+        )}
+        {draft === undefined && (
+          <Button size="sm" onClick={() => setDraft(session.display_name)}>
+            {t("account.edit")}
+          </Button>
+        )}
+      </section>
+      <SettingsCard title={t("account.preferences")}>
         <SettingRow label={t("settings.theme")}>
           <ThemePicker />
         </SettingRow>
         <SettingRow label={t("language")}>
-          <LanguagePicker />
+          <LanguagePicker controlSize="md" />
         </SettingRow>
+        <PresencePreference account={session.account_id} />
       </SettingsCard>
-      {local && (
-        <SettingsCard title={t("auth.changePassword")}>
-          <PasswordForm />
-        </SettingsCard>
-      )}
-      <SettingsCard title={t("account.session")}>
+      <SettingsCard title={t("account.securitySession")}>
+        {local && (
+          <SettingRow label={t("auth.password")}>
+            <Button onClick={() => setPassword(true)}>
+              {t("auth.changePassword")}
+            </Button>
+          </SettingRow>
+        )}
         <SettingRow
           label={t("account.browser")}
           hint={t("account.signOutDrafts")}
@@ -622,6 +718,9 @@ export function Account({
         </SettingRow>
         <ErrorState error={logout.error} />
       </SettingsCard>
+      {local && password && (
+        <ChangePasswordDialog close={() => setPassword(false)} />
+      )}
       <Toast message={message} />
     </div>
   );
@@ -640,7 +739,7 @@ function PresencePreference({ account }: { account: string }) {
   const action = useAction();
   const preferences = readable(query);
   return (
-    <SettingsCard title={t("account.presence")}>
+    <>
       <ErrorState error={query.error ?? action.error} />
       {preferences && (
         <SettingRow
@@ -664,6 +763,6 @@ function PresencePreference({ account }: { account: string }) {
           />
         </SettingRow>
       )}
-    </SettingsCard>
+    </>
   );
 }

@@ -161,6 +161,7 @@ function IssueCredential({
           <fieldset className="operation-fieldset stack" disabled={pending}>
             <Field label={t("credentials.credentialType")}>
               <Select
+                controlSize="md"
                 value={kind}
                 onValueChange={(nextValue) => {
                   const type = nextValue;
@@ -184,6 +185,7 @@ function IssueCredential({
             </p>
             <Field label={t("credentials.label")}>
               <Input
+                controlSize="lg"
                 name="label"
                 placeholder={t("credentials.eGDesktopMcpClient")}
                 maxLength={100}
@@ -209,7 +211,7 @@ function IssueCredential({
                   : t("credentials.expiresOptional")
               }
             >
-              <Input name="expires" type="datetime-local" />
+              <Input controlSize="md" name="expires" type="datetime-local" />
             </Field>
             <ScopeFields
               choices={choices}
@@ -246,7 +248,11 @@ async function removeCredential(org: string, entry: Entry) {
 function CredentialList({
   org,
   capabilities,
+  issuing,
+  closeIssue,
 }: {
+  issuing: boolean;
+  closeIssue: () => void;
   org: Org;
   capabilities: AuthModes;
 }) {
@@ -272,7 +278,7 @@ function CredentialList({
         }),
       ),
   });
-  const [dialog, setDialog] = useState<"issue" | Entry | null>(null);
+  const [dialog, setDialog] = useState<Entry | null>(null);
   const refresh = () => {
     void grants.refetch();
     void tokens.refetch();
@@ -321,13 +327,6 @@ function CredentialList({
                 : t("credential.total", { count: entries.length })}
           </p>
         </div>
-        <Button
-          variant="primary"
-          disabled={org.suspended || !org.workspaces.length}
-          onClick={() => setDialog("issue")}
-        >
-          {t("credentials.createCredential")}
-        </Button>
       </header>
       <ErrorState error={error} again={refresh} />
       {pending && <Skeleton label={t("credentials.loadingCredentials")} />}
@@ -417,15 +416,15 @@ function CredentialList({
           ))}
         </ul>
       )}
-      {dialog === "issue" && (
+      {issuing && (
         <IssueCredential
           org={org}
           modes={capabilities}
-          close={() => setDialog(null)}
+          close={closeIssue}
           issued={refresh}
         />
       )}
-      {dialog && dialog !== "issue" && (
+      {dialog && (
         <ConfirmAction
           title={
             dialog.kind === "code"
@@ -459,6 +458,7 @@ export function Credentials({
   initialOrg?: Org;
 }) {
   const { t } = useLocale();
+  const [issuing, setIssuing] = useState(false);
   const [orgId, setOrgId] = useState(
     initialOrg?.organization_id ??
       session.organizations[0]?.organization_id ??
@@ -473,13 +473,26 @@ export function Credentials({
       <WorkspaceHeading
         title={t("credentials.credentials")}
         detail={t("credentials.manageTheClientsTokensAndOneTime")}
-      />
+      >
+        {org && (
+          <Button
+            variant="primary"
+            disabled={org.suspended || !org.workspaces.length}
+            onClick={() => setIssuing(true)}
+          >
+            {t("credentials.createCredential")}
+          </Button>
+        )}
+      </WorkspaceHeading>
       {capabilities.tenancy_mode === "multi_organization" && org && (
         <div className="operation-filter">
           <Field label={t("credentials.credentialOrganization")}>
             <Select
               value={org.organization_id}
-              onValueChange={(nextValue) => setOrgId(nextValue)}
+              onValueChange={(nextValue) => {
+                setIssuing(false);
+                setOrgId(nextValue);
+              }}
             >
               {session.organizations.map((entry) => (
                 <Option
@@ -498,6 +511,8 @@ export function Credentials({
           key={org.organization_id}
           org={org}
           capabilities={capabilities}
+          issuing={issuing}
+          closeIssue={() => setIssuing(false)}
         />
       ) : (
         <EmptyState

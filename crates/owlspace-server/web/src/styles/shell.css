@@ -394,3 +394,164 @@ a.nav-label:hover {
 .settings-back {
   gap: 8px;
 }
+
+.shell--work {
+  block-size: 100dvh;
+  min-block-size: 0;
+  overflow: hidden;
+}
+body:has(.shell--work) {
+  overflow: hidden;
+}
+.shell--work .shell-main {
+  block-size: 100%;
+  min-block-size: 0;
+  display: grid;
+  grid-template-rows: 48px minmax(0, 1fr);
+  align-items: stretch;
+}
+.shell--work .content {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  max-inline-size: none;
+  min-inline-size: 0;
+  min-block-size: 0;
+  margin: 0;
+  padding: 0;
+}
+.shell--work .shell-page,
+.shell--work .shell-page > div {
+  min-block-size: 0;
+  min-inline-size: 0;
+  block-size: 100%;
+}
+.shell--work .shell-page > div {
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.shell--work .shell-page > :has(.board-page, .discussion-page) {
+  overflow: hidden;
+}
+.shell--work .board-page {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr);
+  block-size: 100%;
+}
+.shell--work .board-tools {
+  padding: 7px 14px;
+}
+.shell-notices:not(:empty) {
+  padding: 4px 12px;
+}
+.shell--settings .content {
+  max-inline-size: 936px;
+}
+.shell--settings .settings-page {
+  max-inline-size: 720px;
+}
+.topbar-title-override:empty,
+.topbar-context:has(.topbar-title-override:not(:empty)) .topbar-title-default,
+.topbar-page-actions:empty {
+  display: none;
+}
+.topbar-title-override {
+  color: var(--owl-ink);
+  font-weight: 625;
+}
+.topbar-page-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.topbar-search {
+  display: none;
+}
+@media (width < 960px) {
+  .topbar-search {
+    display: inline-flex;
+  }
+  .topbar-actions .connection-state,
+  .topbar-context > :is(.topbar-workspace, .topbar-divider, svg),
+  .mobile-sidebar .search-trigger kbd {
+    display: none;
+  }
+  .mobile-sidebar .nav-link {
+    min-block-size: 44px;
+  }
+  dialog[data-dialog-kind="navigation"] .dialog-header h2 {
+    position: absolute;
+    inline-size: 1px;
+    block-size: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  dialog[data-dialog-kind="navigation"] .dialog-header {
+    justify-content: end;
+  }
+}
+.workspace-nav {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.workspace-nav > .nav-link {
+  flex: none;
+}
+.nav-scroll-groups {
+  min-block-size: 0;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  overscroll-behavior: contain;
+}
+.nav-section-heading {
+  justify-content: flex-start;
+  gap: 4px;
+  padding-inline-start: 0;
+}
+.nav-section-heading .nav-label {
+  flex: 1;
+}
+.nav-disclosure.button {
+  min-block-size: 21px;
+  inline-size: 21px;
+  padding: 1px;
+}
+.nav-disclosure[aria-expanded="false"] > svg {
+  rotate: -90deg;
+}
+.nav-avatar {
+  position: relative;
+  flex: none;
+  overflow: visible !important;
+}
+.nav-avatar .avatar {
+  inline-size: 17px;
+  block-size: 17px;
+  font-size: 8px;
+}
+.nav-avatar .presence-dot {
+  position: absolute;
+  inset-inline-start: -1px;
+  inset-block-end: 0;
+  margin: 0;
+  inline-size: 6px;
+  block-size: 6px;
+  outline: 1px solid var(--owl-sidebar);
+}
+@supports (position-area: block-start span-inline-start) {
+  .sidebar-bottom .action-menu-items:popover-open {
+    position-area: block-start span-inline-start;
+    align-self: end;
+  }
+}
+.theme-menu {
+  padding: 4px;
+}
+@media (width >= 960px) {
+  .shell--collapsed .nav-avatar {
+    display: grid !important;
+  }
+  .shell--collapsed .nav-scroll-groups .nav-group > [hidden] {
+    display: block;
+  }
+}

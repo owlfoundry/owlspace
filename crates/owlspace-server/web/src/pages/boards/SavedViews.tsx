@@ -56,11 +56,13 @@ export function SavedViewSelect({
   board,
   selected,
   select,
+  manage,
 }: {
   model: ReturnType<typeof useViews>;
   board: string | null;
   selected: string;
   select: (_id: string) => void;
+  manage?: () => void;
 }) {
   const { t } = useLocale();
   const views =
@@ -77,6 +79,13 @@ export function SavedViewSelect({
             .selected
         }
         onValueChange={(nextValue) => select(nextValue)}
+        footer={
+          manage && (
+            <Button size="sm" variant="quiet" onClick={manage}>
+              {t("board.manageViews")}
+            </Button>
+          )
+        }
       >
         <Option value="default">
           {t("board.defaultView")}
@@ -101,6 +110,7 @@ export function SavedViewSelect({
               .map((view) => (
                 <Option key={view.id} value={view.id}>
                   {view.name}
+                  {t(personal ? "savedViews.personal2" : "savedViews.shared")}
                 </Option>
               ))}
           </OptionGroup>

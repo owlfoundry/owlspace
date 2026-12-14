@@ -1,3 +1,4 @@
+import { ActionMenu } from "../../components/ui/ActionMenu";
 import { languageTag } from "../../i18n/locale";
 import { useLocale } from "../../i18n/provider";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
@@ -21,6 +22,7 @@ import {
   Dialog,
   EmptyState,
   ErrorState,
+  Icon,
   Pill,
   Skeleton,
 } from "../../components/ui";
@@ -183,8 +185,11 @@ export function AttachmentRow({
         ? "video"
         : null;
   return (
-    <li className="collab-item">
-      <div className="row spread collab-wrap">
+    <li className="collab-item attachment-item">
+      <div className="attachment-row">
+        <span className="file-mark">
+          <Icon name="file" />
+        </span>
         <div className="collab-name">
           <strong>{file.filename}</strong>
           <span className="meta">
@@ -201,48 +206,63 @@ export function AttachmentRow({
             <>
               <Button
                 disabled={action.pending}
+                size="sm"
+                variant="quiet"
+                aria-label={t("common.download")}
+                title={t("common.download")}
+                icon={<Icon name="download" />}
                 onClick={() =>
                   void action.run(() => downloadAttachment(scope, file.id))
                 }
-              >
-                {t("common.download")}
-              </Button>
-              {format && (
-                <Button
-                  disabled={action.pending}
-                  onClick={() =>
-                    preview
-                      ? setPreview(undefined)
-                      : void action.run(async () => {
-                          try {
-                            setPreview(await attachmentPreview(scope, file.id));
-                          } catch (error) {
-                            if (
-                              error instanceof ApiError &&
-                              error.status === 400
-                            )
-                              throw new Error(t("validation.inlinePreview"), {
-                                cause: error,
-                              });
-                            throw error;
-                          }
-                        })
-                  }
-                >
-                  {preview
-                    ? t("chatFilesTab.closePreview")
-                    : t("chatFilesTab.preview")}
-                </Button>
-              )}
-              {canPromote && (
-                <Button variant="quiet" onClick={() => setPromote(true)}>
-                  {t("files.promote")}
-                </Button>
-              )}
-              {canDelete && (
-                <Button variant="quiet-danger" onClick={() => setRemove(true)}>
-                  {t("common.remove")}
-                </Button>
+              />
+              {(format || canPromote || canDelete) && (
+                <ActionMenu label={t("common.moreActions")}>
+                  {format && (
+                    <Button
+                      disabled={action.pending}
+                      onClick={() =>
+                        preview
+                          ? setPreview(undefined)
+                          : void action.run(async () => {
+                              try {
+                                setPreview(
+                                  await attachmentPreview(scope, file.id),
+                                );
+                              } catch (error) {
+                                if (
+                                  error instanceof ApiError &&
+                                  error.status === 400
+                                )
+                                  throw new Error(
+                                    t("validation.inlinePreview"),
+                                    {
+                                      cause: error,
+                                    },
+                                  );
+                                throw error;
+                              }
+                            })
+                      }
+                    >
+                      {preview
+                        ? t("chatFilesTab.closePreview")
+                        : t("chatFilesTab.preview")}
+                    </Button>
+                  )}
+                  {canPromote && (
+                    <Button variant="quiet" onClick={() => setPromote(true)}>
+                      {t("files.promote")}
+                    </Button>
+                  )}
+                  {canDelete && (
+                    <Button
+                      variant="quiet-danger"
+                      onClick={() => setRemove(true)}
+                    >
+                      {t("common.remove")}
+                    </Button>
+                  )}
+                </ActionMenu>
               )}
             </>
           )}

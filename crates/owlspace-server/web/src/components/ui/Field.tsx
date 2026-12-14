@@ -17,14 +17,17 @@ export function useFieldLabel() {
   return { "aria-labelledby": label, "aria-describedby": hint };
 }
 
-export function Input(props: InputHTMLAttributes<HTMLInputElement>) {
+export type ControlSize = "sm" | "md" | "lg" | "full";
+
+export function Input({
+  controlSize,
+  className = "",
+  ...props
+}: InputHTMLAttributes<HTMLInputElement> & { controlSize?: ControlSize }) {
   const label = useFieldLabel();
+  const size = controlSize ? `control--${controlSize}` : "";
   return (
-    <input
-      {...label}
-      {...props}
-      className={`control ${props.className ?? ""}`}
-    />
+    <input {...label} {...props} className={`control ${size} ${className}`} />
   );
 }
 
@@ -113,6 +116,7 @@ export function NumberStepper({
   disabled = false,
   onChange,
   label,
+  controlSize,
 }: {
   name?: string;
   value: string;
@@ -122,11 +126,14 @@ export function NumberStepper({
   disabled?: boolean;
   onChange: (_value: string) => void;
   label: string;
+  controlSize?: ControlSize;
 }) {
   const number = value === "" ? min : Number(value);
   const { t } = useLocale();
   return (
-    <div className="number-stepper">
+    <div
+      className={`number-stepper${controlSize ? ` control--${controlSize}` : ""}`}
+    >
       <Button
         aria-label={t("field.decrease", { label })}
         icon={<Icon name="minus" />}

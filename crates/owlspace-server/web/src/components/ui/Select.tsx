@@ -10,13 +10,14 @@ import {
   type KeyboardEvent,
   type ReactNode,
 } from "react";
-import { useFieldLabel } from "./Field";
+import { useFieldLabel, type ControlSize } from "./Field";
 import { Icon } from "./Icon";
 
 export type Choice = {
   value: string;
   label: string;
   icon?: ReactNode;
+  presentation?: ReactNode;
   description?: ReactNode;
   keywords?: string;
   group?: string;
@@ -78,6 +79,8 @@ type Common = {
   "aria-describedby"?: string | undefined;
   icon?: ReactNode;
   align?: "start" | "end";
+  controlSize?: ControlSize;
+  footer?: ReactNode;
 };
 
 type Single = Common & {
@@ -139,6 +142,7 @@ function SinglePicker({
       invalid={invalid && !selected}
       triggerLabel={item?.label}
       selectedIcon={item?.icon}
+      selectedPresentation={item?.presentation}
       choose={(next) => {
         setInvalid(false);
         if (next === selected) return;
@@ -205,9 +209,12 @@ function Picker({
   carrier,
   disabled,
   className = "",
+  controlSize,
   placeholder,
   icon,
   selectedIcon,
+  selectedPresentation,
+  footer,
   triggerLabel,
   required,
   invalid,
@@ -224,6 +231,7 @@ function Picker({
   carrier?: (_trigger: React.RefObject<HTMLButtonElement | null>) => ReactNode;
   triggerLabel?: string | undefined;
   selectedIcon?: ReactNode;
+  selectedPresentation?: ReactNode;
   required?: boolean;
   invalid?: boolean | undefined;
 }) {
@@ -305,6 +313,11 @@ function Picker({
       event.preventDefault();
       event.stopPropagation();
       close();
+    } else if (
+      event.target instanceof Element &&
+      event.target.closest(".picker-footer")
+    ) {
+      return;
     } else if (["ArrowUp", "ArrowDown", "Home", "End"].includes(event.key)) {
       if (
         searchable &&
@@ -364,7 +377,11 @@ function Picker({
       .filter(Boolean)
       .join(" ") || undefined;
   return (
-    <div className={`picker ${className}`} data-align={align} ref={root}>
+    <div
+      className={`picker ${controlSize ? `control--${controlSize}` : ""} ${className}`}
+      data-align={align}
+      ref={root}
+    >
       {multiple && values.length > 0 && (
         <div className="picker-chips">
           {values.map((value) => {
@@ -384,7 +401,7 @@ function Picker({
                 }}
               >
                 {item?.icon}
-                <span>{item?.label ?? value}</span>
+                <span>{item?.presentation ?? item?.label ?? value}</span>
                 <Icon name="close" />
               </button>
             );
@@ -415,7 +432,7 @@ function Picker({
       >
         {selectedIcon ?? icon}
         <span id={`${id}-value`} className="picker-trigger-value">
-          {visibleLabel}
+          {selectedPresentation ?? visibleLabel}
         </span>
         <Icon name="chevron" className="picker-chevron" />
       </button>
@@ -499,7 +516,7 @@ function Picker({
                 >
                   {item.icon}
                   <span className="picker-option-copy">
-                    <span>{item.label}</span>
+                    <span>{item.presentation ?? item.label}</span>
                     {item.description && <small>{item.description}</small>}
                   </span>
                   {values.includes(item.value) && <Icon name="check" />}
@@ -507,6 +524,11 @@ function Picker({
               </Fragment>
             ))}
           </div>
+          {footer && (
+            <div className="picker-footer" onClick={() => close()}>
+              {footer}
+            </div>
+          )}
           {!shown.length && (
             <p className="picker-empty" role="status">
               {query

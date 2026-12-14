@@ -1,3 +1,4 @@
+import { WorkBar } from "../../shell/WorkBar";
 import { useLocale } from "../../i18n/provider";
 import { SurfaceSkeleton } from "../../components/ui/Loading";
 import { useQuery } from "@tanstack/react-query";
@@ -17,7 +18,7 @@ import {
 } from "../../components/ui";
 import { field, useAction } from "../../components/ui/action";
 import { workspacePath } from "../../routes";
-import { WorkspaceHeading, type WorkspaceProps } from "../Workspace";
+import { type WorkspaceProps } from "../Workspace";
 
 export function BoardList({
   scope,
@@ -41,7 +42,7 @@ export function BoardList({
   );
   return (
     <div className="product-page board-directory">
-      <WorkspaceHeading title={t("nav.boards")}>
+      <WorkBar title={<strong>{t("nav.boards")}</strong>}>
         <div className="product-actions">
           <Link
             className="button button--secondary"
@@ -55,7 +56,7 @@ export function BoardList({
             </Button>
           )}
         </div>
-      </WorkspaceHeading>
+      </WorkBar>
       <ErrorState error={boards.error} again={() => void boards.refetch()} />
       {boards.isPending && <SurfaceSkeleton kind="board" />}
       {readable(boards)?.length === 0 && (

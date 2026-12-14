@@ -1,3 +1,5 @@
+import { ActionMenu } from "../components/ui/ActionMenu";
+import { SegmentedControl } from "../components/ui";
 import { ValidationError } from "../i18n/validation-error.ts";
 import { formatDate } from "../i18n/locale";
 import { useState } from "react";
@@ -63,6 +65,7 @@ export function Members({
   const path = { org: org.organization_id, workspace: workspace.workspace_id };
   const navigate = useNavigate();
   const dm = useAction();
+  const [tab, setTab] = useState<"members" | "invites">("members");
   const organizationAdmin = isOrgAdmin(org);
   const workspaceAdmin = workspace.effective_role === "admin";
   const readOnly = isReadOnly(org, workspace);
@@ -70,6 +73,17 @@ export function Members({
   return (
     <>
       <WorkspaceHeading title={t("settings.members")} />
+      {workspaceAdmin && (
+        <SegmentedControl
+          label={t("settings.members")}
+          value={tab}
+          onChange={setTab}
+          options={[
+            { value: "members", label: t("members.tabMembers") },
+            { value: "invites", label: t("members.tabInvites") },
+          ]}
+        />
+      )}
       {(readOnly || workspace.effective_role === "viewer") && (
         <p className="callout">
           {org.suspended
@@ -79,28 +93,30 @@ export function Members({
               : t("members.yourWorkspaceAccessIsReadOnly")}
         </p>
       )}
-      <WorkspaceMembers
-        path={path}
-        viewAdmin={workspaceAdmin}
-        editable={allowWorkspace}
-        canListOrg={organizationAdmin}
-        self={session.account_id}
-        startDm={
-          readOnly
-            ? undefined
-            : (id) =>
-                void dm.run(async () => {
-                  const discussion = await openDm(path, "human", id);
-                  void refreshDiscussions(path);
-                  navigate(
-                    `${workspacePath(tenancy, org, workspace, "dms")}/${discussion.id}`,
-                  );
-                })
-        }
-        dmPending={dm.pending}
-      />
+      {(!workspaceAdmin || tab === "members") && (
+        <WorkspaceMembers
+          path={path}
+          viewAdmin={workspaceAdmin}
+          editable={allowWorkspace}
+          canListOrg={organizationAdmin}
+          self={session.account_id}
+          startDm={
+            readOnly
+              ? undefined
+              : (id) =>
+                  void dm.run(async () => {
+                    const discussion = await openDm(path, "human", id);
+                    void refreshDiscussions(path);
+                    navigate(
+                      `${workspacePath(tenancy, org, workspace, "dms")}/${discussion.id}`,
+                    );
+                  })
+          }
+          dmPending={dm.pending}
+        />
+      )}
       <ErrorState error={dm.error} />
-      {workspaceAdmin && (
+      {workspaceAdmin && tab === "invites" && (
         <Invites
           key="workspace"
           path={path}
@@ -275,10 +291,21 @@ function WorkspaceMembers({
         <ul className="people">
           {displayed.map((person) => (
             <li key={person.account_id} className="row spread">
-              <Person
-                name={person.display_name}
-                role={"role" in person ? person.role : undefined}
-              />
+              <div className="row">
+                <Person
+                  name={person.display_name}
+                  role={
+                    "role" in person ? t(roleLabels[person.role]) : undefined
+                  }
+                />
+                <small className="muted">
+                  {t(
+                    "role" in person
+                      ? "members.explicitGrant"
+                      : "members.inheritedAccess",
+                  )}
+                </small>
+              </div>
               <div className="row collab-wrap">
                 {startDm &&
                   person.account_id !== self &&
@@ -298,9 +325,11 @@ function WorkspaceMembers({
                     </Button>
                   )}
                 {editable && person.account_id !== self && "role" in person && (
-                  <Button variant="quiet" onClick={() => setTarget(person)}>
-                    {t("members.editRole")}
-                  </Button>
+                  <ActionMenu label={t("common.moreActions")}>
+                    <Button variant="quiet" onClick={() => setTarget(person)}>
+                      {t("members.editRole")}
+                    </Button>
+                  </ActionMenu>
                 )}
               </div>
             </li>

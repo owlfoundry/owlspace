@@ -2,7 +2,7 @@ import { useLocale } from "../i18n/provider";
 import { useState } from "react";
 import { guardMode, guardOverride } from "../api/loop-guard";
 import { useQuery } from "@tanstack/react-query";
-import { api, queryClient, required, type Schema } from "../api/session";
+import { api, required, type Schema } from "../api/session";
 import {
   readable,
   workspaceApi,
@@ -15,7 +15,6 @@ import {
   ErrorState,
   FormActions,
   NumberStepper,
-  Pill,
   SegmentedControl,
   SettingRow,
   SettingsCard,
@@ -85,15 +84,11 @@ export function GuardThreshold({
     <SettingRow
       label={label}
       hint={
-        effective && (
-          <Pill>
-            {t("guard.effective", {
-              value:
-                effective.value === 0 ? t("loopGuard.off") : effective.value,
-              source: t(`guard.source.${effective.source}`),
-            })}
-          </Pill>
-        )
+        effective &&
+        t("guard.effective", {
+          value: effective.value === 0 ? t("loopGuard.off") : effective.value,
+          source: t(`guard.source.${effective.source}`),
+        })
       }
     >
       <div className="stack guard-mode">
@@ -121,6 +116,7 @@ export function GuardThreshold({
         {mode === "custom" ? (
           <NumberStepper
             name={name}
+            controlSize="sm"
             label={label}
             value={custom}
             min={1}
@@ -153,6 +149,12 @@ export function GuardPolicy({
 }) {
   const { t } = useLocale();
   const action = useAction();
+  const [draft, setDraft] = useState<{
+    base: Policy;
+    warning: string;
+    hard_stop: string;
+  }>();
+  const [conflicted, setConflicted] = useState(false);
   const orgPath = { org: scope.org };
   const organizationKey = ["organization-guard", scope.org] as const;
   const workspaceGuardKey = workspaceKey(scope, "loop-guard-policy");
@@ -171,6 +173,28 @@ export function GuardPolicy({
   const current = organization ? inherited : workspace;
   const policy = readable(current);
   const parent = organization ? null : readable(inherited);
+  function edit(name: keyof Policy, value: string) {
+    if (!policy) return;
+    setDraft((old) => ({
+      ...(old ?? {
+        base: policy,
+        warning: guardDraftValue(policy.warning),
+        hard_stop: guardDraftValue(policy.hard_stop),
+      }),
+      [name]: value,
+    }));
+  }
+  const dirty =
+    draft &&
+    policy &&
+    (draft.warning !== guardDraftValue(policy.warning) ||
+      draft.hard_stop !== guardDraftValue(policy.hard_stop));
+  const baseChanged =
+    draft &&
+    policy &&
+    (guardDraftValue(policy.warning) !== guardDraftValue(draft.base.warning) ||
+      guardDraftValue(policy.hard_stop) !==
+        guardDraftValue(draft.base.hard_stop));
   function effective(name: keyof Policy): Threshold | undefined {
     const value = policy?.[name];
     if (value != null)
@@ -201,14 +225,22 @@ export function GuardPolicy({
           detail={t("loopGuard.chooseHowManyWakesAThreadCan")}
         >
           <form
-            key={`${policy.warning}:${policy.hard_stop}`}
             className="settings-card-form"
             onSubmit={(event) => {
               event.preventDefault();
+              if (
+                !editable ||
+                action.pending ||
+                !draft ||
+                !dirty ||
+                conflicted ||
+                baseChanged
+              )
+                return;
               const form = new FormData(event.currentTarget);
               void action.run(async () => {
                 const body = {
-                  expected: policy,
+                  expected: draft.base,
                   policy: {
                     warning: readThreshold(form, "warning"),
                     hard_stop: readThreshold(form, "hard_stop"),
@@ -217,12 +249,15 @@ export function GuardPolicy({
                 const result = organization
                   ? await api.PUT(orgApi, { params: { path: orgPath }, body })
                   : await api.PUT(wsApi, { params: { path: scope }, body });
-                if (result.response.status === 409) await current.refetch();
+                if (result.response.status === 409) {
+                  setConflicted(true);
+                  await current.refetch();
+                  return;
+                }
                 required(result);
-                if (organization)
-                  await queryClient.invalidateQueries({
-                    queryKey: organizationKey,
-                  });
+                await current.refetch();
+                setConflicted(false);
+                setDraft(undefined);
                 await refreshWorkspace(scope);
               });
             }}
@@ -237,6 +272,10 @@ export function GuardPolicy({
                 disabled={!editable || action.pending}
                 value={policy.warning}
                 effective={effective("warning")}
+                draft={{
+                  value: draft?.warning ?? guardDraftValue(policy.warning),
+                  change: (value) => edit("warning", value),
+                }}
               />
               <GuardThreshold
                 name="hard_stop"
@@ -244,12 +283,64 @@ export function GuardPolicy({
                 disabled={!editable || action.pending}
                 value={policy.hard_stop}
                 effective={effective("hard_stop")}
+                draft={{
+                  value: draft?.hard_stop ?? guardDraftValue(policy.hard_stop),
+                  change: (value) => edit("hard_stop", value),
+                }}
               />
             </fieldset>
             <ErrorState error={action.error} />
+            {draft && (conflicted || baseChanged) && (
+              <div className="product-conflict stack" role="status">
+                <p>{t("settingsForm.settingsChangedOnTheServerYourEdits")}</p>
+                <p>
+                  {t("settingsForm.currentServerValues")}{" "}
+                  {guardDraftValue(policy.warning) === "Inherit"
+                    ? t("loopGuard.inherit")
+                    : guardDraftValue(policy.warning) === "Off"
+                      ? t("loopGuard.off")
+                      : policy.warning}{" "}
+                  /{" "}
+                  {guardDraftValue(policy.hard_stop) === "Inherit"
+                    ? t("loopGuard.inherit")
+                    : guardDraftValue(policy.hard_stop) === "Off"
+                      ? t("loopGuard.off")
+                      : policy.hard_stop}
+                </p>
+                <div className="row">
+                  <Button
+                    disabled={current.isFetching || !!current.error}
+                    onClick={() => {
+                      setDraft({ ...draft, base: policy });
+                      setConflicted(false);
+                    }}
+                  >
+                    {t("settingsForm.retryChanges")}
+                  </Button>
+                  <Button
+                    onClick={() => {
+                      setDraft(undefined);
+                      setConflicted(false);
+                    }}
+                  >
+                    {t("settingsForm.discardEdits")}
+                  </Button>
+                </div>
+              </div>
+            )}
             {editable && (
               <FormActions>
-                <Button type="submit" disabled={action.pending}>
+                <Button
+                  type="submit"
+                  variant={
+                    dirty && !baseChanged && !conflicted
+                      ? "primary"
+                      : "secondary"
+                  }
+                  disabled={
+                    action.pending || !dirty || baseChanged || conflicted
+                  }
+                >
                   {t("limits.save")}
                 </Button>
               </FormActions>

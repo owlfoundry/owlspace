@@ -1,5 +1,5 @@
 import { useLocale, type Key } from "../i18n/provider";
-import type { ReactNode } from "react";
+import type { ReactNode, Ref } from "react";
 import { Button, Icon } from "../components/ui";
 import type { Section } from "../routes";
 import { navigation, Icon as NavIcon } from "./navigation";
@@ -29,6 +29,8 @@ export function TopBar({
   onMenu,
   onSearch,
   actions,
+  titleSlot,
+  actionsSlot,
 }: {
   section: Section;
   workspace: string;
@@ -37,6 +39,8 @@ export function TopBar({
   onMenu: () => void;
   onSearch: () => void;
   actions?: ReactNode;
+  titleSlot?: Ref<HTMLSpanElement>;
+  actionsSlot?: Ref<HTMLDivElement>;
 }) {
   const { t } = useLocale();
   const item =
@@ -63,7 +67,12 @@ export function TopBar({
         <span className="topbar-divider" aria-hidden="true">
           /
         </span>
-        <strong title={title ?? sectionTitle}>{title ?? sectionTitle}</strong>
+        {titleSlot && (
+          <span className="topbar-title-override" ref={titleSlot} />
+        )}
+        <strong className="topbar-title-default" title={title ?? sectionTitle}>
+          {title ?? sectionTitle}
+        </strong>
       </div>
       <div className="topbar-actions">
         {reconnecting && (
@@ -72,6 +81,9 @@ export function TopBar({
           </span>
         )}
         {actions}
+        {actionsSlot && (
+          <div className="topbar-page-actions" ref={actionsSlot} />
+        )}
         <Button
           variant="quiet"
           size="sm"

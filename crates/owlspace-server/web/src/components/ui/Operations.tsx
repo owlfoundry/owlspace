@@ -17,7 +17,7 @@ import {
   Field,
   Input,
   Select,
-  ToggleSwitch,
+  Checkbox,
   Option,
 } from "./index";
 import { field, useAction } from "./action";
@@ -148,14 +148,10 @@ export function VerifiedForm({
       ) : (
         <ErrorState error={action.error} />
       )}
-      {alternative ? (
-        <div className="row verified-actions">
-          {alternative(action.pending)}
-          {submitButton}
-        </div>
-      ) : (
-        submitButton
-      )}
+      <div className="form-actions verified-actions">
+        {alternative?.(action.pending)}
+        {submitButton}
+      </div>
     </form>
   );
 }
@@ -174,9 +170,23 @@ export function SecretReveal({
   reveal: Reveal;
   close: () => void;
 }) {
-  const { t } = useLocale();
   return (
     <Dialog title={reveal.label} open close={close}>
+      <SecretContent reveal={reveal} close={close} />
+    </Dialog>
+  );
+}
+
+export function SecretContent({
+  reveal,
+  close,
+}: {
+  reveal: Reveal;
+  close: () => void;
+}) {
+  const { t } = useLocale();
+  return (
+    <>
       <p className="callout">{t("secrets.copyNow")}</p>
       <div className="stack" aria-label={t("secrets.oneTime")}>
         <CodeBlock code={reveal.value} />
@@ -193,7 +203,7 @@ export function SecretReveal({
         </div>
       )}
       <Button onClick={close}>{t("common.done")}</Button>
-    </Dialog>
+    </>
   );
 }
 
@@ -274,7 +284,7 @@ export function ScopeFields({
         choices.map(({ id, name, canWrite }) => (
           <div className="scope-choice" key={id}>
             <label className="row">
-              <ToggleSwitch
+              <Checkbox
                 checked={!!selected[id]}
                 onChange={(event) =>
                   update({

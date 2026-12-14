@@ -1,3 +1,4 @@
+import { ActionMenu } from "../../components/ui/ActionMenu";
 import { formatDate } from "../../i18n/locale";
 import { useLocale } from "../../i18n/provider";
 import { AgentBadge, Avatar, Icon } from "../../components/ui";
@@ -239,6 +240,7 @@ function CreateFromMessage({
 export function MessageRow({
   path,
   entry,
+  continued,
   cardLink,
   people,
   account,
@@ -252,6 +254,7 @@ export function MessageRow({
 }: {
   path: DiscussionPath;
   entry: Message;
+  continued: boolean;
   cardLink: (_id: string) => string;
   people: People;
   account: string;
@@ -273,7 +276,7 @@ export function MessageRow({
     ? (people.roster.find(
         (person) => person.account_id === entry.author_account_id,
       )?.display_name ?? t("chat.authorMember"))
-    : (agent?.name ?? "Agent");
+    : (agent?.name ?? t("discussions.agent"));
   const attachments = useQuery({
     queryKey: workspaceKey(
       path,
@@ -299,90 +302,113 @@ export function MessageRow({
   return (
     <li
       className="discussion-message"
+      data-continued={continued || undefined}
       aria-current={selected ? "true" : undefined}
       id={`message-${entry.id}`}
     >
-      <div className="row collab-wrap discussion-author">
-        {entry.author_account_id ? (
-          <Avatar name={name} />
-        ) : (
-          <AgentBadge name={name} status={agent?.presence ?? "unknown"} />
-        )}
+      {!continued && (
+        <div className="message-avatar">
+          {entry.author_account_id ? (
+            <Avatar name={name} />
+          ) : (
+            <AgentBadge name={name} status={agent?.presence ?? "unknown"} />
+          )}
+        </div>
+      )}
+      <div className="row discussion-author">
         <strong>{name}</strong>
         <time className="meta" dateTime={entry.created_at}>
-          {formatDate(locale, entry.created_at, {
-            dateStyle: "medium",
-            timeStyle: "short",
-          })}
+          {formatDate(locale, entry.created_at, { timeStyle: "short" })}
         </time>
       </div>
-      {entry.deleted_at ? (
-        <span className="muted">{t("message.messageRemoved")}</span>
-      ) : (
-        <>
-          <SafeMarkdown
-            body={entry.body}
-            linked={entry.linked_cards}
-            cardLink={cardLink}
-          />
-          {!!links.size && (
-            <ul
-              className="discussion-card-strip"
-              aria-label={t("message.linkedCards")}
-            >
-              {entry.linked_cards
-                .filter(({ card_id }) => links.has(card_id))
-                .map((card) => (
-                  <li key={card.card_id}>
-                    <Link
-                      className="inline-card-link"
-                      to={cardLink(card.card_id)}
-                    >
-                      #{card.card_number} {card.title}
-                    </Link>
-                  </li>
-                ))}
-            </ul>
-          )}
-          {(readable(attachments)?.length ?? 0) > 0 && (
-            <ul className="collab-list" aria-label={t("message.messageFiles")}>
-              {readable(attachments)?.map((file) => (
-                <AttachmentRow
-                  key={file.id}
-                  scope={path}
-                  file={file}
-                  account={account}
-                  workspace={workspace}
-                  canPromote={canWrite}
-                  canDelete={canWrite && (manager || (owns && canSend))}
-                  refresh={() => refreshDiscussions(path)}
-                  privateSource={privateSource}
-                />
-              ))}
-            </ul>
-          )}
-          {canWrite && (
-            <div className="row collab-wrap discussion-message-actions">
-              {owns && canSend && (
-                <Button
-                  size="sm"
-                  icon={<Icon name="link" />}
-                  onClick={() => setDialog("link")}
-                >
-                  {t("message.linkCard")}
-                </Button>
-              )}
-              <Button
-                size="sm"
-                icon={<Icon name="plus" />}
-                onClick={() => setDialog("create")}
+      <div className="message-content">
+        {entry.deleted_at ? (
+          <span className="muted">{t("message.messageRemoved")}</span>
+        ) : (
+          <>
+            <SafeMarkdown
+              body={entry.body}
+              linked={entry.linked_cards}
+              cardLink={cardLink}
+            />
+            {!!links.size && (
+              <ul
+                className="discussion-card-strip"
+                aria-label={t("message.linkedCards")}
               >
-                {t("message.createCardFromMessage")}
-              </Button>
-            </div>
-          )}
-        </>
-      )}
+                {entry.linked_cards
+                  .filter(({ card_id }) => links.has(card_id))
+                  .map((card) => (
+                    <li key={card.card_id}>
+                      <Link
+                        className="inline-card-link"
+                        to={cardLink(card.card_id)}
+                      >
+                        #{card.card_number} {card.title}
+                      </Link>
+                    </li>
+                  ))}
+              </ul>
+            )}
+            {(readable(attachments)?.length ?? 0) > 0 && (
+              <ul
+                className="collab-list"
+                aria-label={t("message.messageFiles")}
+              >
+                {readable(attachments)?.map((file) => (
+                  <AttachmentRow
+                    key={file.id}
+                    scope={path}
+                    file={file}
+                    account={account}
+                    workspace={workspace}
+                    canPromote={canWrite}
+                    canDelete={canWrite && (manager || (owns && canSend))}
+                    refresh={() => refreshDiscussions(path)}
+                    privateSource={privateSource}
+                  />
+                ))}
+              </ul>
+            )}
+            {canWrite && (
+              <div className="discussion-message-actions">
+                <div className="message-actions-desktop">
+                  {owns && canSend && (
+                    <Button
+                      variant="quiet"
+                      size="sm"
+                      icon={<Icon name="link" />}
+                      aria-label={t("message.linkCard")}
+                      title={t("message.linkCard")}
+                      onClick={() => setDialog("link")}
+                    />
+                  )}
+                  <Button
+                    variant="quiet"
+                    size="sm"
+                    icon={<Icon name="plus" />}
+                    aria-label={t("message.createCardFromMessage")}
+                    title={t("message.createCardFromMessage")}
+                    onClick={() => setDialog("create")}
+                  />
+                </div>
+                <div className="message-actions-mobile">
+                  <ActionMenu label={t("common.moreActions")}>
+                    {owns && canSend && (
+                      <Button variant="quiet" onClick={() => setDialog("link")}>
+                        {t("message.linkCard")}
+                      </Button>
+                    )}
+                    <Button variant="quiet" onClick={() => setDialog("create")}>
+                      {t("message.createCardFromMessage")}
+                    </Button>
+                  </ActionMenu>
+                </div>
+              </div>
+            )}
+          </>
+        )}
+      </div>
       {dialog === "link" && (
         <LinkCard
           path={path}

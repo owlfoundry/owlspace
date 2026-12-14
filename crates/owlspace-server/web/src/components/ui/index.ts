@@ -9,3 +9,5 @@ export * from "./Surface";
 export * from "./Switch";
 export * from "./FilePicker";
 export * from "./Composer";
+export * from "./Signals";
+export * from "./Checkbox";

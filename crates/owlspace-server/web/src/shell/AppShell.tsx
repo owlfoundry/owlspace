@@ -1,3 +1,4 @@
+import { WorkBarSlots } from "./WorkBar";
 import { workspaceCapabilities } from "../api/capabilities";
 import { useLocale } from "../i18n/provider";
 import { SettingsNav } from "./SettingsNav";
@@ -114,6 +115,16 @@ export function AppShell({
   const { t } = useLocale();
   const authority = workspaceCapabilities(org, workspace);
   const settings = section === "settings";
+  const work = [
+    "boards",
+    "cards",
+    "channels",
+    "dms",
+    "files",
+    "inbox",
+  ].includes(section);
+  const [barTitle, setBarTitle] = useState<HTMLSpanElement | null>(null);
+  const [barActions, setBarActions] = useState<HTMLDivElement | null>(null);
   const where = useLocation();
   const [collapsed, setCollapsed] = useState(false);
   const [drawer, setDrawer] = useState(false);
@@ -297,7 +308,9 @@ export function AppShell({
     />
   );
   return (
-    <div className={`shell${collapsed ? " shell--collapsed" : ""}`}>
+    <div
+      className={`shell${collapsed ? " shell--collapsed" : ""}${work ? " shell--work" : settings ? " shell--settings" : ""}`}
+    >
       <a className="skip-link" href="#workspace-content">
         {t("nav.skip")}
       </a>
@@ -322,22 +335,33 @@ export function AppShell({
           reconnecting={reconnecting}
           onMenu={() => setDrawer(true)}
           onSearch={search}
+          {...(work
+            ? { titleSlot: setBarTitle, actionsSlot: setBarActions }
+            : {})}
         />
         <main className="content" id="workspace-content">
-          <Notices
-            key={capabilities.notices
-              ?.map(({ notice_id }) => notice_id)
-              .join(":")}
-            notices={capabilities.notices ?? []}
-          />
-          {isReadOnly(org, workspace) && (
-            <aside className="notice">
-              {org.suspended
-                ? t("appShell.organizationSuspendedWorkspaceDataIsReadOnly")
-                : t("appShell.workspaceArchivedDataIsReadOnly")}
-            </aside>
-          )}
-          {children}
+          <div className="shell-notices">
+            <Notices
+              key={capabilities.notices
+                ?.map(({ notice_id }) => notice_id)
+                .join(":")}
+              notices={capabilities.notices ?? []}
+            />
+            {isReadOnly(org, workspace) && (
+              <aside className="notice">
+                {org.suspended
+                  ? t("appShell.organizationSuspendedWorkspaceDataIsReadOnly")
+                  : t("appShell.workspaceArchivedDataIsReadOnly")}
+              </aside>
+            )}
+          </div>
+          <div className="shell-page">
+            <WorkBarSlots.Provider
+              value={{ title: barTitle, actions: barActions }}
+            >
+              {children}
+            </WorkBarSlots.Provider>
+          </div>
         </main>
       </div>
       <Dialog

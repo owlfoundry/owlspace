@@ -28,10 +28,10 @@ import {
   EmptyState,
   ErrorState,
   Field,
-  FormActions,
+  Checkbox,
+  Dialog,
   Input,
   Pill,
-  SettingRow,
   Skeleton,
 } from "../components/ui";
 import { field, useAction } from "../components/ui/action";
@@ -564,24 +564,23 @@ export function ResetComplete() {
   );
 }
 
-export function PasswordForm({ forced = false }: { forced?: boolean }) {
+function PasswordForm({
+  forced,
+  onPendingChange,
+  cancel,
+}: {
+  forced?: boolean;
+  onPendingChange?: (_pending: boolean) => void;
+  cancel?: () => void;
+}) {
   const { t } = useLocale();
   const navigate = useNavigate();
   const location = useLocation();
   const action = useAction();
-  const PasswordField = forced ? Field : SettingRow;
-  const submit = (
-    <Button
-      type="submit"
-      variant={forced ? "primary" : "secondary"}
-      disabled={action.pending}
-    >
-      {t("auth.changePassword")}
-    </Button>
-  );
+  const [show, setShow] = useState(false);
   return (
     <form
-      className={forced ? "stack settings-form" : "settings-card-form"}
+      className="stack password-form"
       onSubmit={(event) => {
         event.preventDefault();
         const data = new FormData(event.currentTarget);
@@ -590,41 +589,81 @@ export function PasswordForm({ forced = false }: { forced?: boolean }) {
           new_password: field(data, "new_password"),
         };
         void action.run(async () => {
-          ensureOk(
-            (await api.POST("/api/browser/auth/change-password", { body }))
-              .response,
-          );
+          onPendingChange?.(true);
+          try {
+            ensureOk(
+              (await api.POST("/api/browser/auth/change-password", { body }))
+                .response,
+            );
+          } finally {
+            onPendingChange?.(false);
+          }
           clearIdentity();
           if (location.pathname === "/oauth/consent") return;
           navigate("/login", {
             replace: true,
             state: {
-              returnTo: safeReturn(location.pathname),
+              returnTo: safeReturn(location.pathname + location.search),
               confirmation: t("auth.passwordChanged"),
             },
           });
         });
       }}
     >
-      <PasswordField label={t("auth.currentPassword")}>
-        <Input
-          type="password"
-          name="current_password"
-          autoComplete="current-password"
-          required
-        />
-      </PasswordField>
-      <PasswordField label={t("auth.newPassword")}>
-        <Input
-          type="password"
-          name="new_password"
-          autoComplete="new-password"
-          required
-        />
-      </PasswordField>
+      {!forced && <p className="muted">{t("account.passwordHelp")}</p>}
+      <fieldset className="operation-fieldset stack" disabled={action.pending}>
+        <Field label={t("auth.currentPassword")}>
+          <Input
+            type={show ? "text" : "password"}
+            name="current_password"
+            autoComplete="current-password"
+            required
+          />
+        </Field>
+        <Field label={t("auth.newPassword")}>
+          <Input
+            type={show ? "text" : "password"}
+            name="new_password"
+            autoComplete="new-password"
+            required
+          />
+        </Field>
+        <label className="row scope-choice">
+          <Checkbox
+            checked={show}
+            onChange={(event) => setShow(event.currentTarget.checked)}
+          />
+          {t("auth.showPasswords")}
+        </label>
+      </fieldset>
       <ErrorState error={action.error} />
-      {forced ? submit : <FormActions>{submit}</FormActions>}
+      <div className="row form-actions">
+        {cancel && (
+          <Button disabled={action.pending} onClick={cancel}>
+            {t("common.cancel")}
+          </Button>
+        )}
+        <Button type="submit" variant="primary" disabled={action.pending}>
+          {t(action.pending ? "auth.saving" : "auth.changePassword")}
+        </Button>
+      </div>
     </form>
+  );
+}
+
+export function ChangePasswordDialog({ close }: { close: () => void }) {
+  const { t } = useLocale();
+  const [pending, setPending] = useState(false);
+  return (
+    <Dialog
+      title={t("auth.changePassword")}
+      open
+      close={close}
+      dismissible={!pending}
+      kind="compact"
+    >
+      <PasswordForm onPendingChange={setPending} cancel={close} />
+    </Dialog>
   );
 }
 

@@ -63,6 +63,7 @@
     dialog,
     .inspector-frame,
     .inspector-top,
+    .inspector-kicker[tabindex="-1"],
     #blocking-gate
   ):focus-visible {
     outline: none;
