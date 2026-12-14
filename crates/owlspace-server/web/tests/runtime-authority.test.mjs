@@ -8,6 +8,7 @@ import {
 } from "../src/api/capabilities.ts";
 import {
   clearRuntimeAuthorityCache,
+  organizationCloudQueries,
   runtimeAuthorityFingerprint,
 } from "../src/api/runtime-authority.ts";
 
@@ -147,4 +148,28 @@ test("runtime authority fingerprint ignores display metadata and ordering, but t
     canCleanup: true,
     canUnbind: true,
   });
+});
+
+test("Cloud Org query is never constructed or mounted after admin demotion", async () => {
+  const client = new QueryClient();
+  let prepared = 0;
+  const mount = (role) =>
+    organizationCloudQueries(
+      workspaceCapabilities({ ...organization, role }, space).organizationAdmin,
+      () => {
+        prepared += 1;
+        return {
+          queryKey: ["cloud-connections", "design"],
+          queryFn: async () => ["private-config"],
+        };
+      },
+    );
+  for (const role of ["member", "viewer"]) assert.deepEqual(mount(role), []);
+  assert.equal(prepared, 0);
+  const [admin] = mount("admin");
+  assert.deepEqual(await client.fetchQuery(admin), ["private-config"]);
+  clearRuntimeAuthorityCache(client);
+  assert.deepEqual(mount("member"), []);
+  assert.equal(prepared, 1);
+  assert.equal(client.getQueryData(admin.queryKey), undefined);
 });

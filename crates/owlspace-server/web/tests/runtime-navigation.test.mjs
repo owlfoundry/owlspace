@@ -1,19 +1,21 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { URLSearchParams } from "node:url";
 import { workspaceCapabilities } from "../src/api/capabilities.ts";
 import {
   isSettingPage,
   legacyRuntimeRoute,
+  legacyRuntimeSearch,
   visibleSettings,
 } from "../src/shell/settings.ts";
 
 test("Runtime navigation uses independent organization and workspace grants", () => {
   const cases = [
-    ["owner", "viewer", ["agents", "connections", "machines"]],
-    ["admin", "admin", ["agents", "connections", "machines"]],
-    ["member", "viewer", ["machines"]],
+    ["owner", "viewer", ["agents", "machines"]],
+    ["admin", "admin", ["agents", "machines"]],
+    ["member", "viewer", []],
     ["member", "member", ["agents", "machines"]],
-    ["viewer", "member", ["agents"]],
+    ["viewer", "member", ["agents", "machines"]],
     ["viewer", "viewer", []],
   ];
   for (const [role, effective_role, expected] of cases) {
@@ -32,20 +34,34 @@ test("Runtime navigation uses independent organization and workspace grants", ()
   }
 });
 
-test("legacy fleet links resolve to canonical Runtime destinations", () => {
-  for (const [section, reference, search, page] of [
-    ["fleet", undefined, "", "agents"],
-    ["settings", "my-machines", "", "machines"],
-    ["settings", "cloud", "", "connections"],
-    ["settings", "connections", "?type=local", "machines"],
-  ]) {
-    assert.equal(legacyRuntimeRoute(section, reference, search), page);
-    assert.ok(isSettingPage(page));
+test("legacy settings aliases preserve machine, setup and return deep links", () => {
+  for (const ref of ["connections", "cloud", "my-machines"]) {
+    assert.equal(legacyRuntimeRoute("settings", ref), "machines");
+    assert.equal(isSettingPage(ref), false);
+    const params = new URLSearchParams(
+      legacyRuntimeSearch(
+        "settings",
+        ref,
+        "?connection=c&machine=m&setup=1&return=agents&other=value",
+      ),
+    );
+    assert.equal(params.get("connection"), "c");
+    assert.equal(params.get("machine"), "m");
+    assert.equal(
+      params.get("setup"),
+      ref === "my-machines" ? "local" : "cloud",
+    );
+    assert.equal(params.get("return"), "agents");
+    assert.equal(params.get("other"), "value");
   }
-  assert.equal(isSettingPage("cloud"), false);
   assert.equal(
-    legacyRuntimeRoute("settings", "connections", "?type=cloud"),
-    null,
+    legacyRuntimeSearch("settings", "connections", "?type=local&setup=1"),
+    "setup=local",
   );
+  assert.equal(
+    legacyRuntimeSearch("settings", "connections", "?setup=local"),
+    "setup=local",
+  );
+  assert.equal(legacyRuntimeRoute("fleet"), "agents");
   assert.equal(legacyRuntimeRoute("settings", "machines"), null);
 });

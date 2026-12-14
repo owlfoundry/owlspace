@@ -22,16 +22,11 @@ export const settingItems = [
       c.workspaceMember || c.organizationAdmin,
   },
   {
-    page: "connections",
-    group: "settings.runtime",
-    key: "settings.connections",
-    allow: (c: WorkspaceCapabilities) => c.organizationAdmin,
-  },
-  {
     page: "machines",
     group: "settings.runtime",
     key: "settings.machines",
-    allow: (c: WorkspaceCapabilities) => c.organizationMember,
+    allow: (c: WorkspaceCapabilities) =>
+      c.workspaceMember || c.organizationAdmin,
   },
   {
     page: "general",
@@ -82,19 +77,32 @@ export type SettingPage = (typeof settingItems)[number]["page"];
 export const isSettingPage = (value: string): value is SettingPage =>
   settingItems.some(({ page }) => page === value);
 
-export function legacyRuntimeRoute(
-  section: string,
-  reference?: string,
-  search?: string,
-) {
+export function legacyRuntimeRoute(section: string, reference?: string) {
   if (section === "fleet") return "agents";
-  if (section !== "settings") return null;
-  if (reference === "my-machines") return "machines";
-  if (reference === "cloud") return "connections";
   if (
-    reference === "connections" &&
-    new URLSearchParams(search).get("type") === "local"
+    section === "settings" &&
+    (reference === "connections" ||
+      reference === "cloud" ||
+      reference === "my-machines")
   )
     return "machines";
   return null;
+}
+
+export function legacyRuntimeSearch(
+  section: string,
+  reference: string | undefined,
+  search: string,
+) {
+  const params = new URLSearchParams(search);
+  if (section === "settings" && params.get("setup") === "1") {
+    params.set(
+      "setup",
+      reference === "my-machines" || params.get("type") === "local"
+        ? "local"
+        : "cloud",
+    );
+  }
+  if (section === "settings") params.delete("type");
+  return params.toString();
 }

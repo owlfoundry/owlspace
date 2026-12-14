@@ -27,6 +27,13 @@ export function runtimeAuthorityFingerprint(session: Schema<"SessionContext">) {
   ]);
 }
 
+export function organizationCloudQueries<T>(
+  organizationAdmin: boolean,
+  makeQuery: () => T,
+): T[] {
+  return organizationAdmin ? [makeQuery()] : [];
+}
+
 const runtimeQueryFamilies = new Set<unknown>([
   "cloud-connections",
   "cloud-catalog",
@@ -35,6 +42,7 @@ const runtimeQueryFamilies = new Set<unknown>([
   "organization-machines",
   "workspace-machines",
   "machine-binding",
+  "fleet-instructions",
 ]);
 
 export function clearRuntimeAuthorityCache(client: QueryClient) {

@@ -1,12 +1,13 @@
 import { useQueries, useQuery } from "@tanstack/react-query";
 import { useCallback, useRef, useState, type ReactNode } from "react";
-import { Link, useNavigate, useSearchParams } from "react-router";
+import { Link, useSearchParams } from "react-router";
 import {
   canReadCloudBinding,
   cloudAgentCapabilities,
   workspaceCapabilities,
 } from "../api/capabilities";
-import { attachMachine, cloudOrg } from "../api/cloud";
+import { attachMachine } from "../api/cloud";
+import { organizationCloudQueries } from "../api/runtime-authority";
 import {
   api,
   ensureOk,
@@ -25,37 +26,21 @@ import {
   Pill,
   SegmentedControl,
   Select,
-  SettingsCard,
   Skeleton,
 } from "../components/ui";
-import { ActionMenu } from "../components/ui/ActionMenu";
-import { ConfirmAction, Time } from "../components/ui/Operations";
 import { useAction } from "../components/ui/action";
 import { codeLabel } from "../i18n/labels";
 import { useLocale } from "../i18n/provider";
 import { settingsPath } from "../routes";
-import { Catalog } from "./cloud/Catalog";
 import { CloudAgentSetup, cloudBindingOptions } from "./cloud/CloudAgents";
-import { CloudWebhook } from "./cloud/CloudWebhook";
-import { ConnectionForm } from "./cloud/ConnectionForms";
-import {
-  cloudConnectionsOptions,
-  updateCloudConnection,
-} from "./cloud/Connections";
+import { cloudConnectionsOptions } from "./cloud/Connections";
 import { ProviderIcon, ProviderLabel } from "./cloud/providers";
-import { AddMachine } from "./fleet/AddMachine";
-import { AddConnection } from "./fleet/AddConnection";
-import {
-  AgentRow,
-  machineBindingOptions,
-  RegisterAgent,
-  SchedulingInstructions,
-} from "./fleet/Agents";
+import { AgentRow, machineBindingOptions, RegisterAgent } from "./fleet/Agents";
 import { DispatchGroups } from "./fleet/Groups";
-import { AgentIdentity, MachineMark, ObservedHarnesses } from "./fleet/Runtime";
+import { AgentIdentity, MachineMark } from "./fleet/Runtime";
 import { WorkspaceHeading, type WorkspaceProps } from "./Workspace";
 
-type FleetProps = WorkspaceProps & { account: string };
+export type FleetProps = WorkspaceProps & { account: string };
 type Machine = Schema<"MachineRegistration">;
 type Connection = Schema<"CloudConnection">;
 type Agent = Schema<"AgentRegistration">;
@@ -63,9 +48,9 @@ type RuntimeConnection =
   | { id: string; name: string; source: "local"; machine: Machine }
   | { id: string; name: string; source: "cloud"; connection: Connection };
 
-function buildPath(
+export function buildPath(
   { tenancy, org, workspace }: WorkspaceProps,
-  page: "connections" | "machines" | "agents",
+  page: "machines" | "agents",
   filter: Record<string, string> = {},
 ) {
   const path = settingsPath(tenancy, org, workspace, page);
@@ -73,7 +58,7 @@ function buildPath(
   return params ? `${path}?${params}` : path;
 }
 
-function useRuntime({ org, workspace, account }: FleetProps) {
+export function useRuntime({ org, workspace, account }: FleetProps) {
   const authority = workspaceCapabilities(org, workspace);
   const scope = { org: org.organization_id, workspace: workspace.workspace_id };
   const registrations = useQuery({
@@ -93,10 +78,15 @@ function useRuntime({ org, workspace, account }: FleetProps) {
         }),
       ),
   });
-  const cloudQueries: ReturnType<typeof cloudConnectionsOptions>[] =
-    authority.organizationAdmin ? [cloudConnectionsOptions(scope.org)] : [];
+  const cloudQueries = organizationCloudQueries(
+    authority.organizationAdmin,
+    () => cloudConnectionsOptions(scope.org),
+  );
   const [cloud] = useQueries({ queries: cloudQueries });
-  const attached = useQuery(workspaceMachineOptions(scope));
+  const attached = useQuery({
+    ...workspaceMachineOptions(scope),
+    enabled: authority.workspaceMember || authority.organizationAdmin,
+  });
   const machines = authority.organizationMember
     ? (readable(registrations) ?? [])
     : [];
@@ -118,15 +108,21 @@ function useRuntime({ org, workspace, account }: FleetProps) {
   ];
   async function refresh() {
     await Promise.all([
-      attached.refetch(),
-      ...(authority.organizationMember ? [registrations.refetch()] : []),
-      ...(cloud ? [cloud.refetch()] : []),
-      queryClient.invalidateQueries({ queryKey: ["machine-binding", scope] }),
+      queryClient.invalidateQueries({
+        queryKey: ["workspace-machines", scope.org],
+      }),
+      queryClient.invalidateQueries({
+        queryKey: ["organization-machines", scope.org],
+      }),
+      queryClient.invalidateQueries({
+        queryKey: ["cloud-connections", scope.org],
+      }),
+      queryClient.invalidateQueries({
+        queryKey: ["machine-binding", { org: scope.org }],
+      }),
       queryClient.invalidateQueries({
         predicate: ({ queryKey }) =>
-          queryKey[0] === "cloud-binding" &&
-          queryKey[1] === scope.org &&
-          queryKey[3] === scope.workspace,
+          queryKey[0] === "cloud-binding" && queryKey[1] === scope.org,
       }),
     ]);
   }
@@ -144,497 +140,7 @@ function useRuntime({ org, workspace, account }: FleetProps) {
   };
 }
 
-type Runtime = ReturnType<typeof useRuntime>;
-
-function ConnectionItem({
-  item,
-  runtime,
-  props,
-  detail,
-}: {
-  item: RuntimeConnection;
-  runtime: Runtime;
-  props: FleetProps;
-  detail: boolean;
-}) {
-  const { t } = useLocale();
-  const { authority, scope, refresh } = runtime;
-  const { org, workspace, account } = props;
-  const cloud = item.source === "cloud" ? item.connection : undefined;
-  const local = item.source === "local" ? item.machine : undefined;
-  const attached = runtime.isAttached(item.id);
-  const knownAttachment = runtime.attached.isSuccess;
-  const own = local?.owned_by_me ?? cloud?.owner_account_id === account;
-  const canAttach =
-    knownAttachment &&
-    !attached &&
-    own &&
-    authority.workspaceWrite &&
-    local?.credential_active !== false;
-  const canDetach =
-    knownAttachment &&
-    attached &&
-    (own || authority.organizationAdmin) &&
-    workspace.lifecycle !== "deleted";
-  const canDisconnect = cloud
-    ? authority.organizationWrite
-    : !!local?.credential_active && (own || authority.organizationAdmin);
-  const machine = { ...scope, machine: item.id };
-  const path = { org: scope.org, machine_id: item.id };
-  const [confirm, setConfirm] = useState<"detach" | "disconnect">();
-  const [edit, setEdit] = useState(false);
-  const [tab, setTab] = useState<"overview" | "catalog" | "webhook">(
-    "overview",
-  );
-  const action = useAction();
-  const status = local
-    ? local.credential_active
-      ? "fleet.presenceUnknown"
-      : "cloud.revoked"
-    : cloud?.api_key_configured
-      ? "cloud.configured"
-      : "runtime.notConfigured";
-  const attach = () =>
-    void action.run(async () => {
-      ensureOk(
-        (await api.PUT(attachMachine, { params: { path: machine } })).response,
-      );
-      await refresh();
-    });
-  const actions = (canAttach ||
-    canDetach ||
-    canDisconnect ||
-    (cloud && authority.organizationWrite)) && (
-    <ActionMenu label={t("runtime.connectionActions", { name: item.name })}>
-      {cloud && authority.organizationWrite && (
-        <Button variant="quiet" onClick={() => setEdit(true)}>
-          {t("cloud.edit")}
-        </Button>
-      )}
-      {canAttach && (
-        <Button variant="quiet" disabled={action.pending} onClick={attach}>
-          {t("fleet.attachToWorkspace")}
-        </Button>
-      )}
-      {canDetach && (
-        <Button variant="quiet" onClick={() => setConfirm("detach")}>
-          {t("cloud.detach")}
-        </Button>
-      )}
-      {canDisconnect && (
-        <Button variant="quiet-danger" onClick={() => setConfirm("disconnect")}>
-          {t(cloud ? "cloud.disconnect" : "cloud.revoke")}
-        </Button>
-      )}
-    </ActionMenu>
-  );
-  const summary = (
-    <div className="runtime-row">
-      <div className="row runtime-name">
-        {cloud ? <ProviderIcon kind={cloud.provider_kind} /> : <MachineMark />}
-        <div className="runtime-title">
-          <strong>
-            {detail ? (
-              <bdi>{item.name}</bdi>
-            ) : (
-              <Link
-                to={buildPath(
-                  props,
-                  item.source === "local" ? "machines" : "connections",
-                  { connection: item.id },
-                )}
-              >
-                <bdi>{item.name}</bdi>
-              </Link>
-            )}
-          </strong>
-          <small className="muted">
-            {cloud ? (
-              <ProviderLabel kind={cloud.provider_kind} />
-            ) : (
-              t("provider.local")
-            )}
-            {" · "}
-            {knownAttachment
-              ? attached
-                ? workspace.name
-                : t("fleet.notAttached")
-              : t("runtime.attachmentUnknown")}
-          </small>
-        </div>
-      </div>
-      <div className="runtime-state">
-        <Pill tone={local?.credential_active === false ? "warning" : "neutral"}>
-          {t(status)}
-        </Pill>
-        {cloud?.catalog_refreshed_at && !detail && (
-          <small className="muted">
-            <Time value={cloud.catalog_refreshed_at} />
-          </small>
-        )}
-      </div>
-      {actions}
-    </div>
-  );
-  return (
-    <>
-      {summary}
-      <ErrorState error={action.error} />
-      {detail && (
-        <>
-          {cloud && (
-            <SegmentedControl
-              label={t("cloud.detail")}
-              value={tab}
-              onChange={setTab}
-              options={[
-                { value: "overview", label: t("runtime.overview") },
-                { value: "catalog", label: t("cloud.catalog") },
-                { value: "webhook", label: t("cloud.webhook") },
-              ]}
-            />
-          )}
-          {tab === "overview" && (
-            <SettingsCard title={t("runtime.overview")}>
-              {cloud && (
-                <p className="muted">
-                  <bdi>{cloud.base_url}</bdi>
-                  {cloud.external_scope_id && (
-                    <>
-                      {" "}
-                      · <bdi>{cloud.external_scope_id}</bdi>
-                    </>
-                  )}
-                </p>
-              )}
-              {local && (
-                <ObservedHarnesses
-                  observed={local.observed_runtime_capabilities}
-                />
-              )}
-              {local && attached && (
-                <SchedulingInstructions
-                  path={machine}
-                  edit={own && authority.workspaceWrite}
-                />
-              )}
-              <div className="row operation-wrap">
-                {canAttach && (
-                  <Button disabled={action.pending} onClick={attach}>
-                    {t("fleet.attachToWorkspace")}
-                  </Button>
-                )}
-                {own && authority.workspaceWrite && (
-                  <Link
-                    to={buildPath(props, "agents", {
-                      connection: item.id,
-                      add: "1",
-                    })}
-                  >
-                    {t("runtime.addAgent")} →
-                  </Link>
-                )}
-                {(authority.workspaceMember || authority.organizationAdmin) && (
-                  <Link
-                    to={buildPath(props, "agents", { connection: item.id })}
-                  >
-                    {t("runtime.goAgents")} →
-                  </Link>
-                )}
-              </div>
-            </SettingsCard>
-          )}
-          {cloud && tab === "catalog" && (
-            <Catalog path={path} writable={authority.organizationWrite} />
-          )}
-          {cloud && tab === "webhook" && (
-            <CloudWebhook
-              path={path}
-
-              writable={authority.organizationWrite}
-              changed={() => void refresh()}
-            />
-          )}
-        </>
-      )}
-      {cloud && edit && authority.organizationWrite && (
-        <ConnectionForm
-          org={org}
-          kind={cloud.provider_kind}
-          connection={cloud}
-
-          close={() => setEdit(false)}
-          done={(result, rotated) => {
-            updateCloudConnection(scope.org, result, rotated);
-            setEdit(false);
-            void refresh();
-          }}
-        />
-      )}
-      {confirm && (
-        <ConfirmAction
-          title={t(
-            confirm === "detach"
-              ? "connections.detachFromThisWorkspace"
-              : cloud
-                ? "connections.disconnectCloudService"
-                : "fleet.revokeMachineCredential",
-          )}
-          label={t(
-            confirm === "detach"
-              ? "cloud.detach"
-              : cloud
-                ? "cloud.disconnect"
-                : "cloud.revoke",
-          )}
-          detail={
-            confirm === "detach"
-              ? cloud
-                ? t(
-                    "connections.detachingRevokesThisWorkspaceSAgentCredentials",
-                  )
-                : t("fleet.machineDetachWarning", {
-                    name: item.name,
-                    workspace: workspace.name,
-                  })
-              : cloud
-                ? t(
-                    "connections.disconnectingAffectsTheEntireOrganizationAndRevokes",
-                  )
-                : t("fleet.machineRevokeWarning", { name: item.name })
-          }
-          close={() => setConfirm(undefined)}
-          perform={async () => {
-            ensureOk(
-              (confirm === "detach"
-                ? await api.DELETE(attachMachine, { params: { path: machine } })
-                : cloud
-                  ? await api.DELETE(`${cloudOrg}/connections/{machine_id}`, {
-                      params: { path },
-                    })
-                  : await api.DELETE(
-                      "/api/browser/organizations/{org}/machines/{machine}/credential",
-                      {
-                        params: { path: { org: scope.org, machine: item.id } },
-                      },
-                    )
-              ).response,
-            );
-            await refresh();
-          }}
-        />
-      )}
-    </>
-  );
-}
-
-export function ConnectionsPage(
-  props: FleetProps & { source: RuntimeConnection["source"] },
-) {
-  const { t } = useLocale();
-  const { source } = props;
-  const page = source === "local" ? "machines" : "connections";
-  const runtime = useRuntime(props);
-  const { authority, attached, cloud, registrations, connections, refresh } =
-    runtime;
-  const [params, setParams] = useSearchParams();
-  const [adding, setAdding] = useState(false);
-  const navigate = useNavigate();
-  const selected = params.get("connection");
-  const entries = connections.filter(
-    (item) =>
-      item.source === source &&
-      (item.source === "cloud" ||
-        item.machine.owned_by_me ||
-        authority.organizationAdmin),
-  );
-  const ownMachines = entries.filter(
-    (item) => item.source === "local" && item.machine.owned_by_me,
-  );
-  const pending =
-    source === "local" ? registrations.isPending : !!cloud?.isPending;
-  const detail = entries.find((item) => item.id === selected);
-  const canAdd =
-    source === "local" ? authority.machineEnroll : authority.organizationWrite;
-  const title = t(
-    source === "local" ? "settings.machines" : "settings.connections",
-  );
-  const close = () => {
-    setAdding(false);
-    if (params.has("setup"))
-      setParams(
-        (previous) => {
-          previous.delete("setup");
-          return previous;
-        },
-        { replace: true },
-      );
-    void refresh();
-  };
-  const addAgent =
-    authority.workspaceWrite && authority.organizationMember
-      ? (id: string) => {
-          navigate(buildPath(props, "agents", { connection: id, add: "1" }));
-        }
-      : undefined;
-  const list = (items: RuntimeConnection[]) => (
-    <ul className="operation-list">
-      {items.map((item) => (
-        <li key={item.id}>
-          <ConnectionItem
-            item={item}
-            props={props}
-            runtime={runtime}
-            detail={false}
-          />
-        </li>
-      ))}
-    </ul>
-  );
-  return (
-    <div className="operations-page runtime-page">
-      {params.get("return") === "agents" &&
-        (authority.workspaceMember || authority.organizationAdmin) && (
-          <Link to={buildPath(props, "agents", { add: "1" })}>
-            ← {t("runtime.goAgents")}
-          </Link>
-        )}
-      {selected && (
-        <Link className="runtime-back" to={buildPath(props, page)}>
-          ← {title}
-        </Link>
-      )}
-      <WorkspaceHeading title={detail?.name ?? title} detail={props.org.name}>
-        {!selected && canAdd && (
-          <Button variant="primary" onClick={() => setAdding(true)}>
-            {t(
-              source === "local"
-                ? "runtime.addMachine"
-                : "runtime.addConnection",
-            )}
-          </Button>
-        )}
-      </WorkspaceHeading>
-      <ErrorState
-        error={
-          (source === "local" ? registrations.error : cloud?.error) ??
-          attached.error
-        }
-        again={() => void refresh()}
-      />
-      {pending && !detail && <Skeleton label={t("fleet.loadingMachines")} />}
-      {detail ? (
-        <ConnectionItem
-          key={detail.id}
-          item={detail}
-          props={props}
-          runtime={runtime}
-          detail
-        />
-      ) : selected ? (
-        !pending && (
-          <EmptyState
-            title={t("runtime.connectionUnavailable")}
-            detail={t("runtime.connectionUnavailableNote")}
-          />
-        )
-      ) : source === "local" ? (
-        <>
-          <section className="operation-section runtime-section">
-            <h2>{t("runtime.myMachines")}</h2>
-            {ownMachines.length
-              ? list(ownMachines)
-              : !pending && (
-                  <EmptyState
-                    title={t("fleet.noMachines")}
-                    detail={t("fleet.enrollAMachineFromYourTerminalThen")}
-                  />
-                )}
-          </section>
-          {authority.organizationAdmin && (
-            <section className="operation-section runtime-section">
-              <h2>{t("runtime.otherMachines")}</h2>
-              {list(
-                entries.filter(
-                  ({ id }) => !ownMachines.some((machine) => machine.id === id),
-                ),
-              )}
-            </section>
-          )}
-        </>
-      ) : (
-        <section className="operation-section runtime-section">
-          {entries.length
-            ? list(entries)
-            : !pending && (
-                <EmptyState
-                  title={t("cloud.empty")}
-                  detail={t("runtime.cloudEmptyHelp")}
-                />
-              )}
-        </section>
-      )}
-      {canAdd &&
-        (adding || params.get("setup") === "1") &&
-        (source === "local" ? (
-          <AddMachine
-            {...props}
-            close={close}
-            refresh={refresh}
-            machines={ownMachines.flatMap((item) =>
-              item.source === "local" && item.machine.credential_active
-                ? [
-                    {
-                      id: item.id,
-                      name: item.name,
-                      attached: runtime.isAttached(item.id),
-                    },
-                  ]
-                : [],
-            )}
-            {...(authority.workspaceWrite && attached.isSuccess
-              ? {
-                  reviewAttachment: (id: string) => {
-                    close();
-                    navigate(buildPath(props, "machines", { connection: id }));
-                  },
-                }
-              : {})}
-            {...(addAgent ? { addAgent } : {})}
-          />
-        ) : (
-          <AddConnection
-            {...props}
-            close={close}
-            changed={() => void refresh()}
-            attachedWorkspaces={async (id, workspaceIds) => {
-              try {
-                const verified = await Promise.all(
-                  workspaceIds.map(async (workspace) => {
-                    const options = workspaceMachineOptions({
-                      org: props.org.organization_id,
-                      workspace,
-                    });
-                    const data = await queryClient.fetchQuery(options);
-                    if (data.some((machine) => machine.machine_id === id))
-                      return props.org.workspaces.find(
-                        (item) => item.workspace_id === workspace,
-                      )?.name;
-                  }),
-                );
-                return verified.filter(
-                  (name): name is string => name !== undefined,
-                );
-              } catch {
-                return undefined;
-              }
-            }}
-            {...(addAgent ? { addAgent } : {})}
-          />
-        ))}
-    </div>
-  );
-}
+export type Runtime = ReturnType<typeof useRuntime>;
 
 function CloudAgentRow({
   props,
@@ -675,17 +181,11 @@ function CloudAgentRow({
       <AgentIdentity
         agent={agent}
         secondary={
-          connection ? (
-            <Link
-              to={buildPath(props, "connections", {
-                connection: machine.machine_id,
-              })}
-            >
-              {connection.name}
-            </Link>
-          ) : (
+          <Link
+            to={buildPath(props, "machines", { machine: machine.machine_id })}
+          >
             <bdi>{machine.name}</bdi>
-          )
+          </Link>
         }
       />
       <div className="runtime-state">
@@ -936,18 +436,12 @@ function AddAgent({
                 ))}
                 {!items.length && (
                   <Link
-                    to={buildPath(
-                      props,
-                      kind === "cloud" ? "connections" : "machines",
-                      { setup: "1", return: "agents" },
-                    )}
+                    to={buildPath(props, "machines", {
+                      setup: kind,
+                      return: "agents",
+                    })}
                   >
-                    {t(
-                      kind === "cloud"
-                        ? "runtime.addConnection"
-                        : "runtime.addMachine",
-                    )}{" "}
-                    →
+                    {t("runtime.addMachine")} →
                   </Link>
                 )}
               </section>
@@ -966,7 +460,7 @@ export function AgentsPage(props: FleetProps) {
   const [params, setParams] = useSearchParams();
   const [adding, setAdding] = useState(false);
   const groups = authority.workspaceAdmin && params.get("tab") === "groups";
-  const selected = params.get("connection") ?? "";
+  const selected = params.get("machine") ?? params.get("connection") ?? "";
   const eligible = authority.organizationMember && authority.workspaceWrite;
   const options = (readable(attached) ?? []).map((machine) => ({
     value: machine.machine_id,
@@ -990,6 +484,7 @@ export function AgentsPage(props: FleetProps) {
   const choices = connections.filter((item) =>
     item.source === "cloud"
       ? authority.organizationWrite &&
+        runtime.isAttached(item.id) &&
         item.connection.owner_account_id === props.account
       : item.machine.owned_by_me && item.machine.credential_active,
   );
@@ -997,7 +492,7 @@ export function AgentsPage(props: FleetProps) {
     attached.isPending || registrations.some((result) => result.isPending);
   const error =
     attached.error ?? registrations.find((result) => result.isError)?.error;
-  const canLink = authority.organizationAdmin;
+  const canLink = authority.workspaceMember || authority.organizationAdmin;
   return (
     <div className="operations-page runtime-page">
       <WorkspaceHeading
@@ -1006,11 +501,6 @@ export function AgentsPage(props: FleetProps) {
       >
         <div className="row operation-wrap">
           {canLink && (
-            <Link to={buildPath(props, "connections")}>
-              {t("runtime.goConnections")} →
-            </Link>
-          )}
-          {authority.organizationMember && (
             <Link to={buildPath(props, "machines")}>
               {t("settings.machines")} →
             </Link>
@@ -1045,10 +535,10 @@ export function AgentsPage(props: FleetProps) {
         <>
           {options.length > 0 && (
             <Select
-              aria-label={t("runtime.source")}
+              aria-label={t("runtime.chooseMachineLabel")}
               controlSize="md"
               value={selected}
-              onValueChange={(id) => setParams(id ? { connection: id } : {})}
+              onValueChange={(id) => setParams(id ? { machine: id } : {})}
               options={[
                 { value: "", label: t("runtime.allSources") },
                 ...options,
@@ -1069,8 +559,8 @@ export function AgentsPage(props: FleetProps) {
                 )}
               >
                 {canLink && (
-                  <Link to={buildPath(props, "connections")}>
-                    {t("runtime.goConnections")} →
+                  <Link to={buildPath(props, "machines")}>
+                    {t("settings.machines")} →
                   </Link>
                 )}
               </EmptyState>
@@ -1106,17 +596,19 @@ export function AgentsPage(props: FleetProps) {
                       }}
                       observedMachine={machine.observed_runtime_capabilities}
                       source={
-                        entry ? (
-                          <Link
-                            to={buildPath(props, "machines", {
-                              connection: machine.machine_id,
-                            })}
-                          >
-                            {machine.name}
-                          </Link>
-                        ) : (
+                        <Link
+                          to={buildPath(props, "machines", {
+                            machine: machine.machine_id,
+                          })}
+                        >
                           <bdi>{machine.name}</bdi>
-                        )
+                        </Link>
+                      }
+                      reconnect={
+                        owns &&
+                        machine.credential_active &&
+                        authority.organizationMember &&
+                        authority.workspaceWrite
                       }
                       edit={
                         (owns || authority.organizationAdmin) &&

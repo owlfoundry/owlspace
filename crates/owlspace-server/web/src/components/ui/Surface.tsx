@@ -57,15 +57,17 @@ export function Kbd({ children }: { children: ReactNode }) {
 export function CodeBlock({
   code,
   prompt = false,
+  singleLine = false,
 }: {
   code: string;
   prompt?: boolean;
+  singleLine?: boolean;
 }) {
   const { t } = useLocale();
   const [status, setStatus] = useState<"common.copied" | "common.copyFailed">();
   return (
-    <div className="code-block">
-      <pre>
+    <div className="code-block" data-single-line={singleLine || undefined}>
+      <pre tabIndex={singleLine ? 0 : undefined}>
         <code>
           {prompt && (
             <span className="prompt" aria-hidden="true">

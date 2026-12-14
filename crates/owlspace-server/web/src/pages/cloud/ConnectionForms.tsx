@@ -1,9 +1,17 @@
 import { ValidationError } from "../../i18n/validation-error.ts";
 import { useState } from "react";
 import { cloudBaseUrl, cloudOrg, connectionUpdate } from "../../api/cloud";
+import { cloudWorkspaceSelection } from "../../api/machine-scope";
 import { workspaceCapabilities } from "../../api/capabilities";
 import { api, type Schema } from "../../api/session";
-import { Button, Dialog, Field, Input, Checkbox } from "../../components/ui";
+import {
+  Button,
+  Dialog,
+  Field,
+  Input,
+  Checkbox,
+  SegmentedControl,
+} from "../../components/ui";
 import { authorizedData, OperationForm } from "../../components/ui/Operations";
 import { field } from "../../components/ui/action";
 import type { Org } from "../../routes";
@@ -15,11 +23,7 @@ type ConnectionFormProps = {
 
   connection?: Schema<"CloudConnection">;
   workspace?: string;
-  done: (
-    _connection: Schema<"CloudConnection">,
-    _rotated?: boolean,
-    _workspaceIds?: readonly string[],
-  ) => void;
+  done: (_connection: Schema<"CloudConnection">, _rotated?: boolean) => void;
 };
 
 export function ConnectionForm(
@@ -30,6 +34,7 @@ export function ConnectionForm(
   return (
     <Dialog
       title={t("cloud.edit")}
+      kind="machine-setup"
       open
       close={props.close}
       dismissible={!pending}
@@ -61,6 +66,11 @@ export function ConnectionFields({
       ? [workspace]
       : [],
   );
+  const [workspaceScope, setWorkspaceScope] = useState<
+    Schema<"CloudWorkspaceScope">
+  >("selected_workspaces");
+  const [advanced, setAdvanced] = useState(!!connection?.external_scope_id);
+  const [moreWorkspaces, setMoreWorkspaces] = useState(false);
   const [rotate, setRotate] = useState(false);
   const [dirty, setDirty] = useState(false);
   return (
@@ -111,7 +121,7 @@ export function ConnectionFields({
             name,
             provider_kind: kind,
             api_key: key,
-            workspace_ids: workspaces,
+            ...cloudWorkspaceSelection(workspaceScope, workspaces),
           };
           if (kind === "a13n_service") {
             const address = cloudBaseUrl(baseUrl);
@@ -127,7 +137,6 @@ export function ConnectionFields({
               }),
             ),
             false,
-            workspaces,
           );
         }
       }}
@@ -138,34 +147,14 @@ export function ConnectionFields({
           disabled={locked}
           onChange={() => setDirty(true)}
         >
-          <div
-            className="connection-form-grid"
-            data-split={kind !== "openai_agents" || undefined}
-          >
-            <Field label={t("cloud.connectionName")}>
-              <Input
-                controlSize="full"
-                name="name"
-                defaultValue={connection?.name}
-                required
-              />
-            </Field>
-            {kind !== "openai_agents" && (
-              <Field
-                label={t(
-                  kind === "a13n_service"
-                    ? "connectionForms.workspaceId"
-                    : "connectionForms.anthropicWorkspaceId",
-                )}
-              >
-                <Input
-                  controlSize="full"
-                  name="external_scope_id"
-                  defaultValue={connection?.external_scope_id ?? ""}
-                />
-              </Field>
-            )}
-          </div>
+          <Field label={t("cloud.connectionName")}>
+            <Input
+              controlSize="full"
+              name="name"
+              defaultValue={connection?.name}
+              required
+            />
+          </Field>
           {kind === "a13n_service" && (
             <Field label={t("cloud.serviceUrl")}>
               <Input
@@ -207,28 +196,99 @@ export function ConnectionFields({
               />
             </Field>
           )}
-          {!connection && (
-            <fieldset className="scope-choices connection-scopes">
-              <legend>{t("cloud.attachWorkspaces")}</legend>
-              {writable.length ? (
-                writable.map((item) => (
-                  <label key={item.workspace_id} className="row scope-choice">
-                    <Checkbox
-                      checked={workspaces.includes(item.workspace_id)}
-                      onChange={(event) => {
-                        const checked = event.currentTarget.checked;
-                        setWorkspaces((current) =>
-                          checked
-                            ? [...current, item.workspace_id]
-                            : current.filter((id) => id !== item.workspace_id),
-                        );
-                      }}
-                    />
-                    {item.name}
-                  </label>
-                ))
+          {kind !== "openai_agents" && (
+            <div className="machine-form-disclosure">
+              <Button
+                variant="quiet"
+                className="machine-disclosure"
+                aria-expanded={advanced}
+                disabled={locked}
+                onClick={() => setAdvanced(!advanced)}
+              >
+                {t("runtime.optionalAdvanced")}
+              </Button>
+              <div hidden={!advanced}>
+                <Field
+                  label={t(
+                    kind === "a13n_service"
+                      ? "connectionForms.workspaceId"
+                      : "connectionForms.anthropicWorkspaceId",
+                  )}
+                >
+                  <Input
+                    controlSize="full"
+                    name="external_scope_id"
+                    defaultValue={connection?.external_scope_id ?? ""}
+                  />
+                </Field>
+              </div>
+            </div>
+          )}
+          {!connection && org.workspaces.length > 1 && (
+            <fieldset className="machine-form-disclosure stack">
+              <legend>{t("runtime.workspaceScope")}</legend>
+              <SegmentedControl
+                label={t("runtime.workspaceScope")}
+                disabled={locked}
+                value={workspaceScope}
+                onChange={setWorkspaceScope}
+                options={[
+                  {
+                    value: "selected_workspaces",
+                    label: t("runtime.thisWorkspace"),
+                  },
+                  {
+                    value: "all_workspaces",
+                    label: t("runtime.allWorkspaces"),
+                  },
+                ]}
+              />
+              {workspaceScope === "all_workspaces" ? (
+                <p className="muted">{t("runtime.autoIncludeWorkspaces")}</p>
               ) : (
-                <p className="muted">{t("cloud.noWorkspaces")}</p>
+                <>
+                  <p className="muted">
+                    {workspaces.length
+                      ? t("runtime.workspaceSelectionCount", {
+                          count: workspaces.length,
+                        })
+                      : t("runtime.unassignedMachine")}
+                  </p>
+                  <Button
+                    variant="quiet"
+                    className="machine-disclosure"
+                    aria-expanded={moreWorkspaces}
+                    disabled={locked}
+                    onClick={() => setMoreWorkspaces(!moreWorkspaces)}
+                  >
+                    {t("runtime.chooseWorkspaces")}
+                  </Button>
+                  {moreWorkspaces && writable.length > 0 && (
+                    <div className="scope-choices">
+                      {writable.map((item) => (
+                        <label
+                          key={item.workspace_id}
+                          className="row scope-choice"
+                        >
+                          <Checkbox
+                            checked={workspaces.includes(item.workspace_id)}
+                            onChange={(event) => {
+                              const checked = event.currentTarget.checked;
+                              setWorkspaces((current) =>
+                                checked
+                                  ? [...current, item.workspace_id]
+                                  : current.filter(
+                                      (id) => id !== item.workspace_id,
+                                    ),
+                              );
+                            }}
+                          />
+                          {item.name}
+                        </label>
+                      ))}
+                    </div>
+                  )}
+                </>
               )}
             </fieldset>
           )}

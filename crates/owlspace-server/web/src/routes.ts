@@ -71,13 +71,14 @@ function workspaceRoute(path: string, multi: boolean) {
 
 export function safeReturn(path: unknown): string | null {
   if (typeof path !== "string" || !path.startsWith("/")) return null;
+  const pathname = path.split(/[?#]/, 1)[0] ?? "";
   if (
-    path === "/account" ||
-    path === "/account/credentials" ||
-    path === "/inbox"
+    pathname === "/account" ||
+    pathname === "/account/credentials" ||
+    pathname === "/inbox"
   )
     return path;
-  return workspaceRoute(path, false) || workspaceRoute(path, true)
+  return workspaceRoute(pathname, false) || workspaceRoute(pathname, true)
     ? path
     : null;
 }

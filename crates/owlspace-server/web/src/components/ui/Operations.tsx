@@ -93,13 +93,9 @@ export function OperationForm({
   );
 }
 
-export type Reveal = {
-  label: string;
-  value: string;
-  command?: string;
-  detail?: string;
-  setupId?: string;
-};
+export type Reveal = { label: string } & (
+  { value: string } | { command: string }
+);
 export function SecretReveal({
   reveal,
   close,
@@ -125,18 +121,13 @@ export function SecretContent({
   return (
     <>
       <p className="callout">{t("secrets.copyNow")}</p>
-      <div className="stack" aria-label={t("secrets.oneTime")}>
-        <CodeBlock code={reveal.value} />
-      </div>
-      {reveal.setupId && (
-        <p className="muted">
-          {t("secrets.setupId")} <code dir="ltr">{reveal.setupId}</code>
-        </p>
-      )}
-      {reveal.command && (
+      {"command" in reveal ? (
         <div className="stack" aria-label={t("secrets.command")}>
-          <CodeBlock code={reveal.command} prompt />
-          {reveal.detail && <p className="muted">{reveal.detail}</p>}
+          <CodeBlock code={reveal.command} singleLine />
+        </div>
+      ) : (
+        <div className="stack" aria-label={t("secrets.oneTime")}>
+          <CodeBlock code={reveal.value} />
         </div>
       )}
       <FormActions>

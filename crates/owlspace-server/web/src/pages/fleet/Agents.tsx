@@ -1,3 +1,8 @@
+import {
+  agentConnectCommand,
+  availableHarnesses,
+  initialHarness,
+} from "../../api/runtime-commands";
 import { codeLabel } from "../../i18n/labels";
 import type { ReactNode } from "react";
 import { ValidationError } from "../../i18n/validation-error.ts";
@@ -22,12 +27,15 @@ import {
   Pill,
   Textarea,
   Checkbox,
+  Select,
+  Option,
 } from "../../components/ui";
 import { field, useAction } from "../../components/ui/action";
 import {
   AgentIdentity,
   AgentRuntime,
   ObservedHarnesses,
+  runtimeName,
   type AgentPath,
   type BindingPath,
 } from "./Runtime";
@@ -143,6 +151,139 @@ export function SchedulingInstructions({
   );
 }
 
+function HarnessPicker({
+  harnesses,
+  disabled,
+}: {
+  harnesses: readonly string[];
+  disabled: boolean;
+}) {
+  if (harnesses.length <= 1) return null;
+  return <HarnessField harnesses={harnesses} disabled={disabled} />;
+}
+
+function HarnessField({
+  harnesses,
+  disabled,
+}: {
+  harnesses: readonly string[];
+  disabled: boolean;
+}) {
+  const { t } = useLocale();
+  const [selection, setSelection] = useState("");
+  return (
+    <Field label={t("runtime.harnessForCommand")}>
+      <Select
+        name="harness"
+        controlSize="full"
+        value={selection}
+        onValueChange={setSelection}
+        disabled={disabled}
+      >
+        <Option value="">{t("runtime.autoDetectHarness")}</Option>
+        {harnesses.map((harness) => (
+          <Option key={harness} value={harness}>
+            {runtimeName(harness)}
+          </Option>
+        ))}
+      </Select>
+    </Field>
+  );
+}
+
+function ConnectCodeDialog({
+  path,
+  observed,
+  close,
+  refresh,
+}: {
+  path: AgentPath;
+  observed: Schema<"ObservedMachineRuntimeCapabilities"> | null | undefined;
+  close: () => void;
+  refresh: () => Promise<unknown>;
+}) {
+  const { t } = useLocale();
+  const harnesses = availableHarnesses(observed?.harnesses);
+  const [issuing, setIssuing] = useState(false);
+  const [reveal, setReveal] = useState<Reveal>();
+  const [warn, setWarn] = useState(false);
+  const exit = () => (reveal ? setWarn(true) : close());
+  return (
+    <Dialog
+      title={t("runtime.connectAgent")}
+      open
+      close={exit}
+      dismissible={!issuing}
+    >
+      {reveal ? (
+        <>
+          <SecretContent reveal={reveal} close={exit} />
+          {warn && (
+            <CodeCloseWarning cancel={() => setWarn(false)} close={close} />
+          )}
+        </>
+      ) : (
+        <OperationForm
+          label={t("runtime.generateToken")}
+          onPendingChange={setIssuing}
+          alternative={(locked) => (
+            <Button disabled={locked} onClick={close}>
+              {t("common.cancel")}
+            </Button>
+          )}
+          onSubmit={async (form) => {
+            const { code, agent_id } = authorizedData(
+              await api.POST(
+                "/api/browser/organizations/{org}/workspaces/{workspace}/machines/{machine}/agents/{agent}/connect-code",
+                { params: { path } },
+              ),
+            );
+            setIssuing(false);
+            setReveal({
+              label: t("runtime.connectAgent"),
+              command: agentConnectCommand(
+                path.workspace,
+                agent_id,
+                code,
+                field(form, "harness") || initialHarness(harnesses),
+              ),
+            });
+            void refresh();
+          }}
+        >
+          {(locked) => (
+            <>
+              <p className="muted">{t("fleet.runOnTargetMachine")}</p>
+              <HarnessPicker harnesses={harnesses} disabled={locked} />
+            </>
+          )}
+        </OperationForm>
+      )}
+    </Dialog>
+  );
+}
+
+function CodeCloseWarning({
+  cancel,
+  close,
+}: {
+  cancel: () => void;
+  close: () => void;
+}) {
+  const { t } = useLocale();
+  return (
+    <div className="stack" role="alert">
+      <p>{t("runtime.tokenCloseWarning")}</p>
+      <div className="form-actions">
+        <Button onClick={cancel}>{t("common.cancel")}</Button>
+        <Button variant="danger" onClick={close}>
+          {t("common.close")}
+        </Button>
+      </div>
+    </div>
+  );
+}
+
 const permissions = [
   { value: "read", label: "fleet.permissionRead" },
   { value: "write", label: "fleet.permissionWrite" },
@@ -174,6 +315,7 @@ export function RegisterAgent({
 }) {
   const { t } = useLocale();
   const [agentId] = useState(() => crypto.randomUUID());
+  const harnesses = availableHarnesses(observed?.harnesses);
   const [reveal, setReveal] = useState<Reveal | null>(null);
   const [issuing, setIssuing] = useState(false);
   const [warn, setWarn] = useState(false);
@@ -188,17 +330,7 @@ export function RegisterAgent({
   const content = reveal ? (
     <>
       <SecretContent reveal={reveal} close={exit} />
-      {warn && (
-        <div className="stack" role="alert">
-          <p>{t("runtime.tokenCloseWarning")}</p>
-          <div className="form-actions">
-            <Button onClick={() => setWarn(false)}>{t("common.cancel")}</Button>
-            <Button variant="danger" onClick={close}>
-              {t("common.close")}
-            </Button>
-          </div>
-        </div>
-      )}
+      {warn && <CodeCloseWarning cancel={() => setWarn(false)} close={close} />}
     </>
   ) : (
     <>
@@ -217,9 +349,9 @@ export function RegisterAgent({
         onSubmit={async (form) => {
           const name = field(form, "name").trim();
           if (!name) throw new ValidationError("validation.agentName");
-          const { agent_id, credential } = authorizedData(
+          const { agent_id, code } = authorizedData(
             await api.POST(
-              "/api/browser/organizations/{org}/workspaces/{workspace}/machines/{machine}/agents",
+              "/api/browser/organizations/{org}/workspaces/{workspace}/machines/{machine}/agents/connect-code",
               {
                 params: { path },
                 body: {
@@ -235,10 +367,13 @@ export function RegisterAgent({
             ),
           );
           setReveal({
-            label: t("cloud.agentCredential"),
-            value: credential,
-            command: `owlspace integrate connect --profile default --workspace ${path.workspace} --agent ${agent_id}`,
-            detail: t("agents.onTheMachineRunOwlspaceIntegrateDiscover"),
+            label: t("runtime.connectAgent"),
+            command: agentConnectCommand(
+              path.workspace,
+              agent_id,
+              code,
+              field(form, "harness") || initialHarness(harnesses),
+            ),
           });
           refresh();
         }}
@@ -254,6 +389,7 @@ export function RegisterAgent({
                 required
               />
             </Field>
+            <HarnessPicker harnesses={harnesses} disabled={pending} />
             <fieldset className="scope-choices">
               <legend>{t("agents.agentPermissions")}</legend>
               {permissions.map(({ value, label }) => (
@@ -293,10 +429,12 @@ export function AgentRow({
   source,
   edit,
   cleanup,
+  reconnect,
   refresh,
 }: {
   source?: ReactNode;
   cleanup: boolean;
+  reconnect: boolean;
   path: AgentPath;
   agent: Schema<"AgentRegistration">;
   observedMachine?:
@@ -306,6 +444,7 @@ export function AgentRow({
 }) {
   const { t } = useLocale();
   const [expanded, setExpanded] = useState(false);
+  const [connecting, setConnecting] = useState(false);
   const [confirm, setConfirm] = useState<"revoke" | "remove" | null>(null);
   return (
     <li className="fleet-agent">
@@ -322,7 +461,7 @@ export function AgentRow({
         >
           {agent.credential_active
             ? codeLabel(t, agent.presence)
-            : t("cloud.revoked")}
+            : t("runtime.noActiveCredential")}
         </Pill>
         <Button
           aria-expanded={expanded}
@@ -338,6 +477,11 @@ export function AgentRow({
             <p className="muted">
               {t("agents.agentId")} <code dir="ltr">{agent.agent_id}</code>
             </p>
+            {reconnect && !agent.credential_active && (
+              <Button onClick={() => setConnecting(true)}>
+                {t("runtime.connectAgent")}
+              </Button>
+            )}
             {cleanup && (
               <div className="row operation-wrap">
                 {agent.credential_active && (
@@ -361,6 +505,14 @@ export function AgentRow({
           />
           <SchedulingInstructions path={path} edit={edit} />
         </div>
+      )}
+      {connecting && reconnect && (
+        <ConnectCodeDialog
+          path={path}
+          observed={observedMachine}
+          close={() => setConnecting(false)}
+          refresh={refresh}
+        />
       )}
       {confirm && (
         <ConfirmAction

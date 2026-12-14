@@ -104,11 +104,8 @@
   color: var(--owl-accent-ink);
 }
 
-[data-dialog-kind="connection-setup"] {
-  inline-size: min(560px, calc(100% - 32px));
-}
 [data-dialog-kind="machine-setup"] {
-  inline-size: min(480px, calc(100% - 32px));
+  inline-size: min(560px, calc(100% - 32px));
 }
 [data-dialog-kind="agent-setup"] {
   inline-size: min(600px, calc(100% - 32px));
@@ -158,22 +155,73 @@
     grid-column: 3;
   }
 }
-.connection-form-grid {
+[data-dialog-kind="machine-setup"] .dialog-body > .segmented {
+  margin-block-end: 4px;
+}
+.machine-form-disclosure {
+  min-inline-size: 0;
+  margin: 0;
+  border: 0;
+  padding: 0;
+}
+.machine-form-disclosure legend {
+  font-weight: 625;
+  padding: 0;
+  margin-block-end: 6px;
+}
+.machine-disclosure.button {
+  justify-self: start;
+  justify-content: start;
+  padding-inline: 0;
+}
+.machine-form-disclosure > div:not([hidden]) {
+  margin-block-start: 6px;
+}
+.machine-view-toolbar,
+.machine-row-state,
+.machine-row-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.machine-view-toolbar {
+  justify-content: space-between;
+}
+.machine-row {
   display: grid;
-  gap: 12px;
-  container-type: inline-size;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 8px 12px;
+  min-block-size: 54px;
 }
-@media (width >= 560px) {
-  .connection-form-grid[data-split] {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+.machine-row-actions {
+  justify-content: end;
+}
+.machine-row > .runtime-name {
+  min-inline-size: 0;
+}
+.machine-list:empty {
+  display: none;
+}
+.machine-scope-setting {
+  padding-block-end: 8px;
+  border-block-end: 1px solid var(--owl-border);
+}
+@media (width < 660px) {
+  .machine-row {
+    grid-template-columns: minmax(0, 1fr) auto;
   }
-}
-.connection-scopes {
-  max-block-size: 178px;
-  overflow: auto;
-}
-.connection-scopes .scope-choice {
-  min-block-size: 40px;
+  .machine-row-state {
+    grid-column: 1;
+    grid-row: 2;
+    margin-inline-start: 32px;
+  }
+  .machine-row-actions {
+    grid-column: 2;
+    grid-row: 1 / span 2;
+    max-inline-size: 122px;
+  }
 }
 .agent-source-chooser h3,
 .agent-source-chooser h4 {
