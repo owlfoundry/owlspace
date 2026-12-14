@@ -47,10 +47,10 @@ pub async fn command_output(mut command: Command, deadline: Duration) -> Output 
     let output = {
         let mut command = CommandWrap::from(command);
         command.wrap(KillOnDrop).wrap(JobObject);
-        command
+        let child = command
             .spawn()
-            .unwrap_or_else(|error| panic!("spawn {diagnostic}: {error}"))
-            .wait_with_output()
+            .unwrap_or_else(|error| panic!("spawn {diagnostic}: {error}"));
+        Box::into_pin(child.wait_with_output())
     };
     #[cfg(not(windows))]
     let output = command.kill_on_drop(true).output();
