@@ -1143,3 +1143,5 @@ mod lifecycle;
 #[path = "personal_context.rs"]
 mod personal_context;
 mod retry;
+#[path = "skills.rs"]
+mod skills;

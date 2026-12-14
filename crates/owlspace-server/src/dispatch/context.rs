@@ -8,6 +8,7 @@ use crate::{
     auth::AuthService,
     authority::{WorkspaceAction, WorkspaceScope},
     memory::{Memory, Owner},
+    skills::Skills,
 };
 
 use super::{
@@ -299,10 +300,17 @@ pub(super) async fn project(
         workspace,
         personal,
     });
+    let skills = Skills {
+        scope,
+        personal: access.personal_instructions.then_some(owner),
+    }
+    .project(tx)
+    .await?;
     Ok(
-        (has_instructions || memory.is_some()).then_some(DeliveryContext {
+        (has_instructions || memory.is_some() || skills.is_some()).then_some(DeliveryContext {
             instructions: has_instructions.then_some(layers),
             memory,
+            skills,
         }),
     )
 }

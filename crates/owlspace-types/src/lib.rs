@@ -20,6 +20,8 @@ pub mod kanban;
 mod kanban_openapi;
 pub mod memory;
 mod memory_openapi;
+pub mod skills;
+mod skills_openapi;
 pub mod webhooks;
 mod webhooks_openapi;
 pub mod ws;
@@ -644,6 +646,11 @@ mod openapi_paths {
         memory_openapi::get_memory_file,
         memory_openapi::put_memory_file,
         memory_openapi::delete_memory_file,
+        skills_openapi::list_browser_skills,
+        skills_openapi::get_browser_skill,
+        skills_openapi::create_browser_skill,
+        skills_openapi::update_browser_skill,
+        skills_openapi::delete_browser_skill,
         fleet_openapi::get_project_directories,
         fleet_openapi::list_workspace_projects,
         fleet_openapi::create_project,
@@ -671,6 +678,7 @@ mod openapi_paths {
         channels::ChannelMemberKind,
         kanban::AttachmentOwnerKind,
         memory::MemoryScope,
+        skills::SkillFilter,
         TenancyMode,
         HealthResponse,
         ApiCapability,
@@ -703,6 +711,8 @@ pub struct BrowserOpenApi;
     ),
     paths(
         openapi_paths::machine_capabilities, auth_openapi::exchange_pat, ws::machine_socket,
+        skills_openapi::list_machine_skills,
+        skills_openapi::get_machine_skill,
         fleet_openapi::inspect_enrollment,
         fleet_openapi::redeem_enrollment,
         fleet_openapi::binding_snapshot,
@@ -723,6 +733,7 @@ pub struct BrowserOpenApi;
         ApiCapability,
         DeploymentCapabilities,
         MachineCapabilitiesResponse,
+        skills::SkillFilter,
     ))
 )]
 pub struct MachineOpenApi;

@@ -761,6 +761,18 @@ fn fit_turn_input(mut payload: Value) -> Option<Value> {
         .as_object_mut()
         .expect("delivery input object");
     let mut context = input.remove("context")?;
+    if context
+        .as_object_mut()
+        .expect("context object")
+        .remove("skills")
+        .is_some()
+        && context.as_object().is_some_and(|fields| !fields.is_empty())
+    {
+        payload["input"]["context"] = context.clone();
+        if json_size(&payload) <= INPUT_BYTES {
+            return Some(payload);
+        }
+    }
     if let Some(memory) = context.get_mut("memory").and_then(Value::as_object_mut) {
         memory.retain(|_, summary| {
             summary["index"] = json!([]);
@@ -795,4 +807,30 @@ fn fit_turn_input(mut payload: Value) -> Option<Value> {
         .expect("delivery input object")
         .remove("context");
     (json_size(&payload) <= INPUT_BYTES).then_some(payload)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn oversized_skill_catalog_yields_to_claimed_messages_and_continuation() {
+        let input = json!({
+            "messages": [{"content": "x".repeat(INPUT_BYTES - 1024)}],
+            "context": {
+                "skills": [{"description": "y".repeat(1024)}],
+                "instructions": {"workspace": "keep this if it fits"},
+            },
+        });
+        let continuation = json!({"tool": "get_channel_messages", "through_seq": 17});
+        let fitted =
+            fit_turn_input(json!({"input": input, "mcp_continuation": continuation})).unwrap();
+        assert_eq!(fitted["input"]["messages"], input["messages"]);
+        assert_eq!(fitted["mcp_continuation"], continuation);
+        assert_eq!(
+            fitted["input"]["context"]["instructions"],
+            input["context"]["instructions"]
+        );
+        assert!(fitted["input"]["context"].get("skills").is_none());
+    }
 }
