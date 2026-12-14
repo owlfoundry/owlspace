@@ -14,26 +14,20 @@ use crate::{
     auth::{AuthError, AuthService, BearerSurface, McpPrincipal, Result, VerifiedSession},
     authority::{
         AuthorityError, AuthorizedHuman, HumanCaller, InviteScope, OrgAction, OrgRole,
-        WorkspaceAction, WorkspaceScope, group_machine_grant, lock_accounts, lock_workspace,
+        WorkspaceAction, WorkspaceScope, attach_binding as attach, group_machine_grant,
+        lock_accounts, lock_workspace,
         records::{AuditOutcome, audit},
     },
 };
 
-pub(super) async fn attach(db: &mut PgConnection, scope: WorkspaceScope, id: Uuid) -> Result<bool> {
-    let changed = sqlx::query("INSERT INTO workspace_machines (organization_id, workspace_id, machine_id) VALUES ($1, $2, $3)
-        ON CONFLICT (organization_id, workspace_id, machine_id) DO UPDATE SET detached_at = NULL, instructions = ''
-        WHERE workspace_machines.detached_at IS NOT NULL")
-        .bind(scope.organization_id).bind(scope.workspace_id).bind(id).execute(&mut *db).await?.rows_affected() != 0;
-    if changed {
-        // An automatic grant follows the live Workspace policy. Admins can remove it or replace it
-        // with an explicit grant that survives a change to `read` or `none`.
-        sqlx::query("INSERT INTO group_machines (organization_id, workspace_id, group_id, machine_id, automatic)
-            SELECT organization_id, workspace_id, id, $3, true FROM groups
-            WHERE (organization_id, workspace_id) = ($1, $2) AND name = 'default'")
-            .bind(scope.organization_id).bind(scope.workspace_id).bind(id).execute(db).await?;
-    }
-    Ok(changed)
-}
+type WorkspaceMachineRow = (
+    String,
+    String,
+    Option<Uuid>,
+    Uuid,
+    Option<String>,
+    Option<String>,
+);
 
 impl AuthService {
     /// Attach an owned, active managed Machine under the wrapper's transaction.
@@ -344,8 +338,9 @@ impl AuthService {
             &mut tx,
             scope.organization_id,
             caller,
-            false,
+            actor.organization_role >= OrgRole::Admin,
             Some(scope.workspace_id),
+            None,
         )
         .await?;
         let mut visible = Vec::with_capacity(machines.len());
@@ -372,11 +367,12 @@ impl AuthService {
     ) -> Result<WorkspaceMachine> {
         let mut tx = self.begin_read().await?;
         self.fleet_read(&mut tx, session, scope, id).await?;
-        let (name, kind, default_agent_id, owner, byo): (String, String, Option<Uuid>, Uuid, bool) = sqlx::query_as("SELECT m.name, m.kind, b.default_agent_id, m.owner_account_id,
-            EXISTS (SELECT 1 FROM cloud_service_connections c WHERE (c.organization_id,c.machine_id)=(m.organization_id,m.id))
+        let (name, kind, default_agent_id, owner, provider_kind, workspace_scope): WorkspaceMachineRow = sqlx::query_as("SELECT m.name, m.kind, b.default_agent_id, m.owner_account_id, c.provider_kind, c.workspace_scope
             FROM workspace_machines b JOIN machines m ON (m.organization_id, m.id) = (b.organization_id, b.machine_id)
+            LEFT JOIN cloud_service_connections c ON (c.organization_id, c.machine_id) = (m.organization_id, m.id)
             WHERE (b.organization_id, b.workspace_id, b.machine_id) = ($1, $2, $3)")
             .bind(scope.organization_id).bind(scope.workspace_id).bind(id).fetch_one(&mut *tx).await?;
+        let byo = provider_kind.is_some();
         let owner_can_write = match self
             .authority
             .authorizer()
@@ -441,6 +437,14 @@ impl AuthService {
             })
             .collect();
         Ok(WorkspaceMachine {
+            provider_kind: provider_kind
+                .as_deref()
+                .map(super::cloud::provider_kind)
+                .transpose()?,
+            workspace_scope: workspace_scope
+                .as_deref()
+                .map(super::cloud::workspace_scope)
+                .transpose()?,
             machine_id: id,
             name,
             kind,

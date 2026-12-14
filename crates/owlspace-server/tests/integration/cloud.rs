@@ -315,6 +315,226 @@ async fn stop_requested(f: &Fixture, id: Uuid) -> Option<OffsetDateTime> {
         .unwrap()
 }
 
+async fn add_workspace(f: &Fixture, owner: &Browser, name: &str, access: &str) -> Uuid {
+    let row = expect(
+        call(
+            &f.app,
+            Method::POST,
+            &format!("{}/workspaces", org(f)),
+            json!({"name":name,"default_access":access}),
+            Some(owner),
+        )
+        .await,
+        S::CREATED,
+    )
+    .await;
+    field(&row, "workspace_id")
+}
+
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "Exercise the complete scope lifecycle and its visibility in one fixture"
+)]
+async fn shared_cloud_machine_transitions_and_inheritance_preserve_workspace_privacy() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let (f, owner) = fixture(&url, &pool, |b| b).await;
+    let private = add_workspace(&f, &owner, "Private", "none").await;
+    let root = format!("{}/cloud/connections", org(&f));
+    let mut input = connection_input(&f, "a13n_service");
+    input["workspace_scope"] = json!("all_workspaces");
+    let error = expect(
+        call(&f.app, Method::POST, &root, input.clone(), Some(&owner)).await,
+        S::BAD_REQUEST,
+    )
+    .await;
+    assert_eq!(error["code"], "invalid_input");
+    input["workspace_ids"] = json!([]);
+    let shared = expect(
+        call(&f.app, Method::POST, &root, input, Some(&owner)).await,
+        S::CREATED,
+    )
+    .await;
+    let shared_id = field(&shared, "machine_id");
+    let selected_id = connection(&f, &owner, "a13n_service").await;
+    let mut initial = vec![private, f.scope.workspace_id];
+    initial.sort_unstable();
+    assert_eq!(shared["workspace_ids"], json!(initial));
+    let selected_route = format!("{root}/{selected_id}");
+    let old_binding = format!("{}/machines/{shared_id}", workspace(&f));
+    expect(
+        call(
+            &f.app,
+            Method::DELETE,
+            &old_binding,
+            Value::Null,
+            Some(&owner),
+        )
+        .await,
+        S::NO_CONTENT,
+    )
+    .await;
+    let future = add_workspace(&f, &owner, "Future", "none").await;
+    let list = || call(&f.app, Method::GET, &root, Value::Null, Some(&owner));
+    let rows = expect(list().await, S::OK).await;
+    let mut other = vec![private, future];
+    other.sort_unstable();
+    let shared = rows
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| field(r, "machine_id") == shared_id)
+        .unwrap();
+    let selected = rows
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| field(r, "machine_id") == selected_id)
+        .unwrap();
+    assert_eq!(shared["workspace_scope"], "all_workspaces");
+    assert_eq!(shared["workspace_ids"], json!(other));
+    assert_eq!(selected["workspace_ids"], json!([f.scope.workspace_id]));
+    expect(
+        call(&f.app, Method::PUT, &old_binding, Value::Null, Some(&owner)).await,
+        S::NO_CONTENT,
+    )
+    .await;
+
+    let scope = |value: &'static str| json!({"workspace_scope":value});
+    let selected_binding = format!("{}/machines/{selected_id}", workspace(&f));
+    expect(
+        call(
+            &f.app,
+            Method::DELETE,
+            &selected_binding,
+            Value::Null,
+            Some(&owner),
+        )
+        .await,
+        S::NO_CONTENT,
+    )
+    .await;
+    let promoted = expect(
+        call(
+            &f.app,
+            Method::PATCH,
+            &selected_route,
+            scope("all_workspaces"),
+            Some(&owner),
+        )
+        .await,
+        S::OK,
+    )
+    .await;
+    let mut current = vec![private, future, f.scope.workspace_id];
+    current.sort_unstable();
+    assert_eq!(promoted["workspace_ids"], json!(current));
+    let demoted = expect(
+        call(
+            &f.app,
+            Method::PATCH,
+            &selected_route,
+            scope("selected_workspaces"),
+            Some(&owner),
+        )
+        .await,
+        S::OK,
+    )
+    .await;
+    assert_eq!(demoted["workspace_ids"], promoted["workspace_ids"]);
+    let later = add_workspace(&f, &owner, "Later", "none").await;
+    let rows = expect(list().await, S::OK).await;
+    let find = |id| {
+        rows.as_array()
+            .unwrap()
+            .iter()
+            .find(|r| field(r, "machine_id") == id)
+            .unwrap()
+    };
+    assert!(
+        find(shared_id)["workspace_ids"]
+            .as_array()
+            .unwrap()
+            .contains(&json!(later))
+    );
+    assert!(
+        !find(selected_id)["workspace_ids"]
+            .as_array()
+            .unwrap()
+            .contains(&json!(later))
+    );
+
+    let (member, user) = session(
+        call(
+            &f.app,
+            Method::POST,
+            &format!("{BROWSER}/auth/signup"),
+            registration("cloud-workspace-member@example.test"),
+            None,
+        )
+        .await,
+    )
+    .await;
+    let members = format!(
+        "{}/memberships/{}",
+        workspace(&f),
+        field(&user, "account_id")
+    );
+    expect(
+        call(
+            &f.app,
+            Method::PUT,
+            &members,
+            json!({"role":"member"}),
+            Some(&owner),
+        )
+        .await,
+        S::NO_CONTENT,
+    )
+    .await;
+    let visible = expect(
+        call(
+            &f.app,
+            Method::GET,
+            &format!("{}/machines", workspace(&f)),
+            Value::Null,
+            Some(&member),
+        )
+        .await,
+        S::OK,
+    )
+    .await;
+    let row = visible
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| field(r, "machine_id") == shared_id)
+        .unwrap();
+    assert_eq!(row["workspace_ids"], json!([f.scope.workspace_id]));
+    let binding = expect(
+        call(
+            &f.app,
+            Method::GET,
+            &old_binding,
+            Value::Null,
+            Some(&member),
+        )
+        .await,
+        S::OK,
+    )
+    .await;
+    assert_eq!(binding["provider_kind"], "a13n_service");
+    assert_eq!(binding["workspace_scope"], "all_workspaces");
+    assert!(binding.get("workspace_ids").is_none() && binding.get("base_url").is_none());
+    expect(
+        call(&f.app, Method::GET, &root, Value::Null, Some(&member)).await,
+        S::FORBIDDEN,
+    )
+    .await;
+}
+
 #[tokio::test]
 async fn cloud_registration_is_carrierless_and_api_key_cannot_follow_origin_or_scope() {
     let Some((_db, url, pool)) = common::postgres_migrated().await else {

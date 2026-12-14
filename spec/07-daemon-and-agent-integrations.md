@@ -21,6 +21,8 @@ A BYOA Flow or coordinator is a standard Agent. Teams guide it with permissions 
 
 A local daemon multiplexes Organization profiles with separate credentials and state. [Binding reconciliation](cli/profiles-and-daemon.md#binding-reconciliation) governs local carrier discovery and refresh.
 
+Local Agent setup uses a [one-time connection code](09-http-ws-cli-and-mcp-contracts.md#machine-enrollment-and-agent-registration). The enrolled Machine exchanges it for the long-lived Agent Credential and saves that credential in the local store before installing runtime assets.
+
 ### Daemon control and config reload
 
 The local daemon exposes [user-private control and profile reload](cli/profiles-and-daemon.md#daemon-and-local-control). A Core revocation fences server-side actions; it does not stop an external process.
@@ -87,6 +89,8 @@ OwlSpace and the provider are independent services. The provider owns Agent auth
 One connection creates one [carrierless Machine](03-identity-permissions-and-privacy.md#cloud-managed-service-credentials). The Machine owner [registers an unbound Workspace Agent](09-http-ws-cli-and-mcp-contracts.md#cloud-managed-agent-apis) and configures provider-side Remote MCP with its one-time Agent Credential and MCP URL. The owner then selects **Refresh** to update the read-only catalog and saves and verifies a typed binding to an existing remote Agent. Providers own Agents, prompts, skills, models, environments, connections, and vaults. OwlSpace reads catalog metadata and applies selected references and lightweight runtime overrides; it does not edit or synchronize provider configuration.
 
 An unbound Agent cannot receive deliveries. Binding verification checks the selected Agent and required runtime references against the connection catalog and verifies that the remote Agent can authenticate to OwlSpace Remote MCP as the registered principal. A verified binding supports `work`, `attention`, and `automation` on each provider, subject to the current dispatch and data grants. Refresh updates the selectable catalog, not saved bindings or active invocations. Binding changes advance `binding_revision`; they do not rewrite existing provider contexts.
+
+A Cloud Machine uses `selected_workspaces` for explicit attachments or `all_workspaces` for Organization-wide attachment. Entering `all_workspaces` attaches every active Workspace, and new Workspaces inherit the shared Machine. A Workspace can detach and reattach it without changing the Organization rule. Switching to `selected_workspaces` keeps existing attachments and stops inheritance. Local Machines always require explicit attachments. Group grants and current owner authority govern dispatch for either mode.
 
 ### Provider bindings
 

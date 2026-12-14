@@ -127,13 +127,15 @@ impl Cli {
         .unwrap();
         let stdout = String::from_utf8(output.stdout).unwrap();
         let stderr = String::from_utf8(output.stderr).unwrap();
-        for prefix in [
+        let secret_prefixes = [
             "owls_machine_",
             "owls_agent_",
             "owls_pat_",
             "owls_enroll_",
-            "owls_exchange_",
-        ] {
+            "owls_setup_",
+            "owls_aconn_",
+        ];
+        for prefix in secret_prefixes {
             assert!(
                 !stdout.contains(prefix) && !stderr.contains(prefix),
                 "CLI exposed credential material"
@@ -145,13 +147,23 @@ impl Cli {
                 "CLI echoed secret input"
             );
         }
+        let safe_args: Vec<_> = args
+            .iter()
+            .map(|arg| {
+                if secret_prefixes.iter().any(|prefix| arg.contains(prefix)) {
+                    "[REDACTED]"
+                } else {
+                    arg
+                }
+            })
+            .collect();
         assert_eq!(
             output.status.code(),
             Some(expected_exit),
-            "args={args:?}\nstdout={stdout}\nstderr={stderr}"
+            "args={safe_args:?}\nstdout={stdout}\nstderr={stderr}"
         );
         let envelope: Value = serde_json::from_str(&stdout)
-            .unwrap_or_else(|_| panic!("non-JSON result for {args:?}"));
+            .unwrap_or_else(|_| panic!("non-JSON result for {safe_args:?}"));
         assert_eq!(envelope["schema_version"], 1);
         assert!(envelope["scope"].is_object());
         assert!(envelope["reason_codes"].is_array());
@@ -585,6 +597,138 @@ async fn pause_bindings_for_alias_rebind(
             .unwrap();
     }
     response
+}
+
+#[cfg(unix)]
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "Exercise enrollment, PAT exchange and local Agent setup in one CLI profile"
+)]
+async fn pg17_cli_one_line_setup_with_default_profile_and_auto_detected_harness() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let Some(binary) = cli_binary() else { return };
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let f = kanban::fixture(url, pool).await;
+    let owner = owner(&f).await;
+    let (origin, _server) = serve(f.app.clone()).await;
+    let scratch = tempfile::tempdir().unwrap();
+    let cli = Cli {
+        binary,
+        home: scratch.path().join("owlspace"),
+        workspace: f.scope.workspace_id,
+    };
+    let bin = scratch.path().join("fixture-bin");
+    fs::create_dir(&bin).unwrap();
+    let claude = bin.join("claude");
+    fs::write(&claude, "#!/bin/sh\nprintf '1.2.3\\n'\n").unwrap();
+    fs::set_permissions(&claude, fs::Permissions::from_mode(0o700)).unwrap();
+
+    let enrollment = enrollment_code(&f, &owner).await;
+    let enroll = [
+        "enroll",
+        &origin,
+        "--credential-store",
+        "file",
+        "--token",
+        &enrollment,
+    ];
+    let machine = uuid(&cli.run(&enroll, None, 0).await["data"]["machine_id"]);
+    assert!(cli.home.join("profiles/default/profile.toml").is_file());
+    let conflict = cli.run(&enroll, None, 1).await;
+    assert_eq!(conflict["reason_codes"][0], "profile_alias_collision");
+    let exchange = pat_code(&f, &owner).await;
+    assert!(exchange.starts_with("owls_setup_"));
+    cli.run(
+        &[
+            "auth",
+            "exchange",
+            "--code",
+            &exchange,
+            "--credential-store",
+            "file",
+            "--allow-loopback-http",
+        ],
+        None,
+        0,
+    )
+    .await;
+
+    let workspace = f.scope.workspace_id;
+    let agent = Uuid::new_v4();
+    let route = format!(
+        "{BROWSER}/organizations/{}/workspaces/{workspace}/machines/{machine}/agents/connect-code",
+        f.scope.organization_id
+    );
+    let issued = expect(
+        call(
+            &f.app,
+            Method::POST,
+            &route,
+            json!({"agent_id":agent,"name":"One-line CLI","permissions":["read"]}),
+            Some(&owner),
+        )
+        .await,
+        StatusCode::CREATED,
+    )
+    .await;
+    let code = str_field(&issued, "code");
+    let agent_arg = agent.to_string();
+    let workspace_arg = workspace.to_string();
+    let wrong = cli
+        .run(
+            &[
+                "integrate",
+                "connect",
+                "--agent",
+                &agent_arg,
+                "--workspace",
+                &workspace_arg,
+                "--token",
+                "owls_agent_never_echo_this",
+            ],
+            None,
+            2,
+        )
+        .await;
+    assert_eq!(wrong["reason_codes"][0], "invalid_connect_code");
+    let connect = [
+        "integrate",
+        "connect",
+        "--agent",
+        &agent_arg,
+        "--workspace",
+        &workspace_arg,
+        "--token",
+        &code,
+    ];
+    let mut preview = connect.to_vec();
+    preview.push("--dry-run");
+    assert_eq!(
+        cli.run(&preview, None, 0).await["data"]["harness"],
+        "claude"
+    );
+    let result = cli.run(&connect, None, 0).await;
+    assert_eq!(result["scope"]["profile"], "default");
+    assert_eq!(result["data"]["harness"], "claude");
+    assert!(
+        cli.home
+            .join(format!(
+                "profiles/default/integrations/{workspace}/{agent}/integrate.json"
+            ))
+            .is_file()
+    );
+    let active: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM agent_credentials WHERE agent_id=$1 AND revoked_at IS NULL",
+    )
+    .bind(agent)
+    .fetch_one(&f.pool)
+    .await
+    .unwrap();
+    assert_eq!(active, 1);
 }
 
 #[tokio::test]

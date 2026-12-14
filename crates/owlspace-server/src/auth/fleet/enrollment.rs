@@ -410,7 +410,7 @@ impl AuthService {
             .fleet_role(&mut tx, caller, org, OrgAction::Discover)
             .await?;
         let machines =
-            machine_registrations(&mut tx, org, caller, role < OrgRole::Admin, None).await?;
+            machine_registrations(&mut tx, org, caller, role >= OrgRole::Admin, None, None).await?;
         tx.commit().await?;
         Ok(machines)
     }
@@ -434,16 +434,19 @@ impl AuthService {
         if row.owner_account_id != caller.account_id && role < OrgRole::Admin {
             return Err(denied());
         }
+        let registration = machine_registrations(
+            &mut tx,
+            machine.organization_id,
+            caller,
+            role >= OrgRole::Admin,
+            None,
+            Some(machine.id),
+        )
+        .await?
+        .pop()
+        .ok_or(AuthError::NotFound)?;
         tx.commit().await?;
-        Ok(MachineRegistration {
-            organization_id: machine.organization_id,
-            machine_id: machine.id,
-            name: row.name,
-            kind: MachineKind::from_text(&row.kind)?,
-            owned_by_me: row.owner_account_id == caller.account_id,
-            credential_active: row.credential_active,
-            observed_runtime_capabilities: row.observed_runtime_capabilities.map(|value| value.0),
-        })
+        Ok(registration)
     }
 
     pub(super) async fn revoke_machine(
@@ -571,14 +574,14 @@ async fn issue_credential(
     })
 }
 
-async fn attach_workspaces(
+pub(super) async fn attach_workspaces(
     db: &mut PgConnection,
     machine: Machine,
     workspace_ids: Vec<Uuid>,
 ) -> Result<Option<OffsetDateTime>> {
     let mut changed = false;
     for workspace_id in workspace_ids {
-        changed |= super::bindings::attach(
+        changed |= crate::authority::attach_binding(
             db,
             WorkspaceScope {
                 organization_id: machine.organization_id,

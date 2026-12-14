@@ -346,6 +346,12 @@ An authorized human uses the BFF to register an Agent directly beneath a Machine
 
 Registering or removing an Agent advances the Machine's [binding version](05-event-bus-wakeup-and-loop-guard.md#binding-invalidations) once in the same transaction, even when the Agent is not the default. Removing the default Agent clears the selection in that same version. Revoking a credential without removing the Agent leaves the binding snapshot unchanged.
 
+For a Local Machine, `POST /api/browser/organizations/{org}/workspaces/{workspace}/machines/{machine}/agents/connect-code` registers the Agent and returns `201` with its ID, expiry, and ten-minute, one-use `owls_aconn_` code. `POST` to `agents/{agent}/connect-code` requires an existing Agent without an active credential, and replaces any outstanding code. Both mutations use the human BFF session, exact Origin, CSRF proof, and the Machine owner’s current Workspace write authority. The response is `Cache-Control: no-store`.
+
+`POST /api/machine/organizations/{org}/workspaces/{workspace}/agents/{agent}/connect-exchange` is rate-limited and accepts a Machine Credential and `{ "code": "…" }`. Core verifies the active Local Machine, attachment, live Agent without an active credential, and unexpired code issued to the current Machine owner with current write authority. It consumes the code and creates the credential atomically, returning `200` and `Cache-Control: no-store`. A used or invalid code does not return a credential. Existing direct registration and replacement endpoints remain available.
+
+`MachineRegistration.workspace_ids` lists active attachments to non-deleted Workspaces in UUID order. Organization Admins see every such attachment; other callers see IDs only where they have active Workspace membership. Workspace-scoped Machine detail provides Cloud provider kind and scope without provider URLs, credentials, or other Workspace IDs.
+
 ## Cloud managed Agent APIs
 
 The Browser API exposes the following resources for [BYO cloud managed Agents](07-daemon-and-agent-integrations.md#byo-cloud-managed-agent-services). `O` and `W` are the Organization and Workspace prefixes under `/api/browser`. Browser reads use the current session; mutations also require exact Origin and session-bound CSRF proof. Credential issuance follows [BFF-only authorization](03-identity-permissions-and-privacy.md#cloud-managed-service-credentials).
@@ -359,6 +365,8 @@ The Browser API exposes the following resources for [BYO cloud managed Agents](0
 | `POST`                 | `W/cloud/agents`                   | Register an unbound Workspace Agent on the attached BYO Machine and issue its Agent Credential. |
 | `GET`, `PUT`, `DELETE` | `W/cloud/binding/{agent_id}`       | Inspect, bind or rebind, or unbind a registered BYO Agent.                                      |
 | `GET`, `PUT`           | `O/cloud/webhooks/{machine_id}`    | Inspect ingress setup or set/rotate the provider signing secret.                                |
+
+Create a connection with explicit `workspace_ids` in the default `selected_workspaces` mode. `all_workspaces` requires an empty `workspace_ids` input (`400 invalid_input` otherwise) and automatically attaches all active Workspaces. `PATCH` accepts an optional `workspace_scope`; entering the shared mode reattaches all active Workspaces, including previously detached ones. Returning to selected scope preserves current attachments. Connection responses include scope and the sorted IDs of current attachments to non-deleted Workspaces.
 
 `POST W/cloud/agents` takes the target BYO `machine_id` and Agent registration fields. The Machine owner needs current Workspace write access and a live Machine attachment to that Workspace. The transaction creates an unbound Workspace Agent principal and its standard Agent Credential. The `201` response returns `agent_id`, the one-time `owls_agent_...` credential, and the absolute `mcp_url`, with `Cache-Control: no-store`. Dispatch remains disabled until the owner saves a verified binding.
 
@@ -446,7 +454,7 @@ A change between zero and at least one externally visible Browser carrier emits 
 
 The [command contract](cli/commands.md) owns scope selection, supported command families, and machine-readable output. Local service control uses authenticated local IPC. A Machine Credential serves Machine transport and binding operations; Agent tools use the selected Agent Credential. A human may use a Scoped PAT with `surface = all` only on supported authorized API operations; BFF-only account, tenant-administration, and credential-issuance operations go through the BFF. [Remote MCP](#server-side-remote-mcp) has its own bearer admission rules. For component boundaries, see [enrollment and profiles](07-daemon-and-agent-integrations.md#enrollment-multi-organization-profiles-and-lifecycle), [self-upgrade](07-daemon-and-agent-integrations.md#self-upgrade), and [runtime integration](07-daemon-and-agent-integrations.md#runtime-integration).
 
-`owlspace auth exchange` redeems a [one-time PAT exchange code](#bearer-admission) from the hidden prompt or stdin over verified HTTPS without redirects (explicit development mode permits loopback HTTP). Store the PAT in an OS credential store or explicitly selected user-only local MCP configuration. Keep code and PAT out of process arguments, URL queries, logs, and CLI output.
+`owlspace auth exchange` redeems a [one-time PAT exchange code](#bearer-admission) with the `owls_setup_` prefix from `--code`, the hidden prompt, or stdin over verified HTTPS without redirects (explicit development mode permits loopback HTTP). Store the PAT in an OS credential store or explicitly selected user-only local MCP configuration. Only explicit `--code` accepts the one-time exchange code in process arguments; keep long-lived PATs out of process arguments, and keep both codes and PATs out of URL queries, logs, and CLI output.
 
 ## Server-side Remote MCP
 

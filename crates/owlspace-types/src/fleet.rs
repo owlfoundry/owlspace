@@ -1,5 +1,6 @@
 //! Organization Machine transport and Workspace Agent contracts.
 
+use crate::cloud_agents::{CloudProviderKind, CloudWorkspaceScope};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use uuid::Uuid;
@@ -96,6 +97,8 @@ pub struct MachineRegistration {
     pub kind: MachineKind,
     /// Whether the Machine belongs to the current account.
     pub owned_by_me: bool,
+    /// Active attachments visible to this caller.
+    pub workspace_ids: Vec<Uuid>,
     pub credential_active: bool,
     pub observed_runtime_capabilities: Option<ObservedMachineRuntimeCapabilities>,
 }
@@ -123,6 +126,20 @@ pub struct AgentCredentialIssued {
 }
 
 #[derive(Serialize, Deserialize, ToSchema)]
+pub struct AgentConnectCodeIssued {
+    pub agent_id: Uuid,
+    pub code: String,
+    #[schema(format = DateTime)]
+    pub expires_at: String,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AgentConnectExchange {
+    pub code: String,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
 pub struct AgentRegistration {
     pub agent_id: Uuid,
     pub name: String,
@@ -136,6 +153,8 @@ pub struct AgentRegistration {
 
 #[derive(Serialize, Deserialize, ToSchema)]
 pub struct WorkspaceMachine {
+    pub provider_kind: Option<CloudProviderKind>,
+    pub workspace_scope: Option<CloudWorkspaceScope>,
     pub machine_id: Uuid,
     pub name: String,
     pub kind: MachineKind,

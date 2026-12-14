@@ -768,6 +768,12 @@ async fn write_pat_and_oauth_cannot_mutate_bff_only_resources() {
         S::CREATED,
     )
     .await;
+    let machine = Uuid::new_v4();
+    let agent = Uuid::new_v4();
+    let agents = format!(
+        "{org}/workspaces/{}/machines/{machine}/agents",
+        f.scope.workspace_id
+    );
     for token in [as_token(&oauth, "access_token"), as_token(&pat, "token")] {
         for (method, path, input) in [
             (Method::POST, pat_path.clone(), grant.clone()),
@@ -780,6 +786,16 @@ async fn write_pat_and_oauth_cannot_mutate_bff_only_resources() {
                 Method::PUT,
                 format!("{org}/members/{}", f.actor.account_id),
                 json!({"role":"owner"}),
+            ),
+            (
+                Method::POST,
+                format!("{agents}/connect-code"),
+                json!({"agent_id":agent,"name":"Forbidden","permissions":["read"]}),
+            ),
+            (
+                Method::POST,
+                format!("{agents}/{agent}/connect-code"),
+                Value::Null,
             ),
             (Method::POST, CONSENT.into(), json!({})),
         ] {

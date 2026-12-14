@@ -1956,6 +1956,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/browser/organizations/{org}/workspaces/{workspace}/machines/{machine}/agents/{agent}/connect-code": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["replace_agent_connect_code"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/browser/organizations/{org}/workspaces/{workspace}/machines/{machine}/agents/{agent}/credential": {
         parameters: {
             query?: never;
@@ -1998,6 +2014,22 @@ export interface paths {
         get?: never;
         put: operations["set_agent_runtime_config"];
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/browser/organizations/{org}/workspaces/{workspace}/machines/{machine}/agents/connect-code": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["issue_agent_connect_code"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2798,6 +2830,13 @@ export interface components {
             name: string;
             recall?: boolean | null;
         };
+        AgentConnectCodeIssued: {
+            /** Format: uuid */
+            agent_id: string;
+            code: string;
+            /** Format: date-time */
+            expires_at: string;
+        };
         AgentCredentialIssued: {
             /** Format: uuid */
             agent_id: string;
@@ -3392,6 +3431,8 @@ export interface components {
             owner_account_id: string;
             provider_kind: components["schemas"]["CloudProviderKind"];
             webhook_secret_configured: boolean;
+            workspace_ids: string[];
+            workspace_scope: components["schemas"]["CloudWorkspaceScope"];
         };
         CloudConnectionCreate: {
             api_key: string;
@@ -3401,6 +3442,7 @@ export interface components {
             name: string;
             provider_kind: components["schemas"]["CloudProviderKind"];
             workspace_ids?: string[];
+            workspace_scope?: components["schemas"]["CloudWorkspaceScope"];
         };
         CloudConnectionUpdate: {
             /** @description A different key clears verification and catalog data. Live runs must settle before it can be replaced. */
@@ -3409,6 +3451,7 @@ export interface components {
             /** @description Omit to preserve the current provider scope; null clears it. */
             external_scope_id?: string | null;
             name?: string | null;
+            workspace_scope?: components["schemas"]["CloudWorkspaceScope"] | null;
         };
         CloudProviderCatalog: {
             agents: components["schemas"]["A13nCatalogAgent"][];
@@ -3447,6 +3490,8 @@ export interface components {
             /** @description Omit to generate a new Standard Webhooks signing secret. */
             webhook_secret?: string | null;
         };
+        /** @enum {string} */
+        CloudWorkspaceScope: "all_workspaces" | "selected_workspaces";
         Column: {
             /** Format: uuid */
             board_id: string;
@@ -4027,6 +4072,8 @@ export interface components {
             organization_id: string;
             /** @description Whether the Machine belongs to the current account. */
             owned_by_me: boolean;
+            /** @description Active attachments visible to this caller. */
+            workspace_ids: string[];
         };
         MemoryFile: components["schemas"]["MemoryFileSummary"] & {
             content: string;
@@ -5077,6 +5124,8 @@ export interface components {
             /** Format: uuid */
             machine_id: string;
             name: string;
+            provider_kind?: components["schemas"]["CloudProviderKind"] | null;
+            workspace_scope?: components["schemas"]["CloudWorkspaceScope"] | null;
         };
         WorkspaceMembership: {
             /** Format: uuid */
@@ -11933,6 +11982,42 @@ export interface operations {
             };
         };
     };
+    replace_agent_connect_code: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                agent: string;
+                machine: string;
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Replacement one-time connection code issued */
+            201: {
+                headers: {
+                    /** @description no-store */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentConnectCodeIssued"];
+                };
+            };
+            /** @description Authentication or action failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
     replace_agent_credential: {
         parameters: {
             query?: never;
@@ -12105,6 +12190,45 @@ export interface operations {
                 };
                 content?: never;
             };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    issue_agent_connect_code: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                machine: string;
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AgentRegistrationRequest"];
+            };
+        };
+        responses: {
+            /** @description Agent and one-time connection code issued */
+            201: {
+                headers: {
+                    /** @description no-store */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentConnectCodeIssued"];
+                };
+            };
+            /** @description Authentication or action failed */
             default: {
                 headers: {
                     [name: string]: unknown;

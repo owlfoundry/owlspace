@@ -11,8 +11,8 @@ pub(crate) use authorize::{
     group_machine_grants, workspace_authority_sql,
 };
 pub(crate) use fleet::{
-    bump_machine_bindings, bump_workspace_bindings, detach_binding, mark_agents_removed,
-    revoke_agents,
+    attach_binding, bump_machine_bindings, bump_workspace_bindings, detach_binding,
+    mark_agents_removed, revoke_agents,
 };
 pub use invites::{InviteBounds, InviteMint, InviteRedemption, MintedInvite};
 pub use membership::{GroupChange, WorkspaceLifecycle, WorkspaceLifecycleEffects};
@@ -503,6 +503,7 @@ impl Authority {
             workspace_id: Uuid::new_v4(),
         };
         create_workspace_rows(tx, scope, workspace_name, default_access, caller.account_id).await?;
+        fleet::inherit_cloud_machines(tx, scope).await?;
         audit(
             tx,
             InviteScope::Organization(org),

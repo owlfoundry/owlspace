@@ -254,6 +254,38 @@ async fn personal_context_migration_upgrades_the_pre_context_history() {
 }
 
 #[tokio::test]
+async fn cloud_scope_and_connect_code_migration_upgrades_the_prior_history() {
+    const PREVIOUS_VERSION: i64 = 20_261_214_000_003;
+    const VERSION: i64 = 20_261_214_000_004;
+    let Some((_db, url, admin)) = postgres_empty().await else {
+        return;
+    };
+    let previous = Migrator::with_migrations(
+        CORE_MIGRATOR
+            .iter()
+            .take_while(|migration| migration.version <= PREVIOUS_VERSION)
+            .cloned()
+            .collect::<Vec<_>>(),
+    );
+    previous.run(&admin).await.unwrap();
+    let applied: i64 = sqlx::query_scalar("SELECT max(version) FROM _sqlx_migrations")
+        .fetch_one(&admin)
+        .await
+        .unwrap();
+    assert_eq!(applied, PREVIOUS_VERSION);
+    assert!(matches!(
+        migrations::verify(&admin).await,
+        Err(MigrationError::MissingVersion(VERSION))
+    ));
+    migrations::apply(&inline(&url)).await.unwrap();
+    assert_baseline(&admin).await;
+    let added: (String, bool) = sqlx::query_as("SELECT column_default, to_regclass('agent_connect_codes') IS NOT NULL
+        FROM information_schema.columns WHERE table_schema='public' AND table_name='cloud_service_connections'
+        AND column_name='workspace_scope'").fetch_one(&admin).await.unwrap();
+    assert_eq!(added, ("'selected_workspaces'::text".to_string(), true));
+}
+
+#[tokio::test]
 async fn migrate_only_needs_only_the_direct_secret_and_exits() {
     let Some((_db, url, admin)) = postgres_empty().await else {
         return;
@@ -425,6 +457,7 @@ async fn assert_baseline(pool: &PgPool) {
             20_261_214_000_001,
             20_261_214_000_002,
             20_261_214_000_003,
+            20_261_214_000_004,
         ]
     );
     migrations::verify(pool).await.unwrap();

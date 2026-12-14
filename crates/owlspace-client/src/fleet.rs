@@ -1,8 +1,9 @@
 use owlspace_types::{
     HealthResponse, MachineCapabilitiesResponse,
     fleet::{
-        EnrollmentApproval, EnrollmentInspection, EnrollmentRedemption, Instructions,
-        MachineBindingSnapshot, MachineCredentialIssued, ProjectDirectories, ReportRuntimeState,
+        AgentConnectExchange, AgentCredentialIssued, EnrollmentApproval, EnrollmentInspection,
+        EnrollmentRedemption, Instructions, MachineBindingSnapshot, MachineCredentialIssued,
+        ProjectDirectories, ReportRuntimeState,
     },
 };
 use uuid::Uuid;
@@ -31,6 +32,21 @@ impl OwlSpaceClient {
 }
 
 impl MachineClient {
+    endpoint!(
+        exchange_agent_connect_code(
+            organization: Uuid,
+            workspace: Uuid,
+            agent: Uuid,
+            request: &AgentConnectExchange,
+        ) -> AgentCredentialIssued,
+        General,
+        json,
+        POST,
+        format!(
+            "/api/machine/organizations/{organization}/workspaces/{workspace}/agents/{agent}/connect-exchange"
+        ),
+        json(request)
+    );
     endpoint!(get_bindings() -> MachineBindingSnapshot, General, json, GET, "/api/machine/bindings");
     endpoint!(
         put_project_directories(request: &ProjectDirectories) -> (),

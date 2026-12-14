@@ -2,31 +2,23 @@ use clap::{Args, Subcommand};
 use owlspace_cli::{
     default_channel,
     state::{
-        CredentialIdentity, StateHome,
+        CredentialIdentity, Secret, StateHome,
         integrations::{AssetState, IntegrationExec, IntegrationReport, IntegrationSelection},
     },
 };
 use owlspace_client::{AgentCredential, ClientError};
-use serde_json::json;
+use owlspace_types::fleet::AgentConnectExchange;
+use serde_json::{Value, json};
 use uuid::Uuid;
 
-use crate::{Failure, Result, daemon_command, encode, read_secret, scope::Context};
+use crate::{Failure, Result, daemon_command, encode, one_time_code, read_secret, scope::Context};
 
 #[derive(Subcommand)]
 pub(super) enum Command {
     /// Probe local entry points without starting a harness session.
     Discover,
     /// Configure an existing Agent registration and provision its credential.
-    Connect {
-        #[command(flatten)]
-        selection: SelectionArgs,
-        /// Preview the live registration and managed paths without provisioning.
-        #[arg(long)]
-        dry_run: bool,
-        /// Exercise synthetic turns with the configured provider (may incur usage).
-        #[arg(long, conflicts_with = "dry_run")]
-        exercise_turn: bool,
-    },
+    Connect(ConnectArgs),
     /// Inspect cached evidence or explicitly exercise a local channel.
     Qualify {
         #[command(flatten)]
@@ -49,6 +41,24 @@ pub(super) enum Command {
         #[arg(long)]
         dry_run: bool,
     },
+}
+
+#[derive(Args)]
+pub(super) struct ConnectArgs {
+    #[command(flatten)]
+    selection: SelectionArgs,
+    /// Provision from a one-time Agent connection code.
+    #[arg(long, conflicts_with_all = ["token_stdin", "agent_secret_stdin", "agent_secret_env"])]
+    token: Option<String>,
+    /// Read the one-time Agent connection code from stdin.
+    #[arg(long, conflicts_with_all = ["agent_secret_stdin", "agent_secret_env"])]
+    token_stdin: bool,
+    /// Preview the live registration and managed paths without provisioning.
+    #[arg(long)]
+    dry_run: bool,
+    /// Exercise synthetic turns with the configured provider (may incur usage).
+    #[arg(long, conflicts_with = "dry_run")]
+    exercise_turn: bool,
 }
 
 #[derive(Args)]
@@ -130,13 +140,7 @@ pub(super) async fn run(context: &mut Context<'_>, command: Command) -> Result {
             }
             return Ok(evidence);
         }
-        Command::Connect {
-            selection,
-            dry_run,
-            exercise_turn,
-        } => {
-            return connect(context, selection, dry_run, exercise_turn).await;
-        }
+        Command::Connect(args) => return connect(context, args).await,
         command => command,
     };
     let write = matches!(
@@ -266,21 +270,68 @@ fn required_selection(args: SelectionArgs, channel: Option<&str>) -> Result<Inte
         })
 }
 
-async fn connect(
-    context: &mut Context<'_>,
-    args: SelectionArgs,
-    dry_run: bool,
-    exercise_turn: bool,
-) -> Result {
+fn available_harnesses(discovery: &Value) -> Vec<String> {
+    discovery["harnesses"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|harness| harness["installed"] == true && harness["custom"] == false)
+        .filter_map(|harness| harness["harness"].as_str().map(str::to_owned))
+        .collect()
+}
+
+async fn connect_selection(
+    context: &Context<'_>,
+    home: &StateHome,
+    mut args: SelectionArgs,
+) -> Result<IntegrationSelection> {
+    if args.harness.is_none() && args.exec_bin.is_none() && args.exec_arg.is_empty() {
+        let discovery = owlspace_cli::daemon::discover_harnesses(home).await?;
+        let available = available_harnesses(&discovery);
+        if available.is_empty() || (available.len() > 1 && !context.options.interactive()) {
+            let detected = if available.is_empty() {
+                "none".to_owned()
+            } else {
+                available.join(", ")
+            };
+            return Err(Failure::input(
+                "harness_required",
+                format!("Specify --harness. Detected harnesses: {detected}."),
+            ));
+        }
+        args.harness = Some(context.choose("harness", available, String::clone, true)?);
+    }
+    required_selection(args, context.options.channel.as_deref())
+}
+
+async fn connect(context: &mut Context<'_>, args: ConnectArgs) -> Result {
+    let ConnectArgs {
+        selection,
+        token,
+        token_stdin,
+        dry_run,
+        exercise_turn,
+    } = args;
+    let code = if token.is_some() || (token_stdin && !dry_run) {
+        Some(one_time_code(
+            token.as_deref(),
+            token_stdin,
+            context.options.interactive(),
+            "Agent connection code: ",
+            "owls_aconn_",
+        )?)
+    } else {
+        None
+    };
     if context.options.agent_secret_env.is_some() {
         return Err(Failure::input(
             "unsupported_secret_source",
             "Use the hidden prompt or --agent-secret-stdin to provision an Agent credential.",
         ));
     }
-    let selection = required_selection(args, context.options.channel.as_deref())?;
     let home = StateHome::discover_read_only()?;
-    let profile = context.profile(&home, !dry_run)?;
+    let selection = connect_selection(context, &home, selection).await?;
+    let profile = context.setup_profile(&home, !dry_run)?;
     let agent = agent_id(context)?;
     let binding = registered_binding(context, &profile, agent, !dry_run).await?;
     let workspace = binding.workspace_id;
@@ -314,30 +365,16 @@ async fn connect(
         "Connect registered Agent: {}",
         json!({"scope": context.scope, "plan": data})
     );
-    context.confirm("Provision this Agent credential and install its integration assets?")?;
-    let secret = read_secret(
-        context.options.agent_secret_stdin,
-        context.options.interactive(),
-        "Agent credential: ",
-    )?;
-    if !secret.expose().starts_with("owls_agent_") {
-        return Err(ClientError::CredentialScope.into());
+    if code.is_none() {
+        context.confirm("Provision this Agent credential and install its integration assets?")?;
     }
-    profile
-        .deployment()?
-        .workspace_agent(
-            profile.identity.organization_id,
-            workspace,
-            AgentCredential::new(secret.expose())?,
-        )
-        .agent_instructions(profile.identity.machine_id, agent)
-        .await?;
     if exercise_turn {
         let evidence =
             owlspace_cli::daemon::qualify_harness(&home, selection.clone(), true).await?;
         data["project_support"]["runtime_qualified"] = evidence["qualified_for_unattended"].clone();
         data["qualification"] = evidence;
     }
+    let secret = provision_secret(context, &profile, workspace, agent, code).await?;
     profile.credentials().put(
         CredentialIdentity::Agent {
             workspace_id: workspace,
@@ -350,6 +387,51 @@ async fn connect(
     data["skill_drifted"] = json!(report.skill_drifted);
     data["daemon_reload"] = json!(daemon_command::request_reload(&home, &profile.alias).await);
     report_result(&report, data, false)
+}
+
+async fn provision_secret(
+    context: &Context<'_>,
+    profile: &crate::scope::SelectedProfile,
+    workspace: Uuid,
+    agent: Uuid,
+    code: Option<Secret>,
+) -> Result<Secret> {
+    if let Some(code) = code {
+        let issued = profile
+            .machine()?
+            .exchange_agent_connect_code(
+                profile.identity.organization_id,
+                workspace,
+                agent,
+                &AgentConnectExchange {
+                    code: code.expose().into(),
+                },
+            )
+            .await?;
+        if issued.agent_id != agent || !issued.credential.starts_with("owls_agent_") {
+            return Err(ClientError::Protocol.into());
+        }
+        crate::secret_text(&issued.credential)
+    } else {
+        let secret = read_secret(
+            context.options.agent_secret_stdin,
+            context.options.interactive(),
+            "Agent credential: ",
+        )?;
+        if !secret.expose().starts_with("owls_agent_") {
+            return Err(ClientError::CredentialScope.into());
+        }
+        profile
+            .deployment()?
+            .workspace_agent(
+                profile.identity.organization_id,
+                workspace,
+                AgentCredential::new(secret.expose())?,
+            )
+            .agent_instructions(profile.identity.machine_id, agent)
+            .await?;
+        Ok(secret)
+    }
 }
 
 async fn registered_binding(
@@ -410,4 +492,19 @@ async fn registered_binding(
 pub(super) fn sync_all_profiles(home: &StateHome) -> Result {
     let health = home.sync_integrations()?;
     Ok(json!({"skill_drifted": health.skill_drifted, "warnings": health.warnings.len()}))
+}
+
+#[cfg(test)]
+mod connect_tests {
+    use super::*;
+
+    #[test]
+    fn automatic_selection_uses_only_installed_non_custom_harnesses() {
+        let discovery = json!({"harnesses":[
+            {"harness":"exec","installed":true,"custom":true},
+            {"harness":"codex","installed":false,"custom":false},
+            {"harness":"claude","installed":true,"custom":false},
+        ]});
+        assert_eq!(available_harnesses(&discovery), ["claude"]);
+    }
 }
