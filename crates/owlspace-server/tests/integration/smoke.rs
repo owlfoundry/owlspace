@@ -34,6 +34,8 @@ use uuid::Uuid;
 
 use common::postgres_empty;
 
+const PRODUCTION_LIMITS_MIGRATION_VERSION: i64 = 20_261_214_000_005;
+
 fn inline(url: &str) -> SecretSource {
     SecretSource::Inline(SecretValue::new(url.to_owned()))
 }
@@ -406,11 +408,12 @@ async fn history_exists(pool: &PgPool) -> bool {
 }
 
 async fn assert_baseline(pool: &PgPool) {
-    let versions: Vec<i64> =
+    let mut versions: Vec<i64> =
         sqlx::query_scalar("SELECT version FROM _sqlx_migrations WHERE success ORDER BY version")
             .fetch_all(pool)
             .await
             .unwrap();
+    assert_eq!(versions.pop(), Some(PRODUCTION_LIMITS_MIGRATION_VERSION));
     assert_eq!(
         versions,
         [
@@ -426,7 +429,6 @@ async fn assert_baseline(pool: &PgPool) {
             20_261_214_000_001,
             20_261_214_000_002,
             20_261_214_000_003,
-            20_261_214_000_004,
         ]
     );
     migrations::verify(pool).await.unwrap();
@@ -633,21 +635,22 @@ async fn core_identity_baseline_includes_remote_mcp_oauth_tables() {
 
 #[tokio::test]
 async fn production_limits_upgrade_existing_history() {
-    const VERSION: i64 = 20_261_214_000_004;
     let Some((_db, url, admin)) = postgres_empty().await else {
         return;
     };
     let previous = Migrator::with_migrations(
         CORE_MIGRATOR
             .iter()
-            .take_while(|m| m.version < VERSION)
+            .take_while(|m| m.version < PRODUCTION_LIMITS_MIGRATION_VERSION)
             .cloned()
             .collect::<Vec<_>>(),
     );
     previous.run(&admin).await.unwrap();
     assert!(matches!(
         migrations::verify(&admin).await,
-        Err(MigrationError::MissingVersion(VERSION))
+        Err(MigrationError::MissingVersion(
+            PRODUCTION_LIMITS_MIGRATION_VERSION
+        ))
     ));
     migrations::apply(&inline(&url)).await.unwrap();
     assert_baseline(&admin).await;
