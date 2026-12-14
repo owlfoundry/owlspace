@@ -10,16 +10,20 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use std::{
     io::BufReader,
     path::PathBuf,
-    process::{Child, ChildStdin, ChildStdout},
-    sync::{Mutex, OnceLock},
+    process::Child,
+    sync::{Mutex, OnceLock, mpsc},
+    thread,
+    time::Duration,
 };
 
 const ACL_POLICY: &str = r"
 $ErrorActionPreference = 'Stop'
 $identity = [System.Security.Principal.WindowsIdentity]::GetCurrent()
 $sid = $identity.User
-$tokenOwner = $identity.Owner
+$system = [System.Security.Principal.SecurityIdentifier]::new('S-1-5-18')
+$administrators = [System.Security.Principal.SecurityIdentifier]::new('S-1-5-32-544')
 $full = [System.Security.AccessControl.FileSystemRights]::FullControl
+[int]$fullMask = [int]$full
 $allow = [System.Security.AccessControl.AccessControlType]::Allow
 $inherit = [System.Security.AccessControl.InheritanceFlags]::ContainerInherit -bor [System.Security.AccessControl.InheritanceFlags]::ObjectInherit
 $propagation = [System.Security.AccessControl.PropagationFlags]::None
@@ -39,15 +43,34 @@ function Test-PrivateAcl($path, $mode) {
     }
     $acl = $item.GetAccessControl()
     $owner = $acl.GetOwner([System.Security.Principal.SecurityIdentifier])
-    if ($owner -ne $sid -and $owner -ne $tokenOwner) { return $false }
+    # Ordinary file creation may use the elevated token's Administrators default owner.
+    $defaultAdminOwner = $owner -eq $administrators -and $identity.Owner -eq $administrators
+    if ($owner -ne $sid -and -not $defaultAdminOwner) { return $false }
     $rules = @($acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]))
-    if ($rules.Count -ne 1) { return $false }
-    $rule = $rules[0]
-    if ($rule.IdentityReference -ne $sid -or $rule.AccessControlType -ne $allow -or $rule.FileSystemRights -ne $full) { return $false }
-    if ($mode -ne 'file') {
-        if (-not $acl.AreAccessRulesProtected -or $rule.InheritanceFlags -ne $inherit -or $rule.PropagationFlags -ne $propagation) { return $false }
+    if ($rules.Count -eq 0) { return $false }
+    $selfRights = 0
+    $directoryRights = 0
+    $fileRights = 0
+    foreach ($rule in $rules) {
+        if ($rule.AccessControlType -ne $allow) { return $false }
+        if ($rule.IdentityReference -eq $system) { continue }
+        if ($rule.IdentityReference -ne $sid) { return $false }
+        [int]$rights = [int]$rule.FileSystemRights
+        if (-not ($rule.PropagationFlags -band [System.Security.AccessControl.PropagationFlags]::InheritOnly)) {
+            $selfRights = $selfRights -bor $rights
+        }
+        if (-not ($rule.PropagationFlags -band [System.Security.AccessControl.PropagationFlags]::NoPropagateInherit)) {
+            if ($rule.InheritanceFlags -band [System.Security.AccessControl.InheritanceFlags]::ContainerInherit) {
+                $directoryRights = $directoryRights -bor $rights
+            }
+            if ($rule.InheritanceFlags -band [System.Security.AccessControl.InheritanceFlags]::ObjectInherit) {
+                $fileRights = $fileRights -bor $rights
+            }
+        }
     }
-    return $true
+    if (($selfRights -band $fullMask) -ne $fullMask) { return $false }
+    if ($mode -eq 'file') { return $true }
+    return ($acl.AreAccessRulesProtected -and ($directoryRights -band $fullMask) -eq $fullMask -and ($fileRights -band $fullMask) -eq $fullMask)
 }
 
 while ($null -ne ($line = [Console]::In.ReadLine())) {
@@ -109,7 +132,7 @@ impl Action {
     }
 }
 
-fn command(root: &Path) -> Command {
+fn command(root: &Path, policy: &str) -> Command {
     let mut command = Command::new(root.join(r"System32\WindowsPowerShell\v1.0\powershell.exe"));
     command
         .current_dir(root)
@@ -118,7 +141,7 @@ fn command(root: &Path) -> Command {
             "-NoProfile",
             "-NonInteractive",
             "-Command",
-            ACL_POLICY,
+            policy,
         ])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -143,35 +166,66 @@ fn exchange(input: &mut impl Write, output: &mut impl BufRead, request: &str) ->
 }
 
 #[cfg(windows)]
+const HELPER_TIMEOUT: Duration = Duration::from_secs(10);
+
+#[cfg(windows)]
+struct Request {
+    frame: String,
+    reply: mpsc::Sender<io::Result<bool>>,
+}
+
+#[cfg(windows)]
 struct Helper {
-    input: ChildStdin,
-    output: BufReader<ChildStdout>,
+    requests: mpsc::Sender<Request>,
     child: Child,
 }
 
 #[cfg(windows)]
 impl Helper {
-    fn spawn(root: &Path) -> io::Result<Self> {
-        let mut child = command(root).spawn()?;
-        let input = child.stdin.take().expect("piped ACL helper stdin");
-        let output = BufReader::new(child.stdout.take().expect("piped ACL helper stdout"));
-        Ok(Self {
-            input,
-            output,
-            child,
-        })
+    fn spawn(mut command: Command) -> io::Result<Self> {
+        let mut child = command.spawn()?;
+        let mut input = child.stdin.take().expect("piped ACL helper stdin");
+        let mut output = BufReader::new(child.stdout.take().expect("piped ACL helper stdout"));
+        let (requests, incoming) = mpsc::channel::<Request>();
+        let helper = Self { requests, child };
+        // Keep both blocking pipe operations off the thread holding the helper slot.
+        thread::Builder::new()
+            .name("owlspace-acl-io".into())
+            .spawn(move || {
+                for request in incoming {
+                    if request
+                        .reply
+                        .send(exchange(&mut input, &mut output, &request.frame))
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            })?;
+        Ok(helper)
     }
 
-    fn exchange(&mut self, request: &str) -> io::Result<bool> {
-        exchange(&mut self.input, &mut self.output, request)
+    fn exchange(&self, frame: String, deadline: Duration) -> io::Result<bool> {
+        let (reply, response) = mpsc::channel();
+        self.requests
+            .send(Request { frame, reply })
+            .map_err(|_| io::ErrorKind::BrokenPipe)?;
+        response
+            .recv_timeout(deadline)
+            .map_err(|error| match error {
+                mpsc::RecvTimeoutError::Timeout => io::ErrorKind::TimedOut,
+                mpsc::RecvTimeoutError::Disconnected => io::ErrorKind::BrokenPipe,
+            })?
     }
 }
 
 #[cfg(windows)]
 impl Drop for Helper {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        // Reap the terminated helper without joining the thread doing pipe I/O.
+        if self.child.kill().is_ok() {
+            let _ = self.child.wait();
+        }
     }
 }
 
@@ -184,7 +238,12 @@ fn system_root() -> super::StateResult<PathBuf> {
 }
 
 #[cfg(windows)]
-fn apply_with(helper: &mut Option<Helper>, path: &Path, action: Action) -> super::StateResult<()> {
+fn apply_with(
+    helper: &mut Option<Helper>,
+    path: &Path,
+    action: Action,
+    deadline: Duration,
+) -> super::StateResult<()> {
     use std::os::windows::ffi::OsStrExt as _;
 
     use super::StateError::PrivatePermissions;
@@ -193,12 +252,14 @@ fn apply_with(helper: &mut Option<Helper>, path: &Path, action: Action) -> super
     let path = std::path::absolute(path).map_err(|_| PrivatePermissions)?;
     let request = action.request(normalize_powershell_path(&path).encode_wide());
     if helper.is_none() {
-        *helper = Some(Helper::spawn(&system_root()?).map_err(|_| PrivatePermissions)?);
+        *helper = Some(
+            Helper::spawn(command(&system_root()?, ACL_POLICY)).map_err(|_| PrivatePermissions)?,
+        );
     }
     match helper
         .as_mut()
         .expect("initialized ACL helper")
-        .exchange(&request)
+        .exchange(request, deadline)
     {
         Ok(true) => Ok(()),
         Ok(false) => Err(PrivatePermissions),
@@ -215,7 +276,7 @@ fn apply(path: &Path, action: Action) -> super::StateResult<()> {
     static HELPER: OnceLock<Mutex<Option<Helper>>> = OnceLock::new();
     let slot = HELPER.get_or_init(|| Mutex::new(None));
     match slot.lock() {
-        Ok(mut helper) => apply_with(&mut helper, path, action),
+        Ok(mut helper) => apply_with(&mut helper, path, action, HELPER_TIMEOUT),
         Err(poisoned) => {
             let mut helper = poisoned.into_inner();
             *helper = None;
@@ -241,7 +302,7 @@ fn fixed_policy_checks_owner_and_inheritable_dacl_without_interpolating_path() {
     use std::ffi::OsStr;
 
     let root = Path::new(r"C:\Windows");
-    let command = command(root);
+    let command = command(root, ACL_POLICY);
     assert_eq!(command.get_current_dir(), Some(root));
     let args: Vec<_> = command.get_args().collect();
     assert_eq!(
@@ -258,9 +319,13 @@ fn fixed_policy_checks_owner_and_inheritable_dacl_without_interpolating_path() {
     assert_eq!(command.get_envs().count(), 0);
     assert!(ACL_POLICY.contains("SetAccessRuleProtection($true, $false)"));
     assert!(ACL_POLICY.contains("$item.Create($acl)"));
-    assert!(ACL_POLICY.contains("$acl.GetOwner("));
-    assert!(ACL_POLICY.contains("$rules.Count -ne 1"));
+    assert!(ACL_POLICY.contains("$acl.GetOwner([System.Security.Principal.SecurityIdentifier])"));
+    assert!(ACL_POLICY.contains(
+        "$acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])"
+    ));
     assert!(ACL_POLICY.contains("$rule.IdentityReference -ne $sid"));
+    assert!(ACL_POLICY.contains("[int]$rule.FileSystemRights"));
+    assert!(ACL_POLICY.contains("$selfRights -bor $rights"));
     assert!(ACL_POLICY.contains("ContainerInherit -bor"));
     assert_eq!(
         normalize_powershell_path(Path::new(r"\\?\C:\Users\runner\state")),
@@ -341,19 +406,67 @@ fn powershell_acl_creates_protected_directory_and_rejects_unowned_policy() {
 
 #[cfg(all(windows, test))]
 #[test]
+fn equivalent_split_user_rules_and_system_access_are_private() {
+    let scratch = tempfile::tempdir().unwrap();
+    let base = scratch.path().canonicalize().unwrap();
+    let root = system_root().unwrap();
+    let user_and_system =
+        "(A;;FA;;;${sid})(A;CIIO;FA;;;${sid})(A;OIIO;FA;;;${sid})(A;OICI;FA;;;SY)";
+    for (extra, accepted) in [("", true), ("(A;;FR;;;BU)", false)] {
+        let policy = ACL_POLICY.replace(
+            "        $item.Create($acl)",
+            &format!("        $acl.SetSecurityDescriptorSddlForm(\"O:${{sid}}D:P{user_and_system}{extra}\")\n        $item.Create($acl)"),
+        );
+        let path = base.join(if accepted { "private" } else { "shared" });
+        let mut helper = Some(Helper::spawn(command(&root, &policy)).unwrap());
+        assert_eq!(
+            apply_with(&mut helper, &path, Action::Create, HELPER_TIMEOUT).is_ok(),
+            accepted
+        );
+        assert_eq!(verify(&path, true).is_ok(), accepted);
+    }
+}
+
+#[cfg(all(windows, test))]
+#[test]
 fn dead_acl_helper_fails_closed_and_is_replaced_on_the_next_request() {
     let scratch = tempfile::tempdir().unwrap();
     let private = scratch.path().join("private");
     let mut helper = None;
-    apply_with(&mut helper, &private, Action::Create).unwrap();
+    apply_with(&mut helper, &private, Action::Create, HELPER_TIMEOUT).unwrap();
     let child = &mut helper.as_mut().unwrap().child;
     child.kill().unwrap();
     child.wait().unwrap();
     assert!(matches!(
-        apply_with(&mut helper, &private, Action::Directory),
+        apply_with(&mut helper, &private, Action::Directory, HELPER_TIMEOUT),
         Err(super::StateError::PrivatePermissions)
     ));
     assert!(helper.is_none());
-    apply_with(&mut helper, &private, Action::Directory).unwrap();
+    apply_with(&mut helper, &private, Action::Directory, HELPER_TIMEOUT).unwrap();
     scratch.close().unwrap();
+}
+
+#[cfg(all(windows, test))]
+#[test]
+fn hung_acl_helper_times_out_and_is_replaced_on_the_next_request() {
+    let scratch = tempfile::tempdir().unwrap();
+    let private = scratch.path().join("private");
+    let fixture = command(
+        &system_root().unwrap(),
+        "[void][Console]::In.ReadLine(); [void][Console]::In.ReadLine()",
+    );
+    let mut helper = Some(Helper::spawn(fixture).unwrap());
+    let started = std::time::Instant::now();
+    assert!(matches!(
+        apply_with(
+            &mut helper,
+            &private,
+            Action::Create,
+            Duration::from_millis(100)
+        ),
+        Err(super::StateError::PrivatePermissions)
+    ));
+    assert!(started.elapsed() < HELPER_TIMEOUT);
+    assert!(helper.is_none());
+    apply_with(&mut helper, &private, Action::Create, HELPER_TIMEOUT).unwrap();
 }

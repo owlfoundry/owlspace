@@ -257,7 +257,7 @@ impl TurnInput {
             );
         }
         format!(
-            "Handle this OwlSpace delivery. Use the scoped OwlSpace CLI for updates and never wait for interactive input. If the input is paginated, add --cursor to this exact command: {}\n{}\n\n{}",
+            "Handle this OwlSpace delivery. Use the scoped OwlSpace CLI for updates and never wait for interactive input. To read the full content of a compact Channel message reference, run this command. To read omitted messages, add --cursor with omitted_after_seq: {}\n{}\n\n{}",
             self.input_locator(),
             self.skill_access(),
             serde_json::to_string(self).expect("serializable turn input")

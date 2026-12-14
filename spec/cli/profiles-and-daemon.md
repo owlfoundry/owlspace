@@ -26,6 +26,12 @@ Use a per-user supervisor (launchd LaunchAgent, systemd user service, or Windows
 
 Use a Unix socket with mode `0600` on macOS/Linux or a named pipe with a user-only Windows ACL; open no network listener for service control. Negotiate IPC compatibility before control requests; reject unknown versions without applying mutations. Do not put bearer credentials, Card payloads, or transcripts in the control protocol. `start` confirms ready IPC; `stop` and `restart` follow [drain](installation-and-upgrades.md#drain-and-service-control). `reload` validates each changed profile before replacing its configuration, preserves unaffected carriers, and returns per-profile outcomes. Report failed reloads and which configuration remains active. The shell running the command is not the service's configuration authority.
 
+By default, a profile can run eight invocations at once, including up to four on a single runtime, and hold up to 16 outstanding receipts. The daemon shares 16 invocation slots across profiles.
+
+On Windows, private local state belongs to the current user or uses the elevated token's built-in Administrators default owner. Access rules grant rights only to the current user or SYSTEM, and private directories protect their inheritable rules. A stalled permission check fails after 10 seconds of helper I/O; the next check starts a fresh helper.
+
+The CLI client reads up to 16 MiB per JSON control-plane response. File payloads use a separate streaming path.
+
 ## Binding reconciliation
 
 Fetch the versioned Machine binding snapshot at startup, reload, reconnect, and after the first carrier becomes routable. The post-open read closes the gap before invalidations can arrive. Keep one outbound carrier per attached Workspace. Each daemon process uses a fresh `generation`; Core advances `connection_epoch` on admission. Discard older snapshots, apply current bindings and project mappings together, close removed carriers, and stop their admission. Publish the bounded project directory list when it changes; never send history contents.

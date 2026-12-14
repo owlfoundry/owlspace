@@ -26,7 +26,7 @@ Daemons check for updates roughly every six hours with jitter. `upgrade.mode` de
 
 `upgrade.source = "auto" | "cdn" | "github"` defaults to `"auto"`. Local configuration takes precedence: an explicit HTTPS `upgrade.base_url` selects a private or air-gapped mirror; otherwise `"cdn"` pins `https://dl.owlspace.app/cli/` and `"github"` pins GitHub Releases. In `"auto"`, if any configured profile targets the official Cloud origin `https://owlspace.app` or the binary was installed via `https://dl.owlspace.app`, use the CDN first and fall back to GitHub Releases only if the CDN is unreachable. Otherwise use GitHub Releases exclusively, without contacting `owlspace.app` or `dl.owlspace.app`.
 
-The source's HTTPS origin is the trust anchor. Never accept an arbitrary download URL advertised by a remote server. Fetch the [release manifest, `SHA256SUMS`, and target archive](../10-pwa-ui-operations-and-tech-stack.md#cli-release-and-cross-platform-ci) without sending deployment, profile, credential, or usage data.
+The source's HTTPS origin is the trust anchor. Never accept an arbitrary download URL advertised by a remote server. Fetch the [release manifest, `SHA256SUMS`, and target archive](../10-pwa-ui-operations-and-tech-stack.md#cli-release-and-cross-platform-ci) without sending deployment, profile, credential, or usage data. Each download has a five-minute deadline and a 60-second read-idle timeout. Release archives are limited to 128 MiB.
 
 Background `auto` applies only a strictly newer stable release on a standalone install running under the per-user service. The default install entry must be a regular file that matches the running executable. Symlinks and Windows reparse points do not establish standalone ownership.
 

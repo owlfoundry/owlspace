@@ -160,7 +160,8 @@ impl Endpoint {
             .no_proxy()
             .redirect(redirects)
             .connect_timeout(Duration::from_secs(8))
-            .timeout(Duration::from_secs(60))
+            .read_timeout(Duration::from_secs(60))
+            .timeout(Duration::from_secs(300))
             .build()
             .map_err(|_| Error::Request)
     }

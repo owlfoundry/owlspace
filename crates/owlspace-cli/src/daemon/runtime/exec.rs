@@ -45,6 +45,11 @@ impl Exec {
 }
 
 impl RuntimeAdapter for Exec {
+    fn turn_input_budget(&self) -> usize {
+        // Reserve space for the frame tag, invocation ID, and terminating newline.
+        MAX_INPUT - 128
+    }
+
     fn probe(&self) -> Option<String> {
         self.fingerprint(&executable(&self.0.executable)?).ok()
     }

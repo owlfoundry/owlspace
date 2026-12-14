@@ -33,10 +33,13 @@ pub(super) use native::RemoteMcp;
 pub(super) use pty::helper as pty_helper;
 pub(super) use registry::resolve;
 
-pub(super) const FIRST_ACTIVITY_TIMEOUT: Duration = Duration::from_secs(120);
+pub(super) const FIRST_ACTIVITY_TIMEOUT: Duration = Duration::from_secs(300);
 pub(super) const STEER_TIMEOUT: Duration = Duration::from_secs(15);
-const SETUP_TIMEOUT: Duration = Duration::from_secs(30);
-const RESUME_TIMEOUT: Duration = Duration::from_secs(120);
+pub(super) const NATIVE_TURN_BYTES: usize = 512 * 1024;
+// Native protocols wrap the serialized turn in a JSON string, escaping it again.
+const NATIVE_INPUT_FRAME_BYTES: usize = 2 * NATIVE_TURN_BYTES + 32 * 1024;
+const SETUP_TIMEOUT: Duration = Duration::from_secs(60);
+const RESUME_TIMEOUT: Duration = Duration::from_secs(300);
 
 fn setup_timeout(resuming: bool) -> Duration {
     if resuming {
@@ -156,6 +159,10 @@ pub(super) trait RuntimeAdapter: Send + Sync {
     fn start(&self, turn: PinnedTurn) -> io::Result<ActiveInvocation>;
     fn reconcile(&self, invocation: &InvocationRef, input_id: Uuid) -> SteerResult;
 
+    fn turn_input_budget(&self) -> usize {
+        NATIVE_TURN_BYTES
+    }
+
     fn allows_resume(&self) -> bool {
         true
     }
@@ -183,6 +190,10 @@ struct Qualified {
 impl RuntimeAdapter for Qualified {
     fn probe(&self) -> Option<String> {
         self.adapter.probe()
+    }
+
+    fn turn_input_budget(&self) -> usize {
+        self.adapter.turn_input_budget()
     }
 
     fn start(&self, turn: PinnedTurn) -> io::Result<ActiveInvocation> {

@@ -45,11 +45,8 @@ const STOP_WAIT: Duration = Duration::from_secs(20);
 const STOP_MARGIN: ::time::Duration = ::time::Duration::seconds(65);
 const CLEANUP_RESERVE: ::time::Duration = ::time::Duration::seconds(25);
 const _: () = assert!(CLEANUP_RESERVE.unsigned_abs().as_secs() > STOP_WAIT.as_secs());
-// A control may verify both claims, steer, stop, then reopen a session and wait for adoption.
-const CONTROL_WAIT: Duration = Duration::from_mins(7);
-const INPUT_BYTES: usize = 240 * 1024;
-// Leave room for the fences, local paths, and other TurnInput envelope fields.
-const INPUT_BODY_BYTES: usize = INPUT_BYTES - 2048;
+// Reserve five minutes each for reopening and first activity, plus control and cleanup time.
+const CONTROL_WAIT: Duration = Duration::from_mins(12);
 const CHANNEL_PAGES: usize = 8;
 
 struct InvocationTiming {
@@ -447,14 +444,15 @@ impl Job {
         let scope = pinning::scope(&self.plan.offer);
         let input_id = Uuid::new_v4();
         let resume = self.resume(scope);
-        let Some(input) = build_input(&authority, &self.plan, input).await else {
+        let budget = adapter.turn_input_budget();
+        let Some(input) = build_input(&authority, &self.plan, input, budget).await else {
             if authority.current() {
                 authority.complete(DeliveryOutcome::Failed).await;
             }
             return;
         };
         let mut turn = self.turn(&authority, input_id, resume, input);
-        if !fit_turn_input(&mut turn) {
+        if !fit_turn_input(&mut turn, budget) {
             if authority.current() {
                 authority.complete(DeliveryOutcome::Failed).await;
             }
@@ -624,7 +622,7 @@ impl Job {
         }
     }
 
-    async fn prepare_skills(&self, turn: &mut TurnInput) {
+    async fn prepare_skills(&self, turn: &mut TurnInput, budget: usize) {
         if turn.skill_catalog.is_empty() {
             return;
         }
@@ -658,10 +656,7 @@ impl Job {
             })
         })
         .await;
-        if !fit_turn_input(turn) {
-            // Local paths are optional when an unusually long state path exhausts the budget.
-            turn.skills = MaterializedSkills::default();
-        }
+        fit_turn_input(turn, budget);
     }
 
     fn fetch_fence(&self, turn: &TurnInput) -> crate::daemon::ipc::DeliveryInputFetched {
@@ -873,7 +868,8 @@ impl Job {
         if self.execution.is_none() || !authority.current() {
             return;
         }
-        self.prepare_skills(&mut turn).await;
+        self.prepare_skills(&mut turn, adapter.turn_input_budget())
+            .await;
         if !authority.current()
             || self
                 .context
@@ -1165,7 +1161,8 @@ impl Job {
     ) -> Steered {
         let stopped = StopEvidence::Quiescent;
         if !result.is_closed() {
-            self.prepare_skills(&mut turn).await;
+            self.prepare_skills(&mut turn, adapter.turn_input_budget())
+                .await;
         }
         if result.is_closed()
             || work.confirm_idle().await != AuthorityState::Held
@@ -1187,12 +1184,12 @@ impl Job {
         }
         turn.skill_delivery_id = Some(turn.delivery_id);
         work.stamp(&mut turn);
-        if !fit_turn_input(&mut turn) {
-            turn.skills = MaterializedSkills::default();
-            if !fit_turn_input(&mut turn) {
-                let _ = result.send(SteerResult::NotIncorporatedNoLateArrival);
-                return Steered::Stopped(stopped, TurnOutcome::Interrupted);
-            }
+        if !fit_turn_input(&mut turn, adapter.turn_input_budget())
+            || channel_needs_input_read(&turn.input)
+        {
+            // An incomplete Channel input has to be read under its attention claim.
+            let _ = result.send(SteerResult::NotIncorporatedNoLateArrival);
+            return Steered::Stopped(stopped, TurnOutcome::Interrupted);
         }
         let id = turn.input_id;
         let Some(invocation) = self.intent(work, work_input_id, id) else {
@@ -1377,6 +1374,7 @@ async fn build_input(
     authority: &Authority,
     plan: &AttemptPlan,
     mut input: DeliveryInput,
+    turn_budget: usize,
 ) -> Option<PreparedInput> {
     // The first page owns context. Keep it out of the budget for primary input
     // and Channel continuation, including when the catalog cannot fit inline.
@@ -1389,9 +1387,11 @@ async fn build_input(
                 && plan.offer.thread_epoch == Some(channel.thread_epoch) =>
         {
             let context = channel.context.take();
+            // Leave room for fences and the rest of the turn envelope.
+            let body_budget = turn_budget - 2048;
             let mut bytes = serde_json::to_vec(channel).ok()?.len();
             for _ in 1..CHANNEL_PAGES {
-                let Some(cursor) = channel.omitted_after_seq else {
+                let Some(cursor) = channel.omitted_after_seq.filter(|_| bytes < body_budget) else {
                     break;
                 };
                 let Ok(DeliveryInput::Channel(mut page)) = authority.input(Some(cursor)).await
@@ -1406,7 +1406,7 @@ async fn build_input(
                     return None;
                 }
                 bytes += serde_json::to_vec(&page.messages).ok()?.len();
-                if bytes > INPUT_BODY_BYTES {
+                if bytes > body_budget {
                     break;
                 }
                 channel.messages.append(&mut page.messages);
@@ -1472,14 +1472,83 @@ fn json_fits(input: &impl serde::Serialize, budget: usize) -> bool {
     serde_json::to_vec(input).is_ok_and(|bytes| bytes.len() <= budget)
 }
 
-fn fit_turn_input(turn: &mut TurnInput) -> bool {
+fn fit_turn_input(turn: &mut TurnInput, budget: usize) -> bool {
     for field in ["skills", "memory", "instructions"] {
-        if json_fits(turn, INPUT_BYTES) {
+        if json_fits(turn, budget) {
             return true;
         }
         drop_context_field(&mut turn.input, field);
     }
-    json_fits(turn, INPUT_BYTES)
+    if json_fits(turn, budget) {
+        return true;
+    }
+    if !turn.skills.is_empty() {
+        // Prefer primary input over optional local Skill paths.
+        turn.skills = MaterializedSkills::default();
+        if json_fits(turn, budget) {
+            return true;
+        }
+    }
+    turn.input["kind"] == "channel" && fit_channel_messages(turn, budget).is_some()
+}
+
+fn channel_needs_input_read(input: &Value) -> bool {
+    let reference = |message: &Value| message.is_object() && message.get("body").is_none();
+    input["kind"] == "channel"
+        && (input["omitted_after_seq"].is_i64()
+            || reference(&input["triggering_message"])
+            || input["messages"]
+                .as_array()
+                .is_some_and(|messages| messages.iter().any(reference)))
+}
+
+fn message_reference(message: &Value) -> Value {
+    json!({"id": message["id"], "seq": message["seq"]})
+}
+
+fn fit_channel_messages(turn: &mut TurnInput, budget: usize) -> Option<()> {
+    let mut messages = std::mem::take(turn.input["messages"].as_array_mut()?);
+    let original_len = messages.len();
+    let to = turn.input["to_seq"].as_i64()?;
+    // Reserve the cursor at its widest value for any prefix of the claimed range.
+    let cursor = turn
+        .input
+        .as_object_mut()?
+        .insert("omitted_after_seq".into(), json!(to));
+    let size = |value: &Value| serde_json::to_vec(value).ok().map(|bytes| bytes.len());
+    let first_bytes = messages.first().map_or(Some(0), size)?;
+    let mut bytes = serde_json::to_vec(turn).ok()?.len();
+    if bytes + first_bytes > budget && turn.input["triggering_message"].is_object() {
+        turn.input["triggering_message"] = message_reference(&turn.input["triggering_message"]);
+        bytes = serde_json::to_vec(turn).ok()?.len();
+    }
+    if bytes + first_bytes > budget
+        && let Some(first) = messages.first_mut()
+    {
+        *first = message_reference(first);
+    }
+    let mut retained = 0;
+    for message in &messages {
+        bytes += size(message)? + usize::from(retained > 0);
+        if bytes > budget {
+            break;
+        }
+        retained += 1;
+    }
+    if original_len > 0 && retained == 0 {
+        return None;
+    }
+    messages.truncate(retained);
+    if retained < original_len {
+        let after = messages.last()?["seq"].as_i64()?;
+        turn.input["omitted_after_seq"] = json!(after);
+    } else if let Some(cursor) = cursor {
+        turn.input["omitted_after_seq"] = cursor;
+    } else {
+        turn.input.as_object_mut()?.remove("omitted_after_seq");
+    }
+    turn.input["messages"] = Value::Array(messages);
+    json_fits(turn, budget).then_some(())
 }
 
 fn incremental(input: &Value) -> Value {
@@ -1493,6 +1562,7 @@ fn incremental(input: &Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::daemon::runtime::NATIVE_TURN_BYTES;
 
     fn input_for_test(input: PreparedInput) -> TurnInput {
         TurnInput {
@@ -1527,9 +1597,9 @@ mod tests {
                     }),
                     memory: None,
                     skills: Some(
-                        (0..100)
+                        (0..200)
                             .map(|index| DeliverySkillEntry {
-                                scope: if index == 99 {
+                                scope: if index == 199 {
                                     SkillScope::Personal
                                 } else {
                                     SkillScope::Workspace
@@ -1544,9 +1614,9 @@ mod tests {
             )
             .unwrap(),
         );
-        assert!(!json_fits(&turn, INPUT_BYTES));
-        assert!(fit_turn_input(&mut turn));
-        assert!(json_fits(&turn, INPUT_BYTES));
+        assert!(!json_fits(&turn, NATIVE_TURN_BYTES));
+        assert!(fit_turn_input(&mut turn, NATIVE_TURN_BYTES));
+        assert!(json_fits(&turn, NATIVE_TURN_BYTES));
         assert_eq!(turn.input["messages"][0]["content"], "message");
         assert_eq!(turn.input["omitted_after_seq"], 21);
         assert_eq!(
@@ -1554,8 +1624,46 @@ mod tests {
             "Keep this instruction"
         );
         assert!(turn.input["context"].get("skills").is_none());
-        assert_eq!(turn.skill_catalog.len(), 100);
+        assert_eq!(turn.skill_catalog.len(), 200);
         assert!(turn.has_personal_skills());
+    }
+
+    #[test]
+    fn oversized_first_channel_page_keeps_trigger_and_resumes_after_last_retained_message() {
+        let message =
+            |seq| json!({"id": Uuid::new_v4(), "seq": seq, "body": "x".repeat(180 * 1024)});
+        let trigger = message(18);
+        let payload = json!({
+            "kind": "channel", "from_seq": 16, "to_seq": 23,
+            "triggering_message": trigger, "messages": [message(17), trigger, message(20)],
+            "omitted_after_seq": 20, "context": { "instructions": { "workspace": "notes" } },
+        });
+        let mut turn = input_for_test(with_context(payload, None).unwrap());
+        assert!(fit_turn_input(&mut turn, NATIVE_TURN_BYTES));
+        assert_eq!(turn.input["triggering_message"], trigger);
+        assert_eq!(turn.input["messages"].as_array().unwrap().len(), 1);
+        assert_eq!(turn.input["messages"][0]["seq"], 17);
+        assert_eq!(turn.input["omitted_after_seq"], 17);
+        assert!(turn.input.get("context").is_none());
+    }
+
+    #[test]
+    fn oversized_channel_message_can_be_represented_by_its_reference() {
+        let message =
+            json!({"id": Uuid::new_v4(), "seq": 19, "body": "x".repeat(NATIVE_TURN_BYTES)});
+        let payload = json!({
+            "kind": "channel", "from_seq": 16, "to_seq": 19,
+            "triggering_message": message, "messages": [message],
+        });
+        let mut turn = input_for_test(with_context(payload, None).unwrap());
+        assert!(fit_turn_input(&mut turn, NATIVE_TURN_BYTES));
+        assert_eq!(
+            turn.input["triggering_message"],
+            message_reference(&message)
+        );
+        assert_eq!(turn.input["messages"][0], message_reference(&message));
+        assert!(turn.input.get("omitted_after_seq").is_none());
+        assert!(channel_needs_input_read(&turn.input));
     }
 
     #[tokio::test]

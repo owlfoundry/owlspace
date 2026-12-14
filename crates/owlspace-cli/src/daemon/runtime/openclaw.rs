@@ -593,7 +593,7 @@ mod tests {
             fetched,
         )
         .await;
-        assert_eq!(start.elapsed(), Duration::from_secs(120));
+        assert_eq!(start.elapsed(), super::super::FIRST_ACTIVITY_TIMEOUT);
         assert!(!terminal);
         assert!(
             matches!(outcome, TurnOutcome::Intervention { reason } if reason == "openclaw_one_shot_fetch_unconfirmed")

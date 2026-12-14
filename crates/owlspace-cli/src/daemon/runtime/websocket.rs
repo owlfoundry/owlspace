@@ -12,6 +12,7 @@ use tokio_tungstenite::{
 };
 
 use super::{
+    NATIVE_INPUT_FRAME_BYTES,
     native::invalid,
     stdio::{WRITE, encode},
 };
@@ -51,7 +52,7 @@ impl Ws {
     }
 
     pub(super) async fn send(&mut self, frame: &Value) -> io::Result<()> {
-        let mut message = encode(frame, MAX_MESSAGE)?;
+        let mut message = encode(frame, NATIVE_INPUT_FRAME_BYTES)?;
         message.pop();
         let text = String::from_utf8(message).map_err(|_| invalid())?;
         time::timeout(WRITE, self.0.send(Message::text(text)))
