@@ -92,7 +92,7 @@ pub enum AuthError {
     NotFound,
     #[error("invalid authentication request")]
     Invalid,
-    #[error("invalid OwlAuth sign-in option")]
+    #[error("invalid input")]
     InvalidInput,
     #[error("invalid cursor")]
     InvalidCursor,

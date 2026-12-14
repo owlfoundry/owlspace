@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { enrollMachineCommand } from "../../api/runtime-commands";
+import { useState, type ReactNode } from "react";
 import { api, required } from "../../api/session";
 import { workspaceCapabilities } from "../../api/capabilities";
 import {
@@ -10,13 +11,73 @@ import {
   ErrorState,
   Field,
   Option,
+  SegmentedControl,
 } from "../../components/ui";
 import { useAction } from "../../components/ui/action";
 import { OperationForm } from "../../components/ui/Operations";
 import { useLocale } from "../../i18n/provider";
 import type { WorkspaceProps } from "../Workspace";
+import { AddCloudMachine } from "./AddConnection";
 
-export function AddMachine({
+type AddMachineProps = WorkspaceProps & {
+  close: () => void;
+  refresh: () => Promise<unknown>;
+  machines: readonly { id: string; name: string; attached: boolean }[];
+  addAgent?: (_id: string) => void;
+  reviewAttachment?: (_id: string) => void;
+};
+
+type SetupState = { close: () => void; pending: boolean; issued: boolean };
+
+export function AddMachine(
+  props: AddMachineProps & { initial: "local" | "cloud" },
+) {
+  const { t } = useLocale();
+  const { organizationWrite, machineEnroll } = workspaceCapabilities(
+    props.org,
+    props.workspace,
+  );
+  const [source, setSource] = useState(props.initial);
+  const kind = organizationWrite ? source : "local";
+  const [cloudLocked, setCloudLocked] = useState(false);
+  const render = (content: ReactNode, state: SetupState) => (
+    <Dialog
+      title={t("runtime.addMachine")}
+      open
+      close={state.close}
+      dismissible={!state.pending}
+      kind="machine-setup"
+    >
+      {organizationWrite && machineEnroll && !state.issued && (
+        <SegmentedControl
+          label={t("runtime.machineType")}
+          value={kind}
+          disabled={state.pending}
+          onChange={setSource}
+          options={[
+            { value: "local", label: t("runtime.local") },
+            { value: "cloud", label: t("runtime.cloudMachine") },
+          ]}
+        />
+      )}
+      {content}
+    </Dialog>
+  );
+  return kind === "cloud" ? (
+    render(
+      <AddCloudMachine
+        {...props}
+        changed={() => void props.refresh()}
+        onLock={setCloudLocked}
+      />,
+      { close: props.close, pending: cloudLocked, issued: false },
+    )
+  ) : (
+    <AddLocalMachine {...props} render={render} />
+  );
+}
+
+function AddLocalMachine({
   org,
   workspace,
   close,
@@ -24,12 +85,9 @@ export function AddMachine({
   machines,
   addAgent,
   reviewAttachment,
-}: WorkspaceProps & {
-  close: () => void;
-  refresh: () => Promise<unknown>;
-  machines: readonly { id: string; name: string; attached: boolean }[];
-  addAgent?: (_id: string) => void;
-  reviewAttachment?: (_id: string) => void;
+  render,
+}: AddMachineProps & {
+  render: (_content: ReactNode, _state: SetupState) => ReactNode;
 }) {
   const { t } = useLocale();
   const { workspaceWrite } = workspaceCapabilities(org, workspace);
@@ -45,22 +103,15 @@ export function AddMachine({
     if (token) leave(close);
     else close();
   };
-  return (
-    <Dialog
-      title={t("runtime.addMachine")}
-      open
-      close={requestClose}
-      dismissible={!pending && !update.pending}
-      kind="machine-setup"
-    >
+  return render(
+    <>
       {token ? (
         <div className="stack">
           <p>{t("fleet.runOnTargetMachine")}</p>
           <CodeBlock
-            code={`owlspace enroll ${location.origin} --profile default`}
+            code={enrollMachineCommand(location.origin, token)}
+            singleLine
           />
-          <p>{t("fleet.pasteTheTokenIntoTheHiddenPrompt")}</p>
-          <CodeBlock code={token} />
           {refreshed && (
             <>
               <p className="muted" role="status">
@@ -167,7 +218,7 @@ export function AddMachine({
               <p>{t("fleet.runOnTargetMachine")}</p>
               {workspaceWrite && (
                 <label className="row scope-choice">
-                  <Checkbox name="attach" disabled={locked} />
+                  <Checkbox name="attach" disabled={locked} defaultChecked />
                   {t("fleet.attachOnEnroll", { workspace: workspace.name })}
                 </label>
               )}
@@ -175,6 +226,11 @@ export function AddMachine({
           )}
         </OperationForm>
       )}
-    </Dialog>
+    </>,
+    {
+      close: requestClose,
+      pending: pending || update.pending,
+      issued: !!token,
+    },
   );
 }

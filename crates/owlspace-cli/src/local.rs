@@ -15,7 +15,7 @@ use serde_json::json;
 use uuid::Uuid;
 
 use crate::{
-    Failure, Result, daemon_command, encode, read_secret,
+    Failure, Result, daemon_command, encode, one_time_code,
     scope::{Authority, Context, with_workspace},
 };
 
@@ -47,6 +47,9 @@ pub(super) struct Enroll {
     credential_store: StoreMode,
     #[arg(long)]
     machine_name: Option<String>,
+    /// Supply a one-time enrollment code.
+    #[arg(long, conflicts_with_all = ["token_stdin", "recover_local", "discard_pending"])]
+    token: Option<String>,
     /// Read the one-time enrollment code from stdin.
     #[arg(long)]
     token_stdin: bool,
@@ -66,6 +69,9 @@ pub(super) enum Auth {
     Exchange {
         #[arg(long, value_enum, default_value = "auto")]
         credential_store: StoreMode,
+        /// Supply a one-time PAT exchange code.
+        #[arg(long, conflicts_with = "code_stdin")]
+        code: Option<String>,
         /// Read the one-time exchange code from stdin.
         #[arg(long)]
         code_stdin: bool,
@@ -157,7 +163,7 @@ pub(super) async fn enroll(context: &mut Context<'_>, args: Enroll) -> Result {
         .options
         .profile
         .clone()
-        .ok_or_else(|| Failure::input("profile_required", "Enrollment requires --profile."))?;
+        .unwrap_or_else(|| "default".parse().expect("valid built-in profile alias"));
     let origin = deployment_origin(&args.origin)?;
     context.scope.profile = Some(alias.to_string());
     context.scope.origin = Some(origin.to_string());
@@ -189,7 +195,8 @@ pub(super) async fn enroll(context: &mut Context<'_>, args: Enroll) -> Result {
         None
     };
     let file_consent = pending.is_none() && consent_to_file(context, args.credential_store)?;
-    let code = read_secret(
+    let code = one_time_code(
+        args.token.as_deref(),
         args.token_stdin,
         context.options.interactive(),
         if pending.is_some() {
@@ -197,6 +204,7 @@ pub(super) async fn enroll(context: &mut Context<'_>, args: Enroll) -> Result {
         } else {
             "Enrollment code: "
         },
+        "owls_enroll_",
     )?;
     let home = StateHome::discover()?;
     let options = EnrollmentOptions {
@@ -239,11 +247,12 @@ async fn activation(
 pub(super) async fn auth(context: &mut Context<'_>, command: Auth) -> Result {
     let Auth::Exchange {
         credential_store,
+        code,
         code_stdin,
         allow_loopback_http,
     } = command;
     let home = StateHome::discover_read_only()?;
-    let profile = context.profile(&home, true)?;
+    let profile = context.setup_profile(&home, true)?;
     let deployment = profile.deployment()?;
     if deployment.base_url().scheme() != "https" && !allow_loopback_http {
         return Err(Failure::input(
@@ -252,10 +261,12 @@ pub(super) async fn auth(context: &mut Context<'_>, command: Auth) -> Result {
         ));
     }
     let file_consent = consent_to_file(context, credential_store)?;
-    let code = read_secret(
+    let code = one_time_code(
+        code.as_deref(),
         code_stdin,
         context.options.interactive(),
         "PAT exchange code: ",
+        "owls_setup_",
     )?;
     context.announce("Exchange PAT code");
     let backend = profile

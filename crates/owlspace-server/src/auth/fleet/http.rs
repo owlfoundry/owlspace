@@ -6,9 +6,9 @@ use axum::{
     routing::{delete, get, post, put},
 };
 use owlspace_types::fleet::{
-    AgentRegistration, AgentRegistrationRequest, DefaultAgentSelection, DefaultProjectSelection,
-    EnrollmentInspection, EnrollmentRedemption, EnrollmentRequest, Instructions,
-    ProjectDirectories, ProjectMapping, ReportRuntimeState, SetAgentRuntimeConfig,
+    AgentConnectExchange, AgentRegistration, AgentRegistrationRequest, DefaultAgentSelection,
+    DefaultProjectSelection, EnrollmentInspection, EnrollmentRedemption, EnrollmentRequest,
+    Instructions, ProjectDirectories, ProjectMapping, ReportRuntimeState, SetAgentRuntimeConfig,
     WorkspaceProjectName,
 };
 use serde::Deserialize;
@@ -82,6 +82,11 @@ impl AuthService {
             .route("/", get(get_binding).put(attach).delete(detach))
             .route("/default-agent", put(set_default_agent))
             .route("/agents", get(list_agents).post(register_agent))
+            .route("/agents/connect-code", post(issue_agent_connect_code))
+            .route(
+                "/agents/{agent}/connect-code",
+                post(replace_agent_connect_code),
+            )
             .route("/agents/{agent}", get(get_agent).delete(remove_agent))
             .route(
                 "/agents/{agent}/credential",
@@ -159,6 +164,8 @@ impl AuthService {
             .route("/api/machine/enrollments/inspect", post(inspect_enrollment))
             .route("/api/machine/enrollments/redeem", post(redeem_enrollment))
             .route("/api/machine/bindings", get(bindings))
+            .route("/api/machine/organizations/{org}/workspaces/{workspace}/agents/{agent}/connect-exchange",
+                post(exchange_agent_connect_code))
             .route(
                 "/api/machine/runtime-state",
                 put(report_runtime_state).layer(DefaultBodyLimit::max(2 * 1024 * 1024)),
@@ -369,6 +376,67 @@ async fn register_agent(
         .issue_agent(&session, path.scope(), path.machine, input)
         .await?;
     Ok(response((StatusCode::CREATED, Json(issued)), Some(wake)))
+}
+
+async fn issue_agent_connect_code(
+    State(service): State<AuthService>,
+    BrowserMutation(session): BrowserMutation,
+    Path(path): Path<Binding>,
+    Json(input): Json<AgentRegistrationRequest>,
+) -> Result<Response> {
+    let session = service.verify_provider_session(session).await?;
+    let (code, wake) = service
+        .issue_agent_connect_code(&session, path.scope(), path.machine, input)
+        .await?;
+    Ok(response(
+        (
+            StatusCode::CREATED,
+            [(header::CACHE_CONTROL, "no-store")],
+            Json(code),
+        ),
+        Some(wake),
+    ))
+}
+
+async fn replace_agent_connect_code(
+    State(service): State<AuthService>,
+    BrowserMutation(session): BrowserMutation,
+    Path((org, workspace, machine, agent)): Path<(Uuid, Uuid, Uuid, Uuid)>,
+) -> Result<impl IntoResponse> {
+    let path = Binding {
+        org,
+        workspace,
+        machine,
+    };
+    let session = service.verify_provider_session(session).await?;
+    let code = service
+        .replace_agent_connect_code(&session, path.scope(), path.machine(), agent)
+        .await?;
+    Ok((
+        StatusCode::CREATED,
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(code),
+    ))
+}
+
+async fn exchange_agent_connect_code(
+    State(service): State<AuthService>,
+    Source(source): Source,
+    Path((org, workspace_id, agent)): Path<(Uuid, Uuid, Uuid)>,
+    headers: HeaderMap,
+    Json(input): Json<AgentConnectExchange>,
+) -> Result<impl IntoResponse> {
+    service
+        .limiter
+        .check("agent.connect.exchange", source, 30)?;
+    let scope = WorkspaceScope {
+        organization_id: org,
+        workspace_id,
+    };
+    let issued = service
+        .exchange_agent_connect_code(scope, agent, bearer(&headers)?, &input.code)
+        .await?;
+    Ok(([(header::CACHE_CONTROL, "no-store")], Json(issued)))
 }
 
 async fn replace_agent(

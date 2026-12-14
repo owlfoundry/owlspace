@@ -245,6 +245,8 @@ impl From<StateError> for Failure {
             E::ProfileLedgerUnreadable => Self::new(3, "profile_ledger_unreadable", message)
                 .with_next("Restore access to a valid recovery ledger before retrying profile removal.") ,
             E::EnrollmentMismatch | E::InvalidAlias | E::ProjectSelection => Self::input("invalid_input", message),
+            E::AliasCollision => Self::new(1, "profile_alias_collision", message)
+                .with_next("Use --profile to choose a different profile name."),
             E::ProfileMissing => Self::input("profile_missing", message),
             E::FileConsentRequired => Self::input("file_consent_required", message)
                 .with_next("Use --credential-store file to explicitly allow a user-only credential file."),
@@ -323,6 +325,37 @@ fn read_secret(stdin: bool, interactive: bool, prompt: &str) -> Result<Secret> {
         ));
     };
     secret_text(&text)
+}
+
+fn one_time_code(
+    value: Option<&str>,
+    stdin: bool,
+    interactive: bool,
+    prompt: &str,
+    prefix: &str,
+) -> Result<Secret> {
+    let code = match value {
+        Some(value) => secret_text(value)?,
+        None => read_secret(stdin, interactive, prompt)?,
+    };
+    let valid = |prefix| {
+        code.expose()
+            .strip_prefix(prefix)
+            .is_some_and(|suffix| !suffix.is_empty())
+    };
+    if valid(prefix) {
+        return Ok(code);
+    }
+    if prefix == "owls_aconn_" && code.expose().starts_with("owls_agent_") {
+        return Err(Failure::input(
+            "invalid_connect_code",
+            "--token accepts a one-time Agent connection code. Use a hidden prompt or --agent-secret-stdin for an existing Agent credential.",
+        ));
+    }
+    Err(Failure::input(
+        "invalid_setup_code",
+        "Supply a valid one-time code for this command.",
+    ))
 }
 
 fn secret_text(value: &str) -> Result<Secret> {
@@ -452,4 +485,83 @@ fn command_tree_is_valid() {
     use clap::CommandFactory;
 
     Cli::command().debug_assert();
+}
+
+#[cfg(test)]
+mod one_line_tests {
+    use super::*;
+
+    #[test]
+    fn accepts_one_time_flags_and_rejects_conflicting_secret_sources() {
+        for args in [
+            &[
+                "owlspace",
+                "enroll",
+                "https://example.test",
+                "--token",
+                "owls_enroll_test",
+            ][..],
+            &[
+                "owlspace",
+                "enroll",
+                "https://example.test",
+                "--recover-enrollment",
+                "--token",
+                "owls_enroll_test",
+            ],
+            &["owlspace", "auth", "exchange", "--code", "owls_setup_test"],
+        ] {
+            assert!(Cli::try_parse_from(args).is_ok());
+        }
+        for args in [
+            &[
+                "owlspace",
+                "enroll",
+                "https://example.test",
+                "--token",
+                "owls_enroll_test",
+                "--recover-local",
+            ][..],
+            &[
+                "owlspace",
+                "auth",
+                "exchange",
+                "--code",
+                "owls_setup_test",
+                "--code-stdin",
+            ],
+            &[
+                "owlspace",
+                "integrate",
+                "connect",
+                "--token",
+                "owls_aconn_test",
+                "--agent-secret-env",
+                "AGENT",
+            ],
+            &[
+                "owlspace",
+                "integrate",
+                "connect",
+                "--token-stdin",
+                "--agent-secret-stdin",
+            ],
+        ] {
+            assert_eq!(
+                Cli::try_parse_from(args).err().unwrap().kind(),
+                ErrorKind::ArgumentConflict
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_long_lived_credential_in_connect_token_without_echo() {
+        let leaked = "owls_agent_private_example";
+        let error = one_time_code(Some(leaked), false, false, "", "owls_aconn_")
+            .err()
+            .unwrap();
+        assert_eq!(error.reason, "invalid_connect_code");
+        assert!(!error.message.contains(leaked));
+        assert!(error.message.contains("--agent-secret-stdin"));
+    }
 }

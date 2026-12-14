@@ -254,6 +254,15 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+.code-block[data-single-line] {
+  flex-wrap: nowrap;
+}
+.code-block[data-single-line] pre {
+  flex-basis: 0;
+  overflow-x: auto;
+  overflow-wrap: normal;
+  white-space: pre;
+}
 .code-block .button {
   min-block-size: 30px;
   font-size: 12px;

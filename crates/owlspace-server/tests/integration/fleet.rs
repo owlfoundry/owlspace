@@ -1,3 +1,4 @@
+mod connect_codes;
 pub(super) mod gateway;
 
 use crate::common::{self, auth as browser};

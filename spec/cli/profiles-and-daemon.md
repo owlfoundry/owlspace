@@ -12,7 +12,9 @@ Machine credentials and state do not cross profiles. A bad profile or unavailabl
 
 ## Enrollment and repair
 
-1. Inspect the [one-time Machine enrollment code](../09-http-ws-cli-and-mcp-contracts.md#machine-enrollment-and-agent-registration) without consuming it. Verify the Organization, available profile alias, and credential-store writability. Generate and retain the intended Machine ID. Accept the code by hidden prompt or stdin.
+`owlspace enroll <origin> --token <code>` uses the `default` profile unless `--profile` overrides it. An existing profile is a conflict. Supply the one-time code as an argument, via `--token-stdin`, or at the hidden prompt. `--recover-enrollment` accepts a replacement code via the same inputs; local journal recovery and discard take no code.
+
+1. Inspect the [one-time Machine enrollment code](../09-http-ws-cli-and-mcp-contracts.md#machine-enrollment-and-agent-registration) without consuming it. Verify the Organization, available profile alias, and credential-store writability. Generate and retain the intended Machine ID.
 2. Redeem using that Organization and Machine ID. Store the issued long-lived credential and profile, then reload the daemon. If reload fails, report that activation remains pending.
 3. If redemption may have succeeded but the credential is missing, inspect the Machine registration by its ID. Revoke a committed unusable registration or credential and request a fresh code. If the credential reached the store, finish saving the profile instead of redeeming again.
 

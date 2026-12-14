@@ -62,11 +62,9 @@ struct Machine {
 struct MachineRow {
     owner_account_id: Uuid,
     kind: String,
-    name: String,
     installation_id: Uuid,
     credential_active: bool,
     credential_version: i64,
-    observed_runtime_capabilities: Option<Json<ObservedMachineRuntimeCapabilities>>,
 }
 
 impl MachineKindExt for MachineKind {
@@ -111,7 +109,7 @@ async fn lock_machine(db: &mut PgConnection, machine: Machine) -> Result<Machine
 
 async fn load_machine(db: &mut PgConnection, machine: Machine, lock: bool) -> Result<MachineRow> {
     macro_rules! lookup {
-        ($locking:literal) => { concat!("SELECT m.owner_account_id, m.kind, m.name, m.installation_id, m.credential_version, m.observed_runtime_capabilities,
+        ($locking:literal) => { concat!("SELECT m.owner_account_id, m.kind, m.installation_id, m.credential_version,
             EXISTS (SELECT 1 FROM machine_credentials c
                WHERE (c.organization_id, c.machine_id, c.credential_version) = (m.organization_id, m.id, m.credential_version)
                  AND c.revoked_at IS NULL) AS credential_active
@@ -136,6 +134,7 @@ struct MachineRegistrationRow {
     name: String,
     kind: String,
     credential_active: bool,
+    workspace_ids: Vec<Uuid>,
     observed_runtime_capabilities: Option<Json<ObservedMachineRuntimeCapabilities>>,
 }
 
@@ -143,19 +142,28 @@ async fn machine_registrations(
     db: &mut PgConnection,
     org: Uuid,
     caller: HumanCaller,
-    only_owned: bool,
+    org_admin: bool,
     workspace: Option<Uuid>,
+    machine_id: Option<Uuid>,
 ) -> Result<Vec<MachineRegistration>> {
     let rows: Vec<MachineRegistrationRow> = sqlx::query_as("SELECT m.id, m.owner_account_id, m.name, m.kind,
         EXISTS (SELECT 1 FROM machine_credentials c
             WHERE (c.organization_id, c.machine_id, c.credential_version) = (m.organization_id, m.id, m.credential_version)
-              AND c.revoked_at IS NULL) AS credential_active, m.observed_runtime_capabilities
+              AND c.revoked_at IS NULL) AS credential_active, m.observed_runtime_capabilities,
+        ARRAY(SELECT b.workspace_id FROM workspace_machines b JOIN workspaces w
+          ON (w.organization_id, w.id) = (b.organization_id, b.workspace_id)
+          WHERE (b.organization_id, b.machine_id) = (m.organization_id, m.id)
+            AND b.detached_at IS NULL AND w.status <> 'deleted'
+            AND ($4 OR EXISTS (SELECT 1 FROM members member WHERE
+              (member.organization_id, member.workspace_id, member.account_id) = (b.organization_id, b.workspace_id, $2)
+              AND member.active)) ORDER BY b.workspace_id) AS workspace_ids
         FROM machines m WHERE m.organization_id = $1
-          AND ($2::uuid IS NULL OR m.owner_account_id = $2)
+          AND ($3::uuid IS NOT NULL OR $4 OR m.owner_account_id = $2)
+          AND ($5::uuid IS NULL OR m.id = $5)
           AND ($3::uuid IS NULL OR EXISTS (SELECT 1 FROM workspace_machines b
               WHERE (b.organization_id, b.workspace_id, b.machine_id) = (m.organization_id, $3, m.id)
                 AND b.detached_at IS NULL)) ORDER BY m.name, m.id")
-        .bind(org).bind(only_owned.then_some(caller.account_id)).bind(workspace).fetch_all(db).await?;
+        .bind(org).bind(caller.account_id).bind(workspace).bind(org_admin).bind(machine_id).fetch_all(db).await?;
     rows.into_iter()
         .map(|row| {
             Ok(MachineRegistration {
@@ -165,6 +173,7 @@ async fn machine_registrations(
                 kind: MachineKind::from_text(&row.kind)?,
                 owned_by_me: row.owner_account_id == caller.account_id,
                 credential_active: row.credential_active,
+                workspace_ids: row.workspace_ids,
                 observed_runtime_capabilities: row
                     .observed_runtime_capabilities
                     .map(|value| value.0),

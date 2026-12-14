@@ -6,6 +6,49 @@ use uuid::Uuid;
 
 use super::{Result, WorkspaceScope};
 
+pub(crate) async fn attach_binding(
+    db: &mut PgConnection,
+    scope: WorkspaceScope,
+    id: Uuid,
+) -> Result<bool> {
+    let changed = sqlx::query("INSERT INTO workspace_machines (organization_id, workspace_id, machine_id) VALUES ($1, $2, $3)
+        ON CONFLICT (organization_id, workspace_id, machine_id) DO UPDATE SET detached_at = NULL, instructions = ''
+        WHERE workspace_machines.detached_at IS NOT NULL")
+        .bind(scope.organization_id).bind(scope.workspace_id).bind(id).execute(&mut *db).await?.rows_affected() != 0;
+    if changed {
+        // An automatic grant follows the live Workspace policy. Admins can remove it or replace it
+        // with an explicit grant that survives a change to `read` or `none`.
+        sqlx::query("INSERT INTO group_machines (organization_id, workspace_id, group_id, machine_id, automatic)
+            SELECT organization_id, workspace_id, id, $3, true FROM groups
+            WHERE (organization_id, workspace_id) = ($1, $2) AND name = 'default'")
+            .bind(scope.organization_id).bind(scope.workspace_id).bind(id).execute(db).await?;
+    }
+    Ok(changed)
+}
+
+// Cloud Machines are carrierless. The connection’s disconnected_at is their retirement fence.
+// Creation holds the Organization lock; disconnect and scope changes use the same fence.
+pub(super) async fn inherit_cloud_machines(
+    db: &mut PgConnection,
+    scope: WorkspaceScope,
+) -> Result<()> {
+    let machines: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT m.id FROM machines m JOIN cloud_service_connections c
+        ON (c.organization_id, c.machine_id) = (m.organization_id, m.id)
+        WHERE m.organization_id = $1 AND c.disconnected_at IS NULL
+          AND c.workspace_scope = 'all_workspaces' ORDER BY m.id FOR UPDATE OF m",
+    )
+    .bind(scope.organization_id)
+    .fetch_all(&mut *db)
+    .await?;
+    for machine in machines {
+        if attach_binding(db, scope, machine).await? {
+            bump_machine_bindings(db, scope.organization_id, machine).await?;
+        }
+    }
+    Ok(())
+}
+
 // Lock Machine peers in UUID order. The caller already owns the Workspace lock.
 pub(crate) async fn bump_workspace_bindings(
     db: &mut PgConnection,

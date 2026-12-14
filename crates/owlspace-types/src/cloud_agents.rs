@@ -24,6 +24,24 @@ impl CloudProviderKind {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CloudWorkspaceScope {
+    AllWorkspaces,
+    #[default]
+    SelectedWorkspaces,
+}
+
+impl CloudWorkspaceScope {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::AllWorkspaces => "all_workspaces",
+            Self::SelectedWorkspaces => "selected_workspaces",
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CloudConnectionCreate {
@@ -38,11 +56,14 @@ pub struct CloudConnectionCreate {
     #[serde(default)]
     #[schema(max_items = 1024)]
     pub workspace_ids: Vec<Uuid>,
+    #[serde(default)]
+    pub workspace_scope: CloudWorkspaceScope,
 }
 
 #[derive(Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CloudConnectionUpdate {
+    pub workspace_scope: Option<CloudWorkspaceScope>,
     #[schema(min_length = 1, max_length = 128)]
     pub name: Option<String>,
     pub base_url: Option<String>,
@@ -69,6 +90,8 @@ fn nullable_patch<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Option<Strin
 
 #[derive(Serialize, Deserialize, ToSchema)]
 pub struct CloudConnection {
+    pub workspace_scope: CloudWorkspaceScope,
+    pub workspace_ids: Vec<Uuid>,
     pub machine_id: Uuid,
     pub owner_account_id: Uuid,
     pub provider_kind: CloudProviderKind,

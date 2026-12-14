@@ -1,24 +1,26 @@
 use owlspace_types::fleet::{
-    AgentCredentialIssued, AgentPermission, AgentRegistrationRequest, DeliveryPurpose, MachineKind,
+    AgentConnectCodeIssued, AgentCredentialIssued, AgentPermission, AgentRegistrationRequest,
+    DeliveryPurpose, MachineKind,
 };
 use sqlx::{PgConnection, Postgres, Transaction};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
 use super::{
-    FleetEffects, Machine, MachineKindExt, attached, bump_bindings, check_text, denied,
-    load_machine, lock_machine,
+    FleetEffects, MACHINE_PREFIX, Machine, MachineKindExt, attached, bump_bindings, check_text,
+    denied, load_machine, load_machine_credential, lock_machine, mask_denial,
 };
 use crate::{
-    auth::{AuthError, AuthService, Result, Secret, VerifiedSession, matches_digest},
+    auth::{AuthError, AuthService, Result, Secret, VerifiedSession, hash, matches_digest},
     authority::{
-        DispatchAction, FleetAddition, HumanCaller, InviteScope, OrgRole, WorkspaceAction,
-        WorkspaceScope, lock_accounts, lock_workspace,
+        AuthorizedHuman, DispatchAction, FleetAddition, HumanCaller, InviteScope, OrgRole,
+        WorkspaceAction, WorkspaceScope, lock_accounts, lock_workspace,
         records::{AuditOutcome, audit},
     },
 };
 
 pub(in crate::auth) const AGENT_PREFIX: &str = "owls_agent_";
+const CONNECT_PREFIX: &str = "owls_aconn_";
 pub(super) const LOCAL_PURPOSES: &[DeliveryPurpose] = &[
     DeliveryPurpose::Work,
     DeliveryPurpose::Attention,
@@ -119,10 +121,49 @@ impl AuthService {
         Ok(registered)
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "Keep Agent admission, credential issuance, and audit together"
-    )]
+    pub(super) async fn issue_agent_connect_code(
+        &self,
+        session: &VerifiedSession,
+        scope: WorkspaceScope,
+        machine_id: Uuid,
+        agent: AgentRegistrationRequest,
+    ) -> Result<(AgentConnectCodeIssued, OffsetDateTime)> {
+        let mut tx = self.begin().await?;
+        let caller = self
+            .fence_organization(&mut tx, session, scope.organization_id, OrgRole::Member)
+            .await?;
+        let id = agent.agent_id;
+        let input = ManagedAgentRegistration {
+            scope,
+            machine_id,
+            agent,
+            delivery_purposes: LOCAL_PURPOSES.to_vec(),
+        };
+        let wake = match self
+            .register_agent_record(
+                &mut tx,
+                caller,
+                &input,
+                MachineKind::LocalDaemon,
+                false,
+                true,
+            )
+            .await
+        {
+            Ok(wake) => wake,
+            Err(error) => {
+                return Err(self
+                    .rollback_authority_error(tx, Some(scope.workspace_id), error)
+                    .await);
+            }
+        };
+        let issued = mint_connect_code(&mut tx, scope, machine_id, id, caller.account_id).await?;
+        self.recheck_caller(&mut tx, session).await?;
+        tx.commit().await?;
+        self.publish_usage(agent_delta(scope, 1)).await;
+        Ok((issued, wake))
+    }
+
     pub(super) async fn register_agent(
         &self,
         tx: &mut Transaction<'_, Postgres>,
@@ -131,6 +172,26 @@ impl AuthService {
         kind: MachineKind,
         unbound_cloud_agent: bool,
     ) -> Result<(AgentCredentialIssued, OffsetDateTime)> {
+        let wake = self
+            .register_agent_record(tx, caller, input, kind, unbound_cloud_agent, false)
+            .await?;
+        let issued = mint_agent_credential(tx, input.scope, input.agent.agent_id).await?;
+        Ok((issued, wake))
+    }
+
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Admission, quotas, Agent rows and audit share one lock sequence"
+    )]
+    async fn register_agent_record(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        caller: HumanCaller,
+        input: &ManagedAgentRegistration,
+        kind: MachineKind,
+        unbound_cloud_agent: bool,
+        require_machine_credential: bool,
+    ) -> Result<OffsetDateTime> {
         let scope = input.scope;
         let name = input.agent.name.trim();
         check_text(name, 128, false)?;
@@ -196,7 +257,10 @@ impl AuthService {
         let actor = authorizer
             .workspace(tx, caller, scope, WorkspaceAction::Write)
             .await?;
-        lock_machine(tx, key).await?;
+        let locked = lock_machine(tx, key).await?;
+        if require_machine_credential && !locked.credential_active {
+            return Err(denied());
+        }
         attached(tx, scope, input.machine_id).await?;
         let cloud = super::cloud::connection_state(tx, key).await?;
         if if unbound_cloud_agent {
@@ -206,7 +270,6 @@ impl AuthService {
         } {
             return Err(denied());
         }
-        let secret = Secret::mint()?;
         let inserted = sqlx::query("INSERT INTO agents (organization_id, workspace_id, machine_id, id, owner_account_id, name, delivery_purposes, permissions)
             VALUES ($1, $2, $3, $4, $5, $6, $7, $8) ON CONFLICT (organization_id, workspace_id, id) DO NOTHING")
             .bind(scope.organization_id).bind(scope.workspace_id).bind(input.machine_id).bind(id)
@@ -226,7 +289,6 @@ impl AuthService {
         .bind(id)
         .execute(&mut **tx)
         .await?;
-        insert_credential(tx, scope, id, &secret).await?;
         audit(
             tx,
             InviteScope::Workspace(scope),
@@ -235,14 +297,35 @@ impl AuthService {
             AuditOutcome::Fleet("agent.register"),
         )
         .await?;
-        let wake = bump_bindings(tx, key).await?;
-        Ok((
-            AgentCredentialIssued {
-                agent_id: id,
-                credential: secret.encode(AGENT_PREFIX),
-            },
-            wake,
-        ))
+        bump_bindings(tx, key).await
+    }
+
+    async fn fence_credential_replacement(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        session: &VerifiedSession,
+        scope: WorkspaceScope,
+        machine: Machine,
+        agent_id: Uuid,
+        local_only: bool,
+    ) -> Result<AuthorizedHuman> {
+        let (caller, _) = self.fleet_session(tx, session, machine).await?;
+        let actor = self
+            .lock_write_workspace(tx, caller, scope, WorkspaceAction::Write)
+            .await?;
+        let row = lock_machine(tx, machine).await?;
+        if row.owner_account_id != caller.account_id
+            || (local_only
+                && (row.kind != MachineKind::LocalDaemon.as_str() || !row.credential_active))
+        {
+            return Err(denied());
+        }
+        attached(tx, scope, machine.id).await?;
+        if live_agent_with_credential(tx, scope, machine.id, agent_id).await? {
+            return Err(AuthError::Conflict);
+        }
+        self.recheck_caller(tx, session).await?;
+        Ok(actor)
     }
 
     pub(super) async fn replace_agent(
@@ -253,21 +336,11 @@ impl AuthService {
         agent_id: Uuid,
     ) -> Result<AgentCredentialIssued> {
         let mut tx = self.begin().await?;
-        let (caller, _) = self.fleet_session(&mut tx, session, machine).await?;
         let actor = self
-            .lock_write_workspace(&mut tx, caller, scope, WorkspaceAction::Write)
+            .fence_credential_replacement(&mut tx, session, scope, machine, agent_id, false)
             .await?;
-        if lock_machine(&mut tx, machine).await?.owner_account_id != caller.account_id {
-            return Err(denied());
-        }
-        attached(&mut tx, scope, machine.id).await?;
-        let active = live_agent_with_credential(&mut tx, scope, machine.id, agent_id).await?;
-        if active {
-            return Err(AuthError::Conflict);
-        }
-        self.recheck_caller(&mut tx, session).await?;
-        let secret = Secret::mint()?;
-        insert_credential(&mut tx, scope, agent_id, &secret).await?;
+        invalidate_connect_code(&mut tx, scope, machine.id, agent_id).await?;
+        let issued = mint_agent_credential(&mut tx, scope, agent_id).await?;
         audit(
             &mut tx,
             InviteScope::Workspace(scope),
@@ -277,10 +350,101 @@ impl AuthService {
         )
         .await?;
         tx.commit().await?;
-        Ok(AgentCredentialIssued {
+        Ok(issued)
+    }
+
+    pub(super) async fn replace_agent_connect_code(
+        &self,
+        session: &VerifiedSession,
+        scope: WorkspaceScope,
+        machine: Machine,
+        agent_id: Uuid,
+    ) -> Result<AgentConnectCodeIssued> {
+        let mut tx = self.begin().await?;
+        let actor = self
+            .fence_credential_replacement(&mut tx, session, scope, machine, agent_id, true)
+            .await?;
+        invalidate_connect_code(&mut tx, scope, machine.id, agent_id).await?;
+        let code =
+            mint_connect_code(&mut tx, scope, machine.id, agent_id, session.account_id()).await?;
+        audit(
+            &mut tx,
+            InviteScope::Workspace(scope),
+            actor,
             agent_id,
-            credential: secret.encode(AGENT_PREFIX),
-        })
+            AuditOutcome::Fleet("agent.connect.issue"),
+        )
+        .await?;
+        tx.commit().await?;
+        Ok(code)
+    }
+
+    pub(super) async fn exchange_agent_connect_code(
+        &self,
+        scope: WorkspaceScope,
+        agent_id: Uuid,
+        bearer: &str,
+        code: &str,
+    ) -> Result<AgentCredentialIssued> {
+        Secret::parse(code, CONNECT_PREFIX)?;
+        let key = Secret::parse(bearer, MACHINE_PREFIX)?;
+        let mut tx = self.begin().await?;
+        let machine = self.lock_machine_credential_owner(&mut tx, &key).await?;
+        if machine.organization_id != scope.organization_id {
+            return Err(AuthError::Unauthorized);
+        }
+        self.authority
+            .lock_org(&mut tx, scope.organization_id)
+            .await?;
+        self.authority
+            .check_write_access(&mut tx, scope.organization_id)
+            .await?;
+        lock_workspace(&mut tx, scope)
+            .await
+            .map_err(AuthError::from)
+            .map_err(mask_connect_denial)?;
+        let row = lock_machine(&mut tx, machine)
+            .await
+            .map_err(mask_connect_denial)?;
+        load_machine_credential(&mut tx, &key).await?;
+        if row.kind != MachineKind::LocalDaemon.as_str() {
+            return Err(AuthError::Unauthorized);
+        }
+        attached(&mut tx, scope, machine.id)
+            .await
+            .map_err(mask_connect_denial)?;
+        let actor = self
+            .authority
+            .authorizer()
+            .agent_owner(&mut tx, scope, row.owner_account_id, WorkspaceAction::Write)
+            .await
+            .map_err(AuthError::from)
+            .map_err(mask_connect_denial)?;
+        if live_agent_with_credential(&mut tx, scope, machine.id, agent_id)
+            .await
+            .map_err(mask_connect_denial)?
+        {
+            return Err(AuthError::Unauthorized);
+        }
+        let consumed = sqlx::query("UPDATE agent_connect_codes SET consumed_at = clock_timestamp()
+            WHERE code_hash = $1 AND (organization_id, workspace_id, machine_id, agent_id, issued_by_account_id) = ($2,$3,$4,$5,$6)
+              AND consumed_at IS NULL AND expires_at > clock_timestamp()")
+            .bind(hash(code.as_bytes()).as_slice()).bind(scope.organization_id).bind(scope.workspace_id)
+            .bind(machine.id).bind(agent_id).bind(row.owner_account_id).execute(&mut *tx).await?;
+        if consumed.rows_affected() != 1 {
+            return Err(AuthError::Unauthorized);
+        }
+        let issued = mint_agent_credential(&mut tx, scope, agent_id).await?;
+        audit(
+            &mut tx,
+            InviteScope::Workspace(scope),
+            actor,
+            agent_id,
+            AuditOutcome::Fleet("agent.connect.exchange"),
+        )
+        .await?;
+        tx.commit().await?;
+        Ok(issued)
     }
 
     pub(super) async fn retire_agent(
@@ -361,6 +525,7 @@ impl AuthService {
             return Err(denied());
         }
         let active = live_agent_with_credential(tx, scope, machine.id, agent_id).await?;
+        let invalidated = invalidate_connect_code(tx, scope, machine.id, agent_id).await?;
         if active {
             crate::authority::revoke_agents(tx, scope, &[agent_id]).await?;
         }
@@ -374,7 +539,7 @@ impl AuthService {
             let binding_wake = bump_bindings(tx, machine).await?;
             wake = Some(wake.map_or(binding_wake, |prior| prior.min(binding_wake)));
         }
-        if active || remove {
+        if active || remove || invalidated {
             let operation = if remove {
                 "agent.remove"
             } else {
@@ -655,6 +820,60 @@ async fn load_agent(
         return Err(AuthError::Unauthorized);
     }
     Ok(row)
+}
+
+fn mask_connect_denial(error: AuthError) -> AuthError {
+    match error {
+        AuthError::NotFound => AuthError::Unauthorized,
+        other => mask_denial(other),
+    }
+}
+
+async fn invalidate_connect_code(
+    db: &mut PgConnection,
+    scope: WorkspaceScope,
+    machine: Uuid,
+    id: Uuid,
+) -> Result<bool> {
+    Ok(sqlx::query("UPDATE agent_connect_codes SET consumed_at = clock_timestamp()
+        WHERE (organization_id, workspace_id, machine_id, agent_id) = ($1,$2,$3,$4) AND consumed_at IS NULL")
+        .bind(scope.organization_id).bind(scope.workspace_id).bind(machine).bind(id)
+        .execute(db).await?.rows_affected() > 0)
+}
+
+async fn mint_connect_code(
+    db: &mut PgConnection,
+    scope: WorkspaceScope,
+    machine: Uuid,
+    id: Uuid,
+    account: Uuid,
+) -> Result<AgentConnectCodeIssued> {
+    let code = Secret::mint()?.encode(CONNECT_PREFIX);
+    let expires_at: OffsetDateTime = sqlx::query_scalar("INSERT INTO agent_connect_codes
+        (code_hash, organization_id, workspace_id, machine_id, agent_id, issued_by_account_id, expires_at)
+        VALUES ($1,$2,$3,$4,$5,$6,clock_timestamp() + interval '10 minutes') RETURNING expires_at")
+        .bind(hash(code.as_bytes()).as_slice()).bind(scope.organization_id).bind(scope.workspace_id)
+        .bind(machine).bind(id).bind(account).fetch_one(db).await?;
+    Ok(AgentConnectCodeIssued {
+        agent_id: id,
+        code,
+        expires_at: expires_at
+            .format(&time::format_description::well_known::Rfc3339)
+            .map_err(|_| AuthError::Internal)?,
+    })
+}
+
+async fn mint_agent_credential(
+    db: &mut PgConnection,
+    scope: WorkspaceScope,
+    agent_id: Uuid,
+) -> Result<AgentCredentialIssued> {
+    let secret = Secret::mint()?;
+    insert_credential(db, scope, agent_id, &secret).await?;
+    Ok(AgentCredentialIssued {
+        agent_id,
+        credential: secret.encode(AGENT_PREFIX),
+    })
 }
 
 async fn insert_credential(

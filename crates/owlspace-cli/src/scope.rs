@@ -85,7 +85,21 @@ impl Context<'_> {
     }
 
     pub fn profile(&mut self, home: &StateHome, write: bool) -> Result<SelectedProfile> {
-        if write && !self.options.interactive() && self.options.profile.is_none() {
+        self.resolve_profile(home, write, false)
+    }
+
+    pub fn setup_profile(&mut self, home: &StateHome, write: bool) -> Result<SelectedProfile> {
+        self.resolve_profile(home, write, true)
+    }
+
+    fn resolve_profile(
+        &mut self,
+        home: &StateHome,
+        write: bool,
+        allow_implicit: bool,
+    ) -> Result<SelectedProfile> {
+        if write && !allow_implicit && !self.options.interactive() && self.options.profile.is_none()
+        {
             return Err(Failure::input(
                 "profile_required",
                 "A non-interactive write requires --profile.",

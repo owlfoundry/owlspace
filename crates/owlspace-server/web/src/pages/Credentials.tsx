@@ -1,3 +1,4 @@
+import { personalExchangeCommand } from "../api/runtime-commands";
 import { useLocale, type Key } from "../i18n/provider";
 import { SegmentedControl } from "../components/ui";
 import { useQuery } from "@tanstack/react-query";
@@ -141,10 +142,7 @@ function IssueCredential({
             );
             setReveal({
               label: t("credentials.cliSignInCode"),
-              value: data.code,
-              setupId: data.exchange.setup_id,
-              command: "owlspace auth exchange --profile default",
-              detail: t("credentials.pasteTheCodeIntoTheHiddenPrompt"),
+              command: personalExchangeCommand(data.code),
             });
           } else {
             const data = authorizedData(

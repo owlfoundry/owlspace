@@ -283,6 +283,7 @@ async fn create_workspace(
         delta: 1,
     })
     .await;
+    wake_after_commit();
     Ok((
         StatusCode::CREATED,
         Json(dto::CreatedWorkspace {

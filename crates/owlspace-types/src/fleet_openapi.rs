@@ -2,12 +2,13 @@ use crate::{
     auth::AuthFailure,
     auth_openapi::{endpoint, json_endpoint},
     fleet::{
-        AgentCredentialIssued, AgentRegistration, AgentRegistrationRequest, DefaultAgentSelection,
-        DefaultProjectSelection, EnrollmentApproval, EnrollmentInspection, EnrollmentIssued,
-        EnrollmentRedemption, EnrollmentRequest, Instructions, MachineBindingSnapshot,
-        MachineCredentialIssued, MachineProjectDirectories, MachineRegistration,
-        ProjectDirectories, ProjectMapping, ReportRuntimeState, SetAgentRuntimeConfig,
-        WorkspaceMachine, WorkspaceProject, WorkspaceProjectName, WorkspaceProjects,
+        AgentConnectCodeIssued, AgentConnectExchange, AgentCredentialIssued, AgentRegistration,
+        AgentRegistrationRequest, DefaultAgentSelection, DefaultProjectSelection,
+        EnrollmentApproval, EnrollmentInspection, EnrollmentIssued, EnrollmentRedemption,
+        EnrollmentRequest, Instructions, MachineBindingSnapshot, MachineCredentialIssued,
+        MachineProjectDirectories, MachineRegistration, ProjectDirectories, ProjectMapping,
+        ReportRuntimeState, SetAgentRuntimeConfig, WorkspaceMachine, WorkspaceProject,
+        WorkspaceProjectName, WorkspaceProjects,
     },
 };
 use utoipa::{
@@ -73,6 +74,13 @@ json_endpoint!(replace_agent_credential, post "/api/browser/organizations/{org}/
     params(("org" = Uuid, Path), ("workspace" = Uuid, Path), ("machine" = Uuid, Path), ("agent" = Uuid, Path)),
     security(("browser_session" = [], "origin" = [], "csrf" = [])));
 endpoint!(revoke_agent, delete "/api/browser/organizations/{org}/workspaces/{workspace}/machines/{machine}/agents/{agent}/credential", 204 "Agent Credential revoked",
+    params(("org" = Uuid, Path), ("workspace" = Uuid, Path), ("machine" = Uuid, Path), ("agent" = Uuid, Path)),
+    security(("browser_session" = [], "origin" = [], "csrf" = [])));
+json_endpoint!(issue_agent_connect_code, post "/api/browser/organizations/{org}/workspaces/{workspace}/machines/{machine}/agents/connect-code", 201 "Agent and one-time connection code issued" => AgentConnectCodeIssued,
+    request_body (content = AgentRegistrationRequest),
+    params(("org" = Uuid, Path), ("workspace" = Uuid, Path), ("machine" = Uuid, Path)),
+    security(("browser_session" = [], "origin" = [], "csrf" = [])));
+json_endpoint!(replace_agent_connect_code, post "/api/browser/organizations/{org}/workspaces/{workspace}/machines/{machine}/agents/{agent}/connect-code", 201 "Replacement one-time connection code issued" => AgentConnectCodeIssued,
     params(("org" = Uuid, Path), ("workspace" = Uuid, Path), ("machine" = Uuid, Path), ("agent" = Uuid, Path)),
     security(("browser_session" = [], "origin" = [], "csrf" = [])));
 json_endpoint!(get_agent_instructions, get "/api/browser/organizations/{org}/workspaces/{workspace}/machines/{machine}/agents/{agent}/instructions", 200 "Agent instructions" => Instructions,
@@ -156,6 +164,10 @@ json_endpoint!(inspect_enrollment, post "/api/machine/enrollments/inspect", 200 
     request_body (content = EnrollmentInspection));
 json_endpoint!(redeem_enrollment, post "/api/machine/enrollments/redeem", 201 "One-time enrollment consumed and Machine Credential issued" => MachineCredentialIssued,
     request_body (content = EnrollmentRedemption));
+json_endpoint!(exchange_agent_connect_code, post "/api/machine/organizations/{org}/workspaces/{workspace}/agents/{agent}/connect-exchange", 200 "Connection code consumed and Agent Credential issued" => AgentCredentialIssued,
+    request_body (content = AgentConnectExchange),
+    params(("org" = Uuid, Path), ("workspace" = Uuid, Path), ("agent" = Uuid, Path)),
+    security(("machine_bearer" = [])));
 json_endpoint!(binding_snapshot, get "/api/machine/bindings", 200 "Versioned authoritative Machine bindings" => MachineBindingSnapshot,
     security(("machine_bearer" = [])));
 endpoint!(publish_directories, put "/api/machine/project-directories", 204 "Machine directory list replaced",

@@ -1,6 +1,6 @@
 use owlspace_types::cloud_agents::{
     CloudCatalog, CloudConnection, CloudConnectionCreate, CloudConnectionUpdate,
-    CloudProviderCatalog, CloudProviderKind,
+    CloudProviderCatalog, CloudProviderKind, CloudWorkspaceScope,
 };
 use sqlx::{PgConnection, Postgres, Transaction, types::Json};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
@@ -8,12 +8,12 @@ use uuid::Uuid;
 
 use super::{
     FleetEffects, Machine, ManagedMachineRegistration, agents::agent_delta, check_text, denied,
-    lock_machine,
+    enrollment::attach_workspaces, lock_machine,
 };
 use crate::{
     auth::{AuthError, AuthService, Result, VerifiedSession},
     authority::{
-        InviteScope, OrgAction, OrgRole, WorkspaceScope, lock_workspace,
+        InviteScope, OrgAction, OrgRole, WorkspaceScope,
         records::{AuditOutcome, audit},
     },
     cloud_agents::{
@@ -37,22 +37,41 @@ pub(super) struct ConnectionRecord {
     pub catalog_json: Option<Json<CloudProviderCatalog>>,
     pub catalog_refreshed_at: Option<OffsetDateTime>,
     pub configuration_revision: i64,
+    workspace_scope: String,
+    workspace_ids: Vec<Uuid>,
     owner_account_id: Uuid,
     name: String,
 }
 
-const CONNECTIONS: &str = "SELECT c.*, m.owner_account_id, m.name FROM cloud_service_connections c
+const CONNECTIONS: &str = "SELECT c.*, m.owner_account_id, m.name,
+    ARRAY(SELECT b.workspace_id FROM workspace_machines b JOIN workspaces w
+      ON (w.organization_id,w.id)=(b.organization_id,b.workspace_id)
+      WHERE (b.organization_id,b.machine_id)=(c.organization_id,c.machine_id)
+        AND b.detached_at IS NULL AND w.status <> 'deleted' ORDER BY b.workspace_id) AS workspace_ids
+    FROM cloud_service_connections c
     JOIN machines m ON (m.organization_id, m.id) = (c.organization_id, c.machine_id)
     WHERE c.disconnected_at IS NULL";
 
+pub(super) fn provider_kind(value: &str) -> Result<CloudProviderKind> {
+    match value {
+        "a13n_service" => Ok(CloudProviderKind::A13nService),
+        "anthropic_managed" => Ok(CloudProviderKind::AnthropicManaged),
+        "openai_agents" => Ok(CloudProviderKind::OpenaiAgents),
+        _ => Err(AuthError::Internal),
+    }
+}
+
+pub(super) fn workspace_scope(value: &str) -> Result<CloudWorkspaceScope> {
+    match value {
+        "all_workspaces" => Ok(CloudWorkspaceScope::AllWorkspaces),
+        "selected_workspaces" => Ok(CloudWorkspaceScope::SelectedWorkspaces),
+        _ => Err(AuthError::Internal),
+    }
+}
+
 impl ConnectionRecord {
     pub(super) fn kind(&self) -> Result<CloudProviderKind> {
-        match self.provider_kind.as_str() {
-            "a13n_service" => Ok(CloudProviderKind::A13nService),
-            "anthropic_managed" => Ok(CloudProviderKind::AnthropicManaged),
-            "openai_agents" => Ok(CloudProviderKind::OpenaiAgents),
-            _ => Err(AuthError::Internal),
-        }
+        provider_kind(&self.provider_kind)
     }
 
     pub(super) fn secret_scope(&self) -> Result<SecretScope<'_>> {
@@ -83,6 +102,8 @@ impl ConnectionRecord {
 
     fn public(self) -> Result<CloudConnection> {
         Ok(CloudConnection {
+            workspace_scope: workspace_scope(&self.workspace_scope)?,
+            workspace_ids: self.workspace_ids.clone(),
             provider_kind: self.kind()?,
             machine_id: self.machine_id,
             owner_account_id: self.owner_account_id,
@@ -160,7 +181,7 @@ impl AuthService {
         allow_disconnected: bool,
     ) -> Result<(DecryptedCloudConnection, i64)> {
         let row: ConnectionRecord = sqlx::query_as(
-            "SELECT c.*, m.owner_account_id, m.name FROM cloud_service_connections c
+            "SELECT c.*, m.owner_account_id, m.name, ARRAY[]::uuid[] AS workspace_ids FROM cloud_service_connections c
              JOIN machines m ON (m.organization_id,m.id)=(c.organization_id,c.machine_id)
              WHERE (c.organization_id,c.machine_id)=($1,$2) AND ($3 OR c.disconnected_at IS NULL)",
         )
@@ -220,6 +241,15 @@ impl AuthService {
         let caller = self
             .fence_organization(&mut tx, session, org, OrgRole::Admin)
             .await?;
+        let shared = input.workspace_scope == CloudWorkspaceScope::AllWorkspaces;
+        if shared && !input.workspace_ids.is_empty() {
+            return Err(AuthError::InvalidInput);
+        }
+        let inherited = if shared {
+            lock_cloud_workspaces(&mut tx, org, None, true).await?
+        } else {
+            Vec::new()
+        };
         let machine = Machine {
             organization_id: org,
             id: Uuid::new_v4(),
@@ -252,19 +282,26 @@ impl AuthService {
             Err(error) => return Err(self.rollback_authority_error(tx, None, error).await),
         };
         sqlx::query("INSERT INTO cloud_service_connections
-            (organization_id,machine_id,provider_kind,base_url,external_scope_id,encrypted_api_key,key_version)
-            VALUES ($1,$2,$3,$4,$5,$6,$7)")
+            (organization_id,machine_id,provider_kind,base_url,external_scope_id,encrypted_api_key,key_version,workspace_scope)
+            VALUES ($1,$2,$3,$4,$5,$6,$7,$8)")
             .bind(org).bind(machine.id).bind(input.provider_kind.as_str()).bind(&base_url)
             .bind(scope_id(input.external_scope_id.as_deref())?).bind(encrypted).bind(cloud_agents::KEY_VERSION)
+            .bind(input.workspace_scope.as_str())
             .execute(&mut *tx).await?;
+        let wake = attach_workspaces(&mut tx, machine, inherited)
+            .await?
+            .or(effects.next_wake_at);
         let row = connection(&mut tx, machine, false).await?.public()?;
         self.recheck_caller(&mut tx, session).await?;
         tx.commit().await?;
-        let wake = effects.next_wake_at;
         effects.publish(self).await;
         Ok((row, wake))
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Scope and credential changes share the ordered Workspace and Machine locks"
+    )]
     pub(super) async fn update_cloud_connection(
         &self,
         session: &VerifiedSession,
@@ -278,11 +315,19 @@ impl AuthService {
         self.authority
             .check_write_access(&mut tx, machine.organization_id)
             .await?;
-        let scopes = if input.base_url.is_some()
+        let target_change = input.base_url.is_some()
             || input.external_scope_id.is_some()
-            || input.api_key.is_some()
-        {
-            lock_attached_workspaces(&mut tx, machine).await?
+            || input.api_key.is_some();
+        let make_shared = input.workspace_scope == Some(CloudWorkspaceScope::AllWorkspaces);
+        lock_cloud_workspaces(
+            &mut tx,
+            machine.organization_id,
+            target_change.then_some(machine.id),
+            make_shared,
+        )
+        .await?;
+        let scopes = if target_change {
+            attached_workspaces(&mut tx, machine).await?
         } else {
             Vec::new()
         };
@@ -309,12 +354,20 @@ impl AuthService {
         )?;
         // A different key can select a different tenant or project even at the same URL.
         // A saved scope ID does not prove that both credentials reach the same provider data.
-        let wake = if encrypted_key.is_some() {
+        let mut wake = if encrypted_key.is_some() {
             self.invalidate_cloud_target(&mut tx, machine, &scopes)
                 .await?
         } else {
             None
         };
+        if make_shared
+            && workspace_scope(&row.workspace_scope)? != CloudWorkspaceScope::AllWorkspaces
+        {
+            let active =
+                lock_cloud_workspaces(&mut tx, machine.organization_id, None, true).await?;
+            let binding_wake = attach_workspaces(&mut tx, machine, active).await?;
+            wake = wake.into_iter().chain(binding_wake).min();
+        }
         if let Some(name) = input.name.as_deref() {
             let name = name.trim();
             check_text(name, 128, false)?;
@@ -332,6 +385,7 @@ impl AuthService {
             catalog_json=CASE WHEN $5 IS NULL THEN catalog_json END,
             catalog_refreshed_at=CASE WHEN $5 IS NULL THEN catalog_refreshed_at END,
             configuration_revision=configuration_revision+CASE WHEN $5 IS NULL THEN 0 ELSE 1 END,
+            workspace_scope=COALESCE($6,workspace_scope),
             updated_at=statement_timestamp() WHERE (organization_id,machine_id)=($1,$2)",
         )
         .bind(machine.organization_id)
@@ -339,6 +393,7 @@ impl AuthService {
         .bind(base_url)
         .bind(external_scope)
         .bind(encrypted_key)
+        .bind(input.workspace_scope.map(CloudWorkspaceScope::as_str))
         .execute(&mut *tx)
         .await?;
         let actor = self
@@ -554,30 +609,48 @@ fn unchanged_key(changed_address: bool) -> Result<Option<Vec<u8>>> {
     }
 }
 
-async fn lock_attached_workspaces(
-    tx: &mut Tx<'_>,
+async fn lock_cloud_workspaces(
+    db: &mut PgConnection,
+    org: Uuid,
+    attached_to: Option<Uuid>,
+    all_active: bool,
+) -> Result<Vec<Uuid>> {
+    if attached_to.is_none() && !all_active {
+        return Ok(Vec::new());
+    }
+    Ok(sqlx::query_scalar(
+        "SELECT w.id FROM workspaces w WHERE w.organization_id=$1
+        AND (($3 AND w.status = 'active') OR EXISTS (SELECT 1 FROM workspace_machines b
+          WHERE (b.organization_id,b.workspace_id,b.machine_id)=(w.organization_id,w.id,$2)
+            AND b.detached_at IS NULL)) ORDER BY w.id FOR UPDATE OF w",
+    )
+    .bind(org)
+    .bind(attached_to)
+    .bind(all_active)
+    .fetch_all(db)
+    .await?)
+}
+
+async fn attached_workspaces(
+    db: &mut PgConnection,
     machine: Machine,
 ) -> Result<Vec<WorkspaceScope>> {
     let org = machine.organization_id;
-    let scopes: Vec<Uuid> = sqlx::query_scalar(
+    let ids: Vec<Uuid> = sqlx::query_scalar(
         "SELECT workspace_id FROM workspace_machines
         WHERE (organization_id,machine_id)=($1,$2) AND detached_at IS NULL ORDER BY workspace_id",
     )
     .bind(org)
     .bind(machine.id)
-    .fetch_all(&mut **tx)
+    .fetch_all(db)
     .await?;
-    let scopes: Vec<_> = scopes
+    Ok(ids
         .into_iter()
         .map(|workspace_id| WorkspaceScope {
             organization_id: org,
             workspace_id,
         })
-        .collect();
-    for scope in &scopes {
-        lock_workspace(tx, *scope).await?;
-    }
-    Ok(scopes)
+        .collect())
 }
 
 pub(super) async fn disconnect_in(
@@ -588,7 +661,8 @@ pub(super) async fn disconnect_in(
     if connection_state(tx, machine).await? != Some(true) {
         return Ok(None);
     }
-    let scopes = lock_attached_workspaces(tx, machine).await?;
+    lock_cloud_workspaces(tx, org, Some(machine.id), false).await?;
+    let scopes = attached_workspaces(tx, machine).await?;
     lock_machine(tx, machine).await?;
     sqlx::query("UPDATE cloud_service_connections SET disconnected_at=statement_timestamp(),
         catalog_json=NULL,catalog_refreshed_at=NULL,encrypted_webhook_secret=NULL,updated_at=statement_timestamp()

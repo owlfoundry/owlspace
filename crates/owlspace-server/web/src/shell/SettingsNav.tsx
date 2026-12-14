@@ -11,7 +11,6 @@ const icons: Record<SettingPage, ComponentProps<typeof Icon>["name"]> = {
   account: "mention",
   credentials: "lock",
   agents: "search",
-  connections: "link",
   machines: "monitor",
   general: "settings",
   members: "mail",

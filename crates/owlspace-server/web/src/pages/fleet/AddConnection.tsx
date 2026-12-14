@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Button, Dialog, Icon } from "../../components/ui";
+import { Button, Icon } from "../../components/ui";
 import { updateCloudConnection } from "../cloud/Connections";
 import { ProviderIcon, ProviderLabel } from "../cloud/providers";
 import { ConnectionFields } from "../cloud/ConnectionForms";
@@ -13,20 +13,17 @@ const kinds = [
   "openai_agents",
 ] as const satisfies readonly Schema<"CloudProviderKind">[];
 
-export function AddConnection({
+export function AddCloudMachine({
   org,
   workspace,
   close,
   changed,
   addAgent,
-  attachedWorkspaces,
+  onLock,
 }: WorkspaceProps & {
   close: () => void;
   changed: () => void;
-  attachedWorkspaces: (
-    _id: string,
-    _workspaces: readonly string[],
-  ) => Promise<string[] | undefined>;
+  onLock: (_pending: boolean) => void;
   addAgent?: (_id: string) => void;
 }) {
   const { t } = useLocale();
@@ -34,15 +31,11 @@ export function AddConnection({
     useState<Schema<"CloudProviderKind">>("a13n_service");
   const [pending, setPending] = useState(false);
   const [created, setCreated] = useState<Schema<"CloudConnection">>();
-  const [workspaces, setWorkspaces] = useState<string[]>();
+  const workspaces = org.workspaces.filter((item) =>
+    created?.workspace_ids.includes(item.workspace_id),
+  );
   return (
-    <Dialog
-      title={t("runtime.addConnection")}
-      open
-      close={close}
-      dismissible={!pending}
-      kind="connection-setup"
-    >
+    <>
       {created ? (
         <div className="stack">
           <p role="status">
@@ -51,22 +44,21 @@ export function AddConnection({
           <p className="muted">
             {workspaces?.length
               ? t("runtime.connectionAttached", {
-                  names: workspaces.join(", "),
+                  names: workspaces.map((item) => item.name).join(", "),
                 })
-              : workspaces
-                ? t("runtime.connectionNotAttached")
-                : t("runtime.attachmentUnknown")}
+              : t("runtime.connectionNotAttached")}
           </p>
           <div className="form-actions">
             <Button onClick={close}>{t("common.close")}</Button>
-            {addAgent && (
-              <Button
-                variant="primary"
-                onClick={() => addAgent(created.machine_id)}
-              >
-                {t("runtime.addAgent")}
-              </Button>
-            )}
+            {addAgent &&
+              created.workspace_ids.includes(workspace.workspace_id) && (
+                <Button
+                  variant="primary"
+                  onClick={() => addAgent(created.machine_id)}
+                >
+                  {t("runtime.addAgent")}
+                </Button>
+              )}
           </div>
         </div>
       ) : (
@@ -75,7 +67,7 @@ export function AddConnection({
             className="operation-fieldset cloud-provider-grid"
             disabled={pending}
           >
-            <legend className="sr-only">{t("runtime.source")}</legend>
+            <legend className="sr-only">{t("runtime.machineProvider")}</legend>
             {kinds.map((kind) => (
               <label key={kind} className="cloud-provider-card">
                 <input
@@ -101,19 +93,18 @@ export function AddConnection({
             kind={provider}
             workspace={workspace.workspace_id}
             cancel={close}
-            onPendingChange={setPending}
-            done={(connection, _rotated, selected = []) => {
+            onPendingChange={(locked) => {
+              setPending(locked);
+              onLock(locked);
+            }}
+            done={(connection) => {
               updateCloudConnection(org.organization_id, connection);
-              setPending(false);
               setCreated(connection);
               changed();
-              void attachedWorkspaces(connection.machine_id, selected).then(
-                setWorkspaces,
-              );
             }}
           />
         </div>
       )}
-    </Dialog>
+    </>
   );
 }

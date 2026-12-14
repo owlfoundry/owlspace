@@ -3,6 +3,7 @@ import { useLocale } from "./i18n/provider";
 import {
   isSettingPage,
   legacyRuntimeRoute,
+  legacyRuntimeSearch,
   visibleSettings,
   type SettingPage,
 } from "./shell/settings";
@@ -14,7 +15,13 @@ import {
   useSessionEpoch,
   type Schema,
 } from "./api/session";
-import { Button, EmptyState, ErrorState, Skeleton } from "./components/ui";
+import {
+  Button,
+  EmptyState,
+  ErrorState,
+  SettingsCard,
+  Skeleton,
+} from "./components/ui";
 import { useAction } from "./components/ui/action";
 import {
   AuthFrame,
@@ -47,9 +54,9 @@ import { AppShell } from "./shell/AppShell";
 const AgentsPage = lazy(() =>
   import("./pages/Fleet").then(({ AgentsPage }) => ({ default: AgentsPage })),
 );
-const ConnectionsPage = lazy(() =>
-  import("./pages/Fleet").then(({ ConnectionsPage }) => ({
-    default: ConnectionsPage,
+const MachinesPage = lazy(() =>
+  import("./pages/Machines").then(({ MachinesPage }) => ({
+    default: MachinesPage,
   })),
 );
 
@@ -131,14 +138,8 @@ function AvailableWorkspaces({
       credentials: "credentials",
     } as const;
     const authority = workspaceCapabilities(scope.org, scope.workspace);
-    const previousRuntime = legacyRuntimeRoute(
-      scope.section,
-      scope.reference,
-      search,
-    );
+    const previousRuntime = legacyRuntimeRoute(scope.section, scope.reference);
     if (previousRuntime) {
-      const params = new URLSearchParams(search);
-      params.delete("type");
       return (
         <Navigate
           replace
@@ -149,7 +150,7 @@ function AvailableWorkspaces({
               scope.workspace,
               previousRuntime,
             ),
-            search: params.toString(),
+            search: legacyRuntimeSearch(scope.section, scope.reference, search),
           }}
         />
       );
@@ -248,13 +249,8 @@ function AvailableWorkspaces({
                   account={session.account_id}
                 />
               )}
-              {(page === "connections" || page === "machines") && (
-                <ConnectionsPage
-                  {...props}
-                  source={page === "machines" ? "local" : "cloud"}
-
-                  account={session.account_id}
-                />
+              {page === "machines" && (
+                <MachinesPage {...props} account={session.account_id} />
               )}
               {page === "members" && <Members {...props} session={session} />}
               {(page === "general" || page === "limits") && (
@@ -263,6 +259,16 @@ function AvailableWorkspaces({
               {page === "organization" && (
                 <WorkspaceSettings {...props} page="organization">
                   <OrganizationWorkspaces {...props} />
+                  <SettingsCard
+                    title={t("settings.machines")}
+                    detail={t("runtime.orgMachinesDescription")}
+                  >
+                    <Link
+                      to={`${settingsPath(tenancy, scope.org, scope.workspace, "machines")}${scope.org.workspaces.length > 1 ? "?view=org" : ""}`}
+                    >
+                      {t("runtime.manageMachines")} →
+                    </Link>
+                  </SettingsCard>
                   <OrganizationMemberships
                     {...props}
                     session={session}
@@ -405,7 +411,9 @@ function Experience() {
     <Navigate
       replace
       to="/login"
-      state={{ returnTo: safeReturn(where.pathname) }}
+      state={{
+        returnTo: safeReturn(`${where.pathname}${where.search}${where.hash}`),
+      }}
     />
   );
   return (
