@@ -16,7 +16,7 @@ use crate::state::integrations::IntegrationExec;
 use super::{
     ActiveInvocation, Command, Event, FIRST_ACTIVITY_TIMEOUT, InvocationRef, PinnedTurn,
     RuntimeAdapter, STEER_TIMEOUT, SteerResult, StopEvidence, TurnInput, TurnOutcome,
-    native::{executable, scrub_with_home},
+    native::{executable, scrub_with_home, skill_env},
     process::Tree,
     stdio::{self, WRITE},
 };
@@ -67,12 +67,18 @@ impl RuntimeAdapter for Exec {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         scrub_with_home(&mut command, turn.state_root.as_deref());
+        skill_env(&mut command, &turn.input.skills);
         let tree = Tree::spawn(command)?;
         let (commands, rx) = mpsc::channel(4);
         let (tx, events) = mpsc::channel(8);
-        tokio::spawn(own(tree, initial, input_id, rx, tx));
+        let personal_skills_mounted = turn.input.skills.personal_dir.is_some();
+        tokio::spawn(async move {
+            let _cache_lock = turn.input.skills.cache_lock;
+            own(tree, initial, input_id, rx, tx).await;
+        });
         Ok(ActiveInvocation {
             invocation: turn.invocation,
+            personal_skills_mounted,
             commands,
             events,
         })

@@ -1,9 +1,12 @@
-use std::{io, path::PathBuf, time::Duration};
+use std::{io, path::PathBuf, sync::Arc, time::Duration};
 
-use owlspace_types::dispatch::DeliveryOutcome;
+use owlspace_types::{
+    dispatch::{DeliveryOutcome, DeliverySkillEntry},
+    skills::SkillScope,
+};
 use serde::Serialize;
 
-use crate::state::{InvocationRef, qualifications::Qualification};
+use crate::state::{InvocationRef, qualifications::Qualification, skills::MaterializedSkills};
 use tokio::sync::{mpsc, oneshot};
 use uuid::Uuid;
 
@@ -53,7 +56,21 @@ pub(super) struct TurnInput {
     pub run_fence: Option<Uuid>,
     pub resume_thread: Option<String>,
     pub tool: Vec<String>,
+    #[serde(skip_serializing_if = "MaterializedSkills::is_empty")]
+    pub skills: MaterializedSkills,
+    #[serde(skip)]
+    pub skill_catalog: Arc<[DeliverySkillEntry]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub skill_delivery_id: Option<Uuid>,
     pub input: serde_json::Value,
+}
+
+impl TurnInput {
+    pub fn has_personal_skills(&self) -> bool {
+        self.skill_catalog
+            .iter()
+            .any(|skill| skill.scope == SkillScope::Personal)
+    }
 }
 
 pub(super) struct PinnedTurn {
@@ -109,7 +126,7 @@ pub(super) enum Event {
 }
 
 pub(super) enum Command {
-    Steer(TurnInput, oneshot::Sender<SteerResult>),
+    Steer(Box<TurnInput>, oneshot::Sender<SteerResult>),
     Stop(Option<oneshot::Sender<()>>),
 }
 
@@ -128,6 +145,7 @@ impl Command {
 
 pub(super) struct ActiveInvocation {
     pub invocation: InvocationRef,
+    pub personal_skills_mounted: bool,
     pub commands: mpsc::Sender<Command>,
     pub events: mpsc::Receiver<Event>,
 }

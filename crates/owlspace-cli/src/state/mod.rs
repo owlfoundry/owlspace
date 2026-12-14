@@ -7,6 +7,7 @@ mod ledger;
 mod profiles;
 pub(crate) mod qualifications;
 mod runtime;
+pub mod skills;
 mod storage;
 #[cfg(any(windows, test))]
 mod windows_acl;
