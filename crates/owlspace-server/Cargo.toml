@@ -23,7 +23,7 @@ a13n = { version = "0.20.0", features = ["raw"] }
 argon2 = "0.5.3"
 base64 = "0.22.1"
 ring = "0.17.14"
-reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls", "stream"] }
+reqwest = { version = "0.13.5", default-features = false, features = ["json", "multipart", "rustls", "stream"] }
 subtle = "2.6.1"
 rmcp = { version = "3.13.0", default-features = false, features = ["transport-streamable-http-server"] }
 http-body = "1"
@@ -56,6 +56,7 @@ tracing-subscriber = { version = "0.3.22", features = ["env-filter", "fmt"] }
 pulldown-cmark = { version = "0.13", default-features = false }
 
 yaml_serde = "0.10"
+zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [dev-dependencies]
 tokio = { version = "1.53.1", features = ["test-util"] }

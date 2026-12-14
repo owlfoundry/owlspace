@@ -1,9 +1,12 @@
 //! A13N Service adapter. Provider payloads stay private to this module.
 
-use std::{collections::HashMap, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    time::Duration,
+};
 
 use a13n::{
-    Client, Secret,
+    Client, Secret, UploadFile,
     raw::{self, models, resources as sdk},
 };
 
@@ -26,8 +29,10 @@ use crate::dispatch::{Availability, ExecutorFuture, UnavailableReason};
 use super::{
     ApprovalResumeReceipt, CloudAgentDriver, CloudBindingVerification, CloudCatalog,
     CloudDriverCapabilities, CloudDriverError as Error, CloudDriverFuture, CloudSubmitReceipt,
-    CloudTurnSubmit, DecryptedCloudConnection, PendingApprovals, RemoteContextRef, RemoteRunHandle,
-    RemoteRunObservation, RemoteRunState, SteerMode, StopDisposition, SubmissionMode,
+    CloudTurnSubmit, DecryptedCloudConnection, PendingApprovals, PreparedSkills, RemoteContextRef,
+    RemoteRunHandle, RemoteRunObservation, RemoteRunState, SkillSnapshot, SteerMode,
+    StopDisposition, SubmissionMode,
+    skills::{A13nRunSkills, CloudSkillPackage, Mapping},
 };
 
 const SUBMISSION_LABEL: &str = "owlspace.submission";
@@ -67,6 +72,169 @@ impl<'a> Api<'a> {
 
     fn resources(&self) -> sdk::ServiceResources<'_> {
         raw::resources(&self.client)
+    }
+
+    async fn upload_skill(
+        &self,
+        package: &CloudSkillPackage,
+        content: &HashMap<String, Vec<u8>>,
+    ) -> Result<Mapping, Error> {
+        let resources = self.resources();
+        let file = UploadFile {
+            name: format!("{}.zip", package.slug),
+            content_type: "application/zip".into(),
+            body: package.zip(content).map_err(|_| Error::Rejected)?.into(),
+        };
+        let upload = resources
+            .uploads()
+            .create(
+                file,
+                sdk::UploadsCreateOptions {
+                    idempotency_key: format!("owlspace-skill-{}", package.digest),
+                    ..Default::default()
+                },
+            )
+            .await
+            .map_err(sdk_error)?
+            .data;
+        let body = models::SkillCreate::new(models::Source::Upload(Box::new(
+            models::UploadSource::new(models::upload_source::Kind::Upload, upload.upload_id),
+        )));
+        let skill = resources
+            .skills()
+            .create(&body, sdk::SkillsCreateOptions::default())
+            .await
+            .map_err(sdk_error)?
+            .data;
+        let version = skill
+            .default_revision_id
+            .filter(|id| !id.is_empty())
+            .ok_or(Error::Unavailable)?;
+        if skill.id.is_empty() {
+            return Err(Error::Unavailable);
+        }
+        Ok(Mapping {
+            id: skill.id,
+            version,
+            name: package.slug.clone(),
+        })
+    }
+
+    async fn prepare_run_skills(
+        &self,
+        binding: &Binding,
+        skills: &mut SkillSnapshot,
+    ) -> Result<PreparedSkills, Error> {
+        let Binding::A13nService {
+            remote_agent_id,
+            revision_id,
+            environment,
+            ..
+        } = binding
+        else {
+            return Err(Error::Rejected);
+        };
+        if matches!(environment, Environment::RunNone) {
+            return Ok(PreparedSkills::None);
+        }
+        let resources = self.resources();
+        let agent = resources.agents().at(remote_agent_id);
+        let revision_id = if let Some(id) = revision_id {
+            id.clone()
+        } else {
+            agent
+                .get(sdk::AgentGetOptions::default())
+                .await
+                .map_err(sdk_error)?
+                .data
+                .default_revision_id
+                .ok_or(Error::Unavailable)?
+        };
+        let response = agent
+            .revisions()
+            .at(&revision_id)
+            .get(sdk::AgentRevisionGetOptions::default())
+            .await
+            .map_err(sdk_error)?;
+        let models::ResponseGetAgentRevision::AnyOf0(revision) = response.data else {
+            return Err(Error::Unavailable);
+        };
+        ensure_identity(&revision.id, &revision_id)?;
+        ensure_identity(&revision.agent_id, remote_agent_id)?;
+        if matches!(environment, Environment::AgentDefault)
+            && !matches!(
+                revision.config.default_environment_id,
+                a13n::Patch::Value(_)
+            )
+            && !matches!(
+                revision.config.default_environment_template_id,
+                a13n::Patch::Value(_)
+            )
+        {
+            return Ok(PreparedSkills::None);
+        }
+        let mut selections = revision.config.skills.unwrap_or_default();
+        let original_count = selections.len();
+        let mut names: HashSet<_> = revision
+            .config
+            .builtin_skills
+            .into_iter()
+            .flatten()
+            .map(|name| name.to_string())
+            .collect();
+        for selection in &selections {
+            names.insert(self.pinned_skill_name(selection).await?);
+        }
+        for package in &skills.packages {
+            if !names.insert(package.slug.clone()) {
+                continue;
+            }
+            if skills.mappings.get(&package.digest).is_none() {
+                let mapping = self.upload_skill(package, &skills.content).await?;
+                skills.mappings.record(package.digest.clone(), mapping);
+            }
+            let mapping = skills
+                .mappings
+                .get(&package.digest)
+                .expect("skill mapping exists");
+            selections.push(models::SkillSelection {
+                revision_id: Some(Some(mapping.version.clone())),
+                ..models::SkillSelection::new(mapping.id.clone())
+            });
+        }
+        if selections.len() == original_count {
+            return Ok(PreparedSkills::None);
+        }
+        Ok(PreparedSkills::A13n(A13nRunSkills {
+            revision_id,
+            selections,
+        }))
+    }
+
+    async fn pinned_skill_name(&self, selection: &models::SkillSelection) -> Result<String, Error> {
+        let resources = self.resources();
+        let skill = resources.skills().at(&selection.skill_id);
+        let version = if let Some(Some(id)) = &selection.revision_id {
+            id.clone()
+        } else {
+            skill
+                .get(sdk::SkillGetOptions::default())
+                .await
+                .map_err(sdk_error)?
+                .data
+                .default_revision_id
+                .ok_or(Error::Unavailable)?
+        };
+        let pinned = skill
+            .revisions()
+            .at(&version)
+            .get(sdk::SkillRevisionGetOptions::default())
+            .await
+            .map_err(sdk_error)?
+            .data;
+        ensure_identity(&pinned.id, &version)?;
+        ensure_identity(&pinned.skill_id, &selection.skill_id)?;
+        Ok(pinned.config.name)
     }
 
     async fn workspace(&self) -> Result<(), Error> {
@@ -560,13 +728,26 @@ fn turn_body(request: &CloudTurnSubmit<'_>, first: bool, marker: &str) -> Result
         return Err(Error::Rejected);
     };
     let labels = HashMap::from([(SUBMISSION_LABEL.into(), marker.into())]);
+    let overrides = request
+        .a13n_skill_override
+        .map_or(a13n::Patch::Omit, |prepared| {
+            a13n::Patch::Value(Box::new(models::AgentOverride {
+                skills: a13n::Patch::Value(prepared.selections.clone()),
+                ..models::AgentOverride::new()
+            }))
+        });
     let options = Some(Box::new(models::RunOptions {
         environment: run_environment(environment),
+        overrides,
         labels: Some(labels.clone()),
         ..Default::default()
     }));
     let input = models::MessagePayload::new(input_parts(request.input));
-    let revision = revision_id.clone().map(Some);
+    let revision = request
+        .a13n_skill_override
+        .map(|prepared| prepared.revision_id.clone())
+        .or_else(|| revision_id.clone())
+        .map(Some);
     if !first {
         return Ok(Turn::Existing(models::Message {
             agent_revision_id: revision,
@@ -975,6 +1156,15 @@ impl CloudAgentDriver for A13nServiceDriver {
             tokio::try_join!(resources, verify_connection(&api, revision, &expected_url))?;
             Ok(())
         })
+    }
+
+    fn prepare_skills<'a>(
+        &'a self,
+        conn: &'a DecryptedCloudConnection,
+        binding: &'a Binding,
+        skills: &'a mut SkillSnapshot,
+    ) -> CloudDriverFuture<'a, PreparedSkills> {
+        Box::pin(async move { Api::new(conn)?.prepare_run_skills(binding, skills).await })
     }
 
     fn submit_turn<'a>(

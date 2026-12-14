@@ -110,6 +110,18 @@ Provider HTTP runs outside Core transactions. Reconcile using durable provider i
 
 Context reuse is limited to an exact key: Card `(workspace_id, card_id, agent_id, machine_id, binding_revision)`, Channel or DM `(workspace_id, channel_id, agent_id, thread_epoch, machine_id, binding_revision)`, and Automation (one context per run). Respect the [Card handoff](#card-thread-binding-and-active-updates) and [Channel/DM ordering](#channel-and-dm-turns) rules when adapting provider-specific steer and stop behavior. Automation input includes the run anchor and current claim fence for [`agent_notify`](09-http-ws-cli-and-mcp-contracts.md#tools-resources-and-prompts); the provider's Remote MCP configuration supplies the Agent Credential.
 
+### Cloud skill delivery
+
+Every cloud turn offers the delivery-authorized skill catalog through `DeliveryInput.context.skills` and the configured OwlSpace Remote MCP. `list_skills` and `read_skill` resolve current content under the delivery grant, including eligible Personal Skills on owner-initiated shared turns. Native attachments are an optimization; upload failures, compatibility limits, and mid-session edits use Remote MCP. OwlSpace does not edit saved provider Agents or Agent revisions.
+
+| Provider              | Native attachment                                                                                                                                                                                                      | Personal Skills                                                                                                         |
+| --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| OpenAI Agents         | Attach up to 20 skill references to a new hosted session. Retain a template's own skills when present. Self-hosted sessions use Remote MCP.                                                                            | Attach at session creation only for the owner's DM or Schedule. Shared Card and Channel sessions get Workspace Skills.  |
+| A13N Service          | Merge Workspace Skills into the selected Agent revision's skills for this Run. Skip colliding names and use Remote MCP when the Run has no known primary environment.                                                  | Personal Skills use per-turn context and Remote MCP. Provider skill packages and Environment storage can outlive a Run. |
+| Claude Managed Agents | Mount complete packages as session file resources under `/owlspace-skills/<scope>/<slug>/<path>`, visible under `/mnt/session/uploads/owlspace-skills` in the sandbox. Preserve the binding's other session resources. | Attach at session creation only for the owner's DM or Schedule. Shared Card and Channel sessions get Workspace Skills.  |
+
+Claude Managed Agents reserves space for the binding’s existing resources before uploading skill files. Only whole packages that fit within the remaining session resource budget are mounted.
+
 ### Unattended approvals
 
 With `auto_approve = true`, the due job automatically answers actionable tool or MCP approval requests for that invocation:

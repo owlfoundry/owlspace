@@ -85,6 +85,39 @@ async fn resolve_personal_context_access(
     })
 }
 
+/// Resolve the same Personal grant used by delivery input and Remote MCP.
+/// Session storage may only use the owner-exclusive grant (DM or Schedule).
+pub(crate) async fn cloud_skill_owner(
+    tx: &mut Transaction<'_, Postgres>,
+    scope: WorkspaceScope,
+    delivery_id: Uuid,
+    claim_generation: Uuid,
+) -> sqlx::Result<Option<Uuid>> {
+    let delivery: Delivery = sqlx::query_as(
+        "SELECT * FROM deliveries
+        WHERE (organization_id, workspace_id, id, claim_generation) = ($1, $2, $3, $4)",
+    )
+    .bind(scope.organization_id)
+    .bind(scope.workspace_id)
+    .bind(delivery_id)
+    .bind(claim_generation)
+    .fetch_one(&mut **tx)
+    .await?;
+    let owner = delivery_owner(tx, scope, &delivery).await?;
+    let access = resolve_personal_context_access(tx, scope, owner, &delivery).await?;
+    Ok(access.personal_memory.then_some(owner))
+}
+
+async fn delivery_owner(
+    tx: &mut Transaction<'_, Postgres>,
+    scope: WorkspaceScope,
+    delivery: &Delivery,
+) -> sqlx::Result<Uuid> {
+    sqlx::query_scalar("SELECT owner_account_id FROM agents WHERE (organization_id, workspace_id, id) = ($1, $2, $3)")
+        .bind(scope.organization_id).bind(scope.workspace_id).bind(delivery.target_agent_id)
+        .fetch_one(&mut **tx).await
+}
+
 #[derive(Clone, Copy, Default, serde::Deserialize)]
 #[expect(
     clippy::struct_field_names,
@@ -252,9 +285,7 @@ pub(super) async fn project(
     delivery: &Delivery,
     card: Option<(Uuid, Uuid)>,
 ) -> sqlx::Result<Option<DeliveryContext>> {
-    let owner: Uuid = sqlx::query_scalar("SELECT owner_account_id FROM agents WHERE (organization_id, workspace_id, id) = ($1, $2, $3)")
-        .bind(scope.organization_id).bind(scope.workspace_id).bind(delivery.target_agent_id)
-        .fetch_one(&mut **tx).await?;
+    let owner = delivery_owner(tx, scope, delivery).await?;
     let access = resolve_personal_context_access(tx, scope, owner, delivery).await?;
     let mut layers = delivery_layers(
         tx,
