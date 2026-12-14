@@ -13,6 +13,8 @@ const icons: Record<SettingPage, ComponentProps<typeof Icon>["name"]> = {
   agents: "search",
   machines: "monitor",
   general: "settings",
+  "agent-context": "sliders",
+  "org-agent-context": "sliders",
   members: "mail",
   automation: "check",
   webhooks: "globe",

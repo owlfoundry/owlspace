@@ -7,6 +7,9 @@ type Slots<S extends string> =
   S extends `${string}{${infer Param}}${infer Tail}`
     ? Param | Slots<Tail>
     : never;
+export type StaticKey = {
+  [K in Key]: Slots<(typeof en)[K]> extends never ? K : never;
+}[Key];
 export type Translate = <K extends Key>(
   _key: K,
   ..._args: [Slots<(typeof en)[NoInfer<K>]>] extends [never]

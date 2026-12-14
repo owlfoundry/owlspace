@@ -43,6 +43,7 @@ const runtimeQueryFamilies = new Set<unknown>([
   "workspace-machines",
   "machine-binding",
   "fleet-instructions",
+  "agent-context",
 ]);
 
 export function clearRuntimeAuthorityCache(client: QueryClient) {

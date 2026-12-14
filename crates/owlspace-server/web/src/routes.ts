@@ -1,3 +1,5 @@
+import type { BlockerFunction } from "react-router";
+import type { ContextLayer, ContextTab } from "./api/agent-context-model";
 import {
   isSettingPage,
   legacyRuntimeRoute,
@@ -16,6 +18,7 @@ export const sections = [
   "channels",
   "dms",
   "files",
+  "for-agents",
   "automation",
   "webhooks",
   "members",
@@ -120,6 +123,36 @@ export function settingsPath(
   page: SettingPage = "account",
 ) {
   return `${workspacePath(tenancy, org, workspace, "settings")}/${page}`;
+}
+
+export function blockAgentContextNavigation(
+  { currentLocation, nextLocation }: Parameters<BlockerFunction>[0],
+  navigationLocked: boolean,
+  contextDirty: boolean,
+) {
+  const changedPath = currentLocation.pathname !== nextLocation.pathname;
+  return navigationLocked
+    ? changedPath || currentLocation.search !== nextLocation.search
+    : contextDirty && changedPath;
+}
+
+export function agentContextPath(
+  tenancy: Tenancy,
+  org: Org,
+  workspace: Workspace,
+  layer: ContextLayer,
+  tab: ContextTab,
+) {
+  const path =
+    layer === "personal"
+      ? workspacePath(tenancy, org, workspace, "for-agents")
+      : settingsPath(
+          tenancy,
+          org,
+          workspace,
+          layer === "organization" ? "org-agent-context" : "agent-context",
+        );
+  return `${path}?${new URLSearchParams({ tab })}`;
 }
 
 export function defaultWorkspace(organizations: Org[]) {

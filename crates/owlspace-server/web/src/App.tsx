@@ -40,6 +40,7 @@ import { Members, OrganizationMemberships } from "./pages/Members";
 import { OrganizationWorkspaces } from "./pages/OrganizationWorkspaces";
 import { Account, WorkspaceSettings } from "./pages/Workspace";
 import {
+  agentContextPath,
   defaultWorkspace,
   settingsPath,
   rememberedReturn,
@@ -51,6 +52,11 @@ import {
 import { SurfaceSkeleton } from "./components/ui/Loading";
 import { AppShell } from "./shell/AppShell";
 
+const AgentContext = lazy(() =>
+  import("./pages/AgentContext").then(({ AgentContext }) => ({
+    default: AgentContext,
+  })),
+);
 const AgentsPage = lazy(() =>
   import("./pages/Fleet").then(({ AgentsPage }) => ({ default: AgentsPage })),
 );
@@ -102,6 +108,8 @@ function AvailableWorkspaces({
   capabilities: Schema<"CapabilitiesResponse">;
 }) {
   const { pathname, search } = useLocation();
+  const [navigationLocked, setNavigationLocked] = useState(false);
+  const [contextDirty, setContextDirty] = useState(false);
   const { t } = useLocale();
   const logout = useAction();
   const tenancy = capabilities.tenancy_mode;
@@ -184,6 +192,8 @@ function AvailableWorkspaces({
         {...props}
         section={scope.section}
         reference={scope.reference}
+        navigationLocked={navigationLocked}
+        contextDirty={contextDirty}
         session={session}
         capabilities={capabilities}
       >
@@ -224,6 +234,14 @@ function AvailableWorkspaces({
                 account={session.account_id}
               />
             )}
+            {scope.section === "for-agents" && (
+              <AgentContext
+                {...props}
+                account={session.account_id}
+                onLockChange={setNavigationLocked}
+                onDirtyChange={setContextDirty}
+              />
+            )}
             {scope.section === "files" && (
               <Files {...props} account={session.account_id} />
             )}
@@ -256,8 +274,42 @@ function AvailableWorkspaces({
               {(page === "general" || page === "limits") && (
                 <WorkspaceSettings {...props} page={page} />
               )}
+              {page === "agent-context" && (
+                <AgentContext
+                  {...props}
+                  account={session.account_id}
+                  onLockChange={setNavigationLocked}
+                  onDirtyChange={setContextDirty}
+                  layer="workspace"
+                />
+              )}
+              {page === "org-agent-context" && (
+                <AgentContext
+                  {...props}
+                  account={session.account_id}
+                  onLockChange={setNavigationLocked}
+                  onDirtyChange={setContextDirty}
+                  layer="organization"
+                />
+              )}
               {page === "organization" && (
                 <WorkspaceSettings {...props} page="organization">
+                  <SettingsCard
+                    title={t("settings.agentContext")}
+                    detail={t("context.organizationSettingsHint")}
+                  >
+                    <Link
+                      to={agentContextPath(
+                        tenancy,
+                        scope.org,
+                        scope.workspace,
+                        "organization",
+                        "instructions",
+                      )}
+                    >
+                      {t("context.open.organization")} →
+                    </Link>
+                  </SettingsCard>
                   <OrganizationWorkspaces {...props} />
                   <SettingsCard
                     title={t("settings.machines")}

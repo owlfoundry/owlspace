@@ -35,6 +35,13 @@ export const settingItems = [
     allow: (c: WorkspaceCapabilities) => c.workspaceAdmin,
   },
   {
+    page: "agent-context",
+    group: "workspace",
+    key: "settings.agentContext",
+    allow: (c: WorkspaceCapabilities) =>
+      c.workspaceMember || c.organizationAdmin,
+  },
+  {
     page: "members",
     group: "workspace",
     key: "settings.members",
@@ -62,6 +69,12 @@ export const settingItems = [
     page: "organization",
     group: "organization",
     key: "settings.organization",
+    allow: (c: WorkspaceCapabilities) => c.organizationAdmin,
+  },
+  {
+    page: "org-agent-context",
+    group: "organization",
+    key: "settings.agentContext",
     allow: (c: WorkspaceCapabilities) => c.organizationAdmin,
   },
 ] as const satisfies readonly {

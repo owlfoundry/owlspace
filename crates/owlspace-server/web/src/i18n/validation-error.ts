@@ -1,10 +1,10 @@
 import { en } from "./en.ts";
-import type { Key } from "./translate.ts";
+import type { StaticKey } from "./translate.ts";
 
 export class ValidationError extends Error {
-  readonly key: Extract<Key, `validation.${string}`>;
+  readonly key: StaticKey;
 
-  constructor(key: Extract<Key, `validation.${string}`>) {
+  constructor(key: StaticKey) {
     super(en[key]);
     this.key = key;
   }
