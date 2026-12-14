@@ -158,7 +158,7 @@ impl AuthService {
         org: Uuid,
         machine: Uuid,
         allow_disconnected: bool,
-    ) -> Result<DecryptedCloudConnection> {
+    ) -> Result<(DecryptedCloudConnection, i64)> {
         let row: ConnectionRecord = sqlx::query_as(
             "SELECT c.*, m.owner_account_id, m.name FROM cloud_service_connections c
              JOIN machines m ON (m.organization_id,m.id)=(c.organization_id,c.machine_id)
@@ -170,7 +170,7 @@ impl AuthService {
         .fetch_optional(&self.pool)
         .await?
         .ok_or(AuthError::NotFound)?;
-        row.provider(self.cloud_key()?)
+        Ok((row.provider(self.cloud_key()?)?, row.configuration_revision))
     }
 
     pub(super) fn cloud_key(&self) -> Result<&EncryptionKey> {
@@ -392,6 +392,11 @@ impl AuthService {
         if busy {
             return Err(AuthError::Conflict);
         }
+        sqlx::query("DELETE FROM cloud_skill_mappings WHERE (organization_id,machine_id)=($1,$2)")
+            .bind(machine.organization_id)
+            .bind(machine.id)
+            .execute(&mut **tx)
+            .await?;
         sqlx::query("UPDATE agents a SET delivery_purposes=ARRAY[]::text[] FROM cloud_agent_bindings b
             WHERE (b.organization_id,b.machine_id)=($1,$2) AND b.verified_at IS NOT NULL
             AND (a.organization_id,a.workspace_id,a.id)=(b.organization_id,b.workspace_id,b.agent_id)")

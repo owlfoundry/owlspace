@@ -1,3 +1,4 @@
+use super::{PreparedSkills, SkillSnapshot, skills::A13nRunSkills};
 use std::{collections::BTreeMap, future::Future, pin::Pin, sync::Arc};
 
 use owlspace_types::cloud_agents::{CloudAgentBinding, CloudProviderCatalog, CloudProviderKind};
@@ -88,6 +89,7 @@ pub struct ContextCreateRequest<'a> {
     pub key: Uuid,
     pub mode: SubmissionMode,
     pub attempt_mode: ContextCreateAttempt,
+    pub skills: &'a [Value],
 }
 
 pub struct CloudTurnSubmit<'a> {
@@ -96,6 +98,7 @@ pub struct CloudTurnSubmit<'a> {
     pub mode: SubmissionMode,
     pub attempt_mode: TurnSubmitAttempt,
     pub input: &'a Value,
+    pub a13n_skill_override: Option<&'a A13nRunSkills>,
 }
 
 pub struct CloudSteerSubmit<'a> {
@@ -168,6 +171,15 @@ pub trait CloudAgentDriver: Send + Sync + 'static {
         binding: &'a CloudAgentBinding,
         expected: CloudBindingVerification<'a>,
     ) -> CloudDriverFuture<'a, ()>;
+    /// Best-effort native attachments; delivery can proceed without them.
+    fn prepare_skills<'a>(
+        &'a self,
+        _connection: &'a DecryptedCloudConnection,
+        _binding: &'a CloudAgentBinding,
+        _skills: &'a mut SkillSnapshot,
+    ) -> CloudDriverFuture<'a, PreparedSkills> {
+        Box::pin(async { Ok(PreparedSkills::None) })
+    }
     /// Recover ambiguous creation by key. `RecoverOnly` must not create a context.
     fn create_context<'a>(
         &'a self,

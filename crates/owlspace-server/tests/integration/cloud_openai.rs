@@ -1,5 +1,6 @@
 use std::{
     collections::{BTreeMap, HashMap},
+    io::Read as _,
     sync::{Arc, Mutex, MutexGuard},
 };
 
@@ -32,7 +33,7 @@ use url::{Url, form_urlencoded};
 use uuid::Uuid;
 
 use crate::{
-    cloud::{confirm, fixture, org, verified_agent},
+    cloud::{cloud_skill, confirm, fixture, multipart_file, org, owner_dm, verified_agent},
     cloud_runtime::to_state,
     common::{
         self,
@@ -116,6 +117,9 @@ struct Provider {
     lose_submit_receipt: bool,
     delay_turn: bool,
     include_history: bool,
+    skill_uploads: Vec<String>,
+    fail_skill_upload: bool,
+    distinct_sessions: bool,
 }
 
 impl Provider {
@@ -156,6 +160,40 @@ async fn serve_provider(State(state): State<Arc<Mutex<Provider>>>, request: Requ
     }
     let (parts, body) = request.into_parts();
     let bytes = to_bytes(body, 1024 * 1024).await.unwrap();
+    if parts.method == Method::POST && parts.uri.path() == "/v1/skills" {
+        let (headers, zip) = multipart_file(&parts.headers, &bytes, "files");
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(zip)).unwrap();
+        let entries: Vec<_> = zip
+            .file_names()
+            .map(|name| name.unwrap().into_owned())
+            .collect();
+        let slug = entries[0].strip_suffix("/SKILL.md").unwrap();
+        assert!(headers.contains(&format!("filename=\"{slug}.zip\"")));
+        assert!(
+            headers
+                .to_ascii_lowercase()
+                .contains("content-type: application/zip")
+        );
+        assert_eq!(
+            entries,
+            [
+                format!("{slug}/SKILL.md"),
+                format!("{slug}/references/common.md")
+            ]
+        );
+        let mut body = String::new();
+        let mut main = zip.by_index(0).unwrap();
+        assert_eq!(main.last_modified(), Some(zip::DateTime::default()));
+        main.read_to_string(&mut body).unwrap();
+        assert!(body.contains(&format!("name: {slug}")));
+        let mut remote = state.lock().unwrap();
+        remote.skill_uploads.push(slug.into());
+        return if remote.fail_skill_upload {
+            StatusCode::INTERNAL_SERVER_ERROR.into_response()
+        } else {
+            Json(json!({"id":format!("skill_{slug}"),"default_version":"1"})).into_response()
+        };
+    }
     let payload = if bytes.is_empty() {
         Value::Null
     } else {
@@ -237,7 +275,12 @@ fn respond(
                     .unwrap(),
             )
             .unwrap();
-            let session = json!({"id":SESSION,"metadata":payload["metadata"]});
+            let session_id = if remote.distinct_sessions {
+                format!("sess_skill_{}", remote.creates.len())
+            } else {
+                SESSION.to_owned()
+            };
+            let session = json!({"id":session_id,"metadata":payload["metadata"]});
             remote.creates.push(payload);
             remote.sessions.push(session.clone());
             if std::mem::take(&mut remote.lose_create_receipt) {
@@ -265,6 +308,16 @@ fn respond(
             } else {
                 page(&remote.sessions, None)
             }
+        }
+        (&Method::GET, ["v1", "agents", "sessions", session])
+            if remote.distinct_sessions && session.starts_with("sess_skill_") =>
+        {
+            json!({"id":session,"status":"idle","required_actions":[]})
+        }
+        (&Method::GET, ["v1", "agents", "sessions", session, "turns" | "items"])
+            if remote.distinct_sessions && session.starts_with("sess_skill_") =>
+        {
+            page(&[] as &[Value], None)
         }
         (&Method::GET, ["v1", "agents", "sessions", SESSION]) => json!({
             "id":SESSION,"status":remote.session_status,"required_actions":remote.actions,
@@ -306,7 +359,13 @@ fn respond(
             };
             turn.clone()
         }
-        (&Method::POST, ["v1", "agents", "sessions", SESSION, "events"]) => {
+        (&Method::POST, ["v1", "agents", "sessions", session, "events"])
+            if *session == SESSION
+                || (remote.distinct_sessions && session.starts_with("sess_skill_")) =>
+        {
+            if remote.distinct_sessions {
+                remote.turn = None;
+            }
             return events(remote, request, &payload);
         }
         _ => return (StatusCode::NOT_FOUND, "not a published fixture endpoint").into_response(),
@@ -737,6 +796,7 @@ async fn cloud_openai_uncertain_create_recovers_one_exact_session_but_not_two() 
         key,
         mode: SubmissionMode::RecoverOnly,
         attempt_mode: ContextCreateAttempt::RecoverUncertain,
+        skills: &[],
     };
     assert_eq!(
         mock.driver()
@@ -832,6 +892,7 @@ async fn cloud_openai_event_replay_recovers_without_posting_in_recover_only() {
         mode,
         attempt_mode,
         input: &input,
+        a13n_skill_override: None,
     };
     let fresh = TurnSubmitAttempt::Fresh;
     let uncertain = TurnSubmitAttempt::RecoverUncertain;
@@ -927,6 +988,7 @@ async fn cloud_openai_rejects_a_marker_steered_into_a_foreign_turn() {
         mode,
         attempt_mode,
         input: &Value::Null,
+        a13n_skill_override: None,
     };
     mock.state().delay_turn = true;
     let receipt = driver
@@ -1013,6 +1075,7 @@ async fn cloud_openai_lost_create_receipt_does_not_retry_post_on_empty_or_denied
         key,
         mode,
         attempt_mode,
+        skills: &[],
     };
     mock.state().lose_create_receipt = true;
     let start = SubmissionMode::StartOrRecover;
@@ -1062,6 +1125,7 @@ async fn cloud_openai_approval_refuses_missing_and_foreign_turn_ids_and_rechecks
                 mode: start,
                 attempt_mode: TurnSubmitAttempt::Fresh,
                 input: &Value::Null,
+                a13n_skill_override: None,
             },
         )
         .await
@@ -1264,5 +1328,62 @@ async fn cloud_openai_permanently_unseen_turn_does_not_renew_and_isolates_on_exp
         mock.state().events.len(),
         1,
         "do not cancel an uncorrelated turn"
+    );
+}
+
+#[tokio::test]
+async fn cloud_openai_native_skills_are_cached_and_personal_stays_out_of_shared_sessions() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let mock = Mock::start().await;
+    mock.state().distinct_sessions = true;
+    let (f, owner) = fixture(&url, &pool, |b| b.with_cloud_agent_driver(mock.driver())).await;
+    let (machine, agent, credential) =
+        verified_agent(&f, &owner, "openai_agents", binding(&template())).await;
+    cloud_skill(&f, &owner, "workspace", "shared").await;
+    cloud_skill(&f, &owner, "personal", "mine").await;
+    let shared = json!({"type":"skill_reference","skill_id":"skill_shared","version":"1"});
+    let private = json!({"type":"skill_reference","skill_id":"skill_mine","version":"1"});
+
+    for i in 0..2 {
+        let (_, delivery) = work(&f, agent).await;
+        to_state(&f, delivery, "running").await;
+        let remote = mock.state();
+        assert_eq!(remote.creates[i]["environment"]["skills"], json!([shared]));
+        assert_eq!(
+            remote.creates[i]["environment"]["environment_template_id"],
+            TEMPLATE
+        );
+        assert_eq!(remote.skill_uploads, ["shared"]);
+    }
+    let dm = owner_dm(&f, agent).await;
+    to_state(&f, dm, "running").await;
+    {
+        let remote = mock.state();
+        assert_eq!(
+            remote.creates[2]["environment"]["skills"],
+            json!([private, shared])
+        );
+        assert_eq!(remote.skill_uploads, ["shared", "mine"]);
+    }
+    cloud_skill(&f, &owner, "workspace", "fallback").await;
+    mock.state().fail_skill_upload = true;
+    let (_, delivery) = work(&f, agent).await;
+    to_state(&f, delivery, "running").await;
+    {
+        let remote = mock.state();
+        assert_eq!(remote.creates[3]["environment"]["skills"], json!([shared]));
+        assert_eq!(remote.skill_uploads, ["shared", "mine", "fallback"]);
+        assert_eq!(remote.event_count("agent.session.input.message"), 4);
+    }
+    let mappings: i64 = sqlx::query_scalar("SELECT count(*) FROM cloud_skill_mappings WHERE machine_id=$1 AND provider_kind='openai_agents'")
+        .bind(machine).fetch_one(&pool).await.unwrap();
+    assert_eq!(mappings, 2);
+    let fallback =
+        crate::cloud::read_cloud_skill(&f, &credential, "workspace", "fallback", delivery).await;
+    assert!(
+        fallback["result"].to_string().contains("name: fallback"),
+        "{fallback}"
     );
 }

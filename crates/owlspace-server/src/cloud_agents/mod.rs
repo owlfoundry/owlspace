@@ -24,3 +24,6 @@ pub(crate) fn register_builtin_drivers(registry: &mut CloudDriverRegistry) {
     registry.register(AnthropicManagedDriver::default());
     registry.register(OpenAiAgentsDriver::default());
 }
+
+mod skills;
+pub use skills::{A13nRunSkills, PreparedSkills, SkillSnapshot};
