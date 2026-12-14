@@ -23,6 +23,7 @@ $sid = $identity.User
 $system = [System.Security.Principal.SecurityIdentifier]::new('S-1-5-18')
 $administrators = [System.Security.Principal.SecurityIdentifier]::new('S-1-5-32-544')
 $full = [System.Security.AccessControl.FileSystemRights]::FullControl
+[int]$fullMask = [int]$full
 $allow = [System.Security.AccessControl.AccessControlType]::Allow
 $inherit = [System.Security.AccessControl.InheritanceFlags]::ContainerInherit -bor [System.Security.AccessControl.InheritanceFlags]::ObjectInherit
 $propagation = [System.Security.AccessControl.PropagationFlags]::None
@@ -41,32 +42,35 @@ function Test-PrivateAcl($path, $mode) {
         $item.Create($acl)
     }
     $acl = $item.GetAccessControl()
-    $raw = [System.Security.AccessControl.RawSecurityDescriptor]::new($acl.GetSecurityDescriptorBinaryForm(), 0)
+    $owner = $acl.GetOwner([System.Security.Principal.SecurityIdentifier])
     # Ordinary file creation may use the elevated token's Administrators default owner.
-    $defaultAdminOwner = $raw.Owner -eq $administrators -and $identity.Owner -eq $administrators
-    if (($raw.Owner -ne $sid -and -not $defaultAdminOwner) -or $null -eq $raw.DiscretionaryAcl) { return $false }
+    $defaultAdminOwner = $owner -eq $administrators -and $identity.Owner -eq $administrators
+    if ($owner -ne $sid -and -not $defaultAdminOwner) { return $false }
+    $rules = @($acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]))
+    if ($rules.Count -eq 0) { return $false }
     $selfRights = 0
     $directoryRights = 0
     $fileRights = 0
-    foreach ($ace in $raw.DiscretionaryAcl) {
-        if ($ace.AceType -ne [System.Security.AccessControl.AceType]::AccessAllowed) { return $false }
-        if ($ace.SecurityIdentifier -eq $system) { continue }
-        if ($ace.SecurityIdentifier -ne $sid) { return $false }
-        if (-not ($ace.AceFlags -band [System.Security.AccessControl.AceFlags]::InheritOnly)) {
-            $selfRights = $selfRights -bor $ace.AccessMask
+    foreach ($rule in $rules) {
+        if ($rule.AccessControlType -ne $allow) { return $false }
+        if ($rule.IdentityReference -eq $system) { continue }
+        if ($rule.IdentityReference -ne $sid) { return $false }
+        [int]$rights = [int]$rule.FileSystemRights
+        if (-not ($rule.PropagationFlags -band [System.Security.AccessControl.PropagationFlags]::InheritOnly)) {
+            $selfRights = $selfRights -bor $rights
         }
-        if (-not ($ace.AceFlags -band [System.Security.AccessControl.AceFlags]::NoPropagateInherit)) {
-            if ($ace.AceFlags -band [System.Security.AccessControl.AceFlags]::ContainerInherit) {
-                $directoryRights = $directoryRights -bor $ace.AccessMask
+        if (-not ($rule.PropagationFlags -band [System.Security.AccessControl.PropagationFlags]::NoPropagateInherit)) {
+            if ($rule.InheritanceFlags -band [System.Security.AccessControl.InheritanceFlags]::ContainerInherit) {
+                $directoryRights = $directoryRights -bor $rights
             }
-            if ($ace.AceFlags -band [System.Security.AccessControl.AceFlags]::ObjectInherit) {
-                $fileRights = $fileRights -bor $ace.AccessMask
+            if ($rule.InheritanceFlags -band [System.Security.AccessControl.InheritanceFlags]::ObjectInherit) {
+                $fileRights = $fileRights -bor $rights
             }
         }
     }
-    if (($selfRights -band $full) -ne $full) { return $false }
+    if (($selfRights -band $fullMask) -ne $fullMask) { return $false }
     if ($mode -eq 'file') { return $true }
-    return ($acl.AreAccessRulesProtected -and ($directoryRights -band $full) -eq $full -and ($fileRights -band $full) -eq $full)
+    return ($acl.AreAccessRulesProtected -and ($directoryRights -band $fullMask) -eq $fullMask -and ($fileRights -band $fullMask) -eq $fullMask)
 }
 
 while ($null -ne ($line = [Console]::In.ReadLine())) {
@@ -218,8 +222,10 @@ impl Helper {
 #[cfg(windows)]
 impl Drop for Helper {
     fn drop(&mut self) {
-        // Terminate the helper to close its pipes. Do not wait for stuck I/O to unwind.
-        let _ = self.child.kill();
+        // Reap the terminated helper without joining the thread doing pipe I/O.
+        if self.child.kill().is_ok() {
+            let _ = self.child.wait();
+        }
     }
 }
 
@@ -313,9 +319,13 @@ fn fixed_policy_checks_owner_and_inheritable_dacl_without_interpolating_path() {
     assert_eq!(command.get_envs().count(), 0);
     assert!(ACL_POLICY.contains("SetAccessRuleProtection($true, $false)"));
     assert!(ACL_POLICY.contains("$item.Create($acl)"));
-    assert!(ACL_POLICY.contains("$raw.Owner -ne $sid"));
-    assert!(ACL_POLICY.contains("$ace.SecurityIdentifier -ne $sid"));
-    assert!(ACL_POLICY.contains("$selfRights -bor $ace.AccessMask"));
+    assert!(ACL_POLICY.contains("$acl.GetOwner([System.Security.Principal.SecurityIdentifier])"));
+    assert!(ACL_POLICY.contains(
+        "$acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])"
+    ));
+    assert!(ACL_POLICY.contains("$rule.IdentityReference -ne $sid"));
+    assert!(ACL_POLICY.contains("[int]$rule.FileSystemRights"));
+    assert!(ACL_POLICY.contains("$selfRights -bor $rights"));
     assert!(ACL_POLICY.contains("ContainerInherit -bor"));
     assert_eq!(
         normalize_powershell_path(Path::new(r"\\?\C:\Users\runner\state")),
