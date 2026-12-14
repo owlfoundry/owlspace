@@ -1,0 +1,347 @@
+//! The input source decides when a delivery can use its Agent owner's personal context.
+
+use owlspace_types::dispatch::{DeliveryContext, DeliveryMemory, InstructionLayers};
+use sqlx::{Postgres, Transaction};
+use uuid::Uuid;
+
+use crate::{
+    auth::AuthService,
+    authority::{WorkspaceAction, WorkspaceScope},
+    memory::{Memory, Owner},
+    skills::Skills,
+};
+
+use super::{
+    DeliveryError,
+    automation::member_account,
+    lifecycle::Result,
+    store::{self, Delivery, Key, Policy},
+};
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct PersonalContextAccess {
+    pub personal_instructions: bool,
+    pub personal_memory: bool,
+}
+
+async fn is_human_account(
+    tx: &mut Transaction<'_, Postgres>,
+    scope: WorkspaceScope,
+    owner: Uuid,
+    account: Option<Uuid>,
+    principal: Option<Uuid>,
+) -> sqlx::Result<bool> {
+    Ok(match (account, principal) {
+        (Some(account), _) => account == owner,
+        (None, Some(principal)) => member_account(tx, scope, principal).await? == Some(owner),
+        (None, None) => false,
+    })
+}
+
+async fn resolve_personal_context_access(
+    tx: &mut Transaction<'_, Postgres>,
+    scope: WorkspaceScope,
+    owner: Uuid,
+    delivery: &Delivery,
+) -> sqlx::Result<PersonalContextAccess> {
+    let both = if delivery.input_kind == "dm" {
+        sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM channels
+            WHERE (organization_id, workspace_id, id) = ($1, $2, $3)
+            AND kind = 'dm' AND dm_user_account_id = $4)",
+        )
+        .bind(scope.organization_id)
+        .bind(scope.workspace_id)
+        .bind(delivery.channel_id)
+        .bind(owner)
+        .fetch_one(&mut **tx)
+        .await?
+    } else if delivery.automation() && delivery.schedule_run_id.is_some() {
+        is_human_account(
+            tx,
+            scope,
+            owner,
+            delivery.authorizer_account_id,
+            delivery.authorizer_principal_id,
+        )
+        .await?
+    } else {
+        false
+    };
+    let instructions = both
+        || (matches!(delivery.input_kind.as_str(), "work" | "explicit_mention")
+            && delivery.actor_kind == "member"
+            && is_human_account(
+                tx,
+                scope,
+                owner,
+                delivery.actor_account_id,
+                delivery.actor_principal_id,
+            )
+            .await?);
+    Ok(PersonalContextAccess {
+        personal_instructions: instructions,
+        personal_memory: both,
+    })
+}
+
+/// Resolve the same Personal grant used by delivery input and Remote MCP.
+/// Session storage may only use the owner-exclusive grant (DM or Schedule).
+pub(crate) async fn cloud_skill_owner(
+    tx: &mut Transaction<'_, Postgres>,
+    scope: WorkspaceScope,
+    delivery_id: Uuid,
+    claim_generation: Uuid,
+) -> sqlx::Result<Option<Uuid>> {
+    let delivery: Delivery = sqlx::query_as(
+        "SELECT * FROM deliveries
+        WHERE (organization_id, workspace_id, id, claim_generation) = ($1, $2, $3, $4)",
+    )
+    .bind(scope.organization_id)
+    .bind(scope.workspace_id)
+    .bind(delivery_id)
+    .bind(claim_generation)
+    .fetch_one(&mut **tx)
+    .await?;
+    let owner = delivery_owner(tx, scope, &delivery).await?;
+    let access = resolve_personal_context_access(tx, scope, owner, &delivery).await?;
+    Ok(access.personal_memory.then_some(owner))
+}
+
+async fn delivery_owner(
+    tx: &mut Transaction<'_, Postgres>,
+    scope: WorkspaceScope,
+    delivery: &Delivery,
+) -> sqlx::Result<Uuid> {
+    sqlx::query_scalar("SELECT owner_account_id FROM agents WHERE (organization_id, workspace_id, id) = ($1, $2, $3)")
+        .bind(scope.organization_id).bind(scope.workspace_id).bind(delivery.target_agent_id)
+        .fetch_one(&mut **tx).await
+}
+
+#[derive(Clone, Copy, Default, serde::Deserialize)]
+#[expect(
+    clippy::struct_field_names,
+    reason = "names match the Remote MCP selectors"
+)]
+pub(crate) struct InstructionTargets {
+    pub board_id: Option<Uuid>,
+    pub column_id: Option<Uuid>,
+    pub channel_id: Option<Uuid>,
+    pub machine_id: Option<Uuid>,
+    pub agent_id: Option<Uuid>,
+}
+
+impl InstructionTargets {
+    pub(crate) fn within(self, source: Self) -> bool {
+        [
+            (self.board_id, source.board_id),
+            (self.column_id, source.column_id),
+            (self.channel_id, source.channel_id),
+            (self.machine_id, source.machine_id),
+            (self.agent_id, source.agent_id),
+        ]
+        .into_iter()
+        .all(|(requested, actual)| requested.is_none() || requested == actual)
+    }
+}
+
+fn targets(delivery: &Delivery, card: Option<(Uuid, Uuid)>) -> InstructionTargets {
+    InstructionTargets {
+        board_id: card.map(|(board, _)| board),
+        column_id: card.map(|(_, column)| column),
+        channel_id: delivery.channel_id,
+        machine_id: Some(delivery.machine_id),
+        agent_id: Some(delivery.target_agent_id),
+    }
+}
+
+pub(crate) struct ClaimedContext<'a> {
+    pub tx: Transaction<'a, Postgres>,
+    pub owner: Uuid,
+    pub agent: Uuid,
+    pub access: PersonalContextAccess,
+    key: Key,
+    delivery: Delivery,
+}
+
+impl ClaimedContext<'_> {
+    pub(crate) async fn instruction_targets(&mut self) -> sqlx::Result<InstructionTargets> {
+        let scope = self.key.scope;
+        let card = if let Some(card) = self
+            .delivery
+            .card_id
+            .filter(|_| !self.delivery.automation())
+        {
+            sqlx::query_as(
+                "SELECT board_id, column_id FROM cards
+                WHERE (organization_id, workspace_id, id) = ($1, $2, $3)",
+            )
+            .bind(scope.organization_id)
+            .bind(scope.workspace_id)
+            .bind(card)
+            .fetch_optional(&mut *self.tx)
+            .await?
+        } else {
+            None
+        };
+        Ok(targets(&self.delivery, card))
+    }
+}
+
+pub(crate) async fn claimed<'a>(
+    auth: &'a AuthService,
+    scope: WorkspaceScope,
+    bearer: &str,
+    id: Uuid,
+    action: WorkspaceAction,
+) -> Result<ClaimedContext<'a>> {
+    let key = Key { scope, id };
+    let (mut tx, delivery, write_admission) = if action == WorkspaceAction::Write {
+        let (tx, delivery, admission) = store::lock_with_policy(auth, key, false, Policy::Write)
+            .await?
+            .ok_or(DeliveryError::NotFound)?;
+        (tx, delivery, admission.write)
+    } else {
+        let mut tx = auth.begin_read().await?;
+        let delivery = sqlx::query_as(
+            "SELECT * FROM deliveries WHERE (organization_id, workspace_id, id) = ($1, $2, $3)",
+        )
+        .bind(scope.organization_id)
+        .bind(scope.workspace_id)
+        .bind(id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or(DeliveryError::NotFound)?;
+        (tx, delivery, Ok(()))
+    };
+    let agent = auth.agent_identity(&mut tx, bearer, scope, action).await?;
+    if (agent.agent_id, agent.machine_id) != (delivery.target_agent_id, delivery.machine_id)
+        || !delivery.claimed(store::now(&mut tx).await?)
+        || !store::authority(auth, &mut tx, key, &delivery).await?
+        || store::anchor(&mut tx, key, &delivery).await?.is_none()
+    {
+        return Err(DeliveryError::NotFound);
+    }
+    write_admission?;
+    let owner = agent.owner_account_id;
+    let access = resolve_personal_context_access(&mut tx, scope, owner, &delivery).await?;
+    Ok(ClaimedContext {
+        tx,
+        owner,
+        agent: agent.agent_id,
+        access,
+        key,
+        delivery,
+    })
+}
+
+/// The delivery's own source and execution target have already been authorized.
+pub(crate) async fn delivery_layers(
+    tx: &mut Transaction<'_, Postgres>,
+    scope: WorkspaceScope,
+    selectors: InstructionTargets,
+    personal_owner: Option<Uuid>,
+) -> sqlx::Result<InstructionLayers> {
+    #[derive(sqlx::FromRow)]
+    struct Row {
+        workspace: String,
+        personal: Option<String>,
+        board: Option<String>,
+        column: Option<String>,
+        channel: Option<String>,
+        machine: Option<String>,
+        agent: Option<String>,
+    }
+    let row: Row = sqlx::query_as("SELECT w.instructions AS workspace,
+           CASE WHEN $8::uuid IS NOT NULL THEN COALESCE(p.instructions, '') END AS personal,
+           b.instructions AS board, c.instructions AS column, ch.instructions AS channel,
+           m.instructions AS machine, a.instructions AS agent
+        FROM workspaces w
+        LEFT JOIN workspace_personal_instructions p ON (p.organization_id, p.workspace_id, p.account_id) = (w.organization_id, w.id, $8)
+        LEFT JOIN boards b ON (b.organization_id, b.workspace_id, b.id) = (w.organization_id, w.id, $3)
+        LEFT JOIN columns c ON (c.organization_id, c.workspace_id, c.board_id, c.id) = (b.organization_id, b.workspace_id, b.id, $4)
+        LEFT JOIN channels ch ON (ch.organization_id, ch.workspace_id, ch.id) = (w.organization_id, w.id, $5)
+        LEFT JOIN workspace_machines m ON (m.organization_id, m.workspace_id, m.machine_id) = (w.organization_id, w.id, $6)
+        LEFT JOIN agents a ON (a.organization_id, a.workspace_id, a.machine_id, a.id) = (m.organization_id, m.workspace_id, m.machine_id, $7)
+        WHERE (w.organization_id, w.id) = ($1, $2)")
+        .bind(scope.organization_id).bind(scope.workspace_id)
+        .bind(selectors.board_id).bind(selectors.column_id).bind(selectors.channel_id)
+        .bind(selectors.machine_id).bind(selectors.agent_id).bind(personal_owner)
+        .fetch_one(&mut **tx).await?;
+    Ok(InstructionLayers {
+        workspace: Some(row.workspace),
+        personal: row.personal,
+        board: row.board,
+        column: row.column,
+        channel: row.channel,
+        machine: row.machine,
+        agent: row.agent,
+    })
+}
+
+pub(super) async fn project(
+    tx: &mut Transaction<'_, Postgres>,
+    scope: WorkspaceScope,
+    delivery: &Delivery,
+    card: Option<(Uuid, Uuid)>,
+) -> sqlx::Result<Option<DeliveryContext>> {
+    let owner = delivery_owner(tx, scope, delivery).await?;
+    let access = resolve_personal_context_access(tx, scope, owner, delivery).await?;
+    let mut layers = delivery_layers(
+        tx,
+        scope,
+        targets(delivery, card),
+        access.personal_instructions.then_some(owner),
+    )
+    .await?;
+    let mut has_instructions = false;
+    for layer in [
+        &mut layers.workspace,
+        &mut layers.personal,
+        &mut layers.board,
+        &mut layers.column,
+        &mut layers.channel,
+        &mut layers.machine,
+        &mut layers.agent,
+    ] {
+        if let Some(text) = layer.as_mut().filter(|text| !text.is_empty()) {
+            text.truncate(text.floor_char_boundary(8192));
+            has_instructions = true;
+        } else {
+            *layer = None;
+        }
+    }
+    let workspace = Memory {
+        scope,
+        owner: Owner::Workspace,
+    }
+    .project(tx)
+    .await?;
+    let personal = if access.personal_memory {
+        Memory {
+            scope,
+            owner: Owner::Personal(owner),
+        }
+        .project(tx)
+        .await?
+    } else {
+        None
+    };
+    let memory = (workspace.is_some() || personal.is_some()).then_some(DeliveryMemory {
+        workspace,
+        personal,
+    });
+    let skills = Skills {
+        scope,
+        personal: access.personal_instructions.then_some(owner),
+    }
+    .project(tx)
+    .await?;
+    Ok(
+        (has_instructions || memory.is_some() || skills.is_some()).then_some(DeliveryContext {
+            instructions: has_instructions.then_some(layers),
+            memory,
+            skills,
+        }),
+    )
+}

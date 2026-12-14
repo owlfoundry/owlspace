@@ -137,6 +137,13 @@ fn writer_child() {
 }
 
 fn claude(mode: &str, args: &[String]) {
+    if mode == "claude-skills" {
+        let dirs: Vec<_> = args.windows(2).filter(|pair| pair[0] == "--add-dir")
+            .map(|pair| pair[1].as_str()).collect();
+        let workspace = env::var("OWLSPACE_WORKSPACE_SKILLS_DIR").unwrap_or_default();
+        let personal = env::var("OWLSPACE_PERSONAL_SKILLS_DIR").unwrap_or_default();
+        fs::write("skill-launch", format!("{}\n{workspace}\n{personal}", dirs.join("|"))).unwrap();
+    }
     let new = argument(args, "--session-id");
     let id = new.or_else(|| argument(args, "--resume")).unwrap();
     if mode == "claude-pty" {
@@ -586,7 +593,7 @@ fn locator(args: &[String], flag: &str) {
     let start = message
         .find("owlspace --profile ")
         .expect("bare short locator");
-    let parts = message[start..].split_whitespace().collect::<Vec<_>>();
+    let parts = message[start..].lines().next().unwrap().split_whitespace().collect::<Vec<_>>();
     assert!(parts.contains(&"--claim-generation") && !message.contains("owls_agent_"));
     if env::var_os("OWLSPACE_HOME").is_some() {
         let cli = fs::read_to_string(".fixture-cli")
@@ -729,7 +736,7 @@ fn main() {
     };
     match mode {
         "claude" | "claude-error" | "claude-lost" | "claude-pty" | "claude-permission"
-        | "claude-writer" => claude(mode, &args),
+        | "claude-writer" | "claude-skills" => claude(mode, &args),
         "codex" | "codex-steer" | "codex-permission" => codex(mode),
         _ if mode == "acp" || mode.starts_with("acp-") => acp(mode),
         "pi" | "pi-steer" | "pi-end-on-stop" => pi(mode),

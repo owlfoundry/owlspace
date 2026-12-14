@@ -16,10 +16,12 @@ pub mod inbox;
 pub mod jobs;
 pub mod kanban;
 mod mcp;
+mod memory;
 pub mod migrations;
 mod notifications;
 mod outbound;
 mod presence;
+mod skills;
 
 use std::{future::Future, pin::Pin, sync::Arc};
 

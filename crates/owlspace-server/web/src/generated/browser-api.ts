@@ -1796,6 +1796,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/browser/organizations/{org}/workspaces/{workspace}/instructions/personal": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_personal_instructions"];
+        put: operations["set_personal_instructions"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/browser/organizations/{org}/workspaces/{workspace}/invites": {
         parameters: {
             query?: never;
@@ -2084,6 +2100,38 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/browser/organizations/{org}/workspaces/{workspace}/memories/{scope}/file": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_memory_file"];
+        put: operations["put_memory_file"];
+        post?: never;
+        delete: operations["delete_memory_file"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/browser/organizations/{org}/workspaces/{workspace}/memories/{scope}/files": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_memory_files"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/browser/organizations/{org}/workspaces/{workspace}/milestones": {
         parameters: {
             query?: never;
@@ -2335,6 +2383,38 @@ export interface paths {
         put?: never;
         post?: never;
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/browser/organizations/{org}/workspaces/{workspace}/skills": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_browser_skills"];
+        put?: never;
+        post: operations["create_browser_skill"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/browser/organizations/{org}/workspaces/{workspace}/skills/{skill}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_browser_skill"];
+        put: operations["update_browser_skill"];
+        post?: never;
+        delete: operations["delete_browser_skill"];
         options?: never;
         head?: never;
         patch?: never;
@@ -3518,6 +3598,10 @@ export interface components {
             name: string;
             visibility?: components["schemas"]["SavedViewVisibility"];
         };
+        CreateSkill: {
+            files: components["schemas"]["SkillFileInput"][];
+            scope: components["schemas"]["SkillScope"];
+        };
         CreateSpaceFileUpload: {
             content_type: string;
             /** Format: int64 */
@@ -3938,6 +4022,24 @@ export interface components {
             /** Format: uuid */
             organization_id: string;
         };
+        MemoryFile: components["schemas"]["MemoryFileSummary"] & {
+            content: string;
+        };
+        MemoryFileList: {
+            items: components["schemas"]["MemoryFileSummary"][];
+        };
+        MemoryFileSummary: {
+            /** Format: int32 */
+            byte_len: number;
+            description: string;
+            path: string;
+            /** Format: int64 */
+            revision: number;
+            /** Format: date-time */
+            updated_at: string;
+        };
+        /** @enum {string} */
+        MemoryScope: "workspace" | "personal";
         Message: {
             /** Format: uuid */
             author_account_id?: string | null;
@@ -4318,6 +4420,12 @@ export interface components {
         PushSubscriptionsResponse: {
             subscriptions: components["schemas"]["PushSubscriptionReceipt"][];
         };
+        PutMemoryFile: {
+            content: string;
+            /** Format: int64 */
+            expected_revision?: number | null;
+            path: string;
+        };
         /** @description Details common to quota rejections on every transport. */
         QuotaExceeded: {
             /** Format: int64 */
@@ -4580,6 +4688,46 @@ export interface components {
             expected: boolean;
             inherit_org_webhooks: boolean;
         };
+        SkillDetail: components["schemas"]["SkillSummary"] & {
+            files: components["schemas"]["SkillFileContent"][];
+        };
+        SkillFileContent: {
+            content: string;
+            encoding: components["schemas"]["SkillFileEncoding"];
+            path: string;
+        };
+        /** @enum {string} */
+        SkillFileEncoding: "utf8" | "base64";
+        SkillFileInput: {
+            content: string;
+            encoding?: components["schemas"]["SkillFileEncoding"];
+            path: string;
+        };
+        /** @enum {string} */
+        SkillFilter: "workspace" | "personal" | "all";
+        SkillList: {
+            items: components["schemas"]["SkillSummary"][];
+        };
+        /** @enum {string} */
+        SkillScope: "workspace" | "personal";
+        SkillSummary: {
+            /** Format: date-time */
+            created_at: string;
+            description: string;
+            digest: string;
+            /** Format: int32 */
+            file_count: number;
+            /** Format: uuid */
+            id: string;
+            /** Format: int64 */
+            revision: number;
+            scope: components["schemas"]["SkillScope"];
+            slug: string;
+            /** Format: int32 */
+            total_bytes: number;
+            /** Format: date-time */
+            updated_at: string;
+        };
         SpaceFileConflict: (components["schemas"]["QuotaExceeded"] & {
             /** @enum {string} */
             code: "quota_exceeded";
@@ -4805,6 +4953,11 @@ export interface components {
         UpdateSchedule: components["schemas"]["ScheduleFields"] & {
             /** Format: int64 */
             expected_revision: number;
+        };
+        UpdateSkill: {
+            /** Format: int64 */
+            expected_revision?: number | null;
+            files: components["schemas"]["SkillFileInput"][];
         };
         /** @enum {string} */
         ViewGroup: "column" | "none" | "board" | "category" | "priority" | "milestone";
@@ -10966,6 +11119,76 @@ export interface operations {
             };
         };
     };
+    get_personal_instructions: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The caller's Personal Instructions */
+            200: {
+                headers: {
+                    /** @description no-store */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Instructions"];
+                };
+            };
+            /** @description Authentication or action failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    set_personal_instructions: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Instructions"];
+            };
+        };
+        responses: {
+            /** @description Personal Instructions saved */
+            204: {
+                headers: {
+                    /** @description no-store */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication or action failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
     list_workspace_invites: {
         parameters: {
             query?: never;
@@ -12131,6 +12354,174 @@ export interface operations {
             };
         };
     };
+    get_memory_file: {
+        parameters: {
+            query: {
+                path: string;
+            };
+            header?: never;
+            path: {
+                org: string;
+                scope: components["schemas"]["MemoryScope"];
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Current Memory file */
+            200: {
+                headers: {
+                    /** @description no-store */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MemoryFile"];
+                };
+            };
+            /** @description Authentication or action failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    put_memory_file: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                org: string;
+                scope: components["schemas"]["MemoryScope"];
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PutMemoryFile"];
+            };
+        };
+        responses: {
+            /** @description Saved Memory file */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MemoryFile"];
+                };
+            };
+            /** @description Revision conflict or Memory quota exceeded */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    delete_memory_file: {
+        parameters: {
+            query: {
+                expected_revision?: number;
+                path: string;
+            };
+            header?: never;
+            path: {
+                org: string;
+                scope: components["schemas"]["MemoryScope"];
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Memory file deleted */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Memory file not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+            /** @description Revision conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    list_memory_files: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                org: string;
+                scope: components["schemas"]["MemoryScope"];
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Memory file index ordered by path */
+            200: {
+                headers: {
+                    /** @description no-store */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MemoryFileList"];
+                };
+            };
+            /** @description Authentication or action failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
     list_milestones: {
         parameters: {
             query?: never;
@@ -13211,6 +13602,225 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ScheduleRunHistory"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    list_browser_skills: {
+        parameters: {
+            query?: {
+                scope?: components["schemas"]["SkillFilter"];
+            };
+            header?: never;
+            path: {
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Visible Skill packages */
+            200: {
+                headers: {
+                    /** @description no-store */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SkillList"];
+                };
+            };
+            /** @description Authentication or action failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    create_browser_skill: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateSkill"];
+            };
+        };
+        responses: {
+            /** @description Created Skill package */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SkillDetail"];
+                };
+            };
+            /** @description Duplicate slug or Skill quota exceeded */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    get_browser_skill: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                org: string;
+                skill: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Skill package and files */
+            200: {
+                headers: {
+                    /** @description no-store */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SkillDetail"];
+                };
+            };
+            /** @description Authentication or action failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    update_browser_skill: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                org: string;
+                skill: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateSkill"];
+            };
+        };
+        responses: {
+            /** @description Replaced Skill package */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SkillDetail"];
+                };
+            };
+            /** @description Skill not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+            /** @description Revision conflict or duplicate slug */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    delete_browser_skill: {
+        parameters: {
+            query?: {
+                expected_revision?: number;
+            };
+            header?: never;
+            path: {
+                org: string;
+                skill: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Skill package deleted */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Skill not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+            /** @description Revision conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
                 };
             };
             default: {

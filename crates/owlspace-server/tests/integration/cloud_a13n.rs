@@ -20,7 +20,7 @@ use tower::ServiceExt;
 use uuid::Uuid;
 
 use crate::{
-    cloud::{confirm, fixture, org},
+    cloud::{cloud_skill, confirm, fixture, multipart_file, org},
     cloud_runtime::to_state,
     common::{
         self,
@@ -42,6 +42,10 @@ const LATER_ENTRY: &str = "ent_later";
 const LABEL: &str = "owlspace.submission";
 
 #[derive(Default)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent mock fault switches"
+)]
 struct Remote {
     traffic: Vec<ProviderRequest>,
     mcp_url: String,
@@ -56,6 +60,10 @@ struct Remote {
     lose_receipt: LostReceipt,
     hide_once: Option<&'static str>,
     delay_cancel: bool,
+    pinned_skill: bool,
+    skill_uploads: Vec<String>,
+    fail_skill_upload: bool,
+    skill_creates: usize,
 }
 
 #[derive(Default, PartialEq, Eq)]
@@ -135,6 +143,38 @@ async fn provider(State(state): State<Arc<Mutex<Remote>>>, request: Request<Body
         .get("idempotency-key")
         .map(|value| value.to_str().unwrap().to_owned());
     let body = to_bytes(body, 300_000).await.unwrap();
+    if parts.method == Method::POST && path == "uploads" {
+        let (headers, bytes) = multipart_file(&parts.headers, &body, "file");
+        assert!(
+            headers
+                .to_ascii_lowercase()
+                .contains("content-type: application/zip")
+        );
+        assert!(key.as_ref().unwrap().starts_with("owlspace-skill-"));
+        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+        let skill = archive
+            .by_index(0)
+            .unwrap()
+            .name()
+            .unwrap()
+            .strip_suffix("/SKILL.md")
+            .unwrap()
+            .to_owned();
+        assert!(headers.contains(&format!("filename=\"{skill}.zip\"")));
+        let mut remote = state.lock().unwrap();
+        remote.skill_uploads.push(skill.clone());
+        return if remote.fail_skill_upload {
+            Status::INTERNAL_SERVER_ERROR.into_response()
+        } else {
+            (
+                Status::CREATED,
+                Json(wire_fixture::<a13n::raw::models::Upload>(
+                    json!({"upload_id":format!("upl_{skill}")}),
+                )),
+            )
+                .into_response()
+        };
+    }
     let body = if body.is_empty() {
         Value::Null
     } else {
@@ -166,35 +206,110 @@ async fn provider(State(state): State<Arc<Mutex<Remote>>>, request: Request<Body
     endpoint(&mut remote, &parts, path)
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "keep the mock provider routes together"
+)]
 fn endpoint(remote: &mut Remote, parts: &axum::http::request::Parts, path: &str) -> Response {
     match path.split('/').collect::<Vec<_>>().as_slice() {
         ["workspaces"] => {
-            let id = if remote.catalog_fault == CatalogFault::WrongWorkspace { "ws_other" } else { SCOPE };
-            page(vec![wire_fixture::<a13n::raw::models::Workspace>(json!({"id":id,"name":"Cloud workspace","organization_id":"org_test"}))], None)
+            let id = if remote.catalog_fault == CatalogFault::WrongWorkspace {
+                "ws_other"
+            } else {
+                SCOPE
+            };
+            page(
+                vec![wire_fixture::<a13n::raw::models::Workspace>(
+                    json!({"id":id,"name":"Cloud workspace","organization_id":"org_test"}),
+                )],
+                None,
+            )
         }
         ["agents"] => agents(remote),
         ["agents", AGENT] => Json(agent_head(AGENT, REVISION)).into_response(),
         ["agents", AGENT, "revisions"] => {
             assert_eq!(remote.traffic.last().unwrap().query["view"], "compact");
-            page(vec![revision_summary(AGENT, REVISION, 2), revision_summary(AGENT, "agr_pinned", 1)], None)
+            page(
+                vec![
+                    revision_summary(AGENT, REVISION, 2),
+                    revision_summary(AGENT, "agr_pinned", 1),
+                ],
+                None,
+            )
         }
-        ["agents", "agt_second", "revisions"] => page(vec![revision_summary("agt_second", "agr_second", 1)], None),
-        ["agents", AGENT, "revisions", revision] => Json(wire_fixture::<a13n::raw::models::AgentRevision>(json!({
-            "id":revision,"agent_id":AGENT,"config":{"model":"test-model","connection_tools":[{"connection_id":"conn_owl"}]}
-        }))).into_response(),
-        ["environments"] => page(vec![resource("environments", "env_main"), resource("environments", "env_aux")], None),
-        ["environment-templates"] => page(vec![resource("environment-templates", "tpl_fresh")], None),
+        ["agents", "agt_second", "revisions"] => {
+            page(vec![revision_summary("agt_second", "agr_second", 1)], None)
+        }
+        ["agents", AGENT, "revisions", revision] => {
+            let mut config =
+                json!({"model":"test-model","connection_tools":[{"connection_id":"conn_owl"}]});
+            if remote.pinned_skill {
+                config["skills"] = json!([{"skill_id":"sk_pinned","revision_id":"skr_pinned","expose_in_instructions":false}]);
+            }
+            Json(wire_fixture::<a13n::raw::models::AgentRevision>(json!({
+                "id":revision,"agent_id":AGENT,"config":config
+            })))
+            .into_response()
+        }
+        ["skills", "sk_pinned", "revisions", "skr_pinned"] => {
+            let config = wire_fixture::<a13n::raw::models::SkillManifest>(json!({
+                "name":"collision", "source":{"kind":"upload","upload_id":"upl_pinned"}
+            }));
+            Json(wire_fixture::<a13n::raw::models::SkillRevision>(json!({
+                "id":"skr_pinned", "skill_id":"sk_pinned", "config":config
+            })))
+            .into_response()
+        }
+        ["skills"] if parts.method == Method::POST => {
+            let last = remote.traffic.last().unwrap();
+            assert_eq!(last.body["source"]["kind"], "upload");
+            let slug = last.body["source"]["upload_id"]
+                .as_str()
+                .unwrap()
+                .strip_prefix("upl_")
+                .unwrap();
+            remote.skill_creates += 1;
+            (Status::CREATED, Json(wire_fixture::<a13n::raw::models::Skill>(json!({
+                "id":format!("sk_{slug}"), "name":slug, "default_revision_id":format!("skr_{slug}")
+            })))).into_response()
+        }
+        ["environments"] => page(
+            vec![
+                resource("environments", "env_main"),
+                resource("environments", "env_aux"),
+            ],
+            None,
+        ),
+        ["environment-templates"] => {
+            page(vec![resource("environment-templates", "tpl_fresh")], None)
+        }
         ["browsers"] => page(vec![resource("browsers", "brw_main")], None),
-        ["memories"] => page(vec![resource("memories", "mem_main"), resource("memories", "mem_other")], None),
-        ["connections"] => page(vec![
-            connection(remote, Some("catalog-payload-secret")),
-            wire_fixture::<a13n::raw::models::Connection>(json!({"id":"conn_other", "name":"Other", "type":"connector", "config":{"app":"test","actions":[]}})),
-        ], None),
-        ["memories", _] if remote.catalog_fault == CatalogFault::MissingMemory => (Status::NOT_FOUND, "provider-memory-secret").into_response(),
-        [collection @ ("environments" | "environment-templates" | "browsers" | "memories"), id] => {
-            resource_detail(&remote.catalog_fault, collection, id)
+        ["memories"] => page(
+            vec![
+                resource("memories", "mem_main"),
+                resource("memories", "mem_other"),
+            ],
+            None,
+        ),
+        ["connections"] => page(
+            vec![
+                connection(remote, Some("catalog-payload-secret")),
+                wire_fixture::<a13n::raw::models::Connection>(
+                    json!({"id":"conn_other", "name":"Other", "type":"connector", "config":{"app":"test","actions":[]}}),
+                ),
+            ],
+            None,
+        ),
+        ["memories", _] if remote.catalog_fault == CatalogFault::MissingMemory => {
+            (Status::NOT_FOUND, "provider-memory-secret").into_response()
         }
-        ["connections", "conn_owl"] if remote.catalog_fault == CatalogFault::MissingConnection => (Status::NOT_FOUND, "provider-response-secret").into_response(),
+        [
+            collection @ ("environments" | "environment-templates" | "browsers" | "memories"),
+            id,
+        ] => resource_detail(&remote.catalog_fault, collection, id),
+        ["connections", "conn_owl"] if remote.catalog_fault == CatalogFault::MissingConnection => {
+            (Status::NOT_FOUND, "provider-response-secret").into_response()
+        }
         ["connections", "conn_owl"] => Json(connection(remote, None)).into_response(),
         ["threads"] if parts.method == Method::POST => submit(remote, true),
         ["threads", THREAD, "inbox"] if parts.method == Method::POST => submit(remote, false),
@@ -203,7 +318,8 @@ fn endpoint(remote: &mut Remote, parts: &axum::http::request::Parts, path: &str)
             assert_eq!(parts.headers[header::IF_MATCH], format!("\"{THREAD}:3\""));
             assert!(remote.later_status.is_none());
             remote.later_withdrawn = true;
-            Json(json!({"thread":thread(false), "entry":entry(remote, id), "run":null})).into_response()
+            Json(json!({"thread":thread(false), "entry":entry(remote, id), "run":null}))
+                .into_response()
         }
         ["threads", THREAD, "inbox", id] => Json(entry(remote, id)).into_response(),
         ["threads", THREAD, "inbox"] => inbox(remote),
@@ -214,7 +330,11 @@ fn endpoint(remote: &mut Remote, parts: &axum::http::request::Parts, path: &str)
             }
             run_page(runs)
         }
-        ["threads", THREAD] => ([(header::ETAG, format!("\"{THREAD}:3\""))], Json(thread(true))).into_response(),
+        ["threads", THREAD] => (
+            [(header::ETAG, format!("\"{THREAD}:3\""))],
+            Json(thread(true)),
+        )
+            .into_response(),
         ["sessions"] => sessions(remote),
         ["threads"] => {
             let last = remote.traffic.last().unwrap();
@@ -530,6 +650,15 @@ fn binding() -> Value {
 }
 
 async fn configure(f: &Fixture, owner: &Browser, mock: &Mock) -> (Uuid, Uuid) {
+    let (machine, agent, _) = configure_with_credential(f, owner, mock).await;
+    (machine, agent)
+}
+
+async fn configure_with_credential(
+    f: &Fixture,
+    owner: &Browser,
+    mock: &Mock,
+) -> (Uuid, Uuid, String) {
     confirm(f, owner).await;
     let connection = expect(
         call(
@@ -577,7 +706,11 @@ async fn configure(f: &Fixture, owner: &Browser, mock: &Mock) -> (Uuid, Uuid) {
         catalog["connections"][0],
         json!({"id":"conn_owl", "name":"OwlSpace"})
     );
-    (machine, agent)
+    (
+        machine,
+        agent,
+        issued["credential"].as_str().unwrap().to_owned(),
+    )
 }
 
 async fn refresh(f: &Fixture, owner: &Browser, machine: Uuid, status: Status) -> Value {
@@ -1200,4 +1333,121 @@ async fn cloud_a13n_waiting_run_conflict_stops_active_successor() {
             .iter()
             .any(|request| request.path.ends_with("/resume"))
     );
+}
+
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "exercise three environment and upload outcomes in one cache lifecycle"
+)]
+async fn cloud_a13n_native_workspace_skills_merge_once_and_personal_only_uses_scoped_mcp() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let (f, owner) = fixture(&url, &pool, |b| b).await;
+    let mock = Mock::start().await;
+    mock.state.lock().unwrap().pinned_skill = true;
+    let (machine, agent, credential) = configure_with_credential(&f, &owner, &mock).await;
+    put_binding(&f, &owner, agent, binding(), Status::OK).await;
+    for (scope, slug) in [
+        ("workspace", "shared"),
+        ("workspace", "collision"),
+        ("personal", "mine"),
+    ] {
+        cloud_skill(&f, &owner, scope, slug).await;
+    }
+    let (member, principal) = f.person("member", Some("member")).await;
+    sqlx::query(
+        "INSERT INTO group_principals (organization_id,workspace_id,group_id,principal_id)
+        SELECT organization_id,workspace_id,id,$3 FROM groups
+        WHERE (organization_id,workspace_id)=($1,$2) AND name='default'",
+    )
+    .bind(f.scope.organization_id)
+    .bind(f.scope.workspace_id)
+    .bind(principal.unwrap())
+    .execute(&pool)
+    .await
+    .unwrap();
+    let expected = json!([
+        {"skill_id":"sk_pinned","revision_id":"skr_pinned","expose_in_instructions":false},
+        {"skill_id":"sk_shared","revision_id":"skr_shared"},
+    ]);
+    for (actor, allowed_personal) in [(f.owner, true), (member, false)] {
+        let card = new_card(&f).await;
+        let id = f
+            .kanban()
+            .dispatch_card(
+                f.scope,
+                human(actor),
+                rev(card.id, card.revision),
+                agent,
+                &Uuid::new_v4().to_string(),
+            )
+            .await
+            .unwrap()
+            .delivery_id
+            .unwrap();
+        to_state(&f, id, "running").await;
+        let input: Value =
+            sqlx::query_scalar("SELECT submit_input FROM cloud_delivery_runs WHERE delivery_id=$1")
+                .bind(id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            input["input"]["context"]["skills"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|s| s["slug"] == "mine"),
+            allowed_personal
+        );
+        let personal =
+            crate::cloud::read_cloud_skill(&f, &credential, "personal", "mine", id).await;
+        assert_eq!(
+            personal["result"].to_string().contains("name: mine"),
+            allowed_personal,
+            "{personal}"
+        );
+        let remote = mock.state.lock().unwrap();
+        let submitted = remote
+            .traffic
+            .iter()
+            .rev()
+            .find(|r| r.method == Method::POST && r.path == "threads")
+            .unwrap();
+        assert_eq!(submitted.body["agent_revision_id"], REVISION);
+        assert_eq!(submitted.body["options"]["overrides"]["skills"], expected);
+        assert_eq!(remote.skill_uploads, ["shared"]);
+        assert_eq!(remote.skill_creates, 1);
+    }
+    let mapping: (String, String, String) = sqlx::query_as("SELECT remote_id,remote_version,remote_name FROM cloud_skill_mappings WHERE machine_id=$1 AND provider_kind='a13n_service'")
+        .bind(machine).fetch_one(&pool).await.unwrap();
+    assert_eq!(
+        mapping,
+        ("sk_shared".into(), "skr_shared".into(), "shared".into())
+    );
+    cloud_skill(&f, &owner, "workspace", "fallback").await;
+    mock.state.lock().unwrap().fail_skill_upload = true;
+    let card = new_card(&f).await;
+    let fallback = dispatch(&f, &card, agent).await;
+    to_state(&f, fallback, "running").await;
+    let mut none = binding();
+    none["binding"]["environment"] = json!({"mode":"run_none"});
+    none["binding"]["extra_environment_mounts"] = json!([]);
+    put_binding(&f, &owner, agent, none, Status::OK).await;
+    let card = new_card(&f).await;
+    let no_environment = dispatch(&f, &card, agent).await;
+    to_state(&f, no_environment, "running").await;
+    let remote = mock.state.lock().unwrap();
+    assert_eq!(remote.skill_uploads, ["shared", "fallback"]);
+    let submitted: Vec<_> = remote
+        .traffic
+        .iter()
+        .filter(|r| r.method == Method::POST && r.path == "threads")
+        .collect();
+    assert_eq!(submitted.len(), 4);
+    assert!(submitted[2].body["options"].get("overrides").is_none());
+    assert!(submitted[3].body["options"].get("overrides").is_none());
+    assert_eq!(submitted[3].body["options"]["environment"]["mode"], "none");
 }

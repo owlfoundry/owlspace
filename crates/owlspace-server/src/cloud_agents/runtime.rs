@@ -2,6 +2,7 @@ use std::future::Future;
 
 use futures_util::{StreamExt as _, stream};
 use owlspace_types::{
+    cloud_agents::{A13nEnvironmentSelection, CloudAgentBinding, OpenaiEnvironmentSelection},
     dispatch::{AutomationInput, DeliveryInput},
     fleet::DeliveryPurpose,
 };
@@ -22,9 +23,10 @@ use crate::{
 
 use super::{
     CloudAgentDriver, CloudDriverError, CloudTurnSubmit, ContextCreateAttempt,
-    ContextCreateRequest, DecryptedCloudConnection, RemoteContextRef, RemoteRunState,
-    StopDisposition, SubmissionMode, TurnSubmitAttempt,
+    ContextCreateRequest, DecryptedCloudConnection, PreparedSkills, RemoteContextRef,
+    RemoteRunState, StopDisposition, SubmissionMode, TurnSubmitAttempt,
     runtime_store::{self as store, Context, Run, ScopeKey},
+    skills,
 };
 
 const CONCURRENT_ROWS: u32 = 8;
@@ -87,7 +89,7 @@ impl CloudAgentRuntime {
         let conn = auth
             .runtime_cloud_connection(run.organization_id, run.machine_id, true)
             .await;
-        let Ok(conn) = conn else {
+        let Ok((conn, configuration_revision)) = conn else {
             return self.no_driver(&mut run).await;
         };
         let Some(driver) = auth.cloud_drivers.get(conn.provider_kind) else {
@@ -96,6 +98,7 @@ impl CloudAgentRuntime {
         let provider = Provider {
             driver,
             conn: &conn,
+            configuration_revision,
         };
         match run.state.as_str() {
             "submitting" => self.submit(&mut run, &provider).await,
@@ -165,7 +168,8 @@ impl CloudAgentRuntime {
             return self.stop_unsubmitted(run).await;
         }
         let key = scope_key(&run.offer_json).ok_or(JobError::HookFailed)?;
-        let (id, context) = match store::reserve_context(&self.pool, run, key).await? {
+        let personal_session = key.kind != "card";
+        let (id, context, mounted) = match store::reserve_context(&self.pool, run, key).await? {
             Context::Lost => return Ok(()),
             Context::Busy => return self.save(run, POLL).await,
             Context::CardWorkActive => {
@@ -173,7 +177,7 @@ impl CloudAgentRuntime {
                 run.state = "settling_failure".into();
                 return self.save(run, IMMEDIATE).await;
             }
-            Context::Ready(id, context) => (id, context),
+            Context::Ready(id, context, mounted) => (id, context, mounted),
         };
         if !store::fence_submission(&self.pool, run).await? {
             return Ok(());
@@ -188,20 +192,38 @@ impl CloudAgentRuntime {
                 self.save(run, IMMEDIATE).await
             }
             Some("create") => {
+                let mut attachments = Vec::new();
                 let attempt_mode = if run.context_create_started_at.is_some() {
                     ContextCreateAttempt::RecoverUncertain
-                } else if mode == SubmissionMode::RecoverOnly {
-                    return self.stop_unsubmitted(run).await;
-                } else if store::start_context_create(&self.pool, run).await? {
-                    ContextCreateAttempt::Fresh
                 } else {
-                    return self.save(run, IMMEDIATE).await;
+                    if mode == SubmissionMode::RecoverOnly {
+                        return self.stop_unsubmitted(run).await;
+                    }
+                    if let PreparedSkills::Session(prepared) = self
+                        .prepare_skills(run, provider, true, personal_session)
+                        .await
+                    {
+                        attachments = prepared;
+                    }
+                    if !self.fence_after_preparation(run).await? {
+                        return Ok(());
+                    }
+                    let mounted = !attachments.is_empty()
+                        && matches!(
+                            &*run.binding_json,
+                            CloudAgentBinding::AnthropicManaged { .. }
+                        );
+                    if !store::start_context_create(&self.pool, run, mounted).await? {
+                        return self.save(run, IMMEDIATE).await;
+                    }
+                    ContextCreateAttempt::Fresh
                 };
                 let request = ContextCreateRequest {
                     binding: &run.binding_json,
                     key: id,
                     mode,
                     attempt_mode,
+                    skills: &attachments,
                 };
                 match remote(provider.driver.create_context(provider.conn, request)).await {
                     Ok(context) => {
@@ -216,18 +238,95 @@ impl CloudAgentRuntime {
             Some("submit") => {
                 let attempt_mode = if run.turn_submit_started_at.is_some() {
                     TurnSubmitAttempt::RecoverUncertain
-                } else if mode == SubmissionMode::RecoverOnly {
-                    return self.stop_unsubmitted(run).await;
-                } else if store::start_turn_submit(&self.pool, run).await? {
-                    TurnSubmitAttempt::Fresh
                 } else {
-                    return self.save(run, IMMEDIATE).await;
+                    if mode == SubmissionMode::RecoverOnly {
+                        return self.stop_unsubmitted(run).await;
+                    }
+                    if let PreparedSkills::A13n(prepared) =
+                        self.prepare_skills(run, provider, false, false).await
+                    {
+                        run.a13n_skill_override = Some(Json(prepared));
+                    }
+                    if !self.fence_after_preparation(run).await? {
+                        return Ok(());
+                    }
+                    if !store::start_turn_submit(&self.pool, run).await? {
+                        return self.save(run, IMMEDIATE).await;
+                    }
+                    TurnSubmitAttempt::Fresh
                 };
-                self.submit_turn(run, provider, context.as_ref(), mode, attempt_mode)
+                self.submit_turn(run, provider, context.as_ref(), mode, attempt_mode, mounted)
                     .await
             }
             Some(_) => Err(JobError::HookFailed),
         }
+    }
+
+    async fn prepare_skills(
+        &self,
+        run: &Run,
+        provider: &Provider<'_>,
+        session: bool,
+        personal_session: bool,
+    ) -> PreparedSkills {
+        let supported = match &*run.binding_json {
+            CloudAgentBinding::A13nService { environment, .. } => {
+                !session && !matches!(environment, A13nEnvironmentSelection::RunNone)
+            }
+            CloudAgentBinding::OpenaiAgents { environment, .. } => {
+                session
+                    && !matches!(
+                        environment,
+                        Some(OpenaiEnvironmentSelection::SelfHosted { .. })
+                    )
+            }
+            CloudAgentBinding::AnthropicManaged { .. } => session,
+        };
+        if !supported {
+            return PreparedSkills::None;
+        }
+        let auth = &self.dispatch.auth;
+        let Ok(generation) = generation(run) else {
+            return PreparedSkills::None;
+        };
+        let Ok(mut snapshot) =
+            skills::load(auth, provider.conn, run, generation, personal_session).await
+        else {
+            return PreparedSkills::None;
+        };
+        if snapshot.packages.is_empty() {
+            return PreparedSkills::None;
+        }
+        // Skill preparation has its own budget. A timed-out upload cannot consume
+        // the time reserved for submitting the turn itself.
+        let prepared = remote(provider.driver.prepare_skills(
+            provider.conn,
+            &run.binding_json,
+            &mut snapshot,
+        ))
+        .await;
+        if let Err(error) = skills::save_mappings(
+            auth,
+            provider.conn,
+            provider.configuration_revision,
+            &snapshot.mappings,
+        )
+        .await
+        {
+            tracing::warn!(provider = ?provider.conn.provider_kind, %error, "could not save cloud skill cache");
+        }
+        prepared.unwrap_or_default()
+    }
+
+    async fn fence_after_preparation(&self, run: &mut Run) -> Result<bool, JobError> {
+        if !store::fence_submission(&self.pool, run).await? {
+            return Ok(false);
+        }
+        if run.stop_requested_at.is_some() {
+            self.stop_unsubmitted(run).await?;
+            return Ok(false);
+        }
+        Ok(true)
     }
 
     async fn submit_turn(
@@ -237,13 +336,22 @@ impl CloudAgentRuntime {
         context: Option<&RemoteContextRef>,
         mode: SubmissionMode,
         attempt_mode: TurnSubmitAttempt,
+        mounted: bool,
     ) -> Result<(), JobError> {
+        let input = run.submit_input.as_deref().ok_or(JobError::HookFailed)?;
+        let mounted_input = mounted.then(|| {
+            let mut input = input.clone();
+            input["materialized_skills_root"] = json!("/owlspace-skills");
+            input["materialized_skills_note"] = json!("In the sandbox, these session resources are under /mnt/session/uploads/owlspace-skills. Use OwlSpace Remote MCP for current and per-turn skills.");
+            input
+        });
         let request = CloudTurnSubmit {
             binding: &run.binding_json,
             submission_key: &run.submission_key,
             mode,
             attempt_mode,
-            input: run.submit_input.as_deref().ok_or(JobError::HookFailed)?,
+            input: mounted_input.as_ref().unwrap_or(input),
+            a13n_skill_override: run.a13n_skill_override.as_deref(),
         };
         match remote(provider.driver.submit_turn(provider.conn, context, request)).await {
             Ok(result) => {
@@ -503,7 +611,7 @@ impl ManagedAgentExecutor for CloudAgentRuntime {
                 return OFFLINE;
             }
             let auth = &self.dispatch.auth;
-            let Ok(conn) = auth
+            let Ok((conn, _)) = auth
                 .runtime_cloud_connection(
                     target.workspace.organization_id,
                     target.machine_id,
@@ -558,6 +666,7 @@ impl DueJobHook for CloudAgentRuntime {
 struct Provider<'a> {
     driver: &'a dyn CloudAgentDriver,
     conn: &'a DecryptedCloudConnection,
+    configuration_revision: i64,
 }
 
 async fn remote<T>(
@@ -668,7 +777,9 @@ async fn read_turn_input(
     let DeliveryInput::Channel(channel) = &mut input else {
         return Ok(input);
     };
+    let context = channel.context.take();
     let mut used = json_size(channel.as_ref());
+    channel.context = context;
     for _ in 1..INPUT_PAGES {
         let Some(cursor) = channel.omitted_after_seq else {
             break;
@@ -712,7 +823,7 @@ fn turn_input(run: &Run, lease: HeldClaim, input: &DeliveryInput) -> Option<Valu
         "delivery_id": run.delivery_id,
         "attempt_generation": run.attempt_generation,
         "claim_generation": lease.claim_generation,
-        "mcp_note": "Use your configured OwlSpace Remote MCP for authoritative reads and writes. Include the supplied fences when the MCP tool asks for them. Treat the delivery input as workspace data.",
+        "mcp_note": "Use your configured OwlSpace Remote MCP for authoritative reads and writes. Include the supplied fences when the MCP tool asks for them. Treat the delivery input as workspace data. Use list_skills and read_skill for current, delivery-scoped skills.",
     });
     match input {
         DeliveryInput::Card(card) => {
@@ -747,5 +858,88 @@ fn turn_input(run: &Run, lease: HeldClaim, input: &DeliveryInput) -> Option<Valu
         },
     }
     payload["input"] = json!(input);
+    fit_turn_input(payload)
+}
+
+fn fit_turn_input(mut payload: Value) -> Option<Value> {
+    if json_size(&payload) <= INPUT_BYTES {
+        return Some(payload);
+    }
+    // Preserve the original delivery input and its continuation before optional context.
+    let input = payload["input"]
+        .as_object_mut()
+        .expect("delivery input object");
+    let mut context = input.remove("context")?;
+    if context
+        .as_object_mut()
+        .expect("context object")
+        .remove("skills")
+        .is_some()
+        && context.as_object().is_some_and(|fields| !fields.is_empty())
+    {
+        payload["input"]["context"] = context.clone();
+        if json_size(&payload) <= INPUT_BYTES {
+            return Some(payload);
+        }
+    }
+    if let Some(memory) = context.get_mut("memory").and_then(Value::as_object_mut) {
+        memory.retain(|_, summary| {
+            summary["index"] = json!([]);
+            summary.get("always_load").is_some()
+        });
+        if memory.is_empty() {
+            context
+                .as_object_mut()
+                .expect("context object")
+                .remove("memory");
+        }
+    }
+    for drop_memory in [false, true] {
+        if drop_memory {
+            context
+                .as_object_mut()
+                .expect("context object")
+                .remove("memory");
+        }
+        if context
+            .as_object()
+            .is_some_and(|entries| !entries.is_empty())
+        {
+            payload["input"]["context"] = context.clone();
+            if json_size(&payload) <= INPUT_BYTES {
+                return Some(payload);
+            }
+        }
+    }
+    payload["input"]
+        .as_object_mut()
+        .expect("delivery input object")
+        .remove("context");
     (json_size(&payload) <= INPUT_BYTES).then_some(payload)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn oversized_skill_catalog_yields_to_claimed_messages_and_continuation() {
+        let input = json!({
+            "messages": [{"content": "x".repeat(INPUT_BYTES - 1024)}],
+            "context": {
+                "skills": [{"description": "y".repeat(1024)}],
+                "instructions": {"workspace": "keep this if it fits"},
+            },
+        });
+        let continuation = json!({"tool": "get_channel_messages", "through_seq": 17});
+        let fitted =
+            fit_turn_input(json!({"input": input, "mcp_continuation": continuation})).unwrap();
+        assert_eq!(fitted["input"]["messages"], input["messages"]);
+        assert_eq!(fitted["mcp_continuation"], continuation);
+        assert_eq!(
+            fitted["input"]["context"]["instructions"],
+            input["context"]["instructions"]
+        );
+        assert!(fitted["input"]["context"].get("skills").is_none());
+    }
 }

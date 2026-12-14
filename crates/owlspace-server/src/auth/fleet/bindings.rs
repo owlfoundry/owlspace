@@ -495,6 +495,23 @@ impl AuthService {
         Ok(Instructions { instructions })
     }
 
+    pub(super) async fn personal_instructions(
+        &self,
+        session: &VerifiedSession,
+        scope: WorkspaceScope,
+    ) -> Result<Instructions> {
+        let mut tx = self.begin_read().await?;
+        let caller = self.recheck_caller(&mut tx, session, None).await?;
+        self.authority
+            .authorizer()
+            .workspace(&mut tx, caller, scope, WorkspaceAction::Read)
+            .await?;
+        let instructions =
+            crate::memory::personal_instructions(&mut tx, scope, caller.account_id).await?;
+        tx.commit().await?;
+        Ok(Instructions { instructions })
+    }
+
     pub(super) async fn fleet_instructions(
         &self,
         session: &VerifiedSession,
@@ -588,6 +605,13 @@ impl AuthService {
                 scope.workspace_id,
                 "workspace.instructions.set",
             ),
+            InstructionTarget::Personal => (
+                "INSERT INTO workspace_personal_instructions (organization_id, workspace_id, instructions, account_id)
+                 VALUES ($1, $2, $3, $4) ON CONFLICT (organization_id, workspace_id, account_id)
+                 DO UPDATE SET instructions = EXCLUDED.instructions, updated_at = clock_timestamp()",
+                caller.account_id,
+                "workspace.personal_instructions.set",
+            ),
             InstructionTarget::Machine(id) => (
                 "UPDATE workspace_machines SET instructions = $3 WHERE (organization_id, workspace_id, machine_id) = ($1, $2, $4) AND detached_at IS NULL",
                 id,
@@ -605,6 +629,7 @@ impl AuthService {
             .bind(text);
         let query = match target {
             InstructionTarget::Workspace => query,
+            InstructionTarget::Personal => query.bind(caller.account_id),
             InstructionTarget::Machine(id) | InstructionTarget::Agent(id, _) => {
                 self.lock_settings_machine(&mut tx, scope, id, caller, actor.organization_role)
                     .await?;
@@ -675,6 +700,7 @@ struct AgentRegistrationRow {
 #[derive(Clone, Copy)]
 pub(super) enum InstructionTarget {
     Workspace,
+    Personal,
     Machine(Uuid),
     Agent(Uuid, Uuid),
 }

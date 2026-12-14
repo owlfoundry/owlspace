@@ -1,6 +1,7 @@
 pub use owlspace_types::dispatch::AutomationInput;
 use owlspace_types::dispatch::{
-    AutomationAnchorSummary, AutomationSourceEvent, ScheduleDeliveryInput, TriggerDeliveryInput,
+    AutomationAnchorSummary, AutomationSourceEvent, DeliveryContext, ScheduleDeliveryInput,
+    TriggerDeliveryInput,
 };
 use serde_json::Value;
 use sqlx::{AssertSqlSafe, Postgres, Transaction};
@@ -15,7 +16,7 @@ use crate::{
 };
 
 use super::{
-    human,
+    context, human,
     lifecycle::Result,
     store::{Delivery, Key},
 };
@@ -54,6 +55,7 @@ pub struct CardInput {
     pub labels: Vec<Value>,
     pub open_gate: Option<Value>,
     pub prerequisites: Vec<Value>,
+    pub context: Option<DeliveryContext>,
 }
 
 #[derive(Clone, Debug)]
@@ -72,6 +74,7 @@ pub struct ChannelInput {
     pub messages: Vec<ChannelMessage>,
     /// If present, resume the fixed-range read after this sequence.
     pub omitted_after_seq: Option<i64>,
+    pub context: Option<DeliveryContext>,
 }
 
 pub(super) async fn claim(
@@ -176,6 +179,7 @@ pub(super) async fn card(
         labels,
         open_gate,
         prerequisites,
+        context: context::project(tx, s, d, Some((c.board_id, c.column_id))).await?,
         triggering_comment,
         source: SourceInput {
             kind: d.source_kind.clone(),
@@ -332,6 +336,11 @@ pub(super) async fn channel(
         triggering_message,
         messages: rows,
         omitted_after_seq,
+        context: if page.first {
+            context::project(tx, s, d, None).await?
+        } else {
+            None
+        },
     })
 }
 
@@ -411,6 +420,7 @@ pub(super) async fn automation(
         .map(|(board_id,board_name,card_id,card_title,card_revision,card_category)| AutomationAnchorSummary {
             board_id, board_name, card_id, card_title, card_revision, card_category,
         });
+    let context = context::project(tx, s, d, None).await?;
     let output = if let Some(id) = d.schedule_run_id {
         let (schedule_id, scheduled_for, config_revision, prompt) = sqlx::query_as(
             "SELECT schedule_id,scheduled_for,schedule_revision,prompt FROM schedule_runs
@@ -428,6 +438,7 @@ pub(super) async fn automation(
             config_revision,
             prompt,
             anchor,
+            context,
         })
     } else {
         let id = d.trigger_run_id.expect("automation run");
@@ -483,6 +494,7 @@ pub(super) async fn automation(
                 payload,
                 anchor,
             },
+            context,
         })
     };
     Ok(DeliveryInput::Automation(Box::new(output)))

@@ -36,6 +36,24 @@ A Channel or Agent DM failure records `failure_channel_seq` as the highest messa
 
 A delivery pins its target, attempt generation, offer carrier epoch, and claim deadline. `deliveries.route_resolution` records the `greenfield_fallback` reason when a route uses that fallback; ordinary routes leave it null. On claim it records a separate claim generation and lease expiry. Terminal settlement retains its operation ID and request hash for authorized replay. A parked Channel delivery points to the delivery and claim generation that currently blocks its input. Check these fences under the Workspace authority lock; release the locks before sending through a Gateway or managed executor.
 
+## Personal Context storage
+
+`workspace_personal_instructions` has one row per Organization, Workspace, and account. `memory_files` stores UTF-8 text, its derived description and byte length, revision, and the last human or Agent writer. A Workspace Memory path is unique in the Workspace; a Personal Memory path is unique in the Workspace for its owner account.
+
+The Workspace authority lock serializes Memory writes, including admission against file count and byte limits. Claim-bound writes lock the delivery before Memory rows. Revision checks, content changes, and renames share that transaction.
+
+## Skill package storage
+
+`skills` stores a package UUID, scope, owner account for Personal Skills, slug, description, revision, digest, size, file count, and writer timestamps. `skill_files` stores exact bytes, byte length, and SHA-256 per package-relative path. Native MCP discovery loads a page’s manifests together using stored file digests and reads only `SKILL.md` bytes for frontmatter. Partial unique indexes enforce the slug namespace for shared Workspace packages and each account’s Personal packages.
+
+The Workspace write fence serializes package creation, quota checks, revision checks, replacement, and deletion. Replacement advances the revision and commits the complete file set together. Deleting the package cascades to its files. Audit events `skill.create`, `skill.update`, and `skill.delete` share the mutation transaction. Read authorization and data use a single read-only snapshot without row locks. Delivery claim projects the authorized Skill catalog with one metadata query using the two literal scope predicates.
+
+### Cloud skill mappings
+
+`cloud_skill_mappings` keys provider identifiers by Organization, Machine, provider kind, and digest. OpenAI and A13N use the package digest; Claude Managed Agents uses each file's SHA-256, so equal files across packages share one upload. Removing the Machine cascades to its mappings. Replacing provider credentials clears the Machine's mappings in the same transaction; an upload started under the old configuration cannot restore them.
+
+Read eligible package metadata and existing mappings in one short read-only snapshot. Batch-read file contents only for cache misses in that snapshot, upload outside PostgreSQL transactions, and insert successful mappings in a short write transaction. Freeze the A13N skill override and revision with the turn's write-ahead marker so a replay uses the same payload. Record whether an Anthropic context was created with materialized skills alongside its creation marker for later turns.
+
 ## Channel storage
 
 `channels` stores one Workspace-scoped kind (`public`, `private`, `dm`, or `human_dm`), `is_default`, `thread_epoch`, and an optional `project_id` referencing `workspace_projects` in that Workspace. Enforce one built-in public `#general` per Workspace. A Human DM stores a strictly ordered pair of Organization account IDs, unique within its Workspace, at `thread_epoch = 1`. Public and private Channels store `posting_policy`; `workspaces` stores each kind's creation policy for public and private Channels. `channel_members` binds a public or private Channel and its Workspace to one human account in the owning Organization or one Agent in the same Workspace, with a `manager` or `member` role. A Channel membership grants no Workspace membership. Administrative authority is derived from current roles, not duplicated as membership rows.

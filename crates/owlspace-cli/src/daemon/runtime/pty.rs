@@ -2,6 +2,7 @@
 use std::time::Duration;
 use std::{ffi::OsString, io, path::Path};
 
+use crate::state::skills::MaterializedSkills;
 use portable_pty::{CommandBuilder, PtySize, native_pty_system};
 #[cfg(unix)]
 use tokio::sync::oneshot;
@@ -11,7 +12,7 @@ use uuid::Uuid;
 use super::{
     ActiveInvocation, FIRST_ACTIVITY_TIMEOUT, PinnedTurn, StopEvidence, TurnOutcome,
     fetch::FetchNotice,
-    native::{Driver, intervention, owlspace_key, tool_search_path},
+    native::{Driver, intervention, owlspace_key, skill_paths, tool_search_path},
 };
 
 pub(super) fn start(
@@ -20,14 +21,20 @@ pub(super) fn start(
     session: Uuid,
 ) -> io::Result<ActiveInvocation> {
     command.arg("--").arg(format!(
-        "Fetch and handle the claimed OwlSpace delivery by running: {}",
-        turn.input.input_locator()
+        "Fetch and handle the claimed OwlSpace delivery by running: {}\n{}",
+        turn.input.input_locator(),
+        turn.input.skill_access()
     ));
     let mut args = vec![command.as_std().get_program().to_owned()];
     args.extend(command.as_std().get_args().map(OsString::from));
     let (notice, fetched) = FetchNotice::register(&turn)?;
     let (active, mut driver) = Driver::open(&turn);
-    let mut pty = OwnedPty::open(args, &turn.cwd, turn.state_root.as_deref())?;
+    let mut pty = OwnedPty::open(
+        args,
+        &turn.cwd,
+        turn.state_root.as_deref(),
+        &turn.input.skills,
+    )?;
     tokio::spawn(async move {
         let mut started = false;
         let start = time::sleep(FIRST_ACTIVITY_TIMEOUT);
@@ -63,6 +70,7 @@ impl Terminal {
         #[cfg_attr(not(windows), allow(unused_mut))] mut args: Vec<OsString>,
         cwd: &Path,
         state_root: Option<&Path>,
+        skills: &MaterializedSkills,
     ) -> io::Result<Self> {
         #[cfg(windows)]
         let cwd_buf = normalize_win32_path(cwd);
@@ -83,6 +91,11 @@ impl Terminal {
             command.env("OWLSPACE_HOME", root);
             if let Some(path) = tool_search_path() {
                 command.env("PATH", path);
+            }
+        }
+        for (key, dir) in skill_paths(skills) {
+            if let Some(dir) = dir {
+                command.env(key, dir);
             }
         }
         let pair = native_pty_system()
@@ -144,8 +157,13 @@ struct OwnedPty {
 
 #[cfg(unix)]
 impl OwnedPty {
-    fn open(args: Vec<OsString>, cwd: &Path, state_root: Option<&Path>) -> io::Result<Self> {
-        let terminal = Terminal::open(args, cwd, state_root)?;
+    fn open(
+        args: Vec<OsString>,
+        cwd: &Path,
+        state_root: Option<&Path>,
+        skills: &MaterializedSkills,
+    ) -> io::Result<Self> {
+        let terminal = Terminal::open(args, cwd, state_root, skills)?;
         // portable-pty Unix spawn makes the direct child the session/process group leader.
         let group = terminal
             .child
@@ -240,13 +258,19 @@ struct OwnedPty(super::stdio::Stdio);
 
 #[cfg(windows)]
 impl OwnedPty {
-    fn open(args: Vec<OsString>, cwd: &Path, state_root: Option<&Path>) -> io::Result<Self> {
+    fn open(
+        args: Vec<OsString>,
+        cwd: &Path,
+        state_root: Option<&Path>,
+        skills: &MaterializedSkills,
+    ) -> io::Result<Self> {
         let mut helper = Command::new(std::env::current_exe()?);
         helper
             .arg("__pty-helper")
             .args(args)
             .current_dir(normalize_win32_path(cwd));
         super::native::scrub_with_home(&mut helper, state_root);
+        super::native::skill_env(&mut helper, skills);
         Ok(Self(super::stdio::Stdio::spawn(helper)?))
     }
 
@@ -268,7 +292,17 @@ pub(in crate::daemon) fn helper(args: Vec<OsString>) -> io::Result<()> {
     let state_root = std::env::var_os("OWLSPACE_HOME").map(std::path::PathBuf::from);
     // The parent launched this process suspended, assigned it to the Job, and
     // resumed it before ConPTY calls CreateProcessW. Descendants inherit the Job.
-    let mut terminal = Terminal::open(args, &std::env::current_dir()?, state_root.as_deref())?;
+    let skills = MaterializedSkills {
+        workspace_dir: std::env::var_os(super::native::WORKSPACE_SKILLS_ENV).map(Into::into),
+        personal_dir: std::env::var_os(super::native::PERSONAL_SKILLS_ENV).map(Into::into),
+        ..MaterializedSkills::default()
+    };
+    let mut terminal = Terminal::open(
+        args,
+        &std::env::current_dir()?,
+        state_root.as_deref(),
+        &skills,
+    )?;
     terminal.child.wait()?;
     Ok(())
 }

@@ -29,6 +29,7 @@ pub(super) struct Delivery {
     pub source_revision: Option<i64>,
     pub latest_input_id: Option<Uuid>,
     pub latest_input_seq: Option<i64>,
+    pub actor_kind: String,
     pub actor_account_id: Option<Uuid>,
     pub actor_principal_id: Option<Uuid>,
     pub authorizer_account_id: Option<Uuid>,

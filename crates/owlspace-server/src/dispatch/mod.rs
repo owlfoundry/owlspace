@@ -1,6 +1,7 @@
 //! Durable admission for work and attention. Transport drains committed reservations separately.
 
 pub(crate) mod automation;
+pub(crate) mod context;
 mod drain;
 mod guard;
 mod input;

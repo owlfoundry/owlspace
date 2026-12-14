@@ -67,6 +67,10 @@ enum Receipt {
 }
 
 #[derive(Default)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent mock fault switches"
+)]
 struct Provider {
     fault: BindingFault,
     deny_health: bool,
@@ -79,6 +83,9 @@ struct Provider {
     events: Vec<Value>, // oldest first, like an append-only event stream
     posts: Vec<String>,
     status: &'static str,
+    skill_uploads: Vec<String>,
+    fail_skill_upload: bool,
+    distinct_sessions: bool,
 }
 
 impl Provider {
@@ -159,6 +166,24 @@ fn page(data: Vec<Value>, next: Option<&str>) -> Response {
 
 async fn mock_request(State(mock): State<MockState>, request: Request<Body>) -> Response {
     let (head, body) = request.into_parts();
+    if head.method == Method::POST && head.uri.path() == "/v1/files" {
+        assert_eq!(head.headers["x-api-key"], KEY);
+        assert_eq!(head.headers["anthropic-version"], "2023-06-01");
+        assert_eq!(head.headers["anthropic-beta"], "files-api-2025-04-14");
+        assert_eq!(head.headers["anthropic-workspace-id"], WORKSPACE);
+        assert!(!head.headers.contains_key("authorization"));
+        let bytes = to_bytes(body, 512 * 1024).await.unwrap();
+        let (_, file) = crate::cloud::multipart_file(&head.headers, &bytes, "file");
+        let mut provider = mock.remote.lock().unwrap();
+        provider
+            .skill_uploads
+            .push(String::from_utf8(file.to_vec()).unwrap());
+        return if provider.fail_skill_upload {
+            S::INTERNAL_SERVER_ERROR.into_response()
+        } else {
+            Json(json!({"id":format!("file_{}", provider.skill_uploads.len())})).into_response()
+        };
+    }
     assert_eq!(head.headers["authorization"], format!("Bearer {KEY}"));
     assert_eq!(head.headers["anthropic-version"], "2026-10-21");
     assert_eq!(head.headers["anthropic-beta"], "managed-agents-2026-04-01");
@@ -193,6 +218,10 @@ async fn mock_request(State(mock): State<MockState>, request: Request<Body>) -> 
     mock_route(&mut provider, &head.method, &path, &params, payload)
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "keep the mock provider routes together"
+)]
 fn mock_route(
     provider: &mut Provider,
     method: &Method,
@@ -260,7 +289,8 @@ fn mock_route(
             if provider.lost_receipts.remove(&Receipt::Create) {
                 (S::BAD_GATEWAY, "created without a receipt").into_response()
             } else {
-                Json(json!({"id": SESSION})).into_response()
+                let id = if provider.distinct_sessions { format!("sesn_skill_{}", provider.creates.len()) } else { SESSION.to_owned() };
+                Json(json!({"id": id})).into_response()
             }
         }
         ("GET", ["v1", "sessions"]) => {
@@ -279,6 +309,10 @@ fn mock_route(
                 page(vec![body], Some("sessions"))
             }
         }
+        ("GET", ["v1", "sessions", session])
+            if provider.distinct_sessions && session.starts_with("sesn_skill_") => Json(json!({"id":session,"status":"running"})).into_response(),
+        ("GET", ["v1", "sessions", session, "events"])
+            if provider.distinct_sessions && session.starts_with("sesn_skill_") => page(vec![], None),
         ("GET", ["v1", "sessions", SESSION]) => Json(json!({"id": SESSION, "status": provider.status})).into_response(),
         ("GET", ["v1", "sessions", SESSION, "events"]) => {
             assert_eq!(param("order"), Some("desc"));
@@ -295,7 +329,8 @@ fn mock_route(
             let next = (offset + 2 < events.len()).then(|| (offset + 2).to_string());
             page(events.into_iter().skip(offset).take(2).collect(), next.as_deref())
         }
-        ("POST", ["v1", "sessions", SESSION, "events"]) => post_events(provider, &payload),
+        ("POST", ["v1", "sessions", session, "events"])
+            if *session == SESSION || (provider.distinct_sessions && session.starts_with("sesn_skill_")) => post_events(provider, &payload),
         (method, path) => panic!("unexpected mock endpoint: {method} {path:?}"),
     }
 }
@@ -838,6 +873,7 @@ async fn cloud_anthropic_uncertain_context_creation_never_replays() {
         key,
         mode,
         attempt_mode,
+        skills: &[],
     };
     assert!(matches!(
         mock.driver
@@ -898,6 +934,7 @@ async fn cloud_anthropic_uncertain_submission_and_recover_only_approval_are_read
         mode,
         attempt_mode,
         input: &input,
+        a13n_skill_override: None,
     };
     for mode in [SubmissionMode::StartOrRecover, SubmissionMode::RecoverOnly] {
         assert!(matches!(
@@ -1182,4 +1219,134 @@ async fn cloud_anthropic_interrupt_blocks_approval_before_idle() {
         mock.driver.observe_run(&conn, &handle).await.unwrap().state,
         RemoteRunState::Cancelled
     ));
+}
+
+#[tokio::test]
+async fn cloud_anthropic_mounts_cached_files_and_keeps_personal_off_shared_contexts() {
+    use crate::{
+        cloud::{cloud_skill, owner_dm},
+        cloud_runtime::to_state,
+    };
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let mock = Mock::start(Some(&pool)).await;
+    mock.remote.lock().unwrap().distinct_sessions = true;
+    let (f, owner) = fixture(&url, &pool, |b| b.with_cloud_agent_driver(mock.driver())).await;
+    let (machine, agent, _) = register(&f, &owner).await;
+    bind(&f, &owner, agent).await;
+    cloud_skill(&f, &owner, "workspace", "shared").await;
+    cloud_skill(&f, &owner, "personal", "mine").await;
+    let (_, first) = dispatch(&f, agent).await;
+    to_state(&f, first, "running").await;
+    let dm = owner_dm(&f, agent).await;
+    to_state(&f, dm, "running").await;
+    {
+        let remote = mock.remote.lock().unwrap();
+        let shared = json!({"type":"file","file_id":"file_1","mount_path":"/owlspace-skills/workspace/shared/SKILL.md"});
+        assert_eq!(remote.creates[0]["resources"][1], shared);
+        assert_eq!(remote.creates[0]["resources"].as_array().unwrap().len(), 3);
+        assert_eq!(
+            remote.creates[1]["resources"][1],
+            json!({"type":"file","file_id":"file_3","mount_path":"/owlspace-skills/personal/mine/SKILL.md"})
+        );
+        assert_eq!(
+            remote.creates[1]["resources"][2],
+            json!({"type":"file","file_id":"file_2","mount_path":"/owlspace-skills/personal/mine/references/common.md"})
+        );
+        assert_eq!(remote.creates[1]["resources"][3], shared);
+        assert_eq!(
+            remote.skill_uploads.len(),
+            3,
+            "the SHA of common.md is shared across scopes"
+        );
+        let event = remote
+            .events
+            .iter()
+            .find(|event| event["type"] == "user.message")
+            .unwrap();
+        let input: Value =
+            serde_json::from_str(event["content"][1]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(input["materialized_skills_root"], "/owlspace-skills");
+        assert!(
+            input["mcp_note"]
+                .as_str()
+                .unwrap()
+                .contains("list_skills and read_skill")
+        );
+        // The mock has no POST /v1/agents route and would reject any mutation of the saved Agent.
+    }
+    cloud_skill(&f, &owner, "workspace", "fallback").await;
+    mock.remote.lock().unwrap().fail_skill_upload = true;
+    let (_, delivery) = dispatch(&f, agent).await;
+    to_state(&f, delivery, "running").await;
+    let mappings: i64 = sqlx::query_scalar("SELECT count(*) FROM cloud_skill_mappings WHERE machine_id=$1 AND provider_kind='anthropic_managed'")
+        .bind(machine).fetch_one(&pool).await.unwrap();
+    assert_eq!(mappings, 3);
+    let remote = mock.remote.lock().unwrap();
+    assert_eq!(remote.skill_uploads.len(), 4);
+    assert_eq!(remote.creates[2]["resources"].as_array().unwrap().len(), 3);
+    assert!(
+        remote.creates[2]["resources"]
+            .to_string()
+            .contains("/workspace/shared/")
+    );
+    assert_eq!(
+        remote
+            .posts
+            .iter()
+            .filter(|post| post.as_str() == "user.message")
+            .count(),
+        3
+    );
+}
+
+#[tokio::test]
+async fn cloud_anthropic_binding_resources_leave_room_only_for_a_whole_skill_package() {
+    use crate::{cloud::cloud_skill, cloud_runtime::to_state};
+
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let mock = Mock::start(Some(&pool)).await;
+    let (f, owner) = fixture(&url, &pool, |b| b.with_cloud_agent_driver(mock.driver())).await;
+    let (_, agent, _) = register(&f, &owner).await;
+    let mut selected = binding();
+    let resources = selected["binding"]["resources"].as_array_mut().unwrap();
+    resources
+        .extend((0..498).map(|i| json!({"type":"file","file_id":format!("file_existing_{i}")})));
+    let user_resource_count = resources.len();
+    expect(
+        call(
+            &f.app,
+            Method::PUT,
+            &binding_path(&f, agent),
+            selected,
+            Some(&owner),
+        )
+        .await,
+        S::OK,
+    )
+    .await;
+
+    cloud_skill(&f, &owner, "workspace", "a-too-large").await;
+    expect(
+        call(&f.app, Method::POST, &format!("{}/workspaces/{}/skills", org(&f), f.scope.workspace_id),
+            json!({"scope":"workspace","files":[{"path":"SKILL.md","content":"---\nname: b-one-file\ndescription: Fits the remaining slot\n---\n# One file\n"}]}), Some(&owner)).await,
+        S::CREATED,
+    ).await;
+    let (_, delivery) = dispatch(&f, agent).await;
+    to_state(&f, delivery, "running").await;
+
+    let remote = mock.remote.lock().unwrap();
+    assert_eq!(user_resource_count, 499);
+    let resources = remote.creates[0]["resources"].as_array().unwrap();
+    assert_eq!(resources.len(), 500);
+    assert_eq!(resources[498]["file_id"], "file_existing_497");
+    assert_eq!(
+        resources[499],
+        json!({"type":"file","file_id":"file_1","mount_path":"/owlspace-skills/workspace/b-one-file/SKILL.md"})
+    );
+    assert_eq!(remote.skill_uploads.len(), 1);
+    assert!(remote.skill_uploads[0].contains("name: b-one-file"));
 }

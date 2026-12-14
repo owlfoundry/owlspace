@@ -10,7 +10,7 @@ use crate::{
     jobs::JobError,
 };
 
-use super::{PendingApprovals, RemoteContextRef, RemoteRunHandle};
+use super::{A13nRunSkills, PendingApprovals, RemoteContextRef, RemoteRunHandle};
 
 const ACTIVE: &str = "state NOT IN ('succeeded','failed','superseded','stopped')";
 const OWNED: &str = "(organization_id,workspace_id,delivery_id,attempt_generation,worker_lease_token)=($1,$2,$3,$4,$5)
@@ -35,6 +35,7 @@ pub(super) struct Run {
     pub auto_approve: bool,
     pub context_binding_id: Option<Uuid>,
     pub submit_input: Option<Json<Value>>,
+    pub a13n_skill_override: Option<Json<A13nRunSkills>>,
     pub remote_session_id: Option<String>,
     pub remote_thread_id: Option<String>,
     pub remote_run_id: Option<String>,
@@ -228,7 +229,7 @@ pub(super) enum Context {
     Lost,
     Busy,
     CardWorkActive,
-    Ready(Uuid, Option<RemoteContextRef>),
+    Ready(Uuid, Option<RemoteContextRef>, bool),
 }
 
 pub(super) async fn reserve_context(
@@ -298,8 +299,8 @@ pub(super) async fn reserve_context(
     if busy {
         return Ok(Context::Busy);
     }
-    let (session, thread): (Option<String>, Option<String>) = sqlx::query_as(
-        "SELECT remote_session_id,remote_thread_id
+    let (session, thread, mounted): (Option<String>, Option<String>, bool) = sqlx::query_as(
+        "SELECT remote_session_id,remote_thread_id,native_skills_mounted
         FROM cloud_context_bindings WHERE (organization_id,workspace_id,id)=($1,$2,$3)",
     )
     .bind(run.organization_id)
@@ -325,7 +326,7 @@ pub(super) async fn reserve_context(
     }
     tx.commit().await?;
     run.context_binding_id = Some(id);
-    Ok(Context::Ready(id, remote_context(session, thread)))
+    Ok(Context::Ready(id, remote_context(session, thread), mounted))
 }
 
 async fn live_card_work(
@@ -377,18 +378,28 @@ async fn isolate_card_attention(db: &mut PgConnection, run: &Run, card: Uuid) ->
 }
 
 /// Record that an empty-context create can cross the network, before calling the driver.
-pub(super) async fn start_context_create(pool: &PgPool, run: &Run) -> sqlx::Result<bool> {
+pub(super) async fn start_context_create(
+    pool: &PgPool,
+    run: &Run,
+    native_skills_mounted: bool,
+) -> sqlx::Result<bool> {
     Ok(sqlx::query(AssertSqlSafe(format!(
-        "UPDATE cloud_delivery_runs
-        SET context_create_started_at=statement_timestamp() WHERE {OWNED}
-        AND state='submitting' AND external_operation='create'
-        AND stop_requested_at IS NULL AND context_create_started_at IS NULL"
+        "WITH started AS (
+            UPDATE cloud_delivery_runs
+            SET context_create_started_at=statement_timestamp() WHERE {OWNED}
+            AND state='submitting' AND external_operation='create'
+            AND stop_requested_at IS NULL AND context_create_started_at IS NULL
+            RETURNING organization_id, workspace_id, context_binding_id
+        )
+        UPDATE cloud_context_bindings c SET native_skills_mounted=$6 FROM started s
+        WHERE (c.organization_id,c.workspace_id,c.id)=(s.organization_id,s.workspace_id,s.context_binding_id)"
     )))
     .bind(run.organization_id)
     .bind(run.workspace_id)
     .bind(run.delivery_id)
     .bind(run.attempt_generation)
     .bind(run.worker_lease_token)
+    .bind(native_skills_mounted)
     .execute(pool)
     .await?
     .rows_affected()
@@ -399,7 +410,7 @@ pub(super) async fn start_context_create(pool: &PgPool, run: &Run) -> sqlx::Resu
 pub(super) async fn start_turn_submit(pool: &PgPool, run: &Run) -> sqlx::Result<bool> {
     Ok(sqlx::query(AssertSqlSafe(format!(
         "UPDATE cloud_delivery_runs
-        SET turn_submit_started_at=statement_timestamp() WHERE {OWNED}
+        SET turn_submit_started_at=statement_timestamp(),a13n_skill_override=$6 WHERE {OWNED}
         AND state='submitting' AND external_operation='submit'
         AND stop_requested_at IS NULL AND turn_submit_started_at IS NULL"
     )))
@@ -408,6 +419,7 @@ pub(super) async fn start_turn_submit(pool: &PgPool, run: &Run) -> sqlx::Result<
     .bind(run.delivery_id)
     .bind(run.attempt_generation)
     .bind(run.worker_lease_token)
+    .bind(&run.a13n_skill_override)
     .execute(pool)
     .await?
     .rows_affected()

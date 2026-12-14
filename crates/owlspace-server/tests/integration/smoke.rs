@@ -228,6 +228,32 @@ async fn cloud_turn_submit_fence_upgrades_the_cloud_runtime_history() {
 }
 
 #[tokio::test]
+async fn personal_context_migration_upgrades_the_pre_context_history() {
+    const VERSION: i64 = 20_261_214_000_001;
+    let Some((_db, url, admin)) = postgres_empty().await else {
+        return;
+    };
+    let previous = Migrator::with_migrations(
+        CORE_MIGRATOR
+            .iter()
+            .take_while(|migration| migration.version < VERSION)
+            .cloned()
+            .collect::<Vec<_>>(),
+    );
+    previous.run(&admin).await.unwrap();
+    assert!(matches!(
+        migrations::verify(&admin).await,
+        Err(MigrationError::MissingVersion(VERSION))
+    ));
+    migrations::apply(&inline(&url)).await.unwrap();
+    assert_baseline(&admin).await;
+    let tables: Vec<String> = sqlx::query_scalar("SELECT table_name FROM information_schema.tables
+        WHERE table_schema = 'public' AND table_name IN ('memory_files', 'workspace_personal_instructions') ORDER BY table_name")
+        .fetch_all(&admin).await.unwrap();
+    assert_eq!(tables, ["memory_files", "workspace_personal_instructions"]);
+}
+
+#[tokio::test]
 async fn migrate_only_needs_only_the_direct_secret_and_exits() {
     let Some((_db, url, admin)) = postgres_empty().await else {
         return;
@@ -397,6 +423,9 @@ async fn assert_baseline(pool: &PgPool) {
             20_261_213_050_443,
             20_261_213_050_444,
             20_261_213_050_445,
+            20_261_214_000_001,
+            20_261_214_000_002,
+            20_261_214_000_003,
         ]
     );
     migrations::verify(pool).await.unwrap();
