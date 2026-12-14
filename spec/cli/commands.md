@@ -24,7 +24,7 @@ Start with `owlspace --help` for installed syntax or `owlspace doctor` to find t
 
 ## List and sync Skills
 
-Use `owlspace --workspace <id> --agent <id> skills list` to inspect the Skill catalog and `skills sync` to materialize packages for that local Agent. These Machine operator commands default to the active profile and Machine credential. An Agent credential without a delivery can only list or sync Workspace packages; this leaves the Personal cache unchanged. `skills sync --json` reports `synced`, `unchanged`, `removed`, and the available `workspace_dir` and `personal_dir` roots.
+Use `owlspace --workspace <id> --agent <id> skills list` to inspect the Skill catalog and `skills sync` to materialize packages for that local Agent. These Machine operator commands default to the active profile and Machine credential. `skills sync` reads the full authorized catalog and prunes missing slugs in the synced scopes. An Agent credential without a delivery can only list or sync Workspace packages; this leaves the Personal cache unchanged. `skills sync --json` reports `synced`, `unchanged`, `removed`, and the available `workspace_dir` and `personal_dir` roots.
 
 For a claimed delivery, `skills list --delivery <id>` and `skills read --delivery <id> --skill <id>` use the scoped Agent credential. Core checks the delivery before granting Personal access. These reads provide the same fallback as Remote MCP without touching local state. See [Skill cache and harness handoff](runtime-adapters.md#skill-cache-and-harness-handoff).
 

@@ -6,7 +6,7 @@ The daemon reports local project directories for its Machine. The PWA uses that 
 
 On startup and reload, the daemon discovers local projects from the Codex `[projects]` table keys, OpenCode per-project `worktree` metadata, and a13n Harness UI project resource `roots`. For installations with no unambiguous directory metadata, including Claude Code, use `scan_roots` or [`owlspace project add`](commands.md). `scan_roots` is a list of absolute directories in the daemon's local `config.toml`; the daemon discovers Git worktrees inside those roots without reading their contents.
 
-Discovery stops at depth three in scan roots and inspects at most 4,096 entries across sources. Skip symlinks, reparse points, oversized metadata files, and unsupported formats. Leave prompts, transcripts, and credentials unread. Canonicalize and deduplicate paths, prefer manual entries, and publish at most 64 `{name, path}` entries. Once published, send a new report when that normalized set changes.
+Discovery checks directories up to eight levels below each scan root and inspects at most 16,384 entries across sources. Skip symlinks, reparse points, oversized metadata files, and unsupported formats. Leave prompts, transcripts, and credentials unread. Canonicalize and deduplicate paths, prefer manual entries, and publish at most 2,048 `{name, path}` entries. Once published, send a new report when that normalized set changes.
 
 A workspace-scoped project read exposes paths only for Machines the caller is authorized to view in that Workspace. Project paths are Machine-local metadata, not Shared Files or permission to read a file.
 

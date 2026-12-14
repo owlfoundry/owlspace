@@ -37,10 +37,10 @@ use super::{
 mod job;
 use job::{Control, Job, Live};
 
-const OUTSTANDING: usize = 12;
+const OUTSTANDING: usize = 16;
 const CONTROLS: usize = 4;
-const PROFILE_EXECUTIONS: usize = 4;
-const RUNTIME_EXECUTIONS: usize = 2;
+const PROFILE_EXECUTIONS: usize = 8;
+const RUNTIME_EXECUTIONS: usize = 4;
 const RECOVERY_INTERVAL: Duration = Duration::from_secs(3);
 
 const ADMISSION_WAIT: Duration = Duration::from_secs(10);

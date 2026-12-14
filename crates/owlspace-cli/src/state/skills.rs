@@ -8,6 +8,7 @@ use std::{
 };
 
 use base64::{Engine, engine::general_purpose::STANDARD};
+use futures_util::{StreamExt as _, TryStreamExt as _, stream};
 use owlspace_client::{ClientError, OwlSpaceClient};
 use owlspace_types::{
     dispatch::DeliverySkillEntry,
@@ -20,8 +21,11 @@ use uuid::Uuid;
 use super::{Secret, StateError, StateResult, integrations::AgentIntegration, storage};
 
 const SCOPES: [SkillScope; 2] = [SkillScope::Workspace, SkillScope::Personal];
-const MAX_FILES: usize = 64;
-const MAX_BYTES: usize = 1024 * 1024;
+const MAX_FILES: usize = 256;
+const MAX_FILE_BYTES: usize = 512 * 1024;
+const MAX_BYTES: usize = 4 * 1024 * 1024;
+const DOWNLOAD_CONCURRENCY: usize = 4;
+const LEGACY_DELIVERY_LIMIT: usize = 100;
 
 /// Roots available to a particular launch, as authorized by that delivery.
 #[derive(Clone, Debug, Default, Serialize)]
@@ -103,20 +107,27 @@ impl SkillSource {
     }
 }
 
-#[derive(Default, Deserialize, Serialize)]
+#[derive(Clone, Default, Deserialize, Serialize)]
 struct Manifest {
     workspace: BTreeMap<String, Entry>,
     personal: BTreeMap<String, Entry>,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
 struct Entry {
     id: Uuid,
     digest: String,
 }
 
 impl Manifest {
-    fn entries(&mut self, scope: SkillScope) -> &mut BTreeMap<String, Entry> {
+    fn entries(&self, scope: SkillScope) -> &BTreeMap<String, Entry> {
+        match scope {
+            SkillScope::Workspace => &self.workspace,
+            SkillScope::Personal => &self.personal,
+        }
+    }
+
+    fn entries_mut(&mut self, scope: SkillScope) -> &mut BTreeMap<String, Entry> {
         match scope {
             SkillScope::Workspace => &mut self.workspace,
             SkillScope::Personal => &mut self.personal,
@@ -134,6 +145,7 @@ struct Wanted<'a> {
 
 #[derive(Default)]
 struct Plan<'a> {
+    previous: Manifest,
     manifest: Manifest,
     fetch: Vec<Wanted<'a>>,
     remove: Vec<PathBuf>,
@@ -156,6 +168,11 @@ impl AgentIntegration<'_> {
         source: SkillSource,
         workspace_only: bool,
     ) -> StateResult<SyncReport> {
+        let root = self.root(false)?.map(|path| path.join("synced-skills"));
+        let before_list = {
+            let _lock = cache_read_lock(root.as_deref())?;
+            read_manifest(root.as_deref())?
+        };
         let list = source
             .list(workspace_only.then_some(SkillFilter::Workspace))
             .await?;
@@ -175,7 +192,7 @@ impl AgentIntegration<'_> {
             &SCOPES
         };
         let (plan, dirs) = self
-            .reconcile_skills(scopes, &wanted, false, || Ok(source))
+            .reconcile_skills(scopes, &wanted, false, Some(&before_list), || Ok(source))
             .await?;
         Ok(SyncReport {
             synced: plan.fetch.len(),
@@ -196,9 +213,16 @@ impl AgentIntegration<'_> {
         if skills.is_empty() {
             return Ok(MaterializedSkills::default());
         }
-        let scopes: Vec<_> = SCOPES
+        let represented = |scope| skills.iter().any(|skill| skill.scope == scope);
+        // Older deployments cap mixed catalogs at 100 entries, ordered Workspace first.
+        let partial_personal = skills.len() == LEGACY_DELIVERY_LIMIT
+            && represented(SkillScope::Workspace)
+            && represented(SkillScope::Personal);
+        let prune: Vec<_> = SCOPES
             .into_iter()
-            .filter(|scope| skills.iter().any(|skill| skill.scope == *scope))
+            .filter(|&scope| {
+                represented(scope) && !(partial_personal && scope == SkillScope::Personal)
+            })
             .collect();
         let wanted: Vec<_> = skills
             .iter()
@@ -210,31 +234,31 @@ impl AgentIntegration<'_> {
             })
             .collect();
         let (_, dirs) = self
-            .reconcile_skills(&scopes, &wanted, true, source)
+            .reconcile_skills(&prune, &wanted, true, None, source)
             .await?;
         Ok(dirs)
     }
 
     async fn reconcile_skills<'a>(
         &self,
-        scopes: &[SkillScope],
+        prune: &[SkillScope],
         wanted: &[Wanted<'a>],
         pin: bool,
+        before_list: Option<&Manifest>,
         source: impl FnOnce() -> StateResult<SkillSource>,
     ) -> StateResult<(Plan<'a>, MaterializedSkills)> {
         let root = self.root(false)?.map(|path| path.join("synced-skills"));
-        let lock = if let Some(root) = &root
-            && storage::directory_exists(root)?
-        {
-            storage::shared_lock(&root.join("sync.lock"))?
-        } else {
-            None
-        };
-        let plan = plan_sync(root.as_deref(), scopes, wanted)?;
-        if !plan.changed() && (!pin || lock.is_some()) {
+        let lock = cache_read_lock(root.as_deref())?;
+        let initial = plan_sync(root.as_deref(), prune, wanted)?;
+        if !initial.changed() && (!pin || lock.is_some()) {
             return Ok((
-                plan,
-                materialized(root.as_deref(), wanted, if pin { lock } else { None }),
+                initial,
+                materialized(
+                    root.as_deref(),
+                    prune,
+                    wanted,
+                    if pin { lock } else { None },
+                )?,
             ));
         }
         drop(lock);
@@ -243,41 +267,97 @@ impl AgentIntegration<'_> {
             .ok_or(StateError::UnsafePath)?
             .join("synced-skills");
         storage::private_dir(&root)?;
-        let lock = storage::lock(&root.join("sync.lock"))?;
-        // Another OwlSpace writer may have finished while we were planning.
-        let mut plan = plan_sync(Some(&root), scopes, wanted)?;
-        if plan.changed() {
-            apply(&root, &mut plan, source).await?;
+        let mut downloaded = download_packages(&root, &initial.fetch, source).await?;
+        let lock_path = root.join("sync.lock");
+        let lock = match storage::lock(&lock_path) {
+            Ok(lock) => lock,
+            Err(StateError::Locked) if pin => {
+                // A matching launch can use packages another writer just published and pinned.
+                let lock = storage::shared_lock(&lock_path)?.ok_or(StateError::Locked)?;
+                let plan = plan_sync(Some(&root), prune, wanted)?;
+                if plan.changed() {
+                    return Err(StateError::Locked);
+                }
+                return Ok((plan, materialized(Some(&root), prune, wanted, Some(lock))?));
+            }
+            Err(error) => return Err(error),
+        };
+        let mut plan = plan_sync(Some(&root), prune, wanted)?;
+        // Avoid publishing from a stale catalog or packages staged before another writer published.
+        let previous = before_list.unwrap_or(&initial.previous);
+        if plan.changed()
+            && SCOPES.into_iter().any(|scope| {
+                syncs_scope(scope, prune, wanted)
+                    && previous.entries(scope) != plan.previous.entries(scope)
+            })
+        {
+            return Err(StateError::Locked);
         }
+        publish_packages(&root, &mut plan, &mut downloaded)?;
         drop(lock);
         let lock = if pin {
-            let lock =
-                storage::shared_lock(&root.join("sync.lock"))?.ok_or(StateError::UnsafePath)?;
-            if plan_sync(Some(&root), scopes, wanted)?.changed() {
+            let lock = storage::shared_lock(&lock_path)?.ok_or(StateError::UnsafePath)?;
+            if plan_sync(Some(&root), prune, wanted)?.changed() {
                 return Err(StateError::Locked);
             }
             Some(lock)
         } else {
             None
         };
-        Ok((plan, materialized(Some(&root), wanted, lock)))
+        Ok((plan, materialized(Some(&root), prune, wanted, lock)?))
     }
+}
+
+fn cache_read_lock(root: Option<&Path>) -> StateResult<Option<storage::Lock>> {
+    match root {
+        Some(root) if storage::directory_exists(root)? => {
+            storage::shared_lock(&root.join("sync.lock"))
+        }
+        _ => Ok(None),
+    }
+}
+
+fn read_manifest(root: Option<&Path>) -> StateResult<Manifest> {
+    if let Some(root) = root
+        && storage::directory_exists(root)?
+        && let Some(value) = storage::read(&root.join("manifest.json"))?
+    {
+        return serde_json::from_str(&value).map_err(|_| StateError::InvalidState);
+    }
+    Ok(Manifest::default())
 }
 
 fn materialized(
     root: Option<&Path>,
+    prune: &[SkillScope],
     wanted: &[Wanted<'_>],
     lock: Option<storage::Lock>,
-) -> MaterializedSkills {
+) -> StateResult<MaterializedSkills> {
     let scope_dir = |scope: SkillScope| {
         root.filter(|_| wanted.iter().any(|skill| skill.scope == scope))
             .map(|path| path.join(scope.as_str()))
     };
-    MaterializedSkills {
-        workspace_dir: scope_dir(SkillScope::Workspace),
-        personal_dir: scope_dir(SkillScope::Personal),
-        cache_lock: lock.map(Arc::new),
+    let mut personal_dir = scope_dir(SkillScope::Personal);
+    if let Some(dir) = &personal_dir
+        && !prune.contains(&SkillScope::Personal)
+    {
+        // A legacy partial catalog is additive, but mounting the root exposes every package.
+        for child in dir.join(SKILL_DIR).read_dir()? {
+            let name = child?.file_name();
+            if !wanted
+                .iter()
+                .any(|skill| skill.scope == SkillScope::Personal && name == skill.slug)
+            {
+                personal_dir = None;
+                break;
+            }
+        }
     }
+    Ok(MaterializedSkills {
+        workspace_dir: scope_dir(SkillScope::Workspace),
+        personal_dir,
+        cache_lock: lock.map(Arc::new),
+    })
 }
 
 fn skill_dir(root: &Path, scope: SkillScope, create: bool) -> StateResult<Option<PathBuf>> {
@@ -295,28 +375,35 @@ fn skill_dir(root: &Path, scope: SkillScope, create: bool) -> StateResult<Option
     Ok(Some(dir))
 }
 
+fn syncs_scope(scope: SkillScope, prune: &[SkillScope], wanted: &[Wanted<'_>]) -> bool {
+    prune.contains(&scope) || wanted.iter().any(|skill| skill.scope == scope)
+}
+
 fn plan_sync<'a>(
     root: Option<&Path>,
-    scopes: &[SkillScope],
+    prune: &[SkillScope],
     wanted: &[Wanted<'a>],
 ) -> StateResult<Plan<'a>> {
     let root = match root {
         Some(path) if storage::directory_exists(path)? => Some(path),
         _ => None,
     };
-    let mut plan = Plan::default();
-    if let Some(root) = root
-        && let Some(value) = storage::read(&root.join("manifest.json"))?
-    {
-        plan.manifest = serde_json::from_str(&value).map_err(|_| StateError::InvalidState)?;
-    }
-    for &scope in scopes {
+    let previous = read_manifest(root)?;
+    let mut plan = Plan {
+        manifest: previous.clone(),
+        previous,
+        ..Plan::default()
+    };
+    for scope in SCOPES {
+        if !syncs_scope(scope, prune, wanted) {
+            continue;
+        }
         let dir = root
             .map(|path| skill_dir(path, scope, false))
             .transpose()?
             .flatten();
         let mut slugs = BTreeSet::new();
-        let entries = plan.manifest.entries(scope);
+        let entries = plan.manifest.entries_mut(scope);
         for skill in wanted.iter().filter(|skill| skill.scope == scope) {
             if !valid_slug(skill.slug) || !slugs.insert(skill.slug) {
                 return Err(StateError::UnsafePath);
@@ -334,6 +421,9 @@ fn plan_sync<'a>(
             } else {
                 plan.fetch.push(*skill);
             }
+        }
+        if !prune.contains(&scope) {
+            continue;
         }
         let len = entries.len();
         entries.retain(|slug, _| slugs.contains(slug.as_str()));
@@ -358,60 +448,107 @@ fn plan_sync<'a>(
     Ok(plan)
 }
 
-async fn apply(
+struct Downloaded {
+    id: Uuid,
+    stage: tempfile::TempDir,
+}
+
+type Downloads<'a> = BTreeMap<(&'static str, &'a str), Downloaded>;
+
+async fn download_packages<'a>(
     root: &Path,
-    plan: &mut Plan<'_>,
+    fetch: &[Wanted<'a>],
     source: impl FnOnce() -> StateResult<SkillSource>,
-) -> StateResult<()> {
-    let manifest_path = root.join("manifest.json");
-    if !plan.fetch.is_empty() {
-        let source = source()?;
-        let list = if plan.fetch.iter().any(|skill| skill.id.is_none()) {
-            Some(source.list(None).await?)
-        } else {
-            None
-        };
-        for wanted in &plan.fetch {
-            let id = wanted
-                .id
-                .or_else(|| {
-                    list.as_ref()?
-                        .items
-                        .iter()
-                        .find(|item| {
-                            item.scope == wanted.scope
-                                && item.slug == wanted.slug
-                                && item.digest == wanted.digest
-                        })
-                        .map(|item| item.id)
+) -> StateResult<Downloads<'a>> {
+    if fetch.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let source = source()?;
+    let list = if fetch.iter().any(|skill| skill.id.is_none()) {
+        Some(source.list(None).await?)
+    } else {
+        None
+    };
+    let requests: Vec<_> = fetch
+        .iter()
+        .copied()
+        .map(|wanted| {
+            let source = &source;
+            let id = wanted.id.or_else(|| {
+                list.as_ref()?
+                    .items
+                    .iter()
+                    .find(|item| {
+                        item.scope == wanted.scope
+                            && item.slug == wanted.slug
+                            && item.digest == wanted.digest
+                    })
+                    .map(|item| item.id)
+            });
+            async move {
+                let id = id.ok_or(ClientError::Protocol)?;
+                let detail = source.get(id).await?;
+                let summary = &detail.summary;
+                if summary.id != id
+                    || summary.scope != wanted.scope
+                    || summary.slug != wanted.slug
+                    || summary.digest != wanted.digest
+                {
+                    return Err(ClientError::Protocol.into());
+                }
+                let root = root.to_path_buf();
+                let digest = wanted.digest.to_owned();
+                let stage = tokio::task::spawn_blocking(move || {
+                    let files = decode_package(&digest, detail)?;
+                    stage_package(&root, files)
                 })
-                .ok_or(ClientError::Protocol)?;
-            let detail = source.get(id).await?;
-            let summary = &detail.summary;
-            if summary.id != id
-                || summary.scope != wanted.scope
-                || summary.slug != wanted.slug
-                || summary.digest != wanted.digest
-            {
-                return Err(ClientError::Protocol.into());
+                .await
+                .map_err(std::io::Error::other)??;
+                Ok((
+                    (wanted.scope.as_str(), wanted.slug),
+                    Downloaded { id, stage },
+                ))
             }
-            let dir = skill_dir(root, wanted.scope, true)?.ok_or(StateError::UnsafePath)?;
-            install(&dir, wanted, detail)?;
-            plan.manifest.entries(wanted.scope).insert(
-                wanted.slug.into(),
-                Entry {
-                    id,
-                    digest: wanted.digest.into(),
-                },
-            );
-            write_manifest(&manifest_path, &plan.manifest)?;
-        }
+        })
+        .collect();
+    stream::iter(requests)
+        .buffer_unordered(DOWNLOAD_CONCURRENCY)
+        .try_collect()
+        .await
+}
+
+fn publish_packages<'a>(
+    root: &Path,
+    plan: &mut Plan<'a>,
+    downloaded: &mut Downloads<'a>,
+) -> StateResult<()> {
+    // Replanning under the lock may reveal a miss that was a hit before downloading.
+    if plan
+        .fetch
+        .iter()
+        .any(|wanted| !downloaded.contains_key(&(wanted.scope.as_str(), wanted.slug)))
+    {
+        return Err(StateError::Locked);
+    }
+    for wanted in &plan.fetch {
+        let package = downloaded
+            .get_mut(&(wanted.scope.as_str(), wanted.slug))
+            .ok_or(StateError::Locked)?;
+        let dir = skill_dir(root, wanted.scope, true)?.ok_or(StateError::UnsafePath)?;
+        install(&dir.join(wanted.slug), &mut package.stage)?;
+        plan.manifest.entries_mut(wanted.scope).insert(
+            wanted.slug.into(),
+            Entry {
+                id: package.id,
+                digest: wanted.digest.into(),
+            },
+        );
     }
     for path in &plan.remove {
         fs::remove_dir_all(path)?;
     }
-    if plan.manifest_changed && plan.fetch.is_empty() {
-        write_manifest(&manifest_path, &plan.manifest)?;
+    if plan.manifest_changed || !plan.fetch.is_empty() {
+        write_manifest(&root.join("manifest.json"), &plan.manifest)?;
     }
     Ok(())
 }
@@ -513,14 +650,20 @@ fn read_package(
             if !read_package(&child.path(), &format!("{key}/"), files, budget)? {
                 return Ok(false);
             }
-        } else if meta.is_file() && meta.len() <= *budget && files.len() < MAX_FILES {
+        } else if meta.is_file()
+            && meta.len() <= (MAX_FILE_BYTES as u64).min(*budget)
+            && files.len() < MAX_FILES
+        {
             let Some(content) = storage::read_bytes(&child.path())? else {
                 return Ok(false);
             };
             let Ok(bytes) = u64::try_from(content.len()) else {
                 return Ok(false);
             };
-            let Some(left) = budget.checked_sub(bytes) else {
+            let Some(left) = budget
+                .checked_sub(bytes)
+                .filter(|_| bytes <= MAX_FILE_BYTES as u64)
+            else {
                 return Ok(false);
             };
             *budget = left;
@@ -532,8 +675,15 @@ fn read_package(
     Ok(true)
 }
 
-fn install(dir: &Path, wanted: &Wanted<'_>, detail: SkillDetail) -> StateResult<()> {
+fn decode_package(
+    expected_digest: &str,
+    detail: SkillDetail,
+) -> StateResult<BTreeMap<String, Vec<u8>>> {
+    if detail.files.len() > MAX_FILES {
+        return Err(ClientError::Protocol.into());
+    }
     let mut files = BTreeMap::new();
+    let mut budget = MAX_BYTES;
     for file in detail.files {
         if !valid_path(&file.path) {
             return Err(StateError::UnsafePath);
@@ -544,15 +694,23 @@ fn install(dir: &Path, wanted: &Wanted<'_>, detail: SkillDetail) -> StateResult<
                 .decode(file.content)
                 .map_err(|_| ClientError::Protocol)?,
         };
+        budget = budget
+            .checked_sub(bytes.len())
+            .filter(|_| bytes.len() <= MAX_FILE_BYTES)
+            .ok_or(ClientError::Protocol)?;
         if files.insert(file.path, bytes).is_some() {
             return Err(ClientError::Protocol.into());
         }
     }
-    if !files.contains_key("SKILL.md") || digest(&files)? != wanted.digest {
+    if !files.contains_key("SKILL.md") || digest(&files)? != expected_digest {
         return Err(ClientError::Protocol.into());
     }
-    // Keep staging outside the directory the harness scans.
-    let stage = tempfile::tempdir_in(dir.parent().ok_or(StateError::UnsafePath)?)?;
+    Ok(files)
+}
+
+fn stage_package(root: &Path, files: BTreeMap<String, Vec<u8>>) -> StateResult<tempfile::TempDir> {
+    // Keep staging outside the directory the harness scans, on the same filesystem.
+    let stage = tempfile::tempdir_in(root)?;
     let package = stage.path().join("package");
     storage::private_dir(&package)?;
     for (path, bytes) in files {
@@ -560,8 +718,12 @@ fn install(dir: &Path, wanted: &Wanted<'_>, detail: SkillDetail) -> StateResult<
         storage::ensure_parents(target.parent().ok_or(StateError::UnsafePath)?)?;
         storage::write(&target, &bytes, false)?;
     }
-    let destination = dir.join(wanted.slug);
-    if !storage::directory_exists(&destination)? {
+    Ok(stage)
+}
+
+fn install(destination: &Path, stage: &mut tempfile::TempDir) -> StateResult<()> {
+    let package = stage.path().join("package");
+    if !storage::directory_exists(destination)? {
         fs::rename(package, destination)?;
         return Ok(());
     }
@@ -569,7 +731,7 @@ fn install(dir: &Path, wanted: &Wanted<'_>, detail: SkillDetail) -> StateResult<
     {
         use rustix::fs::{CWD, RenameFlags, renameat_with};
         use rustix::io::Errno;
-        match renameat_with(CWD, &package, CWD, &destination, RenameFlags::EXCHANGE) {
+        match renameat_with(CWD, &package, CWD, destination, RenameFlags::EXCHANGE) {
             Ok(()) => return Ok(()),
             Err(Errno::NOSYS | Errno::OPNOTSUPP | Errno::INVAL) => (),
             Err(error) => return Err(std::io::Error::from(error).into()),
@@ -577,10 +739,11 @@ fn install(dir: &Path, wanted: &Wanted<'_>, detail: SkillDetail) -> StateResult<
     }
     // Platforms without directory exchange still publish only complete packages.
     let old = stage.path().join("old");
-    fs::rename(&destination, &old)?;
-    if let Err(error) = fs::rename(package, &destination) {
-        if fs::rename(old, destination).is_err() {
-            let _ = stage.keep();
+    fs::rename(destination, &old)?;
+    if let Err(error) = fs::rename(package, destination) {
+        if fs::rename(&old, destination).is_err() {
+            // Keep the previous package recoverable after a failed rollback.
+            stage.disable_cleanup(true);
         }
         return Err(error.into());
     }

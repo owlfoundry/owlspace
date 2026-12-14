@@ -8,11 +8,10 @@ use tokio::{
     time,
 };
 
-use super::{StopEvidence, process::Tree};
+use super::{NATIVE_INPUT_FRAME_BYTES, StopEvidence, process::Tree};
 
-pub(super) const WRITE: Duration = Duration::from_secs(2);
+pub(super) const WRITE: Duration = Duration::from_secs(10);
 const DRAIN: Duration = Duration::from_secs(5);
-const MAX_INPUT: usize = 512 * 1024;
 const MAX_EVENT: usize = 4 * 1024 * 1024;
 
 pub(super) fn encode(value: &impl Serialize, cap: usize) -> io::Result<Vec<u8>> {
@@ -96,7 +95,7 @@ impl Stdio {
     }
 
     pub(super) async fn send(&mut self, value: &impl Serialize) -> io::Result<()> {
-        let bytes = encode(value, MAX_INPUT)?;
+        let bytes = encode(value, NATIVE_INPUT_FRAME_BYTES)?;
         time::timeout(WRITE, self.stdin.write_all(&bytes)).await?
     }
 
@@ -160,6 +159,20 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::{encode, line};
+
+    #[test]
+    fn native_input_frame_fits_a_double_escaped_turn() {
+        let payload = "\\".repeat((super::super::NATIVE_TURN_BYTES - 2) / 2);
+        let turn = serde_json::to_string(&payload).unwrap();
+        assert_eq!(turn.len(), super::super::NATIVE_TURN_BYTES);
+        let frame = json!({"id": 1, "params": {"text": turn}});
+        assert!(
+            encode(&frame, super::NATIVE_INPUT_FRAME_BYTES)
+                .unwrap()
+                .len()
+                > 1024 * 1024
+        );
+    }
 
     #[tokio::test]
     async fn framing_distinguishes_truncation_oversize_invalid_and_clean_eof() {

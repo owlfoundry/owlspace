@@ -20,9 +20,10 @@ mod fixture;
 
 #[test]
 fn production_adapter_windows() {
-    assert_eq!(super::setup_timeout(false), Duration::from_secs(30));
-    assert_eq!(super::setup_timeout(true), Duration::from_secs(120));
-    assert_eq!(super::FIRST_ACTIVITY_TIMEOUT, Duration::from_secs(120));
+    assert_eq!(super::setup_timeout(false), Duration::from_secs(60));
+    assert_eq!(super::setup_timeout(true), Duration::from_secs(300));
+    assert_eq!(super::FIRST_ACTIVITY_TIMEOUT, Duration::from_secs(300));
+    assert_eq!(super::stdio::WRITE, Duration::from_secs(10));
     assert_eq!(super::STEER_TIMEOUT, Duration::from_secs(15));
     assert_eq!(super::native::STOP_GRACE, Duration::from_secs(10));
 }

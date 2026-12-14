@@ -11,7 +11,7 @@ use serde::Deserialize;
 use crate::state::{LocalProject, MAX_PROJECT_DIRECTORIES};
 
 const MAX_ENTRIES: usize = 16_384;
-const MAX_DEPTH: usize = 4;
+const MAX_DEPTH: usize = 8;
 const MAX_FILE: u64 = 4 * 1024 * 1024;
 
 pub(super) fn discover(manual: &[LocalProject], scan_roots: &[PathBuf]) -> Vec<ProjectDirectory> {
@@ -354,8 +354,8 @@ mod tests {
         let base = temp.path().canonicalize().unwrap();
         let explicit = base.join("scan");
         let manual = create_project(&explicit, "a/b/manual");
-        create_project(&explicit, "a/b/manual/last-level");
-        create_project(&explicit, "a/b/manual/last-level/too-deep");
+        create_project(&explicit, "a/b/manual/d/e/f/g/last-level");
+        create_project(&explicit, "a/b/manual/d/e/f/g/last-level/too-deep");
         let hidden = create_project(&base, "not-a-project-source");
         symlink(&hidden, explicit.join("os-link")).unwrap();
         let codex = create_project(&base, "codex-source");

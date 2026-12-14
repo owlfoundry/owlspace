@@ -9,7 +9,7 @@ use crate::state::{
     skills::{MaterializedSkills, SkillSource},
 };
 
-const SKILL_SYNC: Duration = Duration::from_secs(8);
+const SKILL_SYNC: Duration = Duration::from_secs(30);
 
 pub(super) async fn launch(
     integration: &AgentIntegration<'_>,

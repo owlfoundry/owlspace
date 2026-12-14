@@ -387,7 +387,7 @@ fn unsupported(reason: &str) -> Qualification {
 
 const TRIAL_WINDOW: Duration = Duration::from_secs(120);
 const STOP_WINDOW: Duration = Duration::from_secs(20);
-const STEER_CHECK: Duration = Duration::from_secs(10);
+const STEER_CHECK: Duration = super::STEER_TIMEOUT;
 
 fn start(
     driver: &dyn RuntimeAdapter,
@@ -846,7 +846,7 @@ mod tests {
         assert_eq!(VERSION_KILL_WAIT, Duration::from_secs(3));
         assert_eq!(TRIAL_WINDOW, Duration::from_secs(120));
         assert_eq!(STOP_WINDOW, Duration::from_secs(20));
-        assert_eq!(STEER_CHECK, Duration::from_secs(10));
+        assert_eq!(STEER_CHECK, Duration::from_secs(15));
     }
 
     #[tokio::test]

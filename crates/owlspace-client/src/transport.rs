@@ -13,6 +13,8 @@ use crate::{
     error::{Surface, check_status},
 };
 
+const MAX_JSON_BYTES: usize = 16 * 1024 * 1024;
+
 /// An unauthenticated client for one OwlSpace deployment origin.
 #[derive(Clone)]
 pub struct OwlSpaceClient {
@@ -247,19 +249,33 @@ pub(crate) async fn json_read<T: DeserializeOwned>(
 }
 
 pub(crate) async fn decode_json<T: DeserializeOwned>(
-    (response, mutation): (Response, bool),
+    (mut response, mutation): (Response, bool),
 ) -> Result<T, ClientError> {
-    let bytes = response
-        .bytes()
-        .await
-        .map_err(|error| transport_error(&error, mutation))?;
-    serde_json::from_slice(&bytes).map_err(|_| {
+    let invalid_response = || {
         if mutation {
             ClientError::UnknownCommit
         } else {
             ClientError::Protocol
         }
-    })
+    };
+    if response
+        .content_length()
+        .is_some_and(|bytes| bytes > MAX_JSON_BYTES as u64)
+    {
+        return Err(invalid_response());
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|error| transport_error(&error, mutation))?
+    {
+        if chunk.len() > MAX_JSON_BYTES - bytes.len() {
+            return Err(invalid_response());
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    serde_json::from_slice(&bytes).map_err(|_| invalid_response())
 }
 
 pub(crate) fn idempotency(request: RequestBuilder, key: Option<&str>) -> RequestBuilder {
@@ -285,3 +301,56 @@ macro_rules! endpoint {
     };
 }
 pub(crate) use endpoint;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::{
+        io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+        net::TcpListener,
+    };
+
+    #[tokio::test]
+    async fn json_limit_applies_to_streams_without_content_length() {
+        async fn fetch(size: usize, method: Method) -> Result<bool, ClientError> {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let client =
+                OwlSpaceClient::new(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
+            let server = async {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut request = BufReader::new(&mut socket);
+                let mut line = String::new();
+                while request.read_line(&mut line).await.unwrap() != 0 && line != "\r\n" {
+                    line.clear();
+                }
+                socket
+                    .write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\ntrue")
+                    .await
+                    .unwrap();
+                // Valid JSON at either size; the extra bytes are whitespace.
+                let block = [b' '; 8192];
+                let mut remaining = size - 4;
+                while remaining > 0 {
+                    let len = remaining.min(block.len());
+                    if socket.write_all(&block[..len]).await.is_err() {
+                        break;
+                    }
+                    remaining -= len;
+                }
+            };
+            let (result, ()) =
+                tokio::join!(json(client.request(method, "/"), Surface::General), server);
+            result
+        }
+
+        assert!(fetch(MAX_JSON_BYTES, Method::GET).await.unwrap());
+        assert!(matches!(
+            fetch(MAX_JSON_BYTES + 1, Method::GET).await,
+            Err(ClientError::Protocol)
+        ));
+        assert!(matches!(
+            fetch(MAX_JSON_BYTES + 1, Method::POST).await,
+            Err(ClientError::UnknownCommit)
+        ));
+    }
+}
