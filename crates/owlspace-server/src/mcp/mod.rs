@@ -1,6 +1,7 @@
 //! Stateless Remote MCP. The adapter owns HTTP admission; rmcp owns the wire protocol.
 
 pub(crate) mod catalog;
+mod context;
 mod read;
 mod write;
 
@@ -419,9 +420,25 @@ impl Server {
     }
 }
 
+fn write_domain_error(error: ErrorData) -> Result<CallToolResult, ErrorData> {
+    if error
+        .data
+        .as_ref()
+        .and_then(|data| data["code"].as_str())
+        .is_some_and(|code| matches!(code, "quota_exceeded" | "organization_suspended"))
+    {
+        Ok(CallToolResult::structured_error(
+            error.data.expect("domain error details"),
+        ))
+    } else {
+        Err(error)
+    }
+}
+
 fn builtin_tools() -> Vec<Tool> {
     let mut tools = read::tools();
     tools.extend(write::tools());
+    tools.extend(context::tools());
     tools
 }
 
@@ -450,12 +467,15 @@ impl ServerHandler for Server {
     }
 
     fn get_tool(&self, name: &str) -> Option<Tool> {
-        read::tool(name).or_else(|| write::tool(name)).or_else(|| {
-            self.catalog
-                .tools
-                .get(name)
-                .map(|item| item.definition.clone())
-        })
+        read::tool(name)
+            .or_else(|| write::tool(name))
+            .or_else(|| context::tool(name))
+            .or_else(|| {
+                self.catalog
+                    .tools
+                    .get(name)
+                    .map(|item| item.definition.clone())
+            })
     }
 
     async fn list_tools(
@@ -477,6 +497,13 @@ impl ServerHandler for Server {
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
         let caller = &call(&context)?.caller;
+        if context::action(&request.name).is_some() {
+            return self
+                .run(&context, Box::pin(self.call_context(caller, request)))
+                .await
+                .or_else(write_domain_error)
+                .map(Into::into);
+        }
         if read::tool(&request.name).is_none() {
             let parts = context
                 .extensions
@@ -494,22 +521,7 @@ impl ServerHandler for Server {
                 .collect_wake(with_request_jobs(self.jobs.clone(), work))
                 .await
                 .0
-                .or_else(|error| {
-                    if error
-                        .data
-                        .as_ref()
-                        .and_then(|data| data["code"].as_str())
-                        .is_some_and(|code| {
-                            matches!(code, "quota_exceeded" | "organization_suspended")
-                        })
-                    {
-                        Ok(CallToolResult::structured_error(
-                            error.data.expect("domain error details"),
-                        ))
-                    } else {
-                        Err(error)
-                    }
-                })
+                .or_else(write_domain_error)
                 .map(Into::into);
         }
         let modern = context.protocol_version().as_ref() == Some(&ProtocolVersion::V_2026_07_28);

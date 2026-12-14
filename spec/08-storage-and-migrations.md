@@ -36,6 +36,12 @@ A Channel or Agent DM failure records `failure_channel_seq` as the highest messa
 
 A delivery pins its target, attempt generation, offer carrier epoch, and claim deadline. `deliveries.route_resolution` records the `greenfield_fallback` reason when a route uses that fallback; ordinary routes leave it null. On claim it records a separate claim generation and lease expiry. Terminal settlement retains its operation ID and request hash for authorized replay. A parked Channel delivery points to the delivery and claim generation that currently blocks its input. Check these fences under the Workspace authority lock; release the locks before sending through a Gateway or managed executor.
 
+## Personal Context storage
+
+`workspace_personal_instructions` has one row per Organization, Workspace, and account. `memory_files` stores UTF-8 text, its derived description and byte length, revision, and the last human or Agent writer. A Workspace Memory path is unique in the Workspace; a Personal Memory path is unique in the Workspace for its owner account.
+
+The Workspace authority lock serializes Memory writes, including admission against file count and byte limits. Claim-bound writes lock the delivery before Memory rows. Revision checks, content changes, and renames share that transaction.
+
 ## Channel storage
 
 `channels` stores one Workspace-scoped kind (`public`, `private`, `dm`, or `human_dm`), `is_default`, `thread_epoch`, and an optional `project_id` referencing `workspace_projects` in that Workspace. Enforce one built-in public `#general` per Workspace. A Human DM stores a strictly ordered pair of Organization account IDs, unique within its Workspace, at `thread_epoch = 1`. Public and private Channels store `posting_policy`; `workspaces` stores each kind's creation policy for public and private Channels. `channel_members` binds a public or private Channel and its Workspace to one human account in the owning Organization or one Agent in the same Workspace, with a `manager` or `member` role. A Channel membership grants no Workspace membership. Administrative authority is derived from current roles, not duplicated as membership rows.

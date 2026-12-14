@@ -1140,4 +1140,6 @@ async fn ambient_requires_current_feedback_authority_and_survives_work_entering_
 pub(crate) mod gateway_http;
 pub(crate) mod http;
 mod lifecycle;
+#[path = "personal_context.rs"]
+mod personal_context;
 mod retry;

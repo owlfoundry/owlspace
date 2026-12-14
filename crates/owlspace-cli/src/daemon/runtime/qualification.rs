@@ -750,6 +750,7 @@ fn trial_delivery_body() -> Vec<u8> {
             config_revision: 1,
             prompt: "Reply with OK. This is a local protocol check. Do not use tools, change files, or ask questions.".into(),
             anchor: None,
+            context: None,
         }),
     )))
     .unwrap_or_default()

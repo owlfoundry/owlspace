@@ -279,6 +279,7 @@ pub(crate) fn input_dto(
                     .into_iter()
                     .map(decode)
                     .collect::<Result<_, _>>()?,
+                context: c.context,
             }))
         }
         dispatch::DeliveryInput::Channel(c) => {
@@ -309,6 +310,7 @@ fn channel_input_dto(
             .map(channel_message_dto)
             .collect::<Result<_, _>>()?,
         omitted_after_seq: c.omitted_after_seq,
+        context: c.context,
     })
 }
 

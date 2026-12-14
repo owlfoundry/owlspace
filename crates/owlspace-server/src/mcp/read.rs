@@ -124,6 +124,10 @@ const TEMPLATES: &[(&str, &str)] = &[
         "Workspace instructions",
     ),
     (
+        "owlspace://workspace/{workspace_id}/instructions/personal",
+        "Caller’s Personal Instructions (human credentials)",
+    ),
+    (
         "owlspace://workspace/{workspace_id}/boards/{board_id}",
         "Board summary",
     ),
@@ -266,11 +270,11 @@ pub(super) struct Page<T> {
     pub(super) next_cursor: Option<String>,
 }
 #[derive(Serialize, sqlx::FromRow)]
-struct Workspace {
+pub(super) struct Workspace {
     id: Uuid,
     organization_id: Uuid,
     name: String,
-    instructions: String,
+    pub(super) instructions: String,
 }
 #[derive(Serialize)]
 struct FilePath {
@@ -899,6 +903,20 @@ impl Server {
                 "application/json",
             ),
             ["instructions"] => (workspace(&mut tx, scope).await?.instructions, "text/plain"),
+            ["instructions", "personal"] => {
+                let McpPrincipal::Human(human) = principal else {
+                    return Err(ErrorData::invalid_params(
+                        "Agents must use get_instructions with an active delivery_id for Personal Instructions",
+                        None,
+                    ));
+                };
+                (
+                    crate::memory::personal_instructions(&mut tx, scope, human.account_id)
+                        .await
+                        .map_err(database)?,
+                    "text/plain",
+                )
+            }
             ["boards", board] => (
                 json_text(load_board(&mut tx, scope, identifier(board)?).await?)?,
                 "application/json",
@@ -1032,12 +1050,15 @@ fn resource_result(uri: &str, text: String, mime_type: &str) -> ReadResourceResu
         .with_ttl_ms(0)
 }
 
-async fn workspace(db: &mut PgConnection, scope: WorkspaceScope) -> Result<Workspace, ErrorData> {
+pub(super) async fn workspace(
+    db: &mut PgConnection,
+    scope: WorkspaceScope,
+) -> Result<Workspace, ErrorData> {
     sqlx::query_as("SELECT id, organization_id, name, instructions FROM workspaces WHERE (organization_id, id) = ($1, $2)")
         .bind(scope.organization_id).bind(scope.workspace_id).fetch_optional(db).await.map_err(database)?.ok_or_else(hidden)
 }
 
-async fn load_board(
+pub(super) async fn load_board(
     db: &mut PgConnection,
     scope: WorkspaceScope,
     board: Uuid,

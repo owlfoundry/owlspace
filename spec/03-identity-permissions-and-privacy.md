@@ -127,6 +127,21 @@ An explicit Agent mention requires the actor's `DispatchAction(machine_id, agent
 
 Apply current Channel authority to discovery, history, unread state, Card link projections, notifications, and Chat Files. A caller without authority receives no private Channel or DM identifiers or content.
 
+### Personal Context authority
+
+Personal Instructions and Personal Memory belong to one account in one Workspace, keyed by `(organization_id, workspace_id, account_id)`. Browser sessions, Scoped PATs, and MCP OAuth act on their own account under current Workspace read or write authority and any delegated scopes. Workspace Memory is shared under ordinary Workspace read and write authority.
+
+An Agent receives its owner's Personal Context according to the actual delivery source:
+
+| Delivery source                                                         | Personal Instructions | Personal Memory |
+| ----------------------------------------------------------------------- | --------------------- | --------------- |
+| Agent DM with its owner as the human participant                        | Yes                   | Yes             |
+| Scheduled automation authorized by the owner                            | Yes                   | Yes             |
+| Card work or explicit Card or Channel mention triggered by the owner    | Yes                   | No              |
+| Other deliveries, including ambient attention and event-triggered runs  | No                    | No              |
+
+Core resolves a recorded human account directly or through its Workspace Member principal. An Agent principal does not resolve to its owner for this rule. Schedule eligibility uses the authorizer recorded on the delivery. Remote MCP rechecks the current Agent credential, grants, and owner ceiling and validates a live claim for that Agent in the same transaction as the Personal Context operation. See the [context transport contract](09-http-ws-cli-and-mcp-contracts.md#instructions-and-memory).
+
 ### Local Machine project authority
 
 The Machine publishes its current list of local directories found by the daemon or added by the Owner. Return directory names and paths under the current Workspace and fleet read authority for that attached Machine. Workspace, Board, Card, and Channel configuration follows the owning resource's write authority and explicit per-Machine mappings require dispatch authority. Paths establish routing only; both permission planes remain in force. See [project directory reporting and mapping](09-http-ws-cli-and-mcp-contracts.md#local-project-directory-reporting-and-mapping).

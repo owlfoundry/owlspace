@@ -408,7 +408,18 @@ impl Server {
             match name {
                 "list_workspaces" => true,
                 "agent_notify" => can_notify,
-                _ => !scopes_for(write::action(name).unwrap_or(WorkspaceAction::Read)).is_empty(),
+                _ => scopes_for(
+                    write::action(name)
+                        .or_else(|| super::context::action(name))
+                        .unwrap_or(WorkspaceAction::Read),
+                )
+                .iter()
+                .any(|(scope, _)| {
+                    !super::context::edit_requires_read(name)
+                        || scopes_for(WorkspaceAction::Read)
+                            .iter()
+                            .any(|(read_scope, _)| read_scope == scope)
+                }),
             }
         });
         if let Some(provider) = &self.catalog.provider {

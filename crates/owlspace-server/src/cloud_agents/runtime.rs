@@ -668,7 +668,9 @@ async fn read_turn_input(
     let DeliveryInput::Channel(channel) = &mut input else {
         return Ok(input);
     };
+    let context = channel.context.take();
     let mut used = json_size(channel.as_ref());
+    channel.context = context;
     for _ in 1..INPUT_PAGES {
         let Some(cursor) = channel.omitted_after_seq else {
             break;
@@ -747,5 +749,50 @@ fn turn_input(run: &Run, lease: HeldClaim, input: &DeliveryInput) -> Option<Valu
         },
     }
     payload["input"] = json!(input);
+    fit_turn_input(payload)
+}
+
+fn fit_turn_input(mut payload: Value) -> Option<Value> {
+    if json_size(&payload) <= INPUT_BYTES {
+        return Some(payload);
+    }
+    // Preserve the original delivery input and its continuation before optional context.
+    let input = payload["input"]
+        .as_object_mut()
+        .expect("delivery input object");
+    let mut context = input.remove("context")?;
+    if let Some(memory) = context.get_mut("memory").and_then(Value::as_object_mut) {
+        memory.retain(|_, summary| {
+            summary["index"] = json!([]);
+            summary.get("always_load").is_some()
+        });
+        if memory.is_empty() {
+            context
+                .as_object_mut()
+                .expect("context object")
+                .remove("memory");
+        }
+    }
+    for drop_memory in [false, true] {
+        if drop_memory {
+            context
+                .as_object_mut()
+                .expect("context object")
+                .remove("memory");
+        }
+        if context
+            .as_object()
+            .is_some_and(|entries| !entries.is_empty())
+        {
+            payload["input"]["context"] = context.clone();
+            if json_size(&payload) <= INPUT_BYTES {
+                return Some(payload);
+            }
+        }
+    }
+    payload["input"]
+        .as_object_mut()
+        .expect("delivery input object")
+        .remove("context");
     (json_size(&payload) <= INPUT_BYTES).then_some(payload)
 }

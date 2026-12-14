@@ -520,8 +520,33 @@ Each entry supplies the JSON representation of the exact YAML `frontmatter` and 
 
 For CIMD fetches, [outbound webhooks](05-event-bus-wakeup-and-loop-guard.md#outbound-webhooks), and Web Push, parse the URL and require `https://` with a DNS hostname. For validation, normalize the parsed hostname for DNS case and a trailing dot. Reject literal IPv4 and IPv6 hosts, `localhost` (including its subdomains), and `.local` and `.internal` names. Disable redirects, set a short request deadline, and cap bytes read from the response. Do not resolve or pin IP addresses in application code. Deployments own DNS and network-level egress restrictions, including private and metadata network access.
 
-## Instructions and skills
+## Instructions and Memory
 
-Read authorized Workspace, Board, Column, Channel, Machine, and Agent `instructions` as Markdown. Instructions guide behavior; authorization and workflow rules remain in Core. For local runtime bootstrap and managed Skill files, see [runtime integration](07-daemon-and-agent-integrations.md#runtime-integration).
+Read authorized Workspace, Personal, Board, Column, Channel, Machine, and Agent instructions as Markdown. Instructions guide behavior; authorization and workflow rules remain in Core. For local runtime bootstrap and managed Skill files, see [runtime integration](07-daemon-and-agent-integrations.md#runtime-integration).
+
+### Browser operations
+
+Paths are relative to `/api/browser/organizations/{org}/workspaces/{workspace}`. Reads require Workspace `Read`; writes require `Write`, exact Origin, and CSRF proof. [Personal Context authority](03-identity-permissions-and-privacy.md#personal-context-authority) defines the account scope.
+
+- `GET /instructions/personal` returns the caller's `Instructions`, with empty text before the first saved value. `PUT /instructions/personal` saves up to 16,000 characters, records `workspace.personal_instructions.set`, and returns `204`.
+- `GET /memories/{scope}/files` lists file summaries in path order. `GET /memories/{scope}/file?path=...` returns the summary and text. The scope is `workspace` or `personal`.
+- `PUT /memories/{scope}/file` creates or replaces `{path, content}` and returns the saved file. An optional `expected_revision` requires a matching existing revision. `DELETE /memories/{scope}/file?path=...&expected_revision=...` requires a matching revision and returns `204`. A stale precondition returns `409`; a read or delete of a missing path returns `404`.
+
+Memory paths are relative UTF-8 of up to 256 bytes, with `/` separators and no empty, `.` or `..` segments, backslashes, or control characters. Files hold up to 64 KiB of UTF-8 text, up to 200 files and 1 MiB total in each Workspace or Personal namespace. The description is the first nonempty line, stripped of leading Markdown heading markers and whitespace and limited to 200 characters. A new file starts at revision 1. Replacing, editing, appending, and moving advance that file's revision. A path and revision compare against the file currently at that path and do not identify a previous file that occupied it.
+
+### Remote MCP and delivery input
+
+`owlspace://workspace/{workspace_id}/instructions/personal` returns the calling human's instructions. Agents use `get_instructions` with an active `delivery_id`. The tool takes `workspace_id` and optional `board_id`, `column_id`, `channel_id`, `machine_id`, and `agent_id`, returning the authorized layers. Agent selectors must match the delivery; Core derives the actual layers and [Personal Context eligibility](03-identity-permissions-and-privacy.md#personal-context-authority) from that delivery.
+
+Memory tools take `workspace_id` and `scope`. Workspace Memory and human Personal Memory need no delivery ID. Agent calls for Personal Memory supply `delivery_id` and require a live eligible claim. Reads require `Read`; mutations require `Write`. `memory_file_edit` also requires `Read` because its match result depends on the existing text.
+
+- `memory_file_view` lists the index, or reads a `path` with its revision, total line count, and optional inclusive 1-based `start_line` and `end_line` bounds.
+- `memory_file_grep` searches case-insensitive literal text, with optional path prefix and bounded matching lines (default 20, maximum 50).
+- `memory_file_create` requires an unused path. `memory_file_edit` replaces a unique nonempty literal substring; missing and ambiguous matches return the current revision in the tool error. `memory_file_append` appends on a new line or creates the file.
+- `memory_file_move` renames to an unused path atomically. `memory_file_delete` requires a matching `revision`.
+
+Create, edit, append, and move return a receipt with `path`, `revision`, `byte_len`, and `updated_at`. Use `memory_file_view` to read the file or its description.
+
+Card, Channel, and automation delivery inputs carry optional `context` with bounded nonempty instruction layers and Memory summaries. A Memory summary includes a UTF-8-safe prefix of `MEMORY.md` up to 8 KiB and a `truncated` flag when the file exists, plus up to 100 other files in path order with descriptions. Empty scopes are omitted. Apply the same Personal Context rule on claim and when rereading the initial input page. Cloud turns keep the existing 240 KiB serialized input limit and prioritize the delivery and continuation over optional context. Memory is data; projection adds no permission to read or write it.
 
 Next: [PWA, operations, and tech stack](10-pwa-ui-operations-and-tech-stack.md).

@@ -229,6 +229,8 @@ pub struct ScheduleDeliveryInput {
     pub config_revision: i64,
     pub prompt: String,
     pub anchor: Option<AutomationAnchorSummary>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<DeliveryContext>,
 }
 
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
@@ -238,6 +240,8 @@ pub struct TriggerDeliveryInput {
     pub config_revision: i64,
     pub instructions: String,
     pub source_event: AutomationSourceEvent,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<DeliveryContext>,
 }
 
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
@@ -276,6 +280,8 @@ pub struct DeliveryCardInput {
     pub labels: Vec<DeliveryLabel>,
     pub open_gate: Option<DeliveryOpenGate>,
     pub prerequisites: Vec<DeliveryRelatedCard>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<DeliveryContext>,
 }
 
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
@@ -339,6 +345,61 @@ pub struct DeliveryChannelInput {
     /// Pass this value as `cursor` to read the next page.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub omitted_after_seq: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<DeliveryContext>,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize, ToSchema)]
+pub struct DeliveryContext {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instructions: Option<InstructionLayers>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory: Option<DeliveryMemory>,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize, ToSchema)]
+pub struct InstructionLayers {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub personal: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub board: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub column: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize, ToSchema)]
+pub struct DeliveryMemory {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<MemoryContextSummary>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub personal: Option<MemoryContextSummary>,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct MemoryContextSummary {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub always_load: Option<MemoryAlwaysLoad>,
+    pub index: Vec<MemoryIndexEntry>,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct MemoryAlwaysLoad {
+    pub content: String,
+    pub truncated: bool,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct MemoryIndexEntry {
+    pub path: String,
+    pub description: String,
 }
 
 #[derive(Debug, Serialize, Deserialize, ToSchema)]

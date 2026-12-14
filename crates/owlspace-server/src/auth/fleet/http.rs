@@ -128,6 +128,14 @@ impl AuthService {
                 get(get_workspace_instructions).put(set_workspace_instructions),
             )
             .route(
+                "/organizations/{org}/workspaces/{workspace}/instructions/personal",
+                get(get_personal_instructions).put(set_personal_instructions),
+            )
+            .nest(
+                "/organizations/{org}/workspaces/{workspace}/memories/{scope}",
+                super::memory::routes(),
+            )
+            .route(
                 "/organizations/{org}/workspaces/{workspace}/projects",
                 get(workspace_projects).post(create_project),
             )
@@ -463,6 +471,35 @@ async fn get_workspace_instructions(
             .workspace_instructions(path.scope(), Some(&session), None)
             .await?,
     ))
+}
+
+async fn get_personal_instructions(
+    State(service): State<AuthService>,
+    session: VerifiedSession,
+    Path(path): Path<Workspace>,
+) -> Result<Json<Instructions>> {
+    Ok(Json(
+        service
+            .personal_instructions(&session, path.scope())
+            .await?,
+    ))
+}
+
+async fn set_personal_instructions(
+    State(service): State<AuthService>,
+    BrowserMutation(session): BrowserMutation,
+    Path(path): Path<Workspace>,
+    Json(input): Json<Instructions>,
+) -> Result<StatusCode> {
+    service
+        .set_instructions(
+            &session,
+            path.scope(),
+            InstructionTarget::Personal,
+            &input.instructions,
+        )
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn agent_workspace_instructions(

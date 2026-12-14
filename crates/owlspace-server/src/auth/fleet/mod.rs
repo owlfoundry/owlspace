@@ -8,6 +8,7 @@ pub(super) mod cloud_http;
 mod cloud_webhook;
 mod enrollment;
 pub(super) mod http;
+mod memory;
 mod projects;
 mod runtime;
 

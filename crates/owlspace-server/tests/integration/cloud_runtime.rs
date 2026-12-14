@@ -767,6 +767,19 @@ async fn cloud_runtime_channel_defers_concurrent_attention_and_dm_has_its_own_co
     assert_eq!(remote.turns[2].2["expected_thread_epoch"], 1);
 }
 
+async fn seed_cloud_context(f: &Fixture) {
+    sqlx::query("INSERT INTO workspace_personal_instructions (organization_id, workspace_id, account_id, instructions)
+        VALUES ($1,$2,$3,'owner context')")
+        .bind(f.scope.organization_id).bind(f.scope.workspace_id).bind(f.owner).execute(&f.pool).await.unwrap();
+    sqlx::query("INSERT INTO memory_files (organization_id, workspace_id, id, scope, owner_account_id, path, content, description, byte_len)
+        VALUES ($1,$2,gen_random_uuid(),'personal',$3,'MEMORY.md','# Owner facts','Owner facts',13)")
+        .bind(f.scope.organization_id).bind(f.scope.workspace_id).bind(f.owner).execute(&f.pool).await.unwrap();
+    sqlx::query("INSERT INTO memory_files (organization_id, workspace_id, id, scope, path, content, description, byte_len)
+        SELECT $1,$2,gen_random_uuid(),'workspace', 'facts/' || n || '.md', repeat(chr(1),200), repeat(chr(1),200),200
+        FROM generate_series(1,100) n")
+        .bind(f.scope.organization_id).bind(f.scope.workspace_id).execute(&f.pool).await.unwrap();
+}
+
 #[tokio::test]
 async fn cloud_runtime_paginates_coalesced_dm_and_exposes_a_bounded_continuation() {
     let Some((_db, url, pool)) = common::postgres_migrated().await else {
@@ -776,6 +789,7 @@ async fn cloud_runtime_paginates_coalesced_dm_and_exposes_a_bounded_continuation
     let (f, owner) = fixture(&url, &pool, |b| b.with_cloud_agent_driver(fake.clone())).await;
     let (_, agent, _) = verified_agent(&f, &owner, "a13n_service", a13n_binding()).await;
     let channels = Channels::new(&f.auth);
+    seed_cloud_context(&f).await;
     for batch in [0, 1] {
         let mut expected = Vec::new();
         let mut last = None;
@@ -809,16 +823,30 @@ async fn cloud_runtime_paginates_coalesced_dm_and_exposes_a_bounded_continuation
         let remote = fake.remote.lock().unwrap();
         assert_eq!(remote.turns.len(), batch + 1);
         let payload = &remote.turns[batch].2;
+        let context = &payload["input"]["context"];
+        assert_eq!(context["instructions"]["personal"], "owner context");
+        assert_eq!(
+            context["memory"]["personal"]["always_load"]["content"],
+            "# Owner facts"
+        );
         let messages = payload["input"]["messages"].as_array().unwrap();
         let bodies: Vec<_> = messages
             .iter()
             .map(|m| m["body"].as_str().unwrap())
             .collect();
         if batch == 0 {
+            assert_eq!(
+                context["memory"]["workspace"]["index"]
+                    .as_array()
+                    .unwrap()
+                    .len(),
+                100
+            );
             assert_eq!(bodies, expected);
             assert!(payload.get("mcp_continuation").is_none());
             assert!(payload["input"].get("omitted_after_seq").is_none());
         } else {
+            assert!(context["memory"].get("workspace").is_none());
             assert_eq!(bodies, expected[..8]);
             let last_seq = &messages[7]["seq"];
             assert_eq!(&payload["input"]["omitted_after_seq"], last_seq);

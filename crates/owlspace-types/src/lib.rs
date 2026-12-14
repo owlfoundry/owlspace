@@ -18,6 +18,8 @@ pub mod fleet;
 mod fleet_openapi;
 pub mod kanban;
 mod kanban_openapi;
+pub mod memory;
+mod memory_openapi;
 pub mod webhooks;
 mod webhooks_openapi;
 pub mod ws;
@@ -636,6 +638,12 @@ mod openapi_paths {
         fleet_openapi::remove_group_machine,
         fleet_openapi::get_workspace_instructions,
         fleet_openapi::set_workspace_instructions,
+        fleet_openapi::get_personal_instructions,
+        fleet_openapi::set_personal_instructions,
+        memory_openapi::list_memory_files,
+        memory_openapi::get_memory_file,
+        memory_openapi::put_memory_file,
+        memory_openapi::delete_memory_file,
         fleet_openapi::get_project_directories,
         fleet_openapi::list_workspace_projects,
         fleet_openapi::create_project,
@@ -662,6 +670,7 @@ mod openapi_paths {
     components(schemas(
         channels::ChannelMemberKind,
         kanban::AttachmentOwnerKind,
+        memory::MemoryScope,
         TenancyMode,
         HealthResponse,
         ApiCapability,
