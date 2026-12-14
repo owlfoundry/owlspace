@@ -94,6 +94,8 @@ pub struct MachineRegistration {
     pub machine_id: Uuid,
     pub name: String,
     pub kind: MachineKind,
+    /// Whether the Machine belongs to the current account.
+    pub owned_by_me: bool,
     pub credential_active: bool,
     pub observed_runtime_capabilities: Option<ObservedMachineRuntimeCapabilities>,
 }

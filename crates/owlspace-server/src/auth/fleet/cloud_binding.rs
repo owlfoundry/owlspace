@@ -16,7 +16,7 @@ use super::{
     denied, lock_machine,
 };
 use crate::{
-    auth::{AuthError, AuthService, Result, StepUpProof, VerifiedSession},
+    auth::{AuthError, AuthService, Result, VerifiedSession},
     authority::{
         AuthorizedHuman, InviteScope, OrgRole, WorkspaceAction, WorkspaceScope, lock_workspace,
         records::{AuditOutcome, audit},
@@ -79,19 +79,12 @@ impl AuthService {
     pub(super) async fn create_cloud_agent(
         &self,
         session: &VerifiedSession,
-        proof: &StepUpProof,
         scope: WorkspaceScope,
         input: CloudAgentCreate,
     ) -> Result<(CloudAgentIssued, OffsetDateTime)> {
         let mut tx = self.begin().await?;
         let caller = self
-            .fence_organization(
-                &mut tx,
-                session,
-                Some(proof),
-                scope.organization_id,
-                OrgRole::Member,
-            )
+            .fence_organization(&mut tx, session, scope.organization_id, OrgRole::Member)
             .await?;
         let registration = ManagedAgentRegistration {
             scope,
@@ -120,7 +113,7 @@ impl AuthService {
                     .await);
             }
         };
-        self.recheck_caller(&mut tx, session, Some(proof)).await?;
+        self.recheck_caller(&mut tx, session).await?;
         tx.commit().await?;
         self.publish_usage(agent_delta(scope, 1)).await;
         Ok((
@@ -140,7 +133,7 @@ impl AuthService {
         id: Uuid,
     ) -> Result<CloudBinding> {
         let mut tx = self.begin_read().await?;
-        let caller = self.recheck_caller(&mut tx, session, None).await?;
+        let caller = self.recheck_caller(&mut tx, session).await?;
         self.authority
             .authorizer()
             .workspace(&mut tx, caller, scope, WorkspaceAction::Read)
@@ -156,15 +149,12 @@ impl AuthService {
     pub(super) async fn put_cloud_binding(
         &self,
         session: &VerifiedSession,
-        proof: &StepUpProof,
         scope: WorkspaceScope,
         id: Uuid,
         input: CloudBindingPut,
     ) -> Result<CloudBinding> {
         let mut snapshot = self.begin_read().await?;
-        let caller = self
-            .recheck_caller(&mut snapshot, session, Some(proof))
-            .await?;
+        let caller = self.recheck_caller(&mut snapshot, session).await?;
         self.authority
             .authorizer()
             .workspace(&mut snapshot, caller, scope, WorkspaceAction::Write)
@@ -204,13 +194,7 @@ impl AuthService {
 
         let mut tx = self.begin().await?;
         let caller = self
-            .fence_organization(
-                &mut tx,
-                session,
-                Some(proof),
-                scope.organization_id,
-                OrgRole::Member,
-            )
+            .fence_organization(&mut tx, session, scope.organization_id, OrgRole::Member)
             .await?;
         let actor = self
             .lock_write_workspace(&mut tx, caller, scope, WorkspaceAction::Write)
@@ -232,7 +216,7 @@ impl AuthService {
         }
         // A concurrent Refresh can replace the catalog while the provider verifies Remote MCP.
         check_binding(&input.binding, &connection)?;
-        self.recheck_caller(&mut tx, session, Some(proof)).await?;
+        self.recheck_caller(&mut tx, session).await?;
         save_binding(&mut tx, scope, id, machine.id, actor, input).await?;
         let projected = agent(&mut tx, scope, id).await?.project(id, &connection)?;
         tx.commit().await?;
@@ -247,13 +231,7 @@ impl AuthService {
     ) -> Result<OffsetDateTime> {
         let mut tx = self.begin().await?;
         let caller = self
-            .fence_organization(
-                &mut tx,
-                session,
-                None,
-                scope.organization_id,
-                OrgRole::Member,
-            )
+            .fence_organization(&mut tx, session, scope.organization_id, OrgRole::Member)
             .await?;
         lock_workspace(&mut tx, scope).await?;
         let actor = self

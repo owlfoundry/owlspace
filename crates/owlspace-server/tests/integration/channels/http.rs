@@ -33,23 +33,7 @@ impl Fixture {
             .unwrap();
     }
 
-    async fn confirm(&self, browser: &Browser) {
-        expect(
-            call(
-                &self.app,
-                Method::POST,
-                &format!("{BROWSER}/auth/confirm-password"),
-                json!({"password": PASSWORD}),
-                Some(browser),
-            )
-            .await,
-            S::NO_CONTENT,
-        )
-        .await;
-    }
-
     async fn mint_pat(&self, browser: &Browser) -> String {
-        self.confirm(browser).await;
         expect(call(&self.app, Method::POST, &format!("{BROWSER}/pats"), json!({
             "organization_id": self.scope.organization_id, "workspaces":[{"workspace_id":self.scope.workspace_id,"scope":"write"}],
             "label":"Channel HTTP", "surface":"all",
@@ -57,7 +41,6 @@ impl Fixture {
     }
 
     async fn enroll_machine(&self, browser: &Browser) -> String {
-        self.confirm(browser).await;
         let enrollment = expect(
             call(
                 &self.app,

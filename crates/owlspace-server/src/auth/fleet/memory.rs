@@ -49,7 +49,7 @@ impl Selector {
                 .0
                 .account_id
         } else {
-            let caller = service.recheck_caller(tx, session, None).await?;
+            let caller = service.recheck_caller(tx, session).await?;
             service
                 .authority()
                 .authorizer()

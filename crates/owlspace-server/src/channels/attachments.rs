@@ -640,6 +640,7 @@ impl Operation<'_, '_> {
             scope: self.scope,
             changed: false,
             inbox: Vec::new(),
+            removed_private_human: None,
             next_wake_at: None,
         })
     }

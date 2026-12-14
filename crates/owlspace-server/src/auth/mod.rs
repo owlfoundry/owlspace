@@ -13,6 +13,7 @@ mod fleet;
 mod http;
 pub(crate) mod kanban;
 mod local;
+pub(crate) use local::is_password_reset_token;
 mod oauth;
 mod owlauth;
 mod pat;
@@ -58,7 +59,7 @@ pub(crate) use kanban::parse_card_id;
 pub(crate) use kanban::read::{board_rows, card_snapshot, cards_with_tasks, column_rows};
 pub(crate) use oauth::MCP_PATH;
 pub use owlauth::OwnerSelector;
-pub use session::{StepUpProof, VerifiedSession};
+pub use session::VerifiedSession;
 
 #[derive(Clone, Copy)]
 pub enum Caller<'a> {
@@ -91,6 +92,8 @@ pub enum AuthError {
     NotFound,
     #[error("invalid authentication request")]
     Invalid,
+    #[error("invalid OwlAuth sign-in option")]
+    InvalidInput,
     #[error("invalid cursor")]
     InvalidCursor,
     #[error("replay cursor expired")]
@@ -128,7 +131,6 @@ impl IntoResponse for AuthError {
             Self::Unauthorized => (StatusCode::UNAUTHORIZED, "unauthorized"),
             Self::BrowserProof => (StatusCode::FORBIDDEN, "invalid_browser_proof"),
             Self::PasswordChangeRequired => (StatusCode::FORBIDDEN, "password_change_required"),
-            Self::Authority(A::StepUpRequired) => (StatusCode::FORBIDDEN, "step_up_required"),
             Self::Authority(A::OrganizationSuspended) => {
                 (StatusCode::FORBIDDEN, "organization_suspended")
             }
@@ -139,6 +141,7 @@ impl IntoResponse for AuthError {
             Self::Invalid | Self::Authority(A::Invalid(_)) => {
                 (StatusCode::BAD_REQUEST, "invalid_request")
             }
+            Self::InvalidInput => (StatusCode::BAD_REQUEST, "invalid_input"),
             Self::InvalidCursor => (StatusCode::BAD_REQUEST, "invalid_cursor"),
             Self::CursorExpired => (StatusCode::GONE, "cursor_expired"),
             Self::NotFound => (StatusCode::NOT_FOUND, "not_found"),
@@ -292,25 +295,12 @@ impl AuthService {
         config: &ServerConfig,
     ) -> Result<Self> {
         let origin = parse_origin(&config.public_origin, "OWLSPACE_PUBLIC_ORIGIN")?;
-        let base = &config.pwa_base_path;
-        if !base.starts_with('/')
-            || base.starts_with("//")
-            || base.split('/').any(|part| {
-                matches!(part, "." | "..")
-                    || !part
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
-            })
-            || base.trim_matches('/').contains("//")
-        {
-            return Err(ConfigError::InvalidEnv("OWLSPACE_PWA_BASE_PATH").into());
-        }
         Ok(Self {
             pool,
             authority,
             tenancy,
             origin: origin.origin().ascii_serialization().into(),
-            base_path: format!("{}/", base.trim_end_matches('/')).into(),
+            base_path: crate::config::normalize_pwa_base_path(&config.pwa_base_path)?.into(),
             local_enabled: config.auth_local_password_enabled,
             signup_enabled: config.auth_local_signup_enabled,
             web_push_enabled: false,
@@ -419,10 +409,6 @@ fn random<const N: usize>() -> Result<[u8; N]> {
     getrandom::fill(&mut bytes).map_err(|_| AuthError::Internal)?;
     Ok(bytes)
 }
-fn random_text() -> Result<String> {
-    Ok(B64.encode(random::<32>()?))
-}
-
 fn matches_digest(left: &[u8], right: &[u8]) -> bool {
     bool::from(left.ct_eq(right))
 }

@@ -307,9 +307,6 @@ async fn session_scope_discovers_effective_access_and_workspace_lifecycle() {
         workspace_row(&context(&app, &member).await, read).unwrap()["lifecycle"],
         "active"
     );
-    let failure = browser_api(&app, &owner, Method::DELETE, &ws, Value::Null, S::FORBIDDEN).await;
-    assert_eq!(failure["code"], "step_up_required");
-    password_confirmation(&app, &owner, PASSWORD).await;
     browser_api(
         &app,
         &owner,
@@ -576,17 +573,6 @@ async fn concurrent_owner_changes_recheck_old_role_and_preserve_one_active_owner
     let member = |target| format!("{org}/members/{target}");
     let a = member(first_id);
     let b = member(second_id);
-    let failure = browser_api(
-        &app,
-        &first,
-        Method::PUT,
-        &b,
-        json!({"role":"owner"}),
-        S::FORBIDDEN,
-    )
-    .await;
-    assert_eq!(failure["code"], "step_up_required");
-    password_confirmation(&app, &first, PASSWORD).await;
     browser_api(
         &app,
         &first,
@@ -596,16 +582,6 @@ async fn concurrent_owner_changes_recheck_old_role_and_preserve_one_active_owner
         S::NO_CONTENT,
     )
     .await;
-    for method in [Method::PUT, Method::DELETE] {
-        let body = if method == Method::PUT {
-            json!({"role":"member"})
-        } else {
-            Value::Null
-        };
-        let failure = browser_api(&app, &second, method, &a, body, S::FORBIDDEN).await;
-        assert_eq!(failure["code"], "step_up_required");
-    }
-    password_confirmation(&app, &second, PASSWORD).await;
     let (a, b) = tokio::join!(
         call(
             &app,
@@ -994,7 +970,6 @@ async fn suspension_projection_and_usage_follow_the_transaction_outcome() {
         workspace_row(&context(&app, &owner).await, workspace_id).unwrap()["name"],
         "Delete me"
     );
-    password_confirmation(&app, &owner, PASSWORD).await;
     browser_api(
         &app,
         &owner,

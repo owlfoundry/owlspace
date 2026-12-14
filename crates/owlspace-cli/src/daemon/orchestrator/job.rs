@@ -52,6 +52,34 @@ const INPUT_BYTES: usize = 240 * 1024;
 const INPUT_BODY_BYTES: usize = INPUT_BYTES - 2048;
 const CHANNEL_PAGES: usize = 8;
 
+struct InvocationTiming {
+    renew: Duration,
+    retry_tick: Duration,
+    report_timeout: Duration,
+}
+
+impl InvocationTiming {
+    fn new() -> Self {
+        // The PG test opts in on one real debug CLI subprocess. Other invocations
+        // and requests retain their normal deadlines.
+        #[cfg(debug_assertions)]
+        if std::env::var_os("OWLSPACE_TEST_FAST_REPORT_TIMING").is_some_and(|v| v == "1") {
+            return Self {
+                renew: Duration::from_secs(3),
+                retry_tick: Duration::from_millis(150),
+                // Leave time for the fixture's subprocess to finish and be reaped
+                // while the report is still genuinely in flight.
+                report_timeout: Duration::from_millis(1200),
+            };
+        }
+        Self {
+            renew: RENEW,
+            retry_tick: Duration::from_secs(1),
+            report_timeout: REQUEST,
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct Live {
     pub claim: Uuid,
@@ -915,10 +943,11 @@ impl Job {
         let mut running = false;
         let mut can_steer = false;
         let mut report_pending = false;
-        let mut renew = Instant::now() + RENEW;
+        let timing = InvocationTiming::new();
+        let mut renew = Instant::now() + timing.renew;
         let mut stop = self.context.stop.clone();
         let mut observed_epoch = Some(authority.epoch);
-        let tick = time::sleep(Duration::from_secs(1));
+        let tick = time::sleep(timing.retry_tick);
         tokio::pin!(tick);
         let (evidence, outcome) = loop {
             tokio::select! {
@@ -952,8 +981,8 @@ impl Job {
                             let result = if confirmed_input == Some(id) { SteerResult::Incorporated(id) } else { SteerResult::Unknown };
                             let _ = reply.send(result);
                         }
-                        report_pending = !authority.current() || !self.report(authority).await;
-                        tick.as_mut().reset(Instant::now() + Duration::from_secs(1));
+                        report_pending = !authority.current() || !self.report(authority, timing.report_timeout).await;
+                        tick.as_mut().reset(Instant::now() + timing.retry_tick);
                     }
                     Some(Event::Adopted { native_thread_id }) => adopted = Some(native_thread_id),
                     Some(Event::Finished { outcome, stop }) => break (stop, outcome),
@@ -969,15 +998,15 @@ impl Job {
                     if Instant::now() >= renew || new_carrier {
                         match authority.renew(running && !report_pending).await {
                             AuthorityState::Closed => break request_stop(&mut active).await,
-                            AuthorityState::Held => { renew = Instant::now() + RENEW; self.publish(authority, running, can_steer); }
+                            AuthorityState::Held => { renew = Instant::now() + timing.renew; self.publish(authority, running, can_steer); }
                             AuthorityState::Retry => renew = Instant::now() + REQUEST,
                         }
                     } else if report_pending && authority.current() {
-                        report_pending = !self.report(authority).await;
+                        report_pending = !self.report(authority, timing.report_timeout).await;
                     }
                     // Arm after the HTTP attempt. A slow RPC cannot create a
                     // backlog of immediately ready retry ticks.
-                    tick.as_mut().reset(Instant::now() + Duration::from_secs(1));
+                    tick.as_mut().reset(Instant::now() + timing.retry_tick);
                 }
             }
         };
@@ -989,8 +1018,9 @@ impl Job {
             .await;
     }
 
-    async fn report(&self, authority: &Authority) -> bool {
-        request(
+    async fn report(&self, authority: &Authority, timeout: Duration) -> bool {
+        time::timeout(
+            timeout,
             self.client.report_delivery(
                 self.key.delivery_id,
                 &DeliveryReportRequest {
@@ -1003,7 +1033,7 @@ impl Job {
             ),
         )
         .await
-        .is_ok()
+        .is_ok_and(|response| response.is_ok())
     }
 
     async fn steer_or_replace(

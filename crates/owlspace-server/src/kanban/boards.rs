@@ -1,7 +1,7 @@
 use serde_json::json;
 use uuid::Uuid;
 
-use crate::authority::{AuthorityError, HumanCaller, StepUp, WorkspaceAction};
+use crate::authority::{AuthorityError, HumanCaller, WorkspaceAction};
 
 use super::{Category, KanbanError, Location, Operation, Result, Revision};
 
@@ -164,10 +164,7 @@ impl Operation<'_, '_> {
         self.authz
             .workspace(
                 self.tx,
-                HumanCaller {
-                    account_id,
-                    step_up: StepUp::Absent,
-                },
+                HumanCaller { account_id },
                 self.scope,
                 WorkspaceAction::ManagePolicy,
             )

@@ -211,22 +211,25 @@ pub(super) struct Endpoint {
 impl Endpoint {
     /// The caller holds the daemon lock for this endpoint's entire lifetime.
     pub(super) fn bind(home: &StateHome) -> io::Result<Self> {
-        use std::{
-            fs,
-            os::unix::fs::{FileTypeExt, PermissionsExt},
-        };
         let path = socket(home);
-        match fs::symlink_metadata(&path) {
-            Ok(meta) if meta.file_type().is_socket() => fs::remove_file(&path)?,
-            Ok(_) => {
-                return Err(io::Error::new(
-                    io::ErrorKind::AlreadyExists,
-                    "IPC path is not a socket",
-                ));
-            }
-            Err(err) if err.kind() == io::ErrorKind::NotFound => (),
-            Err(err) => return Err(err),
-        }
+        // Rename does not validate the final path as a Unix socket address.
+        std::os::unix::net::SocketAddr::from_pathname(&path)?;
+        remove_stale_socket(&path)?;
+        // The run directory is private. Publish the already private socket
+        // atomically so a concurrent control request sees absent or ready.
+        Self::prepare(path.with_extension("temp"))?.publish(path)
+    }
+
+    fn publish(mut self, path: std::path::PathBuf) -> io::Result<Self> {
+        std::fs::rename(&self.path, &path)?;
+        self.path = path;
+        Ok(self)
+    }
+
+    fn prepare(path: std::path::PathBuf) -> io::Result<Self> {
+        use std::{fs, os::unix::fs::PermissionsExt as _};
+
+        remove_stale_socket(&path)?;
         let listener = tokio::net::UnixListener::bind(&path)?;
         let endpoint = Self { listener, path };
         fs::set_permissions(&endpoint.path, fs::Permissions::from_mode(0o600))?;
@@ -242,6 +245,21 @@ impl Endpoint {
 impl Drop for Endpoint {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+#[cfg(unix)]
+fn remove_stale_socket(path: &std::path::Path) -> io::Result<()> {
+    use std::{fs, os::unix::fs::FileTypeExt as _};
+
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_socket() => fs::remove_file(path),
+        Ok(_) => Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "IPC path is not a socket",
+        )),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(err),
     }
 }
 
@@ -265,6 +283,57 @@ async fn connect(home: &StateHome) -> io::Result<Stream> {
         ));
     }
     Stream::connect(path).await
+}
+
+#[cfg(all(unix, test))]
+#[tokio::test]
+async fn unix_socket_is_private_before_publication() {
+    let scratch = tempfile::tempdir().unwrap();
+    let home = StateHome::open(scratch.path().canonicalize().unwrap().join("state")).unwrap();
+    let _lock = home.daemon_lock().unwrap();
+    let path = socket(&home);
+    let staging = path.with_extension("temp");
+    let prepared = Endpoint::prepare(staging.clone()).unwrap();
+    assert_eq!(
+        connect(&home).await.unwrap_err().kind(),
+        io::ErrorKind::NotFound
+    );
+    let mut endpoint = prepared.publish(path.clone()).unwrap();
+    assert!(!staging.exists());
+    let _client = connect(&home).await.unwrap();
+    let _server = endpoint.accept().await.unwrap();
+    drop(endpoint);
+    assert!(!path.exists());
+}
+
+#[cfg(all(unix, test))]
+#[tokio::test]
+async fn unix_socket_publication_respects_the_final_path_limit() {
+    use std::os::unix::net::SocketAddr;
+
+    let scratch = tempfile::tempdir().unwrap();
+    let base = scratch.path().canonicalize().unwrap();
+    let root = |len: usize| base.join("s".repeat(len));
+    let too_long = (1..=255)
+        .find(|&len| SocketAddr::from_pathname(root(len).join("run/daemon.sock")).is_err())
+        .expect("Unix socket path must reject a 255-byte component");
+    assert!(too_long > 1, "temporary directory leaves no room for IPC");
+
+    let fitting = StateHome::open(root(too_long - 1)).unwrap();
+    let _fitting_lock = fitting.daemon_lock().unwrap();
+    let mut endpoint = Endpoint::bind(&fitting).unwrap();
+    let _client = connect(&fitting).await.unwrap();
+    let _server = endpoint.accept().await.unwrap();
+
+    let oversized = StateHome::open(root(too_long)).unwrap();
+    let _oversized_lock = oversized.daemon_lock().unwrap();
+    let Err(err) = Endpoint::bind(&oversized) else {
+        panic!("endpoint published at a pathname clients cannot connect to");
+    };
+    assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+    let path = socket(&oversized);
+    assert!(!path.exists());
+    assert!(!path.with_extension("temp").exists());
 }
 
 #[cfg(windows)]

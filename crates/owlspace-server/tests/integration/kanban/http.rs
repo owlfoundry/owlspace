@@ -44,18 +44,6 @@ impl Fixture {
     }
 
     pub(super) async fn pat(&self, browser: &Browser, scope: &str) -> String {
-        expect(
-            call(
-                &self.app,
-                Method::POST,
-                &format!("{BROWSER}/auth/confirm-password"),
-                json!({"password": PASSWORD}),
-                Some(browser),
-            )
-            .await,
-            S::NO_CONTENT,
-        )
-        .await;
         let body = expect(
             call(
                 &self.app,

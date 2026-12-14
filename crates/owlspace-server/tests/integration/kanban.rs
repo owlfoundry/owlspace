@@ -17,9 +17,7 @@ use axum::{
 use owlspace_server::{
     ServerBuilder, ServerConfig,
     auth::{AuthService, ManagedAgentRegistration},
-    authority::{
-        AuthorityError, DefaultAccess, HumanCaller, StepUp, WorkspaceLifecycle, WorkspaceScope,
-    },
+    authority::{AuthorityError, DefaultAccess, HumanCaller, WorkspaceLifecycle, WorkspaceScope},
     config::PayloadStorage,
     events::{self, WorkspaceEventInput},
     files::{
@@ -62,10 +60,7 @@ pub(super) struct Fixture {
 }
 
 pub(super) fn human(account_id: Uuid) -> Caller<'static> {
-    Caller::Human(HumanCaller {
-        account_id,
-        step_up: StepUp::Fresh,
-    })
+    Caller::Human(HumanCaller { account_id })
 }
 
 pub(super) fn rev(id: Uuid, expected: i64) -> Revision {
@@ -209,7 +204,6 @@ impl Fixture {
                 &mut tx,
                 HumanCaller {
                     account_id: self.owner,
-                    step_up: StepUp::Fresh,
                 },
                 &ManagedAgentRegistration {
                     scope: self.scope,
@@ -1311,10 +1305,7 @@ fn link_scope(origin: &Url) -> CardLinkScope<'_> {
 }
 
 fn human_caller(account_id: Uuid) -> HumanCaller {
-    HumanCaller {
-        account_id,
-        step_up: StepUp::Fresh,
-    }
+    HumanCaller { account_id }
 }
 
 fn comment_create(card: &Card) -> CommentTarget {

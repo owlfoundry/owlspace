@@ -5,7 +5,7 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::{
-    authority::{AuthorityError, HumanCaller, StepUp, WorkspaceAction},
+    authority::{AuthorityError, HumanCaller, WorkspaceAction},
     dispatch::ObserverEffects,
     events::{self, WorkspaceEventInput},
     inbox::{self, NotificationCategory, NotificationInput},
@@ -330,15 +330,7 @@ impl Operation<'_, '_> {
     ) -> Result<bool> {
         match self
             .authz
-            .workspace(
-                self.tx,
-                HumanCaller {
-                    account_id,
-                    step_up: StepUp::Absent,
-                },
-                self.scope,
-                action,
-            )
+            .workspace(self.tx, HumanCaller { account_id }, self.scope, action)
             .await
         {
             Ok(_) => Ok(true),

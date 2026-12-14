@@ -1,0 +1,118 @@
+import { WorkBar } from "../../shell/WorkBar";
+import { useLocale } from "../../i18n/provider";
+import { SurfaceSkeleton } from "../../components/ui/Loading";
+import { useQuery } from "@tanstack/react-query";
+import { useState } from "react";
+import { Link, useNavigate } from "react-router";
+import { api, required } from "../../api/session";
+import { boardsOptions } from "../../api/boards";
+import { readable, workspaceApi, type Scope } from "../../api/workspace";
+import { refreshWorkspace } from "../../api/ws";
+import {
+  Button,
+  Dialog,
+  EmptyState,
+  ErrorState,
+  Field,
+  Input,
+} from "../../components/ui";
+import { field, useAction } from "../../components/ui/action";
+import { workspacePath } from "../../routes";
+import { type WorkspaceProps } from "../Workspace";
+
+export function BoardList({
+  scope,
+  props,
+  writable,
+}: {
+  scope: Scope;
+  props: WorkspaceProps;
+  writable: boolean;
+}) {
+  const { t } = useLocale();
+  const boards = useQuery(boardsOptions(scope));
+  const [create, setCreate] = useState(false);
+  const action = useAction();
+  const navigate = useNavigate();
+  const base = workspacePath(
+    props.tenancy,
+    props.org,
+    props.workspace,
+    "boards",
+  );
+  return (
+    <div className="product-page board-directory">
+      <WorkBar title={<strong>{t("nav.boards")}</strong>}>
+        <div className="product-actions">
+          <Link
+            className="button button--secondary"
+            to={`${base}?scope=workspace`}
+          >
+            {t("boardList.allWorkspaceCards")}
+          </Link>
+          {writable && (
+            <Button variant="primary" onClick={() => setCreate(true)}>
+              {t("board.new")}
+            </Button>
+          )}
+        </div>
+      </WorkBar>
+      <ErrorState error={boards.error} again={() => void boards.refetch()} />
+      {boards.isPending && <SurfaceSkeleton kind="board" />}
+      {readable(boards)?.length === 0 && (
+        <EmptyState
+          title={t("board.noBoards")}
+          detail={
+            writable
+              ? t("boardList.createABoardToOrganizeWorkInto")
+              : t("boardList.boardsAppearHereWhenAColleagueCreates")
+          }
+        />
+      )}
+      <ul className="board-index">
+        {readable(boards)?.map((board) => (
+          <li key={board.id}>
+            <Link to={`${base}/${board.id}`}>
+              <span className="board-index-icon" aria-hidden="true">
+                ▥
+              </span>
+              <strong>{board.name}</strong>
+              <span aria-hidden="true">→</span>
+            </Link>
+          </li>
+        ))}
+      </ul>
+      <Dialog
+        open={create}
+        close={() => setCreate(false)}
+        title={t("board.create")}
+      >
+        <form
+          className="product-form"
+          onSubmit={(event) => {
+            event.preventDefault();
+            const name = field(new FormData(event.currentTarget), "name");
+            void action.run(async () => {
+              const result = required(
+                await api.POST(`${workspaceApi}/boards`, {
+                  params: { path: scope },
+                  body: { name },
+                }),
+              );
+              await refreshWorkspace(scope, "workspace");
+              navigate(`${base}/${result.id}`);
+            });
+          }}
+        >
+          <Field label={t("board.name")}>
+            <Input name="name" autoFocus required maxLength={128} />
+          </Field>
+          <ErrorState error={action.error} />
+          <Button type="submit" variant="primary" disabled={action.pending}>
+            {t("board.create")}
+          </Button>
+        </form>
+      </Dialog>
+    </div>
+  );
+}

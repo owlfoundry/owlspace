@@ -16,7 +16,7 @@ use crate::{
         AuthError, BearerSurface, McpCaller, McpPrincipal, board_rows, card_snapshot,
         cards_with_tasks, channel_dto, column_rows, message_dto, parse_card_id,
     },
-    authority::{AuthorityError, HumanCaller, StepUp, WorkspaceAction, WorkspaceScope},
+    authority::{AuthorityError, HumanCaller, WorkspaceAction, WorkspaceScope},
     automation::{schedules::Schedules, triggers::EventTriggers},
     channels,
     files::{self, FileCaller, PathLookup, VersionRef},
@@ -355,14 +355,7 @@ impl Server {
             .auth
             .authority()
             .authorizer()
-            .workspace_admission(
-                tx,
-                HumanCaller {
-                    account_id,
-                    step_up: StepUp::Absent,
-                },
-                scope,
-            )
+            .workspace_admission(tx, HumanCaller { account_id }, scope)
             .await
             .map_err(|error| failure(AuthError::from(error)))?;
         digest((

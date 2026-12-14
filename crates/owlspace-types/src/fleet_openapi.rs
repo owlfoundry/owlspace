@@ -29,7 +29,7 @@ impl Modify for FleetBearerSchemes {
     }
 }
 
-json_endpoint!(issue_enrollment, post "/api/browser/organizations/{org}/machine-enrollments", 201 "Single-use enrollment code; fresh step-up required" => EnrollmentIssued,
+json_endpoint!(issue_enrollment, post "/api/browser/organizations/{org}/machine-enrollments", 201 "Single-use enrollment code" => EnrollmentIssued,
     request_body (content = EnrollmentRequest),
     params(("org" = Uuid, Path)),
     security(("browser_session" = [], "origin" = [], "csrf" = [])));
@@ -62,14 +62,14 @@ json_endpoint!(list_agents, get "/api/browser/organizations/{org}/workspaces/{wo
 json_endpoint!(get_agent, get "/api/browser/organizations/{org}/workspaces/{workspace}/machines/{machine}/agents/{agent}", 200 "Workspace Machine Agent with reader-scoped transport presence and eligibility" => AgentRegistration,
     params(("org" = Uuid, Path), ("workspace" = Uuid, Path), ("machine" = Uuid, Path), ("agent" = Uuid, Path)),
     security(("browser_session" = [])));
-json_endpoint!(register_agent, post "/api/browser/organizations/{org}/workspaces/{workspace}/machines/{machine}/agents", 201 "Agent registered and credential shown once; fresh step-up required" => AgentCredentialIssued,
+json_endpoint!(register_agent, post "/api/browser/organizations/{org}/workspaces/{workspace}/machines/{machine}/agents", 201 "Agent registered and credential shown once" => AgentCredentialIssued,
     request_body (content = AgentRegistrationRequest),
     params(("org" = Uuid, Path), ("workspace" = Uuid, Path), ("machine" = Uuid, Path)),
     security(("browser_session" = [], "origin" = [], "csrf" = [])));
 endpoint!(remove_agent, delete "/api/browser/organizations/{org}/workspaces/{workspace}/machines/{machine}/agents/{agent}", 204 "Agent removed and credential revoked",
     params(("org" = Uuid, Path), ("workspace" = Uuid, Path), ("machine" = Uuid, Path), ("agent" = Uuid, Path)),
     security(("browser_session" = [], "origin" = [], "csrf" = [])));
-json_endpoint!(replace_agent_credential, post "/api/browser/organizations/{org}/workspaces/{workspace}/machines/{machine}/agents/{agent}/credential", 201 "Revoked credential replaced; fresh step-up required" => AgentCredentialIssued,
+json_endpoint!(replace_agent_credential, post "/api/browser/organizations/{org}/workspaces/{workspace}/machines/{machine}/agents/{agent}/credential", 201 "Revoked credential replaced" => AgentCredentialIssued,
     params(("org" = Uuid, Path), ("workspace" = Uuid, Path), ("machine" = Uuid, Path), ("agent" = Uuid, Path)),
     security(("browser_session" = [], "origin" = [], "csrf" = [])));
 endpoint!(revoke_agent, delete "/api/browser/organizations/{org}/workspaces/{workspace}/machines/{machine}/agents/{agent}/credential", 204 "Agent Credential revoked",

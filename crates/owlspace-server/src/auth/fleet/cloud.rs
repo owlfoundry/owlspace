@@ -11,7 +11,7 @@ use super::{
     lock_machine,
 };
 use crate::{
-    auth::{AuthError, AuthService, Result, StepUpProof, VerifiedSession},
+    auth::{AuthError, AuthService, Result, VerifiedSession},
     authority::{
         InviteScope, OrgAction, OrgRole, WorkspaceScope, lock_workspace,
         records::{AuditOutcome, audit},
@@ -185,7 +185,7 @@ impl AuthService {
         session: &VerifiedSession,
         org: Uuid,
     ) -> Result<()> {
-        let caller = self.recheck_caller(tx, session, None).await?;
+        let caller = self.recheck_caller(tx, session).await?;
         self.authority
             .authorizer()
             .organization(tx, caller, org, OrgAction::ManageWorkspaces)
@@ -213,13 +213,12 @@ impl AuthService {
     pub(super) async fn create_cloud_connection(
         &self,
         session: &VerifiedSession,
-        proof: &StepUpProof,
         org: Uuid,
         input: CloudConnectionCreate,
     ) -> Result<(CloudConnection, Option<OffsetDateTime>)> {
         let mut tx = self.begin().await?;
         let caller = self
-            .fence_organization(&mut tx, session, Some(proof), org, OrgRole::Admin)
+            .fence_organization(&mut tx, session, org, OrgRole::Admin)
             .await?;
         let machine = Machine {
             organization_id: org,
@@ -259,7 +258,7 @@ impl AuthService {
             .bind(scope_id(input.external_scope_id.as_deref())?).bind(encrypted).bind(cloud_agents::KEY_VERSION)
             .execute(&mut *tx).await?;
         let row = connection(&mut tx, machine, false).await?.public()?;
-        self.recheck_caller(&mut tx, session, Some(proof)).await?;
+        self.recheck_caller(&mut tx, session).await?;
         tx.commit().await?;
         let wake = effects.next_wake_at;
         effects.publish(self).await;
@@ -269,19 +268,12 @@ impl AuthService {
     pub(super) async fn update_cloud_connection(
         &self,
         session: &VerifiedSession,
-        proof: &StepUpProof,
         machine: Machine,
         input: CloudConnectionUpdate,
     ) -> Result<(CloudConnection, Option<OffsetDateTime>)> {
         let mut tx = self.begin().await?;
         let caller = self
-            .fence_organization(
-                &mut tx,
-                session,
-                Some(proof),
-                machine.organization_id,
-                OrgRole::Admin,
-            )
+            .fence_organization(&mut tx, session, machine.organization_id, OrgRole::Admin)
             .await?;
         self.authority
             .check_write_access(&mut tx, machine.organization_id)
@@ -368,7 +360,7 @@ impl AuthService {
         )
         .await?;
         let response = connection(&mut tx, machine, false).await?.public()?;
-        self.recheck_caller(&mut tx, session, Some(proof)).await?;
+        self.recheck_caller(&mut tx, session).await?;
         tx.commit().await?;
         Ok((response, wake))
     }
@@ -434,7 +426,7 @@ impl AuthService {
         let mut tx = self.begin().await?;
         let org = machine.organization_id;
         let caller = self
-            .fence_organization(&mut tx, session, None, org, OrgRole::Admin)
+            .fence_organization(&mut tx, session, org, OrgRole::Admin)
             .await?;
         let actor = self
             .authority
@@ -506,14 +498,8 @@ impl AuthService {
             return Err(AuthError::CloudProviderRejected);
         }
         let mut tx = self.begin().await?;
-        self.fence_organization(
-            &mut tx,
-            session,
-            None,
-            machine.organization_id,
-            OrgRole::Admin,
-        )
-        .await?;
+        self.fence_organization(&mut tx, session, machine.organization_id, OrgRole::Admin)
+            .await?;
         self.authority
             .check_write_access(&mut tx, machine.organization_id)
             .await?;

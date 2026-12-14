@@ -192,10 +192,10 @@ pub(super) async fn decide(
         // Revalidate mutable CIMD registration before opening or waiting on a DB transaction.
         let (client, display) =
             checked_client(&auth, &oauth, &request.client_id, &request.redirect_uri).await?;
-        let proof = auth.step_up(&session).await?;
+        let session = auth.verify_provider_session(session).await?;
         let mut tx = auth.begin().await?;
         let caller = auth
-            .fence_organization(&mut tx, &session, Some(&proof), org, OrgRole::Viewer)
+            .fence_organization(&mut tx, &session, org, OrgRole::Viewer)
             .await?;
         lock_workspaces(&mut tx, org, &workspaces)
             .await
@@ -217,7 +217,7 @@ pub(super) async fn decide(
             .await?
             .ok_or(OAuthError::Bad("invalid_client"))?;
         }
-        auth.recheck_caller(&mut tx, &session, Some(&proof)).await?;
+        auth.recheck_caller(&mut tx, &session).await?;
         if OffsetDateTime::now_utc().unix_timestamp() >= intent.expires_at {
             return Err(AuthError::Invalid.into());
         }
@@ -352,7 +352,7 @@ pub(super) async fn list_grants(
     Path(org): Path<Uuid>,
 ) -> super::super::Result<Json<Vec<OAuthGrantMetadata>>> {
     let mut tx = auth.begin_read().await?;
-    let caller = auth.recheck_caller(&mut tx, &session, None).await?;
+    let caller = auth.recheck_caller(&mut tx, &session).await?;
     let authz = auth.authority.authorizer();
     authz
         .organization(&mut tx, caller, org, OrgAction::Discover)
@@ -409,7 +409,7 @@ pub(super) async fn revoke_grant(
     Path((org, grant)): Path<(Uuid, Uuid)>,
 ) -> super::super::Result<StatusCode> {
     let mut tx = auth.begin().await?;
-    let caller = auth.fence_session(&mut tx, &session, None).await?;
+    let caller = auth.fence_session(&mut tx, &session).await?;
     let updated = sqlx::query(
         "UPDATE oauth_grants SET revoked_at = coalesce(revoked_at, clock_timestamp())
         WHERE (organization_id, id, account_id) = ($1, $2, $3)",

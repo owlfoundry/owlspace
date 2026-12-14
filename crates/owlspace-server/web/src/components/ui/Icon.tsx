@@ -1,0 +1,95 @@
+import type { ReactNode } from "react";
+
+const shapes = {
+  lock: (
+    <>
+      <rect x="3.5" y="7" width="9" height="6.5" rx="1.4" />
+      <path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2" />
+    </>
+  ),
+  settings: (
+    <>
+      <circle cx="8" cy="8" r="2.5" />
+      <path d="M8 1.8v2.1m0 8.2v2.1m6.2-6.2h-2.1m-8.2 0H1.8m10.6-4.4-1.5 1.5m-5.8 5.8-1.5 1.5m8.8 0-1.5-1.5M5.1 5.1 3.6 3.6" />
+    </>
+  ),
+  download: <path d="M8 2v8m-3-3 3 3 3-3M3 11v2.5h10V11" />,
+  file: <path d="M4 2.5h5l3 3v8H4zM9 2.5V6h3" />,
+  chevron: <path d="m4 6 4 4 4-4" />,
+  check: <path d="m3 8 3 3 7-7" />,
+  copy: <path d="M6 6h7v7H6zM10 3H3v7" />,
+  mail: <path d="M2 4h12v8H2zM2 4l6 5 6-5" />,
+  globe: (
+    <>
+      <circle cx="8" cy="8" r="6" />
+      <ellipse cx="8" cy="8" rx="2.6" ry="6" />
+      <path d="M2 8h12" />
+    </>
+  ),
+  eye: (
+    <>
+      <path d="M1.5 8s2.5-4 6.5-4 6.5 4 6.5 4S12 12 8 12 1.5 8 1.5 8Z" />
+      <circle cx="8" cy="8" r="1.5" />
+    </>
+  ),
+  eyeOff: (
+    <path d="m2 2 12 12M6 4.5c.6-.3 1.3-.5 2-.5 4 0 6.5 4 6.5 4a9.6 9.6 0 0 1-2 2.2M10 11.6c-.6.3-1.3.4-2 .4-4 0-6.5-4-6.5-4S2.3 6.7 3.7 5.6" />
+  ),
+  close: <path d="m4 4 8 8m0-8-8 8" />,
+  plus: <path d="M8 3v10M3 8h10" />,
+  minus: <path d="M3 8h10" />,
+  search: (
+    <>
+      <circle cx="7" cy="7" r="4" />
+      <path d="m10 10 3 3" />
+    </>
+  ),
+  folder: <path d="M2 12.5h12v-8H8L6 3H2z" />,
+  upload: <path d="M8 11V2m-3.5 3.5L8 2l3.5 3.5M2.5 10v3.5h11V10" />,
+  attachment: (
+    <path d="m5.5 9.5 5-5a2 2 0 0 1 3 3l-6 6a3.25 3.25 0 0 1-4.5-4.7l6-6" />
+  ),
+  mention: (
+    <>
+      <circle cx="8" cy="8" r="2.4" />
+      <path d="M10.5 5.5V9c0 1.5 2.4 1.6 2.7-.6a5.4 5.4 0 1 0-2.6 4.4" />
+    </>
+  ),
+  sun: (
+    <>
+      <circle cx="8" cy="8" r="2.8" />
+      <path d="M8 1v1.5M8 13.5V15M1 8h1.5M13.5 8H15M3 3l1.1 1.1m7.8 7.8L13 13M13 3l-1.1 1.1m-7.8 7.8L3 13" />
+    </>
+  ),
+  moon: <path d="M13.5 9A5.7 5.7 0 0 1 7 2.4a5.7 5.7 0 1 0 6.5 6.6z" />,
+  monitor: <path d="M2 3h12v8H2zM8 11v2m-3 0h6" />,
+  logout: <path d="M7 3H3v10h4m3-8 3 3-3 3m-4-3h7" />,
+  up: <path d="m4 10 4-4 4 4" />,
+  down: <path d="m4 6 4 4 4-4" />,
+  link: (
+    <path d="m7 4 1.5-1.5a3 3 0 0 1 4 4L11 8M5 8 3.5 9.5a3 3 0 0 0 4 4L9 12m-3-2 4-4" />
+  ),
+} satisfies Record<string, ReactNode>;
+
+export function Icon({
+  name,
+  className = "",
+}: {
+  name: keyof typeof shapes;
+  className?: string;
+}) {
+  return (
+    <svg
+      viewBox="0 0 16 16"
+      className={`ui-icon ${className}`}
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.4"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      {shapes[name]}
+    </svg>
+  );
+}

@@ -542,7 +542,7 @@ async fn organization_usage(
     Path(org): Path<Uuid>,
 ) -> Result<Json<OrganizationUsageResponse>> {
     let mut tx = auth.begin_read().await?;
-    let caller = auth.recheck_caller(&mut tx, &session, None).await?;
+    let caller = auth.recheck_caller(&mut tx, &session).await?;
     auth.authority
         .authorizer()
         .organization(&mut tx, caller, org, OrgAction::ReadUsage)

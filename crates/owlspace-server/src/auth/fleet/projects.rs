@@ -113,7 +113,7 @@ impl AuthService {
         scope: WorkspaceScope,
     ) -> Result<AuthorizedHuman> {
         let caller = self
-            .fence_organization(tx, session, None, scope.organization_id, OrgRole::Member)
+            .fence_organization(tx, session, scope.organization_id, OrgRole::Member)
             .await?;
         self.lock_write_workspace(tx, caller, scope, WorkspaceAction::Write)
             .await
@@ -129,13 +129,7 @@ impl AuthService {
         check_text(name, 128, false)?;
         let mut tx = self.begin().await?;
         let caller = self
-            .fence_organization(
-                &mut tx,
-                session,
-                None,
-                scope.organization_id,
-                OrgRole::Member,
-            )
+            .fence_organization(&mut tx, session, scope.organization_id, OrgRole::Member)
             .await?;
         let replay_ttl = self
             .authority()

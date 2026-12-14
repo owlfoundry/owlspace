@@ -308,24 +308,30 @@ async fn acp_negotiates_only_same_origin_http_mcp() {
     acp_mcp_trial("opencode", "acp-http-rejected", false).await;
 }
 
-#[tokio::test]
-async fn acp_scoped_channels_do_not_offer_http_mcp_even_when_supported() {
-    acp_mcp_trial("a13n-harness-ui", "acp-a13n", true).await;
-    for harness in [
-        "qwen-code",
-        "kimi-code",
-        "codebuddy",
-        "qwenpaw",
-        "trae",
-        "qoder",
-        "minimax-code",
-        "deepseek-harness",
-        "grok-build",
-        "copilot",
-        "kiro",
-    ] {
-        acp_mcp_trial(harness, "acp-scoped", true).await;
-    }
+macro_rules! acp_without_http_mcp {
+    ($($test:ident: $harness:literal, $mode:literal;)*) => {
+        $(
+            #[tokio::test]
+            async fn $test() {
+                acp_mcp_trial($harness, $mode, true).await;
+            }
+        )*
+    };
+}
+
+acp_without_http_mcp! {
+    acp_a13n_does_not_offer_http_mcp: "a13n-harness-ui", "acp-a13n";
+    acp_qwen_code_does_not_offer_http_mcp: "qwen-code", "acp-scoped";
+    acp_kimi_code_does_not_offer_http_mcp: "kimi-code", "acp-scoped";
+    acp_codebuddy_does_not_offer_http_mcp: "codebuddy", "acp-scoped";
+    acp_qwenpaw_does_not_offer_http_mcp: "qwenpaw", "acp-scoped";
+    acp_trae_does_not_offer_http_mcp: "trae", "acp-scoped";
+    acp_qoder_does_not_offer_http_mcp: "qoder", "acp-scoped";
+    acp_minimax_code_does_not_offer_http_mcp: "minimax-code", "acp-scoped";
+    acp_deepseek_harness_does_not_offer_http_mcp: "deepseek-harness", "acp-scoped";
+    acp_grok_build_does_not_offer_http_mcp: "grok-build", "acp-scoped";
+    acp_copilot_does_not_offer_http_mcp: "copilot", "acp-scoped";
+    acp_kiro_does_not_offer_http_mcp: "kiro", "acp-scoped";
 }
 
 #[tokio::test]

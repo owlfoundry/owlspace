@@ -12,7 +12,7 @@ use base64::{
 use owlspace_server::{
     ServerBuilder, ServerConfig, ServerMode,
     auth::AuthError,
-    authority::{HumanCaller, StepUp, WorkspaceAction, WorkspaceScope},
+    authority::{HumanCaller, WorkspaceAction, WorkspaceScope},
     channels::{
         self, ChannelFields, Channels, Command, Content, Kind, Participant, PostingPolicy, Role,
     },
@@ -222,21 +222,6 @@ fn field(body: &Value, field: &str) -> Uuid {
     serde_json::from_value(body[field].clone()).unwrap()
 }
 
-pub(super) async fn confirm(f: &Fixture, browser: &Browser) {
-    expect(
-        call(
-            &f.app,
-            Method::POST,
-            &format!("{BROWSER}/auth/confirm-password"),
-            json!({"password":PASSWORD}),
-            Some(browser),
-        )
-        .await,
-        S::NO_CONTENT,
-    )
-    .await;
-}
-
 fn connection_input(f: &Fixture, provider: &str) -> Value {
     let base = (provider == "a13n_service").then_some("http://localhost:8123/");
     json!({"provider_kind":provider,"base_url":base,"name":"Cloud provider","api_key":"secret-provider-key","workspace_ids":[f.scope.workspace_id]})
@@ -331,10 +316,6 @@ async fn stop_requested(f: &Fixture, id: Uuid) -> Option<OffsetDateTime> {
 }
 
 #[tokio::test]
-#[expect(
-    clippy::too_many_lines,
-    reason = "Verify the full carrierless provisioning lifecycle"
-)]
 async fn cloud_registration_is_carrierless_and_api_key_cannot_follow_origin_or_scope() {
     let Some((_db, url, pool)) = common::postgres_migrated().await else {
         return;
@@ -346,19 +327,6 @@ async fn cloud_registration_is_carrierless_and_api_key_cannot_follow_origin_or_s
         S::UNAUTHORIZED,
     )
     .await;
-    let pending = call(
-        &f.app,
-        Method::POST,
-        &path,
-        connection_input(&f, "a13n_service"),
-        Some(&owner),
-    )
-    .await;
-    assert_eq!(
-        expect(pending, S::FORBIDDEN).await["code"],
-        "step_up_required"
-    );
-    confirm(&f, &owner).await;
     expect(
         request(
             &f.app,
@@ -466,7 +434,6 @@ async fn cloud_bindings_are_typed_verified_and_revoked_across_providers() {
             })
     })
     .await;
-    confirm(&f, &owner).await;
     for (provider, wrong, correct) in [
         (
             "a13n_service",
@@ -584,12 +551,11 @@ async fn cloud_bindings_are_typed_verified_and_revoked_across_providers() {
 }
 
 #[tokio::test]
-async fn cloud_browser_rejects_nonowners_and_requires_fresh_agent_step_up() {
+async fn cloud_browser_rejects_nonowners_for_agent_registration_and_binding() {
     let Some((_db, url, pool)) = common::postgres_migrated().await else {
         return;
     };
     let (f, owner) = fixture(&url, &pool, std::convert::identity).await;
-    confirm(&f, &owner).await;
     let connections = format!("{}/cloud/connections", org(&f));
     let machine = connection(&f, &owner, "a13n_service").await;
     let (member, _) = session(
@@ -603,7 +569,6 @@ async fn cloud_browser_rejects_nonowners_and_requires_fresh_agent_step_up() {
         .await,
     )
     .await;
-    confirm(&f, &member).await;
     expect(
         call(
             &f.app,
@@ -631,14 +596,7 @@ async fn cloud_browser_rejects_nonowners_and_requires_fresh_agent_step_up() {
     let agents = format!("{}/cloud/agents", workspace(&f));
     let registration = json!({"machine_id":machine,"agent_id":Uuid::new_v4(),"name":"Cloud Agent","permissions":["read"]});
     expect(
-        call(
-            &f.app,
-            Method::POST,
-            &agents,
-            registration.clone(),
-            Some(&member),
-        )
-        .await,
+        call(&f.app, Method::POST, &agents, registration, Some(&member)).await,
         S::FORBIDDEN,
     )
     .await;
@@ -649,33 +607,6 @@ async fn cloud_browser_rejects_nonowners_and_requires_fresh_agent_step_up() {
         S::FORBIDDEN,
     )
     .await;
-    let (unconfirmed, _) = login(&f.app, "cloud-owner@example.test", PASSWORD).await;
-    let denied = expect(
-        call(
-            &f.app,
-            Method::POST,
-            &agents,
-            registration,
-            Some(&unconfirmed),
-        )
-        .await,
-        S::FORBIDDEN,
-    )
-    .await;
-    assert_eq!(denied["code"], "step_up_required");
-    let denied = expect(
-        call(
-            &f.app,
-            Method::PUT,
-            &binding,
-            a13n_binding(),
-            Some(&unconfirmed),
-        )
-        .await,
-        S::FORBIDDEN,
-    )
-    .await;
-    assert_eq!(denied["code"], "step_up_required");
 }
 
 pub(super) async fn verified_agent(
@@ -684,7 +615,6 @@ pub(super) async fn verified_agent(
     provider: &str,
     body: Value,
 ) -> (Uuid, Uuid, String) {
-    confirm(f, owner).await;
     let machine = connection(f, owner, provider).await;
     let (id, credential) = agent(f, owner, machine).await;
     refresh(f, owner, machine).await;
@@ -838,7 +768,6 @@ async fn cloud_connection_retarget_invalidates_verification_but_preserves_the_cr
         })
     })
     .await;
-    confirm(&f, &owner).await;
     let machine = connection(&f, &owner, "a13n_service").await;
     let (id, credential) = agent(&f, &owner, machine).await;
     refresh(&f, &owner, machine).await;
@@ -938,7 +867,6 @@ async fn cloud_channel_reset_keeps_claimed_turn_but_authorizer_revocation_stops_
     let channels = Channels::new(&f.auth);
     let manager = channels::Caller::Human(HumanCaller {
         account_id: f.owner,
-        step_up: StepUp::Fresh,
     });
     let channel = channels
         .create(
@@ -973,10 +901,7 @@ async fn cloud_channel_reset_keeps_claimed_turn_but_authorizer_revocation_stops_
             .await
             .unwrap();
     }
-    let authorizer = channels::Caller::Human(HumanCaller {
-        account_id: author,
-        step_up: StepUp::Absent,
-    });
+    let authorizer = channels::Caller::Human(HumanCaller { account_id: author });
     channels
         .apply(
             f.scope,
@@ -1042,7 +967,6 @@ async fn cloud_remote_mcp_verification_failure_does_not_enable_dispatch() {
         })
     })
     .await;
-    confirm(&f, &owner).await;
     let machine = connection(&f, &owner, "a13n_service").await;
     refresh(&f, &owner, machine).await;
     let (id, credential) = agent(&f, &owner, machine).await;
@@ -1083,7 +1007,6 @@ async fn cloud_dispatch_never_uses_wrapper_or_gateway_and_stop_survives_lease_ex
             .with_managed_agent_executor(Executor(wrapper.clone()))
     })
     .await;
-    confirm(&f, &owner).await;
     let machine = connection(&f, &owner, "a13n_service").await;
     let (id, _) = agent(&f, &owner, machine).await;
     refresh(&f, &owner, machine).await;
@@ -1175,7 +1098,6 @@ async fn cloud_webhooks_are_signed_deduplicated_and_project_only_configured_stat
         return;
     };
     let (f, owner) = fixture(&url, &pool, std::convert::identity).await;
-    confirm(&f, &owner).await;
     let machine = connection(&f, &owner, "a13n_service").await;
     let config_path = format!("{}/cloud/webhooks/{machine}", org(&f));
     let get = expect(
@@ -1255,7 +1177,6 @@ pub(super) async fn owner_dm(f: &Fixture, agent: Uuid) -> Uuid {
             f.scope,
             channels::Caller::Human(HumanCaller {
                 account_id: f.owner,
-                step_up: StepUp::Fresh,
             }),
             agent,
             1,

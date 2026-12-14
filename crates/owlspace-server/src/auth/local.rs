@@ -13,7 +13,7 @@ use super::{
 };
 use crate::{
     authority::{
-        Authority, AuthorityError, HumanCaller, InviteScope, OrgAction, OrgRole, StepUp,
+        Authority, AuthorityError, HumanCaller, InviteScope, OrgAction, OrgRole,
         ensure_other_org_owner, lock_accounts, org_role,
     },
     config::{ConfigError, ServerConfig},
@@ -21,6 +21,10 @@ use crate::{
 };
 
 const RESET_PREFIX: &str = "owls_reset_";
+
+pub(crate) fn is_password_reset_token(token: &str) -> bool {
+    Secret::parse(token, RESET_PREFIX).is_ok()
+}
 const DUMMY_HASH: &str =
     "$argon2id$v=19$m=19456,t=2,p=1$c29tZXNhbHQ$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
 
@@ -168,7 +172,6 @@ impl AuthService {
                     &mut tx,
                     HumanCaller {
                         account_id: account,
-                        step_up: StepUp::Absent,
                     },
                     token,
                 )
@@ -197,7 +200,7 @@ impl AuthService {
         self.limiter
             .check("invite-accept", session.account_id(), 10)?;
         let mut tx = self.begin().await?;
-        let caller = self.fence_session(&mut tx, session, None).await?;
+        let caller = self.fence_session(&mut tx, session).await?;
         let (result, changes) = match self
             .authority
             .redeem_invite_with_presence(&mut tx, caller, token)
@@ -236,7 +239,7 @@ impl AuthService {
             .await?
             .ok_or(AuthError::NotFound)?
             .organization_id;
-        let caller = self.recheck_caller(&mut tx, session, None).await?;
+        let caller = self.recheck_caller(&mut tx, session).await?;
         self.require_owner(&mut tx, caller, org).await?;
         tx.rollback().await?;
         let email = normalize_email(&input.email)?;
@@ -245,7 +248,7 @@ impl AuthService {
         let account = register(&mut tx, &email, &input.display_name, &password, true).await?;
         lock_accounts(&mut tx, &[session.account_id(), account]).await?;
         self.authority.lock_org(&mut tx, org).await?;
-        let caller = self.recheck_caller(&mut tx, session, None).await?;
+        let caller = self.recheck_caller(&mut tx, session).await?;
         self.require_owner(&mut tx, caller, org).await?;
         if let Err(error) = self
             .authority
@@ -273,24 +276,6 @@ impl AuthService {
         if authorized.organization_role != OrgRole::Owner {
             return Err(AuthorityError::Denied.into());
         }
-        Ok(())
-    }
-
-    pub(super) async fn confirm_password(
-        &self,
-        session: &VerifiedSession,
-        password: String,
-    ) -> Result<()> {
-        let version = self.verify_current_password(session, password).await?;
-        let mut tx = self.begin().await?;
-        lock_accounts(&mut tx, &[session.account_id()]).await?;
-        let live = self.check_session(&mut tx, session, false).await?;
-        if live.password_version != Some(version) {
-            return Err(AuthError::Unauthorized);
-        }
-        sqlx::query("UPDATE bff_sessions SET password_confirmed_at = clock_timestamp() WHERE id = $1 AND account_id = $2")
-            .bind(session.id).bind(session.account_id()).execute(&mut *tx).await?;
-        tx.commit().await?;
         Ok(())
     }
 
@@ -350,11 +335,9 @@ impl AuthService {
         self.limiter
             .check("reset-issue", session.account_id(), 10)?;
         self.require_local()?;
-        let proof = self.step_up(session).await?;
+        let session = &self.verify_provider_session(session.clone()).await?;
         let mut tx = self.begin().await?;
-        let org = self
-            .lock_owner_action(&mut tx, session, account, &proof)
-            .await?;
+        let org = self.lock_owner_action(&mut tx, session, account).await?;
         let version: i64 = sqlx::query_scalar("SELECT c.password_version FROM local_credentials c JOIN accounts a ON a.id = c.account_id
             JOIN organization_members m ON m.account_id = a.id AND m.organization_id = $2
             WHERE c.account_id = $1 AND a.status = 'active' AND m.active")
@@ -407,11 +390,9 @@ impl AuthService {
         self.limiter
             .check("account-disable", session.account_id(), 10)?;
         self.require_local()?;
-        let proof = self.step_up(session).await?;
+        let session = &self.verify_provider_session(session.clone()).await?;
         let mut tx = self.begin().await?;
-        let org = self
-            .lock_owner_action(&mut tx, session, target, &proof)
-            .await?;
+        let org = self.lock_owner_action(&mut tx, session, target).await?;
         match org_role(&mut tx, org, target).await? {
             Some(OrgRole::Owner) => ensure_other_org_owner(&mut tx, org, target).await?,
             Some(_) => (),
@@ -427,7 +408,6 @@ impl AuthService {
         tx: &mut Transaction<'_, Postgres>,
         session: &VerifiedSession,
         target: Uuid,
-        proof: &super::StepUpProof,
     ) -> Result<Uuid> {
         let org = self
             .authority
@@ -437,7 +417,7 @@ impl AuthService {
             .organization_id;
         lock_accounts(tx, &[session.account_id(), target]).await?;
         self.authority.lock_org(tx, org).await?;
-        let caller = self.recheck_caller(tx, session, Some(proof)).await?;
+        let caller = self.recheck_caller(tx, session).await?;
         self.require_owner(tx, caller, org).await?;
         Ok(org)
     }

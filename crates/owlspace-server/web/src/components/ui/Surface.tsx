@@ -1,0 +1,247 @@
+import { ValidationError } from "../../i18n/validation-error";
+import { ApiError } from "../../api/session";
+import { useLocale, type Key } from "../../i18n/provider";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { Button } from "./Button";
+import type { LabelSwatch } from "../../lib/labelColor";
+import { StatusIcon } from "./StatusIcon";
+
+const pillSwatches = {
+  success: "emerald",
+  warning: "amber",
+  danger: "crimson",
+  info: "blue",
+  accent: "teal",
+} satisfies Record<string, LabelSwatch>;
+
+export function Pill({
+  children,
+  tone = "neutral",
+}: {
+  children: ReactNode;
+  tone?: "neutral" | keyof typeof pillSwatches;
+}) {
+  return (
+    <span
+      className={`pill pill--${tone}`}
+      data-swatch={tone === "neutral" ? undefined : pillSwatches[tone]}
+    >
+      {children}
+    </span>
+  );
+}
+export function BlockingGate({
+  owner,
+  question,
+  children,
+}: {
+  owner: string;
+  question: string;
+  children: ReactNode;
+}) {
+  const { t } = useLocale();
+  return (
+    <aside className="gate">
+      <small className="gate-label">
+        <StatusIcon kind="blocked" />
+        {t("decision.for", { name: owner })}
+      </small>
+      <p>{question}</p>
+      {children}
+    </aside>
+  );
+}
+export function Kbd({ children }: { children: ReactNode }) {
+  return <kbd>{children}</kbd>;
+}
+export function CodeBlock({
+  code,
+  prompt = false,
+}: {
+  code: string;
+  prompt?: boolean;
+}) {
+  const { t } = useLocale();
+  const [status, setStatus] = useState<"common.copied" | "common.copyFailed">();
+  return (
+    <div className="code-block">
+      <pre>
+        <code>
+          {prompt && (
+            <span className="prompt" aria-hidden="true">
+              ${" "}
+            </span>
+          )}
+          {code}
+        </code>
+      </pre>
+      <Button
+        variant="quiet"
+        onClick={() =>
+          void navigator.clipboard.writeText(code).then(
+            () => setStatus("common.copied"),
+            () => setStatus("common.copyFailed"),
+          )
+        }
+      >
+        {t(status ?? "common.copy")}
+      </Button>
+    </div>
+  );
+}
+export function Dialog({
+  open,
+  close,
+  title,
+  children,
+  dismissible = true,
+  kind,
+}: {
+  open: boolean;
+  close: () => void;
+  title: string;
+  children: ReactNode;
+  dismissible?: boolean;
+  kind?:
+    | "command-palette"
+    | "navigation"
+    | "wide"
+    | "connection-setup"
+    | "machine-setup"
+    | "agent-setup"
+    | "compact"
+    | "inspector"
+    | "card-properties"
+    | "file-details";
+}) {
+  const { t } = useLocale();
+  const dialog = useRef<HTMLDialogElement>(null);
+  const id = useId();
+  useEffect(() => {
+    if (!open) return;
+    const element = dialog.current;
+    const focus = document.activeElement;
+    element?.showModal();
+    if (
+      element?.contains(document.activeElement) &&
+      document.activeElement?.matches(".dialog-header button")
+    )
+      element.focus();
+    return () => {
+      element?.close();
+      if (focus instanceof HTMLElement && focus.isConnected) focus.focus();
+    };
+  }, [open]);
+  if (!open) return null;
+  return (
+    <dialog
+      ref={dialog}
+      tabIndex={-1}
+      data-dialog-kind={kind}
+      aria-labelledby={id}
+      onCancel={(event) => {
+        event.preventDefault();
+        if (dismissible) close();
+      }}
+    >
+      <header className="dialog-header row spread">
+        <h2 id={id}>{title}</h2>
+        <Button
+          variant="quiet"
+          aria-label={t("common.close")}
+          disabled={!dismissible}
+          onClick={close}
+        >
+          ×
+        </Button>
+      </header>
+      <div className="dialog-content">{children}</div>
+    </dialog>
+  );
+}
+export function EmptyState({
+  title,
+  detail,
+  children,
+}: {
+  title: string;
+  detail: string;
+  children?: ReactNode;
+}) {
+  return (
+    <section className="empty">
+      <svg viewBox="0 0 56 40" fill="none" aria-hidden="true">
+        <rect x="4" y="5" width="48" height="30" rx="4" stroke="currentColor" />
+        <path
+          d="M5 13h46M21 14v20m-10-15h5m10 0h10m-10 6h15"
+          stroke="currentColor"
+          strokeLinecap="round"
+        />
+        <circle cx="10" cy="9" r="1" fill="currentColor" />
+      </svg>
+      <h2>{title}</h2>
+      <p>{detail}</p>
+      {children}
+    </section>
+  );
+}
+export function Skeleton({ label = "Loading" }: { label?: string }) {
+  return (
+    <div role="status" className="skeleton">
+      <span className="sr-only">{label}</span>
+      <i />
+      <i />
+      <i />
+    </div>
+  );
+}
+export function Toast({ message }: { message: string }) {
+  return (
+    <div
+      className={message ? "toast toast--visible" : "toast"}
+      role="status"
+      aria-live="polite"
+    >
+      {message}
+    </div>
+  );
+}
+const requestErrors: Readonly<
+  Partial<Record<number, Extract<Key, `error.${string}`>>>
+> = {
+  400: "error.invalid",
+  401: "error.auth",
+  403: "error.forbidden",
+  404: "error.unavailable",
+  409: "error.conflict",
+  422: "error.invalid",
+  429: "error.rateLimit",
+};
+
+export function ErrorState({
+  error,
+  again,
+}: {
+  error: unknown;
+  again?: () => void;
+}) {
+  const { t } = useLocale();
+  if (!error || (error instanceof DOMException && error.name === "AbortError"))
+    return null;
+  return (
+    <div className="error" role="alert">
+      {error instanceof ApiError
+        ? t(requestErrors[error.status] ?? "error.request")
+        : error instanceof ValidationError
+          ? t(error.key)
+          : error instanceof Error
+            ? error.message
+            : t("error.generic")}
+      {again && (
+        <Button variant="quiet" onClick={again}>
+          {t("common.retry")}
+        </Button>
+      )}
+    </div>
+  );
+}

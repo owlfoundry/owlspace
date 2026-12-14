@@ -5,8 +5,8 @@ use sqlx::{PgConnection, Postgres, Transaction};
 use uuid::Uuid;
 
 use super::{
-    AuthorityError, DefaultAccess, HumanCaller, OrgRole, Result, StepUp, WorkspaceRole,
-    WorkspaceScope, lock_accounts, lock_workspace,
+    AuthorityError, DefaultAccess, HumanCaller, OrgRole, Result, WorkspaceRole, WorkspaceScope,
+    lock_accounts, lock_workspace,
 };
 
 // Human and delegated admission use the same Workspace facts and evaluator.
@@ -114,7 +114,7 @@ impl Authorizer {
     /// Check an Organization action on the caller's active transaction.
     ///
     /// # Errors
-    /// Rejects inactive, mismatched, or insufficient authority, missing step-up, and SQL errors.
+    /// Rejects inactive, mismatched, or insufficient authority, and SQL errors.
     pub async fn organization(
         &self,
         tx: &mut Transaction<'_, Postgres>,
@@ -123,24 +123,19 @@ impl Authorizer {
         action: OrgAction,
     ) -> Result<AuthorizedHuman> {
         let role = self.org_role(tx, caller.account_id, org).await?;
-        let (minimum, step_up) = match action {
-            OrgAction::Discover => (OrgRole::Viewer, false),
-            OrgAction::IssueEnrollment => (OrgRole::Member, true),
-            OrgAction::RedeemEnrollment => (OrgRole::Member, false),
-            OrgAction::DeleteWorkspace => (OrgRole::Admin, true),
-            OrgAction::ChangeOwner => (OrgRole::Owner, true),
-            OrgAction::MintInvite(WorkspaceRole::Admin) => (OrgRole::Owner, false),
-            OrgAction::ReadUsage
+        let minimum = match action {
+            OrgAction::Discover => OrgRole::Viewer,
+            OrgAction::IssueEnrollment | OrgAction::RedeemEnrollment => OrgRole::Member,
+            OrgAction::ChangeOwner | OrgAction::MintInvite(WorkspaceRole::Admin) => OrgRole::Owner,
+            OrgAction::DeleteWorkspace
+            | OrgAction::ReadUsage
             | OrgAction::ManageWorkspaces
             | OrgAction::MintInvite(_)
             | OrgAction::ChangeMembership
-            | OrgAction::RevokeInvite => (OrgRole::Admin, false),
+            | OrgAction::RevokeInvite => OrgRole::Admin,
         };
         if role < minimum {
             return Err(AuthorityError::Denied);
-        }
-        if step_up {
-            require_step_up(caller)?;
         }
         Ok(AuthorizedHuman::organization(caller.account_id, role))
     }
@@ -148,7 +143,7 @@ impl Authorizer {
     /// Check a human Workspace action on the caller's active transaction.
     ///
     /// # Errors
-    /// Rejects inactive, mismatched, or insufficient authority, missing step-up, and SQL errors.
+    /// Rejects inactive, mismatched, or insufficient authority, and SQL errors.
     pub async fn workspace(
         &self,
         tx: &mut Transaction<'_, Postgres>,
@@ -313,10 +308,7 @@ impl Authorizer {
         owner: Uuid,
         action: WorkspaceAction,
     ) -> Result<AuthorizedHuman> {
-        let caller = HumanCaller {
-            account_id: owner,
-            step_up: StepUp::Absent,
-        };
+        let caller = HumanCaller { account_id: owner };
         self.workspace_admission(tx, caller, scope)
             .await?
             .authorize_agent_owner(owner, action)
@@ -534,11 +526,4 @@ pub(crate) async fn group_machine_grants(
     .fetch_all(db)
     .await?;
     Ok(grants.into_iter().collect())
-}
-
-fn require_step_up(caller: HumanCaller) -> Result<()> {
-    if caller.step_up != StepUp::Fresh {
-        return Err(AuthorityError::StepUpRequired);
-    }
-    Ok(())
 }

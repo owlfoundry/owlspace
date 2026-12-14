@@ -656,12 +656,14 @@ async fn maintenance_prunes_expiry_ordered_bounded_batches_and_preserves_live_re
     assert_eq!(retained, (1, 1, 1, 2, 1, 1, 1, 1, 1, Some(setup_id)));
 }
 
-struct EnqueueAfterMaintenance;
+struct EnqueueAfterMaintenance {
+    delay: time::Duration,
+}
 
 impl MaintenanceHook for EnqueueAfterMaintenance {
     fn run<'a>(&'a self, pool: &'a PgPool, _: u32) -> JobFuture<'a, u64> {
         Box::pin(async move {
-            let deadline = OffsetDateTime::now_utc() + time::Duration::milliseconds(750);
+            let deadline = OffsetDateTime::now_utc() + self.delay;
             insert_job(pool, deadline).await?;
             Ok(1)
         })
@@ -675,12 +677,16 @@ async fn internal_maintenance_arms_future_work_before_the_next_sweep() {
     };
     setup_jobs(&pool).await;
     let (passes, mut observed) = mpsc::unbounded_channel();
+    let interval = Duration::from_secs(2);
     let app = ServerBuilder::single_organization(ServerConfig {
-        maintenance_interval: Some(Duration::from_secs(3)),
+        maintenance_interval: Some(interval),
         ..config(url)
     })
     .with_due_job_hook(TestJobs(Some(passes)))
-    .with_maintenance_hook(EnqueueAfterMaintenance)
+    .with_maintenance_hook(EnqueueAfterMaintenance {
+        // Allow the maintenance pass's PostgreSQL work to finish before the deadline.
+        delay: time::Duration::milliseconds(750),
+    })
     .build_server()
     .await
     .unwrap();
@@ -692,7 +698,7 @@ async fn internal_maintenance_arms_future_work_before_the_next_sweep() {
     assert_eq!(reported.processed, 0);
     assert!(reported.next_wake_at.is_some());
     // No second maintenance tick or max wait can explain the execution inside this window.
-    let (_, woke) = timeout(Duration::from_secs(2), observed.recv())
+    let (_, woke) = timeout(interval * 3 / 4, observed.recv())
         .await
         .unwrap()
         .unwrap();

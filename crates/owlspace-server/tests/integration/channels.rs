@@ -18,7 +18,7 @@ use axum::{
 use owlspace_server::{
     ServerBuilder, ServerConfig, ServerMode,
     auth::{AuthService, ManagedAgentRegistration},
-    authority::{DefaultAccess, HumanCaller, StepUp, WorkspaceScope},
+    authority::{DefaultAccess, HumanCaller, WorkspaceScope},
     channels::{
         Caller, Change, Channel, ChannelDelta, ChannelError, ChannelFields, ChannelObserver,
         Channels, Command, Committed, Content, CreationPolicy, EntryKind, Kind, LinkSource,
@@ -60,10 +60,7 @@ struct Fixture {
 }
 
 fn human(account_id: Uuid) -> HumanCaller {
-    HumanCaller {
-        account_id,
-        step_up: StepUp::Fresh,
-    }
+    HumanCaller { account_id }
 }
 
 async fn fixture(url: String, pool: PgPool, gateway_url: Option<String>) -> Fixture {

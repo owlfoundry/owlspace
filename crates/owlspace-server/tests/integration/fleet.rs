@@ -13,7 +13,7 @@ use owlspace_server::{
     auth::{AuthError, AuthService, ManagedAgentRegistration},
     authority::{
         Authority, AuthorityError, DefaultAccess, DispatchAction, GroupChange, HumanCaller,
-        OrgRole, StepUp, WorkspaceAction, WorkspaceRole, WorkspaceScope,
+        OrgRole, WorkspaceAction, WorkspaceRole, WorkspaceScope,
     },
 };
 use owlspace_types::{
@@ -86,7 +86,6 @@ async fn fixture_with_jobs(
     let (owner, user) = login(&app, "owner@example.test", PASSWORD).await;
     let caller = HumanCaller {
         account_id: id(&user, "account_id"),
-        step_up: StepUp::Fresh,
     };
     (
         Fixture {
@@ -190,21 +189,6 @@ async fn acknowledge(app: &Router, carrier: &Value, version: Value) -> Response 
     .await
 }
 
-async fn confirm(app: &Router, who: &Browser) {
-    expect(
-        call(
-            app,
-            Method::POST,
-            &format!("{BROWSER}/auth/confirm-password"),
-            json!({"password": PASSWORD}),
-            Some(who),
-        )
-        .await,
-        S::NO_CONTENT,
-    )
-    .await;
-}
-
 async fn issue(f: &Fixture, kind: &str, workspaces: &[Uuid], recovery: Option<Uuid>) -> Value {
     let response = call(
         &f.app,
@@ -284,20 +268,6 @@ async fn enrollment_is_single_use_and_recoverable_by_machine_id() {
         return;
     };
     let f = fixture(url, &pool).await;
-    let no_step_up = expect(
-        call(
-            &f.app,
-            Method::POST,
-            &enroll_path(f.scope),
-            json!({"kind":"local_daemon"}),
-            Some(&f.owner),
-        )
-        .await,
-        S::FORBIDDEN,
-    )
-    .await;
-    assert_eq!(no_step_up["code"], "step_up_required");
-    confirm(&f.app, &f.owner).await;
     let now: OffsetDateTime = sqlx::query_scalar("SELECT clock_timestamp()")
         .fetch_one(&pool)
         .await
@@ -504,7 +474,6 @@ async fn agents_are_scoped_and_old_credentials_stay_revoked() {
         return;
     };
     let f = fixture(url, &pool).await;
-    confirm(&f.app, &f.owner).await;
     let other = additional_workspace(&f, "other", DefaultAccess::None).await;
     let (machine, machine_token) = machine(
         &f,
@@ -513,24 +482,18 @@ async fn agents_are_scoped_and_old_credentials_stay_revoked() {
     )
     .await;
     let (other_machine, _) = self::machine(&f, "local_daemon", &[f.scope.workspace_id]).await;
-    let (without_step, _) = login(&f.app, "owner@example.test", PASSWORD).await;
+    let (fresh_session, _) = login(&f.app, "owner@example.test", PASSWORD).await;
     let path = binding(f.scope, machine);
     let input = json!({"agent_id":Uuid::new_v4(), "name":"local", "permissions":["read","write","dispatch"]});
     let uri = format!("{path}/agents");
-    let rejected = expect(
-        call(
-            &f.app,
-            Method::POST,
-            &uri,
-            input.clone(),
-            Some(&without_step),
-        )
-        .await,
-        S::FORBIDDEN,
+    let result = call(
+        &f.app,
+        Method::POST,
+        &uri,
+        input.clone(),
+        Some(&fresh_session),
     )
     .await;
-    assert_eq!(rejected["code"], "step_up_required");
-    let result = call(&f.app, Method::POST, &uri, input.clone(), Some(&f.owner)).await;
     expect(
         call(&f.app, Method::POST, &uri, input, Some(&f.owner)).await,
         S::CONFLICT,
@@ -834,7 +797,6 @@ async fn dispatch_grants_follow_live_policy_and_agent_authority_intersects_owner
         return;
     };
     let f = fixture(url, &pool).await;
-    confirm(&f.app, &f.owner).await;
     let restricted = additional_workspace(&f, "restricted", DefaultAccess::Read).await;
     let (machine, _) = machine(
         &f,
@@ -1052,7 +1014,6 @@ async fn dispatch_grants_follow_live_policy_and_agent_authority_intersects_owner
         .await
         .unwrap();
     tx.commit().await.unwrap();
-    confirm(&f.app, &member).await;
     let member_fixture = Fixture {
         app: f.app.clone(),
         auth: f.auth.clone(),
@@ -1060,7 +1021,6 @@ async fn dispatch_grants_follow_live_policy_and_agent_authority_intersects_owner
         owner: member,
         caller: HumanCaller {
             account_id: account,
-            step_up: StepUp::Fresh,
         },
     };
     let (member_machine, member_machine_token) =
@@ -1224,7 +1184,6 @@ async fn binding_changes_coalesce_and_project_paths_stay_machine_scoped() {
         return;
     };
     let f = fixture(url, &pool).await;
-    confirm(&f.app, &f.owner).await;
     let (machine, token) = machine(&f, "local_daemon", &[]).await;
     assert_eq!(snapshot(&f, &token).await["binding_version"], 0);
     let path = binding(f.scope, machine);
@@ -1499,7 +1458,6 @@ async fn owner_losing_private_workspace_access_retires_the_binding_and_advances_
         }
     };
     membership(Some(WorkspaceRole::Member)).await;
-    confirm(&f.app, &member).await;
     let m = Fixture {
         app: f.app.clone(),
         auth: f.auth.clone(),
@@ -1507,7 +1465,6 @@ async fn owner_losing_private_workspace_access_retires_the_binding_and_advances_
         owner: member,
         caller: HumanCaller {
             account_id: account,
-            step_up: StepUp::Fresh,
         },
     };
     let (machine_id, token) = machine(
@@ -1650,7 +1607,6 @@ async fn signup_without_workspace_membership(f: &Fixture, email: &str) -> Fixtur
         .await,
     )
     .await;
-    confirm(&f.app, &owner).await;
     Fixture {
         app: f.app.clone(),
         auth: f.auth.clone(),
@@ -1658,7 +1614,6 @@ async fn signup_without_workspace_membership(f: &Fixture, email: &str) -> Fixtur
         owner,
         caller: HumanCaller {
             account_id: id(&user, "account_id"),
-            step_up: StepUp::Fresh,
         },
     }
 }
@@ -1812,7 +1767,6 @@ async fn open_workspace_org_member_can_use_fleet_without_a_local_member_row() {
     tx.rollback().await.unwrap();
 
     // An Org-only member can read another owner's Fleet via the implicit default Group grant.
-    confirm(&f.app, &f.owner).await;
     let (shared_machine, _) = self::machine(&f, "local_daemon", &[scope.workspace_id]).await;
     expect(
         call(
@@ -2095,7 +2049,6 @@ async fn fleet_reads_do_not_wait_for_row_locks_and_machine_writes_do_not_lock_th
         return;
     };
     let f = fixture(url, &pool).await;
-    confirm(&f.app, &f.owner).await;
     let scope = f.scope;
     let (machine, token) = machine(&f, "local_daemon", &[scope.workspace_id]).await;
     let (agent, agent_token) = register_agent(&f, scope, machine).await;
@@ -2347,7 +2300,6 @@ async fn organization_fleet_cap_serializes_machine_and_agent_admission_and_proje
         return;
     };
     let f = fixture_from_builder(planned_server(url), &pool).await;
-    confirm(&f.app, &f.owner).await;
     let second = additional_workspace(&f, "Second", DefaultAccess::Write).await;
     let workspaces = [f.scope.workspace_id, second.workspace_id];
     let a = issue(&f, "local_daemon", &workspaces, None).await;
@@ -2751,7 +2703,6 @@ async fn managed_fleet_effects_are_explicit_and_meter_only_settled_transactions(
         ] if *organization_id == f.scope.organization_id && *workspace_id == f.scope.workspace_id));
         rows.clear();
     }
-    confirm(&f.app, &f.owner).await;
     let managed = ManagedMachineRegistration {
         organization_id: f.scope.organization_id,
         machine_id: Uuid::new_v4(),
@@ -2997,12 +2948,63 @@ async fn managed_fleet_effects_are_explicit_and_meter_only_settled_transactions(
 }
 
 #[tokio::test]
+async fn machine_registration_reports_ownership_relative_to_each_org_admin() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let f = fixture(url, &pool).await;
+    let a = signup_without_workspace_membership(&f, "fleet-admin-a@example.test").await;
+    let b = signup_without_workspace_membership(&f, "fleet-admin-b@example.test").await;
+    let org = format!("{BROWSER}/organizations/{}", f.scope.organization_id);
+    for admin in [&a, &b] {
+        expect(
+            call(
+                &f.app,
+                Method::PUT,
+                &format!("{org}/members/{}", admin.caller.account_id),
+                json!({"role":"admin"}),
+                Some(&f.owner),
+            )
+            .await,
+            S::NO_CONTENT,
+        )
+        .await;
+    }
+    let (machine, _) = machine(&a, "local_daemon", &[f.scope.workspace_id]).await;
+    let detail = format!("{org}/machines/{machine}");
+    for (admin, owner) in [(&a.owner, true), (&b.owner, false)] {
+        let row = expect(
+            call(&f.app, Method::GET, &detail, Value::Null, Some(admin)).await,
+            S::OK,
+        )
+        .await;
+        assert_eq!(row["owned_by_me"], owner);
+        for list in [
+            format!("{org}/machines"),
+            format!("{}/machines", ws(f.scope)),
+        ] {
+            let rows = expect(
+                call(&f.app, Method::GET, &list, Value::Null, Some(admin)).await,
+                S::OK,
+            )
+            .await;
+            let row = rows
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| id(row, "machine_id") == machine)
+                .unwrap();
+            assert_eq!(row["owned_by_me"], owner);
+        }
+    }
+}
+
+#[tokio::test]
 async fn machine_directories_apply_organization_ownership_and_workspace_attachment() {
     let Some((_db, url, pool)) = common::postgres_migrated().await else {
         return;
     };
     let f = fixture(url, &pool).await;
-    confirm(&f.app, &f.owner).await;
     let (attached, _) = machine(&f, "local_daemon", &[f.scope.workspace_id]).await;
     let (unattached, _) = machine(&f, "local_daemon", &[]).await;
     let (member, _) = session(
@@ -3088,12 +3090,11 @@ async fn machine_directories_apply_organization_ownership_and_workspace_attachme
     clippy::too_many_lines,
     reason = "cover config validation, admission and both clearing forms with the same binding"
 )]
-async fn browser_agent_runtime_config_validates_and_clears_without_step_up() {
+async fn browser_agent_runtime_config_validates_and_clears_fresh_session_up() {
     let Some((_db, url, pool)) = common::postgres_migrated().await else {
         return;
     };
     let f = fixture(url, &pool).await;
-    confirm(&f.app, &f.owner).await;
     let (machine, token) = machine(&f, "local_daemon", &[f.scope.workspace_id]).await;
     let (agent, _) = register_agent(&f, f.scope, machine).await;
     let path = format!("{}/agents/{agent}", binding(f.scope, machine));
@@ -3257,7 +3258,6 @@ async fn machine_runtime_state_reports_atomically_under_existing_fleet_authority
         &pool,
     )
     .await;
-    confirm(&f.app, &f.owner).await;
     let scope = f.scope;
     let (machine_id, token) = machine(&f, "local_daemon", &[scope.workspace_id]).await;
     let (agent, agent_token) = register_agent(&f, scope, machine_id).await;
@@ -3525,7 +3525,6 @@ async fn machine_project_directories_round_trip_large_inventory_after_upgrade() 
         .await
         .unwrap();
     let f = fixture(url, &pool).await;
-    confirm(&f.app, &f.owner).await;
     let (machine_id, token) = machine(&f, "local_daemon", &[f.scope.workspace_id]).await;
     let report_path = format!("{M}/project-directories");
     let directories = |suffix: &str| {
@@ -3574,7 +3573,6 @@ async fn machine_runtime_state_replaces_and_round_trips_large_harness_inventorie
         return;
     };
     let f = fixture(url, &pool).await;
-    confirm(&f.app, &f.owner).await;
     let (machine_id, token) = machine(&f, "local_daemon", &[f.scope.workspace_id]).await;
     let report_path = format!("{M}/runtime-state");
 
@@ -3612,7 +3610,6 @@ async fn machine_runtime_state_preserves_agent_observations_across_batches() {
         return;
     };
     let f = fixture(url, &pool).await;
-    confirm(&f.app, &f.owner).await;
     let workspace_id = f.scope.workspace_id;
     let (machine_id, token) = machine(&f, "local_daemon", &[workspace_id]).await;
     let harnesses = runtime_harness_inventory(32, &["app_server".into()]);

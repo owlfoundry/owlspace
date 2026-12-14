@@ -17,7 +17,7 @@ use uuid::Uuid;
 use crate::{
     auth::{AuthError, AuthService},
     authority::{
-        AuthorityError, AutomationLimits, DispatchAction, HumanCaller, InviteScope, StepUp,
+        AuthorityError, AutomationLimits, DispatchAction, HumanCaller, InviteScope,
         WorkspaceAction, WorkspaceScope, lock_accounts, lock_workspace,
         records::{AuditActor, AuditOutcome, audit},
     },
@@ -286,7 +286,7 @@ async fn authorize(
     let human = match caller {
         Caller::Human(human) => authz.workspace(tx, human, scope, action).await?,
         Caller::Session(session) => {
-            let human = auth.recheck_caller(tx, session, None).await?;
+            let human = auth.recheck_caller(tx, session).await?;
             authz.workspace(tx, human, scope, action).await?
         }
         Caller::Delegated(bearer, surface) => {
@@ -357,7 +357,6 @@ async fn require_targets(
     let authz = auth.authority().authorizer();
     let human = HumanCaller {
         account_id: actor.owner,
-        step_up: StepUp::Absent,
     };
     for (id, machine_id) in rows {
         authz

@@ -20,8 +20,8 @@ use super::{
 use crate::{
     UsageEvent, UsageResource,
     authority::{
-        Authority, AuthorityError, DefaultAccess, GroupChange, HumanCaller, InviteBounds,
-        InviteMint, InviteScope, OrgRole, WorkspaceLifecycle, WorkspaceRole, WorkspaceScope,
+        Authority, DefaultAccess, GroupChange, HumanCaller, InviteBounds, InviteMint, InviteScope,
+        OrgRole, WorkspaceLifecycle, WorkspaceRole, WorkspaceScope,
     },
 };
 
@@ -126,7 +126,7 @@ async fn update_profile(
     ApiJson(input): ApiJson<dto::ProfileUpdate>,
 ) -> Result<StatusCode> {
     let mut tx = auth.begin().await?;
-    let caller = auth.fence_session(&mut tx, &session, None).await?;
+    let caller = auth.fence_session(&mut tx, &session).await?;
     Authority::set_display_name(&mut tx, caller, &input.display_name).await?;
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
@@ -137,7 +137,7 @@ async fn read_admin<'a>(
     session: &VerifiedSession,
 ) -> Result<(Transaction<'a, Postgres>, HumanCaller)> {
     let mut tx = auth.begin_read().await?;
-    let caller = auth.recheck_caller(&mut tx, session, None).await?;
+    let caller = auth.recheck_caller(&mut tx, session).await?;
     Ok((tx, caller))
 }
 
@@ -159,7 +159,7 @@ async fn create_organization(
     ApiJson(input): ApiJson<dto::ResourceName>,
 ) -> Result<impl IntoResponse> {
     let mut tx = auth.begin().await?;
-    let caller = auth.fence_session(&mut tx, &session, None).await?;
+    let caller = auth.fence_session(&mut tx, &session).await?;
     let org = match auth
         .authority
         .create_organization(&mut tx, caller, &input.name)
@@ -186,7 +186,7 @@ async fn rename_organization(
     ApiJson(input): ApiJson<dto::ResourceName>,
 ) -> Result<StatusCode> {
     let mut tx = auth.begin().await?;
-    let caller = auth.fence_session(&mut tx, &session, None).await?;
+    let caller = auth.fence_session(&mut tx, &session).await?;
     let changes = auth
         .authority
         .rename_organization(&mut tx, caller, org, &input.name)
@@ -233,32 +233,21 @@ async fn change_organization_member(
     account: Uuid,
     role: Option<OrgRole>,
 ) -> Result<StatusCode> {
-    let mut proof = None;
-    loop {
-        let mut tx = auth.begin().await?;
-        // Authority locks both accounts in ID order and decides if the old or new role is owner.
-        let caller = auth
-            .recheck_caller(&mut tx, session, proof.as_ref())
-            .await?;
-        match auth
-            .authority
-            .change_organization_member(&mut tx, caller, org, account, role)
-            .await
-        {
-            Err(AuthorityError::StepUpRequired) if proof.is_none() => {
-                tx.rollback().await?;
-                proof = Some(auth.step_up(session).await?);
-            }
-            Err(error) => return Err(auth.rollback_authority_error(tx, None, error.into()).await),
-            Ok(effects) => {
-                // Verify the same session and proof under the acquired account locks before commit.
-                auth.recheck_caller(&mut tx, session, proof.as_ref())
-                    .await?;
-                effects.commit(tx, &auth.authority).await?;
-                return Ok(wake_after_commit());
-            }
-        }
-    }
+    let session = &auth.verify_provider_session(session.clone()).await?;
+    let mut tx = auth.begin().await?;
+    // Authority locks both accounts in ID order and decides if the old or new role is owner.
+    let caller = auth.recheck_caller(&mut tx, session).await?;
+    let effects = match auth
+        .authority
+        .change_organization_member(&mut tx, caller, org, account, role)
+        .await
+    {
+        Ok(effects) => effects,
+        Err(error) => return Err(auth.rollback_authority_error(tx, None, error.into()).await),
+    };
+    auth.recheck_caller(&mut tx, session).await?;
+    effects.commit(tx, &auth.authority).await?;
+    Ok(wake_after_commit())
 }
 
 async fn create_workspace(
@@ -268,7 +257,7 @@ async fn create_workspace(
     ApiJson(input): ApiJson<dto::WorkspaceCreate>,
 ) -> Result<impl IntoResponse> {
     let mut tx = auth.begin().await?;
-    let caller = auth.fence_session(&mut tx, &session, None).await?;
+    let caller = auth.fence_session(&mut tx, &session).await?;
     let scope = match auth
         .authority
         .create_workspace(
@@ -310,7 +299,7 @@ async fn update_workspace(
 ) -> Result<StatusCode> {
     let mut tx = auth.begin().await?;
     // Workspace policy changes can lock additional affected accounts. Don't pre-lock only the caller.
-    let caller = auth.recheck_caller(&mut tx, &session, None).await?;
+    let caller = auth.recheck_caller(&mut tx, &session).await?;
     let changes = auth
         .authority
         .update_workspace(
@@ -321,7 +310,7 @@ async fn update_workspace(
             input.default_access.map(Into::into),
         )
         .await?;
-    auth.recheck_caller(&mut tx, &session, None).await?;
+    auth.recheck_caller(&mut tx, &session).await?;
     changes.commit(tx).await?;
     Ok(wake_after_commit())
 }
@@ -374,21 +363,18 @@ async fn set_workspace_lifecycle(
     scope: WorkspaceScope,
     change: WorkspaceLifecycle,
 ) -> Result<StatusCode> {
-    let proof = if change == WorkspaceLifecycle::Delete {
-        Some(auth.step_up(session).await?)
+    let session = if change == WorkspaceLifecycle::Delete {
+        &auth.verify_provider_session(session.clone()).await?
     } else {
-        None
+        session
     };
     let mut tx = auth.begin().await?;
-    let caller = auth
-        .recheck_caller(&mut tx, session, proof.as_ref())
-        .await?;
+    let caller = auth.recheck_caller(&mut tx, session).await?;
     let effects = auth
         .authority
         .set_workspace_lifecycle(&mut tx, caller, scope, change)
         .await?;
-    auth.recheck_caller(&mut tx, session, proof.as_ref())
-        .await?;
+    auth.recheck_caller(&mut tx, session).await?;
     effects.commit(tx, &auth.authority).await?;
     Ok(wake_after_commit())
 }
@@ -439,7 +425,7 @@ async fn change_workspace_member(
     role: Option<WorkspaceRole>,
 ) -> Result<StatusCode> {
     let mut tx = auth.begin().await?;
-    let caller = auth.recheck_caller(&mut tx, session, None).await?;
+    let caller = auth.recheck_caller(&mut tx, session).await?;
     let effects = match auth
         .authority
         .change_workspace_member(&mut tx, caller, scope, account, role)
@@ -452,7 +438,7 @@ async fn change_workspace_member(
                 .await);
         }
     };
-    auth.recheck_caller(&mut tx, session, None).await?;
+    auth.recheck_caller(&mut tx, session).await?;
     effects.commit(tx, &auth.authority).await?;
     Ok(wake_after_commit())
 }
@@ -478,7 +464,7 @@ async fn change_group(
     change: GroupChange<'_>,
 ) -> Result<Uuid> {
     let mut tx = auth.begin().await?;
-    let caller = auth.fence_session(&mut tx, session, None).await?;
+    let caller = auth.fence_session(&mut tx, session).await?;
     let (group, changes) = auth
         .authority
         .change_group_with_presence(&mut tx, caller, scope, change)
@@ -621,7 +607,7 @@ async fn mint_invite(
         },
     )?;
     let mut tx = auth.begin().await?;
-    let caller = auth.fence_session(&mut tx, &session, None).await?;
+    let caller = auth.fence_session(&mut tx, &session).await?;
     let invite = auth
         .authority
         .mint_invite(
@@ -659,7 +645,7 @@ async fn revoke_invite(
     Path(path): Path<InvitePath>,
 ) -> Result<StatusCode> {
     let mut tx = auth.begin().await?;
-    let caller = auth.fence_session(&mut tx, &session, None).await?;
+    let caller = auth.fence_session(&mut tx, &session).await?;
     auth.authority
         .revoke_invite(
             &mut tx,

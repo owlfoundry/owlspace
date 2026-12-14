@@ -4,7 +4,7 @@ use owlspace_server::{
     authority::{
         Authority, AuthorityError, AuthorityFuture, AuthorityLimits, DefaultAccess, GroupChange,
         HumanCaller, InviteBounds, InviteMint, InviteRedemption, InviteScope, MintedInvite,
-        OrgRole, Organization, OrganizationCreated, QuotaPolicy, StepUp, WorkspaceAction,
+        OrgRole, Organization, OrganizationCreated, QuotaPolicy, WorkspaceAction,
         WorkspaceLifecycle, WorkspaceRole, WorkspaceScope,
     },
     config::{SecretSource, SecretValue},
@@ -17,17 +17,7 @@ use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
 fn caller(account_id: Uuid) -> HumanCaller {
-    HumanCaller {
-        account_id,
-        step_up: StepUp::Absent,
-    }
-}
-
-fn stepped_up(account_id: Uuid) -> HumanCaller {
-    HumanCaller {
-        account_id,
-        step_up: StepUp::Fresh,
-    }
+    HumanCaller { account_id }
 }
 
 async fn authority_transaction(pool: &PgPool) -> Transaction<'static, Postgres> {
@@ -763,12 +753,7 @@ async fn authority_hooks_and_quota_share_uncommitted_state_and_delete_remains_av
         .unwrap();
     let mut tx = authority_transaction(&pool).await;
     let result = svc
-        .set_workspace_lifecycle(
-            &mut tx,
-            stepped_up(owner),
-            default,
-            WorkspaceLifecycle::Delete,
-        )
+        .set_workspace_lifecycle(&mut tx, caller(owner), default, WorkspaceLifecycle::Delete)
         .await;
     assert!(matches!(
         finish(tx, result).await,
@@ -777,7 +762,7 @@ async fn authority_hooks_and_quota_share_uncommitted_state_and_delete_remains_av
     let mut tx = authority_transaction(&pool).await;
     svc.set_workspace_lifecycle(
         &mut tx,
-        stepped_up(owner),
+        caller(owner),
         additional,
         WorkspaceLifecycle::Delete,
     )
@@ -999,7 +984,7 @@ async fn concurrent_owner_removals_keep_an_active_organization_owner() {
     change_org_with_caller(
         &svc,
         &pool,
-        stepped_up(first),
+        caller(first),
         org,
         second,
         Some(OrgRole::Owner),
@@ -1009,7 +994,7 @@ async fn concurrent_owner_removals_keep_an_active_organization_owner() {
 
     // Distinct accounts: the second transaction waits for the first transaction's Org lock.
     let mut first_removal = authority_transaction(&pool).await;
-    svc.set_organization_member(&mut first_removal, stepped_up(first), org, first, None)
+    svc.set_organization_member(&mut first_removal, caller(first), org, first, None)
         .await
         .unwrap();
     let (sender, receiver) = tokio::sync::oneshot::channel();
@@ -1018,7 +1003,7 @@ async fn concurrent_owner_removals_keep_an_active_organization_owner() {
         let mut tx = authority_transaction(&second_pool).await;
         sender.send(backend_pid(&mut tx).await).unwrap();
         let result = svc
-            .set_organization_member(&mut tx, stepped_up(second), org, second, None)
+            .set_organization_member(&mut tx, caller(second), org, second, None)
             .await;
         finish(tx, result).await
     });
@@ -1299,7 +1284,7 @@ async fn organization_role(pool: &PgPool, org: Uuid, account: Uuid) -> OrgRole {
 }
 
 #[tokio::test]
-async fn owner_handoff_and_workspace_delete_require_step_up() {
+async fn owner_handoff_and_workspace_delete_require_live_roles() {
     let Some((_db, _, pool)) = postgres_migrated().await else {
         return;
     };
@@ -1312,14 +1297,14 @@ async fn owner_handoff_and_workspace_delete_require_step_up() {
         .await
         .unwrap();
     assert!(matches!(
-        set_org(&svc, &pool, owner, org, next, OrgRole::Owner).await,
-        Err(AuthorityError::StepUpRequired)
+        set_org(&svc, &pool, next, org, owner, OrgRole::Member).await,
+        Err(AuthorityError::Denied)
     ));
     assert!(matches!(
         change_org_with_caller(
             &svc,
             &pool,
-            stepped_up(owner),
+            caller(owner),
             org,
             owner,
             Some(OrgRole::Member)
@@ -1327,45 +1312,30 @@ async fn owner_handoff_and_workspace_delete_require_step_up() {
         .await,
         Err(AuthorityError::LastOrgOwner)
     ));
-    change_org_with_caller(
-        &svc,
-        &pool,
-        stepped_up(owner),
-        org,
-        next,
-        Some(OrgRole::Owner),
-    )
-    .await
-    .unwrap();
+    change_org_with_caller(&svc, &pool, caller(owner), org, next, Some(OrgRole::Owner))
+        .await
+        .unwrap();
     assert_eq!(organization_role(&pool, org, owner).await, OrgRole::Owner);
     assert_eq!(organization_role(&pool, org, next).await, OrgRole::Owner);
-    assert!(matches!(
-        set_org(&svc, &pool, next, org, owner, OrgRole::Viewer).await,
-        Err(AuthorityError::StepUpRequired)
-    ));
-    assert!(matches!(
-        change_org_member(&svc, &pool, next, org, owner, None).await,
-        Err(AuthorityError::StepUpRequired)
-    ));
-    change_org_with_caller(
-        &svc,
-        &pool,
-        stepped_up(next),
-        org,
-        owner,
-        Some(OrgRole::Viewer),
-    )
-    .await
-    .unwrap();
+    change_org_with_caller(&svc, &pool, caller(next), org, owner, Some(OrgRole::Viewer))
+        .await
+        .unwrap();
     assert_eq!(organization_role(&pool, org, owner).await, OrgRole::Viewer);
     let ws = workspace(&svc, &pool, next, org, DefaultAccess::None).await;
-    let mut tx = authority_transaction(&pool).await;
+    let mut denied_tx = authority_transaction(&pool).await;
     assert!(matches!(
-        svc.set_workspace_lifecycle(&mut tx, caller(next), ws, WorkspaceLifecycle::Delete)
-            .await,
-        Err(AuthorityError::StepUpRequired)
+        svc.set_workspace_lifecycle(
+            &mut denied_tx,
+            caller(owner),
+            ws,
+            WorkspaceLifecycle::Delete
+        )
+        .await,
+        Err(AuthorityError::Denied)
     ));
-    svc.set_workspace_lifecycle(&mut tx, stepped_up(next), ws, WorkspaceLifecycle::Delete)
+    denied_tx.rollback().await.unwrap();
+    let mut tx = authority_transaction(&pool).await;
+    svc.set_workspace_lifecycle(&mut tx, caller(next), ws, WorkspaceLifecycle::Delete)
         .await
         .unwrap()
         .commit(tx, &svc)

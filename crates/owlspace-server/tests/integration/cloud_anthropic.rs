@@ -33,7 +33,7 @@ use tower::ServiceExt as _;
 use uuid::Uuid;
 
 use super::{
-    cloud::{confirm, fixture, org},
+    cloud::{fixture, org},
     cloud_runtime::to_state,
     common::{
         self,
@@ -421,7 +421,6 @@ fn binding_path(f: &Fixture, agent: Uuid) -> String {
 }
 
 async fn register(f: &Fixture, owner: &Browser) -> (Uuid, Uuid, Value) {
-    confirm(f, owner).await;
     let machine = expect(
         call(
             &f.app,

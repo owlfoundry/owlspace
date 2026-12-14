@@ -799,10 +799,7 @@ async fn personal_context_and_skills_eligibility_follow_real_dm_schedule_card_an
     let dm_other = channels
         .send_dm(
             f.scope,
-            channels::Caller::Human(HumanCaller {
-                account_id: admin,
-                step_up: StepUp::Fresh,
-            }),
+            channels::Caller::Human(HumanCaller { account_id: admin }),
             attention.agent_id,
             1,
             message("Nonowner DM", None),
@@ -829,10 +826,7 @@ async fn personal_context_and_skills_eligibility_follow_real_dm_schedule_card_an
     send(
         &f,
         &channels,
-        channels::Caller::Human(HumanCaller {
-            account_id: admin,
-            step_up: StepUp::Fresh,
-        }),
+        channels::Caller::Human(HumanCaller { account_id: admin }),
         &other_channel,
         "Nonowner mention",
         Some(attention.agent_id),

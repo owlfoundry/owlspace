@@ -180,6 +180,8 @@ pub struct Card {
 pub struct CardSnapshot {
     #[serde(flatten)]
     pub card: Card,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loop_guard_paused: Option<bool>,
     pub assignee_principal_ids: Vec<Uuid>,
     pub prerequisite_ids: Vec<Uuid>,
     pub blocking_gate: Option<BlockingGate>,

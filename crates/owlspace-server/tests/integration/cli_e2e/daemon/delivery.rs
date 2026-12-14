@@ -5,7 +5,7 @@ use std::sync::atomic::AtomicBool;
 use axum::response::IntoResponse as _;
 use owlspace_server::kanban::Category;
 use tempfile::TempDir;
-use tokio::process::Child;
+use tokio::{process::Child, sync::Notify};
 
 use super::*;
 
@@ -62,7 +62,8 @@ struct Traffic {
     binding_reads: AtomicUsize,
     pause_claim: AtomicBool,
     pause_complete: AtomicBool,
-    slow_report: AtomicBool,
+    stall_report: AtomicBool,
+    report_started: Notify,
     reports: AtomicUsize,
     claims: AtomicUsize,
     completions: AtomicUsize,
@@ -98,9 +99,10 @@ async fn observe(State(traffic): State<Arc<Traffic>>, request: Request, next: Ne
             traffic.renewals.fetch_add(1, Ordering::Relaxed);
         } else if path.ends_with("/report") {
             traffic.reports.fetch_add(1, Ordering::Relaxed);
-            if traffic.slow_report.load(Ordering::Relaxed) {
-                time::sleep(Duration::from_secs(4)).await;
-                return StatusCode::SERVICE_UNAVAILABLE.into_response();
+            if traffic.stall_report.load(Ordering::Relaxed) {
+                // Do not send a response: the CLI must really hit its report deadline.
+                traffic.report_started.notify_one();
+                return std::future::pending().await;
             }
         }
     }
@@ -756,8 +758,12 @@ async fn pg17_cli_daemon_settles_finished_while_report_retries_timeout() {
         return;
     };
     let card = h.card().await;
-    h.traffic.slow_report.store(true, Ordering::Relaxed);
-    let (daemon, _) = h.start(0).await;
+    h.traffic.stall_report.store(true, Ordering::Relaxed);
+    let (daemon, _) = h
+        .start_with(0, |command| {
+            command.env("OWLSPACE_TEST_FAST_REPORT_TIMING", "1");
+        })
+        .await;
     let delivery = h.dispatch(card, "slow-report").await;
     h.entry("turn", delivery, 0).await;
     let lease = || async {
@@ -781,15 +787,31 @@ async fn pg17_cli_daemon_settles_finished_while_report_retries_timeout() {
     .await
     .expect("renew succeeds even while report keeps timing out");
     assert!(h.traffic.renewals.load(Ordering::Relaxed) > 0);
-    let reports = h.traffic.reports.load(Ordering::Relaxed);
-    assert!(reports >= 2);
-    eventually(async || (h.traffic.reports.load(Ordering::Relaxed) > reports).then_some(())).await;
+    // The first renewal and the reports are independent; let the middleware
+    // observe at least two reports and then the next retry before releasing work.
+    let before_retry = h.traffic.reports.load(Ordering::Relaxed).max(2);
+    let reports = time::timeout(WAIT, async {
+        loop {
+            let count = h.traffic.reports.load(Ordering::Relaxed);
+            if count > before_retry {
+                break count;
+            }
+            h.traffic.report_started.notified().await;
+        }
+    })
+    .await
+    .expect("another report starts after renewal");
     h.release(delivery);
     time::timeout(Duration::from_secs(6), h.succeeded(delivery))
         .await
         .expect(
             "after the in-flight report times out, Finished takes precedence over the next retry",
         );
+    assert_eq!(
+        h.traffic.reports.load(Ordering::Relaxed),
+        reports,
+        "Finished must settle without starting another report"
+    );
     h.stop(daemon).await;
 }
 

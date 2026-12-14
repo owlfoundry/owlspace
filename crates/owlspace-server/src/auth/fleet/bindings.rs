@@ -13,7 +13,7 @@ use super::{
 use crate::{
     auth::{AuthError, AuthService, BearerSurface, McpPrincipal, Result, VerifiedSession},
     authority::{
-        AuthorityError, AuthorizedHuman, HumanCaller, InviteScope, OrgAction, OrgRole, StepUp,
+        AuthorityError, AuthorizedHuman, HumanCaller, InviteScope, OrgAction, OrgRole,
         WorkspaceAction, WorkspaceScope, group_machine_grant, lock_accounts, lock_workspace,
         records::{AuditOutcome, audit},
     },
@@ -48,7 +48,6 @@ impl AuthService {
         scope: WorkspaceScope,
         machine_id: Uuid,
     ) -> Result<Option<OffsetDateTime>> {
-        super::agents::fresh(caller)?;
         lock_accounts(tx, &[caller.account_id]).await?;
         self.authority.lock_org(tx, scope.organization_id).await?;
         self.fleet_role(tx, caller, scope.organization_id, OrgAction::Discover)
@@ -89,7 +88,7 @@ impl AuthService {
         should_attach: bool,
     ) -> Result<Option<OffsetDateTime>> {
         let mut tx = self.begin().await?;
-        let (caller, role) = self.fleet_session(&mut tx, session, None, machine).await?;
+        let (caller, role) = self.fleet_session(&mut tx, session, machine).await?;
         let actor = if should_attach {
             self.lock_write_workspace(&mut tx, caller, scope, WorkspaceAction::Write)
                 .await?
@@ -153,7 +152,7 @@ impl AuthService {
         agent: Option<Uuid>,
     ) -> Result<Option<OffsetDateTime>> {
         let mut tx = self.begin().await?;
-        let (caller, role) = self.fleet_session(&mut tx, session, None, machine).await?;
+        let (caller, role) = self.fleet_session(&mut tx, session, machine).await?;
         let actor = self
             .lock_write_workspace(&mut tx, caller, scope, WorkspaceAction::Write)
             .await?;
@@ -198,13 +197,7 @@ impl AuthService {
     ) -> Result<()> {
         let mut tx = self.begin().await?;
         let caller = self
-            .fence_organization(
-                &mut tx,
-                session,
-                None,
-                scope.organization_id,
-                OrgRole::Member,
-            )
+            .fence_organization(&mut tx, session, scope.organization_id, OrgRole::Member)
             .await?;
         let actor = if grant {
             self.lock_write_workspace(&mut tx, caller, scope, WorkspaceAction::ManagePolicy)
@@ -297,7 +290,7 @@ impl AuthService {
         scope: WorkspaceScope,
         id: Uuid,
     ) -> Result<AuthorizedHuman> {
-        let caller = self.recheck_caller(tx, session, None).await?;
+        let caller = self.recheck_caller(tx, session).await?;
         let authorizer = self.authority.authorizer();
         let actor = authorizer
             .workspace(tx, caller, scope, WorkspaceAction::Read)
@@ -341,7 +334,7 @@ impl AuthService {
         scope: WorkspaceScope,
     ) -> Result<Vec<MachineRegistration>> {
         let mut tx = self.begin_read().await?;
-        let caller = self.recheck_caller(&mut tx, session, None).await?;
+        let caller = self.recheck_caller(&mut tx, session).await?;
         let actor = self
             .authority
             .authorizer()
@@ -350,7 +343,8 @@ impl AuthService {
         let machines = machine_registrations(
             &mut tx,
             scope.organization_id,
-            None,
+            caller,
+            false,
             Some(scope.workspace_id),
         )
         .await?;
@@ -402,7 +396,7 @@ impl AuthService {
              WHERE (a.organization_id, a.workspace_id, a.machine_id) = ($1, $2, $3) AND a.removed_at IS NULL AND ($4::uuid IS NULL OR a.id = $4) ORDER BY a.id")
             .bind(scope.organization_id).bind(scope.workspace_id).bind(id).bind(agent).fetch_all(&mut *tx).await?;
         let kind = MachineKind::from_text(&kind)?;
-        let caller = self.recheck_caller(&mut tx, session, None).await?;
+        let caller = self.recheck_caller(&mut tx, session).await?;
         let admission = self
             .authority
             .authorizer()
@@ -463,7 +457,7 @@ impl AuthService {
     ) -> Result<Instructions> {
         let mut tx = self.begin_read().await?;
         if let Some(session) = session {
-            let caller = self.recheck_caller(&mut tx, session, None).await?;
+            let caller = self.recheck_caller(&mut tx, session).await?;
             self.authority
                 .authorizer()
                 .workspace(&mut tx, caller, scope, WorkspaceAction::Read)
@@ -501,7 +495,7 @@ impl AuthService {
         scope: WorkspaceScope,
     ) -> Result<Instructions> {
         let mut tx = self.begin_read().await?;
-        let caller = self.recheck_caller(&mut tx, session, None).await?;
+        let caller = self.recheck_caller(&mut tx, session).await?;
         self.authority
             .authorizer()
             .workspace(&mut tx, caller, scope, WorkspaceAction::Read)
@@ -574,7 +568,6 @@ impl AuthService {
                     machine,
                     HumanCaller {
                         account_id: actor.account_id,
-                        step_up: StepUp::Absent,
                     },
                     actor,
                 )
@@ -661,7 +654,7 @@ impl AuthService {
         scope: WorkspaceScope,
     ) -> Result<(HumanCaller, AuthorizedHuman)> {
         let caller = self
-            .fence_organization(tx, session, None, scope.organization_id, OrgRole::Member)
+            .fence_organization(tx, session, scope.organization_id, OrgRole::Member)
             .await?;
         let actor = self
             .lock_write_workspace(tx, caller, scope, WorkspaceAction::Write)

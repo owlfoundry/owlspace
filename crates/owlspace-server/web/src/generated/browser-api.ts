@@ -68,22 +68,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/browser/auth/confirm-password": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        post: operations["confirm_password"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/browser/auth/invite": {
         parameters: {
             query?: never;
@@ -140,6 +124,22 @@ export interface paths {
             cookie?: never;
         };
         get: operations["owlauth_callback"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/browser/auth/owlauth/config": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["owlauth_config"];
         put?: never;
         post?: never;
         delete?: never;
@@ -3050,6 +3050,8 @@ export interface components {
         };
         /** @description Browser capability discovery payload (`GET /api/browser/capabilities`). */
         CapabilitiesResponse: components["schemas"]["DeploymentCapabilities"] & {
+            /** @description Whether this deployment accepts public local email and password signup. */
+            auth_local_signup: boolean;
             /** @description Active deployment banners for the current caller. */
             notices?: components["schemas"]["DeploymentNotice"][] | null;
             /** @description Authorized extension surfaces for the current caller. */
@@ -3159,6 +3161,7 @@ export interface components {
             blocking_gate?: components["schemas"]["BlockingGate"] | null;
             linked_comments: components["schemas"]["LinkedComment"][];
             linked_discussions: components["schemas"]["LinkedDiscussion"][];
+            loop_guard_paused?: boolean | null;
             prerequisite_ids: string[];
             source_channel_message?: components["schemas"]["ChannelMessageRef"] | null;
         };
@@ -3263,6 +3266,7 @@ export interface components {
         ChannelSnapshot: components["schemas"]["Channel"] & {
             agent_activities: components["schemas"]["ChannelAgentActivity"][];
             can_send?: boolean | null;
+            loop_guard_paused?: boolean | null;
             members: components["schemas"]["ChannelMember"][];
         };
         ChannelSummary: components["schemas"]["Channel"] & {
@@ -4021,6 +4025,8 @@ export interface components {
             observed_runtime_capabilities?: components["schemas"]["ObservedMachineRuntimeCapabilities"] | null;
             /** Format: uuid */
             organization_id: string;
+            /** @description Whether the Machine belongs to the current account. */
+            owned_by_me: boolean;
         };
         MemoryFile: components["schemas"]["MemoryFileSummary"] & {
             content: string;
@@ -4324,18 +4330,31 @@ export interface components {
             event_types: string[];
             webhooks: components["schemas"]["OutboundWebhook"][];
         };
+        /** @enum {string} */
+        OwlAuthEmailProofMode: "otp" | "magic_link";
         OwlAuthLogin: {
             hosted_url: string;
         };
         OwlAuthLoginRequest: {
+            provider_key?: string | null;
             return_to?: string | null;
+            ui_locale?: string | null;
+        };
+        /** @enum {string} */
+        OwlAuthProviderKind: "github" | "feishu" | "oidc";
+        OwlAuthPublicConfig: {
+            email_proof_modes: components["schemas"]["OwlAuthEmailProofMode"][];
+            providers: components["schemas"]["OwlAuthPublicProvider"][];
+        };
+        OwlAuthPublicProvider: {
+            brand?: string | null;
+            display_name: string;
+            key: string;
+            kind: components["schemas"]["OwlAuthProviderKind"];
         };
         PasswordChange: {
             current_password: string;
             new_password: string;
-        };
-        PasswordConfirmation: {
-            password: string;
         };
         PasswordLogin: {
             email: string;
@@ -5042,6 +5061,8 @@ export interface components {
             account_id: string;
             display_name: string;
             presence: components["schemas"]["HumanPresence"];
+            /** Format: uuid */
+            principal_id?: string | null;
         };
         WorkspaceHumanRoster: {
             members: components["schemas"]["WorkspaceHuman"][];
@@ -5173,7 +5194,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Account disabled and credentials revoked; fresh step-up required */
+            /** @description Account disabled and credentials revoked */
             204: {
                 headers: {
                     /** @description no-store */
@@ -5204,7 +5225,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Single-use reset link; fresh step-up required */
+            /** @description Single-use reset link */
             201: {
                 headers: {
                     /** @description no-store */
@@ -5240,39 +5261,6 @@ export interface operations {
         };
         responses: {
             /** @description Password changed and previous sessions revoked */
-            204: {
-                headers: {
-                    /** @description no-store */
-                    "Cache-Control"?: string;
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description Authentication or action failed */
-            default: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["AuthFailure"];
-                };
-            };
-        };
-    };
-    confirm_password: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["PasswordConfirmation"];
-            };
-        };
-        responses: {
-            /** @description Password confirmed for ten minutes on this session */
             204: {
                 headers: {
                     /** @description no-store */
@@ -5427,6 +5415,53 @@ export interface operations {
             };
         };
     };
+    owlauth_config: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Public OwlAuth sign-in configuration */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OwlAuthPublicConfig"];
+                };
+            };
+            /** @description OwlAuth is disabled */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+            /** @description Source rate limit exceeded */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+            /** @description OwlAuth configuration is unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
     owlauth_start: {
         parameters: {
             query?: never;
@@ -5449,6 +5484,24 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["OwlAuthLogin"];
+                };
+            };
+            /** @description Invalid sign-in option (invalid_input) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+            /** @description OwlAuth could not start sign-in */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
                 };
             };
             /** @description Authentication or action failed */
@@ -5822,7 +5875,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description OAuth redirect; approval requires fresh step-up */
+            /** @description OAuth redirect */
             200: {
                 headers: {
                     /** @description no-store */
@@ -5996,7 +6049,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Carrierless Machine and connection created; fresh step-up required */
+            /** @description Carrierless Machine and connection created */
             201: {
                 headers: {
                     /** @description no-store */
@@ -6066,7 +6119,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Connection updated; fresh step-up required */
+            /** @description Connection updated */
             200: {
                 headers: {
                     /** @description no-store */
@@ -6172,7 +6225,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Signing secret returned once; fresh step-up required */
+            /** @description Signing secret returned once */
             200: {
                 headers: {
                     /** @description no-store */
@@ -6420,7 +6473,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Single-use enrollment code; fresh step-up required */
+            /** @description Single-use enrollment code */
             201: {
                 headers: {
                     /** @description no-store */
@@ -6590,7 +6643,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Organization membership set; owner changes require fresh step-up */
+            /** @description Organization membership set; owner changes require the Owner role */
             204: {
                 headers: {
                     /** @description no-store */
@@ -6622,7 +6675,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Organization membership removed; owner changes require fresh step-up */
+            /** @description Organization membership removed; owner changes require the Owner role */
             204: {
                 headers: {
                     /** @description no-store */
@@ -7095,7 +7148,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Additional Workspace deleted; fresh step-up required */
+            /** @description Additional Workspace deleted */
             204: {
                 headers: {
                     /** @description no-store */
@@ -9935,7 +9988,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Unbound Agent and one-time credential; fresh step-up required */
+            /** @description Unbound Agent and one-time credential */
             201: {
                 headers: {
                     /** @description no-store */
@@ -10009,7 +10062,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Binding verified and saved; fresh step-up required */
+            /** @description Binding verified and saved */
             200: {
                 headers: {
                     /** @description no-store */
@@ -11788,7 +11841,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Agent registered and credential shown once; fresh step-up required */
+            /** @description Agent registered and credential shown once */
             201: {
                 headers: {
                     /** @description no-store */
@@ -11894,7 +11947,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Revoked credential replaced; fresh step-up required */
+            /** @description Revoked credential replaced */
             201: {
                 headers: {
                     /** @description no-store */
@@ -14585,7 +14638,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Ten-minute setup code shown once; fresh step-up required */
+            /** @description Ten-minute setup code shown once */
             201: {
                 headers: {
                     /** @description no-store */
@@ -14620,7 +14673,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description PAT secret shown once; fresh step-up required */
+            /** @description PAT secret shown once */
             201: {
                 headers: {
                     /** @description no-store */

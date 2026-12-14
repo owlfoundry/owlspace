@@ -14,7 +14,7 @@ use owlspace_server::{
     ServerBuilder, ServerConfig,
     auth::{AuthService, BearerSurface},
     authority::{
-        DefaultAccess, HumanCaller, OrgRole, StepUp, WorkspaceAction, WorkspaceRole, WorkspaceScope,
+        DefaultAccess, HumanCaller, OrgRole, WorkspaceAction, WorkspaceRole, WorkspaceScope,
     },
     automation::schedules::Schedules,
     dispatch::{DispatchPolicies, PolicyError},
@@ -102,7 +102,6 @@ async fn fixture_with_builder(
     let (owner, info) = login(&built.router, OWNER, PASSWORD).await;
     let actor = HumanCaller {
         account_id: serde_json::from_value(info["account_id"].clone()).unwrap(),
-        step_up: StepUp::Fresh,
     };
     Fixture {
         app: built.router,
@@ -180,21 +179,6 @@ async fn prepare(f: &Fixture, browser: &Browser, client: &str) -> Value {
         S::OK,
     )
     .await
-}
-
-async fn confirm(f: &Fixture, browser: &Browser) {
-    expect(
-        call(
-            &f.app,
-            Method::POST,
-            &format!("{BROWSER}/auth/confirm-password"),
-            json!({"password":PASSWORD}),
-            Some(browser),
-        )
-        .await,
-        S::NO_CONTENT,
-    )
-    .await;
 }
 
 fn approve_body(f: &Fixture, token: &Value, workspaces: &[(Uuid, &str)]) -> Value {
@@ -440,11 +424,6 @@ async fn oauth_discovery_consent_and_exact_exchange_binding() {
         &prepared["request_token"],
         &[(f.scope.workspace_id, "write")],
     );
-    let first = call(&f.app, Method::POST, CONSENT, body.clone(), Some(&f.owner)).await;
-    assert_eq!(
-        expect(first, S::FORBIDDEN).await["code"],
-        "step_up_required"
-    );
     let bad_origin = request(
         &f.app,
         Method::POST,
@@ -500,7 +479,6 @@ async fn oauth_discovery_consent_and_exact_exchange_binding() {
         redirect_params(denied["redirect_url"].as_str().unwrap())["error"],
         "access_denied"
     );
-    confirm(&f, &f.owner).await;
     let code = issue_code(&f, &f.owner, &client, &[(f.scope.workspace_id, "write")]).await;
     for (redirect, verifier, resource, error) in [
         (REGISTERED_REDIRECT, PKCE, RESOURCE, "invalid_grant"),
@@ -574,7 +552,6 @@ async fn dcr_exchanges_only_the_registered_grant_types() {
         return;
     };
     let f = fixture(url, pool, "/").await;
-    confirm(&f, &f.owner).await;
     let bindings = [(f.scope.workspace_id, "read")];
     for (metadata, expected, allows_refresh) in [
         (None, json!(["authorization_code"]), false),
@@ -642,7 +619,6 @@ async fn a_proved_refresh_replay_revokes_the_family_after_a_client_drops_refresh
         return;
     };
     let f = fixture(url, pool, "/").await;
-    confirm(&f, &f.owner).await;
     let client = register(&f.app).await;
     let tokens = pair(&f, &f.owner, &client, &[(f.scope.workspace_id, "read")]).await;
     let spent = as_token(&tokens, "refresh_token");
@@ -672,7 +648,6 @@ async fn refresh_concurrency_wrong_client_revocation_and_retention() {
         return;
     };
     let f = fixture(url, pool, "/").await;
-    confirm(&f, &f.owner).await;
     let client = register(&f.app).await;
     let other = register(&f.app).await;
     let stale = register(&f.app).await;
@@ -770,13 +745,75 @@ async fn bearer_get(app: &Router, path: &str, token: &str) -> S {
 }
 
 #[tokio::test]
+async fn write_pat_and_oauth_cannot_mutate_bff_only_resources() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let f = fixture(url, pool, "/").await;
+    let org = format!("{BROWSER}/organizations/{}", f.scope.organization_id);
+    let client = register(&f.app).await;
+    let oauth = pair(&f, &f.owner, &client, &[(f.scope.workspace_id, "write")]).await;
+    let grant = json!({"organization_id":f.scope.organization_id, "surface":"all",
+        "workspaces":[{"workspace_id":f.scope.workspace_id,"scope":"write"}], "label":"owner write"});
+    let pat_path = format!("{BROWSER}/pats");
+    let pat = expect(
+        call(
+            &f.app,
+            Method::POST,
+            &pat_path,
+            grant.clone(),
+            Some(&f.owner),
+        )
+        .await,
+        S::CREATED,
+    )
+    .await;
+    for token in [as_token(&oauth, "access_token"), as_token(&pat, "token")] {
+        for (method, path, input) in [
+            (Method::POST, pat_path.clone(), grant.clone()),
+            (
+                Method::POST,
+                format!("{org}/machine-enrollments"),
+                json!({"kind":"local_daemon"}),
+            ),
+            (
+                Method::PUT,
+                format!("{org}/members/{}", f.actor.account_id),
+                json!({"role":"owner"}),
+            ),
+            (Method::POST, CONSENT.into(), json!({})),
+        ] {
+            let response = f
+                .app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method(method)
+                        .uri(path)
+                        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                        .header(header::ORIGIN, ORIGIN)
+                        .header(header::CONTENT_TYPE, "application/json")
+                        .header("x-owlspace-csrf", &f.owner.csrf)
+                        .body(Body::from(input.to_string()))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                expect(response, S::UNAUTHORIZED).await["code"],
+                "unauthorized"
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn delegated_surface_reaches_core_services_but_not_other_http_routes() {
     let Some((_db, url, pool)) = common::postgres_migrated().await else {
         return;
     };
     let f = fixture(url, pool, "/").await;
     let client = register(&f.app).await;
-    confirm(&f, &f.owner).await;
     let oauth = pair(&f, &f.owner, &client, &[(f.scope.workspace_id, "write")]).await;
     let pat = expect(call(&f.app,Method::POST,&format!("{BROWSER}/pats"),json!({"organization_id":f.scope.organization_id,
         "workspaces":[{"workspace_id":f.scope.workspace_id,"scope":"write"}],"label":"MCP only PAT"}),Some(&f.owner)).await,S::CREATED).await;
@@ -863,7 +900,6 @@ async fn browser_grants_and_membership_changes_are_account_workspace_and_role_sc
         .await
         .unwrap();
     tx.commit().await.unwrap();
-    confirm(&f, &member).await;
     let read = [(f.scope.workspace_id, "read")];
     let write = [(f.scope.workspace_id, "write")];
     let read_pair = pair(&f, &member, &client, &read).await;
@@ -1108,9 +1144,7 @@ async fn browser_grants_and_membership_changes_are_account_workspace_and_role_sc
         .unwrap();
     tx.commit().await.unwrap();
     let (member, _) = login(&f.app, "member@example.test", PASSWORD).await;
-    confirm(&f, &member).await;
     let disabling = pair(&f, &member, &client, &read).await;
-    confirm(&f, &f.owner).await;
     expect(
         call(
             &f.app,
@@ -1149,7 +1183,6 @@ async fn code_replay_evidence_and_tokens_stop_at_their_original_expiries() {
     };
     let f = fixture(url, pool, "/").await;
     let client = register(&f.app).await;
-    confirm(&f, &f.owner).await;
     let selection = [(f.scope.workspace_id, "read")];
     let code = issue_code(&f, &f.owner, &client, &selection).await;
     let initial = expect(

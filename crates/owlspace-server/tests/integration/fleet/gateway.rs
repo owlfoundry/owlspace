@@ -313,7 +313,6 @@ async fn browser_sessions_reserve_local_or_tagged_recipients_and_kick_inline() {
 
     set_role(&f, account, OrgRole::Admin).await;
     let about_to_disable = reserve_browser(&f, &admin.owner, scope).await;
-    confirm(&f.app, &f.owner).await;
     let disabled = call(
         &f.app,
         Method::POST,
@@ -642,7 +641,6 @@ async fn machine_ack_retry_and_revocation_are_epoch_fenced() {
     let (callback, trusted_url, server) = Callback::start(&pool).await;
     let f = fleet_fixture(url, &pool, trusted_url).await;
     let extra = additional_workspace(&f, "another-carrier", DefaultAccess::Write).await;
-    confirm(&f.app, &f.owner).await;
     let (id, token) = machine(
         &f,
         "local_daemon",
@@ -817,7 +815,6 @@ async fn runtime_config_invalidates_machine_bindings_and_runtime_state_hints_the
         &pool,
     )
     .await;
-    confirm(&f.app, &f.owner).await;
     let scope = f.scope;
     let unrelated = additional_workspace(&f, "Unattached", DefaultAccess::Read).await;
     let (machine, token) = machine(&f, "local_daemon", &[scope.workspace_id]).await;
@@ -937,7 +934,6 @@ async fn registering_or_removing_an_agent_invalidates_acknowledged_bindings_once
     };
     let (callback, trusted_url, server) = Callback::start(&pool).await;
     let f = fleet_fixture(url, &pool, trusted_url).await;
-    confirm(&f.app, &f.owner).await;
     let scope = f.scope;
     let (machine, token) = machine(&f, "local_daemon", &[scope.workspace_id]).await;
     let path = binding(scope, machine);

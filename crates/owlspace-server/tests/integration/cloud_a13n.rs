@@ -20,7 +20,7 @@ use tower::ServiceExt;
 use uuid::Uuid;
 
 use crate::{
-    cloud::{cloud_skill, confirm, fixture, multipart_file, org},
+    cloud::{cloud_skill, fixture, multipart_file, org},
     cloud_runtime::to_state,
     common::{
         self,
@@ -659,7 +659,6 @@ async fn configure_with_credential(
     owner: &Browser,
     mock: &Mock,
 ) -> (Uuid, Uuid, String) {
-    confirm(f, owner).await;
     let connection = expect(
         call(
             &f.app,

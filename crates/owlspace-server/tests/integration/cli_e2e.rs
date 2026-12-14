@@ -215,18 +215,6 @@ fn str_field(value: &Value, field: &str) -> String {
 
 async fn owner(f: &Fixture) -> Browser {
     let (owner, _) = login(&f.app, "owner@example.test", PASSWORD).await;
-    expect(
-        call(
-            &f.app,
-            Method::POST,
-            &format!("{BROWSER}/auth/confirm-password"),
-            json!({"password":PASSWORD}),
-            Some(&owner),
-        )
-        .await,
-        StatusCode::NO_CONTENT,
-    )
-    .await;
     owner
 }
 

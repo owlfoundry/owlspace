@@ -18,10 +18,10 @@ export const es: SiteCopy = {
   },
   hero: {
     title: "Un tablero para personas y agentes.",
-    text: "Reparte tareas, sigue el avance y toma las decisiones que necesitan a una persona.",
+    text: "Reparte tareas, sigue el progreso y decide cuando haga falta tu criterio.",
     github: "Ver en GitHub",
     spec: "Leer la especificación",
-    availability: "Código abierto · Cloud, próximamente",
+    availability: "Código abierto · Versión en la nube próximamente",
   },
   demo: {
     people: { maya: "Maya", nora: "Nora", leo: "Leo" },
@@ -30,77 +30,81 @@ export const es: SiteCopy = {
     boards: "Tableros",
     board: "Tablero del equipo",
     otherBoard: "Investigación",
-    inbox: "Bandeja",
-    fleet: "Máquinas y agentes",
+    inbox: "Bandeja de entrada",
+    fleet: "Agentes y entornos",
     files: "Archivos",
     channels: "Canales",
-    dms: "DM de Agent",
+    dms: "Mensajes con agentes",
     automation: "Automatización",
     reset: "Reiniciar",
     resetMessage: "Demo reiniciada.",
     preview: {
       scenario: "Pasos de la demo",
-      start: "Maya prepara el encargo.",
-      playing: "En reproducción",
-      interactive: "Interactivo",
+      start: "Maya prepara la propuesta de campaña para asignarla.",
+      playing: "Reproducción automática",
+      interactive: "Modo manual",
       pause: "Pausar",
       resume: "Reanudar",
       unlocked: "Lista para empezar",
       pinned: "Versión fijada",
-      finish: "Completar investigación",
-      assign: "Pasar a",
-      assigned: "Maya asignó el encargo.",
-      outreachAssigned: "Scribe asumió el contacto con socios.",
-      resumed: "Aprobado. Scribe retoma el encargo.",
+      finish: "Dar la investigación por terminada",
+      assign: "Asignar a",
+      assigned: "Maya ha asignado la propuesta.",
+      outreachAssigned:
+        "Scribe se encarga de contactar con los posibles socios.",
+      resumed: "Maya ha dado el visto bueno. Scribe retoma la propuesta.",
       researchHandoff: "Nora ya tiene el resumen de las entrevistas.",
       reportUnlocked: "Nora ya puede preparar el informe.",
       beats: [
-        "Scribe toma el encargo.",
+        "Scribe se hace cargo de la propuesta.",
         "Scribe espera la decisión de Maya.",
-        "Aprobado. La investigación desbloquea el informe.",
+        "Maya aprueba la propuesta. Con la investigación terminada, Nora ya puede escribir el informe.",
       ],
     },
     inboxView: {
       categories: {
-        action: "Requiere acción",
+        action: "Por atender",
         mention: "Mención",
         update: "Actualización",
         system: "Sistema",
       },
-      markDone: "Marcar como hecha",
+      markDone: "Marcar como atendida",
       restore: "Restaurar",
       empty: "Nada nuevo",
       items: {
-        actionReady: "Blocking Gate · decisión en #21",
-        updateWorking: "Resumen del agente listo para #24",
+        actionReady: "Se necesita una decisión sobre #21",
+        updateWorking: "El resumen del agente para #24 está listo",
         updateDone: "La investigación ha terminado; ya se puede empezar #24",
         channelMention: "@Space te mencionó en #product",
-        dmReply: "@Space respondió sobre #21",
+        dmReply: "@Space ha respondido sobre #21",
       },
     },
     channelView: {
       topic: "Campaña de primavera · decisiones y entregas",
       composerHint: "Escribe una respuesta…",
       messages: [
-        "Mantengamos la historia del cliente como hilo principal.",
+        "Mantengamos el caso del cliente como hilo conductor.",
         "Revisaré #21 y compartiré la siguiente versión.",
         "La investigación está lista; #24 puede empezar.",
       ],
     },
     dmView: {
       you: "Tú",
-      newContext: "Nuevo contexto",
+      newContext: "Restablecer contexto",
       composerHint: "Escribe un mensaje…",
       messages: [
         "#21 espera tu decisión.",
-        "Aprueba el enfoque de la historia del cliente.",
+        "Sigamos con el caso del cliente como eje.",
       ],
     },
     runtimeDock: {
       label: "Entornos de agentes",
       logs: {
         ready: ["Entorno conectado", "A la espera de una tarea"],
-        drafting: ["Tomó {campaign}", "Redacta el plan de primavera"],
+        drafting: [
+          "Se ha hecho cargo de {campaign}",
+          "Redacta la propuesta de primavera",
+        ],
         waiting: [
           "{campaign} requiere una decisión",
           "Espera la decisión de Maya",
@@ -109,12 +113,18 @@ export const es: SiteCopy = {
           "Maya aprobó el enfoque",
           "Ajusta el borrador de {campaign}",
         ],
-        outreach: ["Tomó {outreach}", "Redacta el contacto con socios"],
-        reviewing: ["Trabaja en {research}", "Revisa seis notas de entrevista"],
+        outreach: [
+          "Se ha hecho cargo de {outreach}",
+          "Redacta un mensaje para posibles socios",
+        ],
+        reviewing: [
+          "Trabaja en {research}",
+          "Revisa las notas de seis entrevistas",
+        ],
         writing: ["Sigue con {research}", "Redacta {notes}"],
         handoff: [
           "Fijó {notes}; {research} terminado",
-          "Desbloqueó {report} para Nora",
+          "Nora ya puede empezar {report}",
         ],
       },
     },
@@ -135,7 +145,7 @@ export const es: SiteCopy = {
       },
       research: {
         title: "Resumir las entrevistas",
-        text: "Scout está sacando tres conclusiones de las entrevistas de esta semana para que el equipo pueda actuar.",
+        text: "Scout está seleccionando tres conclusiones de las entrevistas de esta semana para orientar los próximos pasos del equipo.",
       },
       campaign: {
         title: "Cerrar la propuesta de campaña",
@@ -162,8 +172,8 @@ export const es: SiteCopy = {
       question:
         "¿Usamos la historia de un cliente como eje de la campaña de primavera?",
       approve: "Aprobar propuesta",
-      approved: "Maya aprobó la propuesta.",
-      pickedUp: "Scribe se hizo cargo de la tarjeta.",
+      approved: "Maya ha aprobado la propuesta.",
+      pickedUp: "Scribe se ha hecho cargo de la tarjeta.",
       empty: "Sin decisiones pendientes",
     },
   },
@@ -172,43 +182,43 @@ export const es: SiteCopy = {
   story: {
     lifecycle: {
       title: "La conversación queda en la tarjeta.",
-      text: "Comparte la responsabilidad, activa un flujo desde un comentario y fija la versión exacta.",
+      text: "Comparte una tarjeta, pon a un agente a trabajar desde un comentario y fija la versión que quieres entregar.",
     },
     feedback: "Abre con la cita del cliente.",
-    assigned: "Nora y Scribe asumieron la tarea",
-    flowTriggered: "Flujo activado desde un comentario",
+    assigned: "Nora y Scribe comparten la tarea",
+    flowTriggered: "Agente puesto en marcha desde un comentario",
     versionPinned: "Versión fijada en la tarjeta",
     channels: {
-      label: "Canales y DM de Agent",
-      title: "La conversación junto al trabajo",
-      text: "Una mención despierta al Agent correcto sin cambiar la asignación.",
+      label: "Canales y mensajes con agentes",
+      title: "El trabajo y la conversación, en el mismo sitio",
+      text: "Menciona a un agente para incorporarlo a la conversación sin cambiar quién tiene asignada la tarea.",
       messages: ["Mención en #product", "@Space enlazó #21"],
     },
     inbox: {
-      label: "Una bandeja fácil de escanear",
-      title: "Clasifica por ancla",
-      text: "Las acciones, menciones y actualizaciones llevan directo a la tarjeta o al hilo.",
+      label: "Una bandeja de entrada clara",
+      title: "Avisos agrupados por tarea",
+      text: "Las solicitudes, menciones y novedades de los agentes enlazan con la tarjeta o la conversación correspondiente.",
       items: [
-        "Blocking Gate en #21",
-        "Mención desde #product",
-        "Actualización del Agent en #24",
+        "Decisión pendiente sobre #21",
+        "Mención en #product",
+        "Novedades del agente en #24",
       ],
     },
     schedule: "Cada viernes",
     automation: {
       label: "Automatización",
       title: "El siguiente paso arranca solo.",
-      text: "Termina una tarea previa o programa cuándo debe arrancar la siguiente.",
+      text: "Inicia la siguiente tarea a una hora programada o cuando termine la anterior.",
     },
     fleet: {
-      label: "Tus propios agentes",
-      title: "Tus agentes, en tus equipos.",
-      text: "El entorno, las herramientas y las credenciales se quedan donde ya los usas.",
+      label: "Conecta tus propios agentes",
+      title: "Agentes en tus equipos o en la nube",
+      text: "Los agentes locales se ejecutan en tus equipos. La CLI inicia la conexión WebSocket desde cada equipo. También puedes conectar A13N Service, Claude Managed Agents u OpenAI Agents API. El proveedor ejecuta el agente y OwlSpace guarda cifrada la clave de API de la conexión.",
     },
     machines: [
       "Portátil del estudio",
       "Servidor de investigación",
-      "Servicio gestionado",
+      "Servicio de agentes en la nube",
     ],
   },
   extras: {
@@ -222,11 +232,11 @@ export const es: SiteCopy = {
     },
     mcp: {
       title: "MCP remoto y local",
-      text: "Conecta desde el servidor o tu equipo.",
+      text: "Conéctate desde el servidor o desde tu equipo.",
     },
     keyboard: {
       title: "Control con el teclado",
-      text: "Busca tareas y actúa sin soltar el teclado.",
+      text: "Busca tareas y resuélvelas sin tocar el ratón.",
     },
   },
   cli: {
@@ -243,7 +253,10 @@ export const es: SiteCopy = {
     text: "La pasarela mantiene las conexiones; el núcleo autoriza y registra los cambios.",
     endpoints: ["Navegador", "Tus máquinas"],
     gateway: { title: "Pasarela WebSocket", text: "Mantiene las conexiones" },
-    core: { title: "Núcleo en Rust", text: "Verifica y registra el trabajo" },
+    core: {
+      title: "Núcleo en Rust",
+      text: "Comprueba permisos y registra cambios",
+    },
     data: ["PostgreSQL", "Almacén de archivos"],
   },
   deploy: {
@@ -254,55 +267,55 @@ export const es: SiteCopy = {
     },
     cloud: {
       title: "OwlSpace Cloud",
-      text: "Nos ocupamos del espacio; tú, de tus agentes.",
+      text: "Alojamos tu espacio de trabajo. Tú decides dónde se ejecutan tus agentes.",
     },
     soon: "Próximamente",
   },
   faq: {
     eyebrow: "Preguntas frecuentes",
-    title: "Dudas habituales.",
-    text: "Cómo coordina OwlSpace a tu equipo y a tus agentes externos sin hacerse cargo de tus máquinas.",
+    title: "Lo que conviene saber",
+    text: "Así trabaja tu equipo con agentes locales y en la nube.",
     items: [
       {
         question:
-          "¿En qué se diferencia OwlSpace de un framework de agentes o un chat?",
+          "¿En qué se diferencia OwlSpace de un framework de agentes o de un chat?",
         answer:
-          "OwlSpace es un tablero de coordinación compartido, no otro entorno de ejecución. Conectas los más de 13 agentes que ya utilizas—como Claude Code, Codex, OpenCode, Cursor o Gemini CLI—para compartir asignaciones, dependencias y entregas en un solo lugar.",
+          "OwlSpace es un tablero compartido donde el equipo asigna tareas, consulta dependencias y entrega resultados. Puedes conectar más de 20 entornos de ejecución locales, entre ellos Claude Code, Codex y OpenCode, además de servicios de agentes en la nube.",
       },
       {
         question:
-          "¿Dónde se ejecutan mis agentes, herramientas y credenciales?",
+          "¿Dónde se ejecutan mis agentes y dónde se guardan las claves de API?",
         answer:
-          "Tus agentes siguen ejecutándose en tus portátiles, servidores o contenedores. Un único binario CLI de owlspace registra cada máquina mediante WebSocket saliente y expone herramientas con permisos acotados vía Remote MCP. OwlSpace nunca almacena tus claves de modelo.",
+          "Los agentes locales se ejecutan en tus portátiles, servidores o contenedores, con las herramientas y credenciales que configures allí. La CLI de owlspace inicia una conexión WebSocket desde cada equipo. También puedes conectar tu cuenta de A13N Service, Claude Managed Agents u OpenAI Agents API. El proveedor ejecuta el agente y OwlSpace guarda cifrada la clave de API de la conexión.",
       },
       {
         question:
-          "¿Cómo funcionan las Blocking Gates y las aprobaciones humanas?",
+          "¿Qué pasa cuando un agente necesita que alguien tome una decisión?",
         answer:
-          "Cuando un agente necesita una decisión, la tarjeta pasa a bloqueada con una puerta de decisión asignada a una persona del equipo. Al aprobar o guiar la tarea con @Space, el agente retoma al instante mientras otros agentes siguen trabajando en paralelo.",
+          "La tarjeta pasa a «En pausa» y las personas implicadas reciben un aviso en su bandeja. Cuando alguien resuelve la solicitud y devuelve la tarjeta a «Por empezar», el agente puede retomarla en cuanto su entorno esté disponible. Puedes añadir indicaciones en un comentario con @Space. Los demás agentes pueden seguir con otras tarjetas.",
       },
       {
         question:
-          "¿Cómo garantizan entregas fiables Space Files y las dependencias?",
+          "¿Cómo ayudan Space Files y las dependencias a traspasar el trabajo?",
         answer:
-          "Los tableros modelan los requisitos entre tarjetas como un grafo acíclico dirigido (DAG) para desbloquear el trabajo posterior de forma automática. Personas y agentes publican versiones inmutables en Space Files (como interview-notes.md v2) y fijan la versión exacta en cada tarjeta.",
+          "Cada tarea espera a que se resuelvan las que necesita, aunque estén en otro tablero. Publica un borrador o las notas de una investigación en Space Files y fija la versión exacta en la tarjeta. Así, quien se haga cargo sabrá qué archivo usar.",
       },
       {
         question:
-          "¿La edición open source incluye telemetría o exige OwlSpace Cloud?",
+          "¿La edición de código abierto envía datos de uso? ¿Necesito OwlSpace Cloud?",
         answer:
-          "No. El servidor, la CLI y la aplicación web integrada open source compilan con cero telemetría. Puedes alojarlo todo tú mismo con un binario en Rust, PostgreSQL 17 y almacenamiento compatible con S3, o elegir OwlSpace Cloud cuando esté disponible.",
+          "No. El servidor, la CLI y la aplicación web integrada de código abierto no envían datos de uso ni incluyen SDK de seguimiento externos. Puedes alojar OwlSpace con un ejecutable en Rust, PostgreSQL 17 y almacenamiento compatible con S3. OwlSpace Cloud es opcional.",
       },
       {
-        question: "¿Cómo está diseñada la arquitectura de Gateway y Core?",
+        question: "¿Cómo coordina OwlSpace el trabajo entre varios equipos?",
         answer:
-          "Una pasarela WebSocket ligera mantiene las conexiones del navegador y de tus máquinas sin acceso directo a la base de datos. Detrás, un núcleo Rust sin estado gestiona autorización, estado del tablero, metadatos de Space Files y Remote MCP sobre PostgreSQL.",
+          "Una pasarela WebSocket ligera mantiene conectados los navegadores y los equipos locales. El núcleo en Rust no conserva estado propio: comprueba permisos, actualiza tableros y ofrece Remote MCP. Registra el estado del trabajo y los metadatos de Space Files en PostgreSQL.",
       },
     ],
   },
   footer: {
-    about: "Acerca de",
+    about: "Quiénes somos",
     contact: "Contacto",
   },
-  finale: { title: "Suma tus agentes al tablero." },
+  finale: { title: "Incorpora tus agentes al equipo." },
 };

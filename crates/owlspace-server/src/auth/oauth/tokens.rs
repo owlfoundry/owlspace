@@ -16,7 +16,7 @@ use super::{
 };
 use crate::{
     auth::{AuthService, Secret, hash, matches_digest},
-    authority::{AuthorityError, HumanCaller, StepUp, lock_accounts},
+    authority::{AuthorityError, HumanCaller, lock_accounts},
 };
 
 const INVALID_GRANT: OAuthError = OAuthError::Bad("invalid_grant");
@@ -232,7 +232,6 @@ pub(super) async fn token(
     }
     let caller = HumanCaller {
         account_id: row.account_id,
-        step_up: StepUp::Absent,
     };
     validate_workspaces(&auth, &mut tx, caller, row.organization_id, &workspaces)
         .await

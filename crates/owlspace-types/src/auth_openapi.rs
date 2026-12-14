@@ -8,7 +8,7 @@ use crate::auth::{
     AuthFailure, BrowserSession, HumanAccount, InviteAcceptance, InviteRegistration,
     IssuedExchangeCode, IssuedPat, LocalRegistration, OAuthConsentDecision, OAuthConsentRedirect,
     OAuthConsentResponse, OAuthGrantMetadata, OAuthProtocolFailure, OwlAuthLogin,
-    OwlAuthLoginRequest, OwlAuthWebhook, PasswordChange, PasswordConfirmation, PasswordLogin,
+    OwlAuthLoginRequest, OwlAuthPublicConfig, OwlAuthWebhook, PasswordChange, PasswordLogin,
     PasswordResetCompletion, PasswordResetIssued, PatCredentials, PatExchange, PatRequest,
 };
 
@@ -79,25 +79,37 @@ endpoint!(accept_invite, post "/api/browser/auth/invite", 204 "Invite accepted",
 json_endpoint!(read_session, get "/api/browser/auth/session", 200 "Live session, account profile, and authorized scope discovery" => SessionContext, security(("browser_session" = [])));
 endpoint!(logout, delete "/api/browser/auth/session", 204 "Session revoked",
     security(("browser_session" = [], "origin" = [], "csrf" = [])));
-endpoint!(confirm_password, post "/api/browser/auth/confirm-password", 204 "Password confirmed for ten minutes on this session",
-    request_body (content = PasswordConfirmation), security(("browser_session" = [], "origin" = [], "csrf" = [])));
 endpoint!(change_password, post "/api/browser/auth/change-password", 204 "Password changed and previous sessions revoked",
     request_body (content = PasswordChange), security(("browser_session" = [], "origin" = [], "csrf" = [])));
 endpoint!(complete_password_reset, post "/api/browser/auth/reset-password", 204 "Password reset and previous sessions revoked",
     request_body (content = PasswordResetCompletion), security(("origin" = [])));
 json_endpoint!(owner_create_account, post "/api/browser/accounts", 201 "Local member created with password change required" => HumanAccount,
     request_body (content = LocalRegistration), security(("browser_session" = [], "origin" = [], "csrf" = [])));
-json_endpoint!(owner_issue_reset, post "/api/browser/accounts/{account}/password-reset", 201 "Single-use reset link; fresh step-up required" => PasswordResetIssued,
+json_endpoint!(owner_issue_reset, post "/api/browser/accounts/{account}/password-reset", 201 "Single-use reset link" => PasswordResetIssued,
     params(("account" = Uuid, Path)), security(("browser_session" = [], "origin" = [], "csrf" = [])));
-endpoint!(owner_disable_account, post "/api/browser/accounts/{account}/disable", 204 "Account disabled and credentials revoked; fresh step-up required",
+endpoint!(owner_disable_account, post "/api/browser/accounts/{account}/disable", 204 "Account disabled and credentials revoked",
     params(("account" = Uuid, Path)), security(("browser_session" = [], "origin" = [], "csrf" = [])));
-json_endpoint!(owlauth_start, post "/api/browser/auth/owlauth/login", 200 "OwlAuth Hosted Auth URL; sets a pending handoff cookie" => OwlAuthLogin,
-    request_body (content = Option<OwlAuthLoginRequest>), security(("origin" = [])));
+#[utoipa::path(get, path = "/api/browser/auth/owlauth/config", operation_id = "owlauth_config",
+    responses((status = 200, description = "Public OwlAuth sign-in configuration", body = OwlAuthPublicConfig),
+        (status = 404, description = "OwlAuth is disabled", body = AuthFailure),
+        (status = 429, description = "Source rate limit exceeded", body = AuthFailure),
+        (status = 503, description = "OwlAuth configuration is unavailable", body = AuthFailure)))]
+#[allow(dead_code)]
+fn owlauth_config() {}
+#[utoipa::path(post, path = "/api/browser/auth/owlauth/login", operation_id = "owlauth_start",
+    request_body(content = Option<OwlAuthLoginRequest>), security(("origin" = [])),
+    responses((status = 200, description = "OwlAuth Hosted Auth URL; sets a pending handoff cookie", body = OwlAuthLogin,
+        headers(("Cache-Control" = String, description = "no-store"))),
+        (status = 400, description = "Invalid sign-in option (invalid_input)", body = AuthFailure),
+        (status = 503, description = "OwlAuth could not start sign-in", body = AuthFailure),
+        (status = "default", description = "Authentication or action failed", body = AuthFailure)))]
+#[allow(dead_code)]
+fn owlauth_start() {}
 endpoint!(owlauth_callback, get "/api/browser/auth/owlauth/callback", 303 "BFF session cookie set; redirects to the validated app path",
     params(("state" = String, Query), ("handoff_code" = String, Query)));
-json_endpoint!(mint_pat, post "/api/browser/pats", 201 "PAT secret shown once; fresh step-up required" => IssuedPat,
+json_endpoint!(mint_pat, post "/api/browser/pats", 201 "PAT secret shown once" => IssuedPat,
     request_body (content = PatRequest), security(("browser_session" = [], "origin" = [], "csrf" = [])));
-json_endpoint!(mint_code, post "/api/browser/pat-exchange-codes", 201 "Ten-minute setup code shown once; fresh step-up required" => IssuedExchangeCode,
+json_endpoint!(mint_code, post "/api/browser/pat-exchange-codes", 201 "Ten-minute setup code shown once" => IssuedExchangeCode,
     request_body (content = PatRequest), security(("browser_session" = [], "origin" = [], "csrf" = [])));
 json_endpoint!(list_pat_credentials, get "/api/browser/organizations/{org}/pat-credentials", 200 "Credential metadata without secrets" => PatCredentials,
     params(("org" = Uuid, Path)), security(("browser_session" = [])));
@@ -123,7 +135,7 @@ endpoint!(owlauth_webhook, post "/api/webhooks/owlauth", 204 "Event durably appl
         (status = "default", description = "Browser authentication or action failed", body = AuthFailure)))]
 #[allow(dead_code)]
 fn prepare_oauth_consent() {}
-json_endpoint!(decide_oauth_consent, post "/api/browser/oauth/consent", 200 "OAuth redirect; approval requires fresh step-up" => OAuthConsentRedirect,
+json_endpoint!(decide_oauth_consent, post "/api/browser/oauth/consent", 200 "OAuth redirect" => OAuthConsentRedirect,
     request_body (content = OAuthConsentDecision), security(("browser_session" = [], "origin" = [], "csrf" = [])));
 json_endpoint!(list_oauth_grants, get "/api/browser/organizations/{org}/oauth-grants", 200 "Active grants for the signed-in account" => Vec<OAuthGrantMetadata>,
     params(("org" = Uuid, Path)), security(("browser_session" = [])));

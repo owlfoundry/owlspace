@@ -1,32 +1,38 @@
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axum::http::{HeaderMap, StatusCode};
 use base64::Engine as _;
+use owlauth_client::{
+    Client, ClientConfig, EmailProofMode, OwlAuthError, PendingLogin, ProviderKind, SessionTokens,
+    StartLoginOptions, validate_callback,
+};
 use owlspace_types::{
     TenancyMode,
-    auth::{OwlAuthProjection, OwlAuthProjectionEvent, OwlAuthWebhook},
+    auth::{
+        OwlAuthEmailProofMode, OwlAuthLoginRequest, OwlAuthProjection, OwlAuthProjectionEvent,
+        OwlAuthProviderKind, OwlAuthPublicConfig, OwlAuthPublicProvider, OwlAuthWebhook,
+    },
 };
 use ring::{aead, hmac, signature};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::json;
 use sqlx::{PgConnection, Postgres, Transaction};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
+use tokio::sync::Mutex;
 use url::Url;
 use uuid::Uuid;
 
 use super::{
     AuthError, AuthService, B64, BOOTSTRAP_LOCK, Result, Secret, advisory, hash,
     local::normalize_email,
-    matches_digest, parse_origin, random, random_text,
+    parse_origin, random,
     session::{
         NewSession, PriorSession, SessionLive, VerifiedSession, clear_replaced_push,
         disable_account, revoke_sessions,
     },
 };
 use crate::{
-    authority::{
-        Authority, AuthorityError, HumanCaller, OrgRole, StepUp, lock_accounts, put_org_member,
-    },
+    authority::{Authority, AuthorityError, HumanCaller, OrgRole, lock_accounts, put_org_member},
     config::{ConfigError, SecretSource, SecretValue, ServerConfig},
     jobs::record_committed_wake,
 };
@@ -42,12 +48,13 @@ pub enum OwnerSelector {
 
 pub(super) struct OwlAuth {
     client: reqwest::Client,
+    runtime: Client,
+    public_config: Mutex<Option<(Instant, Option<OwlAuthPublicConfig>)>>,
     origin: Url,
     project_public_id: String,
     project_id: Uuid,
     app_id: String,
     application_id: Uuid,
-    publishable: SecretValue,
     server_key: SecretValue,
     seal_key: aead::LessSafeKey,
     webhook_keys: Vec<hmac::Key>,
@@ -62,39 +69,10 @@ struct LoginState {
     return_to: Option<String>,
 }
 
-#[derive(Deserialize)]
-struct HostedLogin {
-    hosted_url: String,
-}
-
-#[derive(Deserialize)]
-struct TokenReply {
-    access_token: String,
-    refresh_token: String,
-    token_type: String,
-    session_expires_at: String,
-}
-
 #[derive(Serialize, Deserialize)]
 struct ProviderTokens {
     access: String,
     refresh: String,
-}
-
-#[derive(Deserialize)]
-struct Jwks {
-    keys: Vec<Jwk>,
-}
-
-#[derive(Deserialize)]
-struct Jwk {
-    alg: String,
-    kty: String,
-    crv: String,
-    kid: String,
-    x: String,
-    #[serde(rename = "use")]
-    usage: String,
 }
 
 #[derive(Deserialize)]
@@ -125,19 +103,8 @@ struct CheckedTokens {
     session_expires: OffsetDateTime,
 }
 
-#[derive(Deserialize)]
-struct CurrentUser {
-    project_id: String,
-    application_id: String,
-    user_id: Uuid,
-    projection: CurrentProjection,
-}
-
-#[derive(Deserialize)]
 struct CurrentProjection {
-    user_id: Uuid,
     revision: i64,
-    #[serde(flatten)]
     fields: OwlAuthProjection,
 }
 
@@ -173,11 +140,29 @@ impl OwlAuth {
     const WEBHOOK: &str = "OWLSPACE_OWLAUTH_WEBHOOK_SECRET";
     const ENC: &str = "OWLSPACE_OWLAUTH_ENCRYPTION_KEY";
     pub(super) fn new(config: &ServerConfig) -> Result<Self> {
+        const ORIGIN: &str = "OWLSPACE_OWLAUTH_ORIGIN";
         let config = &config.owlauth;
-        let origin = parse_origin(
-            required(config.origin.as_deref(), "OWLSPACE_OWLAUTH_ORIGIN")?,
-            "OWLSPACE_OWLAUTH_ORIGIN",
+        let configured_origin = required(config.origin.as_deref(), ORIGIN)?;
+        let origin = parse_origin(configured_origin, ORIGIN)?;
+        let project_public_id = public_id(
+            config.project_public_id.as_deref(),
+            "OWLSPACE_OWLAUTH_PROJECT_PUBLIC_ID",
         )?;
+        let app_id = public_id(config.app_id.as_deref(), "OWLSPACE_OWLAUTH_APP_ID")?;
+        let publishable = resolve(
+            config.publishable_key.as_ref(),
+            "OWLSPACE_OWLAUTH_PUBLISHABLE_KEY",
+        )?;
+        let mut runtime = ClientConfig::new(
+            configured_origin,
+            &project_public_id,
+            &app_id,
+            publishable.expose(),
+        );
+        // Allow HTTP only when the deployment explicitly configured a loopback HTTP origin.
+        runtime.allow_insecure_http = origin.scheme() == "http";
+        runtime.timeout = Duration::from_secs(8);
+        let runtime = Client::new(runtime).map_err(|_| ConfigError::InvalidEnv(ORIGIN))?;
         let client = reqwest::Client::builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
@@ -206,19 +191,14 @@ impl OwlAuth {
             origin,
             seal_key,
             webhook_keys,
-            project_public_id: public_id(
-                config.project_public_id.as_deref(),
-                "OWLSPACE_OWLAUTH_PROJECT_PUBLIC_ID",
-            )?,
+            runtime,
+            public_config: Mutex::new(None),
+            project_public_id,
             project_id: uuid_setting(config.project_id.as_deref(), "OWLSPACE_OWLAUTH_PROJECT_ID")?,
-            app_id: public_id(config.app_id.as_deref(), "OWLSPACE_OWLAUTH_APP_ID")?,
+            app_id,
             application_id: uuid_setting(
                 config.application_id.as_deref(),
                 "OWLSPACE_OWLAUTH_APPLICATION_ID",
-            )?,
-            publishable: resolve(
-                config.publishable_key.as_ref(),
-                "OWLSPACE_OWLAUTH_PUBLISHABLE_KEY",
             )?,
             server_key: resolve(config.server_key.as_ref(), "OWLSPACE_OWLAUTH_SERVER_KEY")?,
         })
@@ -234,25 +214,80 @@ impl OwlAuth {
             .join(path)
             .expect("pinned origin and fixed route path")
     }
-    fn runtime(&self, path: &str) -> Url {
-        self.path(&format!(
-            "/v1/projects/{}/auth/{path}",
-            self.project_public_id
-        ))
+    async fn config(&self) -> Result<OwlAuthPublicConfig> {
+        // Hold the cache lock through a miss so only one request reaches OwlAuth.
+        let mut cached = self.public_config.lock().await;
+        if let Some((until, config)) = cached.as_ref()
+            && *until > Instant::now()
+        {
+            return config.clone().ok_or(AuthError::ProviderUnavailable);
+        }
+        let config = self
+            .runtime
+            .get_config()
+            .await
+            .ok()
+            .map(|config| OwlAuthPublicConfig {
+                providers: config
+                    .providers
+                    .into_iter()
+                    .map(|provider| OwlAuthPublicProvider {
+                        key: provider.key,
+                        display_name: provider.display_name,
+                        kind: match provider.kind {
+                            ProviderKind::Github => OwlAuthProviderKind::Github,
+                            ProviderKind::Feishu => OwlAuthProviderKind::Feishu,
+                            ProviderKind::Oidc => OwlAuthProviderKind::Oidc,
+                        },
+                        brand: provider.brand,
+                    })
+                    .collect(),
+                email_proof_modes: config
+                    .email_proof_modes
+                    .into_iter()
+                    .map(|mode| match mode {
+                        EmailProofMode::Otp => OwlAuthEmailProofMode::Otp,
+                        EmailProofMode::MagicLink => OwlAuthEmailProofMode::MagicLink,
+                    })
+                    .collect(),
+            });
+        // Coalesce waiting callers even when the upstream request fails.
+        let ttl = Duration::from_secs(if config.is_some() { 60 } else { 5 });
+        *cached = Some((Instant::now() + ttl, config.clone()));
+        config.ok_or(AuthError::ProviderUnavailable)
     }
 
-    async fn start(&self, callback: &str, return_to: Option<String>) -> Result<(String, String)> {
+    async fn start(
+        &self,
+        callback: &str,
+        return_to: Option<String>,
+        options: StartLoginOptions<'_>,
+    ) -> Result<(String, String)> {
+        let response = self
+            .runtime
+            .start_login_with_options(callback, options)
+            .await
+            .map_err(|error| {
+                // Without optional browser input all upstream login parameters come from Core.
+                if (options.provider_key.is_some() || options.ui_locale.is_some())
+                    && matches!(error.status, Some(400 | 422))
+                    && matches!(error.code.as_str(), "invalid_request" | "invalid_input")
+                {
+                    AuthError::InvalidInput
+                } else {
+                    AuthError::ProviderUnavailable
+                }
+            })?;
+        let expires = OffsetDateTime::parse(&response.expires_at, &Rfc3339)
+            .map_err(|_| AuthError::ProviderUnavailable)?;
         let state = LoginState {
-            state: random_text()?,
-            verifier: random_text()?,
-            expires: OffsetDateTime::now_utc().unix_timestamp() + 600,
+            state: response.state,
+            verifier: response.pkce_verifier,
+            expires: expires
+                .unix_timestamp()
+                .min(OffsetDateTime::now_utc().unix_timestamp() + 600),
             return_to,
         };
-        let challenge = B64.encode(hash(state.verifier.as_bytes()));
-        let response: HostedLogin = read_json(self.client.post(self.runtime("login/start")).json(&json!({
-            "application_id": self.app_id, "publishable_key": self.publishable.expose(), "redirect_uri": callback,
-            "pkce_challenge": challenge, "state": state.state,
-        }))).await?;
         let url = Url::parse(&response.hosted_url).map_err(|_| AuthError::ProviderUnavailable)?;
         if url.origin() != self.origin.origin()
             || !url.path().starts_with("/auth/interactions/")
@@ -279,46 +314,55 @@ impl OwlAuth {
         let state: LoginState = self
             .open(callback.as_bytes(), pending)
             .map_err(|_| AuthError::Unauthorized)?;
-        let (mut presented, mut handoff) = (None, None);
-        for (name, value) in url::form_urlencoded::parse(query.as_bytes()) {
-            let slot = match name.as_ref() {
-                "state" => &mut presented,
-                "handoff_code" => &mut handoff,
-                "error" => return Err(AuthError::Unauthorized),
-                _ => continue,
-            };
-            if value.is_empty() || slot.replace(value).is_some() {
-                return Err(AuthError::Unauthorized);
-            }
-        }
         if state.expires <= OffsetDateTime::now_utc().unix_timestamp()
-            || !presented
-                .is_some_and(|value| matches_digest(value.as_bytes(), state.state.as_bytes()))
+            || url::form_urlencoded::parse(query.as_bytes()).any(|(name, _)| name == "error")
         {
             return Err(AuthError::Unauthorized);
         }
-        let reply: TokenReply = read_json(self.client.post(self.runtime("handoff/exchange")).json(&json!({
-            "application_id": self.app_id, "handoff_code": handoff.ok_or(AuthError::Unauthorized)?, "pkce_verifier": state.verifier,
-        }))).await?;
+        // Reconstitute the SDK validation inputs from the compact, sealed cookie.
+        let pending = PendingLogin {
+            hosted_url: String::new(),
+            expires_at: String::new(),
+            redirect_uri: callback.to_owned(),
+            state: state.state,
+            pkce_verifier: state.verifier,
+        };
+        let validated = validate_callback(&format!("{callback}?{query}"), &pending)
+            .map_err(|_| AuthError::Unauthorized)?;
+        let reply = self
+            .runtime
+            .exchange_handoff(&validated.handoff_code, &pending.pkce_verifier)
+            .await
+            .map_err(|error| runtime_error(&error))?;
         let checked = self.verify_tokens(reply).await?;
-        let user: CurrentUser = read_json(
-            self.client
-                .get(self.runtime("users/me"))
-                .bearer_auth(&checked.tokens.access),
-        )
-        .await?;
-        if user.project_id != self.project_public_id
-            || user.application_id != self.app_id
-            || user.user_id != checked.claims.sub
+        let user = self
+            .runtime
+            .current_user(&checked.tokens.access)
+            .await
+            .map_err(|error| runtime_error(&error))?;
+        let subject = user
+            .user_id
+            .parse::<Uuid>()
+            .map_err(|_| AuthError::Unauthorized)?;
+        if subject != checked.claims.sub
             || user.projection.user_id != user.user_id
             || user.projection.revision <= 0
         {
             return Err(AuthError::Unauthorized);
         }
-        Ok((checked, user.projection, state.return_to))
+        let profile = CurrentProjection {
+            revision: user.projection.revision,
+            fields: OwlAuthProjection {
+                display_name: user.projection.display_name,
+                verified_email: user.projection.verified_email,
+                picture_url: user.projection.picture_url,
+                locale: user.projection.locale,
+            },
+        };
+        Ok((checked, profile, state.return_to))
     }
 
-    async fn verify_tokens(&self, reply: TokenReply) -> Result<CheckedTokens> {
+    async fn verify_tokens(&self, reply: SessionTokens) -> Result<CheckedTokens> {
         if reply.token_type != "Bearer"
             || reply.access_token.len() > 4096
             || !(1..=4096).contains(&reply.refresh_token.len())
@@ -334,18 +378,18 @@ impl OwlAuth {
         if head.alg != "EdDSA" || head.typ != "JWT" || head.kid.is_empty() {
             return Err(AuthError::Unauthorized);
         }
-        let jwks: Jwks = read_json(self.client.get(self.path(&format!(
-            "/projects/{}/.well-known/jwks.json",
-            self.project_public_id
-        ))))
-        .await?;
+        let jwks = self
+            .runtime
+            .get_jwks()
+            .await
+            .map_err(|error| runtime_error(&error))?;
         let mut keys = jwks.keys.iter().filter(|key| key.kid == head.kid);
         let key = keys.next().ok_or(AuthError::Unauthorized)?;
         if keys.next().is_some()
             || key.alg != "EdDSA"
             || key.kty != "OKP"
             || key.crv != "Ed25519"
-            || key.usage != "sig"
+            || key.key_use != "sig"
         {
             return Err(AuthError::Unauthorized);
         }
@@ -413,12 +457,11 @@ impl OwlAuth {
     }
 
     async fn refresh(&self, tokens: &ProviderTokens) -> Result<CheckedTokens> {
-        let reply: TokenReply = read_json(self.client.post(self.runtime("sessions/refresh")).json(
-            &json!({
-                "application_id": self.app_id, "refresh_token": tokens.refresh,
-            }),
-        ))
-        .await?;
+        let reply = self
+            .runtime
+            .refresh(&tokens.refresh)
+            .await
+            .map_err(|error| runtime_error(&error))?;
         self.verify_tokens(reply).await
     }
 
@@ -545,13 +588,41 @@ impl AuthService {
         (validated.len() <= MAX_RETURN_TO).then_some(validated)
     }
 
-    pub(super) async fn start_owlauth(&self, return_to: Option<&str>) -> Result<(String, String)> {
+    pub(super) async fn owlauth_config(&self) -> Result<OwlAuthPublicConfig> {
+        self.provider()?.config().await
+    }
+
+    pub(super) async fn start_owlauth(
+        &self,
+        input: &OwlAuthLoginRequest,
+    ) -> Result<(String, String)> {
         self.provider()?
             .start(
                 &format!("{}{CALLBACK}", self.origin),
-                return_to.and_then(|path| self.owlauth_return_to(path)),
+                input
+                    .return_to
+                    .as_deref()
+                    .and_then(|path| self.owlauth_return_to(path)),
+                StartLoginOptions {
+                    provider_key: input.provider_key.as_deref(),
+                    ui_locale: input.ui_locale.as_deref(),
+                },
             )
             .await
+    }
+
+    pub(super) async fn logout_provider_session(
+        &self,
+        session: &VerifiedSession,
+        row: SessionLive,
+    ) {
+        let (Some(provider), Some(sealed)) = (&self.owlauth, row.provider_tokens) else {
+            return;
+        };
+        // Local revocation is already committed; upstream availability cannot prevent logout.
+        if let Ok(tokens) = provider.open::<ProviderTokens>(session.id.as_bytes(), sealed) {
+            let _ = provider.runtime.logout(&tokens.access).await;
+        }
     }
 
     pub(super) async fn finish_owlauth(
@@ -611,7 +682,6 @@ impl AuthService {
                         &mut tx,
                         HumanCaller {
                             account_id: account,
-                            step_up: StepUp::Absent,
                         },
                         name,
                     )
@@ -1049,6 +1119,16 @@ fn header<'a>(headers: &'a HeaderMap, name: &'static str) -> Result<&'a str> {
 fn token_part<T: DeserializeOwned>(part: &str) -> Result<T> {
     let json = B64.decode(part).map_err(|_| AuthError::Unauthorized)?;
     serde_json::from_slice(&json).map_err(|_| AuthError::Unauthorized)
+}
+
+fn runtime_error(error: &OwlAuthError) -> AuthError {
+    if error.code == "invalid_response" {
+        AuthError::ProviderUnavailable
+    } else if matches!(error.status, Some(400 | 401 | 403 | 404 | 409)) {
+        AuthError::Unauthorized
+    } else {
+        AuthError::ProviderUnavailable
+    }
 }
 
 async fn read_json<T: DeserializeOwned>(request: reqwest::RequestBuilder) -> Result<T> {

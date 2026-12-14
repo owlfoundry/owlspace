@@ -117,6 +117,10 @@ pub struct ConfigArgs {
     #[arg(long)]
     pub migrate_only: bool,
 
+    /// URL path prefix for the embedded PWA; defaults to `/`.
+    #[arg(long)]
+    pwa_base_path: Option<String>,
+
     #[command(flatten)]
     overrides: SettingsPatch,
 
@@ -592,6 +596,21 @@ impl FileConfig {
     }
 }
 
+pub(crate) fn normalize_pwa_base_path(path: &str) -> Result<String, ConfigError> {
+    if !path.starts_with('/')
+        || path.contains("//")
+        || path.split('/').any(|part| {
+            matches!(part, "." | "..")
+                || !part
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte))
+        })
+    {
+        return Err(ConfigError::InvalidEnv("OWLSPACE_PWA_BASE_PATH"));
+    }
+    Ok(format!("{}/", path.trim_end_matches('/')))
+}
+
 /// Configuration failure with a fixed field label, never a user's input.
 #[derive(Debug, Error)]
 pub enum ConfigError {
@@ -714,9 +733,12 @@ impl ServerConfig {
         config.public_origin = env_text(&env, "OWLSPACE_PUBLIC_ORIGIN")?
             .or(file.public_origin)
             .unwrap_or(config.public_origin);
-        config.pwa_base_path = env_text(&env, "OWLSPACE_PWA_BASE_PATH")?
-            .or(file.pwa_base_path)
-            .unwrap_or(config.pwa_base_path);
+        config.pwa_base_path = normalize_pwa_base_path(&match &args.pwa_base_path {
+            Some(path) => path.clone(),
+            None => env_text(&env, "OWLSPACE_PWA_BASE_PATH")?
+                .or(file.pwa_base_path)
+                .unwrap_or(config.pwa_base_path),
+        })?;
         if config.mode != ServerMode::Gateway {
             config.storage = PayloadStorage::load(&env)?;
             config.web_push_vapid_public_key =
@@ -1037,6 +1059,47 @@ mod tests {
             Some(0)
         );
         assert!(load(&[], &[("OWLSPACE_MAX_ACTIVE_EVENT_TRIGGERS", "-1")]).is_err());
+    }
+
+    #[test]
+    fn pwa_base_path_follows_precedence_and_rejects_ambiguous_paths() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        fs::write(file.path(), "pwa_base_path = '/from-toml'").unwrap();
+        let path = file.path().to_str().unwrap();
+        let env = [("OWLSPACE_PWA_BASE_PATH", "/from-env")];
+        assert_eq!(load(&[], &[]).unwrap().pwa_base_path, "/");
+        assert_eq!(
+            load(&["--config", path], &[]).unwrap().pwa_base_path,
+            "/from-toml/"
+        );
+        assert_eq!(
+            load(&["--config", path], &env).unwrap().pwa_base_path,
+            "/from-env/"
+        );
+        assert_eq!(
+            load(&["--config", path, "--pwa-base-path", "/app/"], &env)
+                .unwrap()
+                .pwa_base_path,
+            "/app/"
+        );
+        for invalid in [
+            "",
+            "app",
+            "//app",
+            "/app//",
+            "/app//beta",
+            "/app/../beta",
+            "/./",
+            "/app?query",
+            "/app#hash",
+            "/app/%2f",
+            "/app\\x",
+        ] {
+            assert!(
+                load(&["--pwa-base-path", invalid], &[]).is_err(),
+                "{invalid:?}"
+            );
+        }
     }
 
     #[test]

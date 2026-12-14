@@ -265,8 +265,18 @@ pub(crate) async fn card_snapshot(
         .await?
         .pop()
         .map(|(_, task)| task_dto(task));
+    let paused = sqlx::query_scalar(
+        "SELECT paused FROM guard_counters WHERE (organization_id, workspace_id, card_id) = ($1, $2, $3)",
+    )
+    .bind(scope.organization_id)
+    .bind(scope.workspace_id)
+    .bind(card.id)
+    .fetch_optional(&mut **tx)
+    .await?
+    .unwrap_or(false);
     Ok(dto::CardSnapshot {
         card,
+        loop_guard_paused: Some(paused),
         assignee_principal_ids,
         prerequisite_ids,
         blocking_gate: gate.map(|(id, reason, system_opened)| dto::BlockingGate {
