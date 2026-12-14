@@ -1,3 +1,4 @@
+use crate::context_observations::Observation;
 pub use owlspace_types::dispatch::AutomationInput;
 use owlspace_types::dispatch::{
     AutomationAnchorSummary, AutomationSourceEvent, DeliveryContext, ScheduleDeliveryInput,
@@ -78,18 +79,18 @@ pub struct ChannelInput {
     pub context: Option<DeliveryContext>,
 }
 
-pub(super) async fn claim(
+pub(super) async fn claim_projection(
     auth: &AuthService,
     tx: &mut Transaction<'_, Postgres>,
     key: Key,
     d: &Delivery,
     range: Option<(i64, i64)>,
+    observed: &mut Vec<Observation>,
 ) -> Result<DeliveryInput> {
     if d.automation() {
-        return automation(tx, key, d).await;
+        return automation(tx, key, d, observed).await;
     }
     if let Some((from, to)) = range {
-        advance(tx, key, d, to).await?;
         let input = channel(
             auth,
             tx,
@@ -102,11 +103,12 @@ pub(super) async fn claim(
                 limit: FIRST_PAGE,
                 first: true,
             },
+            observed,
         )
         .await?;
         Ok(DeliveryInput::Channel(Box::new(input)))
     } else {
-        card(tx, key, d, d.card_id.expect("Card delivery")).await
+        card(tx, key, d, d.card_id.expect("Card delivery"), observed).await
     }
 }
 
@@ -115,6 +117,7 @@ pub(super) async fn card(
     key: Key,
     d: &Delivery,
     id: Uuid,
+    observed: &mut Vec<Observation>,
 ) -> Result<DeliveryInput> {
     let s = key.scope;
     let c = kanban::find_card(tx, s, CardReference::Id(id)).await?;
@@ -180,7 +183,7 @@ pub(super) async fn card(
         labels,
         open_gate,
         prerequisites,
-        context: context::project(tx, s, d, Some((c.board_id, c.column_id))).await?,
+        context: context::project(tx, s, d, Some((c.board_id, c.column_id)), observed).await?,
         triggering_comment,
         source: SourceInput {
             kind: d.source_kind.clone(),
@@ -244,7 +247,7 @@ pub(super) async fn live_dm_input(
     .await?)
 }
 
-async fn advance(
+pub(super) async fn advance_channel_cursor(
     tx: &mut Transaction<'_, Postgres>,
     key: Key,
     d: &Delivery,
@@ -273,6 +276,7 @@ pub(super) async fn channel(
     key: Key,
     d: &Delivery,
     page: Page,
+    observed: &mut Vec<Observation>,
 ) -> Result<ChannelInput> {
     let s = key.scope;
     let (channel_id, thread_epoch) = (
@@ -339,7 +343,7 @@ pub(super) async fn channel(
         messages: rows,
         omitted_after_seq,
         context: if page.first {
-            context::project(tx, s, d, None).await?
+            context::project(tx, s, d, None, observed).await?
         } else {
             None
         },
@@ -452,20 +456,25 @@ pub(super) async fn automation(
     tx: &mut Transaction<'_, Postgres>,
     key: Key,
     d: &Delivery,
+    observed: &mut Vec<Observation>,
 ) -> Result<DeliveryInput> {
     let s = key.scope;
-    let anchor = sqlx::query_as::<_, (Uuid, String, Option<Uuid>, Option<String>, Option<i64>, Option<String>)>(
-        "SELECT b.id,b.name,c.id,c.title,c.revision,k.category FROM boards b
+    let anchor = sqlx::query_as::<_, (Uuid, String, Option<Uuid>, Option<String>, Option<i64>, Option<String>, Option<Uuid>)>(
+        "SELECT b.id,b.name,c.id,c.title,c.revision,k.category,c.column_id FROM boards b
          LEFT JOIN cards c ON (c.organization_id,c.workspace_id,c.board_id,c.id)=(b.organization_id,b.workspace_id,b.id,$3)
          LEFT JOIN columns k ON (k.organization_id,k.workspace_id,k.board_id,k.id)=(c.organization_id,c.workspace_id,c.board_id,c.column_id)
          WHERE (b.organization_id,b.workspace_id)=($1,$2) AND b.archived_at IS NULL
          AND (CASE WHEN $3::uuid IS NULL THEN b.id=$4 ELSE c.id IS NOT NULL AND c.archived_at IS NULL END)",
     ).bind(s.organization_id).bind(s.workspace_id).bind(d.card_id).bind(d.board_id)
         .fetch_optional(&mut **tx).await?
-        .map(|(board_id,board_name,card_id,card_title,card_revision,card_category)| AutomationAnchorSummary {
+        .map(|(board_id,board_name,card_id,card_title,card_revision,card_category,column_id)| (AutomationAnchorSummary {
             board_id, board_name, card_id, card_title, card_revision, card_category,
-        });
-    let context = context::project(tx, s, d, None).await?;
+        }, column_id));
+    let card = anchor
+        .as_ref()
+        .and_then(|(anchor, column_id)| Some((anchor.board_id, (*column_id)?)));
+    let anchor = anchor.map(|(summary, _)| summary);
+    let context = context::project(tx, s, d, card, observed).await?;
     let output = if let Some(id) = d.schedule_run_id {
         let (schedule_id, scheduled_for, config_revision, prompt) = sqlx::query_as(
             "SELECT schedule_id,scheduled_for,schedule_revision,prompt FROM schedule_runs

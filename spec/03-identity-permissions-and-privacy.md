@@ -128,7 +128,7 @@ Apply current Channel authority to discovery, history, unread state, Card link p
 
 ### Personal Context authority
 
-Instructions, Memory, and Skills are scoped to an Organization, a Workspace, or a Personal namespace. Organization context is readable by active Organization members and by Agents with live Workspace `Read` in that Organization. Organization context writes require an Organization Admin or Owner, and the Organization must permit writes. Agents cannot create, edit, append, move, or delete Organization Memory. Workspace context uses ordinary Workspace read and write authority.
+Instructions, Memory, and Skills are scoped to an Organization, a Workspace, or a Personal namespace. Organization context is readable by active Organization members and by Agents with live Workspace `Read` in that Organization. Organization context writes require an Organization Admin or Owner, and the Organization must permit writes. Agents cannot mutate Organization Instructions or Memory. Workspace context uses ordinary Workspace read and write authority.
 
 Personal context belongs to `(organization_id, account_id)` and spans the account’s Workspaces in that Organization. Humans read their own namespace as active members and write it with at least the Organization `member` role and live write access. Scoped PATs and MCP OAuth also remain subject to their Workspace and action ceilings.
 
@@ -140,6 +140,8 @@ An Agent receives its owner's Personal Context according to the actual delivery 
 | Scheduled automation authorized by the owner                           | Yes                              | Yes             |
 | Card work or explicit Card or Channel mention triggered by the owner   | Yes                              | No              |
 | Other deliveries, including ambient attention and event-triggered runs | No                               | No              |
+
+The table governs reads and delivery projection. An Agent needs an owner DM or owner-authorized Schedule to mutate Personal Instructions or Memory. Claim-scoped tools also require the ordinary Workspace action: `Read` for reads, `Write` for mutations, and both for literal edits. Conflict and matching errors include current content only when the caller has current read authority for that namespace.
 
 Core resolves a recorded human account directly or through its Workspace Member principal. An Agent principal does not resolve to its owner for this rule. Schedule eligibility uses the authorizer recorded on the delivery. Remote MCP and Machine HTTP recheck the current Agent credential, grants, and owner ceiling and validate a live claim for that Agent in the same transaction as the delivery-scoped read. Agent native MCP Skill discovery and resource reads have no delivery selector and expose Organization and Workspace Skills to Agents. A Machine Credential on the Skill read API requires a live binding to that Workspace and its owner’s current Workspace `Read` authority; it reads Organization Skills, Workspace Skills, and that owner’s Personal Skills. See [Instructions and Memory](09-http-ws-cli-and-mcp-contracts.md#instructions-and-memory) and the [Skill package API](09-http-ws-cli-and-mcp-contracts.md#skill-packages).
 

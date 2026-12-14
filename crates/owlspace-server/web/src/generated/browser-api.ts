@@ -411,13 +411,29 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get: operations["get_organization_instructions"];
-        put: operations["set_organization_instructions"];
-        post?: never;
+        get: operations["list_organization_instructions"];
+        put?: never;
+        post: operations["create_organization_instruction"];
         delete?: never;
         options?: never;
         head?: never;
         patch?: never;
+        trace?: never;
+    };
+    "/api/browser/organizations/{org}/instructions/{item}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete: operations["delete_organization_instruction"];
+        options?: never;
+        head?: never;
+        patch: operations["update_organization_instruction"];
         trace?: never;
     };
     "/api/browser/organizations/{org}/invites": {
@@ -683,13 +699,29 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get: operations["get_organization_personal_instructions"];
-        put: operations["set_organization_personal_instructions"];
-        post?: never;
+        get: operations["list_personal_instructions"];
+        put?: never;
+        post: operations["create_personal_instruction"];
         delete?: never;
         options?: never;
         head?: never;
         patch?: never;
+        trace?: never;
+    };
+    "/api/browser/organizations/{org}/personal/instructions/{item}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete: operations["delete_personal_instruction"];
+        options?: never;
+        head?: never;
+        patch: operations["update_personal_instruction"];
         trace?: never;
     };
     "/api/browser/organizations/{org}/skills": {
@@ -1883,29 +1915,29 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get: operations["get_workspace_instructions"];
-        put: operations["set_workspace_instructions"];
-        post?: never;
+        get: operations["list_workspace_instructions"];
+        put?: never;
+        post: operations["create_workspace_instruction"];
         delete?: never;
         options?: never;
         head?: never;
         patch?: never;
         trace?: never;
     };
-    "/api/browser/organizations/{org}/workspaces/{workspace}/instructions/personal": {
+    "/api/browser/organizations/{org}/workspaces/{workspace}/instructions/{item}": {
         parameters: {
             query?: never;
             header?: never;
             path?: never;
             cookie?: never;
         };
-        get: operations["get_personal_instructions"];
-        put: operations["set_personal_instructions"];
+        get?: never;
+        put?: never;
         post?: never;
-        delete?: never;
+        delete: operations["delete_workspace_instruction"];
         options?: never;
         head?: never;
-        patch?: never;
+        patch: operations["update_workspace_instruction"];
         trace?: never;
     };
     "/api/browser/organizations/{org}/workspaces/{workspace}/invites": {
@@ -3720,6 +3752,13 @@ export interface components {
             /** Format: uuid */
             workspace_id: string;
         };
+        CreateInstructionItem: {
+            body: string;
+            enabled?: boolean | null;
+            /** Format: int32 */
+            position?: number | null;
+            title: string;
+        };
         CreateMessage: components["schemas"]["MessageFields"] & {
             /** Format: int64 */
             expected_thread_epoch: number;
@@ -4033,6 +4072,28 @@ export interface components {
             next_cursor?: string | null;
             /** Format: int64 */
             unread_group_count: number;
+        };
+        InstructionItem: {
+            body: string;
+            enabled: boolean;
+            /** Format: uuid */
+            id: string;
+            /** Format: int32 */
+            position: number;
+            /** Format: int64 */
+            revision: number;
+            scope: components["schemas"]["MemoryScope"];
+            title: string;
+            /** Format: date-time */
+            updated_at: string;
+        };
+        InstructionItemList: {
+            items: components["schemas"]["InstructionItem"][];
+            max_item_chars: number;
+            max_items: number;
+            max_total_chars: number;
+            rendered: string;
+            total_chars: number;
         };
         Instructions: {
             /** @description Up to 32,000 Unicode characters. */
@@ -5101,6 +5162,15 @@ export interface components {
         UpdateEventTrigger: components["schemas"]["EventTriggerFields"] & {
             /** Format: int64 */
             expected_revision: number;
+        };
+        UpdateInstructionItem: {
+            body?: string | null;
+            enabled?: boolean | null;
+            /** Format: int64 */
+            expected_revision: number;
+            /** Format: int32 */
+            position?: number | null;
+            title?: string | null;
         };
         /** @description Change a registration using its current revision. */
         UpdateOutboundWebhook: {
@@ -6397,7 +6467,7 @@ export interface operations {
             };
         };
     };
-    get_organization_instructions: {
+    list_organization_instructions: {
         parameters: {
             query?: never;
             header?: never;
@@ -6408,7 +6478,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Organization instructions */
+            /** @description Ordered Instruction items and rendered XML */
             200: {
                 headers: {
                     /** @description no-store */
@@ -6416,7 +6486,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Instructions"];
+                    "application/json": components["schemas"]["InstructionItemList"];
                 };
             };
             /** @description Authentication or action failed */
@@ -6430,7 +6500,7 @@ export interface operations {
             };
         };
     };
-    set_organization_instructions: {
+    create_organization_instruction: {
         parameters: {
             query?: never;
             header?: never;
@@ -6441,20 +6511,121 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["Instructions"];
+                "application/json": components["schemas"]["CreateInstructionItem"];
             };
         };
         responses: {
-            /** @description Organization instructions saved */
+            /** @description Instruction created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InstructionItem"];
+                };
+            };
+            /** @description Instruction namespace quota exceeded */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    delete_organization_instruction: {
+        parameters: {
+            query: {
+                expected_revision: number;
+            };
+            header?: never;
+            path: {
+                item: string;
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Instruction deleted */
             204: {
                 headers: {
-                    /** @description no-store */
-                    "Cache-Control"?: string;
                     [name: string]: unknown;
                 };
                 content?: never;
             };
-            /** @description Authentication or action failed */
+            /** @description Revision conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    update_organization_instruction: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                item: string;
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateInstructionItem"];
+            };
+        };
+        responses: {
+            /** @description Instruction updated */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InstructionItem"];
+                };
+            };
+            /** @description Revision conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+            /** @description Instruction namespace quota exceeded */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
             default: {
                 headers: {
                     [name: string]: unknown;
@@ -7243,7 +7414,7 @@ export interface operations {
             };
         };
     };
-    get_organization_personal_instructions: {
+    list_personal_instructions: {
         parameters: {
             query?: never;
             header?: never;
@@ -7254,7 +7425,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description The caller's Personal Instructions */
+            /** @description Ordered Instruction items and rendered XML */
             200: {
                 headers: {
                     /** @description no-store */
@@ -7262,7 +7433,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Instructions"];
+                    "application/json": components["schemas"]["InstructionItemList"];
                 };
             };
             /** @description Authentication or action failed */
@@ -7276,7 +7447,7 @@ export interface operations {
             };
         };
     };
-    set_organization_personal_instructions: {
+    create_personal_instruction: {
         parameters: {
             query?: never;
             header?: never;
@@ -7287,20 +7458,121 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["Instructions"];
+                "application/json": components["schemas"]["CreateInstructionItem"];
             };
         };
         responses: {
-            /** @description Personal Instructions saved */
+            /** @description Instruction created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InstructionItem"];
+                };
+            };
+            /** @description Instruction namespace quota exceeded */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    delete_personal_instruction: {
+        parameters: {
+            query: {
+                expected_revision: number;
+            };
+            header?: never;
+            path: {
+                item: string;
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Instruction deleted */
             204: {
                 headers: {
-                    /** @description no-store */
-                    "Cache-Control"?: string;
                     [name: string]: unknown;
                 };
                 content?: never;
             };
-            /** @description Authentication or action failed */
+            /** @description Revision conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    update_personal_instruction: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                item: string;
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateInstructionItem"];
+            };
+        };
+        responses: {
+            /** @description Instruction updated */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InstructionItem"];
+                };
+            };
+            /** @description Revision conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+            /** @description Instruction namespace quota exceeded */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
             default: {
                 headers: {
                     [name: string]: unknown;
@@ -11771,7 +12043,7 @@ export interface operations {
             };
         };
     };
-    get_workspace_instructions: {
+    list_workspace_instructions: {
         parameters: {
             query?: never;
             header?: never;
@@ -11783,7 +12055,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Workspace instructions */
+            /** @description Ordered Instruction items and rendered XML */
             200: {
                 headers: {
                     /** @description no-store */
@@ -11791,7 +12063,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Instructions"];
+                    "application/json": components["schemas"]["InstructionItemList"];
                 };
             };
             /** @description Authentication or action failed */
@@ -11805,7 +12077,7 @@ export interface operations {
             };
         };
     };
-    set_workspace_instructions: {
+    create_workspace_instruction: {
         parameters: {
             query?: never;
             header?: never;
@@ -11817,20 +12089,28 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["Instructions"];
+                "application/json": components["schemas"]["CreateInstructionItem"];
             };
         };
         responses: {
-            /** @description Workspace instructions saved */
-            204: {
+            /** @description Instruction created */
+            201: {
                 headers: {
-                    /** @description no-store */
-                    "Cache-Control"?: string;
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["InstructionItem"];
+                };
             };
-            /** @description Authentication or action failed */
+            /** @description Instruction namespace quota exceeded */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
             default: {
                 headers: {
                     [name: string]: unknown;
@@ -11841,11 +12121,14 @@ export interface operations {
             };
         };
     };
-    get_personal_instructions: {
+    delete_workspace_instruction: {
         parameters: {
-            query?: never;
+            query: {
+                expected_revision: number;
+            };
             header?: never;
             path: {
+                item: string;
                 org: string;
                 workspace: string;
             };
@@ -11853,18 +12136,22 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description The caller's Personal Instructions */
-            200: {
+            /** @description Instruction deleted */
+            204: {
                 headers: {
-                    /** @description no-store */
-                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Revision conflict */
+            409: {
+                headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Instructions"];
+                    "application/json": components["schemas"]["AuthFailure"];
                 };
             };
-            /** @description Authentication or action failed */
             default: {
                 headers: {
                     [name: string]: unknown;
@@ -11875,11 +12162,12 @@ export interface operations {
             };
         };
     };
-    set_personal_instructions: {
+    update_workspace_instruction: {
         parameters: {
             query?: never;
             header?: never;
             path: {
+                item: string;
                 org: string;
                 workspace: string;
             };
@@ -11887,20 +12175,37 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["Instructions"];
+                "application/json": components["schemas"]["UpdateInstructionItem"];
             };
         };
         responses: {
-            /** @description Personal Instructions saved */
-            204: {
+            /** @description Instruction updated */
+            200: {
                 headers: {
-                    /** @description no-store */
-                    "Cache-Control"?: string;
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["InstructionItem"];
+                };
             };
-            /** @description Authentication or action failed */
+            /** @description Revision conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+            /** @description Instruction namespace quota exceeded */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
             default: {
                 headers: {
                     [name: string]: unknown;

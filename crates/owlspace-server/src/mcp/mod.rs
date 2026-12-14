@@ -27,12 +27,13 @@ use rmcp::{
     ServerHandler,
     model::{
         CacheScope, CallToolRequestParams, CallToolResponse, CallToolResult, ClientJsonRpcMessage,
-        ClientRequest, DiscoverResult, ErrorData, GetPromptRequestParams, GetPromptResponse,
-        GetPromptResult, GetSkillRequestParams, GetSkillResult, Implementation, JsonRpcError,
-        ListPromptsResult, ListResourceTemplatesResult, ListResourcesResult, ListSkillsResult,
-        ListToolsResult, PaginatedRequestParams, ProgressNotificationParam, Prompt, PromptArgument,
-        PromptMessage, ProtocolVersion, ReadResourceRequestParams, ReadResourceResponse, Role,
-        ServerCapabilities, Tool,
+        ClientRequest, ContentBlock, DiscoverResult, ErrorData, GetPromptRequestParams,
+        GetPromptResponse, GetPromptResult, GetSkillRequestParams, GetSkillResult, Implementation,
+        JsonRpcError, JsonRpcResponse, JsonRpcVersion2_0, ListPromptsResult,
+        ListResourceTemplatesResult, ListResourcesResult, ListSkillsResult, ListToolsResult,
+        PaginatedRequestParams, ProgressNotificationParam, Prompt, PromptArgument, PromptMessage,
+        ProtocolVersion, ReadResourceRequestParams, ReadResourceResponse, Role, ServerCapabilities,
+        Tool,
     },
     service::{RequestContext, RoleServer},
     transport::streamable_http_server::{
@@ -343,6 +344,70 @@ fn attach_wake(response: &mut Response, wake: &Mutex<Option<OffsetDateTime>>) {
     }
 }
 
+#[derive(Clone, Copy)]
+struct ToolResponseBudget(usize);
+
+impl ToolResponseBudget {
+    fn for_request(context: &RequestContext<RoleServer>) -> Result<Self, ErrorData> {
+        let envelope = serde_json::to_vec(&JsonRpcResponse {
+            jsonrpc: JsonRpcVersion2_0,
+            id: context.id.clone(),
+            result: (),
+        })
+        .map_err(|_| read::internal())?
+        .len()
+            - "null".len();
+        let mut available = MAX_RESPONSE.saturating_sub(envelope);
+        if let Some(token) = context.meta.get_progress_token() {
+            let progress = serde_json::json!({
+                "jsonrpc": "2.0",
+                "method": "notifications/progress",
+                "params": ProgressNotificationParam::new(token, 1.0).with_total(1.0),
+            });
+            // A progress notification switches the HTTP body to SSE. Reserve framing
+            // for both events; all variable-length data (including the token) is counted.
+            let progress_bytes = serde_json::to_vec(&progress)
+                .map_err(|_| read::internal())?
+                .len();
+            available = available.saturating_sub(progress_bytes + 128);
+        }
+        Ok(Self(available))
+    }
+
+    fn fit(self, mut result: CallToolResult) -> Result<CallToolResult, ErrorData> {
+        if self.fits(&result)? {
+            return Ok(result);
+        }
+        if result.structured_content.is_some() {
+            let summary = if result.is_error == Some(true) {
+                "Tool error; see structuredContent."
+            } else {
+                "Tool result; see structuredContent."
+            };
+            compact_tool_result(&mut result, summary);
+            if self.fits(&result)? {
+                return Ok(result);
+            }
+        }
+        Err(ErrorData::internal_error(
+            "MCP tool result exceeds the response byte limit",
+            Some(serde_json::json!({"code": "response_too_large"})),
+        ))
+    }
+
+    fn fits(self, result: &CallToolResult) -> Result<bool, ErrorData> {
+        Ok(serde_json::to_vec(result)
+            .map_err(|_| read::internal())?
+            .len()
+            <= self.0)
+    }
+}
+
+fn compact_tool_result(result: &mut CallToolResult, summary: &'static str) {
+    // Keep the full structured payload and isError; only replace the duplicate JSON text.
+    result.content = vec![ContentBlock::text(summary)];
+}
+
 fn bound_response(response: Response, permit: OwnedSemaphorePermit) -> Response {
     let (mut parts, mut body) = response.into_parts();
     if body
@@ -506,8 +571,12 @@ impl ServerHandler for Server {
                 .map(Into::into);
         }
         if context::action(&request.name).is_some() {
+            let budget = ToolResponseBudget::for_request(&context)?;
             return self
-                .run(&context, Box::pin(self.call_context(caller, request)))
+                .run(
+                    &context,
+                    Box::pin(self.call_context(caller, request, budget)),
+                )
                 .await
                 .or_else(write_domain_error)
                 .map(Into::into);

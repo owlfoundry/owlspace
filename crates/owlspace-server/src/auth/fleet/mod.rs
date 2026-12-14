@@ -9,6 +9,7 @@ mod cloud_webhook;
 mod context;
 mod enrollment;
 pub(super) mod http;
+mod instructions;
 mod memory;
 mod projects;
 mod runtime;

@@ -35,6 +35,8 @@ The [upgrade contract](cli/installation-and-upgrades.md#self-upgrade-and-migrati
 
 Use the [runtime adapter contract](cli/runtime-adapters.md#protocol-tiers-and-evidence) for managed subprocess, app-server, ACP, PTY, and custom `exec` drivers. Both Machine kinds use the same [renewable execution lease](05-event-bus-wakeup-and-loop-guard.md#delivery); execution may continue as long as the executor keeps the claim current. [Local recovery](cli/delivery-and-recovery.md) owns the daemon receipt ledger and runtime reconciliation.
 
+For a local daemon, Core's [delivery input response](09-http-ws-cli-and-mcp-contracts.md#delivery-input) is the server's observation boundary. Any later adapter-specific formatting or budgeting on the Machine leaves those observations unchanged.
+
 ## Native thread bindings
 
 Each executor owns its bindings and durable receipt ledger. Within its Machine and Organization it binds `(workspace_id, scope_id, agent_id)` to the selected adapter, exact native thread, and resolved project directory. `scope_id` is a typed Card or Channel ID. For Channels and DMs the full binding key is `(workspace_id, channel_id, agent_id, thread_epoch)`. Resume only a matching binding. Rebuild from currently authorized input when the binding is missing or unusable, state is lost, or the adapter, configured runtime identity, or project changes. Harness-native compaction preserves continuity within a thread. Advancing the Channel's epoch starts a fresh native thread without deleting the timeline.
@@ -45,7 +47,7 @@ Changing the Card's workflow category alone does not require a new thread.
 
 Verify stop before replaying uncertain input, reusing an unresolved session, or replacing an invocation under the same claim. A new work claim can use a fresh thread when the old one remains unresolved; the old claim is fenced by Core. Reconnect and Card reopen do not transfer the binding or renew a claim. A stateless executor assembles bounded current input for every invocation.
 
-**Input.** First wake and rebuild supply a bounded Card summary, goal, gate and dependency state, and triggering reference. Incremental turns and live steers supply only the trigger delta and `{category, revision}`. Pull full comments, activity, instructions, and Space Files on demand through MCP or CLI. `revision` fences writes. Deduplicate by delivery ID, not by Card revision or a replay watermark.
+**Input.** First wake and rebuild supply a bounded Card summary, goal, gate and dependency state, and triggering reference. Incremental turns and live steers supply only the trigger delta and `{category, revision}`. Pass the Core-rendered [delivery Instructions XML](09-http-ws-cli-and-mcp-contracts.md#delivery-input) to the runtime as one string when present. Pull full comments, activity, instructions, and Space Files on demand through MCP or CLI. Card `revision` fences Card writes. Deduplicate by delivery ID, not by Card revision or a replay watermark.
 
 **Active work.** Resolve each claimed attention delivery against the matching bound thread and the current work claim. The executor coordinates handoffs per work fence so only one invocation owns it. If handoffs race, recheck the current invocation before steering or replacing it; do not wait for the work turn to finish. Check the attention lease before offering or first injecting its input.
 
@@ -109,6 +111,8 @@ All bindings select `remote_agent_id` and have an `auto_approve` boolean (defaul
 ### Durable delivery and reconciliation
 
 The managed executor's `deliver()` persists a delivery intent and records transport acceptance through `receipt()`. It performs no remote HTTP. A `DueJobHook` claims and drives the durable intent: submit, reconcile provider observations, handle approvals, renew the Core heartbeat lease, and settle the fenced delivery. Heartbeat leases bound time without renewal; OwlSpace imposes no fixed total run duration. A provider receipt or generic idle state is not completion. Reconcile the specific submitted turn, entry, or run to a confirmed outcome, and resolve uncertain submissions before retrying them.
+
+The Cloud runtime fits the turn before preparing provider input. It records context observations only for retained Instructions, Memory prefixes, and Memory index entries, in the same transaction as the fenced input for submission.
 
 Provider HTTP runs outside Core transactions. Reconcile using durable provider identifiers and recheck the attempt, lease, and binding fences before committing results or offering new input. Core records `stop_requested_at` atomically with cancellation, reassignment, revocation, or epoch reset that supersedes a live managed invocation. The due job drives the provider stop operation and reconciles its outcome; cancellation cannot undo remote effects. Polling via `observe` is the reliable baseline. [Verified webhooks](09-http-ws-cli-and-mcp-contracts.md#cloud-agent-webhook-ingress) wake immediate reconciliation without acting as completion authority.
 

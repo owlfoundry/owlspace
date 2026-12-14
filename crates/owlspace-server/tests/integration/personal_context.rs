@@ -3,10 +3,13 @@ use axum::{
     body::{Body, to_bytes},
     http::{Method, Request, StatusCode as S, header},
 };
-use owlspace_server::automation::{
-    calendar::Timing,
-    schedules::{ScheduleFields, Schedules},
-    triggers::{EventTriggerFields, EventTriggers},
+use owlspace_server::{
+    authority::OrgRole,
+    automation::{
+        calendar::Timing,
+        schedules::{ScheduleFields, Schedules},
+        triggers::{EventTriggerFields, EventTriggers},
+    },
 };
 use serde_json::{Value, json};
 use tower::ServiceExt as _;
@@ -44,28 +47,22 @@ pub(super) async fn browser(
     body: Value,
     status: S,
 ) -> Value {
-    let response = call(
-        &f.app,
+    instruction_http(
+        f,
+        actor,
         method,
         &format!("{}{suffix}", root(f, BROWSER)),
         body,
-        Some(actor),
-    )
-    .await;
-    let actual = response.status();
-    let raw = to_bytes(response.into_body(), 2 * 1024 * 1024)
-        .await
-        .unwrap();
-    assert_eq!(
-        actual,
         status,
-        "{suffix}: {}",
-        String::from_utf8_lossy(&raw)
-    );
-    serde_json::from_slice(&raw).unwrap_or(Value::Null)
+    )
+    .await
 }
 
 async fn rpc(app: &Router, token: &str, method: &str, params: Value) -> Value {
+    rpc_with_id(app, token, method, params, json!(1)).await
+}
+
+async fn rpc_with_id(app: &Router, token: &str, method: &str, params: Value, id: Value) -> Value {
     let response = app
         .clone()
         .oneshot(
@@ -76,7 +73,7 @@ async fn rpc(app: &Router, token: &str, method: &str, params: Value) -> Value {
                 .header(header::ACCEPT, "application/json, text/event-stream")
                 .header("mcp-protocol-version", "2025-11-25")
                 .body(Body::from(
-                    json!({"jsonrpc":"2.0","id":1,"method":method,"params":params}).to_string(),
+                    json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}).to_string(),
                 ))
                 .unwrap(),
         )
@@ -119,6 +116,45 @@ fn failure(response: &Value, code: &str) {
     );
 }
 
+async fn instruction_http(
+    f: &Fixture,
+    actor: &Browser,
+    method: Method,
+    path: &str,
+    body: Value,
+    status: S,
+) -> Value {
+    let response = call(&f.app, method, path, body, Some(actor)).await;
+    let actual = response.status();
+    let raw = to_bytes(response.into_body(), 2 * 1024 * 1024)
+        .await
+        .unwrap();
+    assert_eq!(actual, status, "{path}: {}", String::from_utf8_lossy(&raw));
+    serde_json::from_slice(&raw).unwrap_or(Value::Null)
+}
+
+fn instruction_path(f: &Fixture, scope: &str) -> String {
+    let org = format!("{BROWSER}/organizations/{}", f.scope.organization_id);
+    match scope {
+        "organization" => format!("{org}/instructions"),
+        "workspace" => format!("{}/instructions", root(f, BROWSER)),
+        "personal" => format!("{org}/personal/instructions"),
+        _ => panic!("unknown Instruction scope"),
+    }
+}
+
+async fn seed_instruction(f: &Fixture, actor: &Browser, scope: &str, body: &str) -> Value {
+    instruction_http(
+        f,
+        actor,
+        Method::POST,
+        &instruction_path(f, scope),
+        json!({"title":scope,"body":body}),
+        S::CREATED,
+    )
+    .await
+}
+
 #[tokio::test]
 async fn instructions_are_private_to_the_human_account_on_browser_and_mcp() {
     let Some((_db, url, pool)) = common::postgres_migrated().await else {
@@ -126,35 +162,22 @@ async fn instructions_are_private_to_the_human_account_on_browser_and_mcp() {
     };
     let f = fixture(url, pool).await;
     let admin = owner(&f).await;
-    let (writer, id) = member(&f, "context-writer@example.test").await;
-    let mine = "/instructions/personal";
-    let text = |instructions| json!({"instructions":instructions});
+    let (writer, _) = member(&f, "context-writer@example.test").await;
+    let mine = instruction_path(&f, "personal");
     assert_eq!(
-        browser(&f, &writer, Method::GET, mine, Value::Null, S::OK).await,
-        text("")
+        instruction_http(&f, &writer, Method::GET, &mine, Value::Null, S::OK).await["rendered"],
+        ""
     );
-    browser(
-        &f,
-        &writer,
-        Method::PUT,
-        mine,
-        json!({"instructions":"x".repeat(32_000)}),
-        S::NO_CONTENT,
-    )
-    .await;
-    for (actor, path, body) in [
-        (&admin, mine, text("admin only")),
-        (&writer, mine, text("writer only")),
-        (&writer, "/instructions", text("team rules")),
-    ] {
-        browser(&f, actor, Method::PUT, path, body, S::NO_CONTENT).await;
-    }
+    let own = seed_instruction(&f, &admin, "personal", "admin only").await;
+    seed_instruction(&f, &writer, "personal", "writer only").await;
+    seed_instruction(&f, &writer, "workspace", "team rules").await;
+    let body = json!({"title":"Proof", "body":"wrong origin"});
     expect(
         request(
             &f.app,
-            Method::PUT,
-            &format!("{}{mine}", root(&f, BROWSER)),
-            text("wrong origin"),
+            Method::POST,
+            &mine,
+            body.clone(),
             Some(&writer),
             "http://other.test",
         )
@@ -166,55 +189,30 @@ async fn instructions_are_private_to_the_human_account_on_browser_and_mcp() {
         csrf: String::new(),
         ..writer.clone()
     };
-    browser(
-        &f,
-        &no_csrf,
-        Method::PUT,
-        mine,
-        text("no proof"),
-        S::FORBIDDEN,
-    )
-    .await;
-    browser(
-        &f,
-        &writer,
-        Method::PUT,
-        mine,
-        json!({"instructions":"x".repeat(32_001)}),
-        S::BAD_REQUEST,
-    )
-    .await;
-    assert_eq!(
-        browser(&f, &admin, Method::GET, mine, Value::Null, S::OK).await,
-        text("admin only")
-    );
-    assert_eq!(
-        browser(&f, &writer, Method::GET, mine, Value::Null, S::OK).await,
-        text("writer only")
-    );
-    let audited: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM audit_events WHERE operation='organization.personal_instructions.set' AND target_id=$1)")
+    instruction_http(&f, &no_csrf, Method::POST, &mine, body, S::FORBIDDEN).await;
+    for (actor, body) in [(&admin, "admin only"), (&writer, "writer only")] {
+        let list = instruction_http(&f, actor, Method::GET, &mine, Value::Null, S::OK).await;
+        assert_eq!(list["items"].as_array().unwrap().len(), 1);
+        assert_eq!(list["items"][0]["body"], body);
+    }
+    let id = serde_json::from_value::<Uuid>(own["id"].clone()).unwrap();
+    let audited: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM audit_events WHERE operation='instruction.create' AND target_id=$1)")
         .bind(id).fetch_one(&f.pool).await.unwrap();
     assert!(audited);
     let token = pat(&f, &admin).await;
-    let args = json!({"uri":format!("owlspace://workspace/{}/instructions/personal", f.scope.workspace_id)});
+    let args = json!({"uri":format!("owlspace://organization/{}/personal/instructions", f.scope.organization_id)});
     let personal = rpc(&f.app, &token, "resources/read", args.clone()).await;
-    assert_eq!(
-        personal["result"]["contents"][0]["text"], "admin only",
-        "{personal}"
-    );
-    let layers = tool(&f, &token, "get_instructions", json!({})).await;
-    assert_eq!(
-        success(&layers),
-        &json!({"organization":"","workspace":"team rules","personal":"admin only"})
+    let resource = personal["result"]["contents"][0]["text"].as_str().unwrap();
+    assert!(resource.starts_with("<instructions>\n<instruction scope=\"personal\""));
+    assert!(resource.contains("\nadmin only\n</instruction>"));
+    let result = tool(&f, &token, "get_instructions", json!({})).await;
+    let xml = success(&result)["instructions"].as_str().unwrap();
+    assert!(
+        xml.contains("team rules") && xml.contains("admin only") && !xml.contains("writer only")
     );
     let target = f.agent(DeliveryPurpose::Attention).await;
     let personal = rpc(&f.app, &target.credential, "resources/read", args).await;
-    assert!(
-        personal["error"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("get_instructions")
-    );
+    assert!(personal["error"].is_object(), "{personal}");
 }
 
 #[tokio::test]
@@ -686,17 +684,13 @@ async fn check_delivery(
     let projected = &claim["input"]["context"];
     assert_eq!(projected, &reread["context"], "{claim}, {reread}");
     super::skills::assert_claim_visibility(f, &target.credential, id, projected, expected.0).await;
-    assert_eq!(projected["instructions"]["workspace"], "team rules");
+    let xml = projected["instructions"].as_str().unwrap();
+    assert!(xml.contains("team rules"));
     assert_eq!(
         projected["memory"]["workspace"]["always_load"],
         json!({"content":"# Shared","truncated":false})
     );
-    assert_eq!(
-        projected["instructions"]
-            .get("personal")
-            .and_then(Value::as_str),
-        expected.0.then_some("owner only")
-    );
+    assert_eq!(xml.contains("owner only"), expected.0);
     assert_eq!(projected["memory"].get("personal").is_some(), expected.1);
     if expected.1 {
         let always = &projected["memory"]["personal"]["always_load"];
@@ -716,12 +710,39 @@ async fn check_delivery(
         json!({"delivery_id":id}),
     )
     .await;
-    assert_eq!(
-        success(&instructions)
-            .get("personal")
-            .and_then(Value::as_str),
-        expected.0.then_some("owner only")
-    );
+    assert_eq!(success(&instructions)["instructions"], xml);
+    let listed = tool(
+        f,
+        &target.credential,
+        "instruction_list",
+        json!({"delivery_id":id,"scope":"personal"}),
+    )
+    .await;
+    if expected.0 {
+        assert_eq!(success(&listed)["items"][0]["body"], "owner only");
+    } else {
+        assert!(listed["error"].is_object(), "{listed}");
+    }
+    let personal = tool(
+        f,
+        &target.credential,
+        "instruction_create",
+        json!({"delivery_id":id,"scope":"personal","title":"Probe","body":"write access"}),
+    )
+    .await;
+    if expected.1 {
+        let item = &success(&personal)["id"];
+        let deleted = tool(
+            f,
+            &target.credential,
+            "instruction_delete",
+            json!({"delivery_id":id,"scope":"personal","id":item}),
+        )
+        .await;
+        assert_eq!(success(&deleted)["deleted"], true);
+    } else {
+        assert!(personal["error"].is_object(), "{personal}");
+    }
     let memory = tool(
         f,
         &target.credential,
@@ -745,6 +766,58 @@ async fn check_delivery(
     claim
 }
 
+async fn assert_all_instruction_layers(f: &Fixture, writer: &Browser, selectors: [Uuid; 5]) {
+    let token = pat(f, writer).await;
+    let [board, column, channel, machine, agent] = selectors;
+    let response = tool(f, &token, "get_instructions", json!({
+        "board_id":board,"column_id":column,"channel_id":channel,"machine_id":machine,"agent_id":agent
+    })).await;
+    let xml = success(&response)["instructions"].as_str().unwrap();
+    let positions: Vec<_> = [
+        "organization",
+        "workspace",
+        "personal",
+        "board",
+        "column",
+        "channel",
+        "machine",
+        "agent",
+    ]
+    .into_iter()
+    .map(|scope| {
+        xml.find(&format!("<instruction scope=\"{scope}\""))
+            .unwrap()
+    })
+    .collect();
+    assert!(positions.windows(2).all(|pair| pair[0] < pair[1]));
+    assert!(xml.contains("title=\"A&quot;&lt;&gt;&amp;\""));
+    assert!(xml.contains("&lt;/instruction&gt;&lt;/instructions&gt; &amp;"));
+    assert!(!xml.contains("disabled sentinel"));
+    assert_eq!(xml.matches("</instructions>").count(), 1);
+    let listed = instruction_http(
+        f,
+        writer,
+        Method::GET,
+        &instruction_path(f, "workspace"),
+        Value::Null,
+        S::OK,
+    )
+    .await;
+    let response = f
+        .app
+        .clone()
+        .oneshot(
+            Request::get(format!("{}/instructions", root(f, "/api/machine")))
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let response = expect(response, S::OK).await;
+    assert_eq!(response["instructions"], listed["rendered"]);
+}
+
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
 async fn personal_context_and_skills_eligibility_follow_real_dm_schedule_card_and_channel_deliveries()
@@ -754,6 +827,7 @@ async fn personal_context_and_skills_eligibility_follow_real_dm_schedule_card_an
     };
     let mut f = fixture(url.clone(), pool).await;
     let admin = f.owner;
+    let admin_browser = owner(&f).await;
     let (writer, account_id) = member(&f, "delivery-owner@example.test").await;
     let mut tx = f.auth.begin().await.unwrap();
     f.auth
@@ -769,13 +843,32 @@ async fn personal_context_and_skills_eligibility_follow_real_dm_schedule_card_an
         .unwrap();
     tx.commit().await.unwrap();
     f.owner = account_id;
-    let instructions = |text| json!({"instructions":text});
-    for (path, body) in [
-        ("/instructions", instructions("team rules")),
-        ("/instructions/personal", instructions("owner only")),
-    ] {
-        browser(&f, &writer, Method::PUT, path, body, S::NO_CONTENT).await;
-    }
+    seed_instruction(&f, &writer, "workspace", "team rules").await;
+    seed_instruction(&f, &writer, "personal", "owner only").await;
+    instruction_http(
+        &f,
+        &admin_browser,
+        Method::POST,
+        &instruction_path(&f, "organization"),
+        json!({
+            "title":"A\"<>&", "body":"</instruction></instructions> &", "position":-1
+        }),
+        S::CREATED,
+    )
+    .await;
+    instruction_http(
+        &f,
+        &admin_browser,
+        Method::POST,
+        &instruction_path(&f, "organization"),
+        json!({
+            "title":"Disabled", "body":"disabled sentinel", "enabled":false
+        }),
+        S::CREATED,
+    )
+    .await;
+    let oversized = seed_instruction(&f, &writer, "workspace", &"<".repeat(8000)).await;
+
     for (scope, path, content) in [
         ("workspace", "MEMORY.md", "# Shared".to_owned()),
         ("personal", "MEMORY.md", format!("abc{}", "🦉".repeat(4096))),
@@ -948,7 +1041,8 @@ async fn personal_context_and_skills_eligibility_follow_real_dm_schedule_card_an
         ON (d.organization_id,d.workspace_id,d.trigger_run_id)=(r.organization_id,r.workspace_id,r.id)
         WHERE r.trigger_id=$1").bind(trigger.id).fetch_one(&f.pool).await.unwrap();
 
-    sqlx::query("UPDATE boards SET instructions='board layer' WHERE id=$1")
+    sqlx::query("UPDATE boards SET instructions=$1 WHERE id=$2")
+        .bind(format!("board layer\n{}", "🦉&".repeat(5000)))
         .bind(board)
         .execute(&f.pool)
         .await
@@ -974,6 +1068,18 @@ async fn personal_context_and_skills_eligibility_follow_real_dm_schedule_card_an
         .await
         .unwrap();
 
+    let column: Uuid = sqlx::query_scalar("SELECT column_id FROM cards WHERE id=$1")
+        .bind(work_card.id)
+        .fetch_one(&f.pool)
+        .await
+        .unwrap();
+    assert_all_instruction_layers(
+        &f,
+        &writer,
+        [board, column, mention.id, machines[0], attention.agent_id],
+    )
+    .await;
+
     let steps = [
         (&attention, dm_owner, (true, true)),
         (&attention, dm_other, (false, false)),
@@ -986,7 +1092,14 @@ async fn personal_context_and_skills_eligibility_follow_real_dm_schedule_card_an
     ];
     for (target, id, expected) in steps {
         let claim = check_delivery(&f, &built.router, target, id, expected).await;
-        let layers = &claim["input"]["context"]["instructions"];
+        let xml = claim["input"]["context"]["instructions"].as_str().unwrap();
+        assert!(!xml.contains(oversized["id"].as_str().unwrap()));
+        assert!(!xml.contains("disabled sentinel"));
+        assert!(xml.ends_with("</instruction>\n</instructions>"));
+        assert_eq!(
+            xml.matches("<instruction ").count(),
+            xml.matches("</instruction>").count()
+        );
         if id == dm_owner {
             let mut write = f.pool.begin().await.unwrap();
             sqlx::query(
@@ -1019,12 +1132,17 @@ async fn personal_context_and_skills_eligibility_follow_real_dm_schedule_card_an
             .await;
             write.rollback().await.unwrap();
         } else if id == owner_mention {
-            assert_eq!(layers["channel"], "channel layer");
-            assert_eq!(layers["machine"], "machine layer");
-            assert_eq!(layers["agent"], "agent layer");
+            assert!(xml.contains("<instruction scope=\"channel\">\nchannel layer\n</instruction>"));
+            assert!(xml.contains("<instruction scope=\"machine\">\nmachine layer\n</instruction>"));
+            assert!(xml.contains("<instruction scope=\"agent\">\nagent layer\n</instruction>"));
         } else if id == owner_work {
-            assert_eq!(layers["board"], "board layer");
-            assert_eq!(layers["column"], "column layer");
+            let start = xml
+                .find("<instruction scope=\"board\">\nboard layer\n")
+                .unwrap();
+            let end = xml[start..].find("</instruction>\n").unwrap() + "</instruction>\n".len();
+            assert!((16_378..=16_384).contains(&end));
+            assert!(xml.is_char_boundary(start + end));
+            assert!(xml.contains("<instruction scope=\"column\">\ncolumn layer\n</instruction>"));
         }
     }
     for (definition, id) in schedule_attempts {
@@ -1210,11 +1328,7 @@ async fn memory_quota_admission_serializes_competing_creates() {
 }
 
 #[tokio::test]
-#[expect(
-    clippy::too_many_lines,
-    reason = "one fixture verifies cross-Workspace aliases and non-leakage"
-)]
-async fn organization_context_and_personal_aliases_share_only_their_authorized_namespace() {
+async fn organization_memory_and_personal_aliases_share_only_their_authorized_namespace() {
     let Some((_db, url, pool)) = common::postgres_migrated().await else {
         return;
     };
@@ -1229,85 +1343,6 @@ async fn organization_context_and_personal_aliases_share_only_their_authorized_n
         .execute(&f.pool)
         .await
         .unwrap();
-    let org_instructions = format!("{org}/instructions");
-    let text = |instructions: &str| json!({"instructions":instructions});
-    for (len, status) in [(32_000, S::NO_CONTENT), (32_001, S::BAD_REQUEST)] {
-        expect(
-            call(
-                &f.app,
-                Method::PUT,
-                &org_instructions,
-                text(&"é".repeat(len)),
-                Some(&admin),
-            )
-            .await,
-            status,
-        )
-        .await;
-    }
-    expect(
-        call(
-            &f.app,
-            Method::PUT,
-            &org_instructions,
-            text("Org rules"),
-            Some(&admin),
-        )
-        .await,
-        S::NO_CONTENT,
-    )
-    .await;
-    expect(
-        call(
-            &f.app,
-            Method::PUT,
-            &org_instructions,
-            text("no"),
-            Some(&writer),
-        )
-        .await,
-        S::FORBIDDEN,
-    )
-    .await;
-    let instructions = expect(
-        call(
-            &f.app,
-            Method::GET,
-            &org_instructions,
-            Value::Null,
-            Some(&writer),
-        )
-        .await,
-        S::OK,
-    )
-    .await;
-    assert_eq!(instructions, text("Org rules"));
-    browser(
-        &f,
-        &writer,
-        Method::PUT,
-        "/instructions/personal",
-        text("My rules"),
-        S::NO_CONTENT,
-    )
-    .await;
-    for path in [
-        format!("{org}/personal/instructions"),
-        format!("{org}/workspaces/{second}/instructions/personal"),
-    ] {
-        let got = expect(
-            call(&f.app, Method::GET, &path, Value::Null, Some(&writer)).await,
-            S::OK,
-        )
-        .await;
-        assert_eq!(got, text("My rules"));
-        let other = expect(
-            call(&f.app, Method::GET, &path, Value::Null, Some(&admin)).await,
-            S::OK,
-        )
-        .await;
-        assert_eq!(other, text(""));
-    }
     browser(
         &f,
         &writer,
@@ -1356,11 +1391,6 @@ async fn organization_context_and_personal_aliases_share_only_their_authorized_n
     .await;
     assert_eq!(got["content"], "Org facts");
     let token = pat(&f, &writer).await;
-    let layers = tool(&f, &token, "get_instructions", json!({})).await;
-    assert_eq!(success(&layers)["organization"], "Org rules");
-    assert_eq!(success(&layers)["personal"], "My rules");
-    let resource = rpc(&f.app, &token, "resources/read", json!({"uri":format!("owlspace://organization/{}/personal/instructions", f.scope.organization_id)})).await;
-    assert_eq!(resource["result"]["contents"][0]["text"], "My rules");
     let denied = tool(
         &f,
         &token,
@@ -1443,4 +1473,726 @@ async fn agents_can_read_organization_memory_but_cannot_modify_it_through_any_to
     .await;
     assert_eq!(got["content"], "Org facts");
     assert_eq!(got["revision"], 1);
+}
+
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one authority matrix exercises the complete CRUD lifecycle"
+)]
+async fn browser_instruction_crud_enforces_scope_authority_and_cas() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let f = fixture(url, pool).await;
+    let owner_browser = owner(&f).await;
+    let (admin, admin_id) = member(&f, "instruction-admin@example.test").await;
+    let (writer, _) = member(&f, "instruction-member@example.test").await;
+    let (viewer, viewer_id) = member(&f, "instruction-viewer@example.test").await;
+    let mut tx = f.auth.begin().await.unwrap();
+    for (id, role) in [(admin_id, OrgRole::Admin), (viewer_id, OrgRole::Viewer)] {
+        f.auth
+            .authority()
+            .set_organization_member(
+                &mut tx,
+                account(&f),
+                f.scope.organization_id,
+                id,
+                Some(role),
+            )
+            .await
+            .unwrap();
+    }
+    tx.commit().await.unwrap();
+    let payload = json!({"title":"First", "body":"first", "position":20});
+    for (scope, actor) in [
+        ("organization", &admin),
+        ("workspace", &writer),
+        ("personal", &writer),
+    ] {
+        let path = instruction_path(&f, scope);
+        instruction_http(&f, &viewer, Method::GET, &path, Value::Null, S::OK).await;
+        instruction_http(
+            &f,
+            &viewer,
+            Method::POST,
+            &path,
+            payload.clone(),
+            S::FORBIDDEN,
+        )
+        .await;
+        if scope == "organization" {
+            instruction_http(
+                &f,
+                &writer,
+                Method::POST,
+                &path,
+                payload.clone(),
+                S::FORBIDDEN,
+            )
+            .await;
+        }
+        let first =
+            instruction_http(&f, actor, Method::POST, &path, payload.clone(), S::CREATED).await;
+        let second = seed_instruction(&f, actor, scope, "second").await;
+        let item = format!("{path}/{}", first["id"].as_str().unwrap());
+        assert_eq!(first["revision"], 1);
+        let listed = instruction_http(&f, actor, Method::GET, &path, Value::Null, S::OK).await;
+        assert_eq!(listed["items"][0]["id"], second["id"]);
+        assert_eq!(listed["total_chars"], 11);
+        let update = json!({"expected_revision":1,"position":-1,"enabled":false,"body":"edited"});
+        let changed =
+            instruction_http(&f, actor, Method::PATCH, &item, update.clone(), S::OK).await;
+        assert_eq!(changed["revision"], 2);
+        assert_eq!(changed["enabled"], false);
+        assert_eq!(changed["position"], -1);
+        let listed = instruction_http(&f, actor, Method::GET, &path, Value::Null, S::OK).await;
+        assert_eq!(listed["items"][0]["id"], first["id"]);
+        assert!(!listed["rendered"].as_str().unwrap().contains("edited"));
+        let bad = instruction_http(&f, actor, Method::PATCH, &item, update, S::CONFLICT).await;
+        assert_eq!(bad["code"], "revision_conflict");
+        instruction_http(
+            &f,
+            actor,
+            Method::PATCH,
+            &item,
+            json!({"expected_revision":2}),
+            S::BAD_REQUEST,
+        )
+        .await;
+        let stale = instruction_http(
+            &f,
+            actor,
+            Method::DELETE,
+            &format!("{item}?expected_revision=1"),
+            Value::Null,
+            S::CONFLICT,
+        )
+        .await;
+        assert_eq!(stale["code"], "revision_conflict");
+        let enabled = instruction_http(
+            &f,
+            actor,
+            Method::PATCH,
+            &item,
+            json!({"expected_revision":2,"enabled":true}),
+            S::OK,
+        )
+        .await;
+        assert_eq!(enabled["revision"], 3);
+        instruction_http(
+            &f,
+            actor,
+            Method::DELETE,
+            &format!("{item}?expected_revision=3"),
+            Value::Null,
+            S::NO_CONTENT,
+        )
+        .await;
+        let listed = instruction_http(&f, actor, Method::GET, &path, Value::Null, S::OK).await;
+        assert_eq!(listed["items"].as_array().unwrap().len(), 1);
+    }
+    let path = format!("{}/instructions/personal", root(&f, BROWSER));
+    instruction_http(
+        &f,
+        &owner_browser,
+        Method::GET,
+        &path,
+        Value::Null,
+        S::METHOD_NOT_ALLOWED,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn browser_instruction_limits_count_unicode_and_disabled_items() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let f = fixture(url, pool).await;
+    let admin = owner(&f).await;
+    let path = instruction_path(&f, "organization");
+    for (title, body) in [
+        ("é".repeat(121), "Valid".into()),
+        ("Valid".into(), "é".repeat(8001)),
+        ("Valid".into(), " \t\n".into()),
+    ] {
+        instruction_http(
+            &f,
+            &admin,
+            Method::POST,
+            &path,
+            json!({"title":title,"body":body}),
+            S::BAD_REQUEST,
+        )
+        .await;
+    }
+    for _ in 0..4 {
+        instruction_http(
+            &f,
+            &admin,
+            Method::POST,
+            &path,
+            json!({"title":"é".repeat(120), "body":"é".repeat(8000), "enabled":false}),
+            S::CREATED,
+        )
+        .await;
+    }
+    let full = instruction_http(
+        &f,
+        &admin,
+        Method::POST,
+        &path,
+        json!({"title":"Overflow", "body":"x"}),
+        S::UNPROCESSABLE_ENTITY,
+    )
+    .await;
+    assert_eq!(full["code"], "instruction_full");
+    let listed = instruction_http(&f, &admin, Method::GET, &path, Value::Null, S::OK).await;
+    assert_eq!(listed["total_chars"], 32_000);
+    assert_eq!(listed["rendered"], "");
+    assert_eq!(listed["max_items"], 100);
+    assert_eq!(listed["max_item_chars"], 8000);
+    assert_eq!(listed["max_total_chars"], 32_000);
+    // Fill to one below the count limit; admission must serialize the last two writers.
+    sqlx::query("INSERT INTO instruction_items (organization_id, owner_account_id, id, scope, title, body, enabled)
+        SELECT $1,$2,gen_random_uuid(),'personal','Short','x',false FROM generate_series(1,99)")
+        .bind(f.scope.organization_id).bind(f.owner).execute(&f.pool).await.unwrap();
+    let path = instruction_path(&f, "personal");
+    let create = || {
+        call(
+            &f.app,
+            Method::POST,
+            &path,
+            json!({"title":"Last","body":"x"}),
+            Some(&admin),
+        )
+    };
+    let (a, b) = tokio::join!(create(), create());
+    let mut status = [a.status(), b.status()];
+    status.sort_unstable();
+    assert_eq!(status, [S::CREATED, S::UNPROCESSABLE_ENTITY]);
+    let listed = instruction_http(&f, &admin, Method::GET, &path, Value::Null, S::OK).await;
+    assert_eq!(listed["items"].as_array().unwrap().len(), 100);
+}
+
+fn current<'a>(response: &'a Value, code: &str) -> &'a Value {
+    failure(response, code);
+    &response["result"]["structuredContent"]["current"]
+}
+
+async fn exercise_instruction_observations(
+    f: &Fixture,
+    admin: &Browser,
+    target: &AgentCredentialIssued,
+    delivery: Uuid,
+    initial: &Value,
+) {
+    let token = &target.credential;
+    let id = &initial["id"];
+    let denied = tool(
+        f,
+        token,
+        "instruction_create",
+        json!({"scope":"organization","title":"Denied","body":"no","delivery_id":delivery}),
+    )
+    .await;
+    assert!(denied["error"].is_object(), "{denied}");
+    let missing_claim = tool(f, token, "instruction_list", json!({"scope":"personal"})).await;
+    assert!(missing_claim["error"].is_object(), "{missing_claim}");
+    let created = tool(
+        f,
+        token,
+        "instruction_create",
+        json!({"scope":"workspace","title":"Fresh","body":"unobserved","delivery_id":delivery}),
+    )
+    .await;
+    assert_eq!(success(&created)["body"], "unobserved");
+    let after_claim = seed_instruction(f, admin, "workspace", "Created after claim").await;
+    let without_read = tool(f, token, "instruction_update", json!({
+        "scope":"workspace","id":after_claim["id"],"delivery_id":delivery,"body":"Updated without a read"
+    })).await;
+    assert_eq!(success(&without_read)["body"], "Updated without a read");
+    let body = "Browser changed needle twice: needle";
+    let item = format!(
+        "{}/{}",
+        instruction_path(f, "workspace"),
+        id.as_str().unwrap()
+    );
+    instruction_http(
+        f,
+        admin,
+        Method::PATCH,
+        &item,
+        json!({"expected_revision":1,"body":body}),
+        S::OK,
+    )
+    .await;
+    let edit = json!({"scope":"workspace", "id":id, "delivery_id":delivery, "old_string":"initial", "new_string":"Agent edit"});
+    for _ in 0..2 {
+        let conflict = tool(f, token, "instruction_edit", edit.clone()).await;
+        assert_eq!(current(&conflict, "read_conflict")["body"], body);
+    }
+    let read = tool(
+        f,
+        token,
+        "instruction_list",
+        json!({"scope":"workspace","delivery_id":delivery}),
+    )
+    .await;
+    assert!(
+        success(&read)["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["id"] == *id && item["body"] == body)
+    );
+    let unmatched = tool(f, token, "instruction_edit", edit).await;
+    assert_eq!(current(&unmatched, "no_match")["body"], body);
+    let mut edit = json!({"scope":"workspace", "id":id, "delivery_id":delivery, "old_string":"needle", "new_string":"Agent"});
+    let ambiguous = tool(f, token, "instruction_edit", edit.clone()).await;
+    assert_eq!(current(&ambiguous, "ambiguous_match")["body"], body);
+    edit["old_string"] = json!("Browser changed");
+    let edited = tool(f, token, "instruction_edit", edit).await;
+    assert_eq!(success(&edited)["body"], "Agent needle twice: needle");
+    let updated = tool(f, token, "instruction_update", json!({"scope":"workspace", "id":id,"delivery_id":delivery,"title":"Next","position":-1,"enabled":false})).await;
+    assert_eq!(success(&updated)["title"], "Next");
+    let deleted = tool(
+        f,
+        token,
+        "instruction_delete",
+        json!({"scope":"workspace","id":id,"delivery_id":delivery}),
+    )
+    .await;
+    assert_eq!(success(&deleted)["deleted"], true);
+    let tombstone: bool = sqlx::query_scalar("SELECT observed_revision IS NULL AND observed_resource_id IS NULL FROM delivery_context_observations WHERE delivery_id=$1 AND kind='instruction' AND scope='workspace' AND resource_key=$2")
+        .bind(delivery).bind(id.as_str().unwrap()).fetch_one(&f.pool).await.unwrap();
+    assert!(tombstone);
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "shared claim exercises memory drift, recovery and absence together"
+)]
+async fn exercise_memory_observations(
+    f: &Fixture,
+    admin: &Browser,
+    target: &AgentCredentialIssued,
+    delivery: Uuid,
+) {
+    let token = &target.credential;
+    let memory = "/memories/workspace/file";
+    let path = "MEMORY.md";
+    let run = |name, args: Value| {
+        let mut args = args;
+        args["scope"] = json!("workspace");
+        args["delivery_id"] = json!(delivery);
+        tool(f, token, name, args)
+    };
+    let browser_write = |path, content| {
+        browser(
+            f,
+            admin,
+            Method::PUT,
+            memory,
+            json!({"path":path,"content":content}),
+            S::OK,
+        )
+    };
+    browser_write(path, "Browser content").await;
+    for (name, args) in [
+        (
+            "memory_file_edit",
+            json!({"path":path,"old_string":"Initial","new_string":"Agent"}),
+        ),
+        (
+            "memory_file_append",
+            json!({"path":path,"content":"Blind append"}),
+        ),
+        ("memory_file_delete", json!({"path":path})),
+    ] {
+        let conflict = run(name, args).await;
+        assert_eq!(
+            current(&conflict, "read_conflict")["content"],
+            "Browser content"
+        );
+    }
+    let view = run("memory_file_view", json!({"path":path})).await;
+    assert_eq!(success(&view)["content"], "Browser content");
+    let edit = run(
+        "memory_file_edit",
+        json!({"path":path,"old_string":"Browser","new_string":"Agent"}),
+    )
+    .await;
+    assert_eq!(success(&edit)["revision"], 3);
+    let appended = run(
+        "memory_file_append",
+        json!({"path":path,"content":"Continued"}),
+    )
+    .await;
+    assert_eq!(success(&appended)["revision"], 4);
+    let missing = "absent.md";
+    let absent = run("memory_file_view", json!({"path":missing})).await;
+    failure(&absent, "not_found");
+    browser_write(missing, "Created by browser").await;
+    let conflict = run(
+        "memory_file_create",
+        json!({"path":missing,"content":"overwrite"}),
+    )
+    .await;
+    assert_eq!(
+        current(&conflict, "read_conflict")["content"],
+        "Created by browser"
+    );
+    // The path and revision repeat, but its identity changes on delete/recreate.
+    let aba = "identity.md";
+    let initial = browser_write(aba, "First file").await;
+    let observed = run("memory_file_view", json!({"path":aba})).await;
+    assert_eq!(success(&observed)["revision"], initial["revision"]);
+    browser(
+        f,
+        admin,
+        Method::DELETE,
+        &format!("{memory}?path={aba}"),
+        Value::Null,
+        S::NO_CONTENT,
+    )
+    .await;
+    let recreated = browser_write(aba, "Recreated at revision one").await;
+    assert_eq!(recreated["revision"], initial["revision"]);
+    let drifted = run(
+        "memory_file_append",
+        json!({"path":aba,"content":"must not append"}),
+    )
+    .await;
+    assert_eq!(
+        current(&drifted, "read_conflict")["content"],
+        "Recreated at revision one"
+    );
+    // A move checks the target's observed absence too. A failed move does not update either key.
+    let destination = "moved.md";
+    let absent = run("memory_file_view", json!({"path":destination})).await;
+    failure(&absent, "not_found");
+    browser_write(destination, "Destination created").await;
+    let movement = json!({"from_path":path,"to_path":destination});
+    let conflict = run("memory_file_move", movement.clone()).await;
+    assert_eq!(
+        current(&conflict, "read_conflict")["content"],
+        "Destination created"
+    );
+    browser(
+        f,
+        admin,
+        Method::DELETE,
+        &format!("{memory}?path={destination}"),
+        Value::Null,
+        S::NO_CONTENT,
+    )
+    .await;
+    let moved = run("memory_file_move", movement).await;
+    assert_eq!(success(&moved)["path"], destination);
+    let continued = run(
+        "memory_file_append",
+        json!({"path":destination,"content":"Moved"}),
+    )
+    .await;
+    assert_eq!(success(&continued)["revision"], 6);
+    let replacement = run(
+        "memory_file_create",
+        json!({"path":path,"content":"Fresh source"}),
+    )
+    .await;
+    assert_eq!(success(&replacement)["revision"], 1);
+    let grep = "matches.md";
+    browser_write(grep, "match on first line\nmatch on second line").await;
+    let matches = run(
+        "memory_file_grep",
+        json!({"path_prefix":grep,"query":"match"}),
+    )
+    .await;
+    assert_eq!(success(&matches)["matches"].as_array().unwrap().len(), 2);
+    browser_write(grep, "Updated after grep").await;
+    let conflict = run(
+        "memory_file_append",
+        json!({"path":grep,"content":"blind append"}),
+    )
+    .await;
+    assert_eq!(
+        current(&conflict, "read_conflict")["content"],
+        "Updated after grep"
+    );
+}
+
+#[tokio::test]
+async fn claimed_context_rejects_drift_until_reread_and_tracks_its_own_writes() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let f = fixture(url.clone(), pool).await;
+    let admin = owner(&f).await;
+    let initial = seed_instruction(&f, &admin, "workspace", "initial instruction").await;
+    browser(
+        &f,
+        &admin,
+        Method::PUT,
+        "/memories/workspace/file",
+        json!({"path":"MEMORY.md","content":"Initial Memory"}),
+        S::OK,
+    )
+    .await;
+    let target = agent(&f, DeliveryPurpose::Attention).await;
+    let gateway = Gateway::start().await;
+    let _carrier = open_carrier(&f, target.agent_id, &gateway, true).await;
+    let built = core(url, std::convert::identity).await;
+    let dm = Channels::new(&f.auth)
+        .send_dm(
+            f.scope,
+            channels::Caller::Human(account(&f)),
+            target.agent_id,
+            1,
+            message("Claimed context", None),
+        )
+        .await
+        .unwrap()
+        .channel
+        .unwrap();
+    let delivery = bound_delivery(&f, dm.id, "dm").await;
+    built
+        .jobs
+        .as_ref()
+        .unwrap()
+        .run_due_jobs(None)
+        .await
+        .unwrap();
+    let offer = from_offer(&f, delivery).await;
+    let api = DeliveryHttp::new(
+        &f,
+        &built.router,
+        &target.credential,
+        delivery,
+        offer.attempt.attempt_generation,
+        offer.carrier_epoch,
+    );
+    let claim = api.claim(FIXTURE_BINDING_VERSION, S::OK).await;
+    assert!(
+        claim["input"]["context"]["instructions"]
+            .as_str()
+            .unwrap()
+            .contains("initial instruction")
+    );
+    assert_eq!(
+        claim["input"]["context"]["memory"]["workspace"]["always_load"]["content"],
+        "Initial Memory"
+    );
+    exercise_instruction_observations(&f, &admin, &target, delivery, &initial).await;
+    exercise_memory_observations(&f, &admin, &target, delivery).await;
+    exercise_memory_response_budget(&f, &admin, &target.credential, delivery).await;
+    exercise_recovered_projection(&f, &admin, &target, delivery, &api, &claim).await;
+    exercise_instruction_deletion(&f, &admin, &target, delivery).await;
+    assert_claim_observation_limit(&f, &target, delivery).await;
+}
+
+async fn exercise_memory_response_budget(
+    f: &Fixture,
+    admin: &Browser,
+    token: &str,
+    delivery: Uuid,
+) {
+    let path = "escaped.md";
+    let args = json!({"workspace_id": f.scope.workspace_id, "scope":"workspace", "path":path,
+        "delivery_id":delivery});
+    let write = |content: &str| {
+        browser(
+            f,
+            admin,
+            Method::PUT,
+            "/memories/workspace/file",
+            json!({"path":path,"content":content}),
+            S::OK,
+        )
+    };
+    // These valid, non-NUL UTF-8 bytes each require six JSON bytes, so only the
+    // structured copy can fit in the HTTP response body.
+    let initial = "\u{0001}".repeat(256 * 1024);
+    write(&initial).await;
+    let view = tool(f, token, "memory_file_view", args.clone()).await;
+    assert_eq!(success(&view)["content"].as_str(), Some(initial.as_str()));
+    assert_eq!(
+        view["result"]["content"][0]["text"],
+        "Tool result; see structuredContent."
+    );
+    let changed = "\u{0002}".repeat(256 * 1024);
+    write(&changed).await;
+
+    // Even the compact tool result cannot fit with this legal request ID.
+    let blocked = rpc_with_id(
+        &f.app,
+        token,
+        "tools/call",
+        json!({"name":"memory_file_view","arguments":args}),
+        json!("r".repeat(600 * 1024)),
+    )
+    .await;
+    assert_eq!(blocked["error"]["data"]["code"], "response_too_large");
+    let blocked = rpc(
+        &f.app,
+        token,
+        "tools/call",
+        json!({"name":"memory_file_view","arguments":args,
+            "_meta":{"progressToken":"p".repeat(600 * 1024)}}),
+    )
+    .await;
+    assert_eq!(blocked["error"]["data"]["code"], "response_too_large");
+
+    // The rejected reads did not refresh the observation. The conflict itself
+    // still fits and carries the full latest contents plus the error flag.
+    let conflict = tool(f, token, "memory_file_delete", args.clone()).await;
+    let latest = current(&conflict, "read_conflict");
+    assert_eq!(latest["content"].as_str(), Some(changed.as_str()));
+    assert_eq!(
+        conflict["result"]["content"][0]["text"],
+        "Tool error; see structuredContent."
+    );
+    let view = tool(f, token, "memory_file_view", args.clone()).await;
+    assert_eq!(success(&view)["content"].as_str(), Some(changed.as_str()));
+    assert_eq!(
+        success(&tool(f, token, "memory_file_delete", args).await)["deleted"],
+        true
+    );
+}
+
+async fn exercise_recovered_projection(
+    f: &Fixture,
+    admin: &Browser,
+    target: &AgentCredentialIssued,
+    delivery: Uuid,
+    api: &DeliveryHttp<'_>,
+    claim: &Value,
+) {
+    let file_path = "recovered.md";
+    let file_route = "/memories/workspace/file";
+    let item = seed_instruction(f, admin, "workspace", "Created after initial projection").await;
+    browser(
+        f,
+        admin,
+        Method::PUT,
+        file_route,
+        json!({"path":file_path,"content":"Recovered snapshot"}),
+        S::OK,
+    )
+    .await;
+    let input = api.input(claim, None, S::OK).await;
+    assert!(
+        input["context"]["instructions"]
+            .as_str()
+            .unwrap()
+            .contains("Created after initial projection")
+    );
+    assert!(
+        input["context"]["memory"]["workspace"]["index"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|file| file["path"] == file_path)
+    );
+    let path = format!(
+        "{}/{}",
+        instruction_path(f, "workspace"),
+        item["id"].as_str().unwrap()
+    );
+    instruction_http(
+        f,
+        admin,
+        Method::PATCH,
+        &path,
+        json!({"expected_revision":1,"body":"Changed after recovery"}),
+        S::OK,
+    )
+    .await;
+    browser(
+        f,
+        admin,
+        Method::PUT,
+        file_route,
+        json!({"path":file_path,"content":"Changed after recovery"}),
+        S::OK,
+    )
+    .await;
+    let edit = tool(f, &target.credential, "instruction_update", json!({"scope":"workspace", "delivery_id":delivery,"id":item["id"],"body":"Would overwrite"})).await;
+    assert_eq!(
+        current(&edit, "read_conflict")["body"],
+        "Changed after recovery"
+    );
+    let append = tool(f, &target.credential, "memory_file_append", json!({"scope":"workspace", "delivery_id":delivery,"path":file_path,"content":"Would overwrite"})).await;
+    assert_eq!(
+        current(&append, "read_conflict")["content"],
+        "Changed after recovery"
+    );
+}
+
+async fn assert_claim_observation_limit(
+    f: &Fixture,
+    target: &AgentCredentialIssued,
+    delivery: Uuid,
+) {
+    sqlx::query(
+        "INSERT INTO delivery_context_observations (organization_id, workspace_id, delivery_id, claim_generation, kind, scope, resource_key)
+         SELECT d.organization_id, d.workspace_id, d.id, d.claim_generation, 'memory', 'personal', 'unused/' || n || '.md'
+         FROM deliveries d CROSS JOIN LATERAL generate_series(1, 2048 - (
+           SELECT count(*) FROM delivery_context_observations o WHERE o.delivery_id=d.id AND o.claim_generation=d.claim_generation
+         )) n WHERE d.id=$1",
+    ).bind(delivery).execute(&f.pool).await.unwrap();
+    let write = tool(f, &target.credential, "memory_file_create", json!({"scope":"workspace", "delivery_id":delivery,"path":"over-cap.md","content":"Must roll back"})).await;
+    failure(&write, "observation_limit");
+    let read = tool(
+        f,
+        &target.credential,
+        "memory_file_view",
+        json!({"scope":"workspace", "path":"over-cap.md"}),
+    )
+    .await;
+    failure(&read, "not_found");
+    let count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM delivery_context_observations WHERE delivery_id=$1",
+    )
+    .bind(delivery)
+    .fetch_one(&f.pool)
+    .await
+    .unwrap();
+    assert_eq!(count, 2048);
+}
+
+async fn exercise_instruction_deletion(
+    f: &Fixture,
+    admin: &Browser,
+    target: &AgentCredentialIssued,
+    delivery: Uuid,
+) {
+    let item = seed_instruction(f, admin, "workspace", "Deleted after observation").await;
+    let read = || {
+        tool(
+            f,
+            &target.credential,
+            "instruction_list",
+            json!({"scope":"workspace", "delivery_id":delivery}),
+        )
+    };
+    success(&read().await);
+    let path = format!(
+        "{}/{}?expected_revision=1",
+        instruction_path(f, "workspace"),
+        item["id"].as_str().unwrap()
+    );
+    instruction_http(f, admin, Method::DELETE, &path, Value::Null, S::NO_CONTENT).await;
+    let del = || {
+        tool(
+            f,
+            &target.credential,
+            "instruction_delete",
+            json!({"scope":"workspace", "delivery_id":delivery, "id":item["id"]}),
+        )
+    };
+    assert!(current(&del().await, "read_conflict").is_null());
+    success(&read().await);
+    failure(&del().await, "not_found");
 }

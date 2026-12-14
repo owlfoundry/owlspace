@@ -351,6 +351,11 @@ impl IntoResponse for DeliveryError {
             Self::RetryConflict => error(StatusCode::CONFLICT, "delivery_not_retryable", None),
             Self::RateLimited => error(StatusCode::TOO_MANY_REQUESTS, "rate_limited", None),
             Self::InvalidPage => error(StatusCode::BAD_REQUEST, "invalid_cursor", None),
+            Self::ContextObservationLimit => error(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "context_observation_limit",
+                None,
+            ),
             Self::BindingStale { current } => (
                 StatusCode::CONFLICT,
                 Json(dto::ClaimDeliveryConflict {

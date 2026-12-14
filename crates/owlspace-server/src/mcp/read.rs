@@ -282,7 +282,8 @@ pub(super) struct Workspace {
     id: Uuid,
     organization_id: Uuid,
     name: String,
-    pub(super) instructions: String,
+    #[sqlx(skip)]
+    instructions: String,
 }
 #[derive(Serialize)]
 struct FilePath {
@@ -888,9 +889,17 @@ impl Server {
             .await?;
         let (_, principal) = scopes.first().ok_or_else(hidden)?;
         let text = match (path, principal) {
-            ("instructions", _) => crate::memory::organization_instructions(&mut tx, org).await,
+            ("instructions", _) => {
+                crate::instructions::render_layer(&mut tx, org, crate::memory::Owner::Organization)
+                    .await
+            }
             ("personal/instructions", McpPrincipal::Human(human)) => {
-                crate::memory::personal_instructions(&mut tx, org, human.account_id).await
+                crate::instructions::render_layer(
+                    &mut tx,
+                    org,
+                    crate::memory::Owner::Personal(human.account_id),
+                )
+                .await
             }
             _ => return Err(hidden()),
         }
@@ -954,10 +963,10 @@ impl Server {
                     ));
                 };
                 (
-                    crate::memory::personal_instructions(
+                    crate::instructions::render_layer(
                         &mut tx,
                         scope.organization_id,
-                        human.account_id,
+                        crate::memory::Owner::Personal(human.account_id),
                     )
                     .await
                     .map_err(database)?,
@@ -1101,8 +1110,23 @@ pub(super) async fn workspace(
     db: &mut PgConnection,
     scope: WorkspaceScope,
 ) -> Result<Workspace, ErrorData> {
-    sqlx::query_as("SELECT id, organization_id, name, instructions FROM workspaces WHERE (organization_id, id) = ($1, $2)")
-        .bind(scope.organization_id).bind(scope.workspace_id).fetch_optional(db).await.map_err(database)?.ok_or_else(hidden)
+    let mut workspace: Workspace = sqlx::query_as(
+        "SELECT id, organization_id, name FROM workspaces WHERE (organization_id, id) = ($1, $2)",
+    )
+    .bind(scope.organization_id)
+    .bind(scope.workspace_id)
+    .fetch_optional(&mut *db)
+    .await
+    .map_err(database)?
+    .ok_or_else(hidden)?;
+    workspace.instructions = crate::instructions::render_layer(
+        db,
+        scope.organization_id,
+        crate::memory::Owner::Workspace(scope.workspace_id),
+    )
+    .await
+    .map_err(database)?;
+    Ok(workspace)
 }
 
 pub(super) async fn load_board(

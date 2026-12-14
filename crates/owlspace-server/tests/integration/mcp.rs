@@ -217,7 +217,7 @@ async fn real_stateless_clients_use_two_postgres_replicas_and_live_oauth() {
         .await
         .unwrap();
     let tools = sdk.list_tools(None).await.unwrap();
-    assert_eq!(tools.tools.len(), 17);
+    assert_eq!(tools.tools.len(), 18);
     assert_eq!(tools.ttl_ms, Some(0));
     assert!(
         tools
@@ -228,6 +228,7 @@ async fn real_stateless_clients_use_two_postgres_replicas_and_live_oauth() {
     for name in [
         "list_columns",
         "get_instructions",
+        "instruction_list",
         "memory_file_view",
         "memory_file_grep",
         "list_skills",
@@ -270,7 +271,7 @@ async fn real_stateless_clients_use_two_postgres_replicas_and_live_oauth() {
         ))
         .await
         .unwrap();
-    assert_eq!(instructions.structured_content.unwrap()["personal"], "");
+    assert_eq!(instructions.structured_content.unwrap()["instructions"], "");
     let memory = sdk
         .call_tool(tool_args(
             "memory_file_view",
@@ -317,7 +318,7 @@ async fn real_stateless_clients_use_two_postgres_replicas_and_live_oauth() {
             panic!("expected legacy JSON without a session");
         };
         let body = serde_json::to_value(body).unwrap();
-        assert_eq!(body["result"]["tools"].as_array().unwrap().len(), 17);
+        assert_eq!(body["result"]["tools"].as_array().unwrap().len(), 18);
         assert!(body["result"].get("cacheScope").is_none());
     }
 
@@ -1136,7 +1137,7 @@ impl owlspace_server::McpExtensionProvider for ExampleExtension {
     ) -> futures_util::future::BoxFuture<'a, Result<bool, rmcp::model::ErrorData>> {
         Box::pin(async move {
             let scope = context.scope();
-            let enabled: bool = sqlx::query_scalar("SELECT instructions = 'hosting enabled' FROM workspaces WHERE (organization_id,id) = ($1,$2)")
+            let enabled: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM instruction_items WHERE (organization_id,workspace_id) = ($1,$2) AND scope = 'workspace' AND enabled AND body = 'hosting enabled')")
                 .bind(scope.organization_id).bind(scope.workspace_id).fetch_one(context.connection()).await.unwrap();
             Ok(context.agent_id().is_none() && enabled)
         })
@@ -1180,7 +1181,7 @@ async fn hosted_extension_skills_and_tools_recheck_authority_on_every_request() 
     })
     .await;
     let workspace = f.scope.workspace_id;
-    sqlx::query("UPDATE workspaces SET instructions='hosting enabled' WHERE id=$1")
+    sqlx::query("INSERT INTO instruction_items (organization_id, workspace_id, id, scope, title, body) SELECT organization_id, id, gen_random_uuid(), 'workspace', 'Hosting', 'hosting enabled' FROM workspaces WHERE id = $1")
         .bind(workspace)
         .execute(&f.pool)
         .await
@@ -1284,7 +1285,7 @@ async fn hosted_extension_skills_and_tools_recheck_authority_on_every_request() 
             .len(),
         2
     );
-    sqlx::query("UPDATE workspaces SET instructions='' WHERE id=$1")
+    sqlx::query("DELETE FROM instruction_items WHERE workspace_id = $1 AND scope = 'workspace' AND title = 'Hosting'")
         .bind(workspace)
         .execute(&f.pool)
         .await
@@ -1541,7 +1542,7 @@ async fn tools_and_automation_lists_bound_pages_and_bind_current_visibility() {
     .await;
     let workspace = f.scope.workspace_id;
     let org = f.scope.organization_id;
-    sqlx::query("UPDATE workspaces SET instructions = 'hosting enabled' WHERE id = $1")
+    sqlx::query("INSERT INTO instruction_items (organization_id, workspace_id, id, scope, title, body) SELECT organization_id, id, gen_random_uuid(), 'workspace', 'Hosting', 'hosting enabled' FROM workspaces WHERE id = $1")
         .bind(workspace)
         .execute(&f.pool)
         .await
@@ -1570,7 +1571,7 @@ async fn tools_and_automation_lists_bound_pages_and_bind_current_visibility() {
     assert!(cursor.is_string());
     let second = rpc(list_tools(json!({"cursor":cursor}))).await;
     let second = &second["result"];
-    assert_eq!(second["tools"].as_array().unwrap().len(), 18);
+    assert_eq!(second["tools"].as_array().unwrap().len(), 19);
     assert_eq!(second["cacheScope"], "private");
     assert_eq!(second["ttlMs"], 0);
     assert!(second.get("nextCursor").is_none());
@@ -1582,7 +1583,7 @@ async fn tools_and_automation_lists_bound_pages_and_bind_current_visibility() {
         .map(|tool| tool["name"].as_str().unwrap())
         .collect::<Vec<_>>();
     assert!(names.windows(2).all(|pair| pair[0] < pair[1]));
-    sqlx::query("UPDATE workspaces SET instructions = '' WHERE id = $1")
+    sqlx::query("DELETE FROM instruction_items WHERE workspace_id = $1 AND scope = 'workspace' AND title = 'Hosting'")
         .bind(workspace)
         .execute(&f.pool)
         .await

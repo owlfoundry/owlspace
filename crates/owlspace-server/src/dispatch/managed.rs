@@ -2,7 +2,7 @@ use std::{future::Future, pin::Pin};
 
 use uuid::Uuid;
 
-use crate::authority::WorkspaceScope;
+use crate::{authority::WorkspaceScope, context_observations::Observation};
 
 use super::{
     AttemptFence, Claim, ClaimFence, Completion, CompletionOutcome, DeliveryInput, Dispatch,
@@ -125,11 +125,13 @@ impl ManagedClaim {
             .await
     }
 
-    pub(crate) async fn claim_cloud(&self, worker: Uuid) -> Result<Claim> {
+    pub(crate) async fn claim_cloud(&self, worker: Uuid) -> Result<Option<HeldClaim>> {
         debug_assert!(self.byo);
-        self.dispatch
+        Ok(self
+            .dispatch
             .claim_with_worker(self.caller(), self.attempt, None, None, Some(worker))
-            .await
+            .await?
+            .map(|claim| claim.lease))
     }
 
     /// Refuse or defer this attempt before local acceptance.
@@ -280,6 +282,18 @@ impl ManagedClaim {
     ) -> Result<DeliveryInput> {
         self.dispatch
             .read_held_input(self.caller(), self.fence(generation), after, limit)
+            .await
+    }
+
+    pub(crate) async fn read_cloud_input(
+        &self,
+        generation: Uuid,
+        after: Option<i64>,
+        limit: i64,
+    ) -> Result<(DeliveryInput, Vec<Observation>)> {
+        debug_assert!(self.byo);
+        self.dispatch
+            .read_input_snapshot(self.caller(), self.fence(generation), after, limit)
             .await
     }
 }

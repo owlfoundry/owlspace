@@ -1583,7 +1583,7 @@ mod tests {
 
     #[test]
     fn large_catalog_does_not_displace_delivery_input_or_continuation() {
-        use owlspace_types::{dispatch::InstructionLayers, skills::SkillScope};
+        use owlspace_types::skills::SkillScope;
 
         let payload =
             json!({"kind":"channel", "messages":[{"content":"message"}], "omitted_after_seq":21});
@@ -1591,10 +1591,7 @@ mod tests {
             with_context(
                 payload,
                 Some(DeliveryContext {
-                    instructions: Some(InstructionLayers {
-                        workspace: Some("Keep this instruction".into()),
-                        ..InstructionLayers::default()
-                    }),
+                    instructions: Some("<instructions>Keep this instruction</instructions>".into()),
                     memory: None,
                     skills: Some(
                         (0..200)
@@ -1620,8 +1617,8 @@ mod tests {
         assert_eq!(turn.input["messages"][0]["content"], "message");
         assert_eq!(turn.input["omitted_after_seq"], 21);
         assert_eq!(
-            turn.input["context"]["instructions"]["workspace"],
-            "Keep this instruction"
+            turn.input["context"]["instructions"],
+            "<instructions>Keep this instruction</instructions>"
         );
         assert!(turn.input["context"].get("skills").is_none());
         assert_eq!(turn.skill_catalog.len(), 200);
@@ -1636,7 +1633,7 @@ mod tests {
         let payload = json!({
             "kind": "channel", "from_seq": 16, "to_seq": 23,
             "triggering_message": trigger, "messages": [message(17), trigger, message(20)],
-            "omitted_after_seq": 20, "context": { "instructions": { "workspace": "notes" } },
+            "omitted_after_seq": 20, "context": { "instructions": "<instructions>notes</instructions>" },
         });
         let mut turn = input_for_test(with_context(payload, None).unwrap());
         assert!(fit_turn_input(&mut turn, NATIVE_TURN_BYTES));

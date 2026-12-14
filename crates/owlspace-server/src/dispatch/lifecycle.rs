@@ -8,6 +8,7 @@ use uuid::Uuid;
 use crate::{
     auth::{AuthError, AuthService},
     authority::{AuthorityError, WorkspaceAction, WorkspaceScope},
+    context_observations::{Claim as ObservationClaim, Observation, Refresh},
     kanban::{self, KanbanError},
 };
 
@@ -32,6 +33,8 @@ pub enum DeliveryError {
     TerminalConflict,
     #[error("invalid fixed-range cursor or limit")]
     InvalidPage,
+    #[error("delivery reached the context observation limit")]
+    ContextObservationLimit,
     #[error("delivery cannot be retried")]
     RetryConflict,
     #[error("delivery reservation rate limit reached")]
@@ -123,6 +126,11 @@ pub enum Claim {
         input: DeliveryInput,
     },
     Redundant,
+}
+
+pub(super) struct ClaimedDelivery {
+    pub(super) lease: HeldClaim,
+    input: Option<DeliveryInput>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -350,8 +358,16 @@ impl Dispatch {
         applied: Option<i64>,
         expected_epoch: Option<i64>,
     ) -> Result<Claim> {
-        self.claim_with_worker(caller, attempt, applied, expected_epoch, None)
-            .await
+        match self
+            .claim_with_worker(caller, attempt, applied, expected_epoch, None)
+            .await?
+        {
+            Some(ClaimedDelivery { lease, input }) => Ok(Claim::Held {
+                lease,
+                input: input.expect("claim response projection"),
+            }),
+            None => Ok(Claim::Redundant),
+        }
     }
 
     #[allow(clippy::too_many_lines)]
@@ -362,7 +378,7 @@ impl Dispatch {
         applied: Option<i64>,
         expected_epoch: Option<i64>,
         worker: Option<Uuid>,
-    ) -> Result<Claim> {
+    ) -> Result<Option<ClaimedDelivery>> {
         let k = attempt.key();
         let (mut tx, d, admission) = self
             .agent_tx(caller, k, Policy::Replay { check_write: true })
@@ -458,7 +474,7 @@ impl Dispatch {
             store::terminal(&mut tx, k, "succeeded", "redundant").await?;
             tx.commit().await?;
             self.committed(Some(now));
-            return Ok(Claim::Redundant);
+            return Ok(None);
         }
         let generation = Uuid::new_v4();
         let now = store::now(&mut tx).await?;
@@ -486,17 +502,38 @@ impl Dispatch {
         } else {
             (None, kanban::DeliveryEffects::default())
         };
-        let input = input::claim(&self.auth, &mut tx, k, &d, range).await?;
+        if !d.automation()
+            && let Some((_, to)) = range
+        {
+            input::advance_channel_cursor(&mut tx, k, &d, to).await?;
+        }
+        // Cloud builds and fits its own delivery input before recording observations.
+        let input = if worker.is_none() {
+            let mut observed = Vec::new();
+            let input =
+                input::claim_projection(&self.auth, &mut tx, k, &d, range, &mut observed).await?;
+            let observations = ObservationClaim {
+                scope: k.scope,
+                delivery: k.id,
+                generation,
+            };
+            if !observations.record(&mut tx, &observed).await? {
+                return Err(DeliveryError::ContextObservationLimit);
+            }
+            Some(input)
+        } else {
+            None
+        };
         tx.commit().await?;
         self.committed_effects(k.scope, now, effects).await;
-        Ok(Claim::Held {
+        Ok(Some(ClaimedDelivery {
             lease: HeldClaim {
                 claim_generation: generation,
                 lease_until: until,
                 run_fence,
             },
             input,
-        })
+        }))
     }
 
     /// Return the original attempt's claim state without extending either deadline.
@@ -779,46 +816,73 @@ impl Dispatch {
         after: Option<i64>,
         limit: i64,
     ) -> Result<DeliveryInput> {
+        let (input, observed) = self
+            .read_input_snapshot(caller, fence, after, limit)
+            .await?;
+        let k = fence.attempt.key();
+        let observations = ObservationClaim {
+            scope: k.scope,
+            delivery: k.id,
+            generation: fence.claim_generation,
+        };
+        match observations.refresh(&self.auth, &observed).await? {
+            Refresh::Recorded => Ok(input),
+            Refresh::Stale => Err(DeliveryError::Stale),
+            Refresh::Limit => Err(DeliveryError::ContextObservationLimit),
+        }
+    }
+
+    pub(super) async fn read_input_snapshot(
+        &self,
+        caller: Executor<'_>,
+        fence: ClaimFence,
+        after: Option<i64>,
+        limit: i64,
+    ) -> Result<(DeliveryInput, Vec<Observation>)> {
         let k = fence.attempt.key();
         let (mut tx, d) = store::read_snapshot(&self.auth, k)
             .await?
             .ok_or(DeliveryError::NotFound)?;
         self.check_executor(&mut tx, caller, k, &d).await?;
         self.check_held(&mut tx, caller, fence, &d, false).await?;
-        if d.automation() {
+        let mut observed = Vec::new();
+        let input = if d.automation() {
             if after.is_some() {
                 return Err(DeliveryError::InvalidPage);
             }
-            return input::automation(&mut tx, k, &d).await;
-        }
-        if let Some(card) = d.card_id {
+            input::automation(&mut tx, k, &d, &mut observed).await?
+        } else if let Some(card) = d.card_id {
             if after.is_some() {
                 return Err(DeliveryError::InvalidPage);
             }
-            return input::card(&mut tx, k, &d, card).await;
-        }
-        let (Some(from), Some(to)) = (d.claimed_from_seq, d.claimed_to_seq) else {
-            return Err(DeliveryError::InvalidPage);
+            input::card(&mut tx, k, &d, card, &mut observed).await?
+        } else {
+            let (Some(from), Some(to)) = (d.claimed_from_seq, d.claimed_to_seq) else {
+                return Err(DeliveryError::InvalidPage);
+            };
+            let position = after.unwrap_or(from);
+            if !(from..=to).contains(&position) || !(1..=100).contains(&limit) {
+                return Err(DeliveryError::InvalidPage);
+            }
+            let page = input::channel(
+                &self.auth,
+                &mut tx,
+                k,
+                &d,
+                input::Page {
+                    from,
+                    to,
+                    after: position,
+                    limit,
+                    first: after.is_none(),
+                },
+                &mut observed,
+            )
+            .await?;
+            DeliveryInput::Channel(Box::new(page))
         };
-        let position = after.unwrap_or(from);
-        if !(from..=to).contains(&position) || !(1..=100).contains(&limit) {
-            return Err(DeliveryError::InvalidPage);
-        }
-        let page = input::channel(
-            &self.auth,
-            &mut tx,
-            k,
-            &d,
-            input::Page {
-                from,
-                to,
-                after: position,
-                limit,
-                first: after.is_none(),
-            },
-        )
-        .await?;
-        Ok(DeliveryInput::Channel(Box::new(page)))
+        tx.commit().await?;
+        Ok((input, observed))
     }
 
     async fn agent_tx(

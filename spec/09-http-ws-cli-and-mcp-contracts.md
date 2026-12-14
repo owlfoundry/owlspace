@@ -571,13 +571,27 @@ For CIMD fetches, [outbound webhooks](05-event-bus-wakeup-and-loop-guard.md#outb
 
 ## Instructions and Memory
 
-Read authorized instruction layers in order: Organization, Workspace, Personal, Board, Column, Channel, Machine, and Agent. Instructions guide behavior; authorization and workflow rules remain in Core. For local runtime bootstrap and managed Skill files, see [runtime integration](07-daemon-and-agent-integrations.md#runtime-integration).
+Instructions guide Agent behavior; Core owns authorization and workflow. Core renders one XML document with an `<instructions>` root. Enabled items appear in Organization, Workspace, then eligible Personal order, with each namespace sorted by `(position, created_at, id)`. Nonempty entity instructions follow in Board, Column, Channel, Machine, and Agent order when those entities are applicable. An item is an `<instruction scope="…" id="…" title="…">` element; entity elements carry only `scope`. The renderer escapes attribute and text content. Empty selections have no XML document.
 
 ### Browser operations
 
 Prefixes are `/api/browser/organizations/{org}` (Organization root) and `/api/browser/organizations/{org}/workspaces/{workspace}` (Workspace). Writes require exact Origin, CSRF proof, and [namespace write authority](03-identity-permissions-and-privacy.md#personal-context-authority).
 
-- At the Organization root, `GET/PUT /instructions` reads or sets Organization Instructions, and `GET/PUT /personal/instructions` addresses the caller’s Personal Instructions. The Workspace path `/instructions/personal` is an alias for the same Personal Instructions. Unset instructions return empty text. Writes accept up to 32,000 characters for Organization and Personal Instructions, return `204`, and record `organization.instructions.set` or `organization.personal_instructions.set`.
+| Namespace    | Collection path relative to `/api/browser`                 |
+| ------------ | ---------------------------------------------------------- |
+| Organization | `/organizations/{org}/instructions`                        |
+| Workspace    | `/organizations/{org}/workspaces/{workspace}/instructions` |
+| Personal     | `/organizations/{org}/personal/instructions`               |
+
+- `GET` returns `items`, Unicode `total_chars` across all bodies, `max_items`, `max_item_chars`, `max_total_chars`, and `rendered` (enabled XML, or `""`). Items include `id`, `scope`, `title`, `body`, `enabled`, `position`, `revision`, and `updated_at`.
+- `POST` accepts `title`, `body`, optional `enabled` (default `true`), and optional integer `position` (default `0`). It returns `201` and the created item, at revision 1.
+- `PATCH /{item}` accepts `expected_revision` and at least one of `title`, `body`, `enabled`, or `position`. It returns `200` and the updated item with its incremented revision. An empty patch returns `400`.
+- `DELETE /{item}?expected_revision=…` returns `204`. Stale revisions return `409 revision_conflict`; missing items return `404`. The audit operation is `instruction.create`, `instruction.update`, or `instruction.delete`.
+
+A namespace holds at most 100 items and 32,000 body characters in total, counting disabled items. Titles and bodies must be nonblank, with at most 120 and 8,000 Unicode characters respectively. Quota exhaustion returns `422`.
+
+In the same Browser prefixes, Memory uses these routes:
+
 - `GET /memories/{scope}/files` lists file summaries in path order. `GET /memories/{scope}/file?path=...` returns the summary and text. The Organization root supports `organization` and `personal`; the Workspace prefix also supports `workspace`.
 - `PUT /memories/{scope}/file` creates or replaces `{path, content}` and returns the saved file. With `create_only: true`, it atomically creates the file only if the path is absent; an existing path returns `409 memory_exists` without changing the file. `create_only` defaults to `false`; combining `true` with `expected_revision` returns `400`.
 - `DELETE /memories/{scope}/file?path=...` deletes the file and returns `204`. Both PUT and DELETE accept an optional `expected_revision` that checks the file currently at that path. A stale precondition returns `409`; a read or delete of a missing path returns `404`.
@@ -586,7 +600,17 @@ Memory paths are relative UTF-8 of up to 512 bytes, with `/` separators and no e
 
 ### Remote MCP and delivery input
 
-`owlspace://organization/{organization_id}/instructions` returns Organization Instructions. `owlspace://organization/{organization_id}/personal/instructions` and the legacy `owlspace://workspace/{workspace_id}/instructions/personal` return the calling human’s Personal Instructions. Agents use `get_instructions` with an active `delivery_id`. The tool takes `workspace_id` and optional `board_id`, `column_id`, `channel_id`, `machine_id`, and `agent_id`, returning the authorized layers. Agent selectors must match the delivery; Core derives the actual layers and [Personal Context eligibility](03-identity-permissions-and-privacy.md#personal-context-authority) from that delivery.
+`owlspace://organization/{organization_id}/instructions`, `owlspace://workspace/{workspace_id}/instructions`, and `owlspace://organization/{organization_id}/personal/instructions` return single-namespace XML text or `""`. The Personal resource belongs to the calling human. The Machine Workspace `GET /instructions` endpoint and `owlspace instructions --workspace` use the Workspace XML in the existing `{ instructions: string }` response.
+
+`get_instructions` accepts `workspace_id` and optional `board_id`, `column_id`, `channel_id`, `machine_id`, and `agent_id`, returning `{ instructions: string }`. Agents supply an active `delivery_id`; selectors must match it. Core derives the actual entities and [Personal Context eligibility](03-identity-permissions-and-privacy.md#personal-context-authority) from the delivery.
+
+Item tools take `workspace_id`, `scope` (`organization`, `workspace`, or `personal`), and optional `delivery_id`:
+
+- `instruction_list` lists all items, including disabled ones, with `id`, `title`, `body`, `enabled`, `position`, and `updated_at`.
+- `instruction_create` takes `title`, `body`, and optional `enabled`. `instruction_edit` takes `id`, `old_string`, and `new_string` and replaces a unique, nonempty literal in the body. It requires both `Read` and `Write`.
+- `instruction_update` takes `id` and at least one of `title`, `body`, `enabled`, or integer `position`. `instruction_delete` takes `id`.
+
+Agents need an eligible active delivery to read Personal Instructions, and an owner DM or owner-authorized Schedule to mutate them. Agents cannot mutate Organization Instructions. The Browser item's limits also apply to MCP mutations.
 
 Memory tools take `workspace_id` and `scope` (`organization`, `workspace`, or `personal`). Shared Memory and human Personal Memory need no delivery ID. Agent calls for Personal Memory supply `delivery_id` and require a live eligible claim. Reads require `Read`; mutations require `Write` and the applicable namespace role. Organization Memory mutations require an Organization Admin or Owner and are unavailable to Agents. `memory_file_edit` also requires `Read` because its match result depends on the existing text.
 
@@ -597,6 +621,18 @@ Memory tools take `workspace_id` and `scope` (`organization`, `workspace`, or `p
 
 Create, edit, append, and move return a receipt with `path`, `revision`, `byte_len`, and `updated_at`. Use `memory_file_view` to read the file or its description.
 
-Card, Channel, and automation delivery inputs carry optional `context` with nonempty instruction layers capped at 16 KiB each, the effective Skill catalog, and Memory summaries. A Memory summary includes a UTF-8-safe prefix of `MEMORY.md` up to 16 KiB and a `truncated` flag when the file exists, plus up to 100 other files in path order with descriptions. Empty scopes are omitted. Apply the same Personal Context rule on claim and when rereading the initial input page. Cloud turns keep the existing 240 KiB serialized input limit and prioritize the delivery and continuation over optional context. Memory is data; projection adds no permission to read or write it.
+### Claim-scoped context observations
+
+MCP context tools have no `expected_revision` argument. A read with an eligible Agent claim records the enabled items returned by `get_instructions`, the items returned by `instruction_list`, the files listed or read by `memory_file_view`, and the files with returned matches from `memory_file_grep`. A full `instruction_list` records absence for previously observed items that are missing. Read of a missing Memory path records absence, including when the tool returns `not_found`. A context tool can replace duplicate JSON text in `content` with a short summary while retaining the full `structuredContent` and `isError` status. If the result still exceeds the transport response limit, the request returns `response_too_large` in JSON-RPC error details and leaves observations unchanged.
+
+A claim-scoped mutation can write an unobserved target. When the target was observed, its current identity and revision must match. A mismatch returns `read_conflict` with the current content if it exists and the caller can read it. A repeated request remains in conflict until an explicit read refreshes the observation. Other tool errors such as `already_exists`, `no_match`, and `ambiguous_match` also include readable current content where available. An accepted mutation advances the observation in the same transaction, including absence after delete and both paths after move. Workspace calls without `delivery_id` and human calls do not participate. The [storage contract](08-storage-and-migrations.md#personal-context-storage) defines claim fencing and observation limits.
+
+### Delivery input
+
+Card, Channel, and automation input may include `context.instructions` as one XML string, plus the effective Skill catalog and Memory summaries. The XML projection caps each namespace or entity layer at 16 KiB, counting escaped bytes and tags. Item blocks are included whole; an oversized entity's text is shortened at a character boundary before escaping. The local executor and Cloud Driver pass the XML string through unchanged. Empty context fields are omitted.
+
+A Memory summary includes a UTF-8-safe prefix of `MEMORY.md` up to 16 KiB and a `truncated` flag when the file exists, plus up to 100 other files in path order with descriptions. Apply the same Personal Context rule on claim and when rereading the initial input page. Projection adds no authorization.
+
+For local daemons, the Core-to-daemon claim or first-page delivery input response is the observation boundary. Later Channel pages carry no context and leave observations unchanged. Cloud turns cap serialized input at 240 KiB and prioritize the delivery and continuation over optional context. The Cloud [submission input](07-daemon-and-agent-integrations.md#durable-delivery-and-reconciliation) records only context retained after this fit.
 
 Next: [PWA, operations, and tech stack](10-pwa-ui-operations-and-tech-stack.md).
