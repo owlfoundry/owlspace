@@ -1,3 +1,6 @@
+use crate::state::skills::MaterializedSkills;
+use std::sync::Arc;
+
 use std::{fs, path::Path, time::Duration};
 
 use owlspace_types::dispatch::DeliveryOutcome;
@@ -91,6 +94,9 @@ pub(super) fn turn(
             run_fence: None,
             resume_thread,
             tool: vec!["owlspace".into(), "--profile".into(), "fixture".into()],
+            skills: MaterializedSkills::default(),
+            skill_catalog: Arc::from([]),
+            skill_delivery_id: None,
             input: json!({"fixture":"delivery"}),
         },
         fetched,
@@ -395,7 +401,7 @@ async fn a13n_steer(
     let (tx, rx) = oneshot::channel();
     active
         .commands
-        .send(Command::Steer(followup, tx))
+        .send(Command::Steer(Box::new(followup), tx))
         .await
         .unwrap();
     (active, input_id, rx)
@@ -427,7 +433,7 @@ async fn codex_checks_exact_turn_steer_and_interrupt() {
     let (tx, mut rx) = oneshot::channel();
     active
         .commands
-        .send(Command::Steer(followup, tx))
+        .send(Command::Steer(Box::new(followup), tx))
         .await
         .unwrap();
     assert!(
@@ -563,7 +569,7 @@ async fn pi_waits_for_exact_prompt_steer_and_settled_idle_session() {
     let (tx, mut rx) = oneshot::channel();
     active
         .commands
-        .send(Command::Steer(next, tx))
+        .send(Command::Steer(Box::new(next), tx))
         .await
         .unwrap();
     assert!(
@@ -717,4 +723,118 @@ async fn openclaw_one_shot_requires_fenced_fetch_and_matching_terminal_document(
     ));
     fs::write(root.path().join(".fixture-release"), "").unwrap();
     settled(&mut active, DeliveryOutcome::Succeeded).await;
+}
+
+#[tokio::test]
+async fn claude_stream_receives_only_the_materialized_scope_roots() {
+    let root = tempfile::tempdir().unwrap();
+    let adapter = Claude(launch("claude-skills", "headless-stream"));
+    let workspace = root.path().join("workspace");
+    let personal = root.path().join("personal");
+    for has_personal in [true, false] {
+        let mut pinned = turn(&adapter, root.path(), None);
+        pinned.input.skills = MaterializedSkills {
+            workspace_dir: Some(workspace.clone()),
+            personal_dir: has_personal.then(|| personal.clone()),
+            ..MaterializedSkills::default()
+        };
+        let prompt = pinned.input.prompt();
+        assert!(prompt.contains("workspace_dir"));
+        assert_eq!(prompt.contains("personal_dir"), has_personal);
+        let mut active = adapter.start(pinned).unwrap();
+        adopted(&mut active, false).await;
+        settled(&mut active, DeliveryOutcome::Succeeded).await;
+        let trace = fs::read_to_string(root.path().join("skill-launch")).unwrap();
+        let ws = workspace.display();
+        let pv = personal.display();
+        assert_eq!(
+            trace,
+            if has_personal {
+                format!("{ws}|{pv}\n{ws}\n{pv}")
+            } else {
+                format!("{ws}\n{ws}\n")
+            }
+        );
+    }
+}
+
+#[tokio::test]
+async fn claude_stream_still_runs_after_skill_service_failure() {
+    use crate::state::{Secret, StateHome, skills::SkillSource};
+    use owlspace_client::OwlSpaceClient;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut request = Vec::new();
+        while !request.ends_with(b"\r\n\r\n") {
+            request.push(socket.read_u8().await.unwrap());
+        }
+        assert!(
+            String::from_utf8(request)
+                .unwrap()
+                .contains("/skills HTTP/1.1")
+        );
+        socket
+            .write_all(
+                b"HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            )
+            .await
+            .unwrap();
+    });
+    let root = tempfile::tempdir().unwrap();
+    let adapter = Claude(launch("claude-skills", "headless-stream"));
+    let mut pinned = turn(&adapter, root.path(), None);
+    let home = StateHome::open(root.path().canonicalize().unwrap().join("state")).unwrap();
+    let alias = pinned.fetched.alias.clone();
+    let workspace = pinned.fetched.workspace_id;
+    let agent = pinned.fetched.agent_id;
+    let org = Uuid::new_v4();
+    let profile = home
+        .create_trial_profile(
+            &alias,
+            &origin,
+            org,
+            workspace,
+            agent,
+            Secret::new("owls_agent_fixture".into()),
+        )
+        .unwrap();
+    let state = home.profile(&alias).unwrap();
+    let integration = state.integration(&alias, profile.installation_id, workspace, agent);
+    pinned.input.input = json!({"context":{"skills":[{
+        "scope":"personal","slug":"fixture","digest":"expected","description":"fixture"
+    }]}});
+    pinned.input.skill_catalog =
+        serde_json::from_value::<Vec<_>>(pinned.input.input["context"]["skills"].clone())
+            .unwrap()
+            .into();
+    pinned.input.skills =
+        crate::daemon::skills::launch(&integration, &pinned.input.skill_catalog, || {
+            Ok(SkillSource {
+                client: OwlSpaceClient::new(&origin).unwrap(),
+                org,
+                workspace,
+                token: Secret::new("owls_machine_fixture".into()),
+                delivery_id: None,
+            })
+        })
+        .await;
+    server.await.unwrap();
+    assert!(pinned.input.skills.is_empty());
+    let prompt = pinned.input.prompt();
+    assert!(!prompt.contains("personal_dir"));
+    assert!(prompt.contains(&format!(
+        "skills read --delivery {}",
+        pinned.input.delivery_id
+    )));
+    let mut active = adapter.start(pinned).unwrap();
+    adopted(&mut active, false).await;
+    settled(&mut active, DeliveryOutcome::Succeeded).await;
+    assert_eq!(
+        fs::read_to_string(root.path().join("skill-launch")).unwrap(),
+        "\n\n"
+    );
 }

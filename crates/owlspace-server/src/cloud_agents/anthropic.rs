@@ -7,7 +7,10 @@ use owlspace_types::cloud_agents::{
     AnthropicSessionResource, CloudAgentBinding, CloudCatalogResource, CloudProviderCatalog,
     CloudProviderKind,
 };
-use reqwest::{Client, Method, RequestBuilder, StatusCode};
+use reqwest::{
+    Client, Method, RequestBuilder, StatusCode,
+    multipart::{Form, Part},
+};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use url::Url;
@@ -18,6 +21,10 @@ use super::driver::{
     CloudTurnSubmit, ContextCreateAttempt, ContextCreateRequest, DecryptedCloudConnection,
     PendingApprovals, RemoteContextRef, RemoteRunHandle, RemoteRunObservation, RemoteRunState,
     SteerMode, StopDisposition, SubmissionMode, TurnSubmitAttempt,
+};
+use super::{
+    PreparedSkills, SkillSnapshot,
+    skills::{Mapping, decode_upload},
 };
 use crate::dispatch::{Availability, ExecutorFuture, UnavailableReason};
 
@@ -122,12 +129,18 @@ impl AnthropicManagedDriver {
         if !query.is_empty() {
             url.query_pairs_mut().extend_pairs(query.iter().copied());
         }
-        let mut request = self
-            .client
-            .request(method, url)
-            .bearer_auth(conn.api_key.expose())
-            .header("anthropic-version", "2026-10-21")
-            .header("anthropic-beta", "managed-agents-2026-04-01");
+        let mut request = self.client.request(method, url);
+        request = if path == ["files"] {
+            request
+                .header("x-api-key", conn.api_key.expose())
+                .header("anthropic-version", "2023-06-01")
+                .header("anthropic-beta", "files-api-2025-04-14")
+        } else {
+            request
+                .bearer_auth(conn.api_key.expose())
+                .header("anthropic-version", "2026-10-21")
+                .header("anthropic-beta", "managed-agents-2026-04-01")
+        };
         if let Some(scope) = &conn.external_scope_id {
             request = request.header("anthropic-workspace-id", scope);
         }
@@ -343,6 +356,11 @@ struct Vault {
 }
 
 #[derive(Deserialize)]
+struct UploadedFile {
+    id: String,
+}
+
+#[derive(Deserialize)]
 struct Session {
     id: String,
     #[serde(default)]
@@ -437,6 +455,20 @@ fn session_id(context: Option<&RemoteContextRef>) -> Result<&str, Error> {
         Some(RemoteContextRef::Session(id)) => Ok(id),
         _ => Err(Error::Rejected),
     }
+}
+
+pub(super) fn skill_file_budget(binding: &CloudAgentBinding) -> usize {
+    const SESSION_RESOURCE_LIMIT: usize = 500;
+    const NATIVE_SKILL_FILE_LIMIT: usize = 100;
+    let existing = match binding {
+        CloudAgentBinding::AnthropicManaged { resources, .. } => {
+            resources.as_ref().map_or(0, Vec::len)
+        }
+        _ => return 0,
+    };
+    SESSION_RESOURCE_LIMIT
+        .saturating_sub(existing)
+        .min(NATIVE_SKILL_FILE_LIMIT)
 }
 
 fn resource_body(resource: &AnthropicSessionResource) -> Value {
@@ -808,6 +840,69 @@ impl CloudAgentDriver for AnthropicManagedDriver {
         })
     }
 
+    fn prepare_skills<'a>(
+        &'a self,
+        conn: &'a DecryptedCloudConnection,
+        _binding: &'a CloudAgentBinding,
+        skills: &'a mut SkillSnapshot,
+    ) -> CloudDriverFuture<'a, PreparedSkills> {
+        Box::pin(async move {
+            let mut resources = Vec::new();
+            let mut failed = HashSet::new();
+            'packages: for package in &skills.packages {
+                let mut mounts = Vec::new();
+                for file in &package.files {
+                    if failed.contains(&file.sha256) {
+                        continue 'packages;
+                    }
+                    if skills.mappings.get(&file.sha256).is_none() {
+                        let filename = file.path.rsplit('/').next().expect("file path has a name");
+                        let upload = async {
+                            let part = Part::bytes(
+                                skills
+                                    .content
+                                    .get(&file.sha256)
+                                    .ok_or(Error::Unavailable)?
+                                    .clone(),
+                            )
+                            .file_name(filename.to_owned())
+                            .mime_str("application/octet-stream")
+                            .map_err(|_| Error::Rejected)?;
+                            let request = self
+                                .request(conn, Method::POST, &["files"], &[])?
+                                .multipart(Form::new().part("file", part));
+                            let uploaded: UploadedFile =
+                                decode_upload(send(request).await?).await?;
+                            if uploaded.id.is_empty() {
+                                return Err(Error::Unavailable);
+                            }
+                            Ok(Mapping {
+                                id: uploaded.id,
+                                version: String::new(),
+                                name: String::new(),
+                            })
+                        };
+                        let Ok(mapping) = upload.await else {
+                            failed.insert(&file.sha256);
+                            continue 'packages;
+                        };
+                        skills.mappings.record(file.sha256.clone(), mapping);
+                    }
+                    let mapping = skills
+                        .mappings
+                        .get(&file.sha256)
+                        .expect("file mapping exists");
+                    mounts.push(json!({
+                        "type": "file", "file_id": mapping.id,
+                        "mount_path": format!("/owlspace-skills/{}/{}/{}", package.scope, package.slug, file.path),
+                    }));
+                }
+                resources.extend(mounts);
+            }
+            Ok(PreparedSkills::Session(resources))
+        })
+    }
+
     fn create_context<'a>(
         &'a self,
         conn: &'a DecryptedCloudConnection,
@@ -861,8 +956,15 @@ impl CloudAgentDriver for AnthropicManagedDriver {
                 "vault_ids": vault_ids,
                 "metadata": {CONTEXT_KEY: key},
             });
-            if let Some(resources) = resources {
-                body["resources"] = Value::Array(resources.iter().map(resource_body).collect());
+            if resources.is_some() || !request.skills.is_empty() {
+                body["resources"] = Value::Array(
+                    resources
+                        .iter()
+                        .flatten()
+                        .map(resource_body)
+                        .chain(request.skills.iter().cloned())
+                        .collect(),
+                );
             }
             let session: Session = decode(
                 self.request(conn, Method::POST, &["sessions"], &[])?

@@ -9,6 +9,7 @@ mod files;
 mod integrate;
 mod local;
 mod scope;
+mod skills;
 mod upgrade;
 
 use std::{
@@ -129,6 +130,9 @@ enum Command {
     /// Discover and manage local Agent runtime integrations.
     #[command(subcommand)]
     Integrate(integrate::Command),
+    /// List or sync Skills for a local Agent.
+    #[command(subcommand)]
+    Skills(skills::Command),
     /// Use a claimed Agent delivery's fenced input.
     #[command(subcommand)]
     Delivery(delivery::Command),
@@ -364,6 +368,7 @@ impl Command {
             Self::Project(args) => local::project(context, args).await,
             Self::Config(args) => local::config(context, args).await,
             Self::Integrate(args) => integrate::run(context, args).await,
+            Self::Skills(args) => skills::run(context, args).await,
             Self::Delivery(args) => delivery::run(context, args).await,
             Self::Fs(args) => files::run(context, args).await,
             Self::Card(args) => cards::run(context, args).await,

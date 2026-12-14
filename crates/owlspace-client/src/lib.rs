@@ -8,6 +8,7 @@ mod error;
 mod files;
 mod fleet;
 mod kanban;
+mod skills;
 mod transport;
 mod ws;
 

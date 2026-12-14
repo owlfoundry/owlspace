@@ -20,6 +20,13 @@ impl RuntimeAdapter for Claude {
 
     fn start(&self, turn: PinnedTurn) -> io::Result<ActiveInvocation> {
         let mut command = self.0.command(&turn)?;
+        // Interactive Claude prompts to trust additional directories. Keep the
+        // PTY unattended; it can use the scoped CLI fallback instead.
+        if self.0.channel.protocol == crate::harnesses::Protocol::ClaudeStream {
+            for root in turn.input.skills.roots() {
+                command.arg("--add-dir").arg(root);
+            }
+        }
         let session = if let Some(session) = &turn.input.resume_thread {
             let id = Uuid::parse_str(session).map_err(|_| invalid())?;
             command.arg("--resume").arg(id.to_string());

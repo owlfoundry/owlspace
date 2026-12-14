@@ -848,6 +848,9 @@ async fn cloud_connection_retarget_invalidates_verification_but_preserves_the_cr
         S::OK,
     )
     .await;
+    sqlx::query("INSERT INTO cloud_skill_mappings (organization_id,machine_id,provider_kind,content_digest,remote_id)
+        VALUES ($1,$2,'a13n_service','digest','skill_from_old_tenant')")
+        .bind(f.scope.organization_id).bind(machine).execute(&pool).await.unwrap();
     let run = Uuid::new_v4();
     insert_run(&f, machine, id, run, 1).await;
     let path = format!("{}/cloud/connections/{machine}", org(&f));
@@ -867,6 +870,13 @@ async fn cloud_connection_retarget_invalidates_verification_but_preserves_the_cr
         S::OK,
     )
     .await;
+    let cache_count: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM cloud_skill_mappings WHERE machine_id=$1")
+            .bind(machine)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(cache_count, 0);
     let unbound = expect(
         call(&f.app, Method::GET, &binding, Value::Null, Some(&owner)).await,
         S::OK,
@@ -1228,4 +1238,83 @@ async fn cloud_webhooks_are_signed_deduplicated_and_project_only_configured_stat
             .await
             .unwrap();
     assert_eq!(received, ["agent.session.updated"]);
+}
+
+pub(super) async fn cloud_skill(f: &Fixture, owner: &Browser, scope: &str, slug: &str) {
+    expect(call(&f.app, Method::POST,
+        &format!("{}/workspaces/{}/skills", org(f), f.scope.workspace_id),
+        json!({"scope": scope, "files": [
+            {"path":"SKILL.md", "content":format!("---\nname: {slug}\ndescription: Cloud instructions\n---\n# {slug}\n")},
+            {"path":"references/common.md", "content":"Same bytes in each package."},
+        ]}), Some(owner)).await, S::CREATED).await;
+}
+
+pub(super) async fn owner_dm(f: &Fixture, agent: Uuid) -> Uuid {
+    let sent = Channels::new(&f.auth)
+        .send_dm(
+            f.scope,
+            channels::Caller::Human(HumanCaller {
+                account_id: f.owner,
+                step_up: StepUp::Fresh,
+            }),
+            agent,
+            1,
+            Content {
+                body: "Private DM".into(),
+                ..Content::default()
+            },
+        )
+        .await
+        .unwrap();
+    sqlx::query_scalar("SELECT id FROM deliveries WHERE latest_input_id=$1")
+        .bind(sent.message_id.unwrap())
+        .fetch_one(&f.pool)
+        .await
+        .unwrap()
+}
+
+pub(super) fn multipart_file<'a>(
+    headers: &axum::http::HeaderMap,
+    bytes: &'a [u8],
+    field: &str,
+) -> (&'a str, &'a [u8]) {
+    let content_type = headers[header::CONTENT_TYPE].to_str().unwrap();
+    let boundary = content_type
+        .strip_prefix("multipart/form-data; boundary=")
+        .unwrap();
+    let rest = bytes
+        .strip_prefix(format!("--{boundary}\r\n").as_bytes())
+        .unwrap();
+    let header_end = rest
+        .windows(4)
+        .position(|bytes| bytes == b"\r\n\r\n")
+        .unwrap();
+    let part_headers = std::str::from_utf8(&rest[..header_end]).unwrap();
+    assert!(
+        part_headers.contains(&format!("name=\"{field}\"")),
+        "{part_headers}"
+    );
+    let data = rest[header_end + 4..]
+        .strip_suffix(format!("\r\n--{boundary}--\r\n").as_bytes())
+        .unwrap();
+    (part_headers, data)
+}
+
+pub(super) async fn read_cloud_skill(
+    f: &Fixture,
+    token: &str,
+    scope: &str,
+    slug: &str,
+    delivery: Uuid,
+) -> Value {
+    let response = f.app.clone().oneshot(Request::post("/api/mcp")
+        .header(header::HOST, "localhost:8080")
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::ACCEPT, "application/json, text/event-stream")
+        .header("mcp-protocol-version", "2025-11-25")
+        .body(Body::from(json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{
+            "name":"read_skill","arguments":{"workspace_id":f.scope.workspace_id,"delivery_id":delivery,"scope":scope,"slug":slug}
+        }}).to_string())).unwrap()).await.unwrap();
+    expect(response, S::OK).await
 }

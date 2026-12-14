@@ -1,0 +1,244 @@
+use std::{
+    io::{Read, Write},
+    net::TcpListener,
+    thread,
+};
+
+use owlspace_types::skills::{SkillFileContent, SkillSummary};
+use serde_json::{Value, json};
+
+use super::*;
+use crate::state::{ProfileAlias, ProfileState, StateHome, integrations::IntegrationSelection};
+
+const ORG: Uuid = Uuid::from_u128(1);
+const WORKSPACE: Uuid = Uuid::from_u128(2);
+const AGENT: Uuid = Uuid::from_u128(3);
+const SKILL: Uuid = Uuid::from_u128(4);
+const PERSONAL: Uuid = Uuid::from_u128(5);
+
+fn profile() -> (tempfile::TempDir, ProfileState, ProfileAlias, Uuid) {
+    let temp = tempfile::tempdir().unwrap();
+    let home = StateHome::open(temp.path().canonicalize().unwrap().join("state")).unwrap();
+    let alias = "test".parse().unwrap();
+    let profile = home
+        .create_trial_profile(
+            &alias,
+            "http://127.0.0.1",
+            ORG,
+            WORKSPACE,
+            AGENT,
+            Secret::new("owls_agent_fixture".into()),
+        )
+        .unwrap();
+    let state = home.profile(&alias).unwrap();
+    (temp, state, alias, profile.installation_id)
+}
+
+fn package(id: Uuid, scope: SkillScope, text: &str, binary: bool) -> SkillDetail {
+    let mut raw = BTreeMap::from([("SKILL.md".into(), text.as_bytes().to_vec())]);
+    if binary {
+        raw.insert("assets/data.bin".into(), vec![0, 255]);
+    }
+    SkillDetail {
+        summary: SkillSummary {
+            id,
+            scope,
+            slug: "same".into(),
+            description: "test".into(),
+            revision: 1,
+            digest: digest(&raw).unwrap(),
+            total_bytes: 0,
+            file_count: i32::try_from(raw.len()).unwrap(),
+            created_at: time::OffsetDateTime::UNIX_EPOCH,
+            updated_at: time::OffsetDateTime::UNIX_EPOCH,
+        },
+        files: raw
+            .into_iter()
+            .map(|(path, bytes)| {
+                let (content, encoding) = match String::from_utf8(bytes) {
+                    Ok(text) => (text, SkillFileEncoding::Utf8),
+                    Err(error) => (
+                        STANDARD.encode(error.into_bytes()),
+                        SkillFileEncoding::Base64,
+                    ),
+                };
+                SkillFileContent {
+                    path,
+                    content,
+                    encoding,
+                }
+            })
+            .collect(),
+    }
+}
+
+fn mock(responses: Vec<(String, Value)>) -> (String, thread::JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let server = thread::spawn(move || {
+        for (tail, response) in responses {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+                .unwrap();
+            let mut bytes = Vec::new();
+            while !bytes.ends_with(b"\r\n\r\n") {
+                let mut byte = [0];
+                stream.read_exact(&mut byte).unwrap();
+                bytes.push(byte[0]);
+            }
+            let request = String::from_utf8(bytes).unwrap();
+            assert!(request.starts_with(&format!("GET /api/machine/organizations/{ORG}/workspaces/{WORKSPACE}/skills{tail} HTTP/1.1\r\n")), "{request}");
+            assert!(request.contains("authorization: Bearer owls_machine_fixture\r\n"));
+            let body = response.to_string();
+            write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+        }
+    });
+    (origin, server)
+}
+
+fn source(origin: &str) -> SkillSource {
+    SkillSource {
+        client: OwlSpaceClient::new(origin).unwrap(),
+        org: ORG,
+        workspace: WORKSPACE,
+        token: Secret::new("owls_machine_fixture".into()),
+        delivery_id: None,
+    }
+}
+
+fn listed(details: &[&SkillDetail]) -> (String, Value) {
+    (
+        String::new(),
+        json!({"items": details.iter().map(|detail| &detail.summary).collect::<Vec<_>>()}),
+    )
+}
+
+fn detail(package: &SkillDetail) -> (String, Value) {
+    (format!("/{}", package.summary.id), json!(package))
+}
+
+fn entry(skill: &SkillDetail) -> DeliverySkillEntry {
+    DeliverySkillEntry {
+        scope: skill.summary.scope,
+        slug: skill.summary.slug.clone(),
+        digest: skill.summary.digest.clone(),
+        description: skill.summary.description.clone(),
+    }
+}
+
+#[tokio::test]
+async fn sync_skips_unchanged_packages_and_replaces_and_prunes_only_its_cache() {
+    let (_temp, state, alias, installation) = profile();
+    let target = state.integration(&alias, installation, WORKSPACE, AGENT);
+    target
+        .install(Some(&IntegrationSelection {
+            harness: "claude".into(),
+            channel: "headless-stream".into(),
+            exec: None,
+        }))
+        .unwrap();
+    let root = target.root(false).unwrap().unwrap();
+    let builtin = root.join("skills/owlspace/SKILL.md");
+    let embedded = fs::read(&builtin).unwrap();
+    let workspace = package(SKILL, SkillScope::Workspace, "old", true);
+    let personal = package(PERSONAL, SkillScope::Personal, "personal", false);
+    let updated = package(SKILL, SkillScope::Workspace, "new", false);
+    let (origin, server) = mock(vec![
+        listed(&[&workspace, &personal]),
+        detail(&workspace),
+        detail(&personal),
+        listed(&[&workspace, &personal]),
+        listed(&[&updated]),
+        detail(&updated),
+    ]);
+    let report = target.sync_skills(source(&origin), false).await.unwrap();
+    assert_eq!((report.synced, report.unchanged, report.removed), (2, 0, 0));
+    let ws_dir = report.workspace_dir.unwrap();
+    let personal_dir = report.personal_dir.unwrap();
+    let ws = ws_dir.join(SKILL_DIR).join("same");
+    let personal_path = personal_dir.join(SKILL_DIR).join("same/SKILL.md");
+    assert_eq!(fs::read(ws.join("assets/data.bin")).unwrap(), [0, 255]);
+    assert_eq!(fs::read_to_string(&personal_path).unwrap(), "personal");
+    let manifest_path = root.join("synced-skills/manifest.json");
+    let before = [&manifest_path, &ws.join("SKILL.md"), &personal_path]
+        .map(|path| path.metadata().unwrap().modified().unwrap());
+    let hits = target
+        .delivery_skills(&[entry(&workspace)], || {
+            panic!("delivery cache hit performed HTTP")
+        })
+        .await
+        .unwrap();
+    assert_eq!(hits.workspace_dir, Some(ws_dir));
+    assert!(hits.personal_dir.is_none());
+    assert!(personal_path.exists());
+    assert!(matches!(
+        storage::lock(&root.join("synced-skills/sync.lock")),
+        Err(StateError::Locked)
+    ));
+    drop(hits);
+    assert!(
+        target
+            .delivery_skills(&[], || panic!("empty delivery performed HTTP"))
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let unchanged = target.sync_skills(source(&origin), false).await.unwrap();
+    assert_eq!(
+        (unchanged.synced, unchanged.unchanged, unchanged.removed),
+        (0, 2, 0)
+    );
+    assert_eq!(
+        before,
+        [&manifest_path, &ws.join("SKILL.md"), &personal_path].map(|path| path
+            .metadata()
+            .unwrap()
+            .modified()
+            .unwrap())
+    );
+    let report = target.sync_skills(source(&origin), false).await.unwrap();
+    server.join().unwrap();
+    assert_eq!((report.synced, report.unchanged, report.removed), (1, 0, 1));
+    assert_eq!(fs::read_to_string(ws.join("SKILL.md")).unwrap(), "new");
+    assert!(!ws.join("assets").exists());
+    assert!(!personal_path.exists());
+    let manifest: Manifest = serde_json::from_slice(&fs::read(manifest_path).unwrap()).unwrap();
+    assert_eq!(manifest.workspace["same"].digest, updated.summary.digest);
+    assert!(manifest.personal.is_empty());
+    assert_eq!(fs::read(builtin).unwrap(), embedded);
+    assert!(!target.inspect().unwrap().skill_drifted);
+    assert!(
+        state
+            .integration(&alias, installation, WORKSPACE, Uuid::nil())
+            .root(false)
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn traversal_detail_is_rejected_before_any_package_is_published() {
+    let (_temp, state, alias, installation) = profile();
+    let target = state.integration(&alias, installation, WORKSPACE, AGENT);
+    let mut bad = package(SKILL, SkillScope::Workspace, "test", false);
+    bad.files.push(SkillFileContent {
+        path: "../escape".into(),
+        content: "bad".into(),
+        encoding: SkillFileEncoding::Utf8,
+    });
+    let (origin, server) = mock(vec![listed(&[&bad]), detail(&bad)]);
+    assert!(matches!(
+        target.sync_skills(source(&origin), false).await,
+        Err(StateError::UnsafePath)
+    ));
+    server.join().unwrap();
+    let dir = target
+        .root(false)
+        .unwrap()
+        .unwrap()
+        .join("synced-skills/workspace")
+        .join(SKILL_DIR);
+    assert!(!dir.join("same").exists());
+    assert!(!dir.join("escape").exists());
+}

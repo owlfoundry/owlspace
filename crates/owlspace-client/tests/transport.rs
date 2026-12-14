@@ -692,3 +692,66 @@ async fn scoped_pat_requires_all_surface_and_issued_workspace() {
     );
     mock.await.unwrap();
 }
+
+#[tokio::test]
+async fn skill_reads_use_scoped_machine_routes_and_optional_delivery_queries() {
+    use owlspace_types::skills::{SkillFilter, SkillScope};
+
+    let delivery = Uuid::from_u128(5);
+    let skill = Uuid::from_u128(6);
+    let (origin, server) = mock_http(3, move |index, request| {
+        let path = format!("/api/machine/organizations/{ORG}/workspaces/{WS}/skills");
+        let tail = match index {
+            0 => format!("?scope=personal&delivery_id={delivery}"),
+            1 => format!("/{skill}?delivery_id={delivery}"),
+            _ => String::new(),
+        };
+        assert_eq!(request.line, format!("GET {path}{tail} HTTP/1.1"));
+        let token = if index < 2 {
+            "owls_agent_fixture"
+        } else {
+            "owls_machine_fixture"
+        };
+        assert_eq!(
+            request.header("authorization"),
+            Some(format!("Bearer {token}").as_str())
+        );
+        let item = json!({"id":skill,"scope":"personal","slug":"fixture","description":"Skill",
+            "revision":1,"digest":DIGEST,"total_bytes":4,"file_count":1,
+            "created_at":"2026-01-01T00:00:00Z","updated_at":"2026-01-01T00:00:00Z"});
+        Some(Reply::json(
+            200,
+            &if index == 1 {
+                let mut detail = item;
+                detail["files"] = json!([{"path":"SKILL.md","encoding":"utf8","content":"test"}]);
+                detail
+            } else {
+                json!({"items":[item]})
+            },
+        ))
+    })
+    .await;
+    let client = OwlSpaceClient::new(&origin).unwrap();
+    let list = client
+        .list_skills(
+            ORG,
+            WS,
+            "owls_agent_fixture",
+            Some(SkillFilter::Personal),
+            Some(delivery),
+        )
+        .await
+        .unwrap();
+    assert_eq!(list.items[0].scope, SkillScope::Personal);
+    let detail = client
+        .get_skill(ORG, WS, skill, "owls_agent_fixture", Some(delivery))
+        .await
+        .unwrap();
+    assert_eq!(detail.summary.id, skill);
+    assert_eq!(detail.files[0].content, "test");
+    client
+        .list_skills(ORG, WS, "owls_machine_fixture", None, None)
+        .await
+        .unwrap();
+    server.await.unwrap();
+}

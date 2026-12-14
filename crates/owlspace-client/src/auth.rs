@@ -7,7 +7,7 @@ use uuid::Uuid;
 use crate::error::Surface;
 use crate::{ClientError, OwlSpaceClient};
 
-fn bearer(secret: &str) -> Result<HeaderValue, ClientError> {
+pub(crate) fn bearer(secret: &str) -> Result<HeaderValue, ClientError> {
     if secret.is_empty() || !secret.bytes().all(|byte| byte.is_ascii_graphic()) {
         return Err(ClientError::InvalidCredential);
     }

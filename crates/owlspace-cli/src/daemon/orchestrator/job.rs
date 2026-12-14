@@ -7,12 +7,13 @@ use std::{
 };
 
 use ::time::OffsetDateTime;
-use owlspace_client::{ClientError, DeliveryInputQuery};
+use owlspace_client::{ClientError, DeliveryInputQuery, OwlSpaceClient};
 use owlspace_types::{
     dispatch::{
         AutomationInput, ClaimDelivery, CompleteDelivery, DeliveryClaim, DeliveryClaimFence,
-        DeliveryInput, DeliveryOutcome, DeliveryReconciliation, DeliveryReportRequest,
-        ReconcileDelivery, RenewDelivery, RouteResolution,
+        DeliveryContext, DeliveryInput, DeliveryOutcome, DeliveryReconciliation,
+        DeliveryReportRequest, DeliverySkillEntry, ReconcileDelivery, RenewDelivery,
+        RouteResolution,
     },
     fleet::DeliveryPurpose,
 };
@@ -24,8 +25,9 @@ use tokio::{
 use uuid::Uuid;
 
 use crate::state::{
-    AttemptKey, AttemptPlan, CurrentThread, Evidence, InvocationRef, PendingOutcome, StateResult,
-    ThreadScope,
+    AttemptKey, AttemptPlan, CredentialIdentity, CurrentThread, Evidence, InvocationRef,
+    PendingOutcome, StateError, StateResult, ThreadScope,
+    skills::{MaterializedSkills, SkillSource},
 };
 
 use super::{AgentClient, Blocker, Context, Execution, Limits, Refresh, pinning};
@@ -46,6 +48,8 @@ const _: () = assert!(CLEANUP_RESERVE.unsigned_abs().as_secs() > STOP_WAIT.as_se
 // A control may verify both claims, steer, stop, then reopen a session and wait for adoption.
 const CONTROL_WAIT: Duration = Duration::from_mins(7);
 const INPUT_BYTES: usize = 240 * 1024;
+// Leave room for the fences, local paths, and other TurnInput envelope fields.
+const INPUT_BODY_BYTES: usize = INPUT_BYTES - 2048;
 const CHANNEL_PAGES: usize = 8;
 
 #[derive(Clone, Copy)]
@@ -422,6 +426,12 @@ impl Job {
             return;
         };
         let mut turn = self.turn(&authority, input_id, resume, input);
+        if !fit_turn_input(&mut turn) {
+            if authority.current() {
+                authority.complete(DeliveryOutcome::Failed).await;
+            }
+            return;
+        }
         if self.blocker.is_some() {
             let result = self.deliver_control(&mut authority, turn).await;
             match result {
@@ -560,7 +570,7 @@ impl Job {
         authority: &Authority,
         input_id: Uuid,
         resume_thread: Option<String>,
-        input: Value,
+        input: PreparedInput,
     ) -> TurnInput {
         TurnInput {
             input_id,
@@ -579,7 +589,50 @@ impl Job {
                 "--agent".into(),
                 self.plan.offer.target_agent_id.to_string(),
             ],
-            input,
+            skills: MaterializedSkills::default(),
+            skill_delivery_id: None,
+            skill_catalog: input.skill_catalog,
+            input: input.payload,
+        }
+    }
+
+    async fn prepare_skills(&self, turn: &mut TurnInput) {
+        if turn.skill_catalog.is_empty() {
+            return;
+        }
+        let workspace = self.key.workspace_id;
+        let agent = self.plan.offer.target_agent_id;
+        let context = &self.context;
+        let profile = &context.profile;
+        let integration =
+            context
+                .state
+                .integration(&context.alias, profile.installation_id, workspace, agent);
+        turn.skills = crate::daemon::skills::launch(&integration, &turn.skill_catalog, || {
+            let credentials = context.state.credentials_for(profile);
+            let (token, delivery_id) = match credentials.get(CredentialIdentity::Machine) {
+                Ok(token) => (token, None),
+                Err(StateError::CredentialMissing) => (
+                    credentials.get(CredentialIdentity::Agent {
+                        workspace_id: workspace,
+                        agent_id: agent,
+                    })?,
+                    Some(turn.delivery_id),
+                ),
+                Err(error) => return Err(error),
+            };
+            Ok(SkillSource {
+                client: OwlSpaceClient::new(profile.origin())?,
+                org: profile.organization_id,
+                workspace,
+                token,
+                delivery_id,
+            })
+        })
+        .await;
+        if !fit_turn_input(turn) {
+            // Local paths are optional when an unusually long state path exhausts the budget.
+            turn.skills = MaterializedSkills::default();
         }
     }
 
@@ -789,8 +842,11 @@ impl Job {
         authority: &mut Authority,
         mut turn: TurnInput,
     ) {
-        if self.execution.is_none()
-            || !authority.current()
+        if self.execution.is_none() || !authority.current() {
+            return;
+        }
+        self.prepare_skills(&mut turn).await;
+        if !authority.current()
             || self
                 .context
                 .revalidate(&self.plan, adapter.as_ref())
@@ -990,7 +1046,7 @@ impl Job {
             delivery_id: turn.delivery_id,
             attempt_generation: turn.attempt_generation,
         };
-        if !may_interrupt && !adapter.allows_steer() {
+        if !may_interrupt && (!adapter.allows_steer() || !can_steer_personal(active, &turn)) {
             let _ = result.send(SteerResult::NotIncorporatedNoLateArrival);
             return Steered::Keep;
         }
@@ -1078,6 +1134,9 @@ impl Job {
         }: Control,
     ) -> Steered {
         let stopped = StopEvidence::Quiescent;
+        if !result.is_closed() {
+            self.prepare_skills(&mut turn).await;
+        }
         if result.is_closed()
             || work.confirm_idle().await != AuthorityState::Held
             || confirm_attention(&confirmations, &mut result, work.valid_until).await
@@ -1096,7 +1155,15 @@ impl Job {
         if turn.resume_thread.is_some() {
             turn.input = incremental(&turn.input);
         }
+        turn.skill_delivery_id = Some(turn.delivery_id);
         work.stamp(&mut turn);
+        if !fit_turn_input(&mut turn) {
+            turn.skills = MaterializedSkills::default();
+            if !fit_turn_input(&mut turn) {
+                let _ = result.send(SteerResult::NotIncorporatedNoLateArrival);
+                return Steered::Stopped(stopped, TurnOutcome::Interrupted);
+            }
+        }
         let id = turn.input_id;
         let Some(invocation) = self.intent(work, work_input_id, id) else {
             let _ = result.send(SteerResult::Unknown);
@@ -1228,7 +1295,14 @@ async fn confirm_attention(
     }
 }
 
+fn can_steer_personal(active: &ActiveInvocation, turn: &TurnInput) -> bool {
+    !active.personal_skills_mounted || turn.has_personal_skills()
+}
+
 async fn send_steer(active: &ActiveInvocation, turn: &TurnInput) -> SteerResult {
+    if !can_steer_personal(active, turn) {
+        return SteerResult::NotIncorporatedNoLateArrival;
+    }
     let (reply, acted) = oneshot::channel();
     let steer = TurnInput {
         input: incremental(&turn.input),
@@ -1236,7 +1310,7 @@ async fn send_steer(active: &ActiveInvocation, turn: &TurnInput) -> SteerResult 
     };
     if active
         .commands
-        .try_send(Command::Steer(steer, reply))
+        .try_send(Command::Steer(Box::new(steer), reply))
         .is_err()
     {
         return SteerResult::Unknown;
@@ -1264,20 +1338,28 @@ async fn request_stop(active: &mut ActiveInvocation) -> (StopEvidence, TurnOutco
     .unwrap_or((StopEvidence::Unknown, TurnOutcome::Uncertain))
 }
 
+struct PreparedInput {
+    payload: Value,
+    skill_catalog: Arc<[DeliverySkillEntry]>,
+}
+
 async fn build_input(
     authority: &Authority,
     plan: &AttemptPlan,
-    input: DeliveryInput,
-) -> Option<Value> {
-    match input {
+    mut input: DeliveryInput,
+) -> Option<PreparedInput> {
+    // The first page owns context. Keep it out of the budget for primary input
+    // and Channel continuation, including when the catalog cannot fit inline.
+    let context = match &mut input {
         DeliveryInput::Card(card) if plan.offer.card_id == Some(card.card_id) => {
-            bounded(serde_json::to_value(DeliveryInput::Card(card)).ok()?)
+            card.context.take()
         }
-        DeliveryInput::Channel(mut channel)
+        DeliveryInput::Channel(channel)
             if plan.offer.channel_id == Some(channel.channel_id)
                 && plan.offer.thread_epoch == Some(channel.thread_epoch) =>
         {
-            let mut bytes = serde_json::to_vec(&channel).ok()?.len();
+            let context = channel.context.take();
+            let mut bytes = serde_json::to_vec(channel).ok()?.len();
             for _ in 1..CHANNEL_PAGES {
                 let Some(cursor) = channel.omitted_after_seq else {
                     break;
@@ -1294,20 +1376,22 @@ async fn build_input(
                     return None;
                 }
                 bytes += serde_json::to_vec(&page.messages).ok()?.len();
-                if bytes > INPUT_BYTES {
+                if bytes > INPUT_BODY_BYTES {
                     break;
                 }
                 channel.messages.append(&mut page.messages);
                 channel.omitted_after_seq = page.omitted_after_seq;
             }
-            bounded(serde_json::to_value(DeliveryInput::Channel(channel)).ok()?)
+            context
         }
         DeliveryInput::Automation(automation)
             if plan.offer.purpose == DeliveryPurpose::Automation =>
         {
-            let run = match &*automation {
-                AutomationInput::Schedule(schedule) => schedule.schedule_run_id,
-                AutomationInput::Trigger(trigger) => trigger.trigger_run_id,
+            let (run, context) = match automation.as_mut() {
+                AutomationInput::Schedule(schedule) => {
+                    (schedule.schedule_run_id, &mut schedule.context)
+                }
+                AutomationInput::Trigger(trigger) => (trigger.trigger_run_id, &mut trigger.context),
             };
             if plan
                 .offer
@@ -1316,10 +1400,56 @@ async fn build_input(
             {
                 return None;
             }
-            bounded(serde_json::to_value(DeliveryInput::Automation(automation)).ok()?)
+            context.take()
         }
-        _ => None,
+        _ => return None,
+    };
+    with_context(serde_json::to_value(input).ok()?, context)
+}
+
+fn with_context(mut payload: Value, context: Option<DeliveryContext>) -> Option<PreparedInput> {
+    let skill_catalog = if let Some(mut context) = context {
+        let skills = context.skills.take().unwrap_or_default();
+        let mut context = serde_json::to_value(context).ok()?;
+        if !skills.is_empty() {
+            context["skills"] = serde_json::to_value(&skills).ok()?;
+        }
+        if context.as_object().is_some_and(|fields| !fields.is_empty()) {
+            payload["context"] = context;
+        }
+        Arc::from(skills)
+    } else {
+        Arc::from([])
+    };
+    Some(PreparedInput {
+        payload,
+        skill_catalog,
+    })
+}
+
+fn drop_context_field(input: &mut Value, field: &str) {
+    if let Some(context) = input.get_mut("context").and_then(Value::as_object_mut) {
+        context.remove(field);
+        if context.is_empty()
+            && let Some(input) = input.as_object_mut()
+        {
+            input.remove("context");
+        }
     }
+}
+
+fn json_fits(input: &impl serde::Serialize, budget: usize) -> bool {
+    serde_json::to_vec(input).is_ok_and(|bytes| bytes.len() <= budget)
+}
+
+fn fit_turn_input(turn: &mut TurnInput) -> bool {
+    for field in ["skills", "memory", "instructions"] {
+        if json_fits(turn, INPUT_BYTES) {
+            return true;
+        }
+        drop_context_field(&mut turn.input, field);
+    }
+    json_fits(turn, INPUT_BYTES)
 }
 
 fn incremental(input: &Value) -> Value {
@@ -1330,13 +1460,102 @@ fn incremental(input: &Value) -> Value {
         "revision": input["revision"], "source": input["source"], "triggering_comment": input["triggering_comment"]})
 }
 
-fn bounded(input: Value) -> Option<Value> {
-    (serde_json::to_vec(&input).ok()?.len() <= INPUT_BYTES).then_some(input)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn input_for_test(input: PreparedInput) -> TurnInput {
+        TurnInput {
+            input_id: Uuid::new_v4(),
+            delivery_id: Uuid::new_v4(),
+            attempt_generation: 1,
+            claim_generation: Uuid::new_v4(),
+            carrier_epoch: 1,
+            run_fence: None,
+            resume_thread: None,
+            tool: vec!["owlspace".into()],
+            skills: MaterializedSkills::default(),
+            skill_catalog: input.skill_catalog,
+            skill_delivery_id: None,
+            input: input.payload,
+        }
+    }
+
+    #[test]
+    fn large_catalog_does_not_displace_delivery_input_or_continuation() {
+        use owlspace_types::{dispatch::InstructionLayers, skills::SkillScope};
+
+        let payload =
+            json!({"kind":"channel", "messages":[{"content":"message"}], "omitted_after_seq":21});
+        let mut turn = input_for_test(
+            with_context(
+                payload,
+                Some(DeliveryContext {
+                    instructions: Some(InstructionLayers {
+                        workspace: Some("Keep this instruction".into()),
+                        ..InstructionLayers::default()
+                    }),
+                    memory: None,
+                    skills: Some(
+                        (0..100)
+                            .map(|index| DeliverySkillEntry {
+                                scope: if index == 99 {
+                                    SkillScope::Personal
+                                } else {
+                                    SkillScope::Workspace
+                                },
+                                slug: format!("skill-{index}"),
+                                digest: "a".repeat(64),
+                                description: "技".repeat(1024),
+                            })
+                            .collect(),
+                    ),
+                }),
+            )
+            .unwrap(),
+        );
+        assert!(!json_fits(&turn, INPUT_BYTES));
+        assert!(fit_turn_input(&mut turn));
+        assert!(json_fits(&turn, INPUT_BYTES));
+        assert_eq!(turn.input["messages"][0]["content"], "message");
+        assert_eq!(turn.input["omitted_after_seq"], 21);
+        assert_eq!(
+            turn.input["context"]["instructions"]["workspace"],
+            "Keep this instruction"
+        );
+        assert!(turn.input["context"].get("skills").is_none());
+        assert_eq!(turn.skill_catalog.len(), 100);
+        assert!(turn.has_personal_skills());
+    }
+
+    #[tokio::test]
+    async fn non_personal_followup_never_reaches_personal_mounted_process() {
+        let (mut active, mut sent, _finished) = runtime();
+        active.personal_skills_mounted = true;
+        let turn = input_for_test(with_context(json!({"kind":"card"}), None).unwrap());
+        assert_eq!(
+            send_steer(&active, &turn).await,
+            SteerResult::NotIncorporatedNoLateArrival
+        );
+        assert!(matches!(
+            sent.try_recv(),
+            Err(mpsc::error::TryRecvError::Empty)
+        ));
+
+        active.personal_skills_mounted = false;
+        let submitted = send_steer(&active, &turn);
+        let receive = async {
+            let Some(Command::Steer(input, reply)) = sent.recv().await else {
+                panic!("expected steer")
+            };
+            assert_eq!(input.input_id, turn.input_id);
+            reply
+                .send(SteerResult::Incorporated(input.input_id))
+                .unwrap();
+        };
+        let (result, ()) = tokio::join!(submitted, receive);
+        assert_eq!(result, SteerResult::Incorporated(turn.input_id));
+    }
 
     #[tokio::test(start_paused = true)]
     async fn renewal_chain_leaves_the_cleanup_reserve_intact() {
@@ -1374,6 +1593,7 @@ mod tests {
         let (commands, sent) = mpsc::channel(1);
         let (finished, events) = mpsc::channel(1);
         let active = ActiveInvocation {
+            personal_skills_mounted: false,
             invocation: InvocationRef { id: Uuid::new_v4() },
             commands,
             events,

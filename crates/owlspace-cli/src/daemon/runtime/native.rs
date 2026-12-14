@@ -12,7 +12,10 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::{process, sync::mpsc, time};
 
-use crate::{harnesses::ChannelSpec, state::qualifications::Installation};
+use crate::{
+    harnesses::ChannelSpec,
+    state::{qualifications::Installation, skills::MaterializedSkills},
+};
 
 use super::{
     ActiveInvocation, Command, Event, PinnedTurn, SteerResult, StopEvidence, TurnInput,
@@ -125,6 +128,7 @@ impl Launch {
         command.args(&self.args).current_dir(&turn.cwd);
         scrub_with_home(&mut command, turn.state_root.as_deref());
         command.envs(self.channel.env.iter().copied());
+        skill_env(&mut command, &turn.input.skills);
         Ok(command)
     }
 }
@@ -209,6 +213,26 @@ pub(super) fn scrub_with_home(command: &mut process::Command, state_root: Option
     }
 }
 
+pub(super) const WORKSPACE_SKILLS_ENV: &str = "OWLSPACE_WORKSPACE_SKILLS_DIR";
+pub(super) const PERSONAL_SKILLS_ENV: &str = "OWLSPACE_PERSONAL_SKILLS_DIR";
+
+pub(super) fn skill_env(command: &mut process::Command, skills: &MaterializedSkills) {
+    for (key, dir) in skill_paths(skills) {
+        if let Some(dir) = dir {
+            command.env(key, dir);
+        } else {
+            command.env_remove(key);
+        }
+    }
+}
+
+pub(super) fn skill_paths(skills: &MaterializedSkills) -> [(&'static str, Option<&Path>); 2] {
+    [
+        (WORKSPACE_SKILLS_ENV, skills.workspace_dir.as_deref()),
+        (PERSONAL_SKILLS_ENV, skills.personal_dir.as_deref()),
+    ]
+}
+
 impl TurnInput {
     pub(super) fn input_locator(&self) -> String {
         // The tool vector contains a validated profile alias and typed selectors;
@@ -233,9 +257,21 @@ impl TurnInput {
             );
         }
         format!(
-            "Handle this OwlSpace delivery. Use the scoped OwlSpace CLI for updates and never wait for interactive input. If the input is paginated, add --cursor to this exact command: {}\n\n{}",
+            "Handle this OwlSpace delivery. Use the scoped OwlSpace CLI for updates and never wait for interactive input. If the input is paginated, add --cursor to this exact command: {}\n{}\n\n{}",
             self.input_locator(),
+            self.skill_access(),
             serde_json::to_string(self).expect("serializable turn input")
+        )
+    }
+
+    pub(super) fn skill_access(&self) -> String {
+        let delivery = self.skill_delivery_id.unwrap_or(self.delivery_id);
+        let tool = self.tool.join(" ");
+        format!(
+            "Use Skills from the supplied local roots, with packages under `.claude/skills/`. \
+             For remote access use MCP `list_skills` and `read_skill` with delivery ID {delivery}, \
+             or run `{tool} --non-interactive --json skills list --delivery {delivery}` then \
+             `{tool} --non-interactive --json skills read --delivery {delivery} --skill <skill-id>`."
         )
     }
 }
@@ -252,6 +288,7 @@ impl Driver {
         (
             ActiveInvocation {
                 invocation: turn.invocation.clone(),
+                personal_skills_mounted: turn.input.skills.personal_dir.is_some(),
                 commands,
                 events,
             },

@@ -8,6 +8,7 @@ mod profile;
 mod projects;
 mod report;
 mod runtime;
+mod skills;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
