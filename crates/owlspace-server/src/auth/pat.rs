@@ -6,9 +6,9 @@ use sqlx::{Postgres, Transaction, types::Json};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use uuid::Uuid;
 
-use super::{AuthError, AuthService, Result, Secret, StepUpProof, VerifiedSession, matches_digest};
+use super::{AuthError, AuthService, Result, Secret, VerifiedSession, matches_digest};
 use crate::authority::{
-    HumanCaller, OrgRole, StepUp, WorkspaceAction, WorkspaceScope, lock_accounts, lock_workspace,
+    HumanCaller, OrgRole, WorkspaceAction, WorkspaceScope, lock_accounts, lock_workspace,
 };
 
 const MCP_PREFIX: &str = "owls_mcp_";
@@ -160,9 +160,9 @@ impl AuthService {
     ) -> Result<IssuedPat> {
         self.limiter.check("pat-issue", session.account_id(), 30)?;
         let grant = Grant::from_request(input)?;
-        let proof = self.step_up(session).await?;
+        let session = &self.verify_provider_session(session.clone()).await?;
         let mut tx = self.begin().await?;
-        self.validate_browser_grant(&mut tx, session, &proof, &grant)
+        self.validate_browser_grant(&mut tx, session, &grant)
             .await?;
         let issued = issue(&mut tx, session.account_id(), grant, None).await?;
         tx.commit().await?;
@@ -176,9 +176,9 @@ impl AuthService {
     ) -> Result<IssuedExchangeCode> {
         self.limiter.check("code-issue", session.account_id(), 30)?;
         let grant = Grant::from_request(input)?;
-        let proof = self.step_up(session).await?;
+        let session = &self.verify_provider_session(session.clone()).await?;
         let mut tx = self.begin().await?;
-        self.validate_browser_grant(&mut tx, session, &proof, &grant)
+        self.validate_browser_grant(&mut tx, session, &grant)
             .await?;
         let secret = Secret::mint()?;
         let code_expires_at: OffsetDateTime = sqlx::query_scalar("INSERT INTO pat_exchange_codes
@@ -202,21 +202,14 @@ impl AuthService {
         &self,
         tx: &mut Transaction<'_, Postgres>,
         session: &VerifiedSession,
-        proof: &StepUpProof,
         grant: &Grant,
     ) -> Result<()> {
         let caller = self
-            .fence_organization(
-                tx,
-                session,
-                Some(proof),
-                grant.organization_id,
-                OrgRole::Viewer,
-            )
+            .fence_organization(tx, session, grant.organization_id, OrgRole::Viewer)
             .await?;
         self.validate_grant(tx, caller, grant).await?;
-        // Scope locks may have waited; proof must still be valid for the write.
-        self.recheck_caller(tx, session, Some(proof)).await?;
+        // Scope locks may have waited; the session must still be valid for the write.
+        self.recheck_caller(tx, session).await?;
         Ok(())
     }
 
@@ -296,7 +289,6 @@ impl AuthService {
             &mut tx,
             HumanCaller {
                 account_id: account,
-                step_up: StepUp::Absent,
             },
             &grant,
         )
@@ -361,7 +353,7 @@ impl AuthService {
             .check("credential-revoke", session.account_id(), 30)?;
         let mut tx = self.begin().await?;
         // Revocation is allowed even after Organization membership was removed.
-        self.fence_session(&mut tx, session, None).await?;
+        self.fence_session(&mut tx, session).await?;
         let sql = if exchange {
             "UPDATE pat_exchange_codes SET revoked_at = clock_timestamp() WHERE id = $1 AND account_id = $2 AND organization_id = $3 AND revoked_at IS NULL AND consumed_at IS NULL"
         } else {

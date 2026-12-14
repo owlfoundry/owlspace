@@ -40,8 +40,7 @@ use uuid::Uuid;
 
 use crate::{
     authority::{
-        AuthorityError, Authorizer, DispatchAction, HumanCaller, StepUp, WorkspaceAction,
-        WorkspaceScope,
+        AuthorityError, Authorizer, DispatchAction, HumanCaller, WorkspaceAction, WorkspaceScope,
     },
     inbox::NotificationInput,
 };
@@ -428,10 +427,7 @@ async fn authorize_reservation(
 }
 
 pub(crate) fn human(account_id: Uuid) -> HumanCaller {
-    HumanCaller {
-        account_id,
-        step_up: StepUp::Absent,
-    }
+    HumanCaller { account_id }
 }
 
 async fn authorized_dispatch(

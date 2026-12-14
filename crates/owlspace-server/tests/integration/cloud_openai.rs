@@ -33,7 +33,7 @@ use url::{Url, form_urlencoded};
 use uuid::Uuid;
 
 use crate::{
-    cloud::{cloud_skill, confirm, fixture, multipart_file, org, owner_dm, verified_agent},
+    cloud::{cloud_skill, fixture, multipart_file, org, owner_dm, verified_agent},
     cloud_runtime::to_state,
     common::{
         self,
@@ -686,7 +686,6 @@ async fn cloud_openai_card_waits_for_correlated_turn_auto_approves_and_webhook_w
 }
 
 async fn wake_with_idle_webhook(f: &Fixture, owner: &Browser, machine: Uuid, delivery: Uuid) {
-    confirm(f, owner).await;
     let setup = expect(
         call(
             &f.app,

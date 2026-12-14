@@ -16,7 +16,7 @@ use super::{MACHINE_PREFIX, agents::AGENT_PREFIX, http::bearer, load_machine_cre
 use crate::{
     auth::{AuthError, AuthService, BearerSurface, BrowserMutation, Secret, VerifiedSession},
     authority::{
-        HumanCaller, InviteScope, StepUp, WorkspaceAction, WorkspaceScope,
+        HumanCaller, InviteScope, WorkspaceAction, WorkspaceScope,
         records::{AuditOutcome, audit},
     },
     dispatch::{DeliveryError, context},
@@ -113,7 +113,7 @@ async fn browser_reader<'a>(
     scope: WorkspaceScope,
 ) -> Result<(Transaction<'a, Postgres>, Skills)> {
     let mut tx = auth.begin_read().await?;
-    let caller = auth.recheck_caller(&mut tx, session, None).await?;
+    let caller = auth.recheck_caller(&mut tx, session).await?;
     auth.authority()
         .authorizer()
         .workspace(&mut tx, caller, scope, WorkspaceAction::Read)
@@ -179,10 +179,7 @@ async fn machine_reader<'a>(
             return Err(AuthError::NotFound.into());
         }
         super::attached(&mut tx, scope, machine.id).await?;
-        let caller = HumanCaller {
-            account_id: owner,
-            step_up: StepUp::Absent,
-        };
+        let caller = HumanCaller { account_id: owner };
         auth.authority()
             .authorizer()
             .workspace(&mut tx, caller, scope, WorkspaceAction::Read)

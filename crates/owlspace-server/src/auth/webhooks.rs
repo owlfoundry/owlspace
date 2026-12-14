@@ -127,7 +127,7 @@ async fn read_scope<'a>(
     scope: Scope,
 ) -> Result<(Transaction<'a, Postgres>, Grant)> {
     let mut tx = auth.begin_read().await?;
-    let caller = auth.recheck_caller(&mut tx, session, None).await?;
+    let caller = auth.recheck_caller(&mut tx, session).await?;
     let grant = grant(auth, &mut tx, caller, scope).await?;
     Ok((tx, grant))
 }
@@ -142,7 +142,7 @@ async fn write_scope<'a>(
     std::result::Result<(), AuthorityError>,
 )> {
     let mut tx = auth.begin().await?;
-    let caller = auth.fence_session(&mut tx, session, None).await?;
+    let caller = auth.fence_session(&mut tx, session).await?;
     let authority = auth.authority();
     authority.lock_org(&mut tx, scope.org).await?;
     let admission = if check_admission {

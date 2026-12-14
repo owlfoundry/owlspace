@@ -48,13 +48,15 @@ compose-check: ## Validate self-host Docker Compose manifests
 	POSTGRES_PASSWORD=check-only docker compose --file deploy/self-host/compose.yaml config --quiet
 	POSTGRES_PASSWORD=check-only docker compose --file deploy/self-host/compose.split.yaml config --quiet
 
-release-check: ## Verify development version sentinels and crate packaging
+release-check: web-build ## Verify development version sentinels and crate packaging
 	$(PYTHON) scripts/release/prepare_release.py --check-dev
 	cargo package --workspace --locked --allow-dirty --no-verify
 	@members=$$(tar -tzf target/package/owlspace-server-0.0.0-dev.crate) || exit; \
 	for migration in crates/owlspace-server/migrations/*.sql; do \
 	  printf '%s\n' "$$members" | grep -Fx "owlspace-server-0.0.0-dev/migrations/$${migration##*/}" || exit; \
-	done
+	done; \
+	printf '%s\n' "$$members" | grep -Fx "owlspace-server-0.0.0-dev/web/dist/SHA256SUMS"
+	sh scripts/release/check-server-package.sh
 
 docker-build: ## Build and smoke-test the local owlspace-server container image
 	docker build --tag owlspace-server:local .
@@ -78,15 +80,15 @@ contracts-check: openapi ## Verify generated TypeScript API contracts have zero 
 	node crates/owlspace-server/web/scripts/generate-contracts.mjs --check
 	node deploy/cloudflare/worker/scripts/generate-contracts.mjs --check
 
-rust-check: ## Check Rust formatting and Clippy (-D warnings) across the workspace
+rust-check: web-build ## Check Rust formatting and Clippy (-D warnings) across the workspace
 	cargo fmt --all -- --check
 	cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 
-rust-test: ## Run Rust workspace unit and integration tests (Docker PG optional)
+rust-test: web-build ## Run Rust workspace unit and integration tests (Docker PG optional)
 	cargo test --workspace --locked
 
-test-pg: ## Run Rust workspace tests with a required shared PostgreSQL 17 instance
-	cargo build --locked --package owlspace-cli --bin owlspace
+test-pg: web-build ## Run Rust workspace tests with a required shared PostgreSQL 17 instance
+	# Cargo builds the CLI for its integration tests before running the workspace tests.
 	OWLSPACE_CLI_BIN="$(abspath $(or $(CARGO_TARGET_DIR),target))/debug/owlspace" sh scripts/test-postgres.sh cargo test --workspace --locked
 
 deny: ## Run cargo-deny advisories, licenses, bans, and sources checks
@@ -98,7 +100,7 @@ mcp-interop-install: ## Install locked dependencies for the MCP client interop t
 web-install: ## Install locked dependencies for the embedded PWA (crates/owlspace-server/web)
 	cd crates/owlspace-server/web && $(PNPM) install --frozen-lockfile
 
-web-check: ## Run lint, format, and type checks for the embedded PWA
+web-check: ## Run static checks and Node tests for the embedded PWA
 	cd crates/owlspace-server/web && $(PNPM) run check
 
 web-build: ## Build the embedded PWA bundle
@@ -110,9 +112,11 @@ worker-install: ## Install locked dependencies for the Cloudflare Worker adapter
 worker-check: ## Run lint, format, and type checks for the Cloudflare Worker adapter
 	cd deploy/cloudflare/worker && $(PNPM) run check
 
-gateway-contract-test: ## Run the shared Gateway contract against Rust and local Wrangler
-	cargo build --locked --package owlspace-server
-	cd deploy/cloudflare/worker && OWLSPACE_GATEWAY_BIN="$(abspath $(or $(CARGO_TARGET_DIR),target))/debug/owlspace-server" $(PNPM) test
+gateway-contract-test: $(if $(OWLSPACE_GATEWAY_BIN),,web-build) ## Run the shared Gateway contract against Rust and local Wrangler
+ifeq ($(OWLSPACE_GATEWAY_BIN),)
+	cargo build --locked --package owlspace-server --bin owlspace-server
+endif
+	cd deploy/cloudflare/worker && OWLSPACE_GATEWAY_BIN="$(abspath $(or $(OWLSPACE_GATEWAY_BIN),$(or $(CARGO_TARGET_DIR),target)/debug/owlspace-server))" $(PNPM) test
 
 site-install: ## Install locked dependencies for the public site
 	cd site && $(PNPM) install --frozen-lockfile
@@ -143,4 +147,4 @@ dev-status: ## Show local PostgreSQL 17 status
 dev-psql: ## Open psql in local PostgreSQL 17
 	$(DEV_COMPOSE) exec postgres psql --username "$${OWLSPACE_DEV_POSTGRES_USER:-owlspace}" --dbname "$${OWLSPACE_DEV_POSTGRES_DB:-owlspace}"
 
-check: lint lint-workflows test-scripts migrations-check compose-check rust-check contracts-check web-check web-build worker-check site-check site-build ## Run all local checks (run make test-pg for Docker PG tests)
+check: lint lint-workflows test-scripts migrations-check compose-check rust-check contracts-check web-check worker-check site-check site-build ## Run all local checks (run make test-pg for Docker PG tests)

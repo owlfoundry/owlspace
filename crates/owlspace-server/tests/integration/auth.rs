@@ -14,7 +14,7 @@ use owlspace_server::{
     auth::{AuthError, AuthService, BearerSurface},
     authority::{
         AuthorityError, DefaultAccess, HumanCaller, InviteBounds, InviteMint, InviteScope, OrgRole,
-        StepUp, WorkspaceAction, WorkspaceRole, WorkspaceScope,
+        WorkspaceAction, WorkspaceRole, WorkspaceScope,
     },
     config::SecretSource,
 };
@@ -58,17 +58,6 @@ async fn anonymous_post(app: &Router, path: &str, input: Value, status: S) -> Va
         status,
     )
     .await
-}
-
-async fn password_confirmation(app: &Router, user: &Browser, password: &str) {
-    post(
-        app,
-        "/auth/confirm-password",
-        json!({"password":password}),
-        user,
-        S::NO_CONTENT,
-    )
-    .await;
 }
 
 #[tokio::test]
@@ -221,7 +210,6 @@ async fn setup_invite_and_password_lifecycle() {
             &mut tx,
             HumanCaller {
                 account_id: owner_id,
-                step_up: StepUp::Fresh,
             },
             InviteMint {
                 scope: InviteScope::Workspace(boundary),
@@ -307,16 +295,17 @@ async fn setup_invite_and_password_lifecycle() {
         S::FORBIDDEN,
     )
     .await;
-    let blocked = post(
-        &app,
-        "/auth/confirm-password",
-        json!({"password":PASSWORD}),
-        &temporary,
-        S::FORBIDDEN,
-    )
-    .await;
+    let blocked = post(&app, "/pats", json!({}), &temporary, S::FORBIDDEN).await;
     assert_eq!(blocked["code"], "password_change_required");
     let new_password = "a different correct battery";
+    post(
+        &app,
+        "/auth/change-password",
+        json!({"current_password":"incorrect password","new_password":new_password}),
+        &temporary,
+        S::UNAUTHORIZED,
+    )
+    .await;
     post(
         &app,
         "/auth/change-password",
@@ -346,9 +335,6 @@ async fn setup_invite_and_password_lifecycle() {
         "/accounts/{}/password-reset",
         member_info["account_id"].as_str().unwrap()
     );
-    let response = post(&app, &reset_path, Value::Null, &owner, S::FORBIDDEN).await;
-    assert_eq!(response["code"], "step_up_required");
-    password_confirmation(&app, &owner, PASSWORD).await;
     let issued = call(
         &app,
         Method::POST,
@@ -443,7 +429,6 @@ async fn scoped_credentials_exchange_once_and_revoke_under_live_authority() {
     let (owner, owner_info) = login(&app, "owner@example.test", PASSWORD).await;
     let actor = HumanCaller {
         account_id: serde_json::from_value(owner_info["account_id"].clone()).unwrap(),
-        step_up: StepUp::Absent,
     };
     let (member, info) = session(
         call(
@@ -476,11 +461,6 @@ async fn scoped_credentials_exchange_once_and_revoke_under_live_authority() {
         S::FORBIDDEN,
     )
     .await;
-    assert_eq!(
-        post(&app, "/pats", read.clone(), &member, S::FORBIDDEN).await["code"],
-        "step_up_required"
-    );
-    password_confirmation(&app, &member, PASSWORD).await;
     let pat = post(&app, "/pats", read.clone(), &member, S::CREATED).await;
     let token = pat["token"].as_str().unwrap();
     // These reads must not wait on the account or Workspace writer.
@@ -556,10 +536,7 @@ async fn scoped_credentials_exchange_once_and_revoke_under_live_authority() {
         .authority()
         .create_workspace(
             &mut tx,
-            HumanCaller {
-                step_up: StepUp::Fresh,
-                ..actor
-            },
+            HumanCaller { ..actor },
             boundary.organization_id,
             "Other",
             DefaultAccess::Write,
@@ -857,7 +834,6 @@ async fn scoped_credentials_exchange_once_and_revoke_under_live_authority() {
         )
         .await
     );
-    password_confirmation(&app, &owner, PASSWORD).await;
     post(
         &app,
         &format!("/accounts/{member_id}/disable"),
@@ -975,10 +951,7 @@ async fn expired_credentials_invite_and_idempotency_are_rejected_before_pruning(
     .await;
     let (owner, info) = login(&app, "owner@example.test", PASSWORD).await;
     let account_id = serde_json::from_value(info["account_id"].clone()).unwrap();
-    let actor = HumanCaller {
-        account_id,
-        step_up: StepUp::Fresh,
-    };
+    let actor = HumanCaller { account_id };
     assert_expired_reset_denied(&app, &pool, &owner, account_id).await;
 
     let mut tx = auth.begin().await.unwrap();
@@ -1056,7 +1029,6 @@ async fn assert_expired_reset_denied(
     owner: &Browser,
     account_id: Uuid,
 ) {
-    password_confirmation(app, owner, PASSWORD).await;
     let issued = post(
         app,
         &format!("/accounts/{account_id}/password-reset"),

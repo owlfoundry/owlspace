@@ -1,16 +1,20 @@
-use std::sync::{
-    Arc, Mutex,
-    atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering::SeqCst},
+use std::{
+    collections::HashMap,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering::SeqCst},
+    },
 };
 
 use axum::{
     Json, Router,
     body::Body,
-    extract::State,
+    extract::{Query, State},
     http::{HeaderMap, Method, Request, StatusCode as S, header},
     routing::{get, post},
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as B64};
+use futures_util::future::join_all;
 use owlspace_server::{
     NEXT_WAKE_AT_HEADER, ServerBuilder, ServerConfig, ServerMode, authority::WorkspaceScope,
     config::OwlAuthConfig,
@@ -41,7 +45,7 @@ const CURRENT: [u8; 32] = [37; 32];
 const PREVIOUS: [u8; 32] = [63; 32];
 
 const GATEWAY_SECRET: &str = "fixture-carrier-control";
-type RefreshGate = (oneshot::Sender<()>, oneshot::Receiver<()>);
+type RequestGate = (oneshot::Sender<()>, oneshot::Receiver<()>);
 
 struct Provider {
     origin: String,
@@ -59,9 +63,16 @@ struct Provider {
     user_reads: AtomicUsize,
     exchanges: AtomicUsize,
     refreshes: AtomicUsize,
-    refresh_gate: Mutex<Option<RefreshGate>>,
+    refresh_gate: Mutex<Option<RequestGate>>,
     kicked_epochs: Mutex<Vec<i64>>,
     introspections: AtomicUsize,
+    config_reads: AtomicUsize,
+    config_gate: Mutex<Option<RequestGate>>,
+    config_unavailable: AtomicBool,
+    login_options: Mutex<Option<(String, String)>>,
+    login_starts: AtomicUsize,
+    login_error: Mutex<Option<(S, &'static str)>>,
+    logouts: AtomicUsize,
 }
 
 impl Provider {
@@ -79,7 +90,7 @@ impl Provider {
         );
         let signed = format!("{jwt_header}.{claims}");
         json!({"access_token":format!("{signed}.{}", B64.encode(self.key.sign(signed.as_bytes()))),
-            "refresh_token":refresh, "token_type":"Bearer", "session_expires_at":(now+Duration::DAY).format(&Rfc3339).unwrap()})
+            "refresh_token":refresh, "token_type":"Bearer", "expires_in":60, "session_expires_at":(now+Duration::DAY).format(&Rfc3339).unwrap()})
     }
 
     fn server_key(headers: &HeaderMap) {
@@ -88,6 +99,83 @@ impl Provider {
             format!("Bearer {SERVER_KEY}")
         );
     }
+}
+
+async fn runtime_config(
+    State(p): State<Arc<Provider>>,
+    Query(query): Query<HashMap<String, String>>,
+) -> (S, Json<Value>) {
+    assert_eq!(
+        query,
+        HashMap::from([("application_id".to_owned(), APP.to_owned())])
+    );
+    p.config_reads.fetch_add(1, SeqCst);
+    let gate = p.config_gate.lock().unwrap().take();
+    if let Some((started, release)) = gate {
+        started.send(()).unwrap();
+        release.await.unwrap();
+    }
+    if p.config_unavailable.load(SeqCst) {
+        return (
+            S::SERVICE_UNAVAILABLE,
+            Json(
+                json!({"code":"unavailable", "message":"Service temporarily unavailable", "request_id":"fixture"}),
+            ),
+        );
+    }
+    let mut config = public_login_config();
+    config["project_id"] = json!(PROJECT);
+    config["application_id"] = json!(APP);
+    config["application_name"] = json!("OwlSpace test");
+    (S::OK, Json(config))
+}
+
+async fn runtime_login_start(
+    State(p): State<Arc<Provider>>,
+    Json(input): Json<Value>,
+) -> (S, Json<Value>) {
+    assert_eq!(input["redirect_uri"], format!("{ORIGIN}{CALLBACK}"));
+    assert_eq!(input["application_id"], APP);
+    assert_eq!(input["publishable_key"], "test-only-publishable-key");
+    p.login_starts.fetch_add(1, SeqCst);
+    let error = p.login_error.lock().unwrap().take().or_else(|| {
+        (input["provider_key"] == "missing").then_some((S::BAD_REQUEST, "invalid_request"))
+    });
+    if let Some((status, code)) = error {
+        return (
+            status,
+            Json(json!({"code": code, "message":"Request failed", "request_id":"fixture"})),
+        );
+    }
+    if let Some((provider_key, locale)) = p.login_options.lock().unwrap().take() {
+        assert_eq!(input["provider_key"], provider_key);
+        assert_eq!(input["ui_locale"], locale);
+    } else {
+        assert!(input.get("provider_key").is_none());
+        assert!(input.get("ui_locale").is_none());
+    }
+    let state = input["state"].as_str().unwrap().to_owned();
+    let challenge = input["pkce_challenge"].as_str().unwrap().to_owned();
+    assert_eq!(B64.decode(&challenge).unwrap().len(), 32);
+    *p.pending.lock().unwrap() = Some((state, challenge));
+    (
+        S::CREATED,
+        Json(
+            json!({"hosted_url":format!("{}/auth/interactions/test",p.origin),
+        "expires_at":(OffsetDateTime::now_utc() + Duration::minutes(10)).format(&Rfc3339).unwrap()}),
+        ),
+    )
+}
+
+async fn runtime_logout(State(provider): State<Arc<Provider>>, headers: HeaderMap) -> S {
+    let token = headers[header::AUTHORIZATION]
+        .to_str()
+        .unwrap()
+        .strip_prefix("Bearer ")
+        .unwrap();
+    assert!(token.starts_with("ey"));
+    provider.logouts.fetch_add(1, SeqCst);
+    S::NO_CONTENT
 }
 
 async fn mock() -> (Arc<Provider>, tokio::task::JoinHandle<()>) {
@@ -111,19 +199,18 @@ async fn mock() -> (Arc<Provider>, tokio::task::JoinHandle<()>) {
         refresh_gate: Mutex::new(None),
         kicked_epochs: Mutex::new(Vec::new()),
         introspections: AtomicUsize::new(0),
+        config_reads: AtomicUsize::new(0),
+        config_gate: Mutex::new(None),
+        config_unavailable: AtomicBool::new(false),
+        login_options: Mutex::new(None),
+        login_starts: AtomicUsize::new(0),
+        login_error: Mutex::new(None),
+        logouts: AtomicUsize::new(0),
     });
     let runtime = |path| format!("/v1/projects/{PROJECT}/auth/{path}");
     let app = Router::new()
-        .route(&runtime("login/start"), post(|State(p):State<Arc<Provider>>, Json(input):Json<Value>| async move {
-            assert_eq!(input["redirect_uri"],format!("{ORIGIN}{CALLBACK}"));
-            assert_eq!(input["application_id"],APP);
-            assert_eq!(input["publishable_key"],"test-only-publishable-key");
-            let state = input["state"].as_str().unwrap().to_owned();
-            let challenge = input["pkce_challenge"].as_str().unwrap().to_owned();
-            assert_eq!(B64.decode(&challenge).unwrap().len(), 32);
-            *p.pending.lock().unwrap() = Some((state,challenge));
-            Json(json!({"hosted_url":format!("{}/auth/interactions/test",p.origin)}))
-        }))
+        .route(&runtime("config"), get(runtime_config))
+        .route(&runtime("login/start"), post(runtime_login_start))
         .route(&runtime("handoff/exchange"), post(|State(p):State<Arc<Provider>>, Json(input):Json<Value>| async move {
             p.exchanges.fetch_add(1,SeqCst);
             assert_eq!(input["application_id"],APP);
@@ -146,6 +233,7 @@ async fn mock() -> (Arc<Provider>, tokio::task::JoinHandle<()>) {
             }
             Json(p.response("test-only-provider-rotated-token"))
         }))
+        .route(&runtime("sessions/logout"), post(runtime_logout))
         .route("/internal/ws/kick", post(|State(p):State<Arc<Provider>>, headers: HeaderMap, Json(carrier):Json<Value>| async move {
             assert_eq!(headers[header::AUTHORIZATION], format!("Bearer {GATEWAY_SECRET}"));
             p.kicked_epochs.lock().unwrap().push(carrier["epoch"].as_i64().unwrap());
@@ -154,17 +242,22 @@ async fn mock() -> (Arc<Provider>, tokio::task::JoinHandle<()>) {
         .route(&runtime("users/me"), get(|State(p):State<Arc<Provider>>, headers:HeaderMap| async move {
             assert!(headers[header::AUTHORIZATION].to_str().unwrap().starts_with("Bearer ey"));
             Json(json!({"project_id":PROJECT,"application_id":APP,"user_id":p.subject,
-                "projection":{"user_id":p.subject,"revision":p.revision.load(SeqCst),"display_name":"Initial","verified_email":"login@example.test"}}))
+                "authenticated_at":OffsetDateTime::now_utc().format(&Rfc3339).unwrap(),
+                "session_expires_at":(OffsetDateTime::now_utc() + Duration::DAY).format(&Rfc3339).unwrap(),
+                "projection":{"user_id":p.subject,"revision":p.revision.load(SeqCst),"display_name":"Initial","picture_url":null,"locale":null,"verified_email":"login@example.test"}}))
         }))
         .route(&format!("/projects/{PROJECT}/.well-known/jwks.json"),get(|State(p):State<Arc<Provider>>| async move {
-            Json(json!({"keys":[{"alg":"EdDSA","typ":"JWT","kid":"live","kty":"OKP","use":"sig","crv":"Ed25519","x":B64.encode(p.key.public_key())}]}))
+            Json(json!({"keys":[{"alg":"EdDSA","kid":"live","kty":"OKP","use":"sig","crv":"Ed25519","x":B64.encode(p.key.public_key())}]}))
         }))
         .route(&format!("/v1/projects/{}/tokens/introspect", state.project_id),post(|State(p):State<Arc<Provider>>, headers:HeaderMap, Json(input):Json<Value>| async move {
             Provider::server_key(&headers);
             p.introspections.fetch_add(1,SeqCst);
             assert_eq!(input["expected_application_id"],APP);
             assert!(input["token"].as_str().unwrap().starts_with("ey"));
-            Json(json!({"active":p.active.load(SeqCst),"project_id":p.project_id,"application_id":if p.wrong_introspection.load(SeqCst) { Uuid::nil() } else {p.app_id},"user_id":p.subject,"session_id":p.sid}))
+            if !p.active.load(SeqCst) {
+                return Json(json!({"active":false}));
+            }
+            Json(json!({"active":true,"project_id":p.project_id,"application_id":if p.wrong_introspection.load(SeqCst) { Uuid::nil() } else {p.app_id},"user_id":p.subject,"session_id":p.sid}))
         }))
         .route(&format!("/v1/projects/{}/users/{}",state.project_id,state.subject),get(|State(p):State<Arc<Provider>>, headers:HeaderMap| async move {
             Provider::server_key(&headers);
@@ -350,6 +443,227 @@ fn config(provider: &Provider, db: owlspace_server::config::SecretSource) -> Ser
         },
         ..ServerConfig::default()
     }
+}
+
+fn public_login_config() -> Value {
+    json!({
+        "providers":[
+            {"key":"github", "display_name":"GitHub", "kind":"github"},
+            {"key":"work", "display_name":"Feishu", "kind":"feishu", "brand":"feishu"},
+            {"key":"lark", "display_name":"Lark", "kind":"feishu", "brand":"lark"},
+            {"key":"google", "display_name":"Google", "kind":"oidc", "brand":"google"},
+            {"key":"company", "display_name":"Company SSO", "kind":"oidc"},
+        ],
+        "email_proof_modes":["otp", "magic_link"],
+    })
+}
+
+#[tokio::test]
+async fn public_config_is_cached_and_capabilities_do_not_depend_on_owlauth() {
+    let Some((_db, url, _pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let (provider, server) = mock().await;
+    let path = format!("{BROWSER}/auth/owlauth/config");
+    let config = config(&provider, secret(url));
+    let (app, _) = build(config.clone()).await;
+    let (started, wait_started) = oneshot::channel();
+    let (release, wait_release) = oneshot::channel();
+    *provider.config_gate.lock().unwrap() = Some((started, wait_release));
+    let request = || {
+        app.clone()
+            .oneshot(Request::get(&path).body(Body::empty()).unwrap())
+    };
+    let (responses, ()) = tokio::join!(join_all((0..8).map(|_| request())), async {
+        tokio::time::timeout(std::time::Duration::from_secs(10), wait_started)
+            .await
+            .unwrap()
+            .unwrap();
+        release.send(()).unwrap();
+    });
+    for response in responses {
+        assert_eq!(
+            expect(response.unwrap(), S::OK).await,
+            public_login_config()
+        );
+    }
+    for _ in 8..60 {
+        assert_eq!(request().await.unwrap().status(), S::OK);
+    }
+    assert_eq!(request().await.unwrap().status(), S::TOO_MANY_REQUESTS);
+    assert_eq!(provider.config_reads.load(SeqCst), 1);
+    let (disabled, _) = build(ServerConfig {
+        auth_local_password_enabled: true,
+        auth_owlauth_enabled: false,
+        ..config.clone()
+    })
+    .await;
+    expect(
+        call(&disabled, Method::GET, &path, Value::Null, None).await,
+        S::NOT_FOUND,
+    )
+    .await;
+    assert_eq!(provider.config_reads.load(SeqCst), 1);
+    let (cold, _) = build(config).await;
+    provider.config_unavailable.store(true, SeqCst);
+    expect(
+        call(&cold, Method::GET, &path, Value::Null, None).await,
+        S::SERVICE_UNAVAILABLE,
+    )
+    .await;
+    provider.config_unavailable.store(false, SeqCst);
+    expect(
+        call(&cold, Method::GET, &path, Value::Null, None).await,
+        S::SERVICE_UNAVAILABLE,
+    )
+    .await;
+    expect(
+        call(
+            &cold,
+            Method::GET,
+            &format!("{BROWSER}/capabilities"),
+            Value::Null,
+            None,
+        )
+        .await,
+        S::OK,
+    )
+    .await;
+    assert_eq!(provider.config_reads.load(SeqCst), 2);
+    server.abort();
+}
+
+#[tokio::test]
+async fn invalid_login_options_do_not_reach_owlauth_and_upstream_errors_are_classified() {
+    let Some((_db, url, _pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let (provider, server) = mock().await;
+    let (app, _) = build(config(&provider, secret(url))).await;
+    let path = format!("{BROWSER}/auth/owlauth/login");
+    for input in [
+        json!({"provider_key":""}),
+        json!({"provider_key":"a".repeat(65)}),
+        json!({"provider_key":"../github"}),
+        json!({"provider_key":"gíthub"}),
+        json!({"ui_locale":""}),
+        json!({"ui_locale":"z"}),
+        json!({"ui_locale":"a".repeat(36)}),
+        json!({"ui_locale":"en_US"}),
+    ] {
+        let rejected = call(&app, Method::POST, &path, input, None).await;
+        assert_eq!(
+            expect(rejected, S::BAD_REQUEST).await["code"],
+            "invalid_input"
+        );
+    }
+    assert_eq!(provider.login_starts.load(SeqCst), 0);
+
+    let missing = call(
+        &app,
+        Method::POST,
+        &path,
+        json!({"provider_key":"missing"}),
+        None,
+    )
+    .await;
+    assert_eq!(
+        expect(missing, S::BAD_REQUEST).await["code"],
+        "invalid_input"
+    );
+    for (upstream, code, input, expected, expected_code) in [
+        (
+            S::UNPROCESSABLE_ENTITY,
+            "invalid_request",
+            json!({"ui_locale":"xx-XX"}),
+            S::BAD_REQUEST,
+            "invalid_input",
+        ),
+        (
+            S::BAD_REQUEST,
+            "invalid_request",
+            Value::Null,
+            S::SERVICE_UNAVAILABLE,
+            "identity_provider_unavailable",
+        ),
+        (
+            S::BAD_REQUEST,
+            "invalid_configuration",
+            json!({"ui_locale":"en-US"}),
+            S::SERVICE_UNAVAILABLE,
+            "identity_provider_unavailable",
+        ),
+        (
+            S::UNAUTHORIZED,
+            "unauthorized",
+            json!({"ui_locale":"en-US"}),
+            S::SERVICE_UNAVAILABLE,
+            "identity_provider_unavailable",
+        ),
+        (
+            S::FORBIDDEN,
+            "forbidden",
+            json!({"ui_locale":"en-US"}),
+            S::SERVICE_UNAVAILABLE,
+            "identity_provider_unavailable",
+        ),
+        (
+            S::INTERNAL_SERVER_ERROR,
+            "internal",
+            json!({"ui_locale":"en-US"}),
+            S::SERVICE_UNAVAILABLE,
+            "identity_provider_unavailable",
+        ),
+    ] {
+        *provider.login_error.lock().unwrap() = Some((upstream, code));
+        let rejected = call(&app, Method::POST, &path, input, None).await;
+        assert_eq!(expect(rejected, expected).await["code"], expected_code);
+    }
+    assert_eq!(provider.login_starts.load(SeqCst), 7);
+    server.abort();
+}
+
+#[tokio::test]
+async fn pinned_login_uses_the_hosted_locale_and_logout_revokes_the_application_session() {
+    let Some((_db, url, _pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let (provider, server) = mock().await;
+    let (app, _) = build(config(&provider, secret(url))).await;
+    *provider.login_options.lock().unwrap() = Some(("github".into(), "pt-PT".into()));
+    let callback = hosted_with_input(
+        &app,
+        &provider,
+        false,
+        None,
+        json!({"provider_key":"github", "ui_locale":"pt-PT"}),
+    )
+    .await;
+    let mut browser = Browser {
+        cookie: cookie(&callback, "__Host-owlspace-session="),
+        csrf: String::new(),
+    };
+    expect(callback, S::SEE_OTHER).await;
+    assert!(provider.login_options.lock().unwrap().is_none());
+    let session = format!("{BROWSER}/auth/session");
+    let info = expect(
+        call(&app, Method::GET, &session, Value::Null, Some(&browser)).await,
+        S::OK,
+    )
+    .await;
+    browser.csrf = info["csrf_token"].as_str().unwrap().into();
+    expect(
+        call(&app, Method::DELETE, &session, Value::Null, Some(&browser)).await,
+        S::NO_CONTENT,
+    )
+    .await;
+    assert_eq!(provider.logouts.load(SeqCst), 1);
+    expect(
+        call(&app, Method::GET, &session, Value::Null, Some(&browser)).await,
+        S::UNAUTHORIZED,
+    )
+    .await;
+    server.abort();
 }
 
 #[tokio::test]
@@ -791,7 +1105,7 @@ async fn browser_carriers_follow_owlauth_refresh_deadlines() {
     clippy::too_many_lines,
     reason = "follow one bound identity through login, refresh, webhook revocation and recovery"
 )]
-async fn jwks_handoff_live_step_up_fenced_refresh_webhooks_and_operator_recovery() {
+async fn jwks_handoff_live_introspection_fenced_refresh_webhooks_and_operator_recovery() {
     let Some((_db, url, pool)) = common::postgres_migrated().await else {
         return;
     };

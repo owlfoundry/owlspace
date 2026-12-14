@@ -28,6 +28,11 @@ allow = [
 allow = ["AGPL-3.0-only"]
 crate = "owlspace-server"
 
+[[licenses.exceptions]]
+# Only the AGPL server's rust-embed build-time path interpolation pulls in option-ext.
+allow = ["MPL-2.0"]
+crate = "option-ext@0.2.0"
+
 [bans]
 multiple-versions = "allow"
 wildcards = "deny"

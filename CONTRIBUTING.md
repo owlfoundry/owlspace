@@ -30,7 +30,7 @@ Install [Rust](https://rustup.rs/) (pinned by `rust-toolchain.toml`), Node.js 24
 | `make contracts`        | Export OpenAPI 3.1 contracts and regenerate `web/` and `worker/` TypeScript types.                 |
 | `make contracts-check`  | Export OpenAPI 3.1 contracts and fail on TypeScript contract drift.                                |
 | `make deny`             | Run `cargo-deny` advisory, license, ban, and source checks (requires `cargo-deny`).                |
-| `make web-check`        | Run ESLint, Prettier, and strict `tsc` checks for `crates/owlspace-server/web/`.                   |
+| `make web-check`        | Run ESLint, Prettier, strict `tsc`, and Node unit tests for the embedded PWA.                      |
 | `make web-build`        | Build the embedded PWA Vite bundle.                                                                |
 | `make worker-check`     | Run ESLint, Prettier, and strict `tsc` checks for `deploy/cloudflare/worker/`.                     |
 | `make site-check`       | Run Astro typecheck, ESLint, and Prettier checks for `site/`.                                      |
@@ -39,6 +39,10 @@ Install [Rust](https://rustup.rs/) (pinned by `rust-toolchain.toml`), Node.js 24
 | `make check`            | Run all local repository, workflow, script, Rust lint, contract, PWA, Worker, and site checks.     |
 
 `make test-pg` starts a disposable PostgreSQL 17 container unless `OWLSPACE_TEST_POSTGRES_URL` points to an existing test instance. Use a dedicated instance and a PostgreSQL superuser: the suite creates test databases, roles, and a shared `owlspace_template` database. Recreate the test instance when switching to a different set of migrations.
+
+Source builds of `owlspace-server` require the bundle produced by `make web-install web-build`. The packaged crate already includes the bundle; no Node.js process runs during Cargo compilation.
+
+`make web-check` includes pure Node tests. After `make web-build`, run `pnpm --dir crates/owlspace-server/web run test:dist` to check the complete asset manifest and CSP invariants. Use local browser inspection for visual review; the repository test suite does not start a browser.
 
 Run `make gateway-contract-test` to exercise the Rust Gateway and local Wrangler against the same Core fixture.
 
@@ -61,10 +65,10 @@ Start the opening description (the Issue problem field or PR `## Summary`) with 
 
 ### Visuals, diagrams, and UI screenshots
 
-Choose the smallest view that makes the change immediately scannable; simple fixes need only a short paragraph:
+Choose the smallest visual that makes the change easy to review:
 
 - **Architecture, protocol, and state flows:** Add a focused GitHub-native `mermaid` diagram showing only the participants, steps, or states needed to understand the change. Keep facts separate from proposals.
-- **Visible UI changes (`crates/owlspace-server/web/` or `site/`):** Attach before/after screenshots (or desktop and mobile screenshots, plus light/dark theme views when visual styling changes) directly in the PR description using a compact Markdown table, and include the live `https://<branch-alias>.preview.owlspace.app` preview URL when `site/` changes. Attach review screenshots through GitHub PR uploads or links rather than committing temporary image files to Git.
+- **Visible UI changes (`crates/owlspace-server/web/` or `site/`):** The PR description must show each affected user journey in order, with a screenshot of each step on desktop and mobile. When visual styling changes, show the affected steps in both light and dark themes where supported. Use a compact Markdown table or a numbered list, and include the live `https://<branch-alias>.preview.owlspace.app` preview URL when `site/` changes. Redact credentials and private data before uploading screenshots to GitHub or embedding publicly accessible image links. Keep temporary screenshot files out of Git.
 - **Local contract or matrix comparisons:** Use a short `diff` snippet, table, or shallow tree when comparing defaults, endpoints, or options.
 
 Place each visual next to the brief prose it supports, and scale detail to the change rather than filling every format.

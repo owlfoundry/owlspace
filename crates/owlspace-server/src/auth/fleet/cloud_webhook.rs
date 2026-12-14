@@ -13,7 +13,7 @@ use uuid::Uuid;
 
 use super::{Machine, cloud, lock_machine};
 use crate::{
-    auth::{AuthError, AuthService, Result, StepUpProof, VerifiedSession},
+    auth::{AuthError, AuthService, Result, VerifiedSession},
     authority::OrgRole,
     cloud_agents::Purpose,
 };
@@ -42,19 +42,12 @@ impl AuthService {
     pub(super) async fn rotate_cloud_webhook(
         &self,
         session: &VerifiedSession,
-        proof: &StepUpProof,
         machine: Machine,
         input: CloudWebhookSecretPut,
     ) -> Result<CloudWebhookSecretIssued> {
         let mut tx = self.begin().await?;
-        self.fence_organization(
-            &mut tx,
-            session,
-            Some(proof),
-            machine.organization_id,
-            OrgRole::Admin,
-        )
-        .await?;
+        self.fence_organization(&mut tx, session, machine.organization_id, OrgRole::Admin)
+            .await?;
         self.authority
             .check_write_access(&mut tx, machine.organization_id)
             .await?;

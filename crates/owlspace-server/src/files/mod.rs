@@ -227,7 +227,7 @@ impl FileCaller<'_> {
                     .await?
             }
             Self::Session(auth, session) => {
-                let caller = auth.recheck_caller(tx, session, None).await?;
+                let caller = auth.recheck_caller(tx, session).await?;
                 authority
                     .authorizer()
                     .workspace(tx, caller, scope, action)

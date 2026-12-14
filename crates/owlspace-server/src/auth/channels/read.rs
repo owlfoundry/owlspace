@@ -68,7 +68,7 @@ pub(super) async fn channel_snapshot(ctx: &Context, id: uuid::Uuid) -> Result<Re
             .collect::<Result<Vec<_>>>()?
     };
     let mut channel = channel_dto(channel)?;
-    if matches!(
+    let loop_guard_paused = if matches!(
         channel.kind,
         dto::ChannelKind::Public | dto::ChannelKind::Private
     ) {
@@ -78,7 +78,20 @@ pub(super) async fn channel_snapshot(ctx: &Context, id: uuid::Uuid) -> Result<Re
             policy,
             owlspace_types::dispatch::LoopGuardSource::Channel,
         ));
-    }
+        Some(
+            sqlx::query_scalar(
+                "SELECT paused FROM guard_counters WHERE (organization_id, workspace_id, channel_id) = ($1, $2, $3)",
+            )
+            .bind(ctx.scope.organization_id)
+            .bind(ctx.scope.workspace_id)
+            .bind(channel.id)
+            .fetch_optional(&mut *tx)
+            .await?
+            .unwrap_or(false),
+        )
+    } else {
+        None
+    };
     Ok(feed::snapshot(
         tx,
         cursor,
@@ -86,6 +99,7 @@ pub(super) async fn channel_snapshot(ctx: &Context, id: uuid::Uuid) -> Result<Re
             channel,
             members: members.into_iter().map(member_dto).collect(),
             agent_activities,
+            loop_guard_paused,
             can_send,
         },
     )

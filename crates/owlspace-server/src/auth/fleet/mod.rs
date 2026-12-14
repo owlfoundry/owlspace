@@ -18,7 +18,7 @@ use sqlx::{PgConnection, Postgres, Transaction, types::Json};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
-use super::{AuthError, AuthService, Result, Secret, StepUpProof, VerifiedSession, matches_digest};
+use super::{AuthError, AuthService, Result, Secret, VerifiedSession, matches_digest};
 use crate::authority::{
     AuthorityError, AuthorizedHuman, HumanCaller, OrgAction, OrgRole, WorkspaceAction,
     WorkspaceScope, lock_accounts, lock_workspace,
@@ -132,6 +132,7 @@ async fn load_machine(db: &mut PgConnection, machine: Machine, lock: bool) -> Re
 #[derive(sqlx::FromRow)]
 struct MachineRegistrationRow {
     id: Uuid,
+    owner_account_id: Uuid,
     name: String,
     kind: String,
     credential_active: bool,
@@ -141,10 +142,11 @@ struct MachineRegistrationRow {
 async fn machine_registrations(
     db: &mut PgConnection,
     org: Uuid,
-    owner: Option<Uuid>,
+    caller: HumanCaller,
+    only_owned: bool,
     workspace: Option<Uuid>,
 ) -> Result<Vec<MachineRegistration>> {
-    let rows: Vec<MachineRegistrationRow> = sqlx::query_as("SELECT m.id, m.name, m.kind,
+    let rows: Vec<MachineRegistrationRow> = sqlx::query_as("SELECT m.id, m.owner_account_id, m.name, m.kind,
         EXISTS (SELECT 1 FROM machine_credentials c
             WHERE (c.organization_id, c.machine_id, c.credential_version) = (m.organization_id, m.id, m.credential_version)
               AND c.revoked_at IS NULL) AS credential_active, m.observed_runtime_capabilities
@@ -153,7 +155,7 @@ async fn machine_registrations(
           AND ($3::uuid IS NULL OR EXISTS (SELECT 1 FROM workspace_machines b
               WHERE (b.organization_id, b.workspace_id, b.machine_id) = (m.organization_id, $3, m.id)
                 AND b.detached_at IS NULL)) ORDER BY m.name, m.id")
-        .bind(org).bind(owner).bind(workspace).fetch_all(db).await?;
+        .bind(org).bind(only_owned.then_some(caller.account_id)).bind(workspace).fetch_all(db).await?;
     rows.into_iter()
         .map(|row| {
             Ok(MachineRegistration {
@@ -161,6 +163,7 @@ async fn machine_registrations(
                 machine_id: row.id,
                 name: row.name,
                 kind: MachineKind::from_text(&row.kind)?,
+                owned_by_me: row.owner_account_id == caller.account_id,
                 credential_active: row.credential_active,
                 observed_runtime_capabilities: row
                     .observed_runtime_capabilities
@@ -179,11 +182,10 @@ impl AuthService {
         &self,
         tx: &mut Transaction<'_, Postgres>,
         session: &VerifiedSession,
-        proof: Option<&StepUpProof>,
         machine: Machine,
     ) -> Result<(HumanCaller, OrgRole)> {
         let caller = self
-            .fence_organization(tx, session, proof, machine.organization_id, OrgRole::Member)
+            .fence_organization(tx, session, machine.organization_id, OrgRole::Member)
             .await?;
         let role = self
             .fleet_role(tx, caller, machine.organization_id, OrgAction::Discover)
@@ -361,10 +363,7 @@ impl AuthService {
         machine: Machine,
         owner: Uuid,
     ) -> Result<()> {
-        let caller = HumanCaller {
-            account_id: owner,
-            step_up: crate::authority::StepUp::Absent,
-        };
+        let caller = HumanCaller { account_id: owner };
         self.fleet_role(tx, caller, machine.organization_id, OrgAction::Discover)
             .await
             .map_err(mask_denial)?;

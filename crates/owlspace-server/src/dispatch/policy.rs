@@ -274,7 +274,7 @@ impl<'a> DispatchPolicies<'a> {
     ) -> Result<HumanCaller> {
         match caller {
             Caller::Human(human) => Ok(human),
-            Caller::Session(session) => Ok(self.auth.recheck_caller(tx, session, None).await?),
+            Caller::Session(session) => Ok(self.auth.recheck_caller(tx, session).await?),
             Caller::Delegated(..) | Caller::Agent(_) => Err(AuthorityError::Denied.into()),
         }
     }

@@ -126,6 +126,8 @@ pub struct CapabilitiesResponse {
     /// Neutral deployment capabilities.
     #[serde(flatten)]
     pub deployment: DeploymentCapabilities,
+    /// Whether this deployment accepts public local email and password signup.
+    pub auth_local_signup: bool,
     /// Authorized extension surfaces for the current caller.
     pub surfaces: Vec<ExtensionSurface>,
     /// Active deployment banners for the current caller.
@@ -323,6 +325,8 @@ pub enum HumanPresence {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct WorkspaceHuman {
     pub account_id: Uuid,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub principal_id: Option<Uuid>,
     pub display_name: String,
     pub presence: HumanPresence,
 }
@@ -597,9 +601,9 @@ mod openapi_paths {
         auth_openapi::setup, auth_openapi::setup_available,
         auth_openapi::local_login, auth_openapi::local_signup, auth_openapi::register_with_invite,
         auth_openapi::accept_invite, auth_openapi::read_session, auth_openapi::logout,
-        auth_openapi::confirm_password, auth_openapi::change_password, auth_openapi::complete_password_reset,
+        auth_openapi::change_password, auth_openapi::complete_password_reset,
         auth_openapi::owner_create_account, auth_openapi::owner_issue_reset, auth_openapi::owner_disable_account,
-        auth_openapi::owlauth_start, auth_openapi::owlauth_callback,
+        auth_openapi::owlauth_config, auth_openapi::owlauth_start, auth_openapi::owlauth_callback,
         auth_openapi::mint_pat, auth_openapi::mint_code, auth_openapi::list_pat_credentials,
         auth_openapi::revoke_pat, auth_openapi::cancel_code,
         auth_openapi::prepare_oauth_consent, auth_openapi::decide_oauth_consent,

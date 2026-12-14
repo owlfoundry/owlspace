@@ -21,7 +21,7 @@ impl Channels<'_> {
     ) -> Result<HumanCaller> {
         match caller {
             Caller::Human(human) => Ok(human),
-            Caller::Session(session) => Ok(self.auth.recheck_caller(tx, session, None).await?),
+            Caller::Session(session) => Ok(self.auth.recheck_caller(tx, session).await?),
             Caller::Delegated(bearer, surface)
                 if matches!(action, WorkspaceAction::Read | WorkspaceAction::Write) =>
             {

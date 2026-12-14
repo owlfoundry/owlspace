@@ -550,7 +550,7 @@ impl<'a> Kanban<'a> {
         Ok(match caller {
             Caller::Human(human) => self.authorize_human(tx, scope, human, action).await?,
             Caller::Session(session) => {
-                let human = self.auth.recheck_caller(tx, session, None).await?;
+                let human = self.auth.recheck_caller(tx, session).await?;
                 self.authorize_human(tx, scope, human, action).await?
             }
             Caller::Delegated(bearer, surface) => {

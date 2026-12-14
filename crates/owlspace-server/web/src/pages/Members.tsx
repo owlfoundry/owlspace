@@ -1,0 +1,737 @@
+import { ActionMenu } from "../components/ui/ActionMenu";
+import { SegmentedControl } from "../components/ui";
+import { ValidationError } from "../i18n/validation-error.ts";
+import { formatDate } from "../i18n/locale";
+import { useState } from "react";
+import { useLocale, type Translate } from "../i18n/provider";
+import { roleLabels } from "../i18n/labels";
+import { authorized, OperationForm } from "../components/ui/Operations";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useNavigate } from "react-router";
+import { openDm, refreshDiscussions } from "../api/discussions";
+import { workspacePath } from "../routes";
+import {
+  api,
+  appUrl,
+  ensureOk,
+  reloadSession,
+  required,
+  type Schema,
+} from "../api/session";
+import {
+  Avatar,
+  Button,
+  CodeBlock,
+  Dialog,
+  EmptyState,
+  ErrorState,
+  Field,
+  Pill,
+  Select,
+  Skeleton,
+  Option,
+  Combobox,
+} from "../components/ui";
+import { field, useAction } from "../components/ui/action";
+import {
+  canManageWorkspace,
+  isOrgAdmin,
+  isReadOnly,
+  WorkspaceHeading,
+  type WorkspaceProps,
+} from "./Workspace";
+
+const roles = ["viewer", "member", "admin"] as const;
+const roleChoices = (t: Translate) =>
+  roles.map((role) => (
+    <Option key={role} value={role}>
+      {t(roleLabels[role])}
+    </Option>
+  ));
+const readRole = (data: FormData): Schema<"WorkspaceRole"> => {
+  const role = field(data, "role");
+  if (role === "viewer" || role === "member" || role === "admin") return role;
+  throw new ValidationError("validation.role");
+};
+
+export function Members({
+  org,
+  workspace,
+  tenancy,
+  session,
+}: WorkspaceProps & { session: Schema<"SessionContext"> }) {
+  const { t } = useLocale();
+  const path = { org: org.organization_id, workspace: workspace.workspace_id };
+  const navigate = useNavigate();
+  const dm = useAction();
+  const [tab, setTab] = useState<"members" | "invites">("members");
+  const organizationAdmin = isOrgAdmin(org);
+  const workspaceAdmin = workspace.effective_role === "admin";
+  const readOnly = isReadOnly(org, workspace);
+  const allowWorkspace = canManageWorkspace(org, workspace) && !readOnly;
+  return (
+    <>
+      <WorkspaceHeading title={t("settings.members")} />
+      {workspaceAdmin && (
+        <SegmentedControl
+          label={t("settings.members")}
+          value={tab}
+          onChange={setTab}
+          options={[
+            { value: "members", label: t("members.tabMembers") },
+            { value: "invites", label: t("members.tabInvites") },
+          ]}
+        />
+      )}
+      {(readOnly || workspace.effective_role === "viewer") && (
+        <p className="callout">
+          {org.suspended
+            ? t("members.thisOrganizationIsSuspendedMembershipChangesAre")
+            : workspace.lifecycle !== "active"
+              ? t("members.thisWorkspaceIsArchivedItsMembershipsAre")
+              : t("members.yourWorkspaceAccessIsReadOnly")}
+        </p>
+      )}
+      {(!workspaceAdmin || tab === "members") && (
+        <WorkspaceMembers
+          path={path}
+          viewAdmin={workspaceAdmin}
+          editable={allowWorkspace}
+          canListOrg={organizationAdmin}
+          self={session.account_id}
+          startDm={
+            readOnly
+              ? undefined
+              : (id) =>
+                  void dm.run(async () => {
+                    const discussion = await openDm(path, "human", id);
+                    void refreshDiscussions(path);
+                    navigate(
+                      `${workspacePath(tenancy, org, workspace, "dms")}/${discussion.id}`,
+                    );
+                  })
+          }
+          dmPending={dm.pending}
+        />
+      )}
+      <ErrorState error={dm.error} />
+      {workspaceAdmin && tab === "invites" && (
+        <Invites
+          key="workspace"
+          path={path}
+          scope="workspace"
+          editable={allowWorkspace}
+        />
+      )}
+    </>
+  );
+}
+
+export function OrganizationMemberships({
+  org,
+  workspace,
+  tenancy,
+  session,
+  passwordReset,
+}: WorkspaceProps & {
+  session: Schema<"SessionContext">;
+  passwordReset: boolean;
+}) {
+  if (!isOrgAdmin(org)) return null;
+  const path = { org: org.organization_id, workspace: workspace.workspace_id };
+  return (
+    <>
+      <OrgMembers
+        path={path}
+        editable={!org.suspended}
+        owner={org.role === "owner"}
+        self={session.account_id}
+        canReset={
+          passwordReset &&
+          org.role === "owner" &&
+          tenancy === "single_organization"
+        }
+      />
+      <Invites path={path} scope="organization" editable={!org.suspended} />
+    </>
+  );
+}
+
+type ScopePath = { org: string; workspace: string };
+function Person({ name, role }: { name: string; role?: string | undefined }) {
+  return (
+    <div className="row">
+      <Avatar name={name} />
+      <strong>{name}</strong>
+      {role && <Pill>{role}</Pill>}
+    </div>
+  );
+}
+
+function useOrgMembers(path: ScopePath, enabled = true) {
+  return useQuery({
+    queryKey: ["org-members", path.org],
+    enabled,
+    queryFn: async ({ signal }) =>
+      required(
+        await api.GET("/api/browser/organizations/{org}/members", {
+          params: { path: { org: path.org } },
+          signal,
+        }),
+      ),
+  });
+}
+
+function WorkspaceMembers({
+  path,
+  viewAdmin,
+  editable,
+  canListOrg,
+  self,
+  startDm,
+  dmPending,
+}: {
+  path: ScopePath;
+  viewAdmin: boolean;
+  editable: boolean;
+  canListOrg: boolean;
+  self: string;
+  startDm: ((_id: string) => void) | undefined;
+  dmPending: boolean;
+}) {
+  const { t } = useLocale();
+  const client = useQueryClient();
+  const key = ["workspace-members", path];
+  const query = useQuery({
+    queryKey: key,
+    enabled: viewAdmin,
+    queryFn: async ({ signal }) =>
+      required(
+        await api.GET(
+          "/api/browser/organizations/{org}/workspaces/{workspace}/memberships",
+          { params: { path }, signal },
+        ),
+      ),
+  });
+  const roster = useQuery({
+    queryKey: ["roster", path],
+    queryFn: async ({ signal }) => {
+      const result: Schema<"WorkspaceHuman">[] = [];
+      let cursor: string | undefined;
+      do {
+        const page: Schema<"WorkspaceHumanRoster"> = required(
+          await api.GET(
+            "/api/browser/organizations/{org}/workspaces/{workspace}/members",
+            { params: { path, query: cursor ? { cursor } : {} }, signal },
+          ),
+        );
+        result.push(...page.members);
+        cursor = page.next_cursor ?? undefined;
+      } while (cursor);
+      return result;
+    },
+  });
+  const orgMembers = useOrgMembers(path, canListOrg && editable);
+  const action = useAction();
+  const [target, setTarget] = useState<{
+    account_id: string;
+    display_name: string;
+    role?: Schema<"WorkspaceRole">;
+  } | null>(null);
+  const existing = new Set(query.data?.map((person) => person.account_id));
+  const candidates = (orgMembers.data ?? roster.data ?? []).filter(
+    (person) => !existing.has(person.account_id) && person.account_id !== self,
+  );
+  const displayed = [
+    ...(query.data ?? []),
+    ...(roster.data ?? []).filter((person) => !existing.has(person.account_id)),
+  ];
+  const finish = async () => {
+    setTarget(null);
+    await Promise.all([
+      client.invalidateQueries({ queryKey: key }),
+      client.invalidateQueries({ queryKey: ["roster", path] }),
+      reloadSession(),
+    ]);
+  };
+  const set = (account: string, role: Schema<"WorkspaceRole">) =>
+    action.run(async () => {
+      ensureOk(
+        (
+          await api.PUT(
+            "/api/browser/organizations/{org}/workspaces/{workspace}/memberships/{account}",
+            { params: { path: { ...path, account } }, body: { role } },
+          )
+        ).response,
+      );
+      await finish();
+    });
+  return (
+    <section className="section">
+      <h2>{t("members.workspaceMembers")}</h2>
+      <p>
+        {viewAdmin
+          ? t(
+              "members.manageExplicitWorkspaceMembershipGrantsOtherCollaborators",
+            )
+          : t("members.peopleWithAccessToThisWorkspace")}
+      </p>
+      {(query.isFetching || roster.isFetching) && !displayed.length && (
+        <Skeleton />
+      )}
+      <ErrorState
+        error={query.error ?? roster.error}
+        again={() => {
+          if (viewAdmin) void query.refetch();
+          void roster.refetch();
+        }}
+      />
+      {displayed.length > 0 ? (
+        <ul className="people">
+          {displayed.map((person) => (
+            <li key={person.account_id} className="row spread">
+              <div className="row">
+                <Person
+                  name={person.display_name}
+                  role={
+                    "role" in person ? t(roleLabels[person.role]) : undefined
+                  }
+                />
+                <small className="muted">
+                  {t(
+                    "role" in person
+                      ? "members.explicitGrant"
+                      : "members.inheritedAccess",
+                  )}
+                </small>
+              </div>
+              <div className="row collab-wrap">
+                {startDm &&
+                  person.account_id !== self &&
+                  (roster.data?.some(
+                    (member) => member.account_id === person.account_id,
+                  ) ??
+                    false) && (
+                    <Button
+                      variant="quiet"
+                      disabled={dmPending}
+                      onClick={() => startDm(person.account_id)}
+                      aria-label={t("members.messageNamed", {
+                        name: person.display_name,
+                      })}
+                    >
+                      {t("chat.message")}
+                    </Button>
+                  )}
+                {editable && person.account_id !== self && "role" in person && (
+                  <ActionMenu label={t("common.moreActions")}>
+                    <Button variant="quiet" onClick={() => setTarget(person)}>
+                      {t("members.editRole")}
+                    </Button>
+                  </ActionMenu>
+                )}
+              </div>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        !query.isFetching &&
+        !roster.isFetching && (
+          <EmptyState
+            title={t("members.noExplicitWorkspaceMemberships")}
+            detail={t("members.workspaceAccessCanAlsoBeInheritedFrom")}
+          />
+        )
+      )}
+      {editable && candidates.length > 0 && (
+        <form
+          className="inline-form"
+          onSubmit={(event) => {
+            event.preventDefault();
+            const data = new FormData(event.currentTarget);
+            void set(field(data, "account"), readRole(data));
+          }}
+        >
+          <Field label={t("members.organizationMember")}>
+            <Combobox name="account" required>
+              <Option value="">{t("members.chooseAMember")}</Option>
+              {candidates.map((person) => (
+                <Option key={person.account_id} value={person.account_id}>
+                  {person.display_name}
+                </Option>
+              ))}
+            </Combobox>
+          </Field>
+          <Field label={t("members.workspaceRole")}>
+            <Select name="role">{roleChoices(t)}</Select>
+          </Field>
+          <Button type="submit" disabled={action.pending}>
+            {t("members.addWorkspaceAccess")}
+          </Button>
+        </form>
+      )}
+      {!target && <ErrorState error={action.error} />}
+      <Dialog
+        open={target !== null}
+        close={() => setTarget(null)}
+        title={t("members.editWorkspaceAccess")}
+      >
+        {target && (
+          <form
+            className="stack"
+            onSubmit={(event) => {
+              event.preventDefault();
+              void set(
+                target.account_id,
+                readRole(new FormData(event.currentTarget)),
+              );
+            }}
+          >
+            <p>{target.display_name}</p>
+            <Field label={t("members.workspaceRole")}>
+              <Select name="role" defaultValue={target.role}>
+                {roleChoices(t)}
+              </Select>
+            </Field>
+            <ErrorState error={action.error} />
+            <div className="row">
+              <Button variant="primary" type="submit" disabled={action.pending}>
+                {t("members.saveRole")}
+              </Button>
+              <Button
+                variant="danger"
+                disabled={action.pending}
+                onClick={() =>
+                  void action.run(async () => {
+                    ensureOk(
+                      (
+                        await api.DELETE(
+                          "/api/browser/organizations/{org}/workspaces/{workspace}/memberships/{account}",
+                          {
+                            params: {
+                              path: { ...path, account: target.account_id },
+                            },
+                          },
+                        )
+                      ).response,
+                    );
+                    await finish();
+                  })
+                }
+              >
+                {t("members.removeWorkspaceAccess")}
+              </Button>
+            </div>
+          </form>
+        )}
+      </Dialog>
+    </section>
+  );
+}
+
+function OrgMembers({
+  path,
+  editable,
+  self,
+  canReset,
+  owner,
+}: {
+  path: ScopePath;
+  editable: boolean;
+  self: string;
+  canReset: boolean;
+  owner: boolean;
+}) {
+  const { t } = useLocale();
+  const [edit, setEdit] = useState<Schema<"OrgMembership"> | null>(null);
+  const members = useOrgMembers(path);
+  const [reset, setReset] = useState<Schema<"OrgMembership"> | null>(null);
+  const [url, setUrl] = useState("");
+  const action = useAction();
+  return (
+    <section className="section">
+      <h2>{t("org.members")}</h2>
+      {members.isPending && <Skeleton />}
+      <ErrorState error={members.error} again={() => void members.refetch()} />
+      <ul className="people">
+        {members.data?.map((person) => (
+          <li key={person.account_id} className="row spread">
+            <Person
+              name={person.display_name}
+              role={t(roleLabels[person.role])}
+            />
+            <div className="row operation-wrap">
+              {editable &&
+                person.account_id !== self &&
+                (owner ||
+                  person.role === "member" ||
+                  person.role === "viewer") && (
+                  <Button variant="quiet" onClick={() => setEdit(person)}>
+                    {t("org.changeRole")}
+                  </Button>
+                )}
+              {editable && canReset && person.account_id !== self && (
+                <Button
+                  variant="quiet"
+                  onClick={() => {
+                    setUrl("");
+                    setReset(person);
+                  }}
+                >
+                  {t("members.issuePasswordReset")}
+                </Button>
+              )}
+            </div>
+          </li>
+        ))}
+      </ul>
+      {edit && (
+        <Dialog open close={() => setEdit(null)} title={t("org.changeRole")}>
+          <OperationForm
+            label={t("common.save")}
+            onSubmit={async (data) => {
+              const value = field(data, "role");
+              if (
+                value !== "viewer" &&
+                value !== "member" &&
+                !(owner && (value === "admin" || value === "owner"))
+              )
+                return;
+              authorized(
+                await api.PUT(
+                  "/api/browser/organizations/{org}/members/{account}",
+                  {
+                    params: {
+                      path: { org: path.org, account: edit.account_id },
+                    },
+                    body: { role: value },
+                  },
+                ),
+              );
+              setEdit(null);
+              await members.refetch();
+            }}
+          >
+            <Field label={edit.display_name}>
+              <Select name="role" defaultValue={edit.role}>
+                {(owner
+                  ? ([...roles, "owner"] as const)
+                  : roles.slice(0, 2)
+                ).map((role) => (
+                  <Option key={role} value={role}>
+                    {t(roleLabels[role])}
+                  </Option>
+                ))}
+              </Select>
+            </Field>
+          </OperationForm>
+        </Dialog>
+      )}
+      <Dialog
+        open={reset !== null}
+        close={() => {
+          setReset(null);
+          setUrl("");
+        }}
+        title={t("members.issuePasswordReset")}
+      >
+        {reset &&
+          (url ? (
+            <>
+              <p>{t("members.copyThisOneTimeLinkNowIt")}</p>
+              <CodeBlock code={url} />
+            </>
+          ) : (
+            <form
+              className="stack"
+              onSubmit={(event) => {
+                event.preventDefault();
+                if (action.pending) return;
+                void action.run(async () => {
+                  const result = required(
+                    await api.POST(
+                      "/api/browser/accounts/{account}/password-reset",
+                      { params: { path: { account: reset.account_id } } },
+                    ),
+                  );
+                  setUrl(new URL(result.reset_path, location.origin).href);
+                });
+              }}
+            >
+              <p>{t("members.confirmReset", { name: reset.display_name })}</p>
+              <ErrorState error={action.error} />
+              <Button variant="primary" type="submit" disabled={action.pending}>
+                {t("members.createPasswordResetLink")}
+              </Button>
+            </form>
+          ))}
+      </Dialog>
+    </section>
+  );
+}
+
+function Invites({
+  path,
+  scope,
+  editable,
+}: {
+  path: ScopePath;
+  scope: "organization" | "workspace";
+  editable: boolean;
+}) {
+  const { locale, t } = useLocale();
+  const action = useAction();
+  const [url, setUrl] = useState("");
+  const [create, setCreate] = useState(false);
+  const orgOnly = scope === "organization";
+  const invites = useQuery({
+    queryKey: ["invites", scope, path],
+    queryFn: async ({ signal }) =>
+      required(
+        await (orgOnly
+          ? api.GET("/api/browser/organizations/{org}/invites", {
+              params: { path },
+              signal,
+            })
+          : api.GET(
+              "/api/browser/organizations/{org}/workspaces/{workspace}/invites",
+              { params: { path }, signal },
+            )),
+      ),
+  });
+  return (
+    <section className="section">
+      <div className="row spread">
+        <h2>{t("members.invitationLinks")}</h2>
+        {editable && (
+          <Button
+            variant="primary"
+            onClick={() => {
+              setUrl("");
+              setCreate(true);
+            }}
+          >
+            {t("members.createInvitation")}
+          </Button>
+        )}
+      </div>
+      <p>{t("members.shareOneTimeLinksWithThePeople")}</p>
+      {invites.isPending && <Skeleton />}
+      <ErrorState error={invites.error} again={() => void invites.refetch()} />
+      {invites.data?.length === 0 && (
+        <EmptyState
+          title={t("members.noInvitationLinks")}
+          detail={t("members.newInvitationsAppearHereUntilTheyExpire")}
+        />
+      )}
+      {invites.data && invites.data.length > 0 && (
+        <ul className="people">
+          {invites.data.map((invite) => (
+            <li className="row spread" key={invite.invite_id}>
+              <div className="row">
+                <Pill>{t(roleLabels[invite.role])}</Pill>
+                <small>
+                  {invite.uses_count} /{" "}
+                  {invite.max_uses ?? t("members.unlimited")}{" "}
+                  {t("members.used")}
+                </small>
+                {invite.expires_at && (
+                  <small>
+                    {t("members.expires")}{" "}
+                    {formatDate(locale, invite.expires_at, {
+                      dateStyle: "medium",
+                    })}
+                  </small>
+                )}
+              </div>
+              {editable && (
+                <Button
+                  variant="quiet"
+                  disabled={action.pending}
+                  onClick={() =>
+                    void action.run(async () => {
+                      const target = { ...path, invite: invite.invite_id };
+                      ensureOk(
+                        (
+                          await (orgOnly
+                            ? api.DELETE(
+                                "/api/browser/organizations/{org}/invites/{invite}",
+                                { params: { path: target } },
+                              )
+                            : api.DELETE(
+                                "/api/browser/organizations/{org}/workspaces/{workspace}/invites/{invite}",
+                                { params: { path: target } },
+                              ))
+                        ).response,
+                      );
+                      await invites.refetch();
+                    })
+                  }
+                >
+                  {t("members.revoke")}
+                </Button>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+      {!create && <ErrorState error={action.error} />}
+      <Dialog
+        open={create}
+        close={() => {
+          setCreate(false);
+          setUrl("");
+        }}
+        title={t("members.createOneTimeInvitation")}
+      >
+        {url ? (
+          <>
+            <p>{t("members.copyTheLinkNowOwlspaceWillNot")}</p>
+            <CodeBlock code={url} />
+          </>
+        ) : (
+          <form
+            className="stack"
+            onSubmit={(event) => {
+              event.preventDefault();
+              const role = readRole(new FormData(event.currentTarget));
+              void action.run(async () => {
+                const body = {
+                  role,
+                  max_uses: 1,
+                  expires_at: new Date(Date.now() + 7 * 86400000).toISOString(),
+                };
+                const issued = required(
+                  await (orgOnly
+                    ? api.POST("/api/browser/organizations/{org}/invites", {
+                        params: { path },
+                        body,
+                      })
+                    : api.POST(
+                        "/api/browser/organizations/{org}/workspaces/{workspace}/invites",
+                        { params: { path }, body },
+                      )),
+                );
+                if (!issued.token)
+                  throw new ValidationError("validation.inviteToken");
+                setUrl(appUrl(`/invite/${issued.token}`));
+                await invites.refetch();
+              });
+            }}
+          >
+            <Field label={t("auth.inviteRole")}>
+              <Select name="role" defaultValue="member">
+                {roleChoices(t)}
+              </Select>
+            </Field>
+            <p>{t("members.theLinkCanBeUsedOnceAnd")}</p>
+            <ErrorState error={action.error} />
+            <Button type="submit" variant="primary" disabled={action.pending}>
+              {t("members.createInvitationLink")}
+            </Button>
+          </form>
+        )}
+      </Dialog>
+    </section>
+  );
+}

@@ -1,32 +1,461 @@
-import { useEffect, useState } from "react";
+import { workspaceCapabilities } from "./api/capabilities";
+import { useLocale } from "./i18n/provider";
+import {
+  isSettingPage,
+  legacyRuntimeRoute,
+  visibleSettings,
+  type SettingPage,
+} from "./shell/settings";
+import { lazy, Suspense, useEffect, useState } from "react";
+import { Link, Navigate, Route, Routes, useLocation } from "react-router";
+import {
+  useCapabilities,
+  useSession,
+  useSessionEpoch,
+  type Schema,
+} from "./api/session";
+import { Button, EmptyState, ErrorState, Skeleton } from "./components/ui";
+import { useAction } from "./components/ui/action";
+import {
+  AuthFrame,
+  Invite,
+  Login,
+  PasswordGate,
+  ResetPassword,
+  ResetComplete,
+  Setup,
+  Signup,
+  signOut,
+} from "./pages/Auth";
+import { AccountTabs, Credentials } from "./pages/Credentials";
+import { OAuthConsent } from "./pages/OAuthConsent";
+import { Members, OrganizationMemberships } from "./pages/Members";
+import { OrganizationWorkspaces } from "./pages/OrganizationWorkspaces";
+import { Account, WorkspaceSettings } from "./pages/Workspace";
+import {
+  defaultWorkspace,
+  settingsPath,
+  rememberedReturn,
+  rememberReturn,
+  resolveWorkspace,
+  safeReturn,
+  workspacePath,
+} from "./routes";
+import { SurfaceSkeleton } from "./components/ui/Loading";
+import { AppShell } from "./shell/AppShell";
 
-import { createBrowserClient, type CapabilitiesResponse } from "./api/client";
+const AgentsPage = lazy(() =>
+  import("./pages/Fleet").then(({ AgentsPage }) => ({ default: AgentsPage })),
+);
+const ConnectionsPage = lazy(() =>
+  import("./pages/Fleet").then(({ ConnectionsPage }) => ({
+    default: ConnectionsPage,
+  })),
+);
 
-const client = createBrowserClient();
+const Boards = lazy(() =>
+  import("./pages/Boards").then(({ Boards }) => ({ default: Boards })),
+);
+
+const Inbox = lazy(() =>
+  import("./pages/Inbox").then(({ Inbox }) => ({ default: Inbox })),
+);
+
+const Automation = lazy(() =>
+  import("./pages/Automation").then(({ Automation }) => ({
+    default: Automation,
+  })),
+);
+
+const Webhooks = lazy(() =>
+  import("./pages/Webhooks").then(({ Webhooks }) => ({ default: Webhooks })),
+);
+
+const Discussions = lazy(() =>
+  import("./pages/Discussions").then(({ Discussions }) => ({
+    default: Discussions,
+  })),
+);
+
+const Files = lazy(() =>
+  import("./pages/Files").then(({ Files }) => ({ default: Files })),
+);
+
+function DefaultLanding({ fallback }: { fallback: string }) {
+  const [target] = useState(() => rememberedReturn() ?? fallback);
+  useEffect(() => rememberReturn(null), []);
+  return <Navigate to={target} replace />;
+}
+
+function AvailableWorkspaces({
+  session,
+  capabilities,
+}: {
+  session: Schema<"SessionContext">;
+  capabilities: Schema<"CapabilitiesResponse">;
+}) {
+  const { pathname, search } = useLocation();
+  const { t } = useLocale();
+  const logout = useAction();
+  const tenancy = capabilities.tenancy_mode;
+  const scopedOrg = pathname.startsWith("/organization/")
+    ? session.organizations.find(
+        ({ organization_id }) =>
+          pathname === `/organization/${organization_id}`,
+      )
+    : undefined;
+  const organizations = scopedOrg ? [scopedOrg] : session.organizations;
+  const defaultScope = defaultWorkspace(organizations);
+  if (defaultScope && (pathname === "/" || scopedOrg)) {
+    return (
+      <DefaultLanding
+        fallback={workspacePath(
+          tenancy,
+          defaultScope.org,
+          defaultScope.workspace,
+        )}
+      />
+    );
+  }
+  const scope =
+    pathname === "/inbox" && defaultScope
+      ? { ...defaultScope, section: "inbox" as const, reference: undefined }
+      : resolveWorkspace(pathname, tenancy, session.organizations);
+  if (scope) {
+    const props = { org: scope.org, workspace: scope.workspace, tenancy };
+    const legacy = {
+      members: "members",
+      automation: "automation",
+      webhooks: "webhooks",
+      account: "account",
+      credentials: "credentials",
+    } as const;
+    const authority = workspaceCapabilities(scope.org, scope.workspace);
+    const previousRuntime = legacyRuntimeRoute(
+      scope.section,
+      scope.reference,
+      search,
+    );
+    if (previousRuntime) {
+      const params = new URLSearchParams(search);
+      params.delete("type");
+      return (
+        <Navigate
+          replace
+          to={{
+            pathname: settingsPath(
+              tenancy,
+              scope.org,
+              scope.workspace,
+              previousRuntime,
+            ),
+            search: params.toString(),
+          }}
+        />
+      );
+    }
+    const oldPage = legacy[scope.section as keyof typeof legacy];
+    if (scope.section === "overview")
+      return (
+        <Navigate
+          replace
+          to={workspacePath(tenancy, scope.org, scope.workspace, "boards")}
+        />
+      );
+    if (oldPage || (scope.section === "settings" && !scope.reference)) {
+      const page =
+        oldPage ?? (authority.workspaceAdmin ? "general" : "account");
+      return (
+        <Navigate
+          replace
+          to={settingsPath(tenancy, scope.org, scope.workspace, page) + search}
+        />
+      );
+    }
+    const page =
+      scope.section === "settings" && isSettingPage(scope.reference ?? "")
+        ? (scope.reference as SettingPage)
+        : undefined;
+    const allowSettings =
+      page && visibleSettings(authority).some((item) => item.page === page);
+    return (
+      <AppShell
+        {...props}
+        section={scope.section}
+        reference={scope.reference}
+        session={session}
+        capabilities={capabilities}
+      >
+        <div
+          key={`${scope.org.organization_id}:${scope.workspace.workspace_id}:${scope.section === "cards" ? "boards" : scope.section}:${page ?? ""}`}
+        >
+          <Suspense
+            fallback={
+              <Skeleton
+                label={
+                  scope.section === "cards"
+                    ? t("app.loadingCards")
+                    : t("app.loadingWorkspace")
+                }
+              />
+            }
+          >
+            {(scope.section === "boards" || scope.section === "cards") && (
+              <Boards
+                props={props}
+                section={scope.section}
+                reference={scope.reference}
+                account={session.account_id}
+              />
+            )}
+            {scope.section === "inbox" && (
+              <Inbox
+                {...props}
+                account={session.account_id}
+                vapid={capabilities.web_push_vapid_public_key}
+              />
+            )}
+            {(scope.section === "channels" || scope.section === "dms") && (
+              <Discussions
+                {...props}
+                direct={scope.section === "dms"}
+                reference={scope.reference}
+                account={session.account_id}
+              />
+            )}
+            {scope.section === "files" && (
+              <Files {...props} account={session.account_id} />
+            )}
+          </Suspense>
+          {page && !allowSettings && (
+            <EmptyState
+              title={t("settings.denied")}
+              detail={t("settings.deniedDetail")}
+            >
+              <Link to={settingsPath(tenancy, scope.org, scope.workspace)}>
+                {t("settings.account")}
+              </Link>
+            </EmptyState>
+          )}
+          {allowSettings && (
+            <Suspense fallback={<SurfaceSkeleton kind="settings" />}>
+              {page === "automation" && <Automation {...props} />}
+              {page === "webhooks" && <Webhooks {...props} />}
+              {page === "agents" && (
+                <AgentsPage
+                  {...props}
+
+                  account={session.account_id}
+                />
+              )}
+              {(page === "connections" || page === "machines") && (
+                <ConnectionsPage
+                  {...props}
+                  source={page === "machines" ? "local" : "cloud"}
+
+                  account={session.account_id}
+                />
+              )}
+              {page === "members" && <Members {...props} session={session} />}
+              {(page === "general" || page === "limits") && (
+                <WorkspaceSettings {...props} page={page} />
+              )}
+              {page === "organization" && (
+                <WorkspaceSettings {...props} page="organization">
+                  <OrganizationWorkspaces {...props} />
+                  <OrganizationMemberships
+                    {...props}
+                    session={session}
+                    passwordReset={capabilities.auth_local_password}
+                  />
+                </WorkspaceSettings>
+              )}
+              {page === "account" && (
+                <Account
+                  session={session}
+                  local={capabilities.auth_local_password}
+                />
+              )}
+              {page === "credentials" && (
+                <Credentials
+                  session={session}
+                  capabilities={capabilities}
+                  initialOrg={scope.org}
+                />
+              )}
+            </Suspense>
+          )}
+        </div>
+      </AppShell>
+    );
+  }
+  if (pathname === "/account" || pathname === "/account/credentials")
+    return (
+      <AuthFrame title={t("app.yourPreferences")}>
+        <AccountTabs profile="/account" credentials="/account/credentials" />
+        {pathname === "/account" ? (
+          <Account session={session} local={capabilities.auth_local_password} />
+        ) : (
+          <Credentials session={session} capabilities={capabilities} />
+        )}
+      </AuthFrame>
+    );
+  const empty = session.organizations.length === 0;
+  return (
+    <AuthFrame
+      kicker={t("cloud.access")}
+      title={empty ? t("app.youReSignedIn") : t("app.openAWorkspace")}
+      detail={t("app.signedInAs", {
+        account: session.email ?? session.display_name,
+      })}
+    >
+      {empty ? (
+        <>
+          <EmptyState
+            title={t("app.noOrganizationAccessYet")}
+            detail={t("app.askAnOrganizationOwnerForAnInvitation")}
+          />
+          {tenancy === "single_organization" && (
+            <code className="command-hint">
+              owlspace-server admin grant-owner --help
+            </code>
+          )}
+        </>
+      ) : (
+        <>
+          <p className="muted">
+            {pathname === "/" || scopedOrg
+              ? t("app.noAccessibleDefaultWorkspaceWasFoundChoose")
+              : t("app.thisLinkDoesNotPointToA")}
+          </p>
+          {organizations.flatMap((org) =>
+            org.workspaces.map((ws) => (
+              <Link
+                className="button"
+                key={ws.workspace_id}
+                to={workspacePath(tenancy, org, ws)}
+              >
+                {org.name} / {ws.name}
+              </Link>
+            )),
+          )}
+          {scopedOrg && <Link to="/">{t("app.allAccessibleWorkspaces")}</Link>}
+        </>
+      )}
+      <Link to="/account">{t("app.accountAmpTheme")}</Link>
+      <ErrorState error={logout.error} />
+      <Button
+        disabled={logout.pending}
+        onClick={() => void logout.run(signOut)}
+      >
+        {t("nav.signOut")}
+      </Button>
+    </AuthFrame>
+  );
+}
+
+function Experience() {
+  const { t } = useLocale();
+  const session = useSession();
+  const capabilities = useCapabilities(!!session.data);
+  const where = useLocation();
+  if (
+    (session.isError && session.data === undefined) ||
+    (capabilities.isError && !capabilities.data)
+  )
+    return (
+      <AuthFrame
+        title={t("app.connectionInterrupted")}
+        detail={t("app.owlspaceCouldnTVerifyYourSessionOr")}
+      >
+        <ErrorState
+          error={session.error ?? capabilities.error}
+          again={() => {
+            void session.refetch();
+            void capabilities.refetch();
+          }}
+        />
+      </AuthFrame>
+    );
+  if (session.isPending || capabilities.isPending)
+    return (
+      <AuthFrame
+        title={
+          document.cookie
+            .split(";")
+            .some((entry) => entry.trim() === "owlspace_logged_in=1")
+            ? t("app.checkingYourSession")
+            : t("app.openingOwlspace")
+        }
+      >
+        <Skeleton />
+      </AuthFrame>
+    );
+  if (
+    session.data?.must_change_password &&
+    !where.pathname.startsWith("/reset-password")
+  )
+    return <PasswordGate />;
+  const protectedApp = session.data ? (
+    <AvailableWorkspaces
+      session={session.data}
+      capabilities={capabilities.data}
+    />
+  ) : (
+    <Navigate
+      replace
+      to="/login"
+      state={{ returnTo: safeReturn(where.pathname) }}
+    />
+  );
+  return (
+    <Routes>
+      <Route
+        path="/setup"
+        element={session.data ? <Navigate to="/" replace /> : <Setup />}
+      />
+      <Route
+        path="/login"
+        element={
+          session.data ? (
+            <Navigate to={safeReturn(where.state?.returnTo) ?? "/"} replace />
+          ) : (
+            <Login capabilities={capabilities.data} />
+          )
+        }
+      />
+      <Route
+        path="/signup"
+        element={
+          session.data ? (
+            <Navigate to="/" replace />
+          ) : (
+            <Signup enabled={capabilities.data.auth_local_signup} />
+          )
+        }
+      />
+      <Route
+        path="/invite/:token"
+        element={<Invite session={session.data} />}
+      />
+      <Route
+        path="/oauth/consent"
+        element={
+          <OAuthConsent
+            key={where.search}
+            session={session.data}
+            capabilities={capabilities.data}
+          />
+        }
+      />
+      <Route path="/reset-password/:token" element={<ResetPassword />} />
+      <Route path="/reset-password" element={<ResetComplete />} />
+      <Route path="*" element={protectedApp} />
+    </Routes>
+  );
+}
 
 export function App() {
-  const [capabilities, setCapabilities] = useState<CapabilitiesResponse | null>(
-    null,
-  );
-
-  useEffect(() => {
-    let cancelled = false;
-    void client.GET("/api/browser/capabilities").then(({ data }) => {
-      if (!cancelled && data !== undefined) {
-        setCapabilities(data);
-      }
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-
-  return (
-    <main>
-      <h1>OwlSpace</h1>
-      <p>
-        Tenancy mode: {capabilities ? capabilities.tenancy_mode : "loading"}
-      </p>
-    </main>
-  );
+  const epoch = useSessionEpoch();
+  return <Experience key={epoch} />;
 }

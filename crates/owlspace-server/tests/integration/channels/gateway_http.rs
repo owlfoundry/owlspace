@@ -103,11 +103,22 @@ async fn http_private_and_dm_mutations_target_only_current_rust_gateway_carriers
     let who = Credential::Browser(&owner);
     let (admin_id, admin) = f.person("org-admin@example.test", "admin").await;
     let (_, outsider) = f.person("reader@example.test", "member").await;
+    let (removed_id, removed) = f.person("removed@example.test", "member").await;
     let (_, agent) = f
         .agent(vec![AgentPermission::Read, AgentPermission::Write])
         .await;
     let private = f.post_channel(who, "private", "Private").await;
     let dm = uid(&f.dm(&owner, agent.agent_id).await["id"]);
+    let private_path = format!("{}/channels/{private}", f.root(BROWSER));
+    let grant = format!("{private_path}/members/human/{removed_id}");
+    f.send(
+        who,
+        Method::PUT,
+        &grant,
+        json!({"role":"member"}),
+        StatusCode::NO_CONTENT,
+    )
+    .await;
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!(
         "ws://{}/api/browser/ws?workspace_id={}",
@@ -123,6 +134,8 @@ async fn http_private_and_dm_mutations_target_only_current_rust_gateway_carriers
     assert_local_pong(&mut admin_ws).await;
     let mut outsider_ws = connect_browser(&url, &outsider).await;
     assert_local_pong(&mut outsider_ws).await;
+    let mut removed_ws = connect_browser(&url, &removed).await;
+    assert_local_pong(&mut removed_ws).await;
     let admin_carrier: String = sqlx::query_scalar("SELECT principal_id FROM ws_connections WHERE workspace_id = $1 AND account_id=$2 AND kind='browser'")
         .bind(f.scope.workspace_id).bind(admin_id).fetch_one(&f.pool).await.unwrap();
     assert_eq!(admin_carrier, format!("account:{admin_id}"));
@@ -135,10 +148,31 @@ async fn http_private_and_dm_mutations_target_only_current_rust_gateway_carriers
         StatusCode::CREATED,
     )
     .await;
-    for socket in [&mut owner_ws, &mut admin_ws] {
+    for socket in [&mut owner_ws, &mut admin_ws, &mut removed_ws] {
         hint(socket, "channels").await;
     }
     assert_local_pong(&mut outsider_ws).await;
+    f.send(
+        who,
+        Method::DELETE,
+        &grant,
+        Value::Null,
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    for socket in [&mut owner_ws, &mut admin_ws, &mut removed_ws] {
+        hint(socket, "channels").await;
+        assert_local_pong(socket).await;
+    }
+    assert_local_pong(&mut outsider_ws).await;
+    f.send(
+        Credential::Browser(&removed),
+        Method::GET,
+        &private_path,
+        Value::Null,
+        StatusCode::NOT_FOUND,
+    )
+    .await;
     f.send(
         Credential::Bearer(&agent.credential),
         Method::POST,
@@ -149,7 +183,7 @@ async fn http_private_and_dm_mutations_target_only_current_rust_gateway_carriers
     .await;
     hint(&mut owner_ws, "channels").await;
     hint(&mut owner_ws, "inbox").await;
-    for socket in [&mut admin_ws, &mut outsider_ws] {
+    for socket in [&mut admin_ws, &mut outsider_ws, &mut removed_ws] {
         assert_local_pong(socket).await;
     }
     server.abort();

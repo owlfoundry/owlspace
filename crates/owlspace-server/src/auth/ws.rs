@@ -16,8 +16,7 @@ use uuid::Uuid;
 use super::{AuthError, AuthService, Result, extract::ApiJson};
 use crate::{
     authority::{
-        AuthorityError, HumanCaller, StepUp, WorkspaceAction, WorkspaceScope, lock_accounts,
-        lock_workspace,
+        AuthorityError, HumanCaller, WorkspaceAction, WorkspaceScope, lock_accounts, lock_workspace,
     },
     carriers::{CarrierRow, kick_machine},
     config::SecretValue,
@@ -100,7 +99,7 @@ impl CoreWs {
         let session = self.auth.authenticate(headers).await?;
         let account = session.account_id();
         let mut tx = self.auth.begin().await?;
-        self.auth.fence_session(&mut tx, &session, None).await?;
+        self.auth.fence_session(&mut tx, &session).await?;
         let organization_id = sqlx::query_scalar(
             "SELECT w.organization_id FROM workspaces w
             JOIN organization_members om ON om.organization_id = w.organization_id
@@ -156,7 +155,6 @@ impl CoreWs {
                 tx,
                 HumanCaller {
                     account_id: account,
-                    step_up: StepUp::Absent,
                 },
                 scope,
                 WorkspaceAction::Read,
@@ -524,10 +522,7 @@ impl AuthService {
                 match authz
                     .workspace(
                         &mut tx,
-                        HumanCaller {
-                            account_id,
-                            step_up: crate::authority::StepUp::Absent,
-                        },
+                        HumanCaller { account_id },
                         scope,
                         WorkspaceAction::Read,
                     )

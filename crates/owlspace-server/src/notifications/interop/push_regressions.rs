@@ -7,9 +7,7 @@ use owlspace_types::{PushSubscriptionRequest, TenancyMode};
 
 use crate::{
     auth::{AuthError, AuthService, BrowserMutation, put_push_subscription},
-    authority::{
-        Authority, HumanCaller, InviteBounds, InviteMint, InviteScope, StepUp, WorkspaceRole,
-    },
+    authority::{Authority, HumanCaller, InviteBounds, InviteMint, InviteScope, WorkspaceRole},
     notifications::push::{self, Anchor},
 };
 
@@ -133,7 +131,6 @@ pub(super) async fn switch_and_invite(f: &Fixture, v: &Verifier, owner: &Browser
             &mut tx,
             HumanCaller {
                 account_id: owner.account,
-                step_up: StepUp::Fresh,
             },
             InviteMint {
                 scope: InviteScope::Workspace(f.scope),

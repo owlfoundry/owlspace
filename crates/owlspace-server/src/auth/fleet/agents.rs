@@ -10,10 +10,10 @@ use super::{
     load_machine, lock_machine,
 };
 use crate::{
-    auth::{AuthError, AuthService, Result, Secret, StepUpProof, VerifiedSession, matches_digest},
+    auth::{AuthError, AuthService, Result, Secret, VerifiedSession, matches_digest},
     authority::{
-        AuthorityError, DispatchAction, FleetAddition, HumanCaller, InviteScope, OrgRole, StepUp,
-        WorkspaceAction, WorkspaceScope, lock_accounts, lock_workspace,
+        DispatchAction, FleetAddition, HumanCaller, InviteScope, OrgRole, WorkspaceAction,
+        WorkspaceScope, lock_accounts, lock_workspace,
         records::{AuditOutcome, audit},
     },
 };
@@ -60,16 +60,9 @@ pub(super) fn purpose(purpose: DeliveryPurpose) -> &'static str {
     }
 }
 
-pub(super) fn fresh(caller: HumanCaller) -> Result<()> {
-    if caller.step_up != StepUp::Fresh {
-        return Err(AuthorityError::StepUpRequired.into());
-    }
-    Ok(())
-}
-
 impl AuthService {
-    /// Register a managed Agent under a Machine owned by an already-authorized, freshly
-    /// verified human. The wrapper owns the transaction. Return the secret and arm
+    /// Register a managed Agent under a Machine owned by an already-authorized
+    /// human. The wrapper owns the transaction. Return the secret and arm
     /// `FleetEffects::next_wake_at` only after commit.
     /// # Errors
     /// Rejects stale authority, invalid bindings or purposes, and database failures.
@@ -79,7 +72,6 @@ impl AuthService {
         caller: HumanCaller,
         input: &ManagedAgentRegistration,
     ) -> Result<(AgentCredentialIssued, FleetEffects)> {
-        fresh(caller)?;
         lock_accounts(tx, &[caller.account_id]).await?;
         self.authority
             .lock_org(tx, input.scope.organization_id)
@@ -96,20 +88,13 @@ impl AuthService {
     pub(super) async fn issue_agent(
         &self,
         session: &VerifiedSession,
-        proof: &StepUpProof,
         scope: WorkspaceScope,
         machine_id: Uuid,
         agent: AgentRegistrationRequest,
     ) -> Result<(AgentCredentialIssued, OffsetDateTime)> {
         let mut tx = self.begin().await?;
         let caller = self
-            .fence_organization(
-                &mut tx,
-                session,
-                Some(proof),
-                scope.organization_id,
-                OrgRole::Member,
-            )
+            .fence_organization(&mut tx, session, scope.organization_id, OrgRole::Member)
             .await?;
         let input = ManagedAgentRegistration {
             scope,
@@ -128,7 +113,7 @@ impl AuthService {
                     .await);
             }
         };
-        self.recheck_caller(&mut tx, session, Some(proof)).await?;
+        self.recheck_caller(&mut tx, session).await?;
         tx.commit().await?;
         self.publish_usage(agent_delta(scope, 1)).await;
         Ok(registered)
@@ -263,15 +248,12 @@ impl AuthService {
     pub(super) async fn replace_agent(
         &self,
         session: &VerifiedSession,
-        proof: &StepUpProof,
         scope: WorkspaceScope,
         machine: Machine,
         agent_id: Uuid,
     ) -> Result<AgentCredentialIssued> {
         let mut tx = self.begin().await?;
-        let (caller, _) = self
-            .fleet_session(&mut tx, session, Some(proof), machine)
-            .await?;
+        let (caller, _) = self.fleet_session(&mut tx, session, machine).await?;
         let actor = self
             .lock_write_workspace(&mut tx, caller, scope, WorkspaceAction::Write)
             .await?;
@@ -283,7 +265,7 @@ impl AuthService {
         if active {
             return Err(AuthError::Conflict);
         }
-        self.recheck_caller(&mut tx, session, Some(proof)).await?;
+        self.recheck_caller(&mut tx, session).await?;
         let secret = Secret::mint()?;
         insert_credential(&mut tx, scope, agent_id, &secret).await?;
         audit(
@@ -310,7 +292,7 @@ impl AuthService {
         remove: bool,
     ) -> Result<Option<OffsetDateTime>> {
         let mut tx = self.begin().await?;
-        let (caller, role) = self.fleet_session(&mut tx, session, None, machine).await?;
+        let (caller, role) = self.fleet_session(&mut tx, session, machine).await?;
         let wake = self
             .retire_agent_in(
                 &mut tx, caller, role, scope, machine.id, agent_id, remove, false,
@@ -336,7 +318,6 @@ impl AuthService {
         machine_id: Uuid,
         agent_id: Uuid,
     ) -> Result<FleetEffects> {
-        fresh(caller)?;
         lock_accounts(tx, &[caller.account_id]).await?;
         self.authority.lock_org(tx, scope.organization_id).await?;
         let role = self
@@ -488,7 +469,6 @@ impl AuthService {
                 tx,
                 HumanCaller {
                     account_id: row.owner_account_id,
-                    step_up: StepUp::Absent,
                 },
                 scope,
             )
@@ -558,7 +538,6 @@ impl AuthService {
     ) -> Result<crate::authority::DispatchTarget> {
         let caller = HumanCaller {
             account_id: agent.owner_account_id,
-            step_up: StepUp::Absent,
         };
         let authorizer = self.authority.authorizer();
         let target = authorizer

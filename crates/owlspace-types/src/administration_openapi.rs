@@ -21,10 +21,10 @@ endpoint!(rename_organization, patch "/api/browser/organizations/{org}", 204 "Or
 json_endpoint!(list_organization_members, get "/api/browser/organizations/{org}/members", 200 "Active Organization memberships" => Vec<OrgMembership>,
     params(("org" = Uuid, Path)), security(("browser_session" = [])));
 
-endpoint!(set_organization_member, put "/api/browser/organizations/{org}/members/{account}", 204 "Organization membership set; owner changes require fresh step-up",
+endpoint!(set_organization_member, put "/api/browser/organizations/{org}/members/{account}", 204 "Organization membership set; owner changes require the Owner role",
     params(("org" = Uuid, Path), ("account" = Uuid, Path)), request_body (content = OrgMembershipUpdate), security(("browser_session" = [], "origin" = [], "csrf" = [])));
 
-endpoint!(remove_organization_member, delete "/api/browser/organizations/{org}/members/{account}", 204 "Organization membership removed; owner changes require fresh step-up",
+endpoint!(remove_organization_member, delete "/api/browser/organizations/{org}/members/{account}", 204 "Organization membership removed; owner changes require the Owner role",
     params(("org" = Uuid, Path), ("account" = Uuid, Path)), security(("browser_session" = [], "origin" = [], "csrf" = [])));
 
 json_endpoint!(create_workspace, post "/api/browser/organizations/{org}/workspaces", 201 "Workspace and default Channel created" => CreatedWorkspace,
@@ -39,7 +39,7 @@ endpoint!(archive_workspace, post "/api/browser/organizations/{org}/workspaces/{
 endpoint!(reopen_workspace, post "/api/browser/organizations/{org}/workspaces/{workspace}/reopen", 204 "Archived Workspace reopened",
     params(("org" = Uuid, Path), ("workspace" = Uuid, Path)), security(("browser_session" = [], "origin" = [], "csrf" = [])));
 
-endpoint!(delete_workspace, delete "/api/browser/organizations/{org}/workspaces/{workspace}", 204 "Additional Workspace deleted; fresh step-up required",
+endpoint!(delete_workspace, delete "/api/browser/organizations/{org}/workspaces/{workspace}", 204 "Additional Workspace deleted",
     params(("org" = Uuid, Path), ("workspace" = Uuid, Path)), security(("browser_session" = [], "origin" = [], "csrf" = [])));
 
 json_endpoint!(list_workspace_memberships, get "/api/browser/organizations/{org}/workspaces/{workspace}/memberships", 200 "Explicit Workspace memberships" => Vec<WorkspaceMembership>,

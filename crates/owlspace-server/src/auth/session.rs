@@ -1,3 +1,5 @@
+use std::time::{Duration, Instant};
+
 use axum::http::HeaderMap;
 use owlspace_types::auth::BrowserSession;
 use sqlx::{PgConnection, Postgres, Transaction};
@@ -5,7 +7,7 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 
 use super::{AuthError, AuthService, B64, Result, Secret, hash, matches_digest};
-use crate::authority::{AuthorityError, HumanCaller, OrgAction, OrgRole, StepUp, lock_accounts};
+use crate::authority::{AuthorityError, HumanCaller, OrgAction, OrgRole, lock_accounts};
 use base64::Engine as _;
 
 pub(super) const COOKIE: &str = "__Host-owlspace-session";
@@ -17,6 +19,7 @@ pub struct VerifiedSession {
     pub(super) id: Uuid,
     account_id: Uuid,
     verifier: [u8; 32],
+    provider_verified_until: Option<Instant>,
     pub(super) push_enrollment_generation: i64,
     csrf: String,
     pub(super) must_change_password: bool,
@@ -37,14 +40,6 @@ impl VerifiedSession {
     }
 }
 
-/// Fresh proof bound to one OwlSpace session and provider credential generation.
-/// Construct through [`AuthService::step_up`], then recheck under the write fence.
-pub struct StepUpProof {
-    session: Uuid,
-    password_version: Option<i64>,
-    checked_at: OffsetDateTime,
-}
-
 #[derive(sqlx::FromRow)]
 pub(super) struct SessionLive {
     account_id: Uuid,
@@ -52,7 +47,6 @@ pub(super) struct SessionLive {
     pub(super) push_enrollment_generation: i64,
     pub(super) password_version: Option<i64>,
     pub(super) must_change_password: bool,
-    pub(super) confirmed: bool,
     pub(super) owlauth_project_id: Option<String>,
     pub(super) owlauth_app_id: Option<String>,
     pub(super) owlauth_subject: Option<Uuid>,
@@ -99,6 +93,7 @@ impl AuthService {
             return Err(AuthError::Unauthorized);
         }
         Ok(VerifiedSession {
+            provider_verified_until: None,
             id: secret.id,
             account_id: row.account_id,
             verifier,
@@ -126,7 +121,6 @@ impl AuthService {
     async fn session_row(&self, db: &mut PgConnection, id: Uuid) -> Result<SessionLive> {
         let row: SessionLive = sqlx::query_as("SELECT s.account_id, s.verifier, s.password_version, s.push_enrollment_generation,
             coalesce(c.must_change_password AND s.password_version IS NOT NULL, false) AS must_change_password,
-            coalesce(s.password_confirmed_at > clock_timestamp() - interval '10 minutes', false) AS confirmed,
             s.owlauth_project_id, s.owlauth_app_id, s.owlauth_subject, s.provider_session_id, s.provider_tokens,
             s.provider_access_expires_at, s.refresh_claim, s.expires_at, s.refresh_deadline
             FROM bff_sessions s JOIN accounts a ON a.id = s.account_id AND a.status = 'active'
@@ -166,89 +160,67 @@ impl AuthService {
         Ok(row)
     }
 
-    /// Verify a recent local password confirmation or perform live OwlAuth introspection.
-    /// Run outside the action transaction; the result is session-bound and short-lived.
-    /// # Errors
-    /// Rejects stale or invalid credentials, missing step-up, and unavailable dependencies.
-    pub async fn step_up(&self, session: &VerifiedSession) -> Result<StepUpProof> {
-        let row = self
-            .check_session(&mut *self.pool.acquire().await?, session, false)
-            .await?;
-        if row.password_version.is_some() {
-            if !row.confirmed {
-                return Err(AuthorityError::StepUpRequired.into());
+    /// Check that OwlAuth still accepts the upstream session before a sensitive BFF write.
+    /// Local sessions need only the transactional session fence.
+    pub(super) async fn verify_provider_session(
+        &self,
+        mut session: VerifiedSession,
+    ) -> Result<VerifiedSession> {
+        if self.owlauth.is_some() {
+            let row = self
+                .check_session(&mut *self.pool.acquire().await?, &session, false)
+                .await?;
+            if row.password_version.is_none() {
+                self.introspect(&session, row).await?;
+                session.provider_verified_until = Some(Instant::now() + Duration::from_secs(30));
             }
-        } else {
-            self.introspect(session, row).await?;
-            return Ok(StepUpProof {
-                session: session.id,
-                password_version: None,
-                checked_at: OffsetDateTime::now_utc(),
-            });
         }
-        Ok(StepUpProof {
-            session: session.id,
-            password_version: row.password_version,
-            checked_at: OffsetDateTime::now_utc(),
-        })
+        Ok(session)
     }
 
     /// Lock and recheck a real BFF session in the transaction that will perform the action.
     /// The result is for the Core Authorizer; resolve the action's scope on this same transaction.
     /// # Errors
-    /// Rejects revoked sessions, password changes and stale or mismatched step-up.
+    /// Rejects revoked sessions, password changes.
     pub async fn fence_session(
         &self,
         tx: &mut Transaction<'_, Postgres>,
         session: &VerifiedSession,
-        proof: Option<&StepUpProof>,
     ) -> Result<HumanCaller> {
         lock_accounts(tx, &[session.account_id]).await?;
-        self.recheck_caller(tx, session, proof).await
+        self.recheck_caller(tx, session).await
     }
 
     pub(crate) async fn recheck_caller(
         &self,
         db: &mut PgConnection,
         session: &VerifiedSession,
-        proof: Option<&StepUpProof>,
     ) -> Result<HumanCaller> {
-        let row = self.check_session(db, session, false).await?;
-        let step_up = if let Some(proof) = proof {
-            if proof.session != session.id
-                || proof.password_version != row.password_version
-                || (proof.checked_at - OffsetDateTime::now_utc())
-                    .abs()
-                    .whole_seconds()
-                    >= 30
-                || (row.password_version.is_some() && !row.confirmed)
-            {
-                return Err(AuthorityError::StepUpRequired.into());
-            }
-            StepUp::Fresh
-        } else {
-            StepUp::Absent
-        };
+        self.check_session(db, session, false).await?;
+        if session
+            .provider_verified_until
+            .is_some_and(|until| Instant::now() >= until)
+        {
+            return Err(AuthError::ProviderUnavailable);
+        }
         Ok(HumanCaller {
             account_id: session.account_id,
-            step_up,
         })
     }
 
     /// Fence the session and require a minimum current Organization role.
     /// # Errors
-    /// Rejects invalid session/step-up or insufficient access to the selected Organization.
+    /// Rejects invalid session or insufficient access to the selected Organization.
     pub async fn fence_organization(
         &self,
         tx: &mut Transaction<'_, Postgres>,
         session: &VerifiedSession,
-        proof: Option<&StepUpProof>,
         organization_id: Uuid,
         minimum: OrgRole,
     ) -> Result<HumanCaller> {
         lock_accounts(tx, &[session.account_id]).await?;
         self.authority.lock_org(tx, organization_id).await?;
-        let caller = self.recheck_caller(tx, session, proof).await?;
+        let caller = self.recheck_caller(tx, session).await?;
         let authority = self
             .authority
             .authorizer()
@@ -274,9 +246,10 @@ impl AuthService {
     pub(super) async fn logout(&self, session: &VerifiedSession) -> Result<()> {
         let mut tx = self.begin().await?;
         lock_accounts(&mut tx, &[session.account_id]).await?;
-        self.check_session(&mut tx, session, true).await?;
+        let row = self.check_session(&mut tx, session, true).await?;
         let changes = revoke_sessions(&mut tx, session.account_id, Some(session.id)).await?;
         changes.commit(tx).await?;
+        self.logout_provider_session(session, row).await;
         Ok(())
     }
 }

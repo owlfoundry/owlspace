@@ -1,6 +1,17 @@
 use std::{
+    io::{self, BufRead, Read as _, Write},
     path::Path,
     process::{Command, Stdio},
+};
+
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+
+#[cfg(windows)]
+use std::{
+    io::BufReader,
+    path::PathBuf,
+    process::{Child, ChildStdin, ChildStdout},
+    sync::{Mutex, OnceLock},
 };
 
 const ACL_POLICY: &str = r"
@@ -8,35 +19,55 @@ $ErrorActionPreference = 'Stop'
 $identity = [System.Security.Principal.WindowsIdentity]::GetCurrent()
 $sid = $identity.User
 $tokenOwner = $identity.Owner
-$path = $env:OWLSPACE_PRIVATE_PATH
-$mode = $env:OWLSPACE_PRIVATE_ACTION
 $full = [System.Security.AccessControl.FileSystemRights]::FullControl
 $allow = [System.Security.AccessControl.AccessControlType]::Allow
 $inherit = [System.Security.AccessControl.InheritanceFlags]::ContainerInherit -bor [System.Security.AccessControl.InheritanceFlags]::ObjectInherit
 $propagation = [System.Security.AccessControl.PropagationFlags]::None
-if ($mode -eq 'file') {
-    $item = [System.IO.FileInfo]::new($path)
-} else {
-    $item = [System.IO.DirectoryInfo]::new($path)
+
+function Test-PrivateAcl($path, $mode) {
+    if ($mode -eq 'file') {
+        $item = [System.IO.FileInfo]::new($path)
+    } else {
+        $item = [System.IO.DirectoryInfo]::new($path)
+    }
+    if ($mode -eq 'create') {
+        $acl = [System.Security.AccessControl.DirectorySecurity]::new()
+        $acl.SetAccessRuleProtection($true, $false)
+        $acl.SetOwner($sid)
+        $acl.SetAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new($sid, $full, $inherit, $propagation, $allow))
+        $item.Create($acl)
+    }
+    $acl = $item.GetAccessControl()
+    $owner = $acl.GetOwner([System.Security.Principal.SecurityIdentifier])
+    if ($owner -ne $sid -and $owner -ne $tokenOwner) { return $false }
+    $rules = @($acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]))
+    if ($rules.Count -ne 1) { return $false }
+    $rule = $rules[0]
+    if ($rule.IdentityReference -ne $sid -or $rule.AccessControlType -ne $allow -or $rule.FileSystemRights -ne $full) { return $false }
+    if ($mode -ne 'file') {
+        if (-not $acl.AreAccessRulesProtected -or $rule.InheritanceFlags -ne $inherit -or $rule.PropagationFlags -ne $propagation) { return $false }
+    }
+    return $true
 }
-if ($mode -eq 'create') {
-    $acl = [System.Security.AccessControl.DirectorySecurity]::new()
-    $acl.SetAccessRuleProtection($true, $false)
-    $acl.SetOwner($sid)
-    $acl.SetAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new($sid, $full, $inherit, $propagation, $allow))
-    $item.Create($acl)
+
+while ($null -ne ($line = [Console]::In.ReadLine())) {
+    $reply = 'ERR'
+    try {
+        if ($line -cmatch '\A(create|directory|file) ([A-Za-z0-9+/=]+)\z') {
+            $mode = $Matches[1]
+            $bytes = [Convert]::FromBase64String($Matches[2])
+            if ($bytes.Length -gt 0 -and ($bytes.Length % 2) -eq 0) {
+                $chars = [char[]]::new($bytes.Length / 2)
+                [Buffer]::BlockCopy($bytes, 0, $chars, 0, $bytes.Length)
+                if (Test-PrivateAcl ([string]::new($chars)) $mode) { $reply = 'OK' }
+            }
+        }
+    } catch {
+        # An invalid path or any filesystem/ACL error denies this request.
+    }
+    [Console]::Out.WriteLine($reply)
+    [Console]::Out.Flush()
 }
-$acl = $item.GetAccessControl()
-$owner = $acl.GetOwner([System.Security.Principal.SecurityIdentifier])
-if ($owner -ne $sid -and $owner -ne $tokenOwner) { exit 1 }
-$rules = @($acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]))
-if ($rules.Count -ne 1) { exit 1 }
-$rule = $rules[0]
-if ($rule.IdentityReference -ne $sid -or $rule.AccessControlType -ne $allow -or $rule.FileSystemRights -ne $full) { exit 1 }
-if ($mode -ne 'file') {
-    if (-not $acl.AreAccessRulesProtected -or $rule.InheritanceFlags -ne $inherit -or $rule.PropagationFlags -ne $propagation) { exit 1 }
-}
-exit 0
 ";
 
 /// Strip the Windows verbatim drive prefix (`\\?\C:\...` -> `C:\...`) that
@@ -57,9 +88,31 @@ fn normalize_powershell_path(path: &Path) -> std::borrow::Cow<'_, std::ffi::OsSt
     std::borrow::Cow::Borrowed(path.as_os_str())
 }
 
-fn command(executable: &Path, path: &Path, action: &'static str) -> Command {
-    let mut command = Command::new(executable);
+#[derive(Clone, Copy)]
+enum Action {
+    Create,
+    Directory,
+    File,
+}
+
+impl Action {
+    fn request(self, path: impl IntoIterator<Item = u16>) -> String {
+        let action = match self {
+            Self::Create => "create",
+            Self::Directory => "directory",
+            Self::File => "file",
+        };
+        // Send exact native UTF-16 code units, including any unpaired surrogates.
+        // The ASCII record cannot introduce a second line or PowerShell syntax.
+        let bytes: Vec<_> = path.into_iter().flat_map(u16::to_le_bytes).collect();
+        format!("{action} {}\n", STANDARD.encode(bytes))
+    }
+}
+
+fn command(root: &Path) -> Command {
+    let mut command = Command::new(root.join(r"System32\WindowsPowerShell\v1.0\powershell.exe"));
     command
+        .current_dir(root)
         .args([
             "-NoLogo",
             "-NoProfile",
@@ -67,38 +120,119 @@ fn command(executable: &Path, path: &Path, action: &'static str) -> Command {
             "-Command",
             ACL_POLICY,
         ])
-        .env("OWLSPACE_PRIVATE_PATH", normalize_powershell_path(path))
-        .env("OWLSPACE_PRIVATE_ACTION", action)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
         .stderr(Stdio::null());
     command
 }
 
-#[cfg(windows)]
-fn apply(path: &Path, action: &'static str) -> super::StateResult<()> {
-    use super::StateError;
-
-    let root = std::env::var_os("SystemRoot").ok_or(StateError::PrivatePermissions)?;
-    let root = Path::new(&root);
-    if !root.is_absolute() {
-        return Err(StateError::PrivatePermissions);
+fn exchange(input: &mut impl Write, output: &mut impl BufRead, request: &str) -> io::Result<bool> {
+    input.write_all(request.as_bytes())?;
+    input.flush()?;
+    let mut reply = Vec::new();
+    // Only these two newline-terminated tokens are valid. Bound even a broken peer's reply.
+    output.take(5).read_until(b'\n', &mut reply)?;
+    match reply.as_slice() {
+        b"OK\n" | b"OK\r\n" => Ok(true),
+        b"ERR\n" | b"ERR\r\n" => Ok(false),
+        _ => Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "invalid ACL helper reply",
+        )),
     }
-    let executable = root.join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
-    match command(&executable, path, action).status() {
-        Ok(status) if status.success() => Ok(()),
-        _ => Err(StateError::PrivatePermissions),
+}
+
+#[cfg(windows)]
+struct Helper {
+    input: ChildStdin,
+    output: BufReader<ChildStdout>,
+    child: Child,
+}
+
+#[cfg(windows)]
+impl Helper {
+    fn spawn(root: &Path) -> io::Result<Self> {
+        let mut child = command(root).spawn()?;
+        let input = child.stdin.take().expect("piped ACL helper stdin");
+        let output = BufReader::new(child.stdout.take().expect("piped ACL helper stdout"));
+        Ok(Self {
+            input,
+            output,
+            child,
+        })
+    }
+
+    fn exchange(&mut self, request: &str) -> io::Result<bool> {
+        exchange(&mut self.input, &mut self.output, request)
+    }
+}
+
+#[cfg(windows)]
+impl Drop for Helper {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+#[cfg(windows)]
+fn system_root() -> super::StateResult<PathBuf> {
+    std::env::var_os("SystemRoot")
+        .map(PathBuf::from)
+        .filter(|root| root.is_absolute())
+        .ok_or(super::StateError::PrivatePermissions)
+}
+
+#[cfg(windows)]
+fn apply_with(helper: &mut Option<Helper>, path: &Path, action: Action) -> super::StateResult<()> {
+    use std::os::windows::ffi::OsStrExt as _;
+
+    use super::StateError::PrivatePermissions;
+
+    // The helper always lives in SystemRoot, never in the caller's working directory.
+    let path = std::path::absolute(path).map_err(|_| PrivatePermissions)?;
+    let request = action.request(normalize_powershell_path(&path).encode_wide());
+    if helper.is_none() {
+        *helper = Some(Helper::spawn(&system_root()?).map_err(|_| PrivatePermissions)?);
+    }
+    match helper
+        .as_mut()
+        .expect("initialized ACL helper")
+        .exchange(&request)
+    {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(PrivatePermissions),
+        Err(_) => {
+            // The command may already have reached the helper. Do not replay it.
+            *helper = None;
+            Err(PrivatePermissions)
+        }
+    }
+}
+
+#[cfg(windows)]
+fn apply(path: &Path, action: Action) -> super::StateResult<()> {
+    static HELPER: OnceLock<Mutex<Option<Helper>>> = OnceLock::new();
+    let slot = HELPER.get_or_init(|| Mutex::new(None));
+    match slot.lock() {
+        Ok(mut helper) => apply_with(&mut helper, path, action),
+        Err(poisoned) => {
+            let mut helper = poisoned.into_inner();
+            *helper = None;
+            slot.clear_poison();
+            Err(super::StateError::PrivatePermissions)
+        }
     }
 }
 
 #[cfg(windows)]
 pub(super) fn create(path: &Path) -> super::StateResult<()> {
-    apply(path, "create")
+    apply(path, Action::Create)
 }
 
 #[cfg(windows)]
 pub(super) fn verify(path: &Path, dir: bool) -> super::StateResult<()> {
-    apply(path, if dir { "directory" } else { "file" })
+    apply(path, if dir { Action::Directory } else { Action::File })
 }
 
 #[cfg(test)]
@@ -106,8 +240,9 @@ pub(super) fn verify(path: &Path, dir: bool) -> super::StateResult<()> {
 fn fixed_policy_checks_owner_and_inheritable_dacl_without_interpolating_path() {
     use std::ffi::OsStr;
 
-    let path = Path::new(r"C:\a path\$(invalid); 'quote'");
-    let command = command(Path::new("powershell.exe"), path, "create");
+    let root = Path::new(r"C:\Windows");
+    let command = command(root);
+    assert_eq!(command.get_current_dir(), Some(root));
     let args: Vec<_> = command.get_args().collect();
     assert_eq!(
         args,
@@ -120,11 +255,7 @@ fn fixed_policy_checks_owner_and_inheritable_dacl_without_interpolating_path() {
         ]
         .map(OsStr::new)
     );
-    assert!(
-        command
-            .get_envs()
-            .any(|(key, value)| key == "OWLSPACE_PRIVATE_PATH" && value == Some(path.as_os_str()))
-    );
+    assert_eq!(command.get_envs().count(), 0);
     assert!(ACL_POLICY.contains("SetAccessRuleProtection($true, $false)"));
     assert!(ACL_POLICY.contains("$item.Create($acl)"));
     assert!(ACL_POLICY.contains("$acl.GetOwner("));
@@ -141,12 +272,58 @@ fn fixed_policy_checks_owner_and_inheritable_dacl_without_interpolating_path() {
     );
 }
 
+#[cfg(test)]
+#[test]
+fn acl_frames_preserve_the_native_path_and_require_a_complete_reply() {
+    let path: Vec<_> = "C:\\a path\\$(invalid); 'quote' 🚀\r\n"
+        .encode_utf16()
+        .chain([0xd800])
+        .collect();
+    for (action, name) in [
+        (Action::Create, "create"),
+        (Action::Directory, "directory"),
+        (Action::File, "file"),
+    ] {
+        let request = action.request(path.iter().copied());
+        let encoded = request
+            .strip_prefix(name)
+            .unwrap()
+            .strip_prefix(' ')
+            .unwrap()
+            .strip_suffix('\n')
+            .unwrap();
+        assert_eq!(
+            STANDARD.decode(encoded).unwrap(),
+            path.iter()
+                .copied()
+                .flat_map(u16::to_le_bytes)
+                .collect::<Vec<_>>()
+        );
+        for (reply, expected) in [
+            ("OK\r\n", Some(true)),
+            ("OK\n", Some(true)),
+            ("ERR\r\n", Some(false)),
+            ("", None),
+            ("OK", None),
+            ("OK\r", None),
+            ("OKAY\r\n", None),
+        ] {
+            let mut input = Vec::new();
+            assert_eq!(
+                exchange(&mut input, &mut reply.as_bytes(), &request).ok(),
+                expected
+            );
+            assert_eq!(input, request.as_bytes());
+        }
+    }
+}
+
 #[cfg(all(windows, test))]
 #[test]
 fn powershell_acl_creates_protected_directory_and_rejects_unowned_policy() {
     let scratch = tempfile::tempdir().unwrap();
     let base = scratch.path().canonicalize().unwrap();
-    let private = base.join("private with spaces");
+    let private = base.join("private with spaces and $(literal); 'quotes' é");
     create(&private).unwrap();
     verify(&private, true).unwrap();
     let file = private.join("inherits the protected dacl.txt");
@@ -158,4 +335,25 @@ fn powershell_acl_creates_protected_directory_and_rejects_unowned_policy() {
         verify(&inherited, true),
         Err(super::StateError::PrivatePermissions)
     ));
+    verify(&file, false).unwrap();
+    scratch.close().unwrap();
+}
+
+#[cfg(all(windows, test))]
+#[test]
+fn dead_acl_helper_fails_closed_and_is_replaced_on_the_next_request() {
+    let scratch = tempfile::tempdir().unwrap();
+    let private = scratch.path().join("private");
+    let mut helper = None;
+    apply_with(&mut helper, &private, Action::Create).unwrap();
+    let child = &mut helper.as_mut().unwrap().child;
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert!(matches!(
+        apply_with(&mut helper, &private, Action::Directory),
+        Err(super::StateError::PrivatePermissions)
+    ));
+    assert!(helper.is_none());
+    apply_with(&mut helper, &private, Action::Directory).unwrap();
+    scratch.close().unwrap();
 }

@@ -29,7 +29,7 @@ use tokio::{
 };
 use uuid::Uuid;
 
-use super::{Fixture, as_token, confirm, fixture_with_config, pair, refresh, register};
+use super::{Fixture, as_token, fixture_with_config, pair, refresh, register};
 use crate::common::{
     self,
     auth::{BROWSER, Browser, call, expect, registration, secret, session},
@@ -184,7 +184,6 @@ async fn real_stateless_clients_use_two_postgres_replicas_and_live_oauth() {
         return;
     };
     let f = fixture_with_config(url.clone(), pool, "/app", config(&url)).await;
-    confirm(&f, &f.owner).await;
     let a = serve(f.app.clone()).await;
     let b = serve(
         ServerBuilder::single_organization(config(&url))
@@ -511,7 +510,6 @@ async fn remote_mcp_enforces_http_admission_and_bounded_progress_streams() {
         return;
     };
     let f = fixture_with_config(url.clone(), pool, "/", config(&url)).await;
-    confirm(&f, &f.owner).await;
     let a = serve(f.app.clone()).await;
     let token = scoped_pat(&f, "mcp_only").await;
     let http = Client::new();
@@ -687,7 +685,6 @@ async fn mcp_columns_supply_the_revision_fences_for_card_creation_and_move() {
         return;
     };
     let f = fixture_with_config(url.clone(), pool, "/", config(&url)).await;
-    confirm(&f, &f.owner).await;
     let workspace = f.scope.workspace_id;
     let org = f.scope.organization_id;
     let root = format!("{BROWSER}/organizations/{org}/workspaces/{workspace}");
@@ -840,7 +837,6 @@ async fn mcp_hides_private_conversations_and_fences_cross_replica_card_cursors()
         return;
     };
     let f = fixture_with_config(url.clone(), pool, "/", config(&url)).await;
-    confirm(&f, &f.owner).await;
     let a = serve(f.app.clone()).await;
     let b = serve(
         ServerBuilder::single_organization(config(&url))
@@ -874,7 +870,6 @@ async fn mcp_hides_private_conversations_and_fences_cross_replica_card_cursors()
         .await
         .unwrap();
     tx.commit().await.unwrap();
-    confirm(&f, &member).await;
     let (_, _, _, agent) = credentials(&f).await;
     let private = expect(
         call(
@@ -1061,7 +1056,6 @@ async fn typescript_sdks_interoperate_with_core_and_gateway() {
         .await
         .expect("required PG17 fixture");
     let f = fixture_with_config(url.clone(), pool, "/app", config(&url)).await;
-    confirm(&f, &f.owner).await;
     let (_, _, _, target) = credentials(&f).await;
     let workspace = f.scope.workspace_id;
     let client = register(&f.app).await;
@@ -1185,7 +1179,6 @@ async fn hosted_extension_skills_and_tools_recheck_authority_on_every_request() 
         builder.with_mcp_extension_provider(ExampleExtension(1))
     })
     .await;
-    confirm(&f, &f.owner).await;
     let workspace = f.scope.workspace_id;
     sqlx::query("UPDATE workspaces SET instructions='hosting enabled' WHERE id=$1")
         .bind(workspace)
@@ -1327,7 +1320,6 @@ async fn oauth_refresh_keeps_archived_read_bindings_and_rejects_archived_write_b
         return;
     };
     let f = fixture_with_config(url.clone(), pool, "/", config(&url)).await;
-    confirm(&f, &f.owner).await;
     let org = f.scope.organization_id;
     let mut tx = f.auth.begin().await.unwrap();
     let archive = f
@@ -1428,7 +1420,6 @@ async fn workspace_cursors_and_tool_discovery_follow_live_workspace_access() {
         .await,
     )
     .await;
-    confirm(&f, &member).await;
     let mut tx = f.auth.begin().await.unwrap();
     let mut scopes = vec![(f.scope.workspace_id, "read")];
     for index in 0..50 {
@@ -1548,7 +1539,6 @@ async fn tools_and_automation_lists_bound_pages_and_bind_current_visibility() {
         builder.with_mcp_extension_provider(ExampleExtension(51))
     })
     .await;
-    confirm(&f, &f.owner).await;
     let workspace = f.scope.workspace_id;
     let org = f.scope.organization_id;
     sqlx::query("UPDATE workspaces SET instructions = 'hosting enabled' WHERE id = $1")
@@ -1661,7 +1651,6 @@ async fn mcp_writes_preserve_structured_authorized_quota_and_suspension_errors()
         builder.with_quota_policy(crate::automation::Limits)
     })
     .await;
-    confirm(&f, &f.owner).await;
     let workspace = f.scope.workspace_id;
     let (_, _, machine, target) = credentials(&f).await;
     sqlx::query("UPDATE agents SET delivery_purposes = ARRAY['automation'] WHERE id = $1")

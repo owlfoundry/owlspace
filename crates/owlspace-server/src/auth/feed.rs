@@ -253,7 +253,7 @@ pub(super) async fn read_action<'a>(
     action: WorkspaceAction,
 ) -> Result<(Transaction<'a, Postgres>, WorkspaceAdmission)> {
     let mut tx = service.begin_read().await?;
-    let caller = service.recheck_caller(&mut tx, session, None).await?;
+    let caller = service.recheck_caller(&mut tx, session).await?;
     let admission = service
         .authority
         .authorizer()
@@ -269,7 +269,7 @@ async fn mutate<'a>(
     scope: WorkspaceScope,
 ) -> Result<(Transaction<'a, Postgres>, Reader)> {
     let mut tx = service.begin().await?;
-    let caller = service.fence_session(&mut tx, session, None).await?;
+    let caller = service.fence_session(&mut tx, session).await?;
     lock_workspace(&mut tx, scope).await?;
     // These operations change the caller's own state; Workspace Read is sufficient.
     let admission = service
@@ -575,12 +575,13 @@ async fn human_roster(
         return Err(AuthError::Invalid);
     }
     let (mut tx, _) = read_action(&service, &session, scope, WorkspaceAction::Read).await?;
-    let rows: Vec<(Uuid, String, bool)> = sqlx::query_as(concat!(
+    let rows: Vec<(Uuid, String, bool, Option<Uuid>)> = sqlx::query_as(concat!(
         "SELECT a.id, a.display_name, ", presence::visible_sql!("$1", "$2", "a.id"),
-        " FROM organization_members om JOIN accounts a ON a.id = om.account_id
+        ", p.id FROM organization_members om JOIN accounts a ON a.id = om.account_id
+        LEFT JOIN members m ON (m.organization_id, m.workspace_id, m.account_id) = ($1, $2, a.id) AND m.active
+        LEFT JOIN principals p ON (p.organization_id, p.workspace_id, p.member_id) = (m.organization_id, m.workspace_id, m.id)
         WHERE om.organization_id = $1 AND om.active AND a.status = 'active'
-          AND (om.role IN ('owner', 'admin') OR EXISTS (SELECT 1 FROM members m
-              WHERE (m.organization_id, m.workspace_id, m.account_id) = ($1, $2, a.id) AND m.active))
+          AND (om.role IN ('owner', 'admin') OR m.id IS NOT NULL)
           AND ($3::uuid IS NULL OR a.id > $3)
         ORDER BY a.id LIMIT $4"
     )).bind(scope.organization_id).bind(scope.workspace_id).bind(query.cursor).bind(i64::from(limit) + 1)
@@ -590,15 +591,18 @@ async fn human_roster(
     let members: Vec<_> = rows
         .into_iter()
         .take(limit as usize)
-        .map(|(account_id, display_name, online)| WorkspaceHuman {
-            account_id,
-            display_name,
-            presence: if online {
-                HumanPresence::Online
-            } else {
-                HumanPresence::Offline
+        .map(
+            |(account_id, display_name, online, principal_id)| WorkspaceHuman {
+                account_id,
+                principal_id,
+                display_name,
+                presence: if online {
+                    HumanPresence::Online
+                } else {
+                    HumanPresence::Offline
+                },
             },
-        })
+        )
         .collect();
     let next_cursor = members
         .last()
@@ -615,7 +619,7 @@ async fn preferences(
     session: VerifiedSession,
 ) -> Result<Json<NotificationPreferences>> {
     let mut tx = service.begin_read().await?;
-    service.recheck_caller(&mut tx, &session, None).await?;
+    service.recheck_caller(&mut tx, &session).await?;
     let preferences = inbox::preferences(&mut tx, session.account_id()).await?;
     tx.commit().await?;
     Ok(Json(preferences))
@@ -627,7 +631,7 @@ async fn update_preferences(
     Json(changes): Json<NotificationPreferencesPatch>,
 ) -> Result<Json<NotificationPreferences>> {
     let mut tx = service.begin().await?;
-    service.fence_session(&mut tx, &session, None).await?;
+    service.fence_session(&mut tx, &session).await?;
     let account = session.account_id();
     let before = if changes.appear_offline.is_some() {
         // Open carriers can still receive roster hints in archived Workspaces.
@@ -648,7 +652,7 @@ async fn push_subscriptions(
     session: VerifiedSession,
 ) -> Result<Json<PushSubscriptionsResponse>> {
     let mut tx = service.begin_read().await?;
-    service.recheck_caller(&mut tx, &session, None).await?;
+    service.recheck_caller(&mut tx, &session).await?;
     let ids = sqlx::query_scalar(
         "SELECT id FROM push_subscriptions WHERE account_id = $1 AND session_id = $2 ORDER BY id",
     )
@@ -702,7 +706,7 @@ async fn delete_push_subscription(
     Json(receipt): Json<PushSubscriptionReceipt>,
 ) -> Result<StatusCode> {
     let mut tx = service.begin().await?;
-    service.fence_session(&mut tx, &session, None).await?;
+    service.fence_session(&mut tx, &session).await?;
     sqlx::query(
         "DELETE FROM push_subscriptions WHERE account_id = $1 AND session_id = $2 AND id = $3",
     )

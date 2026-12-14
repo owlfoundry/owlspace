@@ -1,6 +1,6 @@
 use owlspace_server::{
     auth::{AuthService, ManagedAgentRegistration, ManagedMachineRegistration},
-    authority::{HumanCaller, StepUp, WorkspaceRole, WorkspaceScope},
+    authority::{HumanCaller, WorkspaceRole, WorkspaceScope},
     automation::{
         Caller,
         calendar::Timing,
@@ -21,8 +21,8 @@ use tokio::sync::mpsc;
 use uuid::Uuid;
 
 use super::{
-    BROWSER, Fixture, LEGACY, Replica, add_cards, call, common, config, confirm,
-    fixture_with_config, legacy, pat_for, post, registration, rpc, serve, session, structured,
+    BROWSER, Fixture, LEGACY, Replica, add_cards, call, common, config, fixture_with_config,
+    legacy, pat_for, post, registration, rpc, serve, session, structured,
 };
 use crate::dispatch::{
     gateway_http::{GatewayPair, frame, register},
@@ -61,7 +61,6 @@ async fn retryable_tool_keys_share_header_validation_and_receipts() {
         return;
     };
     let f = fixture_with_config(url.clone(), pool, "/", config(&url)).await;
-    confirm(&f, &f.owner).await;
     let scope = f.scope;
     let base = format!(
         "{BROWSER}/organizations/{}/workspaces/{}",
@@ -179,10 +178,7 @@ async fn managed_owner(f: &Fixture) -> HumanCaller {
         .await
         .unwrap();
     tx.commit().await.unwrap();
-    HumanCaller {
-        account_id,
-        step_up: StepUp::Fresh,
-    }
+    HumanCaller { account_id }
 }
 
 async fn set_managed_owner_role(f: &Fixture, owner: HumanCaller, role: &str) {
@@ -367,7 +363,6 @@ async fn local_agent_notify_requires_current_gateway_epoch() {
         f.scope,
         HumanCaller {
             account_id: f.owner,
-            step_up: owlspace_server::authority::StepUp::Fresh,
         },
         agent,
     )

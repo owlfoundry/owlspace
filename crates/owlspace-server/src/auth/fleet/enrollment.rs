@@ -11,9 +11,9 @@ use super::{
     lock_machine, machine_registrations,
 };
 use crate::{
-    auth::{AuthError, AuthService, Result, Secret, StepUpProof, VerifiedSession, matches_digest},
+    auth::{AuthError, AuthService, Result, Secret, VerifiedSession, matches_digest},
     authority::{
-        AuthorizedHuman, FleetAddition, HumanCaller, InviteScope, OrgAction, OrgRole, StepUp,
+        AuthorizedHuman, FleetAddition, HumanCaller, InviteScope, OrgAction, OrgRole,
         WorkspaceScope, lock_accounts, lock_workspace,
         records::{AuditOutcome, audit},
     },
@@ -122,7 +122,6 @@ impl AuthService {
         caller: HumanCaller,
         input: &ManagedMachineRegistration,
     ) -> Result<FleetEffects> {
-        super::agents::fresh(caller)?;
         let org = input.organization_id;
         let name = input.name.trim();
         check_text(name, 128, false)?;
@@ -200,7 +199,6 @@ impl AuthService {
     pub(super) async fn issue_enrollment(
         &self,
         session: &VerifiedSession,
-        proof: &StepUpProof,
         org: Uuid,
         mut request: EnrollmentRequest,
     ) -> Result<EnrollmentIssued> {
@@ -211,7 +209,7 @@ impl AuthService {
         request.workspace_ids.dedup();
         let mut tx = self.begin().await?;
         let caller = self
-            .fence_organization(&mut tx, session, Some(proof), org, OrgRole::Member)
+            .fence_organization(&mut tx, session, org, OrgRole::Member)
             .await?;
         let actor = self
             .authority
@@ -249,7 +247,7 @@ impl AuthService {
                 return Err(AuthError::Conflict);
             }
         }
-        self.recheck_caller(&mut tx, session, Some(proof)).await?;
+        self.recheck_caller(&mut tx, session).await?;
         let secret = Secret::mint()?;
         let expires: OffsetDateTime = sqlx::query_scalar("INSERT INTO enrollments
             (id, organization_id, account_id, recovery_machine_id, kind, verifier, expires_at)
@@ -317,7 +315,6 @@ impl AuthService {
         }
         let caller = HumanCaller {
             account_id: initial.account_id,
-            step_up: StepUp::Absent,
         };
         lock_accounts(&mut tx, &[caller.account_id]).await?;
         self.authority.lock_org(&mut tx, organization_id).await?;
@@ -408,12 +405,12 @@ impl AuthService {
         org: Uuid,
     ) -> Result<Vec<MachineRegistration>> {
         let mut tx = self.begin_read().await?;
-        let caller = self.recheck_caller(&mut tx, session, None).await?;
+        let caller = self.recheck_caller(&mut tx, session).await?;
         let role = self
             .fleet_role(&mut tx, caller, org, OrgAction::Discover)
             .await?;
-        let owner = (role < OrgRole::Admin).then_some(caller.account_id);
-        let machines = machine_registrations(&mut tx, org, owner, None).await?;
+        let machines =
+            machine_registrations(&mut tx, org, caller, role < OrgRole::Admin, None).await?;
         tx.commit().await?;
         Ok(machines)
     }
@@ -424,7 +421,7 @@ impl AuthService {
         machine: Machine,
     ) -> Result<MachineRegistration> {
         let mut tx = self.begin_read().await?;
-        let caller = self.recheck_caller(&mut tx, session, None).await?;
+        let caller = self.recheck_caller(&mut tx, session).await?;
         let role = self
             .fleet_role(
                 &mut tx,
@@ -443,6 +440,7 @@ impl AuthService {
             machine_id: machine.id,
             name: row.name,
             kind: MachineKind::from_text(&row.kind)?,
+            owned_by_me: row.owner_account_id == caller.account_id,
             credential_active: row.credential_active,
             observed_runtime_capabilities: row.observed_runtime_capabilities.map(|value| value.0),
         })
@@ -454,7 +452,7 @@ impl AuthService {
         machine: Machine,
     ) -> Result<()> {
         let mut tx = self.begin().await?;
-        let (caller, role) = self.fleet_session(&mut tx, session, None, machine).await?;
+        let (caller, role) = self.fleet_session(&mut tx, session, machine).await?;
         let changed = self
             .revoke_machine_in(&mut tx, caller, role, machine, false)
             .await?;
@@ -478,7 +476,6 @@ impl AuthService {
         org: Uuid,
         machine_id: Uuid,
     ) -> Result<FleetEffects> {
-        super::agents::fresh(caller)?;
         lock_accounts(tx, &[caller.account_id]).await?;
         self.authority.lock_org(tx, org).await?;
         let role = self

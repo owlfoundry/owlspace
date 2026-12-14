@@ -1,0 +1,130 @@
+@import "tailwindcss";
+@layer base {
+  * {
+    box-sizing: border-box;
+  }
+  body {
+    margin: 0;
+    background: var(--owl-canvas);
+    color: var(--owl-ink);
+    font: 400 14px/1.5 var(--font-sans);
+  }
+  h1,
+  h2,
+  p,
+  dl,
+  dd {
+    margin: 0;
+  }
+  h1 {
+    font-size: clamp(25px, 3.3vw, 32px);
+    line-height: 1.13;
+    font-weight: 630;
+    letter-spacing: -0.038em;
+    overflow-wrap: anywhere;
+  }
+  h2 {
+    font-size: 16px;
+    line-height: 1.35;
+    font-weight: 620;
+    letter-spacing: -0.012em;
+    overflow-wrap: anywhere;
+  }
+  :is(:lang(zh), :lang(ja), :lang(ko)) :is(h1, h2) {
+    line-height: 1.4;
+    letter-spacing: 0;
+  }
+  :lang(ar) :is(h1, h2) {
+    line-height: 1.45;
+    letter-spacing: 0;
+  }
+  p,
+  dd {
+    overflow-wrap: anywhere;
+  }
+  button {
+    cursor: pointer;
+  }
+  button:disabled {
+    cursor: not-allowed;
+  }
+  a {
+    color: var(--owl-accent);
+    text-underline-offset: 3px;
+  }
+  a:not([class]) {
+    text-decoration: underline;
+  }
+  :focus-visible {
+    outline: 2px solid var(--owl-accent);
+    outline-offset: 3px;
+  }
+  :where(
+    dialog,
+    .inspector-frame,
+    .inspector-top,
+    .inspector-kicker[tabindex="-1"],
+    #blocking-gate
+  ):focus-visible {
+    outline: none;
+  }
+  code,
+  kbd {
+    font-family: var(--font-mono);
+    direction: ltr;
+    unicode-bidi: isolate;
+  }
+  small {
+    font-size: 12px;
+  }
+}
+
+.row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.spread {
+  justify-content: space-between;
+}
+.stack {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 14px;
+  min-inline-size: 0;
+}
+.lead,
+.muted {
+  color: var(--owl-muted);
+}
+.lead {
+  margin-block-start: 8px;
+}
+.eyebrow {
+  color: var(--owl-accent);
+  font-size: 11px;
+  font-weight: 650;
+  letter-spacing: 0.085em;
+  text-transform: uppercase;
+  margin-block-end: 8px;
+}
+
+.skip-link {
+  position: absolute;
+  inset-inline-start: 10px;
+  inset-block-start: -100px;
+  z-index: 4;
+  background: var(--owl-surface);
+  padding: 7px;
+}
+.skip-link:focus {
+  inset-block-start: 10px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    transition: none !important;
+  }
+}

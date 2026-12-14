@@ -9,7 +9,7 @@ use axum::{
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use owlspace_server::{
-    authority::{HumanCaller, StepUp},
+    authority::HumanCaller,
     automation::{
         calendar::Timing,
         schedules::{ScheduleFields, Schedules},
@@ -40,7 +40,7 @@ use tower::ServiceExt;
 use uuid::Uuid;
 
 use crate::{
-    cloud::{Catalogs, a13n_binding, confirm, fixture, org, verified_agent},
+    cloud::{Catalogs, a13n_binding, fixture, org, verified_agent},
     common::{
         self,
         auth::{call, expect},
@@ -349,7 +349,6 @@ async fn delivery_for_message(pool: &PgPool, message: Uuid) -> Uuid {
 fn channel_caller(f: &Fixture) -> channels::Caller<'static> {
     channels::Caller::Human(HumanCaller {
         account_id: f.owner,
-        step_up: StepUp::Fresh,
     })
 }
 
@@ -1089,7 +1088,6 @@ async fn cloud_runtime_signed_webhook_wakes_the_connection_once() {
     let (machine, agent, _) = verified_agent(&f, &owner, "a13n_service", a13n_binding()).await;
     let (_, id) = dispatch_card(&f, agent).await;
     to_state(&f, id, "running").await;
-    confirm(&f, &owner).await;
     let setup = expect(
         call(
             &f.app,

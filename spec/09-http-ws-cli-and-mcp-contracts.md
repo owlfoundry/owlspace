@@ -25,27 +25,29 @@ The Browser API, Machine API, and Remote MCP expose authorized Card moves, inclu
 
 The following paths are relative to `/api/browser`. `O` denotes `/organizations/{org}` and `W` denotes `O/workspaces/{workspace}`. Authorization follows the [Organization and Workspace rules](03-identity-permissions-and-privacy.md#organization-administration-and-invites). Reads require a valid session except the public invite preview; authenticated mutations also require exact Origin and CSRF proof.
 
-| Method            | Path                                       | Operation                                                                                                                    |
-| ----------------- | ------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------- |
-| `POST`            | `/organizations`                           | Create a team Organization and its default Workspace (multi-Organization only).                                              |
-| `PATCH`           | `O`                                        | Rename an Organization.                                                                                                      |
-| `GET`             | `O/members`                                | List active Organization memberships.                                                                                        |
-| `PUT`, `DELETE`   | `O/members/{account}`                      | Set or remove a role; require fresh step-up if the old or new role is `owner`.                                               |
-| `POST`            | `O/workspaces`                             | Create a Workspace and its `#general` Channel.                                                                               |
-| `PATCH`, `DELETE` | `W`                                        | Atomically patch name and default access, or delete with fresh step-up. Renaming advances affected Machine binding versions. |
-| `POST`            | `W/archive`, `W/reopen`                    | Archive or reopen an additional Workspace.                                                                                   |
-| `GET`             | `W/memberships`                            | List explicit Workspace roles. `W/members` is the Human DM presence roster.                                                  |
-| `PUT`, `DELETE`   | `W/memberships/{account}`                  | Set or remove an explicit Workspace role.                                                                                    |
-| `GET`, `POST`     | `W/groups`                                 | List Groups with principal IDs and Machine grants (including the automatic flag), or create a Group.                         |
-| `PATCH`, `DELETE` | `W/groups/{group}`                         | Rename a Group or delete it and its grants.                                                                                  |
-| `PUT`, `DELETE`   | `W/groups/{group}/principals/{principal}`  | Add or remove a Group principal.                                                                                             |
-| `GET`, `POST`     | `O/invites`, `W/invites`                   | List active invites or mint an invite in that exact scope.                                                                   |
-| `DELETE`          | `O/invites/{invite}`, `W/invites/{invite}` | Revoke an invite in that exact scope.                                                                                        |
-| `GET`             | `/invites/{token}`                         | Rate-limited public preview. Unknown, revoked, expired, and exhausted links return `404`.                                    |
+| Method            | Path                                       | Operation                                                                                                                                   |
+| ----------------- | ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| `POST`            | `/organizations`                           | Create a team Organization and its default Workspace (multi-Organization only).                                                             |
+| `PATCH`           | `O`                                        | Rename an Organization.                                                                                                                     |
+| `GET`             | `O/members`                                | List active Organization memberships.                                                                                                       |
+| `PUT`, `DELETE`   | `O/members/{account}`                      | Set or remove a role; require the `owner` role if the old or new role is `owner`.                                                           |
+| `POST`            | `O/workspaces`                             | Create a Workspace and its `#general` Channel.                                                                                              |
+| `PATCH`, `DELETE` | `W`                                        | Atomically patch name and default access, or delete with Organization Admin authority. Renaming advances affected Machine binding versions. |
+| `POST`            | `W/archive`, `W/reopen`                    | Archive or reopen an additional Workspace.                                                                                                  |
+| `GET`             | `W/memberships`                            | List explicit Workspace roles. `W/members` is the Human DM presence roster.                                                                 |
+| `PUT`, `DELETE`   | `W/memberships/{account}`                  | Set or remove an explicit Workspace role.                                                                                                   |
+| `GET`, `POST`     | `W/groups`                                 | List Groups with principal IDs and Machine grants (including the automatic flag), or create a Group.                                        |
+| `PATCH`, `DELETE` | `W/groups/{group}`                         | Rename a Group or delete it and its grants.                                                                                                 |
+| `PUT`, `DELETE`   | `W/groups/{group}/principals/{principal}`  | Add or remove a Group principal.                                                                                                            |
+| `GET`, `POST`     | `O/invites`, `W/invites`                   | List active invites or mint an invite in that exact scope.                                                                                  |
+| `DELETE`          | `O/invites/{invite}`, `W/invites/{invite}` | Revoke an invite in that exact scope.                                                                                                       |
+| `GET`             | `/invites/{token}`                         | Rate-limited public preview. Unknown, revoked, expired, and exhausted links return `404`.                                                   |
 
 Mint responses reveal plaintext only on the first successful commit (`201`). With `Idempotency-Key`, a retry of the same mint returns the invite ID without a token (`200`). Invite list and preview responses carry no secret, and invite responses use `Cache-Control: no-store`.
 
-`POST /api/browser/auth/owlauth/login` accepts an optional `return_to` in its JSON body. The BFF seals the validated app-relative path with the pending state in the 10-minute handoff cookie and redirects there on successful callback. Only the configured app's consent page with valid query parameters and its invite page with a valid token shape are eligible. An absent or rejected path returns the browser to the app entry.
+`GET /api/browser/auth/owlauth/config` returns the configured Application's enabled public login providers (`key`, `display_name`, `kind`, optional `brand`) and `email_proof_modes`. Core rate-limits this public endpoint by source, coalesces concurrent upstream fetches, and caches successful responses for 60 seconds. It returns `404` when OwlAuth is disabled or `503` when config cannot be fetched, with a five-second retry cooldown after an upstream failure. `/api/browser/capabilities` does not depend on this fetch.
+
+`POST /api/browser/auth/owlauth/login` accepts optional `return_to`, `provider_key`, and `ui_locale` fields in its JSON body. The BFF forwards provider selection and language to OwlAuth Hosted Auth. Provider keys contain 1–64 ASCII letters, digits, periods, underscores, or hyphens. UI locales contain 2–35 ASCII letters, digits, or hyphens. Invalid options return `400 invalid_input`. The BFF seals the validated app-relative path with the pending state in the 10-minute handoff cookie and redirects there on successful callback. Only the configured app's consent page with valid query parameters and its invite page with a valid token shape are eligible. An absent or rejected path returns the browser to the app entry.
 
 ## Kanban
 
@@ -229,7 +231,7 @@ After commit, Core selects current authorized Browser carriers using Channel rea
 
 ## Workspace human roster
 
-Browser `GET /members` under the Workspace prefix requires current Workspace read authority. It returns active accounts rostered through an active local membership or an Organization owner/admin role. Each account appears once with `account_id`, `display_name`, and `presence` (`online` or `offline`). `limit` ranges from 1 to 100 (default 50); `cursor` pages through account-ID order. The response returns `next_cursor` when another page exists.
+Browser `GET /members` under the Workspace prefix requires current Workspace read authority. It returns active accounts rostered through an active local membership or an Organization owner/admin role. Each account appears once with `account_id`, `display_name`, and `presence` (`online` or `offline`). An active local member also exposes their Workspace `principal_id` for Card assignment. `limit` ranges from 1 to 100 (default 50); `cursor` pages through account-ID order. The response returns `next_cursor` when another page exists.
 
 The roster projects presence in the same read snapshot: an account appears online only when its `appear_offline` preference is false and it has at least one open, non-kicked Browser carrier in that Workspace. Roster entries carry no email, preference value, or carrier identity.
 
@@ -304,6 +306,8 @@ Organization owners and admins use `GET|PUT /api/browser/organizations/{org}/loo
 
 Use the existing Board and non-DM Channel `GET|PATCH` settings routes for their overrides. Their responses include `effective_loop_guard`: each threshold has a `value` and `source` (`system`, `organization`, `workspace`, `board`, or `channel`). The [inheritance and reset rules](05-event-bus-wakeup-and-loop-guard.md#loop-guard) govern automatic admission.
 
+Authorized Card and non-DM Channel detail snapshots include `loop_guard_paused`, which is `false` before the first pause and after the pause is cleared. DM snapshots omit this field.
+
 Under either [Workspace prefix](#kanban), `POST /cards/{card}/loop-guard/resume` requires human Card write authority. `POST /channels/{channel}/loop-guard/resume` requires a human manager of the visible non-DM Channel or a Workspace or Organization administrator with write authority. On the Machine plane these mutations use a human `all` Scoped PAT. Both return `204`, accept `Idempotency-Key`, and reset the streak; they do not dispatch or resolve a Blocking Gate.
 
 ## Chat File operations
@@ -332,17 +336,19 @@ A binding snapshot carries the current bindings, Workspace defaults, and mapping
 
 ## Machine enrollment and Agent registration
 
-With fresh human step-up, the BFF issues a one-time Machine enrollment code for the approved Organization, Machine kind, and optional initial Workspace attachments. Return it once with `Cache-Control: no-store`; it expires after ten minutes. Machine API inspection and redemption use verified HTTPS (except explicit loopback development), a request body or dedicated credential field, and rate limiting. Inspection can return the Organization and approved attachment scope without consuming the code.
+Browser Machine registrations report `owned_by_me` for the signed-in account. The flag describes ownership even when another account can read the registration as an Organization Admin.
+
+The BFF issues a one-time Machine enrollment code for the approved Organization, Machine kind, and optional initial Workspace attachments. Return it once with `Cache-Control: no-store`; it expires after ten minutes. Machine API inspection and redemption use verified HTTPS (except explicit loopback development), a request body or dedicated credential field, and rate limiting. Inspection can return the Organization and approved attachment scope without consuming the code.
 
 Redemption compares the expected Organization and intended Machine ID, rechecks live issuance authority and binding admission, then atomically consumes the code and creates the Machine with a long-lived Machine Credential. Return the secret once with `Cache-Control: no-store`. The Machine Credential remains valid until explicitly revoked, subject to current scope and owner authority. A retry after successful consumption does not recover the secret. If the response is lost, inspect the Machine by its intended ID, revoke the unusable credential or registration, and enroll again with a fresh code.
 
-An authorized human uses the BFF with fresh step-up to register an Agent directly beneath a Machine attached to the requested Workspace. Core checks the caller's live Machine and Workspace authority, records the scoped Agent principal with its supported delivery purposes, and returns its long-lived revocable Agent Credential once with `Cache-Control: no-store`. Store the returned credential on the Machine. The Machine Credential authorizes transport and configuration publication, not issuance of data-bearing Agent credentials. A managed extension uses the same scoped registration and authorization boundary. To replace a lost Agent credential, revoke it and explicitly issue a new one; do not replay registration to recover the secret.
+An authorized human uses the BFF to register an Agent directly beneath a Machine attached to the requested Workspace. Core checks the caller's live Machine and Workspace authority, records the scoped Agent principal with its supported delivery purposes, and returns its long-lived revocable Agent Credential once with `Cache-Control: no-store`. Store the returned credential on the Machine. The Machine Credential authorizes transport and configuration publication, not issuance of data-bearing Agent credentials. A managed extension uses the same scoped registration and authorization boundary. To replace a lost Agent credential, revoke it and explicitly issue a new one; do not replay registration to recover the secret.
 
 Registering or removing an Agent advances the Machine's [binding version](05-event-bus-wakeup-and-loop-guard.md#binding-invalidations) once in the same transaction, even when the Agent is not the default. Removing the default Agent clears the selection in that same version. Revoking a credential without removing the Agent leaves the binding snapshot unchanged.
 
 ## Cloud managed Agent APIs
 
-The Browser API exposes the following resources for [BYO cloud managed Agents](07-daemon-and-agent-integrations.md#byo-cloud-managed-agent-services). `O` and `W` are the Organization and Workspace prefixes under `/api/browser`. Browser reads use the current session; mutations also require exact Origin and session-bound CSRF proof. Credential issuance requires [fresh step-up](03-identity-permissions-and-privacy.md#cloud-managed-service-credentials).
+The Browser API exposes the following resources for [BYO cloud managed Agents](07-daemon-and-agent-integrations.md#byo-cloud-managed-agent-services). `O` and `W` are the Organization and Workspace prefixes under `/api/browser`. Browser reads use the current session; mutations also require exact Origin and session-bound CSRF proof. Credential issuance follows [BFF-only authorization](03-identity-permissions-and-privacy.md#cloud-managed-service-credentials).
 
 | Method                 | Path                               | Operation                                                                                       |
 | ---------------------- | ---------------------------------- | ----------------------------------------------------------------------------------------------- |
@@ -354,9 +360,9 @@ The Browser API exposes the following resources for [BYO cloud managed Agents](0
 | `GET`, `PUT`, `DELETE` | `W/cloud/binding/{agent_id}`       | Inspect, bind or rebind, or unbind a registered BYO Agent.                                      |
 | `GET`, `PUT`           | `O/cloud/webhooks/{machine_id}`    | Inspect ingress setup or set/rotate the provider signing secret.                                |
 
-`POST W/cloud/agents` takes the target BYO `machine_id` and Agent registration fields. The step-up-verified Machine owner needs current Workspace write access and a live Machine attachment to that Workspace. The transaction creates an unbound Workspace Agent principal and its standard Agent Credential. The `201` response returns `agent_id`, the one-time `owls_agent_...` credential, and the absolute `mcp_url`, with `Cache-Control: no-store`. Dispatch remains disabled until the owner saves a verified binding.
+`POST W/cloud/agents` takes the target BYO `machine_id` and Agent registration fields. The Machine owner needs current Workspace write access and a live Machine attachment to that Workspace. The transaction creates an unbound Workspace Agent principal and its standard Agent Credential. The `201` response returns `agent_id`, the one-time `owls_agent_...` credential, and the absolute `mcp_url`, with `Cache-Control: no-store`. Dispatch remains disabled until the owner saves a verified binding.
 
-After configuring Remote MCP on the provider, the owner uses **Refresh** to update the read-only catalog and then calls `PUT W/cloud/binding/{agent_id}` to save and verify the provider selection. `PUT` requires fresh step-up and the same live Machine ownership and Workspace authority as registration. It checks that the Agent belongs to the connection, verifies the selected remote Agent and required runtime references against that connection's catalog, and verifies the [Remote MCP binding](07-daemon-and-agent-integrations.md#byo-cloud-managed-agent-services). A successful bind or rebind advances `binding_revision` and enables `work`, `attention`, and `automation` under the current grants. It does not re-issue the Agent Credential. Refresh alone changes neither bindings nor active provider contexts.
+After configuring Remote MCP on the provider, the owner uses **Refresh** to update the read-only catalog and then calls `PUT W/cloud/binding/{agent_id}` to save and verify the provider selection. `PUT` requires the same live Machine ownership and Workspace authority as registration. It checks that the Agent belongs to the connection, verifies the selected remote Agent and required runtime references against that connection's catalog, and verifies the [Remote MCP binding](07-daemon-and-agent-integrations.md#byo-cloud-managed-agent-services). A successful bind or rebind advances `binding_revision` and enables `work`, `attention`, and `automation` under the current grants. It does not re-issue the Agent Credential. Refresh alone changes neither bindings nor active provider contexts.
 
 Connection and binding metadata report verification status and exclude stored secret values. A13N `base_url` accepts an absolute `http://` or `https://` URL with a host and no embedded credentials. The connector sends the API key only to the configured origin and does not forward it across redirects to other origins. Network egress and private-network containment are deployment policy; the connector performs URL syntax checks, not IP or DNS filtering.
 
@@ -372,6 +378,7 @@ Both `GET /api/browser/capabilities` (for the embedded PWA) and `GET /api/machin
 
 - `tenancy_mode`: `single_organization` in the open-source binary; `multi_organization` in multi-tenant wrappers.
 - `auth_local_password` and `auth_owlauth`: enabled human authentication providers.
+- `auth_local_signup` (Browser API): whether the deployment accepts public local email and password signup.
 - `mcp_url` (Machine API, only when Remote MCP is available): absolute URL `<origin>/api/mcp` for [Server-side Remote MCP](#server-side-remote-mcp).
 - `api_capabilities`: list of neutral API extension descriptors `{ id, base_path }` advertised by the deployment (empty in the open-source binary; wrappers register extension APIs mounted through `ExtensionRoutes`).
 - `web_push_vapid_public_key` (Browser API, only when Web Push is configured): VAPID public key for opt-in device registration.
@@ -421,7 +428,7 @@ Under the Machine Workspace prefix, `GET /machines/{machine}/instructions` and `
 
 ### Fleet runtime configuration
 
-Browser `PUT /api/browser/organizations/{org}/workspaces/{workspace}/machines/{machine}/agents/{agent}/runtime-config` replaces the [Agent's desired runtime settings](07-daemon-and-agent-integrations.md#runtime-configuration-and-observation). It uses the Agent instructions write authority, exact Origin, and CSRF, with no step-up. The body is a settings object; `null` or an empty object clears it. The `204` response carries `X-OwlSpace-Next-Wake-At` for the committed `bindings_changed` invalidation.
+Browser `PUT /api/browser/organizations/{org}/workspaces/{workspace}/machines/{machine}/agents/{agent}/runtime-config` replaces the [Agent's desired runtime settings](07-daemon-and-agent-integrations.md#runtime-configuration-and-observation). It uses the Agent instructions write authority, exact Origin, and CSRF. The body is a settings object; `null` or an empty object clears it. The `204` response carries `X-OwlSpace-Next-Wake-At` for the committed `bindings_changed` invalidation.
 
 `PUT /api/machine/runtime-state` requires the Machine Credential. A report atomically replaces the Machine's detected harness list and updates each supplied Agent's effective settings and source (`local_override`, `remote_desired`, or `auto_detected`). Omitted Agents keep their last observation. Core stamps the report time and accepts Agents only from the reporting Machine's live Workspace bindings. The route returns `204`; suspended Organizations receive `403 organization_suspended`, and invalid settings or report bounds return `400`.
 
@@ -431,7 +438,9 @@ Both operations accept bounded, path-free adapter metadata and emit a content-fr
 
 `BrowserWsHint` carries `scope` and, for Workspace or Board invalidations backed by the public Workspace event log, `seq`. Private Channel, DM, and account-scoped hints such as `{ "scope": "inbox" }` omit `seq`; they neither send a placeholder nor allocate a public sequence. Public Channel messages also stay off Workspace event replay. After commit, Core sends the highest sequence per affected scope to currently authorized Browser carriers. Cross-Board changes use the Workspace scope. Hints carry no record data and trigger authorized Browser API refetches.
 
-Core resolves `inbox` fanout strictly to the affected account's current authorized Browser carrier epochs in the Workspace. Private Channel and DM fanout uses the same [current resource checks](#channels-messages-and-card-links). The Gateway forwards only to the selected recipients and epochs; `inbox` pushes require an explicit epoch set. A missed hint is recovered by refetching on reconnect or focus. A change between zero and at least one externally visible Browser carrier emits a content-free `{ "scope": "workspace" }` hint after commit. A second tab, redundant or already-kicked close, or carrier change while hidden does not emit a presence hint. Changing `appear_offline` emits the hint in active and archived Workspaces where the change flips visible presence.
+Core resolves `inbox` fanout strictly to the affected account's current authorized Browser carrier epochs in the Workspace. Private Channel and DM fanout uses the same [current resource checks](#channels-messages-and-card-links). After removing a human member from a private Channel, Core also sends `{ "scope": "channels" }` to that account's current Browser carriers in the Workspace so their views can discard revoked data. The hint omits the Channel ID and sequence. The Gateway forwards only to the selected recipients and epochs; `inbox` pushes require an explicit epoch set. A missed hint is recovered by refetching on reconnect or focus.
+
+A change between zero and at least one externally visible Browser carrier emits a content-free `{ "scope": "workspace" }` hint after commit. A second tab, redundant or already-kicked close, or carrier change while hidden does not emit a presence hint. Changing `appear_offline` emits the hint in active and archived Workspaces where the change flips visible presence.
 
 ## CLI
 

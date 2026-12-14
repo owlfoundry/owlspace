@@ -149,6 +149,17 @@ jobs:
           VERSION: ${{ needs.prepare.outputs.version }}
         run: python3 scripts/release/prepare_release.py --apply "$VERSION"
 
+      - name: Set up Node.js for the embedded PWA
+        uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+
+      - name: Build embedded PWA
+        working-directory: crates/owlspace-server/web
+        run: |
+          corepack pnpm install --frozen-lockfile
+          corepack pnpm run build
+
       - name: Build release CLI and server binaries
         run: cargo build --release --locked --package owlspace-cli --package owlspace-server
 
@@ -243,6 +254,17 @@ jobs:
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
         run: python3 scripts/release/prepare_release.py --apply "$VERSION"
+
+      - name: Set up Node.js for the embedded PWA
+        uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+
+      - name: Build embedded PWA
+        working-directory: crates/owlspace-server/web
+        run: |
+          corepack pnpm install --frozen-lockfile
+          corepack pnpm run build
 
       - name: Authenticate with crates.io via Trusted Publishing (OIDC)
         id: crates-io-auth

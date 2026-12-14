@@ -209,14 +209,10 @@ async fn issue_enrollment(
     Path(org): Path<Uuid>,
     Json(input): Json<EnrollmentRequest>,
 ) -> Result<impl IntoResponse> {
-    let proof = service.step_up(&session).await?;
+    let session = service.verify_provider_session(session).await?;
     Ok((
         StatusCode::CREATED,
-        Json(
-            service
-                .issue_enrollment(&session, &proof, org, input)
-                .await?,
-        ),
+        Json(service.issue_enrollment(&session, org, input).await?),
     ))
 }
 
@@ -368,9 +364,9 @@ async fn register_agent(
     Path(path): Path<Binding>,
     Json(input): Json<AgentRegistrationRequest>,
 ) -> Result<Response> {
-    let proof = service.step_up(&session).await?;
+    let session = service.verify_provider_session(session).await?;
     let (issued, wake) = service
-        .issue_agent(&session, &proof, path.scope(), path.machine, input)
+        .issue_agent(&session, path.scope(), path.machine, input)
         .await?;
     Ok(response((StatusCode::CREATED, Json(issued)), Some(wake)))
 }
@@ -385,12 +381,12 @@ async fn replace_agent(
         workspace,
         machine,
     };
-    let proof = service.step_up(&session).await?;
+    let session = service.verify_provider_session(session).await?;
     Ok((
         StatusCode::CREATED,
         Json(
             service
-                .replace_agent(&session, &proof, path.scope(), path.machine(), agent)
+                .replace_agent(&session, path.scope(), path.machine(), agent)
                 .await?,
         ),
     ))

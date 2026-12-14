@@ -11,7 +11,7 @@ use axum::{
 };
 use owlspace_types::auth::{
     HumanAccount, InviteAcceptance, InviteRegistration, LocalRegistration, OwlAuthLogin,
-    OwlAuthLoginRequest, PasswordChange, PasswordConfirmation, PasswordLogin,
+    OwlAuthLoginRequest, OwlAuthPublicConfig, PasswordChange, PasswordLogin,
     PasswordResetCompletion, PatExchange, PatRequest,
 };
 use uuid::Uuid;
@@ -29,7 +29,7 @@ const OWLAUTH_PENDING: &str = "__Host-owlspace-owlauth-pending";
 pub struct ExactOrigin;
 
 /// Ordinary BFF mutation proof: exact Origin, live session, and matching CSRF.
-/// Recheck the session and any role/step-up in the write transaction.
+/// Recheck the session and current authority in the write transaction.
 pub struct BrowserMutation(pub VerifiedSession);
 
 struct SetupPending;
@@ -139,6 +139,7 @@ impl AuthService {
         use super::files::{self as file_http, DownloadSigner, Surface};
         let download_signer = DownloadSigner::new(secret);
         let mut browser = super::oauth::browser_routes()
+            .route("/auth/owlauth/config", get(owlauth_config))
             .route(
                 "/auth/session",
                 get(super::administration::read_session).delete(logout),
@@ -188,7 +189,6 @@ impl AuthService {
                 .route("/auth/login", post(login))
                 .route("/auth/signup", post(signup))
                 .route("/auth/invite-registration", post(invite_registration))
-                .route("/auth/confirm-password", post(confirm_password))
                 .route("/auth/change-password", post(change_password))
                 .route("/auth/reset-password", post(complete_reset))
                 .route("/accounts", post(owner_create))
@@ -326,15 +326,6 @@ async fn owner_create(
     Ok((StatusCode::CREATED, Json(HumanAccount { account_id })))
 }
 
-async fn confirm_password(
-    State(service): State<AuthService>,
-    BrowserMutation(session): BrowserMutation,
-    Json(input): Json<PasswordConfirmation>,
-) -> Result<StatusCode> {
-    service.confirm_password(&session, input.password).await?;
-    Ok(StatusCode::NO_CONTENT)
-}
-
 async fn change_password(
     State(service): State<AuthService>,
     PasswordMutation(session): PasswordMutation,
@@ -436,6 +427,14 @@ async fn exchange_pat(
     Ok(Json(service.exchange_pat(&input.code).await?))
 }
 
+async fn owlauth_config(
+    State(service): State<AuthService>,
+    source: Source,
+) -> Result<Json<OwlAuthPublicConfig>> {
+    service.limiter.check("owlauth-config", source.0, 60)?;
+    Ok(Json(service.owlauth_config().await?))
+}
+
 async fn start_owlauth(
     State(service): State<AuthService>,
     _: ExactOrigin,
@@ -443,8 +442,21 @@ async fn start_owlauth(
     input: Option<Json<OwlAuthLoginRequest>>,
 ) -> Result<impl IntoResponse> {
     service.limiter.check("owlauth-start", source.0, 30)?;
-    let return_to = input.and_then(|Json(input)| input.return_to);
-    let (hosted_url, pending) = service.start_owlauth(return_to.as_deref()).await?;
+    let input = input.map_or_default(|Json(input)| input);
+    if input.provider_key.as_ref().is_some_and(|key| {
+        !(1..=64).contains(&key.len())
+            || !key
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+    }) || input.ui_locale.as_ref().is_some_and(|locale| {
+        !(2..=35).contains(&locale.len())
+            || !locale
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    }) {
+        return Err(AuthError::InvalidInput);
+    }
+    let (hosted_url, pending) = service.start_owlauth(&input).await?;
     let mut headers = HeaderMap::new();
     set_cookie(&mut headers, OWLAUTH_PENDING, &pending, 600)?;
     Ok((headers, Json(OwlAuthLogin { hosted_url })))

@@ -1145,10 +1145,7 @@ async fn private_attention_is_busy_only_for_readers_who_can_see_it() {
     let jobs = core(url, std::convert::identity).await.jobs.unwrap();
     let channel = channel(&f, Kind::Private, "Private turn").await;
     let (reader, _) = f.person("member", Some("viewer")).await;
-    let reader = HumanCaller {
-        account_id: reader,
-        step_up: StepUp::Absent,
-    };
+    let reader = HumanCaller { account_id: reader };
     let human = channels::Caller::Human(account(&f));
     let channels = Channels::new(&f.auth);
     channels

@@ -135,21 +135,6 @@ impl HttpFixture {
         format!("{surface}/organizations/{}/usage", self.org)
     }
 
-    async fn confirm(&self) {
-        expect(
-            call(
-                &self.app,
-                self.browser(),
-                Method::POST,
-                &format!("{BROWSER}/auth/confirm-password"),
-                json!({"password":PASSWORD}),
-            )
-            .await,
-            S::NO_CONTENT,
-        )
-        .await;
-    }
-
     async fn pat(&self, scope: &str, surface: &str) -> String {
         let issued = expect(
             call(
@@ -387,7 +372,6 @@ async fn local_http_streams_and_replays_browser_and_machine_publications() {
     )
     .await;
 
-    f.confirm().await;
     let pat = f.pat("write", "all").await;
     let (_, agent) = f.agent().await;
     let machine_list = call(
@@ -662,7 +646,6 @@ async fn file_http_authority_proof_quota_and_reclamation() {
     f.status(viewer, Method::GET, &org_usage, S::FORBIDDEN)
         .await;
 
-    f.confirm().await;
     let (machine, agent) = f.agent().await;
     let write_pat = f.pat("write", "all").await;
     let conflict = expect(

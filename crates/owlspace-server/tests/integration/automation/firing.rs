@@ -630,7 +630,6 @@ async fn matches_only_kanban_source_events_and_recovers_after_core_restart() {
             f.scope,
             channels::Caller::Human(owlspace_server::authority::HumanCaller {
                 account_id: f.owner,
-                step_up: owlspace_server::authority::StepUp::Fresh,
             }),
             channels::Kind::Public,
             channels::ChannelFields {
@@ -662,7 +661,6 @@ async fn matches_only_kanban_source_events_and_recovers_after_core_restart() {
             f.scope,
             channels::Caller::Human(owlspace_server::authority::HumanCaller {
                 account_id: f.owner,
-                step_up: owlspace_server::authority::StepUp::Fresh,
             }),
             channel.channel_id,
             channels::Command::Append {

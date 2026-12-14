@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 use serde_json::json;
 use uuid::Uuid;
 
-use crate::authority::{AuthorityError, DispatchAction, HumanCaller, StepUp, WorkspaceAction};
+use crate::authority::{AuthorityError, DispatchAction, HumanCaller, WorkspaceAction};
 
 use super::{
     Assignment, Card, Category, KanbanError, Operation, Result, Selection, boards::Column,
@@ -137,10 +137,7 @@ impl Operation<'_, '_> {
             self.authz
                 .dispatch_locked(
                     self.tx,
-                    HumanCaller {
-                        account_id,
-                        step_up: StepUp::Absent,
-                    },
+                    HumanCaller { account_id },
                     self.scope,
                     DispatchAction {
                         machine_id,

@@ -111,10 +111,8 @@ async fn create(
     Path(org): Path<Uuid>,
     Json(input): Json<CloudConnectionCreate>,
 ) -> Result<Response> {
-    let proof = auth.step_up(&session).await?;
-    let (connection, wake) = auth
-        .create_cloud_connection(&session, &proof, org, input)
-        .await?;
+    let session = auth.verify_provider_session(session).await?;
+    let (connection, wake) = auth.create_cloud_connection(&session, org, input).await?;
     Ok(response((StatusCode::CREATED, Json(connection)), wake))
 }
 
@@ -124,9 +122,9 @@ async fn update(
     Path(path): Path<ConnectionPath>,
     Json(input): Json<CloudConnectionUpdate>,
 ) -> Result<Response> {
-    let proof = auth.step_up(&session).await?;
+    let session = auth.verify_provider_session(session).await?;
     let (connection, wake) = auth
-        .update_cloud_connection(&session, &proof, path.key(), input)
+        .update_cloud_connection(&session, path.key(), input)
         .await?;
     Ok(response(Json(connection), wake))
 }
@@ -176,9 +174,9 @@ async fn rotate(
     Path(path): Path<ConnectionPath>,
     Json(input): Json<CloudWebhookSecretPut>,
 ) -> Result<impl IntoResponse> {
-    let proof = auth.step_up(&session).await?;
+    let session = auth.verify_provider_session(session).await?;
     Ok(Json(
-        auth.rotate_cloud_webhook(&session, &proof, path.key(), input)
+        auth.rotate_cloud_webhook(&session, path.key(), input)
             .await?,
     ))
 }
@@ -193,10 +191,8 @@ async fn create_agent(
         organization_id: org,
         workspace_id: workspace,
     };
-    let proof = auth.step_up(&session).await?;
-    let (issued, wake) = auth
-        .create_cloud_agent(&session, &proof, scope, input)
-        .await?;
+    let session = auth.verify_provider_session(session).await?;
+    let (issued, wake) = auth.create_cloud_agent(&session, scope, input).await?;
     Ok(response((StatusCode::CREATED, Json(issued)), Some(wake)))
 }
 
@@ -218,9 +214,9 @@ async fn bind(
     Path(path): Path<AgentPath>,
     Json(input): Json<CloudBindingPut>,
 ) -> Result<impl IntoResponse> {
-    let proof = auth.step_up(&session).await?;
+    let session = auth.verify_provider_session(session).await?;
     Ok(Json(
-        auth.put_cloud_binding(&session, &proof, path.scope(), path.agent_id, input)
+        auth.put_cloud_binding(&session, path.scope(), path.agent_id, input)
             .await?,
     ))
 }

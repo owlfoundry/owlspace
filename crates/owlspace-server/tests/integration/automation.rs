@@ -160,18 +160,6 @@ async fn target(f: &Fixture) -> AgentCredentialIssued {
 
 async fn issue_pat(f: &Fixture, scope: &str) -> String {
     let (browser, _) = login(&f.app, "owner@example.test", PASSWORD).await;
-    expect(
-        call(
-            &f.app,
-            Method::POST,
-            &format!("{BROWSER}/auth/confirm-password"),
-            json!({"password": PASSWORD}),
-            Some(&browser),
-        )
-        .await,
-        StatusCode::NO_CONTENT,
-    )
-    .await;
     let result = expect(call(&f.app, Method::POST, &format!("{BROWSER}/pats"), json!({"label": "Automation test", "surface":"all",
         "organization_id": f.scope.organization_id, "workspaces":[{"workspace_id": f.scope.workspace_id,"scope":scope}]}), Some(&browser)).await,
         StatusCode::CREATED).await;

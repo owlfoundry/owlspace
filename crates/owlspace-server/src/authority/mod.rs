@@ -30,8 +30,6 @@ use records::{AuditOutcome, audit};
 pub enum AuthorityError {
     #[error("access denied")]
     Denied,
-    #[error("fresh human step-up is required")]
-    StepUpRequired,
     #[error("organization_suspended")]
     OrganizationSuspended,
     #[error("quota_exceeded: {}", .details.metric)]
@@ -63,14 +61,6 @@ type Result<T> = std::result::Result<T, AuthorityError>;
 #[derive(Clone, Copy, Debug)]
 pub struct HumanCaller {
     pub account_id: Uuid,
-    pub step_up: StepUp,
-}
-
-/// Fresh step-up status verified by the authentication adapter, never parsed from user input.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum StepUp {
-    Absent,
-    Fresh,
 }
 
 /// Scope supplied to Core; the authorizer validates the complete scope in PostgreSQL.

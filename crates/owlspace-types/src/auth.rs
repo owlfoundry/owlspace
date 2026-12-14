@@ -38,13 +38,6 @@ pub struct InviteAcceptance {
 
 #[derive(Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
-pub struct PasswordConfirmation {
-    #[schema(write_only)]
-    pub password: String,
-}
-
-#[derive(Serialize, Deserialize, ToSchema)]
-#[serde(deny_unknown_fields)]
 pub struct PasswordChange {
     #[schema(write_only)]
     pub current_password: String,
@@ -78,14 +71,48 @@ pub struct BrowserSession {
     pub must_change_password: bool,
 }
 
-#[derive(Serialize, Deserialize, ToSchema)]
+#[derive(Default, Serialize, Deserialize, ToSchema)]
 pub struct OwlAuthLoginRequest {
     pub return_to: Option<String>,
+    #[schema(min_length = 1, max_length = 64, pattern = "^[A-Za-z0-9._-]+$")]
+    pub provider_key: Option<String>,
+    #[schema(min_length = 2, max_length = 35, pattern = "^[A-Za-z0-9-]+$")]
+    pub ui_locale: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, ToSchema)]
 pub struct OwlAuthLogin {
     pub hosted_url: String,
+}
+
+#[derive(Clone, Serialize, Deserialize, ToSchema)]
+pub struct OwlAuthPublicConfig {
+    pub providers: Vec<OwlAuthPublicProvider>,
+    pub email_proof_modes: Vec<OwlAuthEmailProofMode>,
+}
+
+#[derive(Clone, Serialize, Deserialize, ToSchema)]
+pub struct OwlAuthPublicProvider {
+    pub key: String,
+    pub display_name: String,
+    pub kind: OwlAuthProviderKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brand: Option<String>,
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum OwlAuthProviderKind {
+    Github,
+    Feishu,
+    Oidc,
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum OwlAuthEmailProofMode {
+    Otp,
+    MagicLink,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]

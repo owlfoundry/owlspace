@@ -9,7 +9,7 @@ use owlspace_server::{
     ServerBuilder, ServerConfig,
     authority::{
         Authority, AuthorityError, AuthorityFuture, AuthorityLimits, DefaultAccess, HumanCaller,
-        QuotaPolicy, StepUp, WorkspaceLifecycle, WorkspaceScope,
+        QuotaPolicy, WorkspaceLifecycle, WorkspaceScope,
     },
     config::{PayloadStorage, S3Storage},
     files::{
@@ -76,10 +76,7 @@ impl QuotaPolicy for TestLimits {
 }
 
 fn human(account_id: Uuid) -> HumanCaller {
-    HumanCaller {
-        account_id,
-        step_up: StepUp::Absent,
-    }
+    HumanCaller { account_id }
 }
 
 fn digest(bytes: &[u8]) -> String {
@@ -96,7 +93,6 @@ impl Fixture {
     const fn caller(&self) -> FileCaller<'static> {
         FileCaller::Human(HumanCaller {
             account_id: self.account,
-            step_up: StepUp::Absent,
         })
     }
     async fn workspace(&self, pool: &PgPool) -> WorkspaceScope {
@@ -323,10 +319,8 @@ async fn s3_space_files_and_verification_scenarios() {
     );
     let staged_headers = read_s3(&client, &store, &stage.stage_key).await;
     assert_eq!(staged_headers.headers()["content-encoding"], "gzip");
-    assert_eq!(
-        staged_headers.headers()["cache-control"],
-        "public, max-age=600"
-    );
+    // Presigned GETs enforce response-cache-control=no-store over any staged object header (spec/06).
+    assert_eq!(staged_headers.headers()["cache-control"], "no-store");
     let published = files
         .publish_upload_intent(caller, scope, stage.intent_id)
         .await
@@ -341,7 +335,7 @@ async fn s3_space_files_and_verification_scenarios() {
     let sealed = read_s3(&client, &store, &published.storage_key).await;
     assert_eq!(sealed.status(), StatusCode::OK);
     assert!(!sealed.headers().contains_key("content-encoding"));
-    assert!(!sealed.headers().contains_key("cache-control"));
+    assert_eq!(sealed.headers()["cache-control"], "no-store");
     assert_eq!(&sealed.bytes().await.unwrap()[..], b"abcd");
 
     // Bypass the staging signature using the fixture's privileged credentials to verify the
@@ -1604,7 +1598,6 @@ async fn soft_deleted_workspace_reclaims_org_quota_and_collects_all_payloads() {
     let mut tx = pool.begin().await.unwrap();
     let stepped_up = HumanCaller {
         account_id: f.account,
-        step_up: StepUp::Fresh,
     };
     f.authority
         .set_workspace_lifecycle(&mut tx, stepped_up, other, WorkspaceLifecycle::Delete)

@@ -11,6 +11,14 @@ const urls = sitemap.match(/<url>.*?<\/url>/gs) ?? [];
 assert.equal(urls.length, LOCALES.length, "one sitemap entry per locale");
 assert.ok(read("llms.txt").includes("https://owlspace.app/"), "llms.txt");
 
+const cloudRuntimeIcons = ["/runtimes/anthropic.svg", "/runtimes/openai.svg"];
+const inlineStyle = /<style[\s>]|\sstyle\s*=/i;
+for (const icon of cloudRuntimeIcons) {
+  const svg = read(icon.slice(1));
+  assert.doesNotMatch(svg, inlineStyle, `${icon}: inline style`);
+  assert.doesNotMatch(svg, /\bdata:/i, `${icon}: data URL`);
+}
+
 for (const code of LOCALES) {
   const { htmlLang, dir, ogLocale, prefix } = localeMeta(code);
   const html = read(`${prefix.slice(1)}index.html`);
@@ -47,7 +55,10 @@ for (const code of LOCALES) {
     /<script type="module" src="\/_astro\/.+?\.js"><\/script>/,
     code,
   );
-  assert.doesNotMatch(html, /<style[\s>]|\sstyle="/i, `${code}: inline style`);
+  assert.doesNotMatch(html, inlineStyle, `${code}: inline style`);
+  assert.doesNotMatch(html, /\bdata:/i, `${code}: data URL`);
+  for (const icon of cloudRuntimeIcons)
+    assert.ok(html.includes(`src="${icon}"`), `${code}: ${icon}`);
   for (const [, tag, attrs] of html.matchAll(/(<script([^>]*)>)/gi)) {
     assert.match(
       attrs,
