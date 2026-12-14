@@ -20,7 +20,7 @@ use crate::{
 };
 
 mod delivery;
-pub(crate) use delivery::input_dto;
+pub(crate) use delivery::{channel_message_dto, input_dto};
 mod policy;
 
 const WORKSPACE: &str = "/organizations/{org}/workspaces/{workspace}";

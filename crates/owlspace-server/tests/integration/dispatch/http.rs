@@ -1,6 +1,8 @@
 use axum::{
     Router,
+    body::to_bytes,
     http::{Method, StatusCode as S},
+    response::Response,
 };
 use serde_json::{Value, json};
 
@@ -76,7 +78,7 @@ impl<'a> DeliveryHttp<'a> {
     }
 
     pub async fn post(&self, action: &str, body: Value, status: S) -> Value {
-        expect(
+        expect_delivery(
             json_request(
                 self.app,
                 Credential::Bearer(self.token),
@@ -110,7 +112,7 @@ impl<'a> DeliveryHttp<'a> {
 
     pub async fn input(&self, claim: &Value, cursor: Option<i64>, status: S) -> Value {
         let cursor = cursor.map_or(String::new(), |cursor| format!("&cursor={cursor}"));
-        expect(
+        expect_delivery(
             json_request(
                 self.app,
                 Credential::Bearer(self.token),
@@ -130,6 +132,35 @@ impl<'a> DeliveryHttp<'a> {
         )
         .await
     }
+}
+
+async fn expect_delivery(response: Response, status: S) -> Value {
+    let actual = response.status();
+    let bytes = to_bytes(response.into_body(), 4 * 1024 * 1024)
+        .await
+        .unwrap();
+    let body: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    assert_eq!(actual, status, "delivery response code: {}", body["code"]);
+    body
+}
+
+async fn assert_input_reads_under_workspace_lock(
+    f: &Fixture,
+    api: &DeliveryHttp<'_>,
+    claim: &Value,
+) {
+    let mut lock = f.pool.begin().await.unwrap();
+    sqlx::query("SELECT id FROM workspaces WHERE (organization_id,id)=($1,$2) FOR UPDATE")
+        .bind(f.scope.organization_id)
+        .bind(f.scope.workspace_id)
+        .execute(&mut *lock)
+        .await
+        .unwrap();
+    let held = tokio::time::timeout(Duration::from_secs(2), api.input(claim, None, S::OK))
+        .await
+        .expect("held input must not wait for the Workspace write lock");
+    assert_eq!(held, claim["input"]);
+    lock.rollback().await.unwrap();
 }
 
 #[tokio::test]
@@ -1585,4 +1616,96 @@ async fn claim_waits_for_and_rechecks_the_human_authorizing_another_owners_agent
     let (denied, ()) = tokio::join!(api.claim(FIXTURE_BINDING_VERSION, S::NOT_FOUND), revoke);
     assert_eq!(denied["code"], "not_found");
     assert_eq!(f.state(card.id).await.0, Category::Ready);
+}
+
+#[tokio::test]
+async fn dispatch_routes_accept_large_card_comments_at_the_http_boundary() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let f = fixture(url, pool).await;
+    let owner = owner(&f).await;
+    let board = f.board("Large comments").await;
+    let card = f.create(human(f.owner), board, "Comment body budget").await;
+    let body = "\u{1}".repeat(256 * 1024);
+    let response = json_request(
+        &f.app,
+        Credential::Browser(&owner),
+        Method::POST,
+        &format!("{}/cards/{}/comments", root(&f, BROWSER), card.id),
+        json!({"expected_revision":card.revision,"body":body}),
+        Some("large-comment"),
+    )
+    .await;
+    let created = expect(response, S::CREATED).await;
+    let stored: i32 =
+        sqlx::query_scalar("SELECT octet_length(body) FROM card_comments WHERE id=$1")
+            .bind(uid(&created["id"]))
+            .fetch_one(&f.pool)
+            .await
+            .unwrap();
+    assert_eq!(stored, 256 * 1024);
+}
+
+#[tokio::test]
+async fn channel_input_defers_large_messages_and_keeps_the_trigger_once() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let f = fixture(url.clone(), pool).await;
+    let target = agent(&f, DeliveryPurpose::Attention).await;
+    let gateway = Gateway::start().await;
+    open_carrier(&f, target.agent_id, &gateway, true).await;
+    let built = core(url, std::convert::identity).await;
+    let channel = channel(&f, Kind::Public, "Byte-budgeted input").await;
+    let channels = Channels::new(&f.auth);
+    let caller = channels::Caller::Human(account(&f));
+    let first = send(
+        &f,
+        &channels,
+        caller,
+        &channel,
+        &"x".repeat(110 * 1024),
+        Some(target.agent_id),
+    )
+    .await;
+    let next = send(
+        &f,
+        &channels,
+        caller,
+        &channel,
+        &"y".repeat(110 * 1024),
+        None,
+    )
+    .await;
+    let first = first.message.unwrap();
+    let next = next.message.unwrap();
+    let id: Uuid = sqlx::query_scalar(
+        "SELECT id FROM deliveries WHERE channel_id=$1 AND source_id=$2 AND state='pending'",
+    )
+    .bind(channel.id)
+    .bind(first.id)
+    .fetch_one(&f.pool)
+    .await
+    .unwrap();
+    built.jobs.unwrap().run_due_jobs(None).await.unwrap();
+    let offer = from_offer(&f, id).await;
+    let api = DeliveryHttp::new(
+        &f,
+        &built.router,
+        &target.credential,
+        id,
+        offer.attempt.attempt_generation,
+        offer.carrier_epoch,
+    );
+    let claim = api.claim(FIXTURE_BINDING_VERSION, S::OK).await;
+    assert_input_reads_under_workspace_lock(&f, &api, &claim).await;
+    let input = &claim["input"];
+    assert_eq!(input["messages"].as_array().unwrap().len(), 1);
+    assert_eq!(input["messages"][0]["id"], json!(first.id));
+    assert!(input["triggering_message"].is_null());
+    assert_eq!(input["omitted_after_seq"], first.seq);
+    let tail = api.input(&claim, Some(first.seq), S::OK).await;
+    assert_eq!(tail["messages"][0]["id"], json!(next.id));
+    assert!(tail.get("omitted_after_seq").is_none());
 }

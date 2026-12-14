@@ -11,16 +11,16 @@ use uuid::Uuid;
 
 use crate::authority::WorkspaceScope;
 
-const MAX_FILE_BYTES: usize = 65_536;
-const MAX_FILES: i64 = 200;
-const MAX_BYTES: i64 = 1_048_576;
+const MAX_FILE_BYTES: usize = 256 * 1024;
+const MAX_FILES: i64 = 500;
+const MAX_BYTES: i64 = 8 * 1024 * 1024;
 const FILE_COLUMNS: &str = "path, description, byte_len, revision, updated_at, content";
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum Error {
-    #[error("Memory path must be a relative UTF-8 file path of at most 256 bytes")]
+    #[error("Memory path must be a relative UTF-8 file path of at most 512 bytes")]
     Path,
-    #[error("Memory content must be at most 65536 UTF-8 bytes and contain no NUL characters")]
+    #[error("Memory content must be at most 262144 UTF-8 bytes and contain no NUL characters")]
     Content,
     #[error("Memory file not found")]
     NotFound,
@@ -28,7 +28,7 @@ pub(crate) enum Error {
     Exists,
     #[error("Memory revision does not match")]
     Revision,
-    #[error("Memory is limited to 200 files and 1048576 total bytes per scope")]
+    #[error("Memory is limited to 500 files and 8388608 total bytes per scope")]
     Full,
     #[error("old_string cannot be empty")]
     EmptyEdit,
@@ -126,16 +126,36 @@ pub(crate) struct Match {
     line: String,
 }
 
+pub(crate) fn is_safe_relative_path(path: &str, max_bytes: usize) -> bool {
+    path.len() <= max_bytes
+        && !path.chars().any(|ch| ch == '\\' || ch.is_control())
+        && !path.split('/').any(|part| matches!(part, "" | "." | ".."))
+}
+
 fn validate_path(path: &str) -> Result<(), Error> {
-    if path.len() > 256
-        || path.chars().any(|ch| ch == '\\' || ch.is_control())
-        || path
-            .split('/')
-            .any(|segment| matches!(segment, "" | "." | ".."))
-    {
+    if !is_safe_relative_path(path, 512) {
         return Err(Error::Path);
     }
     Ok(())
+}
+
+fn match_snippet(line: &str, lower_offset: usize, needle: &str) -> String {
+    const WIDTH: usize = 512;
+    // Case folding can change UTF-8 length (e.g. İ). Map the lowercased byte
+    // offset back to a character index in the original line.
+    let mut offset = 0;
+    let start = line
+        .chars()
+        .take_while(|ch| {
+            offset += ch.to_lowercase().map(char::len_utf8).sum::<usize>();
+            offset <= lower_offset
+        })
+        .count();
+    let padding = WIDTH.saturating_sub(needle.chars().count()) / 2;
+    let window = start
+        .saturating_sub(padding)
+        .min(line.chars().count().saturating_sub(WIDTH));
+    line.chars().skip(window).take(WIDTH).collect()
 }
 
 fn description(content: &str) -> String {
@@ -234,11 +254,11 @@ impl Memory {
         let mut matches = Vec::new();
         for (path, content) in files {
             for (index, line) in content.lines().enumerate() {
-                if line.to_lowercase().contains(&needle) {
+                if let Some(offset) = line.to_lowercase().find(&needle) {
                     matches.push(Match {
                         path: path.clone(),
                         line_number: index + 1,
-                        line: line.chars().take(512).collect(),
+                        line: match_snippet(line, offset, &needle),
                     });
                     if matches.len() == limit {
                         return Ok(matches);
@@ -254,7 +274,7 @@ impl Memory {
         db: &mut PgConnection,
     ) -> sqlx::Result<Option<MemoryContextSummary>> {
         let mut query = QueryBuilder::new("SELECT path, description,
-            CASE WHEN path = 'MEMORY.md' THEN left(content, 8193) END, byte_len > 8192 FROM memory_files");
+            CASE WHEN path = 'MEMORY.md' THEN left(content, 16385) END, byte_len > 16384 FROM memory_files");
         self.namespace(&mut query);
         let files: Vec<(String, String, Option<String>, bool)> = query
             .push(" ORDER BY (path = 'MEMORY.md') DESC, path COLLATE \"C\" LIMIT 101")
@@ -265,7 +285,7 @@ impl Memory {
         let mut index = Vec::new();
         for (path, description, content, truncated) in files {
             if let Some(mut content) = content {
-                content.truncate(content.floor_char_boundary(8192));
+                content.truncate(content.floor_char_boundary(16384));
                 always_load = Some(MemoryAlwaysLoad { content, truncated });
             } else if index.len() < 100 {
                 index.push(MemoryIndexEntry { path, description });

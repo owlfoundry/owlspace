@@ -374,7 +374,7 @@ impl Dispatch {
             return Err(DeliveryError::Stale);
         }
         if let Some(epoch) = expected_epoch {
-            execution_carrier(&mut tx, k, &d, caller, Some(epoch)).await?;
+            execution_carrier(&mut tx, k, &d, caller, Some(epoch), true).await?;
         }
         let now = store::now(&mut tx).await?;
         if d.route_superseded() {
@@ -670,7 +670,7 @@ impl Dispatch {
         {
             return Err(DeliveryError::Stale);
         }
-        execution_carrier(&mut tx, k, &d, caller, fence.carrier_epoch).await?;
+        execution_carrier(&mut tx, k, &d, caller, fence.carrier_epoch, true).await?;
         let mut hash = Sha256::new();
         hash.update(k.id.as_bytes());
         hash.update(fence.attempt.attempt_generation.to_be_bytes());
@@ -780,7 +780,11 @@ impl Dispatch {
         limit: i64,
     ) -> Result<DeliveryInput> {
         let k = fence.attempt.key();
-        let (mut tx, d, _) = self.held_tx(caller, fence, false).await?;
+        let (mut tx, d) = store::read_snapshot(&self.auth, k)
+            .await?
+            .ok_or(DeliveryError::NotFound)?;
+        self.check_executor(&mut tx, caller, k, &d).await?;
+        self.check_held(&mut tx, caller, fence, &d, false).await?;
         if d.automation() {
             if after.is_some() {
                 return Err(DeliveryError::InvalidPage);
@@ -826,11 +830,22 @@ impl Dispatch {
         let (mut tx, d, admission) = store::lock_with_policy(&self.auth, k, false, policy)
             .await?
             .ok_or(DeliveryError::NotFound)?;
+        self.check_executor(&mut tx, caller, k, &d).await?;
+        Ok((tx, d, admission))
+    }
+
+    async fn check_executor(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        caller: Executor<'_>,
+        k: Key,
+        d: &Delivery,
+    ) -> Result<()> {
         match caller {
             Executor::Agent(bearer) | Executor::McpNotifier(bearer) => {
                 match self
                     .auth
-                    .agent_identity(&mut tx, bearer, k.scope, WorkspaceAction::Read)
+                    .agent_identity(tx, bearer, k.scope, WorkspaceAction::Read)
                     .await
                 {
                     Ok(a) if a.agent_id == d.target_agent_id && a.machine_id == d.machine_id => {
@@ -839,7 +854,7 @@ impl Dispatch {
                                 .authority()
                                 .authorizer()
                                 .agent_owner(
-                                    &mut tx,
+                                    tx,
                                     k.scope,
                                     a.owner_account_id,
                                     WorkspaceAction::Write,
@@ -870,7 +885,7 @@ impl Dispatch {
                 )
                 .bind(k.scope.organization_id)
                 .bind(machine)
-                .fetch_one(&mut *tx)
+                .fetch_one(&mut **tx)
                 .await?;
                 if owned != byo {
                     return Err(DeliveryError::NotFound);
@@ -878,7 +893,7 @@ impl Dispatch {
             }
             Executor::Managed { .. } => return Err(DeliveryError::NotFound),
         }
-        Ok((tx, d, admission))
+        Ok(())
     }
 
     async fn held_tx(
@@ -899,7 +914,20 @@ impl Dispatch {
                 },
             )
             .await?;
-        if !store::authority(&self.auth, &mut tx, k, &d).await? {
+        self.check_held(&mut tx, caller, fence, &d, true).await?;
+        Ok((tx, d, admission.write))
+    }
+
+    async fn check_held(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        caller: Executor<'_>,
+        fence: ClaimFence,
+        d: &Delivery,
+        commit_fence: bool,
+    ) -> Result<()> {
+        let k = fence.attempt.key();
+        if !store::authority(&self.auth, tx, k, d).await? {
             return Err(DeliveryError::NotFound);
         }
         if d.attempt_generation != fence.attempt.attempt_generation
@@ -907,15 +935,15 @@ impl Dispatch {
         {
             return Err(DeliveryError::Stale);
         }
-        execution_carrier(&mut tx, k, &d, caller, fence.carrier_epoch).await?;
-        if store::anchor(&mut tx, k, &d).await?.is_none() {
+        execution_carrier(tx, k, d, caller, fence.carrier_epoch, commit_fence).await?;
+        if store::anchor(tx, k, d).await?.is_none() {
             return Err(DeliveryError::NotFound);
         }
-        let now = store::now(&mut tx).await?;
+        let now = store::now(tx).await?;
         if !d.claimed(now) {
             return Err(DeliveryError::Stale);
         }
-        Ok((tx, d, admission.write))
+        Ok(())
     }
 
     pub(super) async fn live_anchor(
@@ -1077,6 +1105,7 @@ async fn execution_carrier(
     d: &Delivery,
     caller: Executor<'_>,
     epoch: Option<i64>,
+    commit_fence: bool,
 ) -> Result<()> {
     match (caller, epoch) {
         (Executor::Managed { .. }, None) if !d.local() && d.offer_epoch.is_none() => Ok(()),
@@ -1097,7 +1126,7 @@ async fn execution_carrier(
         }
         (Executor::Agent(_) | Executor::McpNotifier(_), Some(epoch))
             if (!matches!(caller, Executor::McpNotifier(_)) || d.offer_epoch.is_some())
-                && store::carrier_for_commit(tx, k.scope, d.machine_id)
+                && store::carrier_query(tx, k.scope, d.machine_id, commit_fence)
                     .await?
                     .is_some_and(|c| c.epoch == epoch) =>
         {

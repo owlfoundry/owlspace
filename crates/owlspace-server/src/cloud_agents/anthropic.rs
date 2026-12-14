@@ -81,8 +81,8 @@ impl AnthropicManagedDriver {
         Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .retry(reqwest::retry::never())
-            .connect_timeout(Duration::from_secs(2))
-            .timeout(Duration::from_secs(5))
+            .connect_timeout(Duration::from_secs(5))
+            .timeout(Duration::from_secs(30))
     }
 
     /// Inject a local HTTP mock without changing the connection's fixed-origin policy.
@@ -267,11 +267,7 @@ async fn send(request: RequestBuilder) -> Result<reqwest::Response, Error> {
 }
 
 async fn decode<T: DeserializeOwned>(request: RequestBuilder) -> Result<T, Error> {
-    send(request)
-        .await?
-        .json()
-        .await
-        .map_err(|_| Error::Unavailable)
+    super::decode_provider_json(send(request).await?).await
 }
 
 #[derive(Deserialize)]

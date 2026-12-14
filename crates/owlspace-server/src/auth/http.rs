@@ -212,6 +212,8 @@ impl AuthService {
     }
 }
 
+pub(super) const CONTENT_JSON_LIMIT: DefaultBodyLimit = DefaultBodyLimit::max(2 * 1024 * 1024);
+
 async fn no_store(request: Request, next: Next) -> Response {
     let mut response = next.run(request).await;
     response

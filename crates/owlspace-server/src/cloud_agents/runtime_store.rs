@@ -165,6 +165,7 @@ pub(super) async fn enabled(pool: &PgPool, target: ExecutionTarget) -> sqlx::Res
         .bind(target.machine_id).bind(target.agent_id).fetch_one(pool).await
 }
 
+// Cover 20s of optional Skill preparation, one 45s provider operation, and receipt persistence.
 pub(super) async fn take(pool: &PgPool, batch: u32) -> sqlx::Result<Vec<Run>> {
     sqlx::query_as(AssertSqlSafe(format!("WITH due AS (
         SELECT organization_id,workspace_id,delivery_id,attempt_generation FROM cloud_delivery_runs
@@ -173,7 +174,7 @@ pub(super) async fn take(pool: &PgPool, batch: u32) -> sqlx::Result<Vec<Run>> {
         ORDER BY GREATEST(next_poll_at,worker_lease_until), delivery_id
         LIMIT $1 FOR UPDATE SKIP LOCKED
     ) UPDATE cloud_delivery_runs r SET next_poll_at=NULL,
-        worker_lease_until=statement_timestamp()+interval '45 seconds',worker_lease_token=gen_random_uuid()
+        worker_lease_until=statement_timestamp()+interval '90 seconds',worker_lease_token=gen_random_uuid()
         FROM due WHERE (r.organization_id,r.workspace_id,r.delivery_id,r.attempt_generation)=
         (due.organization_id,due.workspace_id,due.delivery_id,due.attempt_generation) RETURNING r.*")))
         .bind(i64::from(batch)).fetch_all(pool).await

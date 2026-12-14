@@ -53,7 +53,9 @@ pub(super) async fn browser(
     )
     .await;
     let actual = response.status();
-    let raw = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
+    let raw = to_bytes(response.into_body(), 2 * 1024 * 1024)
+        .await
+        .unwrap();
     assert_eq!(
         actual,
         status,
@@ -167,7 +169,7 @@ async fn instructions_are_private_to_the_human_account_on_browser_and_mcp() {
         &writer,
         Method::PUT,
         mine,
-        json!({"instructions":"x".repeat(16_001)}),
+        json!({"instructions":"x".repeat(32_001)}),
         S::BAD_REQUEST,
     )
     .await;
@@ -318,7 +320,7 @@ async fn browser_memory_crud_validates_scope_paths_size_and_revisions() {
         "./dot",
         "back\\slash",
         "tab\tname",
-        &"🦉".repeat(65),
+        &"🦉".repeat(129),
     ] {
         browser(
             &f,
@@ -335,17 +337,17 @@ async fn browser_memory_crud_validates_scope_paths_size_and_revisions() {
         &writer,
         Method::PUT,
         workspace,
-        json!({"path":"full.md","content":"\u{1}".repeat(65_536)}),
+        json!({"path":"full.md","content":"\u{1}".repeat(262_144)}),
         S::OK,
     )
     .await;
-    assert_eq!(limit["byte_len"], 65_536);
+    assert_eq!(limit["byte_len"], 262_144);
     browser(
         &f,
         &writer,
         Method::PUT,
         workspace,
-        json!({"path":"large","content":"é".repeat(32_769)}),
+        json!({"path":"large","content":"é".repeat(131_073)}),
         S::BAD_REQUEST,
     )
     .await;
@@ -405,6 +407,20 @@ async fn exercise_tools(f: &Fixture, token: &str, scope: &str, delivery: Option<
     assert_eq!(
         success(&grep)["matches"],
         json!([{"path":"test/b.md","line_number":3,"line":"[A.]"}])
+    );
+    let long_line = format!("{}needle{}", "İ".repeat(700), "🦉".repeat(700));
+    let created = run(
+        "memory_file_create",
+        json!({"path":"test/long.md","content":long_line}),
+    )
+    .await;
+    assert_eq!(success(&created)["revision"], 1);
+    let grep = run("memory_file_grep", json!({"query":"NEEDLE","limit":100})).await;
+    let snippet = success(&grep)["matches"][0]["line"].as_str().unwrap();
+    assert_eq!(snippet.chars().count(), 512);
+    assert_eq!(
+        snippet.chars().skip(253).take(6).collect::<String>(),
+        "needle"
     );
     for (old, code) in [("missing", "no_match"), ("o", "ambiguous_match")] {
         let edit = run(
@@ -675,7 +691,7 @@ async fn check_delivery(
         let always = &projected["memory"]["personal"]["always_load"];
         assert_eq!(always["truncated"], true);
         let prefix = always["content"].as_str().unwrap();
-        assert_eq!(prefix.len(), 8191);
+        assert_eq!(prefix.len(), 16_383);
         assert!(prefix.ends_with('🦉'));
         assert_eq!(
             projected["memory"]["personal"]["index"],
@@ -751,7 +767,7 @@ async fn personal_context_and_skills_eligibility_follow_real_dm_schedule_card_an
     }
     for (scope, path, content) in [
         ("workspace", "MEMORY.md", "# Shared".to_owned()),
-        ("personal", "MEMORY.md", format!("abc{}", "🦉".repeat(2048))),
+        ("personal", "MEMORY.md", format!("abc{}", "🦉".repeat(4096))),
         ("personal", "z.md", "# Last".into()),
         ("personal", "a.md", "# First".into()),
     ] {
@@ -1005,6 +1021,31 @@ async fn personal_context_and_skills_eligibility_follow_real_dm_schedule_card_an
         check_delivery(&f, &built.router, &automation, id, (owner, owner)).await;
     }
     exercise_tools(&f, &attention.credential, "personal", Some(dm_owner)).await;
+    super::skills::expand_claim_catalog(&f).await;
+    let (attempt, epoch): (i64, i64) =
+        sqlx::query_as("SELECT attempt_generation, offer_epoch FROM deliveries WHERE id=$1")
+            .bind(dm_owner)
+            .fetch_one(&f.pool)
+            .await
+            .unwrap();
+    let api = DeliveryHttp::new(
+        &f,
+        &built.router,
+        &attention.credential,
+        dm_owner,
+        attempt,
+        epoch,
+    );
+    let reconciliation = api.reconcile(S::OK).await;
+    let input = api.input(&reconciliation, None, S::OK).await;
+    let entries = input["context"]["skills"].as_array().unwrap();
+    let (workspace, personal): (Vec<_>, Vec<_>) = entries
+        .iter()
+        .partition(|item| item["scope"] == "workspace");
+    assert_eq!((workspace.len(), personal.len()), (60, 60));
+    assert_eq!(entries[0]["scope"], "workspace");
+    assert_eq!(entries[60]["scope"], "personal");
+
     for (token, mutate) in [(&peer.credential, false), (&attention.credential, true)] {
         if mutate {
             sqlx::query("UPDATE deliveries SET lease_until = clock_timestamp() - interval '1 second' WHERE id=$1")
@@ -1030,11 +1071,11 @@ async fn memory_quota_admission_serializes_competing_creates() {
     let owner = owner(&f).await;
     let (writer, _) = member(&f, "quota-writer@example.test").await;
     sqlx::query("INSERT INTO memory_files (organization_id, workspace_id, id, scope, path, content, byte_len)
-        SELECT $1,$2,gen_random_uuid(),'workspace','seed/' || n,'',0 FROM generate_series(1,199) n")
+        SELECT $1,$2,gen_random_uuid(),'workspace','seed/' || n,'',0 FROM generate_series(1,499) n")
         .bind(f.scope.organization_id).bind(f.scope.workspace_id).execute(&f.pool).await.unwrap();
     sqlx::query("INSERT INTO memory_files (organization_id, workspace_id, id, scope, owner_account_id, path, content, byte_len)
         SELECT $1,$2,gen_random_uuid(),'personal',$3,'seed/' || n,repeat('x',len),len
-        FROM generate_series(1,16) n CROSS JOIN LATERAL (SELECT 65536 - CASE WHEN n=16 THEN 1 ELSE 0 END AS len) bytes")
+        FROM generate_series(1,32) n CROSS JOIN LATERAL (SELECT 262144 - CASE WHEN n=32 THEN 1 ELSE 0 END AS len) bytes")
         .bind(f.scope.organization_id).bind(f.scope.workspace_id).bind(f.owner).execute(&f.pool).await.unwrap();
     for (scope, left, right) in [("workspace", &owner, &writer), ("personal", &owner, &owner)] {
         let path = format!("{}/memories/{scope}/file", root(&f, BROWSER));

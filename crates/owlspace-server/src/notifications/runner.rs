@@ -286,8 +286,8 @@ async fn eligible(
     ))
 }
 
-// Leave room for the last admitted request (5s) and settlement before the external
-// scheduler's 30-second tick deadline. Push and webhook attempts share these bounds.
+// Admission stops halfway through the scheduled tick. The final request has
+// up to five seconds for delivery before settlement and downstream hooks.
 pub(crate) const TICK_CLAIM_BUDGET: Duration = Duration::from_secs(15);
 const PARALLEL: usize = 8;
 

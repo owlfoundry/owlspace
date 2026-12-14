@@ -235,7 +235,7 @@ async fn rejects_invalid_skill_packages_and_caps_the_namespace() {
         json!([{"path":"SKILL.md","content":format!("---\nname: long-description\ndescription: {}\n---", "x".repeat(1025))}]),
         json!([{"path":"SKILL.md","content":"---\nname: not-yaml\ndescription: [broken\n---"}]),
         json!([package("shared")[0], {"path":"empty","content":"!!!","encoding":"base64"}]),
-        json!([package("shared")[0], {"path":"large","content":"a".repeat(128 * 1024 + 1)}]),
+        json!([package("shared")[0], {"path":"large","content":"a".repeat(512 * 1024 + 1)}]),
     ];
     for path in [
         "/abs",
@@ -250,7 +250,7 @@ async fn rejects_invalid_skill_packages_and_caps_the_namespace() {
     ] {
         invalid.push(json!([package("shared")[0], {"path":path,"content":""}]));
     }
-    for (count, size) in [(64, 0), (8, 128 * 1024)] {
+    for (count, size) in [(256, 0), (8, 512 * 1024)] {
         let mut files = vec![package("shared")[0].clone()];
         files.extend(
             (0..count)
@@ -566,4 +566,11 @@ pub(super) async fn assert_claim_visibility(
             );
         }
     }
+}
+
+pub(super) async fn expand_claim_catalog(f: &Fixture) {
+    sqlx::query("INSERT INTO skills (organization_id,workspace_id,id,scope,owner_account_id,slug,description,digest,total_bytes,file_count)
+        SELECT organization_id,workspace_id,gen_random_uuid(),scope,owner_account_id,'extra-' || n,description,digest,total_bytes,file_count
+        FROM skills CROSS JOIN generate_series(1,59) n WHERE (organization_id,workspace_id)=($1,$2)")
+        .bind(f.scope.organization_id).bind(f.scope.workspace_id).execute(&f.pool).await.unwrap();
 }

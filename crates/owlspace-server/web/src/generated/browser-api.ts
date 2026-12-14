@@ -3054,6 +3054,7 @@ export interface components {
             assigned_agent_attention?: components["schemas"]["AssignedAgentAttention"];
             /** Format: int32 */
             auto_archive_completed_days_override?: number | null;
+            /** @description Up to 32,000 Unicode characters. */
             instructions?: string;
             /** Format: int32 */
             loop_guard_hard_stop_override?: number | null;
@@ -3264,6 +3265,7 @@ export interface components {
             public: components["schemas"]["CreationPolicy"];
         };
         ChannelFields: {
+            /** @description Up to 32,000 Unicode characters. */
             instructions?: string;
             /** Format: int32 */
             loop_guard_hard_stop_override?: number | null;
@@ -3509,6 +3511,7 @@ export interface components {
         /** @enum {string} */
         ColumnCategory: "backlog" | "ready" | "active" | "review" | "blocked" | "done" | "cancelled";
         ColumnFields: {
+            /** @description Up to 32,000 Unicode characters. */
             instructions?: string;
             make_default?: boolean;
             name: string;
@@ -3936,6 +3939,7 @@ export interface components {
             unread_group_count: number;
         };
         Instructions: {
+            /** @description Up to 32,000 Unicode characters. */
             instructions: string;
         };
         InviteAcceptance: {

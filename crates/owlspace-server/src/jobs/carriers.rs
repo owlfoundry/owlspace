@@ -14,12 +14,13 @@ use owlspace_types::{
 };
 use sqlx::{PgConnection, PgPool};
 use time::OffsetDateTime;
+use tokio::time::{Instant, timeout_at};
 use uuid::Uuid;
 
 use super::{DueJobOutcome, JobRunner};
 use crate::{
     auth::{AuthError, AuthService, ISOLATION},
-    authority::{WorkspaceScope, lock_accounts},
+    authority::WorkspaceScope,
     carriers::CarrierRow,
     config::SecretValue,
     gateway::Sockets,
@@ -212,42 +213,96 @@ pub(super) async fn run(
     gateway: &GatewayClient,
     jobs: &JobRunner,
     max: u32,
+    deadline: Instant,
 ) -> Result<DueJobOutcome, sqlx::Error> {
-    let batch = i64::from(max);
-    let promoted = promote_expirations(pool, jobs, max).await?;
+    let deferred = |processed| DueJobOutcome {
+        processed,
+        next_wake_at: Some(OffsetDateTime::now_utc()),
+    };
+    let Ok(promoted) = timeout_at(deadline, promote_expirations(pool, jobs, max)).await else {
+        return Ok(deferred(0));
+    };
+    let mut processed = promoted?;
+    let mut kick_remaining = max;
+    let mut binding_remaining = max;
+    // Start only rounds with enough time for one Gateway attempt. No leases
+    // are taken for requests still queued behind another round's I/O.
+    while (kick_remaining > 0 || binding_remaining > 0)
+        && Instant::now() + REQUEST_TIMEOUT < deadline
+    {
+        let round = u32::try_from(PARALLEL_ATTEMPTS).expect("small carrier round");
+        let kick_limit = kick_remaining.min(round);
+        let binding_limit = binding_remaining.min(round);
+        let (kicks, bindings) = tokio::join!(
+            kick_round(pool, gateway, kick_limit),
+            binding_round(pool, gateway, binding_limit),
+        );
+        let (kicks, bindings) = (kicks?, bindings?);
+        processed += u64::from(kicks + bindings);
+        kick_remaining = if kicks < kick_limit {
+            0
+        } else {
+            kick_remaining - kicks
+        };
+        binding_remaining = if bindings < binding_limit {
+            0
+        } else {
+            binding_remaining - bindings
+        };
+    }
+
+    let Ok(next_wake_at) = timeout_at(deadline, sqlx::query_scalar::<_, Option<OffsetDateTime>>("SELECT min(deadline) FROM (
+        SELECT min(COALESCE(kick_lease_until, kick_retry_at)) AS deadline FROM ws_connections WHERE kick_requested_at IS NOT NULL
+        UNION ALL SELECT min(pending_expires_at) FROM ws_connections WHERE state = 'pending' AND kick_requested_at IS NULL
+        UNION ALL SELECT min(authority_expires_at) FROM ws_connections WHERE authority_expires_at IS NOT NULL AND kick_requested_at IS NULL
+        UNION ALL SELECT min(COALESCE(binding_lease_until, binding_retry_at)) FROM machines WHERE binding_version > acked_binding_version
+        ) deadlines").fetch_one(pool)).await else {
+        return Ok(deferred(processed));
+    };
+    let now = OffsetDateTime::now_utc();
+    Ok(DueJobOutcome {
+        processed,
+        next_wake_at: next_wake_at?.map(|wake| wake.max(now)),
+    })
+}
+
+async fn kick_round(pool: &PgPool, gateway: &GatewayClient, limit: u32) -> sqlx::Result<u32> {
+    if limit == 0 {
+        return Ok(0);
+    }
+    let batch = i64::from(limit);
     let kicks: Vec<CarrierRow> = sqlx::query_as("WITH due AS (SELECT connection_epoch FROM ws_connections
         WHERE kick_requested_at IS NOT NULL AND COALESCE(kick_lease_until, kick_retry_at) <= statement_timestamp()
         ORDER BY COALESCE(kick_lease_until, kick_retry_at), connection_epoch LIMIT $1 FOR UPDATE SKIP LOCKED)
         UPDATE ws_connections c SET kick_lease_until = statement_timestamp() + interval '5 minutes'
         FROM due WHERE c.connection_epoch = due.connection_epoch RETURNING c.*").bind(batch).fetch_all(pool).await?;
-    let mut processed = promoted + u64::try_from(kicks.len()).unwrap_or(0);
+    let processed = u32::try_from(kicks.len()).expect("bounded kick round");
     let attempts = stream::iter(kicks)
         .map(|row| async move { settle_kick(pool, gateway, row).await })
         .buffer_unordered(PARALLEL_ATTEMPTS);
     finish(attempts).await?;
 
+    Ok(processed)
+}
+
+async fn binding_round(pool: &PgPool, gateway: &GatewayClient, limit: u32) -> sqlx::Result<u32> {
+    if limit == 0 {
+        return Ok(0);
+    }
+    let batch = i64::from(limit);
     let bindings: Vec<BindingAttempt> = sqlx::query_as("WITH due AS (SELECT organization_id, id FROM machines
         WHERE binding_version > acked_binding_version AND COALESCE(binding_lease_until, binding_retry_at) <= statement_timestamp()
         ORDER BY COALESCE(binding_lease_until, binding_retry_at), organization_id, id LIMIT $1 FOR UPDATE SKIP LOCKED)
         UPDATE machines m SET binding_lease_until = statement_timestamp() + interval '5 minutes'
         FROM due WHERE (m.organization_id, m.id) = (due.organization_id, due.id)
         RETURNING m.organization_id, m.id, m.binding_version, m.binding_lease_until").bind(batch).fetch_all(pool).await?;
-    processed += u64::try_from(bindings.len()).unwrap_or(0);
+    let processed = u32::try_from(bindings.len()).expect("bounded binding round");
     let attempts = stream::iter(bindings)
         .map(|binding| async move { settle_binding(pool, gateway, binding).await })
         .buffer_unordered(PARALLEL_ATTEMPTS);
     finish(attempts).await?;
 
-    let next_wake_at = sqlx::query_scalar("SELECT min(deadline) FROM (
-        SELECT min(COALESCE(kick_lease_until, kick_retry_at)) AS deadline FROM ws_connections WHERE kick_requested_at IS NOT NULL
-        UNION ALL SELECT min(pending_expires_at) FROM ws_connections WHERE state = 'pending' AND kick_requested_at IS NULL
-        UNION ALL SELECT min(authority_expires_at) FROM ws_connections WHERE authority_expires_at IS NOT NULL AND kick_requested_at IS NULL
-        UNION ALL SELECT min(COALESCE(binding_lease_until, binding_retry_at)) FROM machines WHERE binding_version > acked_binding_version
-        ) deadlines").fetch_one(pool).await?;
-    Ok(DueJobOutcome {
-        processed,
-        next_wake_at,
-    })
+    Ok(processed)
 }
 
 #[derive(sqlx::FromRow)]
@@ -374,23 +429,9 @@ async fn settle_kick(
             WHERE (organization_id, workspace_id, connection_epoch, kick_lease_until) = ($1, $2, $3, $4)")
             .bind(row.organization_id).bind(row.workspace_id).bind(row.connection_epoch).bind(row.kick_lease_until).execute(pool).await?;
     } else {
-        let mut tx = pool.begin().await?;
-        if let Some(account_id) = row.account_id {
-            lock_accounts(&mut tx, &[account_id]).await?;
-            presence::lock_workspaces(
-                &mut tx,
-                &[presence::Key {
-                    organization_id: row.organization_id,
-                    workspace_id: row.workspace_id,
-                    account: account_id,
-                }],
-            )
-            .await?;
-        }
         // A leased kick is already outside the online set; reaping cannot publish a second edge.
         sqlx::query("DELETE FROM ws_connections WHERE (organization_id, workspace_id, connection_epoch, kick_lease_until) = ($1, $2, $3, $4)")
-            .bind(row.organization_id).bind(row.workspace_id).bind(row.connection_epoch).bind(row.kick_lease_until).execute(&mut *tx).await?;
-        tx.commit().await?;
+            .bind(row.organization_id).bind(row.workspace_id).bind(row.connection_epoch).bind(row.kick_lease_until).execute(pool).await?;
     }
     Ok(())
 }

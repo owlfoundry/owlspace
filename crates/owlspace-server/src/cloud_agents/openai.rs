@@ -48,8 +48,8 @@ impl Default for OpenAiAgentsDriver {
             .redirect(reqwest::redirect::Policy::none())
             .retry(reqwest::retry::never())
             .no_proxy()
-            .connect_timeout(Duration::from_secs(2))
-            .timeout(Duration::from_secs(5))
+            .connect_timeout(Duration::from_secs(5))
+            .timeout(Duration::from_secs(30))
             .build()
             .expect("static OpenAI HTTP client configuration");
         Self {
@@ -417,7 +417,7 @@ fn accepted(response: Response) -> DriverResult<Response> {
 }
 
 async fn body<T: DeserializeOwned>(response: Response) -> DriverResult<T> {
-    accepted(response)?.json().await.map_err(|_| Unavailable)
+    super::decode_provider_json(accepted(response)?).await
 }
 
 async fn decode<T: DeserializeOwned>(request: RequestBuilder) -> DriverResult<T> {

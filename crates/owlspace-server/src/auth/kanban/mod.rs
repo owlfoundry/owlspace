@@ -42,25 +42,43 @@ pub(super) fn routes(
     signer: &DownloadSigner,
 ) -> Router<AuthService> {
     let mut routes = Router::new()
-        .route("/boards", get(read::boards).post(write::create_board))
+        .route(
+            "/boards",
+            get(read::boards)
+                .post(write::create_board)
+                .layer(crate::auth::http::CONTENT_JSON_LIMIT),
+        )
         .route(
             "/boards/{board}",
-            get(read::board).patch(write::update_board),
+            get(read::board)
+                .patch(write::update_board)
+                .layer(crate::auth::http::CONTENT_JSON_LIMIT),
         )
         .route(
             "/boards/{board}/columns",
-            get(read::columns).post(write::create_column),
+            get(read::columns)
+                .post(write::create_column)
+                .layer(crate::auth::http::CONTENT_JSON_LIMIT),
         )
         .route(
             "/boards/{board}/columns/{column}",
-            patch(write::update_column).delete(write::retire_column),
+            patch(write::update_column)
+                .delete(write::retire_column)
+                .layer(crate::auth::http::CONTENT_JSON_LIMIT),
         )
         .route(
             "/boards/{board}/cards",
-            get(read::cards).post(write::create_card),
+            get(read::cards)
+                .post(write::create_card)
+                .layer(crate::auth::http::CONTENT_JSON_LIMIT),
         )
         .route("/cards", get(read::cards))
-        .route("/cards/{card}", get(read::card).patch(write::update_card))
+        .route(
+            "/cards/{card}",
+            get(read::card)
+                .patch(write::update_card)
+                .layer(crate::auth::http::CONTENT_JSON_LIMIT),
+        )
         .merge(automation::routes())
         .merge(organization::routes(surface))
         .merge(views::routes(surface))
@@ -83,11 +101,15 @@ pub(super) fn routes(
         )
         .route(
             "/cards/{card}/comments",
-            get(read::comments).post(attachments::create_comment),
+            get(read::comments)
+                .post(attachments::create_comment)
+                .layer(crate::auth::http::CONTENT_JSON_LIMIT),
         )
         .route(
             "/cards/{card}/comments/{comment}",
-            patch(attachments::edit_comment).delete(attachments::delete_comment),
+            patch(attachments::edit_comment)
+                .delete(attachments::delete_comment)
+                .layer(crate::auth::http::CONTENT_JSON_LIMIT),
         )
         .route("/cards/{card}/activity", get(read::activity))
         .route("/cards/{card}/blocking-gates", post(write::open_gate))

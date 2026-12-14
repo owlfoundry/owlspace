@@ -125,6 +125,22 @@ pub(super) struct AdmissionPolicy {
     pub replay_ttl: std::result::Result<Duration, AuthorityError>,
 }
 
+pub(super) async fn read_snapshot(
+    auth: &AuthService,
+    key: Key,
+) -> Result<Option<(Transaction<'_, Postgres>, Delivery)>> {
+    let mut tx = auth.begin_read().await?;
+    let row = sqlx::query_as(
+        "SELECT * FROM deliveries WHERE (organization_id,workspace_id,id)=($1,$2,$3)",
+    )
+    .bind(key.scope.organization_id)
+    .bind(key.scope.workspace_id)
+    .bind(key.id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    Ok(row.map(|row| (tx, row)))
+}
+
 pub(super) async fn lock(
     auth: &AuthService,
     key: Key,
@@ -234,7 +250,7 @@ pub(super) async fn carrier_for_commit(
     carrier_query(tx, scope, machine, true).await
 }
 
-async fn carrier_query(
+pub(super) async fn carrier_query(
     tx: &mut Transaction<'_, Postgres>,
     scope: WorkspaceScope,
     machine: Uuid,

@@ -43,16 +43,26 @@ pub(super) fn routes(surface: Surface, files: Option<&SpaceFiles>) -> Router<Aut
         )
         .route(
             "/channels/{channel}/messages",
-            get(read::history).post(write::append),
+            get(read::history)
+                .post(write::append)
+                .layer(crate::auth::http::CONTENT_JSON_LIMIT),
         )
         .route(
             "/channels/{channel}/messages/{message}",
-            patch(write::edit).delete(write::remove),
+            patch(write::edit)
+                .delete(write::remove)
+                .layer(crate::auth::http::CONTENT_JSON_LIMIT),
         );
     if matches!(surface, Surface::Browser) {
         routes = routes
-            .route("/channels", post(write::create))
-            .route("/channels/{channel}", patch(write::update))
+            .route(
+                "/channels",
+                post(write::create).layer(crate::auth::http::CONTENT_JSON_LIMIT),
+            )
+            .route(
+                "/channels/{channel}",
+                patch(write::update).layer(crate::auth::http::CONTENT_JSON_LIMIT),
+            )
             .route(
                 "/channels/{channel}/members/{kind}/{id}",
                 put(write::put_member).delete(write::remove_member),

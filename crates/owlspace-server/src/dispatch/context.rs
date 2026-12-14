@@ -305,7 +305,7 @@ pub(super) async fn project(
         &mut layers.agent,
     ] {
         if let Some(text) = layer.as_mut().filter(|text| !text.is_empty()) {
-            text.truncate(text.floor_char_boundary(8192));
+            text.truncate(text.floor_char_boundary(16 * 1024));
             has_instructions = true;
         } else {
             *layer = None;

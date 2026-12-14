@@ -1280,14 +1280,14 @@ async fn chat_rejects_batch_and_churn_limits_before_eviction_without_leaking_hid
         .execute(&pool)
         .await
         .unwrap();
-    let fake_ids: Vec<_> = (0..11).map(|_| Uuid::new_v4()).collect();
+    let fake_ids: Vec<_> = (0..21).map(|_| Uuid::new_v4()).collect();
     assert!(matches!(
         files
             .publish_chat_uploads(caller, scope, &Discussion, "too-many", &fake_ids)
             .await,
         Err(FileError::Quota {
             limit: "chat_attachment_cap",
-            max: 10,
+            max: 20,
             ..
         })
     ));

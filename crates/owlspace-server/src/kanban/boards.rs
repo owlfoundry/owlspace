@@ -477,7 +477,9 @@ fn check_column(fields: &ColumnFields) -> Result<()> {
 }
 
 fn check_name(name: &str, instructions: &str) -> Result<()> {
-    if !(1..=128).contains(&name.trim().chars().count()) || instructions.chars().count() > 16_000 {
+    if !(1..=128).contains(&name.trim().chars().count())
+        || instructions.chars().count() > owlspace_types::fleet::MAX_INSTRUCTION_CHARS
+    {
         return Err(KanbanError::Invalid("invalid name or instructions"));
     }
     Ok(())

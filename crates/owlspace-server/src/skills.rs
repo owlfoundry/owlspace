@@ -20,9 +20,9 @@ use uuid::Uuid;
 
 use crate::authority::WorkspaceScope;
 
-const MAX_FILES: usize = 64;
-const MAX_FILE_BYTES: usize = 128 * 1024;
-const MAX_PACKAGE_BYTES: usize = 1024 * 1024;
+const MAX_FILES: usize = 256;
+const MAX_FILE_BYTES: usize = 512 * 1024;
+const MAX_PACKAGE_BYTES: usize = 4 * 1024 * 1024;
 const MAX_SKILLS: i64 = 100;
 const COLUMNS: &str = "id, scope, slug, description, revision, digest, total_bytes, file_count, created_at, updated_at";
 
@@ -91,10 +91,7 @@ fn valid_slug(slug: &str) -> bool {
 }
 
 fn validate_path(path: &str) -> Result<(), Error> {
-    if path.len() > 256
-        || path.chars().any(|ch| ch == '\\' || ch.is_control())
-        || path.split('/').any(|part| matches!(part, "" | "." | ".."))
-    {
+    if !crate::memory::is_safe_relative_path(path, 256) {
         return Err(Error::Invalid(
             "Skill path must be relative, at most 256 bytes, and contain no dot or empty segments, backslashes, or control characters",
         ));
@@ -130,7 +127,7 @@ pub(crate) struct Package {
 impl Package {
     pub(crate) fn parse(input: Vec<SkillFileInput>) -> Result<Self, Error> {
         if !(1..=MAX_FILES).contains(&input.len()) {
-            return Err(Error::Invalid("Skill package requires 1 to 64 files"));
+            return Err(Error::Invalid("Skill package requires 1 to 256 files"));
         }
         let mut files = BTreeMap::new();
         let mut total = 0;
@@ -143,11 +140,11 @@ impl Package {
                     .map_err(|_| Error::Invalid("Skill file has invalid base64 content"))?,
             };
             if bytes.len() > MAX_FILE_BYTES {
-                return Err(Error::Invalid("Skill file exceeds 128 KiB"));
+                return Err(Error::Invalid("Skill file exceeds 512 KiB"));
             }
             total += bytes.len();
             if total > MAX_PACKAGE_BYTES {
-                return Err(Error::Invalid("Skill package exceeds 1 MiB"));
+                return Err(Error::Invalid("Skill package exceeds 4 MiB"));
             }
             if files.insert(file.path, bytes).is_some() {
                 return Err(Error::Invalid("Skill file paths must be unique"));
@@ -322,7 +319,7 @@ impl Skills {
                 SkillFilter::All,
                 Lookup::List,
             )
-            .push(" ORDER BY scope DESC, slug LIMIT 100")
+            .push(" ORDER BY scope DESC, slug")
             .build_query_as()
             .fetch_all(db)
             .await?;

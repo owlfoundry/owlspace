@@ -23,8 +23,8 @@ use owlspace_server::{
         ApprovalResumeReceipt, CloudAgentDriver, CloudBindingVerification, CloudCatalog,
         CloudDriverCapabilities, CloudDriverError, CloudDriverFuture, CloudSubmitReceipt,
         CloudTurnSubmit, ContextCreateAttempt, ContextCreateRequest, DecryptedCloudConnection,
-        PendingApprovals, RemoteContextRef, RemoteRunHandle, RemoteRunObservation, RemoteRunState,
-        StopDisposition, SubmissionMode,
+        PendingApprovals, PreparedSkills, RemoteContextRef, RemoteRunHandle, RemoteRunObservation,
+        RemoteRunState, SkillSnapshot, StopDisposition, SubmissionMode,
     },
     dispatch::{Availability, ExecutorFuture},
     jobs::JobRunner,
@@ -40,7 +40,7 @@ use tower::ServiceExt;
 use uuid::Uuid;
 
 use crate::{
-    cloud::{Catalogs, a13n_binding, fixture, org, verified_agent},
+    cloud::{Catalogs, a13n_binding, cloud_skill, fixture, org, verified_agent},
     common::{
         self,
         auth::{call, expect},
@@ -61,6 +61,7 @@ enum Observation {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum PauseAt {
+    PrepareSkills,
     Submit,
     Observe,
 }
@@ -133,6 +134,25 @@ impl CloudAgentDriver for Fake {
         expected: CloudBindingVerification<'a>,
     ) -> CloudDriverFuture<'a, ()> {
         CATALOG.verify_binding(conn, binding, expected)
+    }
+    fn prepare_skills<'a>(
+        &'a self,
+        _: &'a DecryptedCloudConnection,
+        _: &'a CloudAgentBinding,
+        _: &'a mut SkillSnapshot,
+    ) -> CloudDriverFuture<'a, PreparedSkills> {
+        Box::pin(async move {
+            let pause = self
+                .remote
+                .lock()
+                .unwrap()
+                .take_pause(PauseAt::PrepareSkills);
+            if pause {
+                self.entered.notify_one();
+                self.release.notified().await;
+            }
+            Ok(PreparedSkills::None)
+        })
     }
     fn create_context<'a>(
         &'a self,
@@ -796,7 +816,7 @@ async fn cloud_runtime_paginates_coalesced_dm_and_exposes_a_bounded_continuation
             let body = if batch == 0 {
                 format!("small message {i}")
             } else {
-                // Each body is small enough to store, but JSON escaping puts the second page over the payload budget.
+                // JSON escaping leaves room for only a prefix of this batch in a Cloud turn.
                 format!("large message {i}: {}", "\"".repeat(12 * 1024))
             };
             let sent = channels
@@ -846,8 +866,9 @@ async fn cloud_runtime_paginates_coalesced_dm_and_exposes_a_bounded_continuation
             assert!(payload["input"].get("omitted_after_seq").is_none());
         } else {
             assert!(context["memory"].get("workspace").is_none());
-            assert_eq!(bodies, expected[..8]);
-            let last_seq = &messages[7]["seq"];
+            assert!((8..expected.len()).contains(&messages.len()));
+            assert_eq!(bodies, expected[..messages.len()]);
+            let last_seq = &messages.last().unwrap()["seq"];
             assert_eq!(&payload["input"]["omitted_after_seq"], last_seq);
             let continuation = &payload["mcp_continuation"];
             assert_eq!(continuation["tool"], "get_channel_messages");
@@ -1029,6 +1050,53 @@ async fn cloud_runtime_empty_context_recovers_the_same_session_after_a_lost_rece
     );
     assert_eq!(remote.created_contexts.len(), 1);
     assert_eq!(remote.turns[0].1, RemoteContextRef::Session(saved));
+}
+
+#[tokio::test]
+async fn cloud_runtime_lease_covers_native_skill_preparation_and_turn_receipt() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let fake = Fake::default();
+    let (f, owner) = fixture(&url, &pool, |b| b.with_cloud_agent_driver(fake.clone())).await;
+    let (_, agent, _) = verified_agent(&f, &owner, "a13n_service", a13n_binding()).await;
+    cloud_skill(&f, &owner, "workspace", "lease-test").await;
+    let channel = channel(&f, agent).await;
+    let id = attention(&f, &channel, agent, "prepare and submit").await;
+    tick(&f.jobs).await;
+    tick(&f.jobs).await;
+
+    fake.remote.lock().unwrap().pause_at = Some(PauseAt::PrepareSkills);
+    let jobs = f.jobs.clone();
+    let worker = tokio::spawn(async move { tick(&jobs).await });
+    let wait = || tokio::time::timeout(std::time::Duration::from_secs(5), fake.entered.notified());
+    wait()
+        .await
+        .expect("worker entered native Skill preparation");
+    fake.remote.lock().unwrap().pause_at = Some(PauseAt::Submit);
+    fake.release.notify_one();
+    wait().await.expect("worker reached remote turn submission");
+
+    // Model 20s preparation plus a 45s provider operation against PostgreSQL's
+    // clock without making the test sleep through either timeout.
+    sqlx::query("UPDATE cloud_delivery_runs SET worker_lease_until=worker_lease_until - interval '65 seconds' WHERE delivery_id=$1")
+        .bind(id).execute(&pool).await.unwrap();
+    fake.release.notify_one();
+    worker.await.unwrap();
+
+    let receipt: (String, Option<String>, Option<Uuid>) = sqlx::query_as(
+        "SELECT state,remote_run_id,worker_lease_token FROM cloud_delivery_runs WHERE delivery_id=$1",
+    ).bind(id).fetch_one(&pool).await.unwrap();
+    let remote = fake.remote.lock().unwrap();
+    assert_eq!(remote.turns.len(), 1);
+    assert_eq!(
+        receipt,
+        (
+            "running".into(),
+            Some(format!("run-{}", remote.turns[0].0)),
+            None
+        )
+    );
 }
 
 #[tokio::test]

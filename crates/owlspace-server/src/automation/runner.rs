@@ -3,6 +3,7 @@
 use futures_util::{StreamExt as _, stream};
 use sqlx::{PgConnection, PgPool};
 use time::{Duration, OffsetDateTime};
+use tokio::time::Instant;
 use uuid::Uuid;
 
 use crate::{
@@ -985,7 +986,12 @@ impl AutomationPass {
     }
 }
 
-pub(crate) async fn run_due(jobs: &JobRunner, pool: &PgPool, max: u32) -> Result<AutomationPass> {
+pub(crate) async fn run_due(
+    jobs: &JobRunner,
+    pool: &PgPool,
+    max: u32,
+    deadline: Instant,
+) -> Result<AutomationPass> {
     let (schedules, triggers): (Vec<Key>, Vec<Key>) = tokio::try_join!(
         sqlx::query_as("SELECT organization_id, workspace_id, id FROM schedules
             WHERE state = 'active' AND COALESCE(retry_at, next_run_at) <= statement_timestamp()
@@ -1002,6 +1008,7 @@ pub(crate) async fn run_due(jobs: &JobRunner, pool: &PgPool, max: u32) -> Result
             .map(|key| (Kind::Schedule, key))
             .chain(triggers.into_iter().map(|key| (Kind::Trigger, key))),
     )
+    .take_while(|_| std::future::ready(Instant::now() < deadline))
     .map(|(kind, key)| pass_one(jobs, pool, kind, key))
     .buffer_unordered(PARALLEL);
     let mut pass = AutomationPass::default();
