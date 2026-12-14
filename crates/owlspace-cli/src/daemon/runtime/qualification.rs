@@ -1,3 +1,6 @@
+use crate::state::skills::MaterializedSkills;
+use std::sync::Arc;
+
 use std::{
     net::Ipv4Addr,
     path::{Path, PathBuf},
@@ -411,6 +414,9 @@ fn start(
         run_fence: None,
         resume_thread,
         tool: Vec::new(),
+        skills: MaterializedSkills::default(),
+        skill_catalog: Arc::from([]),
+        skill_delivery_id: None,
         input: json!({"qualification": prompt}),
     };
     let invocation = InvocationRef { id: Uuid::new_v4() };
@@ -511,7 +517,7 @@ async fn steer_then_stop(active: &mut ActiveInvocation, input: TurnInput) -> (bo
                     let input_id = followup.input_id;
                     let (tx, rx) = oneshot::channel();
                     steered = matches!(time::timeout(STEER_CHECK, async {
-                        active.commands.send(Command::Steer(followup, tx)).await.ok()?;
+                        active.commands.send(Command::Steer(Box::new(followup), tx)).await.ok()?;
                         rx.await.ok()
                     }).await, Ok(Some(SteerResult::Incorporated(exact))) if exact == input_id);
                 }
@@ -667,6 +673,9 @@ impl PtyTrial {
                 "--agent".into(),
                 agent.to_string(),
             ],
+            skills: MaterializedSkills::default(),
+            skill_catalog: Arc::from([]),
+            skill_delivery_id: None,
             input: json!({}),
         };
         Ok(Self {
@@ -863,6 +872,7 @@ mod tests {
         let (send_stop, queued_commands) = tokio::sync::mpsc::channel(1);
         let (send_event, events) = tokio::sync::mpsc::channel(1);
         let mut active = ActiveInvocation {
+            personal_skills_mounted: false,
             invocation: InvocationRef { id: Uuid::new_v4() },
             commands: send_stop,
             events,

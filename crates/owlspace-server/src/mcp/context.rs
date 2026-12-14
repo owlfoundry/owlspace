@@ -144,7 +144,7 @@ fn invalid(message: &'static str) -> ErrorData {
     ErrorData::invalid_params(message, None)
 }
 
-fn claimed_error(error: DeliveryError) -> ErrorData {
+pub(super) fn claimed_error(error: DeliveryError) -> ErrorData {
     match error {
         DeliveryError::NotFound | DeliveryError::Stale => {
             invalid("Supply an active claimed delivery_id for this Agent")

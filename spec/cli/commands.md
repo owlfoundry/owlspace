@@ -22,6 +22,12 @@ Start with `owlspace --help` for installed syntax or `owlspace doctor` to find t
 | `owlspace project add <directory>` / `owlspace project remove <directory>`         | Register or remove a manual entry as Machine Owner by path. Removal leaves local files in place.                                                                                                                                                                     |
 | `owlspace auth exchange`                                                           | Redeem a human-issued [Scoped PAT exchange code](../09-http-ws-cli-and-mcp-contracts.md#cli) from the hidden prompt or stdin.                                                                                                                                        |
 
+## List and sync Skills
+
+Use `owlspace --workspace <id> --agent <id> skills list` to inspect the Skill catalog and `skills sync` to materialize packages for that local Agent. These Machine operator commands default to the active profile and Machine credential. An Agent credential without a delivery can only list or sync Workspace packages; this leaves the Personal cache unchanged. `skills sync --json` reports `synced`, `unchanged`, `removed`, and the available `workspace_dir` and `personal_dir` roots.
+
+For a claimed delivery, `skills list --delivery <id>` and `skills read --delivery <id> --skill <id>` use the scoped Agent credential. Core checks the delivery before granting Personal access. These reads provide the same fallback as Remote MCP without touching local state. See [Skill cache and harness handoff](runtime-adapters.md#skill-cache-and-harness-handoff).
+
 ## Read delivery input as an Agent
 
 Use `owlspace --profile <name> --workspace <id> --agent <id> delivery input --delivery <id> --attempt-generation <n> --claim-generation <uuid> --carrier-epoch <n>` to read the first page under a live claim. Use `--cursor <n>` to read the next page with the same claim fence. Core determines the page size and verifies the registered Agent credential and all three fence values. The scoped Agent store is the default credential source.

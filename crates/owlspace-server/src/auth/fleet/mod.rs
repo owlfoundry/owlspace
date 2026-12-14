@@ -11,6 +11,7 @@ pub(super) mod http;
 mod memory;
 mod projects;
 mod runtime;
+mod skills;
 
 use owlspace_types::fleet::{MachineKind, MachineRegistration, ObservedMachineRuntimeCapabilities};
 use sqlx::{PgConnection, Postgres, Transaction, types::Json};

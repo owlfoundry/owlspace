@@ -4,7 +4,10 @@ use owlspace_types::cloud_agents::{
     CloudAgentBinding, CloudCatalogResource, CloudProviderCatalog, CloudProviderKind,
     OpenaiEnvironmentSelection,
 };
-use reqwest::{Client, Method, RequestBuilder, Response, StatusCode};
+use reqwest::{
+    Client, Method, RequestBuilder, Response, StatusCode,
+    multipart::{Form, Part},
+};
 use ring::digest::{SHA256, digest};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
@@ -16,8 +19,9 @@ use super::{
     ApprovalResumeReceipt, CloudAgentDriver, CloudBindingVerification, CloudCatalog,
     CloudDriverCapabilities, CloudDriverError, CloudDriverFuture, CloudSubmitReceipt,
     CloudTurnSubmit, ContextCreateAttempt, ContextCreateRequest, DecryptedCloudConnection,
-    PendingApprovals, RemoteContextRef, RemoteRunHandle, RemoteRunObservation, RemoteRunState,
-    StopDisposition, SubmissionMode, base_url,
+    PendingApprovals, PreparedSkills, RemoteContextRef, RemoteRunHandle, RemoteRunObservation,
+    RemoteRunState, SkillSnapshot, StopDisposition, SubmissionMode, base_url,
+    skills::{Mapping, decode_upload},
 };
 
 const AGENTS: &[&str] = &["v1", "agents"];
@@ -457,6 +461,13 @@ impl Cursor {
 }
 
 #[derive(Deserialize)]
+struct UploadedSkill {
+    id: String,
+    default_version: Option<String>,
+    version: Option<String>,
+}
+
+#[derive(Deserialize)]
 struct ResourceId {
     id: String,
 }
@@ -763,6 +774,96 @@ impl CloudAgentDriver for OpenAiAgentsDriver {
         })
     }
 
+    fn prepare_skills<'a>(
+        &'a self,
+        conn: &'a DecryptedCloudConnection,
+        binding: &'a CloudAgentBinding,
+        skills: &'a mut SkillSnapshot,
+    ) -> CloudDriverFuture<'a, PreparedSkills> {
+        Box::pin(async move {
+            let CloudAgentBinding::OpenaiAgents { environment, .. } = binding else {
+                return Err(Rejected);
+            };
+            match environment {
+                Some(OpenaiEnvironmentSelection::SelfHosted { .. }) => {
+                    return Ok(PreparedSkills::None);
+                }
+                Some(OpenaiEnvironmentSelection::Template {
+                    environment_template_id,
+                    ..
+                }) => {
+                    // Inline skills override the template field. Preserve an existing template list.
+                    let template: Value = self
+                        .get(
+                            conn,
+                            &[
+                                "v1",
+                                "agents",
+                                "environments",
+                                "templates",
+                                environment_template_id,
+                            ],
+                        )
+                        .await?;
+                    if template
+                        .get("skills")
+                        .and_then(Value::as_array)
+                        .is_some_and(|s| !s.is_empty())
+                    {
+                        return Ok(PreparedSkills::None);
+                    }
+                }
+                None => {}
+            }
+            let mut attachments = Vec::new();
+            let mut names = HashSet::new();
+            for package in &skills.packages {
+                if !names.insert(&package.slug) {
+                    continue;
+                }
+                if skills.mappings.get(&package.digest).is_none() {
+                    let upload = async {
+                        let zip = package.zip(&skills.content).map_err(|_| Rejected)?;
+                        let part = Part::bytes(zip)
+                            .file_name(format!("{}.zip", package.slug))
+                            .mime_str("application/zip")
+                            .map_err(|_| Rejected)?;
+                        let request = self
+                            .request(conn, Method::POST, &["v1", "skills"])?
+                            .multipart(Form::new().part("files", part));
+                        let skill: UploadedSkill =
+                            decode_upload(accepted(send(request).await?)?).await?;
+                        let version = skill
+                            .default_version
+                            .or(skill.version)
+                            .filter(|v| !v.is_empty())
+                            .ok_or(Unavailable)?;
+                        if skill.id.is_empty() {
+                            return Err(Unavailable);
+                        }
+                        Ok(Mapping {
+                            id: skill.id,
+                            version,
+                            name: package.slug.clone(),
+                        })
+                    };
+                    let Ok(mapping) = upload.await else {
+                        continue;
+                    };
+                    skills.mappings.record(package.digest.clone(), mapping);
+                }
+                let mapping = skills
+                    .mappings
+                    .get(&package.digest)
+                    .expect("skill mapping exists");
+                attachments.push(json!({
+                    "type": "skill_reference", "skill_id": mapping.id, "version": mapping.version,
+                }));
+            }
+            Ok(PreparedSkills::Session(attachments))
+        })
+    }
+
     fn create_context<'a>(
         &'a self,
         conn: &'a DecryptedCloudConnection,
@@ -790,9 +891,12 @@ impl CloudAgentDriver for OpenAiAgentsDriver {
             }
             // The API requires an environment. `none` requires initial input, so an
             // unspecified binding uses the default hosted sandbox for empty creation.
-            let environment = environment
+            let mut environment = environment
                 .as_ref()
                 .map_or_else(|| json!({"type":"openai_hosted"}), environment_config);
+            if environment["type"] == "openai_hosted" && !request.skills.is_empty() {
+                environment["skills"] = json!(request.skills);
+            }
             let payload = json!({
                 "agent_id":remote_agent_id, "environment":environment,
                 "vault_ids":vault_ids, "metadata":{CONTEXT_KEY:key},

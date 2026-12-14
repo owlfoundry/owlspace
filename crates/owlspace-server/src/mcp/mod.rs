@@ -3,6 +3,7 @@
 pub(crate) mod catalog;
 mod context;
 mod read;
+mod skills;
 mod write;
 
 use std::{
@@ -439,6 +440,7 @@ fn builtin_tools() -> Vec<Tool> {
     let mut tools = read::tools();
     tools.extend(write::tools());
     tools.extend(context::tools());
+    tools.extend(skills::tools());
     tools
 }
 
@@ -497,6 +499,12 @@ impl ServerHandler for Server {
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
         let caller = &call(&context)?.caller;
+        if matches!(request.name.as_ref(), "list_skills" | "read_skill") {
+            return self
+                .run(&context, Box::pin(self.call_skill_tool(caller, request)))
+                .await
+                .map(Into::into);
+        }
         if context::action(&request.name).is_some() {
             return self
                 .run(&context, Box::pin(self.call_context(caller, request)))

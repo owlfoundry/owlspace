@@ -512,9 +512,37 @@ Resources expose authorized read-only Workspace, Board, and Card summaries, enti
 
 ### SEP-2640 Skills
 
-Advertise the `resources` capability and `io.modelcontextprotocol/skills` in `ServerCapabilities.extensions` under the Final [SEP-2640](https://modelcontextprotocol.io/seps/2640-skills-extension) specification. `skills/list` returns authorized entries in deterministic URI order with authority-bound cursor pagination (up to 50 entries per page); `skills/get` returns the same entry by canonical `skill://<name>/SKILL.md` URI. `resources/read` serves the exact bytes of each manifest-listed file on demand.
+Advertise the `resources` capability and `io.modelcontextprotocol/skills` in `ServerCapabilities.extensions` under the Final [SEP-2640](https://modelcontextprotocol.io/seps/2640-skills-extension) specification. `skills/list` returns authorized entries in deterministic URI order with authority-bound cursor pagination (up to 50 entries per page); `skills/get` returns the same entry by canonical `SKILL.md` URI. `resources/read` serves the exact bytes of each manifest-listed file on demand.
 
-Each entry supplies the JSON representation of the exact YAML `frontmatter` and a complete static `resources` manifest, including `SKILL.md` and every supporting file once. Each member carries `uri`, raw byte `size`, and `digest` (`sha256:` followed by lowercase hex). Each embedded file is at most 128 KiB and each manifest entry at most 32 KiB of serialized JSON; the server never advertises `resources: "dynamic"`. Each Core build embeds the baseline Skills and their canonical bytes, so same-build replicas produce identical SHA-256 digests without runtime Skill-content fetches. Static manifests let run-frozen clients such as `a13n-harness` and other SEP-2640-capable MCP clients verify Skills against their captured manifests. Wrappers register compiled Skills and authorized tools through [`McpExtensionProvider`](10-pwa-ui-operations-and-tech-stack.md#extension-seams).
+Each entry supplies the JSON representation of the exact YAML `frontmatter` and a complete static `resources` manifest, including `SKILL.md` and every supporting file once. Each member carries `uri`, raw byte `size`, and `digest` (`sha256:` followed by lowercase hex). Embedded files are at most 128 KiB and embedded Skill entries at most 32 KiB of serialized JSON; the server never advertises `resources: "dynamic"`. Each Core build embeds the baseline Skills and their canonical bytes, so same-build replicas produce identical SHA-256 digests without runtime Skill-content fetches. Static manifests let run-frozen clients such as `a13n-harness` and other SEP-2640-capable MCP clients verify Skills against their captured manifests. Wrappers register compiled Skills and authorized tools through [`McpExtensionProvider`](10-pwa-ui-operations-and-tech-stack.md#extension-seams).
+
+Native discovery retains the embedded and extension `skill://<name>/SKILL.md` entries. Stored packages use `skill://{scope}/{workspace_id}/{slug}/SKILL.md`, with percent-encoded path segments for companion files. They supply the same frontmatter and complete file digests as embedded entries. Native discovery includes Workspace packages for authorized humans and Agents and the caller’s Personal packages for humans.
+
+## Workspace and Personal Skills
+
+A Skill package contains a root `SKILL.md` with YAML `name` and `description`. The name supplies the slug: 1–64 ASCII lowercase letters, digits, or hyphens, with single hyphens only between alphanumeric characters. The description is nonempty and at most 1,024 characters. Expanded YAML frontmatter has a 256 KiB size budget for native MCP discovery. File paths are unique, relative, slash-separated UTF-8 of up to 256 bytes, with no empty, `.` or `..` segments, backslashes, or control characters. Each package has up to 64 files, each at most 128 KiB, and up to 1 MiB of decoded bytes in total. A Workspace or account’s Personal namespace holds up to 100 packages.
+
+The package digest is lowercase SHA-256 hex. In UTF-8 byte order by path, hash each path length, path bytes, content length, and content bytes; both lengths are unsigned 32-bit big-endian integers. Wire files contain `path`, `content`, and `encoding` (`utf8` by default on input, or standard `base64`). Reads use `utf8` for UTF-8 content without NUL bytes and `base64` for other bytes.
+
+### HTTP Skill API
+
+Paths below are relative to `/api/browser/organizations/{org}/workspaces/{workspace}`. Reads require Workspace `Read`; mutations require Workspace `Write`, Origin, and CSRF proof. Personal packages are visible and mutable only to their owner; other callers receive `404` for a Personal package UUID.
+
+| Method and path          | Behavior                                                                                                                                |
+| ------------------------ | --------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /skills`            | Lists summaries under `scope=workspace\|personal\|all` (default `all`).                                                                 |
+| `POST /skills`           | Creates `{scope, files}` at revision 1 and returns `201` with metadata and files.                                                       |
+| `GET /skills/{skill}`    | Returns metadata and files by Skill UUID.                                                                                               |
+| `PUT /skills/{skill}`    | Replaces `{files, expected_revision?}`, including a rename when the new slug is available. Returns the new revision, digest, and files. |
+| `DELETE /skills/{skill}` | Hard deletes the package and files, and returns `204`. Accepts `expected_revision` as a query parameter.                                |
+
+Duplicate slugs, quota exhaustion, and stale revision preconditions return `409`. The Machine API offers the two matching GET routes under `/api/machine/organizations/{org}/workspaces/{workspace}/skills`. Machine Credentials use the binding and owner ceiling; Human Scoped PATs must use the `all` surface. Agent Credentials use current Agent `Read` authority and supply `delivery_id` to access Personal Skills under [Personal Context authority](03-identity-permissions-and-privacy.md#personal-context-authority).
+
+### Remote MCP Skill tools
+
+`list_skills` accepts `workspace_id`, optional `scope` (`all` by default), and optional `delivery_id`; it returns Skill summaries. `read_skill` accepts `workspace_id`, `scope` (`workspace` or `personal`), `slug`, optional `path` (default `SKILL.md`), and optional `delivery_id`. It returns the file’s content and encoding, all relative file paths, scope, slug, revision, and package digest. Agents requesting `personal` need a live eligible delivery. Humans read Workspace packages and their own Personal packages under current authority.
+
+Delivery claim and initial input reread include `context.skills` for up to 100 visible packages, each described by `scope`, `slug`, `description`, and `digest`. Empty catalogs are omitted. Cloud turns prioritize claimed messages and continuation over the optional catalog.
 
 ## Outbound URL policy
 

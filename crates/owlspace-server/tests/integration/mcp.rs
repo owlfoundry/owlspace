@@ -218,7 +218,7 @@ async fn real_stateless_clients_use_two_postgres_replicas_and_live_oauth() {
         .await
         .unwrap();
     let tools = sdk.list_tools(None).await.unwrap();
-    assert_eq!(tools.tools.len(), 15);
+    assert_eq!(tools.tools.len(), 17);
     assert_eq!(tools.ttl_ms, Some(0));
     assert!(
         tools
@@ -231,6 +231,8 @@ async fn real_stateless_clients_use_two_postgres_replicas_and_live_oauth() {
         "get_instructions",
         "memory_file_view",
         "memory_file_grep",
+        "list_skills",
+        "read_skill",
     ] {
         assert!(tools.tools.iter().any(|tool| tool.name == name));
     }
@@ -247,6 +249,14 @@ async fn real_stateless_clients_use_two_postgres_replicas_and_live_oauth() {
         .await
         .unwrap();
     assert!(boards.structured_content.unwrap()["items"].is_array());
+    let skills = sdk
+        .call_tool(tool_args(
+            "list_skills",
+            &json!({"workspace_id":workspace,"scope":"personal"}),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(skills.structured_content.unwrap()["items"], json!([]));
     let read = sdk
         .read_resource(ReadResourceRequestParams::new(format!(
             "owlspace://workspace/{workspace}/instructions"
@@ -308,7 +318,7 @@ async fn real_stateless_clients_use_two_postgres_replicas_and_live_oauth() {
             panic!("expected legacy JSON without a session");
         };
         let body = serde_json::to_value(body).unwrap();
-        assert_eq!(body["result"]["tools"].as_array().unwrap().len(), 15);
+        assert_eq!(body["result"]["tools"].as_array().unwrap().len(), 17);
         assert!(body["result"].get("cacheScope").is_none());
     }
 
@@ -1570,7 +1580,7 @@ async fn tools_and_automation_lists_bound_pages_and_bind_current_visibility() {
     assert!(cursor.is_string());
     let second = rpc(list_tools(json!({"cursor":cursor}))).await;
     let second = &second["result"];
-    assert_eq!(second["tools"].as_array().unwrap().len(), 16);
+    assert_eq!(second["tools"].as_array().unwrap().len(), 18);
     assert_eq!(second["cacheScope"], "private");
     assert_eq!(second["ttlMs"], 0);
     assert!(second.get("nextCursor").is_none());

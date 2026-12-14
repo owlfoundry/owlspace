@@ -135,6 +135,10 @@ impl AuthService {
                 "/organizations/{org}/workspaces/{workspace}/memories/{scope}",
                 super::memory::routes(),
             )
+            .nest(
+                "/organizations/{org}/workspaces/{workspace}/skills",
+                super::skills::browser_routes(),
+            )
             .route(
                 "/organizations/{org}/workspaces/{workspace}/projects",
                 get(workspace_projects).post(create_project),
@@ -151,6 +155,7 @@ impl AuthService {
 
     pub(in crate::auth) fn machine_fleet_routes() -> Router<Self> {
         Router::new()
+            .nest("/api/machine/organizations/{org}/workspaces/{workspace}/skills", super::skills::machine_routes())
             .route("/api/machine/enrollments/inspect", post(inspect_enrollment))
             .route("/api/machine/enrollments/redeem", post(redeem_enrollment))
             .route("/api/machine/bindings", get(bindings))

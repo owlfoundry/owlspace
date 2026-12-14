@@ -149,6 +149,7 @@ fn options() -> OpenOptions {
     options
 }
 
+#[derive(Debug)]
 pub(crate) struct Lock {
     _held: File,
 }
@@ -171,6 +172,24 @@ pub(super) fn lock(path: &Path) -> StateResult<Lock> {
     verify_file(path, &inspect(path)?.ok_or(StateError::UnsafePath)?, &file)?;
     match file.try_lock() {
         Ok(()) => Ok(Lock { _held: file }),
+        Err(TryLockError::WouldBlock) => Err(StateError::Locked),
+        Err(TryLockError::Error(error)) => Err(error.into()),
+    }
+}
+
+/// Read-only lock on an existing cache, held while a harness can read it.
+pub(super) fn shared_lock(path: &Path) -> StateResult<Option<Lock>> {
+    check_parent(path)?;
+    let Some(metadata) = inspect(path)? else {
+        return Ok(None);
+    };
+    if !metadata.is_file() {
+        return Err(StateError::UnsafePath);
+    }
+    let file = options().read(true).open(path)?;
+    verify_file(path, &metadata, &file)?;
+    match file.try_lock_shared() {
+        Ok(()) => Ok(Some(Lock { _held: file })),
         Err(TryLockError::WouldBlock) => Err(StateError::Locked),
         Err(TryLockError::Error(error)) => Err(error.into()),
     }

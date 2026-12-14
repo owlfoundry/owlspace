@@ -5,10 +5,12 @@ use std::sync::Arc;
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use futures_util::future::BoxFuture;
+use owlspace_types::skills::{SkillFilter, SkillScope, SkillSummary};
+use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
 use rmcp::model::{
     CacheScope, CallToolRequestParams, CallToolResult, ErrorData, GetSkillResult, ListSkillsResult,
-    ListToolsResult, ReadResourceResult, ResourceContents, Skill, SkillFrontmatter, SkillResource,
-    SkillResources, Tool,
+    ListToolsResult, ReadResourceResult, ResourceContents, Skill, SkillResource, SkillResources,
+    Tool,
 };
 use sqlx::{PgConnection, Postgres, Transaction};
 use uuid::Uuid;
@@ -17,6 +19,7 @@ use super::{Server, builtin_tools, read, write};
 use crate::{
     auth::{AuthError, BearerSurface, McpCaller, McpPrincipal},
     authority::{AuthorityError, WorkspaceAction, WorkspaceScope},
+    skills::{Skills, frontmatter},
 };
 
 /// Build-embedded skill files rooted at `skill://<name>/`.
@@ -166,34 +169,11 @@ impl Embedded {
             .get(&uri)
             .and_then(|bytes| std::str::from_utf8(bytes).ok())
             .ok_or_else(|| format!("missing UTF-8 {uri}"))?;
-        let yaml = markdown
-            .split_once('\n')
-            .and_then(|(first, rest)| {
-                if first.trim_end_matches('\r') != "---" {
-                    return None;
-                }
-                let mut offset = 0;
-                for line in rest.split_inclusive('\n') {
-                    if line.trim_end_matches(['\n', '\r']) == "---" {
-                        return Some(&rest[..offset]);
-                    }
-                    offset += line.len();
-                }
-                None
-            })
-            .ok_or_else(|| format!("missing frontmatter in {uri}"))?;
-        let frontmatter: SkillFrontmatter = yaml_serde::from_str(yaml)
+        let frontmatter = crate::skills::frontmatter(markdown)
             .map_err(|error| format!("invalid frontmatter in {uri}: {error}"))?;
         // The registration name also determines our canonical URI host.
-        if frontmatter.name != bundle.name
-            || !bundle
-                .name
-                .bytes()
-                .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
-            || frontmatter.description.trim().is_empty()
-            || frontmatter.description.chars().count() > 1024
-        {
-            return Err(format!("invalid Agent Skills name or description in {uri}"));
+        if frontmatter.name != bundle.name {
+            return Err(format!("Skill name does not match {uri}"));
         }
         let manifest = files
             .iter()
@@ -289,42 +269,26 @@ impl Catalog {
 }
 
 impl Server {
-    async fn visible_catalog<'a, T>(
+    async fn embedded_visible(
         &self,
-        caller: &McpCaller,
-        entries: Vec<(&'a String, &'a T, bool)>,
-    ) -> Result<(Vec<&'a T>, Vec<[u8; 32]>), ErrorData>
-    where
-        T: Sync + 'a,
-    {
-        let mut tx = self.auth.begin_read().await.map_err(read::failure)?;
-        let scopes = self
-            .live_workspaces(&mut tx, caller, WorkspaceAction::Read)
-            .await?;
-        let mut live = Vec::with_capacity(scopes.len());
-        for (scope, principal) in &scopes {
-            live.push(self.workspace_authority(&mut tx, *scope, principal).await?);
+        tx: &mut PgConnection,
+        scopes: &[(WorkspaceScope, McpPrincipal)],
+        embedded: &Embedded,
+    ) -> Result<bool, ErrorData> {
+        if !embedded.extension {
+            return Ok(!scopes.is_empty());
         }
-        let mut visible = Vec::new();
-        if !scopes.is_empty() {
-            for (name, entry, extension) in entries {
-                if !extension {
-                    visible.push(entry);
-                } else if let Some(provider) = &self.catalog.provider {
-                    for (scope, principal) in &scopes {
-                        if provider
-                            .is_visible(context(*scope, principal, &mut tx), name)
-                            .await?
-                        {
-                            visible.push(entry);
-                            break;
-                        }
-                    }
+        if let Some(provider) = &self.catalog.provider {
+            for (scope, principal) in scopes {
+                if provider
+                    .is_visible(context(*scope, principal, tx), &embedded.skill.uri)
+                    .await?
+                {
+                    return Ok(true);
                 }
             }
         }
-        tx.commit().await.map_err(read::database)?;
-        Ok((visible, live))
+        Ok(false)
     }
 
     pub(super) async fn tools_page(
@@ -544,43 +508,84 @@ impl Server {
         caller: &McpCaller,
         cursor: Option<&str>,
     ) -> Result<ListSkillsResult, ErrorData> {
-        let (visible, live) = self
-            .visible_catalog(
-                caller,
-                self.catalog
-                    .skills
-                    .iter()
-                    .map(|(uri, item)| (uri, item, item.extension))
-                    .collect(),
-            )
+        const PAGE_SIZE: usize = 50;
+        let mut tx = self.auth.begin_read().await.map_err(read::failure)?;
+        let scopes = self
+            .live_workspaces(&mut tx, caller, WorkspaceAction::Read)
             .await?;
+        let mut live = Vec::with_capacity(scopes.len());
+        let mut entries = BTreeMap::new();
+        for (scope, principal) in &scopes {
+            live.push(self.workspace_authority(&mut tx, *scope, principal).await?);
+            let skills = super::skills::visible(*scope, principal);
+            for summary in skills
+                .list(&mut tx, SkillFilter::All)
+                .await
+                .map_err(read::database)?
+            {
+                let uri = skill_uri(summary.scope, scope.workspace_id, &summary.slug, "SKILL.md");
+                entries.insert(uri, NativeEntry::Stored(scope.workspace_id, summary));
+            }
+        }
+        for (uri, embedded) in &self.catalog.skills {
+            if self.embedded_visible(&mut tx, &scopes, embedded).await? {
+                entries.insert(uri.clone(), NativeEntry::Embedded(embedded));
+            }
+        }
         let binding = read::cursor_binding(
             caller,
-            (
-                "skills/list",
-                live,
-                visible
-                    .iter()
-                    .map(|entry| &entry.skill.uri)
-                    .collect::<Vec<_>>(),
-            ),
+            ("skills/list", live, entries.keys().collect::<Vec<_>>()),
         )?;
         let after = self.position::<String>(&binding, cursor)?;
-        let page = self.page(
-            &binding,
-            visible
-                .into_iter()
-                .filter(|entry| after.as_ref().is_none_or(|after| entry.skill.uri > *after))
-                .take(51)
-                .map(|entry| entry.skill.clone())
-                .collect(),
-            50,
-            |skill| skill.uri.clone(),
-        )?;
-        let mut result = ListSkillsResult::with_all_items(page.items)
+        let mut candidates: Vec<_> = entries
+            .into_iter()
+            .filter(|(uri, _)| after.as_ref().is_none_or(|after| uri > after))
+            .take(PAGE_SIZE + 1)
+            .collect();
+        let mut more = candidates.len() > PAGE_SIZE;
+        candidates.truncate(PAGE_SIZE);
+        let keys = candidates.iter().filter_map(|(_, entry)| match entry {
+            NativeEntry::Stored(workspace, summary) => Some((*workspace, summary.id)),
+            NativeEntry::Embedded(_) => None,
+        });
+        let mut manifests = skill_manifests(&mut tx, caller.organization_id, keys).await?;
+        let mut items = Vec::new();
+        let mut bytes = 0;
+        for (uri, entry) in candidates {
+            let skill = match entry {
+                NativeEntry::Embedded(embedded) => embedded.skill.clone(),
+                NativeEntry::Stored(workspace, summary) => {
+                    let files = manifests
+                        .remove(&(workspace, summary.id))
+                        .ok_or_else(invalid_manifest)?;
+                    native_skill(workspace, &summary, uri, files)?
+                }
+            };
+            bytes += serde_json::to_vec(&skill)
+                .map_err(|_| invalid_manifest())?
+                .len()
+                + 1;
+            if !items.is_empty() && bytes > super::MAX_RESPONSE - 4096 {
+                more = true;
+                break;
+            }
+            items.push(skill);
+        }
+        tx.commit().await.map_err(read::database)?;
+        let next_cursor = if more {
+            let last = items.last().expect("a nonempty Skill page");
+            Some(
+                self.cursor
+                    .sign(&binding, &last.uri)
+                    .map_err(read::failure)?,
+            )
+        } else {
+            None
+        };
+        let mut result = ListSkillsResult::with_all_items(items)
             .with_cache_scope(CacheScope::Private)
             .with_ttl_ms(0);
-        result.next_cursor = page.next_cursor;
+        result.next_cursor = next_cursor;
         Ok(result)
     }
 
@@ -589,23 +594,50 @@ impl Server {
         caller: &McpCaller,
         uri: &str,
     ) -> Result<GetSkillResult, ErrorData> {
-        let (visible, _) = self
-            .visible_catalog(
-                caller,
-                self.catalog
-                    .skills
-                    .get_key_value(uri)
-                    .map(|(uri, item)| (uri, item, item.extension))
-                    .into_iter()
-                    .collect(),
-            )
-            .await?;
-        let item = visible
-            .first()
-            .ok_or_else(|| ErrorData::invalid_params("Unknown skill", None))?;
-        Ok(GetSkillResult::new(item.skill.clone())
+        let mut tx = self.auth.begin_read().await.map_err(read::failure)?;
+        let skill = if let Some(embedded) = self.catalog.skills.get(uri) {
+            let scopes = self
+                .live_workspaces(&mut tx, caller, WorkspaceAction::Read)
+                .await?;
+            if !self.embedded_visible(&mut tx, &scopes, embedded).await? {
+                return Err(unknown_skill());
+            }
+            embedded.skill.clone()
+        } else {
+            let request = StoredUri::parse(uri)
+                .filter(|request| request.path == "SKILL.md")
+                .ok_or_else(unknown_skill)?;
+            let (skills, summary) = self.stored_skill(&mut tx, caller, &request).await?;
+            let scope = skills.scope;
+            let key = (scope.workspace_id, summary.id);
+            let files = skill_manifests(&mut tx, scope.organization_id, std::iter::once(key))
+                .await?
+                .remove(&key)
+                .ok_or_else(invalid_manifest)?;
+            native_skill(scope.workspace_id, &summary, uri.to_owned(), files)?
+        };
+        tx.commit().await.map_err(read::database)?;
+        Ok(GetSkillResult::new(skill)
             .with_cache_scope(CacheScope::Private)
             .with_ttl_ms(0))
+    }
+
+    async fn stored_skill(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        caller: &McpCaller,
+        request: &StoredUri<'_>,
+    ) -> Result<(Skills, SkillSummary), ErrorData> {
+        let (scope, principal) = caller
+            .read_workspace(&self.auth, tx, request.workspace_id)
+            .await
+            .map_err(read::failure)?;
+        let skills = super::skills::visible(scope, &principal);
+        let summary = skills
+            .by_slug(tx, request.scope, request.slug)
+            .await
+            .map_err(super::skills::store_error)?;
+        Ok((skills, summary))
     }
 
     pub(super) async fn skill_resource(
@@ -618,39 +650,168 @@ impl Server {
             .and_then(|uri| uri.split_once('/'))
             .ok_or_else(read::hidden)?;
         let root = format!("skill://{root}/SKILL.md");
-        let (visible, _) = self
-            .visible_catalog(
-                caller,
-                self.catalog
-                    .skills
-                    .get_key_value(&root)
-                    .map(|(uri, item)| (uri, item, item.extension))
-                    .into_iter()
-                    .collect(),
-            )
-            .await?;
-        let bytes = visible
-            .first()
-            .and_then(|item| item.files.get(uri))
-            .ok_or_else(read::hidden)?;
-        let resource = match std::str::from_utf8(bytes) {
-            Ok(text) => ResourceContents::text(text, uri).with_mime_type(
-                if uri
-                    .rsplit_once('.')
-                    .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("md"))
-                {
-                    "text/markdown"
-                } else {
-                    "text/plain"
-                },
-            ),
-            Err(_) => ResourceContents::blob(STANDARD.encode(bytes), uri)
+        let mut tx = self.auth.begin_read().await.map_err(read::failure)?;
+        let embedded = self
+            .catalog
+            .skills
+            .get(&root)
+            .filter(|item| item.files.contains_key(uri));
+        let bytes = if let Some(item) = embedded {
+            let scopes = self
+                .live_workspaces(&mut tx, caller, WorkspaceAction::Read)
+                .await?;
+            if !self.embedded_visible(&mut tx, &scopes, item).await? {
+                return Err(read::hidden());
+            }
+            item.files[uri].to_vec()
+        } else {
+            let request = StoredUri::parse(uri).ok_or_else(read::hidden)?;
+            let (skills, summary) = self.stored_skill(&mut tx, caller, &request).await?;
+            skills
+                .file(&mut tx, &summary, &request.path)
+                .await
+                .map_err(super::skills::store_error)?
+        };
+        tx.commit().await.map_err(read::database)?;
+        let resource = match std::str::from_utf8(&bytes) {
+            Ok(text) if !text.contains('\0') || embedded.is_some() => {
+                ResourceContents::text(text, uri).with_mime_type(
+                    if uri
+                        .rsplit_once('.')
+                        .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("md"))
+                    {
+                        "text/markdown"
+                    } else {
+                        "text/plain"
+                    },
+                )
+            }
+            _ => ResourceContents::blob(STANDARD.encode(bytes), uri)
                 .with_mime_type("application/octet-stream"),
         };
         Ok(ReadResourceResult::new(vec![resource])
             .with_cache_scope(CacheScope::Private)
             .with_ttl_ms(0))
     }
+}
+
+enum NativeEntry<'a> {
+    Embedded(&'a Embedded),
+    Stored(Uuid, SkillSummary),
+}
+
+const PATH_SEGMENT: &AsciiSet = &NON_ALPHANUMERIC
+    .remove(b'-')
+    .remove(b'_')
+    .remove(b'.')
+    .remove(b'~');
+
+fn skill_uri(scope: SkillScope, workspace: Uuid, slug: &str, path: &str) -> String {
+    use std::fmt::Write as _;
+    let mut uri = format!("skill://{}/{workspace}/{slug}", scope.as_str());
+    for segment in path.split('/') {
+        write!(uri, "/{}", utf8_percent_encode(segment, PATH_SEGMENT)).expect("String write");
+    }
+    uri
+}
+
+struct StoredUri<'a> {
+    scope: SkillScope,
+    workspace_id: Uuid,
+    slug: &'a str,
+    path: String,
+}
+
+impl<'a> StoredUri<'a> {
+    fn parse(uri: &'a str) -> Option<Self> {
+        let mut parts = uri.strip_prefix("skill://")?.splitn(4, '/');
+        let scope = match parts.next()? {
+            "workspace" => SkillScope::Workspace,
+            "personal" => SkillScope::Personal,
+            _ => return None,
+        };
+        let workspace_id = parts.next()?.parse().ok()?;
+        let slug = parts.next()?;
+        let path = percent_decode_str(parts.next()?)
+            .decode_utf8()
+            .ok()?
+            .into_owned();
+        (uri == skill_uri(scope, workspace_id, slug, &path)).then_some(Self {
+            scope,
+            workspace_id,
+            slug,
+            path,
+        })
+    }
+}
+
+fn unknown_skill() -> ErrorData {
+    ErrorData::invalid_params("Unknown skill", None)
+}
+
+fn invalid_manifest() -> ErrorData {
+    ErrorData::internal_error("Invalid stored Skill manifest", None)
+}
+
+#[derive(sqlx::FromRow)]
+struct ManifestFile {
+    workspace_id: Uuid,
+    skill_id: Uuid,
+    path: String,
+    byte_len: i32,
+    sha256: String,
+    markdown: Option<Vec<u8>>,
+}
+
+async fn skill_manifests(
+    db: &mut PgConnection,
+    organization_id: Uuid,
+    keys: impl Iterator<Item = (Uuid, Uuid)>,
+) -> Result<BTreeMap<(Uuid, Uuid), Vec<ManifestFile>>, ErrorData> {
+    let (workspaces, ids): (Vec<_>, Vec<_>) = keys.unzip();
+    let mut manifests = BTreeMap::<_, Vec<_>>::new();
+    if ids.is_empty() {
+        return Ok(manifests);
+    }
+    // Fetch all authorized page entries together. Companion files contribute metadata only.
+    let rows: Vec<ManifestFile> = sqlx::query_as(
+        "SELECT f.workspace_id, f.skill_id, f.path, f.byte_len, f.sha256, CASE WHEN f.path = 'SKILL.md' THEN f.content END AS markdown
+        FROM unnest($2::uuid[], $3::uuid[]) AS selected(workspace_id, skill_id)
+        JOIN skill_files f USING (workspace_id, skill_id)
+        WHERE f.organization_id = $1 ORDER BY f.path COLLATE \"C\"",
+    ).bind(organization_id).bind(&workspaces).bind(&ids).fetch_all(db).await.map_err(read::database)?;
+    for file in rows {
+        manifests
+            .entry((file.workspace_id, file.skill_id))
+            .or_default()
+            .push(file);
+    }
+    Ok(manifests)
+}
+
+fn native_skill(
+    workspace: Uuid,
+    summary: &SkillSummary,
+    uri: String,
+    rows: Vec<ManifestFile>,
+) -> Result<Skill, ErrorData> {
+    let info = rows
+        .iter()
+        .find_map(|file| file.markdown.as_deref())
+        .and_then(|body| std::str::from_utf8(body).ok())
+        .and_then(|body| frontmatter(body).ok())
+        .ok_or_else(invalid_manifest)?;
+    let resources = rows
+        .into_iter()
+        .map(|file| {
+            SkillResource::new(
+                skill_uri(summary.scope, workspace, &summary.slug, &file.path),
+                format!("sha256:{}", file.sha256),
+                u64::try_from(file.byte_len).expect("nonnegative Skill file length"),
+            )
+        })
+        .collect();
+    Ok(Skill::new(uri, info, SkillResources::Files(resources)))
 }
 
 #[cfg(test)]

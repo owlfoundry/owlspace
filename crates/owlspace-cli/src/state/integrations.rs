@@ -212,7 +212,7 @@ impl ProfileState {
 }
 
 impl AgentIntegration<'_> {
-    fn root(&self, create: bool) -> StateResult<Option<PathBuf>> {
+    pub(super) fn root(&self, create: bool) -> StateResult<Option<PathBuf>> {
         let mut root = self.profile.dir.clone();
         for name in [
             "integrations".into(),

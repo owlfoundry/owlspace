@@ -1,6 +1,8 @@
 use std::io::{self, Write};
 
-use owlspace_cli::state::{CredentialIdentity, Profile, ProfileAlias, ProfileState, StateHome};
+use owlspace_cli::state::{
+    CredentialIdentity, Profile, ProfileAlias, ProfileState, Secret, StateHome,
+};
 use owlspace_client::{
     AgentCredential, ClientError, MachineClient, MachineCredential, OwlSpaceClient, ScopedPat,
     WorkspaceClient,
@@ -143,6 +145,33 @@ impl Context<'_> {
         Ok(id)
     }
 
+    pub fn agent_secret(
+        &self,
+        profile: &SelectedProfile,
+        workspace: Uuid,
+        agent: Uuid,
+    ) -> Result<Secret> {
+        let secret = if self.options.agent_secret_stdin {
+            read_secret(true, false, "")?
+        } else if let Some(env) = &self.options.agent_secret_env {
+            secret_text(&std::env::var(env).map_err(|_| {
+                Failure::input(
+                    "agent_secret_missing",
+                    "The requested Agent secret environment variable is unavailable.",
+                )
+            })?)?
+        } else {
+            profile.credentials().get(CredentialIdentity::Agent {
+                workspace_id: workspace,
+                agent_id: agent,
+            })?
+        };
+        if !secret.expose().starts_with("owls_agent_") {
+            return Err(ClientError::CredentialScope.into());
+        }
+        Ok(secret)
+    }
+
     pub async fn workspace(&mut self, write: bool, authority: Authority) -> Result<Workspace> {
         if matches!(authority, Authority::Agent) && self.options.agent.is_none() {
             return Err(Failure::input(
@@ -160,24 +189,7 @@ impl Context<'_> {
         let organization = profile.identity.organization_id;
         if let Some(agent) = self.options.agent {
             self.scope.agent_id = Some(agent);
-            let secret = if self.options.agent_secret_stdin {
-                read_secret(true, false, "")?
-            } else if let Some(env) = &self.options.agent_secret_env {
-                secret_text(&std::env::var(env).map_err(|_| {
-                    Failure::input(
-                        "agent_secret_missing",
-                        "The requested Agent secret environment variable is unavailable.",
-                    )
-                })?)?
-            } else {
-                profile.credentials().get(CredentialIdentity::Agent {
-                    workspace_id: workspace,
-                    agent_id: agent,
-                })?
-            };
-            if !secret.expose().starts_with("owls_agent_") {
-                return Err(ClientError::CredentialScope.into());
-            }
+            let secret = self.agent_secret(&profile, workspace, agent)?;
             return Ok(Workspace::Agent(deployment.workspace_agent(
                 organization,
                 workspace,

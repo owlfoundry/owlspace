@@ -8,6 +8,7 @@ use uuid::Uuid;
 use crate::{
     channels::Message,
     kanban::{ColumnCategory, MilestoneStatus, Priority},
+    skills::SkillScope,
 };
 
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
@@ -355,6 +356,16 @@ pub struct DeliveryContext {
     pub instructions: Option<InstructionLayers>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub memory: Option<DeliveryMemory>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skills: Option<Vec<DeliverySkillEntry>>,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct DeliverySkillEntry {
+    pub scope: SkillScope,
+    pub slug: String,
+    pub description: String,
+    pub digest: String,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize, ToSchema)]

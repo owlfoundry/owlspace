@@ -29,7 +29,13 @@ impl RuntimeAdapter for Pi {
     }
 
     fn start(&self, turn: PinnedTurn) -> io::Result<ActiveInvocation> {
-        let io = Stdio::spawn(self.0.command(&turn)?)?;
+        let mut command = self.0.command(&turn)?;
+        for root in turn.input.skills.roots() {
+            command
+                .arg("--skill")
+                .arg(root.join(crate::state::skills::SKILL_DIR));
+        }
+        let io = Stdio::spawn(command)?;
         let (active, driver) = Driver::open(&turn);
         let effort = self.0.effort.clone();
         tokio::spawn(own(io, turn, driver, effort));

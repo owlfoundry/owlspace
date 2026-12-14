@@ -21,6 +21,7 @@ pub mod migrations;
 mod notifications;
 mod outbound;
 mod presence;
+mod skills;
 
 use std::{future::Future, pin::Pin, sync::Arc};
 

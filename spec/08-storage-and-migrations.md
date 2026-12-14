@@ -42,6 +42,18 @@ A delivery pins its target, attempt generation, offer carrier epoch, and claim d
 
 The Workspace authority lock serializes Memory writes, including admission against file count and byte limits. Claim-bound writes lock the delivery before Memory rows. Revision checks, content changes, and renames share that transaction.
 
+## Skill package storage
+
+`skills` stores a package UUID, scope, owner account for Personal Skills, slug, description, revision, digest, size, file count, and writer timestamps. `skill_files` stores exact bytes, byte length, and SHA-256 per package-relative path. Native MCP discovery loads a page’s manifests together using stored file digests and reads only `SKILL.md` bytes for frontmatter. Partial unique indexes enforce the slug namespace for shared Workspace packages and each account’s Personal packages.
+
+The Workspace write fence serializes package creation, quota checks, revision checks, replacement, and deletion. Replacement advances the revision and commits the complete file set together. Deleting the package cascades to its files. Audit events `skill.create`, `skill.update`, and `skill.delete` share the mutation transaction. Read authorization and data use a single read-only snapshot without row locks. Delivery claim projects the authorized Skill catalog with one metadata query using the two literal scope predicates.
+
+### Cloud skill mappings
+
+`cloud_skill_mappings` keys provider identifiers by Organization, Machine, provider kind, and digest. OpenAI and A13N use the package digest; Claude Managed Agents uses each file's SHA-256, so equal files across packages share one upload. Removing the Machine cascades to its mappings. Replacing provider credentials clears the Machine's mappings in the same transaction; an upload started under the old configuration cannot restore them.
+
+Read eligible package metadata and existing mappings in one short read-only snapshot. Batch-read file contents only for cache misses in that snapshot, upload outside PostgreSQL transactions, and insert successful mappings in a short write transaction. Freeze the A13N skill override and revision with the turn's write-ahead marker so a replay uses the same payload. Record whether an Anthropic context was created with materialized skills alongside its creation marker for later turns.
+
 ## Channel storage
 
 `channels` stores one Workspace-scoped kind (`public`, `private`, `dm`, or `human_dm`), `is_default`, `thread_epoch`, and an optional `project_id` referencing `workspace_projects` in that Workspace. Enforce one built-in public `#general` per Workspace. A Human DM stores a strictly ordered pair of Organization account IDs, unique within its Workspace, at `thread_epoch = 1`. Public and private Channels store `posting_policy`; `workspaces` stores each kind's creation policy for public and private Channels. `channel_members` binds a public or private Channel and its Workspace to one human account in the owning Organization or one Agent in the same Workspace, with a `manager` or `member` role. A Channel membership grants no Workspace membership. Administrative authority is derived from current roles, not duplicated as membership rows.

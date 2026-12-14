@@ -2388,6 +2388,38 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/browser/organizations/{org}/workspaces/{workspace}/skills": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_browser_skills"];
+        put?: never;
+        post: operations["create_browser_skill"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/browser/organizations/{org}/workspaces/{workspace}/skills/{skill}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_browser_skill"];
+        put: operations["update_browser_skill"];
+        post?: never;
+        delete: operations["delete_browser_skill"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/browser/organizations/{org}/workspaces/{workspace}/space-files": {
         parameters: {
             query?: never;
@@ -3566,6 +3598,10 @@ export interface components {
             name: string;
             visibility?: components["schemas"]["SavedViewVisibility"];
         };
+        CreateSkill: {
+            files: components["schemas"]["SkillFileInput"][];
+            scope: components["schemas"]["SkillScope"];
+        };
         CreateSpaceFileUpload: {
             content_type: string;
             /** Format: int64 */
@@ -4652,6 +4688,46 @@ export interface components {
             expected: boolean;
             inherit_org_webhooks: boolean;
         };
+        SkillDetail: components["schemas"]["SkillSummary"] & {
+            files: components["schemas"]["SkillFileContent"][];
+        };
+        SkillFileContent: {
+            content: string;
+            encoding: components["schemas"]["SkillFileEncoding"];
+            path: string;
+        };
+        /** @enum {string} */
+        SkillFileEncoding: "utf8" | "base64";
+        SkillFileInput: {
+            content: string;
+            encoding?: components["schemas"]["SkillFileEncoding"];
+            path: string;
+        };
+        /** @enum {string} */
+        SkillFilter: "workspace" | "personal" | "all";
+        SkillList: {
+            items: components["schemas"]["SkillSummary"][];
+        };
+        /** @enum {string} */
+        SkillScope: "workspace" | "personal";
+        SkillSummary: {
+            /** Format: date-time */
+            created_at: string;
+            description: string;
+            digest: string;
+            /** Format: int32 */
+            file_count: number;
+            /** Format: uuid */
+            id: string;
+            /** Format: int64 */
+            revision: number;
+            scope: components["schemas"]["SkillScope"];
+            slug: string;
+            /** Format: int32 */
+            total_bytes: number;
+            /** Format: date-time */
+            updated_at: string;
+        };
         SpaceFileConflict: (components["schemas"]["QuotaExceeded"] & {
             /** @enum {string} */
             code: "quota_exceeded";
@@ -4877,6 +4953,11 @@ export interface components {
         UpdateSchedule: components["schemas"]["ScheduleFields"] & {
             /** Format: int64 */
             expected_revision: number;
+        };
+        UpdateSkill: {
+            /** Format: int64 */
+            expected_revision?: number | null;
+            files: components["schemas"]["SkillFileInput"][];
         };
         /** @enum {string} */
         ViewGroup: "column" | "none" | "board" | "category" | "priority" | "milestone";
@@ -13521,6 +13602,225 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ScheduleRunHistory"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    list_browser_skills: {
+        parameters: {
+            query?: {
+                scope?: components["schemas"]["SkillFilter"];
+            };
+            header?: never;
+            path: {
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Visible Skill packages */
+            200: {
+                headers: {
+                    /** @description no-store */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SkillList"];
+                };
+            };
+            /** @description Authentication or action failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    create_browser_skill: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateSkill"];
+            };
+        };
+        responses: {
+            /** @description Created Skill package */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SkillDetail"];
+                };
+            };
+            /** @description Duplicate slug or Skill quota exceeded */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    get_browser_skill: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                org: string;
+                skill: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Skill package and files */
+            200: {
+                headers: {
+                    /** @description no-store */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SkillDetail"];
+                };
+            };
+            /** @description Authentication or action failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    update_browser_skill: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                org: string;
+                skill: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateSkill"];
+            };
+        };
+        responses: {
+            /** @description Replaced Skill package */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SkillDetail"];
+                };
+            };
+            /** @description Skill not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+            /** @description Revision conflict or duplicate slug */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    delete_browser_skill: {
+        parameters: {
+            query?: {
+                expected_revision?: number;
+            };
+            header?: never;
+            path: {
+                org: string;
+                skill: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Skill package deleted */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Skill not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+            /** @description Revision conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
                 };
             };
             default: {

@@ -18,7 +18,7 @@ use super::{
 };
 use crate::common::auth::{BROWSER, Browser, call, expect, registration, request, session};
 
-async fn member(f: &Fixture, email: &str) -> (Browser, Uuid) {
+pub(super) async fn member(f: &Fixture, email: &str) -> (Browser, Uuid) {
     let (browser, info) = session(
         call(
             &f.app,
@@ -36,7 +36,7 @@ async fn member(f: &Fixture, email: &str) -> (Browser, Uuid) {
     )
 }
 
-async fn browser(
+pub(super) async fn browser(
     f: &Fixture,
     actor: &Browser,
     method: Method,
@@ -86,7 +86,7 @@ async fn rpc(app: &Router, token: &str, method: &str, params: Value) -> Value {
     serde_json::from_slice(&raw).unwrap()
 }
 
-async fn tool(f: &Fixture, token: &str, name: &str, mut args: Value) -> Value {
+pub(super) async fn tool(f: &Fixture, token: &str, name: &str, mut args: Value) -> Value {
     args["workspace_id"] = json!(f.scope.workspace_id);
     rpc(
         &f.app,
@@ -97,7 +97,7 @@ async fn tool(f: &Fixture, token: &str, name: &str, mut args: Value) -> Value {
     .await
 }
 
-fn success(response: &Value) -> &Value {
+pub(super) fn success(response: &Value) -> &Value {
     assert!(
         response["error"].is_null() && response["result"]["isError"] != true,
         "{response}"
@@ -658,6 +658,7 @@ async fn check_delivery(
     let reread = api.input(&claim, None, S::OK).await;
     let projected = &claim["input"]["context"];
     assert_eq!(projected, &reread["context"], "{claim}, {reread}");
+    super::skills::assert_claim_visibility(f, &target.credential, id, projected, expected.0).await;
     assert_eq!(projected["instructions"]["workspace"], "team rules");
     assert_eq!(
         projected["memory"]["workspace"]["always_load"],
@@ -719,7 +720,8 @@ async fn check_delivery(
 
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
-async fn personal_context_eligibility_follows_real_dm_schedule_card_and_channel_deliveries() {
+async fn personal_context_and_skills_eligibility_follow_real_dm_schedule_card_and_channel_deliveries()
+ {
     let Some((_db, url, pool)) = common::postgres_migrated().await else {
         return;
     };
@@ -764,6 +766,7 @@ async fn personal_context_eligibility_follows_real_dm_schedule_card_and_channel_
         .await;
     }
 
+    super::skills::seed_claim_catalog(&f, &writer).await;
     let attention = agent(&f, DeliveryPurpose::Attention).await;
     let work = agent(&f, DeliveryPurpose::Work).await;
     let automation = agent(&f, DeliveryPurpose::Automation).await;
@@ -985,6 +988,14 @@ async fn personal_context_eligibility_follows_real_dm_schedule_card_and_channel_
             .await
             .expect("read-only Personal Memory must not wait for the Workspace row lock");
             assert_eq!(success(&response)["matches"][0]["path"], "a.md");
+            super::skills::assert_claim_visibility(
+                &f,
+                &target.credential,
+                id,
+                &claim["input"]["context"],
+                true,
+            )
+            .await;
             write.rollback().await.unwrap();
         } else if id == owner_mention {
             assert_eq!(layers["channel"], "channel layer");
