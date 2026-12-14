@@ -17,9 +17,12 @@ use crate::{
     skills::{Error, Skills, wire_file},
 };
 
+// Bound serialized summaries independently of the JSON-RPC/SSE envelope.
+const SUMMARY_BYTES: usize = 128 * 1024;
+
 pub(super) fn tools() -> impl Iterator<Item = Tool> {
     [
-        ("list_skills", "List Workspace and eligible Personal Skill packages."),
+        ("list_skills", "List Organization, Workspace, and eligible Personal Skill packages. Continue with next_cursor."),
         ("read_skill", "Read a Skill file and discover its companion paths. Defaults to SKILL.md."),
     ].into_iter().map(|(name, description)| {
         let mut properties = Map::from_iter([
@@ -28,9 +31,11 @@ pub(super) fn tools() -> impl Iterator<Item = Tool> {
         ]);
         let mut required = vec!["workspace_id"];
         if name == "list_skills" {
-            properties.insert("scope".into(), json!({"type": "string", "enum": ["all", "workspace", "personal"], "default": "all"}));
+            properties.insert("scope".into(), json!({"type": "string", "enum": ["all", "organization", "workspace", "personal"], "default": "all"}));
+            properties.insert("limit".into(), json!({"type": "integer", "minimum": 1, "maximum": read::LIMIT, "default": read::LIMIT}));
+            properties.insert("cursor".into(), json!({"type": "string"}));
         } else {
-            properties.insert("scope".into(), json!({"type": "string", "enum": ["workspace", "personal"]}));
+            properties.insert("scope".into(), json!({"type": "string", "enum": ["organization", "workspace", "personal"]}));
             properties.insert("slug".into(), json!({"type": "string"}));
             properties.insert("path".into(), json!({"type": "string", "default": "SKILL.md"}));
             required.extend(["scope", "slug"]);
@@ -54,6 +59,16 @@ struct List {
     #[serde(default)]
     scope: SkillFilter,
     delivery_id: Option<Uuid>,
+    limit: Option<i64>,
+    cursor: Option<String>,
+}
+
+struct SkillReader<'a> {
+    tx: Transaction<'a, Postgres>,
+    scope: WorkspaceScope,
+    principal: McpPrincipal,
+    skills: Skills,
+    generation: Option<Uuid>,
 }
 
 #[derive(Deserialize)]
@@ -76,13 +91,13 @@ pub(super) fn store_error(error: Error) -> ErrorData {
 }
 
 pub(super) const fn visible(scope: WorkspaceScope, principal: &McpPrincipal) -> Skills {
-    Skills {
+    Skills::workspace(
         scope,
-        personal: match principal {
+        match principal {
             McpPrincipal::Human(human) => Some(human.account_id),
             McpPrincipal::Agent(_) => None,
         },
-    }
+    )
 }
 
 impl Server {
@@ -91,7 +106,7 @@ impl Server {
         caller: &McpCaller,
         workspace_id: Uuid,
         delivery_id: Option<Uuid>,
-    ) -> Result<(Transaction<'_, Postgres>, Skills), ErrorData> {
+    ) -> Result<SkillReader<'_>, ErrorData> {
         if !caller.workspaces.contains_key(&workspace_id) {
             return Err(read::hidden());
         }
@@ -111,20 +126,33 @@ impl Server {
             )
             .await
             .map_err(claimed_error)?;
-            return Ok((
-                claim.tx,
-                Skills {
+            let generation = claim.generation();
+            return Ok(SkillReader {
+                tx: claim.tx,
+                scope,
+                principal: McpPrincipal::Agent(claim.agent),
+                skills: Skills::workspace(
                     scope,
-                    personal: claim.access.personal_instructions.then_some(claim.owner),
-                },
-            ));
+                    claim
+                        .access
+                        .personal_instructions
+                        .then_some(claim.agent.owner_account_id),
+                ),
+                generation,
+            });
         }
         let mut tx = self.auth.begin_read().await.map_err(read::failure)?;
         let (scope, principal) = caller
             .read_workspace(&self.auth, &mut tx, workspace_id)
             .await
             .map_err(read::failure)?;
-        Ok((tx, visible(scope, &principal)))
+        Ok(SkillReader {
+            tx,
+            scope,
+            skills: visible(scope, &principal),
+            principal,
+            generation: None,
+        })
     }
 
     pub(super) async fn call_skill_tool(
@@ -134,56 +162,114 @@ impl Server {
     ) -> Result<CallToolResult, ErrorData> {
         let args = Value::Object(request.arguments.unwrap_or_default());
         let invalid = |_| ErrorData::invalid_params("Invalid Skill tool arguments", None);
-        let listing = request.name == "list_skills";
-        let (tx, result) = if listing {
-            let input: List = serde_json::from_value(args).map_err(invalid)?;
-            let (mut tx, skills) = self
-                .skills_reader(caller, input.workspace_id, input.delivery_id)
-                .await?;
-            require_personal(skills, input.scope == SkillFilter::Personal)?;
-            let items = skills
-                .list(&mut tx, input.scope)
-                .await
-                .map_err(read::database)?;
-            (tx, json!({"items": items}))
-        } else {
-            let input: Read = serde_json::from_value(args).map_err(invalid)?;
-            let (mut tx, skills) = self
-                .skills_reader(caller, input.workspace_id, input.delivery_id)
-                .await?;
-            require_personal(skills, input.scope == SkillScope::Personal)?;
-            let skill = skills
-                .by_slug(&mut tx, input.scope, &input.slug)
-                .await
-                .map_err(store_error)?;
-            let path = input.path.unwrap_or_else(|| "SKILL.md".into());
-            let bytes = skills
-                .file(&mut tx, &skill, &path)
-                .await
-                .map_err(store_error)?;
-            let files = skills
-                .paths(&mut tx, &skill)
-                .await
-                .map_err(read::database)?;
-            let file = wire_file(path, bytes);
-            (
-                tx,
-                json!({"scope": skill.scope, "slug": skill.slug, "path": file.path,
-                "revision": skill.revision, "digest": skill.digest, "files": files,
-                "content": file.content, "encoding": file.encoding}),
-            )
-        };
-        tx.commit().await.map_err(read::database)?;
-        // MCP limits responses to 2 MiB; the full catalog fits once, including
-        // escaped descriptions, but can exceed the limit when duplicated as text.
-        if listing {
-            let mut response =
-                CallToolResult::success(vec![ContentBlock::text("Visible Skill packages")]);
-            response.structured_content = Some(result);
-            Ok(response)
-        } else {
-            Ok(CallToolResult::structured(result))
+        if request.name == "list_skills" {
+            let input = serde_json::from_value(args).map_err(invalid)?;
+            return self.list_skill_tool(caller, input).await;
         }
+        let input: Read = serde_json::from_value(args).map_err(invalid)?;
+        let SkillReader { mut tx, skills, .. } = self
+            .skills_reader(caller, input.workspace_id, input.delivery_id)
+            .await?;
+        require_personal(skills, input.scope == SkillScope::Personal)?;
+        let skill = skills
+            .by_slug(&mut tx, input.scope, &input.slug)
+            .await
+            .map_err(store_error)?;
+        let path = input.path.unwrap_or_else(|| "SKILL.md".into());
+        let bytes = skills
+            .file(&mut tx, &skill, &path)
+            .await
+            .map_err(store_error)?;
+        let files = skills
+            .paths(&mut tx, &skill)
+            .await
+            .map_err(read::database)?;
+        let file = wire_file(path, bytes);
+        tx.commit().await.map_err(read::database)?;
+        let data = json!({
+            "scope": skill.scope, "slug": skill.slug, "path": file.path,
+            "revision": skill.revision, "digest": skill.digest, "files": files,
+            "content": file.content, "encoding": file.encoding,
+        });
+        let response = CallToolResult::structured(data.clone());
+        if serde_json::to_vec(&response)
+            .map_err(|_| read::internal())?
+            .len()
+            <= super::MAX_RESPONSE - 4096
+        {
+            return Ok(response);
+        }
+        // Preserve a complete file without duplicating a large JSON payload as text.
+        let mut response = CallToolResult::success(vec![ContentBlock::text("Skill file content")]);
+        response.structured_content = Some(data);
+        Ok(response)
+    }
+
+    async fn list_skill_tool(
+        &self,
+        caller: &McpCaller,
+        input: List,
+    ) -> Result<CallToolResult, ErrorData> {
+        let limit = read::limit(input.limit)?;
+        let SkillReader {
+            mut tx,
+            scope,
+            principal,
+            skills,
+            generation,
+        } = self
+            .skills_reader(caller, input.workspace_id, input.delivery_id)
+            .await?;
+        require_personal(skills, input.scope == SkillFilter::Personal)?;
+        let binding = self
+            .workspace_binding(
+                &mut tx,
+                caller,
+                scope,
+                &principal,
+                (
+                    "list_skills",
+                    input.scope,
+                    input.delivery_id,
+                    generation,
+                    skills.personal,
+                ),
+            )
+            .await?;
+        let after = self.position(&binding, input.cursor.as_deref())?;
+        let mut items = skills
+            .list_page(&mut tx, input.scope, after.as_ref(), limit + 1)
+            .await
+            .map_err(read::database)?;
+        let mut remaining = SUMMARY_BYTES - 2; // JSON array brackets.
+        let mut count = 0;
+        for item in items
+            .iter()
+            .take(usize::try_from(limit).expect("bounded page limit"))
+        {
+            let bytes = serde_json::to_vec(item)
+                .map_err(|_| read::internal())?
+                .len();
+            let Some(rest) = remaining.checked_sub(bytes + 1) else {
+                break;
+            };
+            remaining = rest;
+            count += 1;
+        }
+        if count == 0 && !items.is_empty() {
+            return Err(read::internal());
+        }
+        // Keep one lookahead item so the cursor follows the last emitted summary.
+        items.truncate(usize::try_from(count + 1).expect("bounded page length"));
+        let page = self.page(&binding, items, count, |item| {
+            (item.scope, item.slug.clone())
+        })?;
+        tx.commit().await.map_err(read::database)?;
+        let mut response =
+            CallToolResult::success(vec![ContentBlock::text("Visible Skill packages")]);
+        response.structured_content =
+            Some(serde_json::to_value(page).map_err(|_| read::internal())?);
+        Ok(response)
     }
 }
 

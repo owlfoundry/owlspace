@@ -15,7 +15,7 @@ use super::{
 };
 use crate::{
     auth::{BearerSurface, McpCaller, McpPrincipal},
-    authority::{WorkspaceAction, WorkspaceScope},
+    authority::{OrgRole, WorkspaceAction, WorkspaceScope},
     channels::Channels,
     dispatch::{
         DeliveryError,
@@ -106,7 +106,7 @@ pub(super) fn tool(name: &str) -> Option<Tool> {
     if name != "get_instructions" {
         properties.insert(
             "scope".into(),
-            json!({"type":"string","enum":["workspace", "personal"]}),
+            json!({"type":"string","enum":["organization", "workspace", "personal"]}),
         );
         required.push("scope");
     }
@@ -245,12 +245,13 @@ impl Server {
             .filter_map(|key| args.remove(key).map(|value| (key.into(), value)))
             .collect();
         let selection: Selection = parse(Value::Object(selector))?;
+        let workspace_id = selection.workspace_id;
         let action = action(name).ok_or_else(|| invalid("Unknown context tool"))?;
         let (mut tx, memory, writer) = self.memory_transaction(caller, selection, action).await?;
         // Match failures can disclose whether a literal exists in the file.
         if edit_requires_read(name) {
             caller
-                .read_workspace(&self.auth, &mut tx, memory.scope.workspace_id)
+                .read_workspace(&self.auth, &mut tx, workspace_id)
                 .await
                 .map_err(failure)?;
         }
@@ -270,6 +271,12 @@ impl Server {
     ) -> Result<(Transaction<'_, Postgres>, Memory, Writer), ErrorData> {
         let scope = caller_scope(caller, selection.workspace_id)?;
         let bearer = caller.token.expose();
+        if caller.is_agent
+            && selection.scope == MemoryScope::Organization
+            && action != WorkspaceAction::Read
+        {
+            return Err(invalid("Agents cannot modify Organization Memory"));
+        }
         if caller.is_agent && selection.scope == MemoryScope::Personal {
             let id = selection.delivery_id.ok_or_else(|| {
                 invalid("Agent Personal Memory requires an active claimed delivery_id")
@@ -285,10 +292,10 @@ impl Server {
             return Ok((
                 run.tx,
                 Memory {
-                    scope,
-                    owner: Owner::Personal(run.owner),
+                    organization_id: scope.organization_id,
+                    owner: Owner::Personal(run.agent.owner_account_id),
                 },
-                Writer::Agent(run.agent),
+                Writer::Agent(run.agent.agent_id),
             ));
         }
         let read = action == WorkspaceAction::Read;
@@ -304,20 +311,49 @@ impl Server {
                 .authorize_agent(&mut tx, bearer, scope, action)
                 .await
                 .map_err(super::write::failure)?;
-            (Owner::Workspace, Writer::Agent(agent.agent_id))
+            let owner = if selection.scope == MemoryScope::Organization {
+                Owner::Organization
+            } else {
+                Owner::Workspace(scope.workspace_id)
+            };
+            (owner, Writer::Agent(agent.agent_id))
         } else {
             let human = self
                 .auth
                 .authorize_bearer(&mut tx, bearer, BearerSurface::Mcp, scope, action)
                 .await
                 .map_err(super::write::failure)?;
+            if !read
+                && selection.scope == MemoryScope::Organization
+                && human.organization_role < OrgRole::Admin
+            {
+                return Err(super::write::failure(crate::auth::AuthError::from(
+                    crate::authority::AuthorityError::Denied,
+                )));
+            }
+            if !read
+                && selection.scope == MemoryScope::Personal
+                && human.organization_role < OrgRole::Member
+            {
+                return Err(super::write::failure(crate::auth::AuthError::from(
+                    crate::authority::AuthorityError::Denied,
+                )));
+            }
             let owner = match selection.scope {
-                MemoryScope::Workspace => Owner::Workspace,
+                MemoryScope::Organization => Owner::Organization,
+                MemoryScope::Workspace => Owner::Workspace(scope.workspace_id),
                 MemoryScope::Personal => Owner::Personal(human.account_id),
             };
             (owner, Writer::Human(human.account_id))
         };
-        Ok((tx, Memory { scope, owner }, writer))
+        Ok((
+            tx,
+            Memory {
+                organization_id: scope.organization_id,
+                owner,
+            },
+            writer,
+        ))
     }
 
     async fn get_instructions(
@@ -349,7 +385,9 @@ impl Server {
                 &mut run.tx,
                 scope,
                 targets,
-                run.access.personal_instructions.then_some(run.owner),
+                run.access
+                    .personal_instructions
+                    .then_some(run.agent.owner_account_id),
             )
             .await
             .map_err(database)?;
@@ -375,9 +413,14 @@ impl Server {
             return Err(hidden());
         };
         let mut layers = InstructionLayers {
+            organization: Some(
+                memory::organization_instructions(&mut tx, scope.organization_id)
+                    .await
+                    .map_err(database)?,
+            ),
             workspace: Some(workspace(&mut tx, scope).await?.instructions),
             personal: Some(
-                memory::personal_instructions(&mut tx, scope, human.account_id)
+                memory::personal_instructions(&mut tx, scope.organization_id, human.account_id)
                     .await
                     .map_err(database)?,
             ),
@@ -594,6 +637,7 @@ async fn view_file(
 fn memory_error(error: memory::Error) -> Result<Value, ErrorData> {
     let (code, revision) = match error {
         memory::Error::Database(error) => return Err(database(error)),
+        memory::Error::Forbidden => ("forbidden", None),
         memory::Error::NotFound => ("not_found", None),
         memory::Error::Exists => ("already_exists", None),
         memory::Error::Revision => ("revision_conflict", None),

@@ -15,7 +15,7 @@ use super::{
 };
 use crate::{
     channels::http::{Credential, MACHINE, json_request},
-    common::auth::{Browser, expect},
+    common::auth::{BROWSER, Browser, call, expect},
 };
 
 fn package(slug: &str) -> Value {
@@ -419,7 +419,12 @@ async fn machine_and_mcp_reads_distribute_only_authorized_packages_without_row_l
                 .all(|entry| entry["frontmatter"]["name"] != "theirs")
         );
         for (scope, slug) in [("workspace", "shared"), ("personal", "mine")] {
-            let prefix = format!("skill://{scope}/{}/{slug}", f.scope.workspace_id);
+            let location = if scope == "personal" {
+                f.scope.organization_id
+            } else {
+                f.scope.workspace_id
+            };
+            let prefix = format!("skill://{scope}/{location}/{slug}");
             let uri = format!("{prefix}/SKILL.md");
             let entry = entries.iter().find(|entry| entry["uri"] == uri).unwrap();
             let binary_uri = format!("{prefix}/references/kit%20%231.bin");
@@ -514,6 +519,145 @@ async fn native_skill_pagination_keeps_manifest_entries_in_uri_order() {
     assert_eq!(&fetched["result"]["skill"], last);
 }
 
+#[tokio::test]
+async fn read_skill_tool_returns_large_escaped_content_within_the_mcp_limit() {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use owlspace_types::skills::{MAX_SKILL_FILE_BYTES, MAX_SKILL_PACKAGE_BYTES};
+
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let f = fixture(url, pool).await;
+    let owner = owner(&f).await;
+    let content = "\u{1}".repeat(MAX_SKILL_FILE_BYTES);
+    let manifest = "---\nname: large\ndescription: Skill with a large file\n---\n# Large";
+    let mut files = vec![json!({"path":"SKILL.md", "content":manifest})];
+    let mut remaining = MAX_SKILL_PACKAGE_BYTES - manifest.len();
+    while remaining > 0 {
+        let len = remaining.min(MAX_SKILL_FILE_BYTES);
+        files.push(json!({
+            "path": format!("large-{}.txt", files.len()),
+            "content": STANDARD.encode(&content.as_bytes()[..len]),
+            "encoding": "base64",
+        }));
+        remaining -= len;
+    }
+    let response = call(
+        &f.app,
+        Method::POST,
+        &format!("{}/skills", root(&f, BROWSER)),
+        json!({"scope":"organization","files":files}),
+        Some(&owner),
+    )
+    .await;
+    assert_eq!(response.status(), S::CREATED);
+    let body = to_bytes(response.into_body(), 16 * 1024 * 1024)
+        .await
+        .unwrap();
+    let detail: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(detail["total_bytes"], MAX_SKILL_PACKAGE_BYTES);
+    assert_eq!(detail["files"][0]["encoding"], "utf8");
+    assert_eq!(detail["files"][1]["encoding"], "base64");
+    let token = pat(&f, &owner).await;
+    let response = tool(
+        &f,
+        &token,
+        "read_skill",
+        json!({"scope":"organization","slug":"large","path":"large-1.txt"}),
+    )
+    .await;
+    let result = success(&response);
+    assert_eq!(result["encoding"], "base64");
+    let bytes = STANDARD
+        .decode(result["content"].as_str().unwrap())
+        .unwrap();
+    assert!(bytes == content.as_bytes());
+}
+
+#[tokio::test]
+async fn list_skill_tool_pages_an_over_quota_catalog_by_count_and_bytes() {
+    const PERSONAL_PACKAGES: i32 = 570;
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let f = fixture(url, pool).await;
+    let owner = owner(&f).await;
+    for scope in ["organization", "workspace"] {
+        create(&f, &owner, scope, "package-0000").await;
+    }
+    // A migration may retain distinct packages from multiple legacy Workspaces.
+    let long_description = "🦉".repeat(1024);
+    assert!((PERSONAL_PACKAGES as usize - 50) * long_description.len() > 2 * 1024 * 1024);
+    sqlx::query("INSERT INTO skills (organization_id,id,scope,owner_account_id,slug,description,digest,total_bytes,file_count)
+        SELECT $1,gen_random_uuid(),'personal',$2,'package-' || lpad(n::text,4,'0'),
+               CASE WHEN n < 50 THEN 'Short description' ELSE $4 END,repeat('0',64),0,1
+        FROM generate_series(0,$3-1) n")
+        .bind(f.scope.organization_id).bind(f.owner).bind(PERSONAL_PACKAGES).bind(long_description)
+        .execute(&f.pool).await.unwrap();
+    let token = pat(&f, &owner).await;
+    let reply = tool(&f, &token, "list_skills", json!({"limit":1})).await;
+    let first = success(&reply);
+    assert_eq!(first["items"].as_array().unwrap().len(), 1);
+    assert_eq!(first["items"][0]["scope"], "workspace");
+    let cursor = first["next_cursor"].as_str().unwrap();
+    let reply = tool(
+        &f,
+        &token,
+        "list_skills",
+        json!({"limit":2,"cursor":cursor}),
+    )
+    .await;
+    assert_eq!(
+        slugs(&success(&reply)["items"]),
+        ["package-0000", "package-0001"]
+    );
+    let (other, _) = member(&f, "catalog-cursor@example.test").await;
+    let other_token = pat(&f, &other).await;
+    for (credential, args) in [
+        (&token, json!({"scope":"personal","cursor":cursor})),
+        (&other_token, json!({"cursor":cursor})),
+        (&token, json!({"limit":0})),
+        (&token, json!({"limit":51})),
+    ] {
+        let reply = tool(&f, credential, "list_skills", args).await;
+        assert_eq!(reply["error"]["code"], -32602, "{reply}");
+    }
+
+    let mut cursor = None;
+    let mut found = Vec::new();
+    let mut byte_limited = false;
+    for _ in 0..PERSONAL_PACKAGES {
+        let reply = tool(&f, &token, "list_skills", json!({"cursor":cursor})).await;
+        let result = success(&reply);
+        let items = result["items"].as_array().unwrap();
+        assert!(!items.is_empty() && items.len() <= 50);
+        assert!(serde_json::to_vec(items).unwrap().len() <= 128 * 1024);
+        if cursor.is_none() {
+            assert_eq!(items.len(), 50);
+        }
+        found.extend(items.iter().map(|item| {
+            (
+                item["scope"].as_str().unwrap().to_owned(),
+                item["slug"].as_str().unwrap().to_owned(),
+            )
+        }));
+        cursor = result["next_cursor"].as_str().map(str::to_owned);
+        if cursor.is_none() {
+            break;
+        }
+        byte_limited |= items.len() < 50;
+    }
+    assert!(cursor.is_none() && byte_limited);
+    let expected: Vec<_> = std::iter::once(("workspace".into(), "package-0000".into()))
+        .chain((0..PERSONAL_PACKAGES).map(|n| ("personal".into(), format!("package-{n:04}"))))
+        .chain(std::iter::once((
+            "organization".into(),
+            "package-0000".into(),
+        )))
+        .collect();
+    assert_eq!(found, expected);
+}
+
 pub(super) async fn seed_claim_catalog(f: &Fixture, actor: &Browser) {
     create(f, actor, "workspace", "shared").await;
     create(f, actor, "personal", "mine").await;
@@ -546,6 +690,7 @@ pub(super) async fn assert_claim_visibility(
     }
     let list = tool(f, token, "list_skills", json!({"delivery_id":id})).await;
     assert_eq!(slugs(&success(&list)["items"]), expected);
+    assert!(success(&list)["next_cursor"].is_null());
     for (name, args) in [
         ("list_skills", json!({"scope":"personal","delivery_id":id})),
         (
@@ -570,7 +715,130 @@ pub(super) async fn assert_claim_visibility(
 
 pub(super) async fn expand_claim_catalog(f: &Fixture) {
     sqlx::query("INSERT INTO skills (organization_id,workspace_id,id,scope,owner_account_id,slug,description,digest,total_bytes,file_count)
-        SELECT organization_id,workspace_id,gen_random_uuid(),scope,owner_account_id,'extra-' || n,description,digest,total_bytes,file_count
-        FROM skills CROSS JOIN generate_series(1,59) n WHERE (organization_id,workspace_id)=($1,$2)")
-        .bind(f.scope.organization_id).bind(f.scope.workspace_id).execute(&f.pool).await.unwrap();
+        SELECT organization_id,workspace_id,gen_random_uuid(),scope,owner_account_id,scope || '-extra-' || n,description,digest,total_bytes,file_count
+        FROM skills CROSS JOIN generate_series(1,59) n WHERE organization_id=$1
+        AND ((scope='workspace' AND workspace_id=$2) OR (scope='personal' AND owner_account_id=$3))")
+        .bind(f.scope.organization_id).bind(f.scope.workspace_id).bind(f.owner).execute(&f.pool).await.unwrap();
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)] // One fixture exercises CRUD, Machine reads, and SEP-2640.
+async fn organization_skill_and_personal_skill_are_visible_across_workspaces_with_distinct_authority()
+ {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let f = fixture(url, pool).await;
+    let owner = owner(&f).await;
+    let (member, _) = member(&f, "tier-skill-writer@example.test").await;
+    let org = format!(
+        "{}/organizations/{}",
+        crate::common::auth::BROWSER,
+        f.scope.organization_id
+    );
+    let second = Uuid::new_v4();
+    sqlx::query("INSERT INTO workspaces (organization_id,id,name) VALUES ($1,$2,'Second')")
+        .bind(f.scope.organization_id)
+        .bind(second)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    let attempts = json!({"scope":"organization","files":package("same")});
+    expect(
+        call(
+            &f.app,
+            Method::POST,
+            &format!("{org}/skills"),
+            attempts.clone(),
+            Some(&member),
+        )
+        .await,
+        S::FORBIDDEN,
+    )
+    .await;
+    let shared = expect(
+        call(
+            &f.app,
+            Method::POST,
+            &format!("{org}/skills"),
+            attempts,
+            Some(&owner),
+        )
+        .await,
+        S::CREATED,
+    )
+    .await;
+    let duplicate = browser(
+        &f,
+        &owner,
+        Method::POST,
+        "/skills",
+        json!({"scope":"organization","files":package("same")}),
+        S::CONFLICT,
+    )
+    .await;
+    assert_eq!(duplicate["code"], "skill_slug_exists");
+    let shared_id = shared["id"].as_str().unwrap();
+    let private = create(&f, &member, "personal", "same").await;
+    create(&f, &member, "workspace", "same").await;
+    let list = expect(
+        call(
+            &f.app,
+            Method::GET,
+            &format!("{org}/workspaces/{second}/skills"),
+            Value::Null,
+            Some(&member),
+        )
+        .await,
+        S::OK,
+    )
+    .await;
+    assert_eq!(list["items"].as_array().unwrap().len(), 2);
+    assert!(
+        list["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["id"] == private["id"])
+    );
+    let path = format!("{org}/skills/{shared_id}");
+    let update = json!({"files":package("same"),"expected_revision":1});
+    expect(
+        call(&f.app, Method::PUT, &path, update.clone(), Some(&member)).await,
+        S::FORBIDDEN,
+    )
+    .await;
+    let updated = expect(
+        call(&f.app, Method::PUT, &path, update, Some(&owner)).await,
+        S::OK,
+    )
+    .await;
+    assert_eq!(updated["revision"], 2);
+    let agent = f.agent(DeliveryPurpose::Attention).await;
+    let listed = machine(&f, &agent.credential, "?scope=organization", S::OK).await;
+    assert_eq!(listed["items"][0]["id"], shared["id"]);
+    let uri = format!(
+        "skill://organization/{}/same/SKILL.md",
+        f.scope.organization_id
+    );
+    let list = native(&f, &agent.credential, "skills/list", json!({})).await;
+    assert!(
+        list["result"]["skills"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|skill| skill["uri"] == uri)
+    );
+    let skill = native(&f, &agent.credential, "skills/get", json!({"uri":uri})).await;
+    assert_eq!(skill["result"]["skill"]["uri"], uri);
+    expect(
+        call(&f.app, Method::DELETE, &path, Value::Null, Some(&member)).await,
+        S::FORBIDDEN,
+    )
+    .await;
+    expect(
+        call(&f.app, Method::DELETE, &path, Value::Null, Some(&owner)).await,
+        S::NO_CONTENT,
+    )
+    .await;
 }

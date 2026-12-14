@@ -15,12 +15,14 @@ use zip::{CompressionMethod, DateTime, ZipWriter, write::SimpleFileOptions};
 
 use crate::{
     auth::{AuthService, Result},
-    authority::WorkspaceScope,
+    dispatch::DeliveryError,
+    skills::Skills,
 };
 
 use super::{DecryptedCloudConnection, runtime_store::Run};
 
 pub(super) const OPENAI_SKILL_LIMIT: i64 = 20;
+const MAX_COLD_PACKAGE_BYTES: i64 = 16 * 1024 * 1024;
 
 /// Native attachments prepared before the context or turn write-ahead marker.
 #[derive(Default)]
@@ -49,6 +51,7 @@ pub(super) struct CloudSkillPackage {
     pub scope: String,
     pub slug: String,
     pub digest: String,
+    total_bytes: i32,
     pub files: Vec<SkillFile>,
 }
 
@@ -80,92 +83,63 @@ impl SkillMappings {
     }
 }
 
-#[derive(sqlx::FromRow)]
-struct PackageRow {
-    id: Uuid,
-    scope: String,
-    slug: String,
-    digest: String,
-    path: String,
-    sha256: String,
-}
-
 pub(super) async fn load(
     auth: &AuthService,
     conn: &DecryptedCloudConnection,
     run: &Run,
     claim_generation: Uuid,
     personal_session: bool,
-) -> Result<SkillSnapshot> {
+) -> std::result::Result<SkillSnapshot, DeliveryError> {
     let scope = run.target().workspace;
     let mut tx = auth.begin_read().await?;
-    let owner = if personal_session {
-        crate::dispatch::context::cloud_skill_owner(
-            &mut tx,
-            scope,
-            run.delivery_id,
-            claim_generation,
-        )
-        .await?
-    } else {
-        None
-    };
+    let owner = crate::dispatch::context::cloud_skill_owner(
+        auth,
+        &mut tx,
+        scope,
+        run.delivery_id,
+        claim_generation,
+        personal_session,
+    )
+    .await?;
     let package_limit = if conn.provider_kind == CloudProviderKind::OpenaiAgents {
         OPENAI_SKILL_LIMIT
     } else {
         i64::MAX
     };
-    let rows: Vec<PackageRow> = sqlx::query_as(
-        r#"WITH eligible AS (
-            SELECT id, scope, slug, digest FROM skills
-            WHERE (organization_id, workspace_id) = ($1, $2) AND scope = 'workspace'
-            UNION ALL
-            SELECT id, scope, slug, digest FROM skills
-            WHERE (organization_id, workspace_id, owner_account_id) = ($1, $2, $3) AND scope = 'personal'
-        ), selected AS (
-            SELECT * FROM eligible ORDER BY scope COLLATE "C", slug COLLATE "C" LIMIT $4
-        )
-        SELECT s.id, s.scope, s.slug, s.digest, f.path, f.sha256
-        FROM selected s JOIN skill_files f
-          ON (f.organization_id, f.workspace_id, f.skill_id) = ($1, $2, s.id)
-        ORDER BY s.scope COLLATE "C", s.slug COLLATE "C", f.path COLLATE "C""#,
+    let selected = Skills::workspace(scope, owner)
+        .effective(&mut tx, package_limit)
+        .await?;
+    let ids: Vec<_> = selected.iter().map(|skill| skill.id).collect();
+    let rows: Vec<(Uuid, String, String)> = sqlx::query_as(
+        "SELECT skill_id, path, sha256 FROM skill_files
+         WHERE organization_id = $1 AND skill_id = ANY($2) ORDER BY path COLLATE \"C\"",
     )
     .bind(scope.organization_id)
-    .bind(scope.workspace_id)
-    .bind(owner)
-    .bind(package_limit)
+    .bind(&ids)
     .fetch_all(&mut *tx)
     .await?;
-    let mut packages: Vec<CloudSkillPackage> = Vec::new();
-    for row in rows {
-        if packages.last().is_none_or(|p| p.id != row.id) {
-            packages.push(CloudSkillPackage {
-                id: row.id,
-                scope: row.scope,
-                slug: row.slug,
-                digest: row.digest,
-                files: Vec::new(),
-            });
-        }
-        packages
-            .last_mut()
-            .expect("package exists")
-            .files
-            .push(SkillFile {
-                path: row.path,
-                sha256: row.sha256,
-            });
+    let mut files = HashMap::<_, Vec<_>>::new();
+    for (id, path, sha256) in rows {
+        files
+            .entry(id)
+            .or_default()
+            .push(SkillFile { path, sha256 });
     }
+    let mut packages: Vec<_> = selected
+        .into_iter()
+        .map(|skill| CloudSkillPackage {
+            id: skill.id,
+            scope: skill.scope.as_str().into(),
+            slug: skill.slug,
+            digest: skill.digest,
+            total_bytes: skill.total_bytes,
+            files: files.remove(&skill.id).expect("each Skill has a manifest"),
+        })
+        .collect();
     let per_file = conn.provider_kind == CloudProviderKind::AnthropicManaged;
-    if per_file {
-        let mut remaining = super::anthropic::skill_file_budget(&run.binding_json);
-        packages.retain(|package| {
-            if package.files.len() > remaining {
-                return false;
-            }
-            remaining -= package.files.len();
-            true
-        });
+    let file_budget = per_file.then(|| super::anthropic::skill_file_budget(&run.binding_json));
+    if let Some(budget) = file_budget {
+        packages.retain(|package| package.files.len() <= budget);
     }
     let digests = if per_file {
         packages
@@ -179,7 +153,15 @@ pub(super) async fn load(
             .collect()
     };
     let mappings = load_mappings(&mut tx, conn, &digests.into_iter().collect::<Vec<_>>()).await?;
-    let content = load_missing_content(&mut tx, scope, &packages, &mappings, per_file).await?;
+    fit_packages(&mut packages, &mappings, file_budget);
+    let content = load_missing_content(
+        &mut tx,
+        scope.organization_id,
+        &packages,
+        &mappings,
+        per_file,
+    )
+    .await?;
     tx.commit().await?;
     Ok(SkillSnapshot {
         packages,
@@ -188,9 +170,40 @@ pub(super) async fn load(
     })
 }
 
+fn fit_packages(
+    packages: &mut Vec<CloudSkillPackage>,
+    mappings: &SkillMappings,
+    file_budget: Option<usize>,
+) {
+    let mut files_left = file_budget.unwrap_or(usize::MAX);
+    let mut bytes_left = MAX_COLD_PACKAGE_BYTES;
+    packages.retain(|package| {
+        let cached = if file_budget.is_some() {
+            package
+                .files
+                .iter()
+                .all(|file| mappings.get(&file.sha256).is_some())
+        } else {
+            mappings.get(&package.digest).is_some()
+        };
+        // Charge the whole package for a cold read, even if some files can be reused.
+        let bytes = if cached {
+            0
+        } else {
+            i64::from(package.total_bytes)
+        };
+        if package.files.len() > files_left || bytes > bytes_left {
+            return false;
+        }
+        files_left -= package.files.len();
+        bytes_left -= bytes;
+        true
+    });
+}
+
 async fn load_missing_content(
     tx: &mut Transaction<'_, Postgres>,
-    scope: WorkspaceScope,
+    organization_id: Uuid,
     packages: &[CloudSkillPackage],
     mappings: &SkillMappings,
     per_file: bool,
@@ -213,12 +226,11 @@ async fn load_missing_content(
         return Ok(HashMap::new());
     }
     let rows: Vec<(String, Vec<u8>)> = sqlx::query_as(
-        "SELECT f.sha256, f.content FROM unnest($3::uuid[], $4::text[]) AS missing(skill_id, path)
+        "SELECT f.sha256, f.content FROM unnest($2::uuid[], $3::text[]) AS missing(skill_id, path)
          JOIN skill_files f
-           ON (f.organization_id,f.workspace_id,f.skill_id,f.path) = ($1,$2,missing.skill_id,missing.path)",
+           ON (f.organization_id,f.skill_id,f.path) = ($1,missing.skill_id,missing.path)",
     )
-    .bind(scope.organization_id)
-    .bind(scope.workspace_id)
+    .bind(organization_id)
     .bind(&ids)
     .bind(&paths)
     .fetch_all(&mut **tx)
@@ -343,4 +355,41 @@ pub(super) async fn decode_upload<T: serde::de::DeserializeOwned>(
         body.extend_from_slice(&chunk);
     }
     serde_json::from_slice(&body).map_err(|_| Unavailable)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use owlspace_types::skills::MAX_SKILL_PACKAGE_BYTES;
+
+    #[test]
+    fn cold_budget_skips_whole_packages_without_displacing_cached_ones() {
+        let mut packages: Vec<_> = (0..6)
+            .map(|n| CloudSkillPackage {
+                id: Uuid::from_u128(n),
+                scope: "organization".into(),
+                slug: n.to_string(),
+                digest: n.to_string(),
+                total_bytes: i32::try_from(MAX_SKILL_PACKAGE_BYTES).unwrap(),
+                files: vec![],
+            })
+            .collect();
+        let mut mappings = SkillMappings::default();
+        mappings.record(
+            "5".into(),
+            Mapping {
+                id: "cached".into(),
+                version: "1".into(),
+                name: "cached".into(),
+            },
+        );
+        fit_packages(&mut packages, &mappings, None);
+        assert_eq!(
+            packages
+                .iter()
+                .map(|package| package.slug.as_str())
+                .collect::<Vec<_>>(),
+            ["0", "1", "2", "3", "5"]
+        );
+    }
 }

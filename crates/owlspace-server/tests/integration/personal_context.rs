@@ -83,7 +83,9 @@ async fn rpc(app: &Router, token: &str, method: &str, params: Value) -> Value {
         .await
         .unwrap();
     let status = response.status();
-    let raw = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
+    let raw = to_bytes(response.into_body(), 2 * 1024 * 1024)
+        .await
+        .unwrap();
     assert_eq!(status, S::OK, "{}", String::from_utf8_lossy(&raw));
     serde_json::from_slice(&raw).unwrap()
 }
@@ -131,6 +133,15 @@ async fn instructions_are_private_to_the_human_account_on_browser_and_mcp() {
         browser(&f, &writer, Method::GET, mine, Value::Null, S::OK).await,
         text("")
     );
+    browser(
+        &f,
+        &writer,
+        Method::PUT,
+        mine,
+        json!({"instructions":"x".repeat(32_000)}),
+        S::NO_CONTENT,
+    )
+    .await;
     for (actor, path, body) in [
         (&admin, mine, text("admin only")),
         (&writer, mine, text("writer only")),
@@ -181,7 +192,7 @@ async fn instructions_are_private_to_the_human_account_on_browser_and_mcp() {
         browser(&f, &writer, Method::GET, mine, Value::Null, S::OK).await,
         text("writer only")
     );
-    let audited: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM audit_events WHERE operation='workspace.personal_instructions.set' AND target_id=$1)")
+    let audited: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM audit_events WHERE operation='organization.personal_instructions.set' AND target_id=$1)")
         .bind(id).fetch_one(&f.pool).await.unwrap();
     assert!(audited);
     let token = pat(&f, &admin).await;
@@ -194,7 +205,7 @@ async fn instructions_are_private_to_the_human_account_on_browser_and_mcp() {
     let layers = tool(&f, &token, "get_instructions", json!({})).await;
     assert_eq!(
         success(&layers),
-        &json!({"workspace":"team rules","personal":"admin only"})
+        &json!({"organization":"","workspace":"team rules","personal":"admin only"})
     );
     let target = f.agent(DeliveryPurpose::Attention).await;
     let personal = rpc(&f.app, &target.credential, "resources/read", args).await;
@@ -1073,12 +1084,26 @@ async fn memory_quota_admission_serializes_competing_creates() {
     sqlx::query("INSERT INTO memory_files (organization_id, workspace_id, id, scope, path, content, byte_len)
         SELECT $1,$2,gen_random_uuid(),'workspace','seed/' || n,'',0 FROM generate_series(1,499) n")
         .bind(f.scope.organization_id).bind(f.scope.workspace_id).execute(&f.pool).await.unwrap();
-    sqlx::query("INSERT INTO memory_files (organization_id, workspace_id, id, scope, owner_account_id, path, content, byte_len)
-        SELECT $1,$2,gen_random_uuid(),'personal',$3,'seed/' || n,repeat('x',len),len
+    sqlx::query("INSERT INTO memory_files (organization_id, id, scope, owner_account_id, path, content, byte_len)
+        SELECT $1,gen_random_uuid(),'personal',$2,'seed/' || n,repeat('x',len),len
         FROM generate_series(1,32) n CROSS JOIN LATERAL (SELECT 262144 - CASE WHEN n=32 THEN 1 ELSE 0 END AS len) bytes")
-        .bind(f.scope.organization_id).bind(f.scope.workspace_id).bind(f.owner).execute(&f.pool).await.unwrap();
-    for (scope, left, right) in [("workspace", &owner, &writer), ("personal", &owner, &owner)] {
+        .bind(f.scope.organization_id).bind(f.owner).execute(&f.pool).await.unwrap();
+    let second = Uuid::new_v4();
+    sqlx::query("INSERT INTO workspaces (organization_id,id,name) VALUES ($1,$2,'Second')")
+        .bind(f.scope.organization_id)
+        .bind(second)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    for (scope, left, right, right_workspace) in [
+        ("workspace", &owner, &writer, f.scope.workspace_id),
+        ("personal", &owner, &owner, second),
+    ] {
         let path = format!("{}/memories/{scope}/file", root(&f, BROWSER));
+        let other_path = format!(
+            "{BROWSER}/organizations/{}/workspaces/{right_workspace}/memories/{scope}/file",
+            f.scope.organization_id
+        );
         let (first, second) = tokio::join!(
             call(
                 &f.app,
@@ -1090,7 +1115,7 @@ async fn memory_quota_admission_serializes_competing_creates() {
             call(
                 &f.app,
                 Method::PUT,
-                &path,
+                &other_path,
                 json!({"path":"b.md","content":"b"}),
                 Some(right)
             ),
@@ -1103,4 +1128,226 @@ async fn memory_quota_admission_serializes_competing_creates() {
         expect(good, S::OK).await;
         assert_eq!(expect(refused, S::CONFLICT).await["code"], "memory_full");
     }
+}
+
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one fixture verifies cross-Workspace aliases and non-leakage"
+)]
+async fn organization_context_and_personal_aliases_share_only_their_authorized_namespace() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let f = fixture(url, pool).await;
+    let admin = owner(&f).await;
+    let (writer, _) = member(&f, "tier-writer@example.test").await;
+    let org = format!("{BROWSER}/organizations/{}", f.scope.organization_id);
+    let second = Uuid::new_v4();
+    sqlx::query("INSERT INTO workspaces (organization_id,id,name) VALUES ($1,$2,'Second')")
+        .bind(f.scope.organization_id)
+        .bind(second)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    let org_instructions = format!("{org}/instructions");
+    let text = |instructions| json!({"instructions":instructions});
+    expect(
+        call(
+            &f.app,
+            Method::PUT,
+            &org_instructions,
+            text("Org rules"),
+            Some(&admin),
+        )
+        .await,
+        S::NO_CONTENT,
+    )
+    .await;
+    expect(
+        call(
+            &f.app,
+            Method::PUT,
+            &org_instructions,
+            text("no"),
+            Some(&writer),
+        )
+        .await,
+        S::FORBIDDEN,
+    )
+    .await;
+    let instructions = expect(
+        call(
+            &f.app,
+            Method::GET,
+            &org_instructions,
+            Value::Null,
+            Some(&writer),
+        )
+        .await,
+        S::OK,
+    )
+    .await;
+    assert_eq!(instructions, text("Org rules"));
+    browser(
+        &f,
+        &writer,
+        Method::PUT,
+        "/instructions/personal",
+        text("My rules"),
+        S::NO_CONTENT,
+    )
+    .await;
+    for path in [
+        format!("{org}/personal/instructions"),
+        format!("{org}/workspaces/{second}/instructions/personal"),
+    ] {
+        let got = expect(
+            call(&f.app, Method::GET, &path, Value::Null, Some(&writer)).await,
+            S::OK,
+        )
+        .await;
+        assert_eq!(got, text("My rules"));
+        let other = expect(
+            call(&f.app, Method::GET, &path, Value::Null, Some(&admin)).await,
+            S::OK,
+        )
+        .await;
+        assert_eq!(other, text(""));
+    }
+    browser(
+        &f,
+        &writer,
+        Method::PUT,
+        "/memories/personal/file",
+        json!({"path":"a.md","content":"mine"}),
+        S::OK,
+    )
+    .await;
+    for path in [
+        format!("{org}/memories/personal/file?path=a.md"),
+        format!("{org}/workspaces/{second}/memories/personal/file?path=a.md"),
+    ] {
+        let got = expect(
+            call(&f.app, Method::GET, &path, Value::Null, Some(&writer)).await,
+            S::OK,
+        )
+        .await;
+        assert_eq!(got["content"], "mine");
+        expect(
+            call(&f.app, Method::GET, &path, Value::Null, Some(&admin)).await,
+            S::NOT_FOUND,
+        )
+        .await;
+    }
+    let org_memory = format!("{org}/memories/organization/file");
+    let file = json!({"path":"MEMORY.md","content":"Org facts"});
+    expect(
+        call(&f.app, Method::PUT, &org_memory, file.clone(), Some(&admin)).await,
+        S::OK,
+    )
+    .await;
+    expect(
+        call(&f.app, Method::PUT, &org_memory, file, Some(&writer)).await,
+        S::FORBIDDEN,
+    )
+    .await;
+    let got = browser(
+        &f,
+        &writer,
+        Method::GET,
+        "/memories/organization/file?path=MEMORY.md",
+        Value::Null,
+        S::OK,
+    )
+    .await;
+    assert_eq!(got["content"], "Org facts");
+    let token = pat(&f, &writer).await;
+    let layers = tool(&f, &token, "get_instructions", json!({})).await;
+    assert_eq!(success(&layers)["organization"], "Org rules");
+    assert_eq!(success(&layers)["personal"], "My rules");
+    let resource = rpc(&f.app, &token, "resources/read", json!({"uri":format!("owlspace://organization/{}/personal/instructions", f.scope.organization_id)})).await;
+    assert_eq!(resource["result"]["contents"][0]["text"], "My rules");
+    let denied = tool(
+        &f,
+        &token,
+        "memory_file_append",
+        json!({"scope":"organization","path":"MEMORY.md","content":"no"}),
+    )
+    .await;
+    assert!(denied["error"].is_object(), "{denied}");
+    let token = pat(&f, &admin).await;
+    let appended = tool(
+        &f,
+        &token,
+        "memory_file_append",
+        json!({"scope":"organization","path":"MEMORY.md","content":"Admin"}),
+    )
+    .await;
+    assert_eq!(success(&appended)["revision"], 2);
+}
+
+#[tokio::test]
+async fn agents_can_read_organization_memory_but_cannot_modify_it_through_any_tool() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let f = fixture(url, pool).await;
+    let admin = owner(&f).await;
+    browser(
+        &f,
+        &admin,
+        Method::PUT,
+        "/memories/organization/file",
+        json!({"path":"MEMORY.md","content":"Org facts"}),
+        S::OK,
+    )
+    .await;
+    let agent = f.agent(DeliveryPurpose::Attention).await;
+    let token = &agent.credential;
+    let listing = tool(
+        &f,
+        token,
+        "memory_file_view",
+        json!({"scope":"organization","path":"MEMORY.md"}),
+    )
+    .await;
+    assert_eq!(success(&listing)["content"], "Org facts");
+    for (tool_name, mut args) in [
+        (
+            "memory_file_create",
+            json!({"path":"new.md","content":"no"}),
+        ),
+        (
+            "memory_file_edit",
+            json!({"path":"MEMORY.md","old_string":"Org","new_string":"bad"}),
+        ),
+        (
+            "memory_file_append",
+            json!({"path":"MEMORY.md","content":"no"}),
+        ),
+        (
+            "memory_file_move",
+            json!({"from_path":"MEMORY.md","to_path":"new.md"}),
+        ),
+        ("memory_file_delete", json!({"path":"MEMORY.md"})),
+    ] {
+        args["scope"] = json!("organization");
+        let denied = tool(&f, token, tool_name, args).await;
+        assert!(
+            denied["error"].is_object() && denied["result"].is_null(),
+            "{denied}"
+        );
+    }
+    let got = browser(
+        &f,
+        &admin,
+        Method::GET,
+        "/memories/organization/file?path=MEMORY.md",
+        Value::Null,
+        S::OK,
+    )
+    .await;
+    assert_eq!(got["content"], "Org facts");
+    assert_eq!(got["revision"], 1);
 }

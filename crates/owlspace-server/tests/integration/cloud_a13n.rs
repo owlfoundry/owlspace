@@ -1353,7 +1353,7 @@ async fn cloud_a13n_native_workspace_skills_merge_once_and_personal_only_uses_sc
     let (machine, agent, credential) = configure_with_credential(&f, &owner, &mock).await;
     put_binding(&f, &owner, agent, binding(), Status::OK).await;
     for (scope, slug) in [
-        ("workspace", "shared"),
+        ("organization", "shared"),
         ("workspace", "collision"),
         ("personal", "mine"),
     ] {

@@ -293,6 +293,7 @@ pub(in crate::daemon) fn helper(args: Vec<OsString>) -> io::Result<()> {
     // The parent launched this process suspended, assigned it to the Job, and
     // resumed it before ConPTY calls CreateProcessW. Descendants inherit the Job.
     let skills = MaterializedSkills {
+        organization_dir: std::env::var_os(super::native::ORGANIZATION_SKILLS_ENV).map(Into::into),
         workspace_dir: std::env::var_os(super::native::WORKSPACE_SKILLS_ENV).map(Into::into),
         personal_dir: std::env::var_os(super::native::PERSONAL_SKILLS_ENV).map(Into::into),
         ..MaterializedSkills::default()

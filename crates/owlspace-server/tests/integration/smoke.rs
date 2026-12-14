@@ -35,6 +35,7 @@ use uuid::Uuid;
 use common::postgres_empty;
 
 const PRODUCTION_LIMITS_MIGRATION_VERSION: i64 = 20_261_214_000_005;
+const THREE_TIER_MIGRATION_VERSION: i64 = 20_261_214_000_006;
 
 fn inline(url: &str) -> SecretSource {
     SecretSource::Inline(SecretValue::new(url.to_owned()))
@@ -251,9 +252,16 @@ async fn personal_context_migration_upgrades_the_pre_context_history() {
     migrations::apply(&inline(&url)).await.unwrap();
     assert_baseline(&admin).await;
     let tables: Vec<String> = sqlx::query_scalar("SELECT table_name FROM information_schema.tables
-        WHERE table_schema = 'public' AND table_name IN ('memory_files', 'workspace_personal_instructions') ORDER BY table_name")
+        WHERE table_schema = 'public' AND table_name IN ('memory_files', 'personal_instructions', 'organization_instructions') ORDER BY table_name")
         .fetch_all(&admin).await.unwrap();
-    assert_eq!(tables, ["memory_files", "workspace_personal_instructions"]);
+    assert_eq!(
+        tables,
+        [
+            "memory_files",
+            "organization_instructions",
+            "personal_instructions"
+        ]
+    );
 }
 
 #[tokio::test]
@@ -286,6 +294,120 @@ async fn cloud_scope_and_connect_code_migration_upgrades_the_prior_history() {
         FROM information_schema.columns WHERE table_schema='public' AND table_name='cloud_service_connections'
         AND column_name='workspace_scope'").fetch_one(&admin).await.unwrap();
     assert_eq!(added, ("'selected_workspaces'::text".to_string(), true));
+}
+
+#[tokio::test]
+async fn three_tier_migration_keeps_the_latest_personal_context_and_its_files() {
+    const PREVIOUS: i64 = PRODUCTION_LIMITS_MIGRATION_VERSION;
+    const VERSION: i64 = THREE_TIER_MIGRATION_VERSION;
+    let Some((_db, url, admin)) = postgres_empty().await else {
+        return;
+    };
+    let previous = Migrator::with_migrations(
+        CORE_MIGRATOR
+            .iter()
+            .take_while(|migration| migration.version <= PREVIOUS)
+            .cloned()
+            .collect::<Vec<_>>(),
+    );
+    previous.run(&admin).await.unwrap();
+    let applied: i64 = sqlx::query_scalar("SELECT max(version) FROM _sqlx_migrations")
+        .fetch_one(&admin)
+        .await
+        .unwrap();
+    assert_eq!(applied, PREVIOUS);
+    let [org, first, second, account] = std::array::from_fn(|_| uuid::Uuid::new_v4());
+    let mut tx = admin.begin().await.unwrap();
+    sqlx::query("INSERT INTO organizations (id, kind, name, default_workspace_id) VALUES ($1,'team','Org',$2)")
+        .bind(org).bind(first).execute(&mut *tx).await.unwrap();
+    sqlx::query(
+        "INSERT INTO workspaces (organization_id,id,name) VALUES ($1,$2,'First'),($1,$3,'Second')",
+    )
+    .bind(org)
+    .bind(first)
+    .bind(second)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO accounts (id,display_name) VALUES ($1,'Member')")
+        .bind(account)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    for (workspace, text, age) in [(first, "old", 2_i32), (second, "new", 1)] {
+        sqlx::query("INSERT INTO workspace_personal_instructions (organization_id,workspace_id,account_id,instructions,updated_at)
+            VALUES ($1,$2,$3,$4,now()-make_interval(days => $5))")
+            .bind(org).bind(workspace).bind(account).bind(text).bind(age).execute(&mut *tx).await.unwrap();
+        sqlx::query("INSERT INTO memory_files (organization_id,workspace_id,id,scope,owner_account_id,path,content,byte_len,updated_at,revision)
+            VALUES ($1,$2,gen_random_uuid(),'personal',$3,'MEMORY.md',$4,3,now()-make_interval(days => $5),CASE WHEN $5 = 2 THEN 7 ELSE 1 END)")
+            .bind(org).bind(workspace).bind(account).bind(text).bind(age).execute(&mut *tx).await.unwrap();
+        let id: uuid::Uuid = sqlx::query_scalar("INSERT INTO skills (organization_id,workspace_id,id,scope,owner_account_id,slug,description,digest,total_bytes,file_count,updated_at)
+            VALUES ($1,$2,gen_random_uuid(),'personal',$3,'notes',$4,repeat('0',64),3,1,now()-make_interval(days => $5)) RETURNING id")
+            .bind(org).bind(workspace).bind(account).bind(text).bind(age).fetch_one(&mut *tx).await.unwrap();
+        sqlx::query("INSERT INTO skill_files (organization_id,workspace_id,skill_id,path,content,byte_len,sha256)
+            VALUES ($1,$2,$3,'SKILL.md',$4,3,repeat('0',64))")
+            .bind(org).bind(workspace).bind(id).bind(text.as_bytes()).execute(&mut *tx).await.unwrap();
+    }
+    tx.commit().await.unwrap();
+    assert!(matches!(
+        migrations::verify(&admin).await,
+        Err(MigrationError::MissingVersion(VERSION))
+    ));
+    migrations::apply(&inline(&url)).await.unwrap();
+    assert_baseline(&admin).await;
+    let instructions: Vec<String> = sqlx::query_scalar(
+        "SELECT instructions FROM personal_instructions WHERE organization_id=$1 AND account_id=$2",
+    )
+    .bind(org)
+    .bind(account)
+    .fetch_all(&admin)
+    .await
+    .unwrap();
+    assert_eq!(instructions, ["new"]);
+    let memory: Vec<(String, Option<uuid::Uuid>, i64)> = sqlx::query_as("SELECT content,workspace_id,revision FROM memory_files WHERE organization_id=$1 AND owner_account_id=$2")
+        .bind(org).bind(account).fetch_all(&admin).await.unwrap();
+    assert_eq!(memory, [("new".into(), None, 8)]);
+    let skills: Vec<(String, Option<uuid::Uuid>, Vec<u8>)> = sqlx::query_as("SELECT description,workspace_id,content FROM skills s JOIN skill_files f
+        ON (f.organization_id,f.skill_id)=(s.organization_id,s.id) WHERE s.organization_id=$1 AND owner_account_id=$2")
+        .bind(org).bind(account).fetch_all(&admin).await.unwrap();
+    assert_eq!(skills, [("new".into(), None, b"new".to_vec())]);
+    let old_table: bool =
+        sqlx::query_scalar("SELECT to_regclass('workspace_personal_instructions') IS NOT NULL")
+            .fetch_one(&admin)
+            .await
+            .unwrap();
+    assert!(!old_table);
+    assert_context_requires_organization(&admin, account).await;
+}
+
+async fn assert_context_requires_organization(admin: &PgPool, account: uuid::Uuid) {
+    // The nullable Workspace foreign key cannot enforce Organization existence.
+    let missing_org = uuid::Uuid::new_v4();
+    for (scope, owner) in [("organization", None), ("personal", Some(account))] {
+        for (query, constraint) in [
+            (
+                "INSERT INTO memory_files (organization_id,id,scope,owner_account_id,path,content,byte_len)
+                 VALUES ($1,gen_random_uuid(),$2,$3,'orphan.md','',0)",
+                "memory_files_organization_id_fkey",
+            ),
+            (
+                "INSERT INTO skills (organization_id,id,scope,owner_account_id,slug,description,digest,total_bytes,file_count)
+                 VALUES ($1,gen_random_uuid(),$2,$3,'orphan','Orphan',repeat('0',64),0,1)",
+                "skills_organization_id_fkey",
+            ),
+        ] {
+            let err = sqlx::query(query)
+                .bind(missing_org)
+                .bind(scope)
+                .bind(owner)
+                .execute(admin)
+                .await
+                .unwrap_err();
+            let err = err.as_database_error().expect("foreign key rejection");
+            assert!(err.is_foreign_key_violation(), "{err}");
+            assert_eq!(err.constraint(), Some(constraint));
+        }
+    }
 }
 
 #[tokio::test]
@@ -445,7 +567,7 @@ async fn assert_baseline(pool: &PgPool) {
             .fetch_all(pool)
             .await
             .unwrap();
-    assert_eq!(versions.pop(), Some(PRODUCTION_LIMITS_MIGRATION_VERSION));
+    assert_eq!(versions.pop(), Some(THREE_TIER_MIGRATION_VERSION));
     assert_eq!(
         versions,
         [
@@ -462,6 +584,7 @@ async fn assert_baseline(pool: &PgPool) {
             20_261_214_000_002,
             20_261_214_000_003,
             20_261_214_000_004,
+            20_261_214_000_005,
         ]
     );
     migrations::verify(pool).await.unwrap();

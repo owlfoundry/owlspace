@@ -120,6 +120,14 @@ pub(super) fn tool(name: &str) -> Option<Tool> {
 const TEMPLATES: &[(&str, &str)] = &[
     ("owlspace://workspace/{workspace_id}", "Workspace summary"),
     (
+        "owlspace://organization/{organization_id}/instructions",
+        "Organization instructions",
+    ),
+    (
+        "owlspace://organization/{organization_id}/personal/instructions",
+        "Personal instructions",
+    ),
+    (
         "owlspace://workspace/{workspace_id}/instructions",
         "Workspace instructions",
     ),
@@ -171,7 +179,7 @@ fn invalid(message: &'static str) -> ErrorData {
 pub(super) fn hidden() -> ErrorData {
     ErrorData::resource_not_found("Resource not found", None)
 }
-fn internal() -> ErrorData {
+pub(super) fn internal() -> ErrorData {
     ErrorData::internal_error("OwlSpace read failed", None)
 }
 pub(super) fn failure(error: impl axum::response::IntoResponse) -> ErrorData {
@@ -192,7 +200,7 @@ fn arguments<T: DeserializeOwned>(request: &CallToolRequestParams) -> Result<T, 
     serde_json::from_value(Value::Object(request.arguments.clone().unwrap_or_default()))
         .map_err(|_| invalid("Invalid tool arguments"))
 }
-fn limit(limit: Option<i64>) -> Result<i64, ErrorData> {
+pub(super) fn limit(limit: Option<i64>) -> Result<i64, ErrorData> {
     let limit = limit.unwrap_or(LIMIT);
     (1..=LIMIT)
         .contains(&limit)
@@ -863,6 +871,34 @@ impl Server {
         )
     }
 
+    async fn organization_instruction_resource(
+        &self,
+        caller: &McpCaller,
+        uri: &str,
+        rest: &str,
+    ) -> Result<ReadResourceResult, ErrorData> {
+        let (id, path) = rest.split_once('/').ok_or_else(hidden)?;
+        let org = identifier(id)?;
+        if org != caller.organization_id {
+            return Err(hidden());
+        }
+        let mut tx = self.auth.begin_read().await.map_err(failure)?;
+        let scopes = self
+            .live_workspaces(&mut tx, caller, WorkspaceAction::Read)
+            .await?;
+        let (_, principal) = scopes.first().ok_or_else(hidden)?;
+        let text = match (path, principal) {
+            ("instructions", _) => crate::memory::organization_instructions(&mut tx, org).await,
+            ("personal/instructions", McpPrincipal::Human(human)) => {
+                crate::memory::personal_instructions(&mut tx, org, human.account_id).await
+            }
+            _ => return Err(hidden()),
+        }
+        .map_err(database)?;
+        tx.commit().await.map_err(database)?;
+        Ok(resource_result(uri, text, "text/plain"))
+    }
+
     pub(super) async fn resource(
         &self,
         caller: &McpCaller,
@@ -872,9 +908,23 @@ impl Server {
             let (id, _) = space.split_once('/').ok_or_else(hidden)?;
             return self.space_resource(caller, identifier(id)?, uri).await;
         }
+        if let Some(rest) = uri.strip_prefix("owlspace://organization/") {
+            return self
+                .organization_instruction_resource(caller, uri, rest)
+                .await;
+        }
         let rest = uri
             .strip_prefix("owlspace://workspace/")
             .ok_or_else(hidden)?;
+        self.workspace_resource(caller, uri, rest).await
+    }
+
+    async fn workspace_resource(
+        &self,
+        caller: &McpCaller,
+        uri: &str,
+        rest: &str,
+    ) -> Result<ReadResourceResult, ErrorData> {
         let (id, rest) = rest.split_once('/').unwrap_or((rest, ""));
         let workspace_id = identifier(id)?;
         let path: Vec<_> = rest.split('/').collect();
@@ -904,9 +954,13 @@ impl Server {
                     ));
                 };
                 (
-                    crate::memory::personal_instructions(&mut tx, scope, human.account_id)
-                        .await
-                        .map_err(database)?,
+                    crate::memory::personal_instructions(
+                        &mut tx,
+                        scope.organization_id,
+                        human.account_id,
+                    )
+                    .await
+                    .map_err(database)?,
                     "text/plain",
                 )
             }

@@ -1386,7 +1386,7 @@ pub(super) async fn cloud_skill(f: &Fixture, owner: &Browser, scope: &str, slug:
     expect(call(&f.app, Method::POST,
         &format!("{}/workspaces/{}/skills", org(f), f.scope.workspace_id),
         json!({"scope": scope, "files": [
-            {"path":"SKILL.md", "content":format!("---\nname: {slug}\ndescription: Cloud instructions\n---\n# {slug}\n")},
+            {"path":"SKILL.md", "content":format!("---\nname: {slug}\ndescription: Cloud instructions\n---\n# {slug}\n\nScope fixture: {scope}\n")},
             {"path":"references/common.md", "content":"Same bytes in each package."},
         ]}), Some(owner)).await, S::CREATED).await;
 }

@@ -1,6 +1,5 @@
 use clap::Subcommand;
 use owlspace_cli::state::{CredentialIdentity, StateError, StateHome, skills::SkillSource};
-use owlspace_types::skills::SkillFilter;
 use uuid::Uuid;
 
 use crate::{Context, Failure, Result, encode};
@@ -40,7 +39,7 @@ pub(super) async fn run(context: &mut Context<'_>, command: Command) -> Result {
         Command::Read { delivery, .. } => Some(delivery),
         Command::Sync => None,
     };
-    let (token, workspace_only) = if delivery_id.is_some()
+    let (token, shared_only) = if delivery_id.is_some()
         || context.options.agent_secret_stdin
         || context.options.agent_secret_env.is_some()
     {
@@ -51,9 +50,10 @@ pub(super) async fn run(context: &mut Context<'_>, command: Command) -> Result {
     } else {
         match profile.credentials().get(CredentialIdentity::Machine) {
             Ok(token) => (token, false),
-            Err(StateError::CredentialMissing) => {
-                (context.agent_secret(&profile, workspace, agent)?, true)
-            }
+            Err(StateError::CredentialMissing) => (
+                context.agent_secret(&profile, workspace, agent)?,
+                delivery_id.is_none(),
+            ),
             Err(error) => return Err(error.into()),
         }
     };
@@ -65,11 +65,7 @@ pub(super) async fn run(context: &mut Context<'_>, command: Command) -> Result {
         delivery_id,
     };
     match command {
-        Command::List { .. } => encode(
-            source
-                .list(workspace_only.then_some(SkillFilter::Workspace))
-                .await?,
-        ),
+        Command::List { .. } => encode(source.list(None).await?),
         Command::Read { skill, .. } => encode(source.get(skill).await?),
         Command::Sync => encode(
             profile
@@ -80,7 +76,7 @@ pub(super) async fn run(context: &mut Context<'_>, command: Command) -> Result {
                     workspace,
                     agent,
                 )
-                .sync_skills(source, workspace_only)
+                .sync_skills(source, shared_only)
                 .await?,
         ),
     }

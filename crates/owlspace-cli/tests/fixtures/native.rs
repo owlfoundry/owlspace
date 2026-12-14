@@ -139,9 +139,10 @@ fn claude(mode: &str, args: &[String]) {
     if mode == "claude-skills" {
         let dirs: Vec<_> = args.windows(2).filter(|pair| pair[0] == "--add-dir")
             .map(|pair| pair[1].as_str()).collect();
+        let organization = env::var("OWLSPACE_ORGANIZATION_SKILLS_DIR").unwrap_or_default();
         let workspace = env::var("OWLSPACE_WORKSPACE_SKILLS_DIR").unwrap_or_default();
         let personal = env::var("OWLSPACE_PERSONAL_SKILLS_DIR").unwrap_or_default();
-        fs::write("skill-launch", format!("{}\n{workspace}\n{personal}", dirs.join("|"))).unwrap();
+        fs::write("skill-launch", format!("{}\n{organization}\n{workspace}\n{personal}", dirs.join("|"))).unwrap();
     }
     let new = argument(args, "--session-id");
     let id = new.or_else(|| argument(args, "--resume")).unwrap();

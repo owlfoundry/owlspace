@@ -290,34 +290,35 @@ impl CloudAgentRuntime {
         let Ok(generation) = generation(run) else {
             return PreparedSkills::None;
         };
-        let Ok(mut snapshot) =
-            skills::load(auth, provider.conn, run, generation, personal_session).await
-        else {
-            return PreparedSkills::None;
-        };
-        if snapshot.packages.is_empty() {
-            return PreparedSkills::None;
-        }
-        // Skill preparation has its own budget. A timed-out upload cannot consume
-        // the time reserved for submitting the turn itself.
-        let prepared = tokio::time::timeout(
-            SKILL_PREPARATION_TIMEOUT,
-            provider
+        // Snapshot reads, uploads and mapping writes share the optional budget.
+        // Keep the remote operation's separate allowance inside the worker lease.
+        tokio::time::timeout(SKILL_PREPARATION_TIMEOUT, async {
+            let Ok(mut snapshot) =
+                skills::load(auth, provider.conn, run, generation, personal_session).await
+            else {
+                return PreparedSkills::None;
+            };
+            if snapshot.packages.is_empty() {
+                return PreparedSkills::None;
+            }
+            let prepared = provider
                 .driver
-                .prepare_skills(provider.conn, &run.binding_json, &mut snapshot),
-        )
-        .await;
-        if let Err(error) = skills::save_mappings(
-            auth,
-            provider.conn,
-            provider.configuration_revision,
-            &snapshot.mappings,
-        )
+                .prepare_skills(provider.conn, &run.binding_json, &mut snapshot)
+                .await;
+            if let Err(error) = skills::save_mappings(
+                auth,
+                provider.conn,
+                provider.configuration_revision,
+                &snapshot.mappings,
+            )
+            .await
+            {
+                tracing::warn!(provider = ?provider.conn.provider_kind, %error, "could not save cloud skill cache");
+            }
+            prepared.unwrap_or_default()
+        })
         .await
-        {
-            tracing::warn!(provider = ?provider.conn.provider_kind, %error, "could not save cloud skill cache");
-        }
-        prepared.ok().and_then(Result::ok).unwrap_or_default()
+        .unwrap_or_default()
     }
 
     async fn fence_after_preparation(&self, run: &mut Run) -> Result<bool, JobError> {
@@ -341,12 +342,7 @@ impl CloudAgentRuntime {
         mounted: bool,
     ) -> Result<(), JobError> {
         let input = run.submit_input.as_deref().ok_or(JobError::HookFailed)?;
-        let mounted_input = mounted.then(|| {
-            let mut input = input.clone();
-            input["materialized_skills_root"] = json!("/owlspace-skills");
-            input["materialized_skills_note"] = json!("In the sandbox, these session resources are under /mnt/session/uploads/owlspace-skills. Use OwlSpace Remote MCP for current and per-turn skills.");
-            input
-        });
+        let mounted_input = mounted.then(|| with_skill_mount_hint(input)).flatten();
         let request = CloudTurnSubmit {
             binding: &run.binding_json,
             submission_key: &run.submission_key,
@@ -875,6 +871,15 @@ fn turn_input(run: &Run, lease: HeldClaim, input: &DeliveryInput) -> Option<Valu
     fit_turn_input(payload)
 }
 
+fn with_skill_mount_hint(input: &Value) -> Option<Value> {
+    let mut input = input.clone();
+    input["materialized_skills_root"] = json!("/owlspace-skills");
+    input["materialized_skills_note"] = json!(
+        "In the sandbox, these session resources are under /mnt/session/uploads/owlspace-skills. Use OwlSpace Remote MCP for current and per-turn skills."
+    );
+    (json_size(&input) <= INPUT_BYTES).then_some(input)
+}
+
 fn fit_turn_input(mut payload: Value) -> Option<Value> {
     if json_size(&payload) <= INPUT_BYTES {
         return Some(payload);
@@ -935,6 +940,15 @@ fn fit_turn_input(mut payload: Value) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn skill_mount_hint_yields_to_the_turn_byte_budget() {
+        let input = json!({"input": "x".repeat(INPUT_BYTES - 12)});
+        assert!(json_size(&input) <= INPUT_BYTES);
+        assert!(with_skill_mount_hint(&input).is_none());
+        let small = with_skill_mount_hint(&json!({"input":"context"})).unwrap();
+        assert_eq!(small["materialized_skills_root"], "/owlspace-skills");
+    }
 
     #[test]
     fn oversized_skill_catalog_yields_to_claimed_messages_and_continuation() {

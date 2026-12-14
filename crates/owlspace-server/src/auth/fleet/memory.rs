@@ -10,9 +10,9 @@ use serde::Deserialize;
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
+use super::context::ContextTarget;
 use crate::{
     auth::{AuthError, AuthService, BrowserMutation, VerifiedSession},
-    authority::{WorkspaceAction, WorkspaceScope},
     memory::{self, Change, Memory, Owner, Writer},
 };
 
@@ -26,7 +26,7 @@ pub(super) fn routes() -> Router<AuthService> {
 #[derive(Deserialize)]
 struct Selector {
     org: Uuid,
-    workspace: Uuid,
+    workspace: Option<Uuid>,
     scope: MemoryScope,
 }
 
@@ -38,30 +38,31 @@ impl Selector {
         tx: &mut Transaction<'_, Postgres>,
         write: bool,
     ) -> Result<(Memory, Uuid), AuthError> {
-        let scope = WorkspaceScope {
-            organization_id: self.org,
-            workspace_id: self.workspace,
+        let target = ContextTarget {
+            org: self.org,
+            workspace: self.workspace,
         };
-        let account = if write {
-            service
-                .lock_settings_workspace(tx, session, scope)
-                .await?
-                .0
-                .account_id
+        let caller = if write {
+            let caller = target.fence(service, tx, session).await?;
+            target.write_as(service, tx, caller, self.scope).await?;
+            caller
         } else {
             let caller = service.recheck_caller(tx, session).await?;
-            service
-                .authority()
-                .authorizer()
-                .workspace(tx, caller, scope, WorkspaceAction::Read)
-                .await?;
-            caller.account_id
+            target.read_as(service, tx, caller).await?;
+            caller
         };
         let owner = match self.scope {
-            MemoryScope::Workspace => Owner::Workspace,
-            MemoryScope::Personal => Owner::Personal(account),
+            MemoryScope::Organization => Owner::Organization,
+            MemoryScope::Workspace => Owner::Workspace(self.workspace.ok_or(AuthError::NotFound)?),
+            MemoryScope::Personal => Owner::Personal(caller.account_id),
         };
-        Ok((Memory { scope, owner }, account))
+        Ok((
+            Memory {
+                organization_id: self.org,
+                owner,
+            },
+            caller.account_id,
+        ))
     }
 }
 
@@ -94,6 +95,7 @@ impl IntoResponse for HttpError {
         };
         let (status, code) = match error {
             memory::Error::Database(error) => return AuthError::from(error).into_response(),
+            memory::Error::Forbidden => (StatusCode::FORBIDDEN, "forbidden"),
             memory::Error::NotFound => (StatusCode::NOT_FOUND, "not_found"),
             memory::Error::Revision => (StatusCode::CONFLICT, "revision_conflict"),
             memory::Error::Full => (StatusCode::CONFLICT, "memory_full"),

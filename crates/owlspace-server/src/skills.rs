@@ -1,4 +1,4 @@
-//! Skill packages and their Workspace-scoped PostgreSQL store.
+//! Skill packages and their namespace-scoped PostgreSQL store.
 
 mod yaml_budget;
 
@@ -8,8 +8,9 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use owlspace_types::{
     dispatch::DeliverySkillEntry,
     skills::{
-        SkillDetail, SkillFileContent, SkillFileEncoding, SkillFileInput, SkillFilter, SkillScope,
-        SkillSummary,
+        MAX_SKILL_FILE_BYTES as MAX_FILE_BYTES, MAX_SKILL_FILES as MAX_FILES,
+        MAX_SKILL_PACKAGE_BYTES as MAX_PACKAGE_BYTES, SkillDetail, SkillFileContent,
+        SkillFileEncoding, SkillFileInput, SkillFilter, SkillScope, SkillSummary,
     },
 };
 use rmcp::model::SkillFrontmatter;
@@ -20,9 +21,6 @@ use uuid::Uuid;
 
 use crate::authority::WorkspaceScope;
 
-const MAX_FILES: usize = 256;
-const MAX_FILE_BYTES: usize = 512 * 1024;
-const MAX_PACKAGE_BYTES: usize = 4 * 1024 * 1024;
 const MAX_SKILLS: i64 = 100;
 const COLUMNS: &str = "id, scope, slug, description, revision, digest, total_bytes, file_count, created_at, updated_at";
 
@@ -101,7 +99,14 @@ fn validate_path(path: &str) -> Result<(), Error> {
 
 pub(crate) fn wire_file(path: String, bytes: Vec<u8>) -> SkillFileContent {
     let (content, encoding) = match String::from_utf8(bytes) {
-        Ok(text) if !text.contains('\0') => (text, SkillFileEncoding::Utf8),
+        // Leave room for package metadata inside the 16 MiB JSON envelope even
+        // when every file in a 4 MiB package needs escaping.
+        Ok(text)
+            if !text.contains('\0')
+                && serde_json::to_vec(&text).is_ok_and(|json| json.len() - 2 <= text.len() * 3) =>
+        {
+            (text, SkillFileEncoding::Utf8)
+        }
         Ok(text) => (STANDARD.encode(text), SkillFileEncoding::Base64),
         Err(err) => (STANDARD.encode(err.into_bytes()), SkillFileEncoding::Base64),
     };
@@ -203,6 +208,7 @@ struct Row {
 
 fn scope_from_db(scope: &str) -> SkillScope {
     match scope {
+        "organization" => SkillScope::Organization,
         "workspace" => SkillScope::Workspace,
         "personal" => SkillScope::Personal,
         _ => unreachable!("SQL constrains Skill scope"),
@@ -228,7 +234,8 @@ impl From<Row> for SkillSummary {
 
 #[derive(Clone, Copy)]
 pub(crate) struct Skills {
-    pub scope: WorkspaceScope,
+    pub organization_id: Uuid,
+    pub workspace_id: Option<Uuid>,
     pub personal: Option<Uuid>,
 }
 
@@ -240,16 +247,26 @@ enum Lookup<'a> {
 }
 
 impl Skills {
+    pub(crate) const fn workspace(scope: WorkspaceScope, personal: Option<Uuid>) -> Self {
+        Self {
+            organization_id: scope.organization_id,
+            workspace_id: Some(scope.workspace_id),
+            personal,
+        }
+    }
+
     fn namespace(self, query: &mut QueryBuilder<Postgres>, scope: SkillScope) {
         query
-            .push(" WHERE (organization_id, workspace_id) = (")
-            .push_bind(self.scope.organization_id)
-            .push(", ")
-            .push_bind(self.scope.workspace_id)
-            .push(")");
+            .push(" WHERE organization_id = ")
+            .push_bind(self.organization_id);
         match scope {
+            SkillScope::Organization => {
+                query.push(" AND scope = 'organization'");
+            }
             SkillScope::Workspace => {
-                query.push(" AND scope = 'workspace' AND owner_account_id IS NULL");
+                query
+                    .push(" AND scope = 'workspace' AND workspace_id = ")
+                    .push_bind(self.workspace_id);
             }
             SkillScope::Personal => {
                 query
@@ -265,7 +282,19 @@ impl Skills {
         filter: SkillFilter,
         lookup: Lookup<'_>,
     ) -> QueryBuilder<Postgres> {
-        let mut query = QueryBuilder::new("");
+        let mut query = QueryBuilder::new("SELECT * FROM (");
+        self.select(&mut query, columns, filter, lookup);
+        query.push(") selected");
+        query
+    }
+
+    fn select(
+        self,
+        query: &mut QueryBuilder<Postgres>,
+        columns: &str,
+        filter: SkillFilter,
+        lookup: Lookup<'_>,
+    ) {
         let mut has_branch = false;
         let mut select = |scope| {
             if has_branch {
@@ -273,7 +302,7 @@ impl Skills {
             }
             has_branch = true;
             query.push("SELECT ").push(columns).push(" FROM skills");
-            self.namespace(&mut query, scope);
+            self.namespace(query, scope);
             match lookup {
                 Lookup::Id(id) => {
                     query.push(" AND id = ").push_bind(id);
@@ -284,7 +313,10 @@ impl Skills {
                 Lookup::List => {}
             }
         };
-        if filter != SkillFilter::Personal {
+        if matches!(filter, SkillFilter::All | SkillFilter::Organization) {
+            select(SkillScope::Organization);
+        }
+        if matches!(filter, SkillFilter::All | SkillFilter::Workspace) {
             select(SkillScope::Workspace);
         }
         if filter == SkillFilter::Personal
@@ -292,7 +324,6 @@ impl Skills {
         {
             select(SkillScope::Personal);
         }
-        query
     }
 
     pub(crate) async fn list(
@@ -309,27 +340,71 @@ impl Skills {
         Ok(rows.into_iter().map(Into::into).collect())
     }
 
+    pub(crate) async fn list_page(
+        self,
+        db: &mut PgConnection,
+        filter: SkillFilter,
+        after: Option<&(SkillScope, String)>,
+        limit: i64,
+    ) -> sqlx::Result<Vec<SkillSummary>> {
+        let mut query = self.selection(COLUMNS, filter, Lookup::List);
+        if let Some((scope, slug)) = after {
+            query
+                .push(" WHERE scope COLLATE \"C\" < ")
+                .push_bind(scope.as_str())
+                .push(" OR (scope = ")
+                .push_bind(scope.as_str())
+                .push(" AND slug COLLATE \"C\" > ")
+                .push_bind(slug)
+                .push(")");
+        }
+        let rows: Vec<Row> = query
+            .push(" ORDER BY scope COLLATE \"C\" DESC, slug COLLATE \"C\" LIMIT ")
+            .push_bind(limit)
+            .build_query_as()
+            .fetch_all(db)
+            .await?;
+        Ok(rows.into_iter().map(Into::into).collect())
+    }
+
+    pub(crate) async fn effective(
+        self,
+        db: &mut PgConnection,
+        limit: i64,
+    ) -> sqlx::Result<Vec<SkillSummary>> {
+        // Resolve collisions before applying provider or delivery limits.
+        const PRIORITY: &str =
+            "CASE scope WHEN 'personal' THEN 0 WHEN 'workspace' THEN 1 ELSE 2 END";
+        let mut query = QueryBuilder::new("SELECT * FROM (SELECT DISTINCT ON (slug) * FROM (");
+        self.select(&mut query, COLUMNS, SkillFilter::All, Lookup::List);
+        let rows: Vec<Row> = query
+            .push(") eligible ORDER BY slug, ")
+            .push(PRIORITY)
+            .push(") winners ORDER BY ")
+            .push(PRIORITY)
+            .push(", slug COLLATE \"C\" LIMIT ")
+            .push_bind(limit)
+            .build_query_as()
+            .fetch_all(db)
+            .await?;
+        Ok(rows.into_iter().map(Into::into).collect())
+    }
+
     pub(crate) async fn project(
         self,
         db: &mut PgConnection,
     ) -> sqlx::Result<Option<Vec<DeliverySkillEntry>>> {
-        let rows: Vec<(String, String, String, String)> = self
-            .selection(
-                "scope, slug, description, digest",
-                SkillFilter::All,
-                Lookup::List,
-            )
-            .push(" ORDER BY scope DESC, slug")
-            .build_query_as()
-            .fetch_all(db)
-            .await?;
+        // Keep the complete effective catalog for daemon sync. Each runtime can
+        // omit optional inline context without dropping the authorized read path.
+        let mut rows = self.effective(db, i64::MAX).await?;
+        rows.sort_by_key(|row| std::cmp::Reverse(row.scope.as_str()));
         Ok((!rows.is_empty()).then(|| {
             rows.into_iter()
-                .map(|(scope, slug, description, digest)| DeliverySkillEntry {
-                    scope: scope_from_db(&scope),
-                    slug,
-                    description,
-                    digest,
+                .map(|row| DeliverySkillEntry {
+                    scope: row.scope,
+                    slug: row.slug,
+                    description: row.description,
+                    digest: row.digest,
                 })
                 .collect()
         }))
@@ -357,10 +432,19 @@ impl Skills {
         slug: &str,
     ) -> Result<SkillSummary, Error> {
         let filter = match scope {
+            SkillScope::Organization => SkillFilter::Organization,
             SkillScope::Workspace => SkillFilter::Workspace,
             SkillScope::Personal => SkillFilter::Personal,
         };
         self.find(db, filter, Lookup::Slug(slug)).await
+    }
+
+    pub(crate) async fn summary(
+        self,
+        db: &mut PgConnection,
+        id: Uuid,
+    ) -> Result<SkillSummary, Error> {
+        self.find(db, SkillFilter::All, Lookup::Id(id)).await
     }
 
     pub(crate) async fn detail(
@@ -370,8 +454,8 @@ impl Skills {
     ) -> Result<SkillDetail, Error> {
         let summary = self.find(db, SkillFilter::All, Lookup::Id(id)).await?;
         let files: Vec<(String, Vec<u8>)> = sqlx::query_as(
-            "SELECT path, content FROM skill_files WHERE (organization_id, workspace_id, skill_id) = ($1, $2, $3) ORDER BY path COLLATE \"C\"",
-        ).bind(self.scope.organization_id).bind(self.scope.workspace_id).bind(id).fetch_all(db).await?;
+            "SELECT path, content FROM skill_files WHERE (organization_id, skill_id) = ($1, $2) ORDER BY path COLLATE \"C\"",
+        ).bind(self.organization_id).bind(id).fetch_all(db).await?;
         Ok(SkillDetail {
             summary,
             files: files
@@ -386,8 +470,8 @@ impl Skills {
         db: &mut PgConnection,
         summary: &SkillSummary,
     ) -> sqlx::Result<Vec<String>> {
-        sqlx::query_scalar("SELECT path FROM skill_files WHERE (organization_id, workspace_id, skill_id) = ($1, $2, $3) ORDER BY path COLLATE \"C\"")
-            .bind(self.scope.organization_id).bind(self.scope.workspace_id).bind(summary.id).fetch_all(db).await
+        sqlx::query_scalar("SELECT path FROM skill_files WHERE (organization_id, skill_id) = ($1, $2) ORDER BY path COLLATE \"C\"")
+            .bind(self.organization_id).bind(summary.id).fetch_all(db).await
     }
 
     pub(crate) async fn file(
@@ -397,12 +481,12 @@ impl Skills {
         path: &str,
     ) -> Result<Vec<u8>, Error> {
         validate_path(path)?;
-        sqlx::query_scalar("SELECT content FROM skill_files WHERE (organization_id, workspace_id, skill_id, path) = ($1, $2, $3, $4)")
-            .bind(self.scope.organization_id).bind(self.scope.workspace_id).bind(summary.id).bind(path)
+        sqlx::query_scalar("SELECT content FROM skill_files WHERE (organization_id, skill_id, path) = ($1, $2, $3)")
+            .bind(self.organization_id).bind(summary.id).bind(path)
             .fetch_optional(db).await?.ok_or(Error::NotFound)
     }
 
-    /// The caller holds the Workspace write fence, which serializes quota checks and mutations.
+    /// The caller holds the namespace write fence, which serializes quota checks and mutations.
     pub(crate) async fn create(
         self,
         db: &mut PgConnection,
@@ -422,7 +506,7 @@ impl Skills {
         }
         let row: Row = sqlx::query_as("INSERT INTO skills (organization_id, workspace_id, id, scope, owner_account_id, slug, description, digest, total_bytes, file_count, updated_by_account_id)
             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING id, scope, slug, description, revision, digest, total_bytes, file_count, created_at, updated_at")
-            .bind(self.scope.organization_id).bind(self.scope.workspace_id).bind(Uuid::new_v4()).bind(scope.as_str())
+            .bind(self.organization_id).bind(self.workspace_id.filter(|_| scope == SkillScope::Workspace)).bind(Uuid::new_v4()).bind(scope.as_str())
             .bind((scope == SkillScope::Personal).then_some(actor)).bind(&package.info.name).bind(&package.info.description)
             .bind(&package.digest).bind(package.total_bytes).bind(file_count(&package)).bind(actor)
             .fetch_one(&mut *db).await.map_err(mutation_error)?;
@@ -438,14 +522,17 @@ impl Skills {
         expected: Option<i64>,
     ) -> Result<SkillDetail, Error> {
         self.check_revision(db, id, expected).await?;
-        let row: Row = sqlx::query_as("UPDATE skills SET slug = $4, description = $5, digest = $6, total_bytes = $7, file_count = $8,
-            updated_by_account_id = $9, updated_at = clock_timestamp(), revision = revision + 1
-            WHERE (organization_id, workspace_id, id) = ($1, $2, $3) RETURNING id, scope, slug, description, revision, digest, total_bytes, file_count, created_at, updated_at")
-            .bind(self.scope.organization_id).bind(self.scope.workspace_id).bind(id).bind(&package.info.name).bind(&package.info.description)
+        let row: Row = sqlx::query_as("UPDATE skills SET slug = $3, description = $4, digest = $5, total_bytes = $6, file_count = $7,
+            updated_by_account_id = $8, updated_at = clock_timestamp(), revision = revision + 1
+            WHERE (organization_id, id) = ($1, $2) RETURNING id, scope, slug, description, revision, digest, total_bytes, file_count, created_at, updated_at")
+            .bind(self.organization_id).bind(id).bind(&package.info.name).bind(&package.info.description)
             .bind(&package.digest).bind(package.total_bytes).bind(file_count(&package)).bind(actor)
             .fetch_one(&mut *db).await.map_err(mutation_error)?;
-        sqlx::query("DELETE FROM skill_files WHERE (organization_id, workspace_id, skill_id) = ($1, $2, $3)")
-            .bind(self.scope.organization_id).bind(self.scope.workspace_id).bind(id).execute(&mut *db).await?;
+        sqlx::query("DELETE FROM skill_files WHERE (organization_id, skill_id) = ($1, $2)")
+            .bind(self.organization_id)
+            .bind(id)
+            .execute(&mut *db)
+            .await?;
         self.insert_files(db, row.into(), package).await
     }
 
@@ -469,9 +556,8 @@ impl Skills {
         expected: Option<i64>,
     ) -> Result<(), Error> {
         self.check_revision(db, id, expected).await?;
-        sqlx::query("DELETE FROM skills WHERE (organization_id, workspace_id, id) = ($1, $2, $3)")
-            .bind(self.scope.organization_id)
-            .bind(self.scope.workspace_id)
+        sqlx::query("DELETE FROM skills WHERE (organization_id, id) = ($1, $2)")
+            .bind(self.organization_id)
             .bind(id)
             .execute(db)
             .await?;
@@ -484,13 +570,20 @@ impl Skills {
         summary: SkillSummary,
         package: Package,
     ) -> Result<SkillDetail, Error> {
-        QueryBuilder::new("INSERT INTO skill_files (organization_id, workspace_id, skill_id, path, content, byte_len, sha256) ")
-            .push_values(&package.files, |mut row, (path, file)| {
-                row.push_bind(self.scope.organization_id).push_bind(self.scope.workspace_id).push_bind(summary.id)
-                    .push_bind(path).push_bind(&file.content)
-                    .push_bind(i32::try_from(file.content.len()).expect("bounded Skill file"))
-                    .push_bind(&file.sha256);
-            }).build().execute(db).await?;
+        QueryBuilder::new(
+            "INSERT INTO skill_files (organization_id, skill_id, path, content, byte_len, sha256) ",
+        )
+        .push_values(&package.files, |mut row, (path, file)| {
+            row.push_bind(self.organization_id)
+                .push_bind(summary.id)
+                .push_bind(path)
+                .push_bind(&file.content)
+                .push_bind(i32::try_from(file.content.len()).expect("bounded Skill file"))
+                .push_bind(&file.sha256);
+        })
+        .build()
+        .execute(db)
+        .await?;
         let files = package
             .files
             .into_iter()
@@ -509,7 +602,9 @@ fn mutation_error(error: sqlx::Error) -> Error {
         .as_database_error()
         .and_then(sqlx::error::DatabaseError::constraint)
     {
-        Some("skills_workspace_slugs" | "skills_personal_slugs") => Error::Exists,
+        Some("skills_organization_slugs" | "skills_workspace_slugs" | "skills_personal_slugs") => {
+            Error::Exists
+        }
         _ => Error::Database(error),
     }
 }

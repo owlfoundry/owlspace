@@ -213,6 +213,7 @@ pub(super) fn scrub_with_home(command: &mut process::Command, state_root: Option
     }
 }
 
+pub(super) const ORGANIZATION_SKILLS_ENV: &str = "OWLSPACE_ORGANIZATION_SKILLS_DIR";
 pub(super) const WORKSPACE_SKILLS_ENV: &str = "OWLSPACE_WORKSPACE_SKILLS_DIR";
 pub(super) const PERSONAL_SKILLS_ENV: &str = "OWLSPACE_PERSONAL_SKILLS_DIR";
 
@@ -226,8 +227,9 @@ pub(super) fn skill_env(command: &mut process::Command, skills: &MaterializedSki
     }
 }
 
-pub(super) fn skill_paths(skills: &MaterializedSkills) -> [(&'static str, Option<&Path>); 2] {
+pub(super) fn skill_paths(skills: &MaterializedSkills) -> [(&'static str, Option<&Path>); 3] {
     [
+        (ORGANIZATION_SKILLS_ENV, skills.organization_dir.as_deref()),
         (WORKSPACE_SKILLS_ENV, skills.workspace_dir.as_deref()),
         (PERSONAL_SKILLS_ENV, skills.personal_dir.as_deref()),
     ]
