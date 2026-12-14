@@ -40,4 +40,6 @@ pub struct PutMemoryFile {
     pub path: String,
     pub content: String,
     pub expected_revision: Option<i64>,
+    #[serde(default)]
+    pub create_only: bool,
 }

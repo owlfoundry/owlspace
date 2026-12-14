@@ -83,27 +83,29 @@ enum HttpError {
     Auth(#[from] AuthError),
     #[error(transparent)]
     Memory(#[from] memory::Error),
+    #[error("create_only and expected_revision are mutually exclusive")]
+    ConflictingPreconditions,
 }
 
 type Result<T, E = HttpError> = std::result::Result<T, E>;
 
 impl IntoResponse for HttpError {
     fn into_response(self) -> Response {
-        let error = match self {
+        let (status, code) = match self {
             Self::Auth(error) => return error.into_response(),
-            Self::Memory(error) => error,
-        };
-        let (status, code) = match error {
-            memory::Error::Database(error) => return AuthError::from(error).into_response(),
-            memory::Error::Forbidden => (StatusCode::FORBIDDEN, "forbidden"),
-            memory::Error::NotFound => (StatusCode::NOT_FOUND, "not_found"),
-            memory::Error::Revision => (StatusCode::CONFLICT, "revision_conflict"),
-            memory::Error::Full => (StatusCode::CONFLICT, "memory_full"),
+            Self::Memory(memory::Error::Database(error)) => {
+                return AuthError::from(error).into_response();
+            }
+            Self::Memory(memory::Error::Forbidden) => (StatusCode::FORBIDDEN, "forbidden"),
+            Self::Memory(memory::Error::NotFound) => (StatusCode::NOT_FOUND, "not_found"),
+            Self::Memory(memory::Error::Revision) => (StatusCode::CONFLICT, "revision_conflict"),
+            Self::Memory(memory::Error::Exists) => (StatusCode::CONFLICT, "memory_exists"),
+            Self::Memory(memory::Error::Full) => (StatusCode::CONFLICT, "memory_full"),
             _ => (StatusCode::BAD_REQUEST, "invalid_memory_file"),
         };
         (
             status,
-            Json(serde_json::json!({"code": code, "message": error.to_string()})),
+            Json(serde_json::json!({"code": code, "message": self.to_string()})),
         )
             .into_response()
     }
@@ -144,20 +146,23 @@ async fn put(
     Path(selector): Path<Selector>,
     Json(input): Json<PutMemoryFile>,
 ) -> Result<Json<MemoryFile>> {
+    let change = if input.create_only {
+        if input.expected_revision.is_some() {
+            return Err(HttpError::ConflictingPreconditions);
+        }
+        Change::Create(&input.content)
+    } else {
+        Change::Put {
+            content: &input.content,
+            expected: input.expected_revision,
+        }
+    };
     let mut tx = service.begin().await?;
     let (memory, account) = selector
         .authorize(&service, &session, &mut tx, true)
         .await?;
     let file = memory
-        .change(
-            &mut tx,
-            Writer::Human(account),
-            &input.path,
-            Change::Put {
-                content: &input.content,
-                expected: input.expected_revision,
-            },
-        )
+        .change(&mut tx, Writer::Human(account), &input.path, change)
         .await?
         .expect("put returns the updated file");
     tx.commit().await.map_err(AuthError::from)?;

@@ -114,7 +114,7 @@ impl AuthService {
         personal: bool,
         text: &str,
     ) -> Result<()> {
-        check_text(text, if personal { 32_000 } else { 16_000 }, true)?;
+        check_text(text, 32_000, true)?;
         let mut tx = self.begin().await?;
         let caller = target.fence(self, &mut tx, session).await?;
         let level = if personal {

@@ -1074,6 +1074,85 @@ async fn personal_context_and_skills_eligibility_follow_real_dm_schedule_card_an
 }
 
 #[tokio::test]
+async fn browser_memory_create_only_does_not_overwrite_existing_or_concurrently_created_files() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let f = fixture(url, pool).await;
+    let owner = owner(&f).await;
+    let (member, _) = member(&f, "memory-create-only@example.test").await;
+    let uri = format!("{}/memories/workspace/file", root(&f, BROWSER));
+    let put = |path, content| json!({"path":path,"content":content,"create_only":true});
+
+    let first = call(
+        &f.app,
+        Method::PUT,
+        &uri,
+        put("existing.md", "original"),
+        Some(&owner),
+    )
+    .await;
+    let saved = expect(first, S::OK).await;
+    let repeated = call(
+        &f.app,
+        Method::PUT,
+        &uri,
+        put("existing.md", "replacement"),
+        Some(&owner),
+    )
+    .await;
+    assert_eq!(expect(repeated, S::CONFLICT).await["code"], "memory_exists");
+
+    let mut invalid = put("existing.md", "replacement");
+    invalid["expected_revision"] = saved["revision"].clone();
+    let rejected = call(&f.app, Method::PUT, &uri, invalid, Some(&owner)).await;
+    expect(rejected, S::BAD_REQUEST).await;
+    let persisted = call(
+        &f.app,
+        Method::GET,
+        &format!("{uri}?path=existing.md"),
+        Value::Null,
+        Some(&owner),
+    )
+    .await;
+    assert_eq!(expect(persisted, S::OK).await, saved);
+
+    let (left, right) = tokio::join!(
+        call(
+            &f.app,
+            Method::PUT,
+            &uri,
+            put("race.md", "left"),
+            Some(&owner)
+        ),
+        call(
+            &f.app,
+            Method::PUT,
+            &uri,
+            put("race.md", "right"),
+            Some(&member)
+        ),
+    );
+    let (created, refused, content) = if left.status() == S::OK {
+        (left, right, "left")
+    } else {
+        (right, left, "right")
+    };
+    let saved = expect(created, S::OK).await;
+    assert_eq!(saved["content"], content);
+    assert_eq!(expect(refused, S::CONFLICT).await["code"], "memory_exists");
+    let persisted = call(
+        &f.app,
+        Method::GET,
+        &format!("{uri}?path=race.md"),
+        Value::Null,
+        Some(&owner),
+    )
+    .await;
+    assert_eq!(expect(persisted, S::OK).await, saved);
+}
+
+#[tokio::test]
 async fn memory_quota_admission_serializes_competing_creates() {
     let Some((_db, url, pool)) = common::postgres_migrated().await else {
         return;
@@ -1151,7 +1230,21 @@ async fn organization_context_and_personal_aliases_share_only_their_authorized_n
         .await
         .unwrap();
     let org_instructions = format!("{org}/instructions");
-    let text = |instructions| json!({"instructions":instructions});
+    let text = |instructions: &str| json!({"instructions":instructions});
+    for (len, status) in [(32_000, S::NO_CONTENT), (32_001, S::BAD_REQUEST)] {
+        expect(
+            call(
+                &f.app,
+                Method::PUT,
+                &org_instructions,
+                text(&"é".repeat(len)),
+                Some(&admin),
+            )
+            .await,
+            status,
+        )
+        .await;
+    }
     expect(
         call(
             &f.app,

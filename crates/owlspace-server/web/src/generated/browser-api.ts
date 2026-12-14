@@ -4588,6 +4588,7 @@ export interface components {
         };
         PutMemoryFile: {
             content: string;
+            create_only?: boolean;
             /** Format: int64 */
             expected_revision?: number | null;
             path: string;
