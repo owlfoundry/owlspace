@@ -19,10 +19,43 @@ export const en = {
   "context.inheritedInstructions": "Inherited instructions",
   "context.instructionsEmpty": "No instructions yet",
   "context.instructionsHint": "Give agents standing guidance for this scope.",
-  "context.writeInstructions": "Write instructions",
-  "context.editInstructions": "Edit instructions",
-  "context.instructionLimit":
-    "Use at most {limit} characters. NUL characters are not allowed.",
+  "context.newInstruction": "New instruction",
+  "context.instructionList": "Instruction items",
+  "context.instructionDetails": "Instruction details",
+  "context.instructionTitle": "Title",
+  "context.instructionBody": "Instruction body",
+  "context.instructionCount": "{count} / {max}",
+  "context.instructionQuota": "{items} items · {chars} characters",
+  "context.instructionQuotaFull":
+    "This scope is full. Delete an item or shorten an existing instruction to make room.",
+  "context.instructionIssue.title":
+    "Enter a title with 1–{limit} characters and no NUL characters.",
+  "context.instructionIssue.body":
+    "Enter a body with 1–{limit} characters and no NUL characters.",
+  "context.instructionIssue.count":
+    "This scope has reached its item limit. Delete an instruction before adding another.",
+  "context.instructionIssue.total":
+    "This draft exceeds the scope’s total character limit. Shorten the body before saving.",
+  "context.instructionEnabled": "Enabled",
+  "context.instructionDisabled": "Disabled",
+  "context.instructionToggle": "Enable {title}",
+  "context.instructionMoveUp": "Move {title} up",
+  "context.instructionMoveDown": "Move {title} down",
+  "context.instructionChoose": "Choose an instruction",
+  "context.instructionConflict":
+    "An instruction changed before this action could finish. Reload or apply the action to the latest version.",
+  "context.instructionRetry": "Apply to latest",
+  "context.deleteInstruction": "Delete instruction",
+  "context.deleteInstructionDetail": "Delete “{title}” from this scope?",
+  "context.deleteLatestInstruction": "Delete latest version",
+  "context.instructionDeleteConflict":
+    "“{title}” changed before it could be deleted. Cancel to keep editing, or delete the latest version.",
+  "context.instructionNoneEnabled": "No enabled instructions.",
+  "context.instructionXml": "Injected XML preview",
+  "context.instructionXmlScope":
+    "Shows the saved instructions for the scopes on this page in injection order. A specific run may add board, column, channel, machine or agent instructions.",
+  "context.instructionXmlOmitted":
+    "Skipped entries: {count}. Each scope can inject up to 16 KiB of XML.",
   "context.editorMode": "Editor mode",
   "context.edit": "Edit",
   "context.preview": "Preview",

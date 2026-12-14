@@ -4,12 +4,19 @@ import { Buffer } from "node:buffer";
 import { URL, URLSearchParams } from "node:url";
 import {
   agentContextAuthority,
+  cancelInstructionConflict,
   contextBase,
   contextQueryKey,
   contextRoutes,
   contextTab,
-  instructionLimit,
+  instructionEditingLocked,
+  instructionIssue,
+  instructionItemRoutes,
+  instructionMovePlan,
   instructionRoutes,
+  instructionWriteFailure,
+  nextInstructionPosition,
+  renderInstructionXml,
   isMemorySaveConflict,
   markDraftConflict,
   memoryIssue,
@@ -18,6 +25,7 @@ import {
   packSkillFiles,
   readSkillFile,
   relativePath,
+  selectedInstruction,
   skillFilesIssue,
   skillLimits,
   skillOverrides,
@@ -140,10 +148,9 @@ test("three layers use the applicable Browser API paths and a workspace-independ
       "MEMORY.md",
     ),
   );
-  assert.equal(instructionLimit("organization"), 32_000);
-  assert.equal(instructionLimit("organization"), 32_000);
-  assert.equal(instructionLimit("workspace"), 32_000);
-  assert.equal(instructionLimit("personal"), 32_000);
+  for (const [layer, route] of Object.entries(instructionRoutes)) {
+    assert.equal(instructionItemRoutes[layer], `${route}/{item}`);
+  }
 });
 
 test("routing locks both tab changes and navigation while dirty drafts only block leaving the path", () => {
@@ -375,4 +382,305 @@ test("agent context dictionaries align on keys and interpolation slots", () => {
     assert.ok(en[key].trim() && zh[key].trim());
     assert.deepEqual(slots(en[key]), slots(zh[key]), key);
   }
+});
+
+const instructionQuota = {
+  items: [],
+  total_chars: 0,
+  max_items: 100,
+  max_item_chars: 8000,
+  max_total_chars: 32000,
+};
+const validInstruction = { title: "Title", body: "Body", enabled: true };
+
+test("instruction limits count Unicode scalars and all saved bodies, even disabled", () => {
+  assert.equal(
+    instructionIssue(
+      { ...validInstruction, title: "🦉".repeat(120), body: "𠮷".repeat(8000) },
+      instructionQuota,
+    ),
+    undefined,
+  );
+  for (const title of ["🌒".repeat(121), "\u0085\u00a0", "\0a"])
+    assert.equal(
+      instructionIssue({ ...validInstruction, title }, instructionQuota),
+      "title",
+    );
+  for (const body of ["🌒".repeat(8001), "\n\t\u3000", "\0a"])
+    assert.equal(
+      instructionIssue({ ...validInstruction, body }, instructionQuota),
+      "body",
+    );
+  assert.equal(
+    instructionIssue(
+      { ...validInstruction, title: "\uFEFF" },
+      instructionQuota,
+    ),
+    undefined,
+  );
+  const fullItems = Array.from({ length: 100 }, (_, i) => ({
+    id: String(i),
+    body: "🦉",
+    enabled: false,
+  }));
+  assert.equal(
+    instructionIssue(validInstruction, {
+      ...instructionQuota,
+      items: fullItems,
+      total_chars: 100,
+    }),
+    "count",
+  );
+  assert.equal(
+    instructionIssue(validInstruction, {
+      ...instructionQuota,
+      items: fullItems.slice(1),
+      total_chars: 99,
+    }),
+    undefined,
+  );
+  assert.equal(
+    instructionIssue(
+      validInstruction,
+      { ...instructionQuota, items: fullItems, total_chars: 100 },
+      "1",
+    ),
+    undefined,
+  );
+  const fullBody = {
+    ...instructionQuota,
+    items: [{ id: "a", body: "🌒".repeat(8000), enabled: false }],
+    total_chars: 32000,
+  };
+  assert.equal(instructionIssue(validInstruction, fullBody), "total");
+  assert.equal(
+    instructionIssue(validInstruction, { ...fullBody, total_chars: 31996 }),
+    undefined,
+  );
+  assert.equal(instructionIssue(validInstruction, fullBody, "a"), undefined);
+});
+
+test("instruction XML mirrors server whitespace, escapes closing tags, and keeps namespace/order", () => {
+  const org = {
+    id: "o",
+    scope: "organization",
+    enabled: true,
+    title: "A\"\t\r\n<&>'",
+    body: ' x\t"\r\n\u000b]]>\n</instruction>',
+  };
+  const room = {
+    ...org,
+    id: "w",
+    scope: "workspace",
+    title: "W",
+    body: "Workspace",
+  };
+  const user = {
+    ...org,
+    id: "p",
+    scope: "personal",
+    title: "P",
+    body: "Personal",
+  };
+  const disabled = { ...room, id: "missing", enabled: false };
+  const { xml, omitted } = renderInstructionXml([
+    [org],
+    [disabled, room],
+    [user],
+  ]);
+  assert.equal(omitted, 0);
+  assert.equal(
+    xml,
+    `<instructions>\n<instruction scope="organization" id="o" title="A&quot;&#9;&#13;&#10;&lt;&amp;&gt;'">\n x\t"&#13;\n�]]&gt;\n&lt;/instruction&gt;\n</instruction>\n<instruction scope="workspace" id="w" title="W">\nWorkspace\n</instruction>\n<instruction scope="personal" id="p" title="P">\nPersonal\n</instruction>\n</instructions>`,
+  );
+  assert.deepEqual(renderInstructionXml([[disabled], []]), {
+    xml: "",
+    omitted: 0,
+  });
+});
+
+test("XML budget accounts for escaped UTF-8, skips whole oversized items and resets per layer", () => {
+  const item = {
+    id: "o",
+    scope: "organization",
+    enabled: true,
+    title: "Safe",
+    body: "🌒".repeat(7000),
+  };
+  const small = { ...item, id: "small", body: "<&範囲" };
+  const room = { ...small, scope: "workspace", id: "room" };
+  const { xml, omitted } = renderInstructionXml([[item, small], [room]]);
+  assert.equal(omitted, 1);
+  assert.doesNotMatch(xml, /id="o"/);
+  assert.match(xml, /id="small"/);
+  assert.match(xml, /id="room"/);
+  assert.equal(renderInstructionXml([[item]], Infinity).omitted, 0);
+  const bytes =
+    Buffer.byteLength(renderInstructionXml([[small]]).xml) -
+    Buffer.byteLength("<instructions>\n</instructions>");
+  assert.equal(renderInstructionXml([[small]], bytes).omitted, 0);
+  assert.equal(renderInstructionXml([[small]], bytes - 1).xml, "");
+});
+
+test("instruction moves use observed revisions, favor one PATCH and support ties and int32 limits", () => {
+  const rows = (positions) =>
+    positions.map((position, i) => ({
+      id: String.fromCharCode(65 + i),
+      revision: i + 5,
+      position,
+    }));
+  assert.deepEqual(
+    instructionMovePlan(rows([100, 200, 300]), {
+      id: "C",
+      neighbor: "B",
+      direction: -1,
+    }),
+    [{ id: "C", revision: 7, position: 150 }],
+  );
+  assert.deepEqual(
+    instructionMovePlan(rows([0, 1, 2]), {
+      id: "B",
+      neighbor: "C",
+      direction: -1,
+    }),
+    [],
+  );
+  assert.equal(
+    instructionMovePlan(rows([0, 1, 2]), {
+      id: "A",
+      neighbor: "absent",
+      direction: 1,
+    }),
+    undefined,
+  );
+  for (const positions of [
+    [0, 0, 0],
+    [0, 1, 2],
+    [-2147483648, -2147483647, -2147483646],
+    [2147483645, 2147483646, 2147483647],
+  ]) {
+    for (const [move, order] of [
+      [{ id: "B", neighbor: "A", direction: -1 }, "BAC"],
+      [{ id: "B", neighbor: "C", direction: 1 }, "ACB"],
+    ]) {
+      const before = rows(positions);
+      const patches = instructionMovePlan(before, move);
+      for (const { id, revision, position } of patches) {
+        assert.equal(revision, before.find((row) => row.id === id).revision);
+        assert.equal(
+          Number.isInteger(position) &&
+            position >= -2147483648 &&
+            position <= 2147483647,
+          true,
+        );
+      }
+      const after = before
+        .map((row) => patches.find(({ id }) => id === row.id) ?? row)
+        .sort((x, y) => x.position - y.position);
+      assert.equal(after.map(({ id }) => id).join(""), order);
+    }
+  }
+  const tied = rows([0, 0, 0, 0, 0]);
+  const tiedMove = { id: "C", neighbor: "D", direction: 1 };
+  const dir = (a, b) => a.position - b.position || a.id.localeCompare(b.id);
+  const apply = (before, patches) =>
+    before
+      .map((row) => patches.find(({ id }) => row.id === id) ?? row)
+      .sort(dir);
+  const ids = (list) => list.map(({ id }) => id).join("");
+  for (const [before, move, final] of [
+    [tied, tiedMove, "ABDCE"],
+    [
+      rows([2, 1, 3, 0, 1, 1]).sort(dir),
+      { id: "E", neighbor: "F", direction: 1 },
+      "DBFEAC",
+    ],
+  ]) {
+    const plan = instructionMovePlan(before, move);
+    assert.equal(plan.at(-1).id, move.id);
+    for (let done = 0; done <= plan.length; done++) {
+      const partial = apply(before, plan.slice(0, done));
+      assert.equal(
+        ids(partial).replace(move.id, ""),
+        ids(before).replace(move.id, ""),
+      );
+      assert.equal(
+        ids(apply(partial, instructionMovePlan(partial, move))),
+        final,
+      );
+    }
+  }
+  assert.equal(nextInstructionPosition(rows([0, 100])), 1124);
+  assert.equal(nextInstructionPosition(rows([2147483647])), 2147483647);
+});
+
+test("instruction errors discriminate stale revisions and namespace limits", () => {
+  assert.equal(instructionWriteFailure(409, "revision_conflict"), "revision");
+  assert.equal(instructionWriteFailure(422, "instruction_full"), "quota");
+  for (const [status, code] of [
+    [409, "memory_exists"],
+    [422, "revision_conflict"],
+    [409, "instruction_full"],
+    [404, undefined],
+  ])
+    assert.equal(instructionWriteFailure(status, code), undefined);
+  assert.equal(typeof en["context.instructionQuotaFull"], "string");
+  assert.equal(typeof zh["context.instructionQuotaFull"], "string");
+});
+
+const deleteTarget = {
+  id: "a",
+  title: "Original instruction",
+  body: "Original body",
+  enabled: true,
+  revision: 3,
+  position: 10,
+  scope: "workspace",
+  updated_at: "2026-12-14T12:00:00Z",
+};
+const deleteConflict = { kind: "delete", item: deleteTarget };
+
+test("canceling delete conflict retains the exact draft and observed revision", () => {
+  const draft = {
+    fields: { title: "Draft title", body: "My unsaved body", enabled: false },
+    base: deleteTarget,
+  };
+  const state = { draft, conflict: deleteConflict };
+  assert.equal(instructionEditingLocked(state.conflict, false), true);
+  const canceled = cancelInstructionConflict(state);
+  assert.equal(canceled.conflict, null);
+  assert.strictEqual(canceled.draft, draft);
+  assert.equal(canceled.draft.base.revision, 3);
+  assert.equal(instructionEditingLocked(canceled.conflict, false), false);
+});
+
+test("every non-save instruction conflict locks editing until it is canceled", () => {
+  for (const conflict of [
+    deleteConflict,
+    { kind: "toggle", item: deleteTarget, enabled: false },
+    { kind: "move", move: { id: "a", neighbor: "b", direction: 1 } },
+  ]) {
+    const state = { draft: null, conflict };
+    assert.equal(instructionEditingLocked(conflict, false), true);
+    assert.equal(cancelInstructionConflict(state).conflict, null);
+  }
+  const save = { draft: null, conflict: { kind: "save" } };
+  assert.equal(instructionEditingLocked(save.conflict, false), false);
+  assert.strictEqual(cancelInstructionConflict(save), save);
+  assert.equal(instructionEditingLocked(null, true), true);
+});
+
+test("delete recovery selects the intended item even if refetch reorders, renames or removes it", () => {
+  const other = { ...deleteTarget, id: "b", position: 0, title: "Now first" };
+  const latest = { ...deleteTarget, title: "Renamed remotely", revision: 4 };
+  const state = { draft: null, conflict: deleteConflict };
+  assert.strictEqual(selectedInstruction([other, latest], null, state), latest);
+  assert.strictEqual(
+    selectedInstruction([other, latest], other.id, state),
+    latest,
+  );
+  assert.strictEqual(selectedInstruction([other], null, state), deleteTarget);
+  assert.strictEqual(selectedInstruction([], null, state), deleteTarget);
+  assert.equal(state.conflict.item.title, "Original instruction");
+  assert.equal(state.conflict.item.id, "a");
 });
