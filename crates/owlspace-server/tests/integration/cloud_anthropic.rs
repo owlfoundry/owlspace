@@ -1234,7 +1234,7 @@ async fn cloud_anthropic_mounts_cached_files_and_keeps_personal_off_shared_conte
     let (f, owner) = fixture(&url, &pool, |b| b.with_cloud_agent_driver(mock.driver())).await;
     let (machine, agent, _) = register(&f, &owner).await;
     bind(&f, &owner, agent).await;
-    cloud_skill(&f, &owner, "workspace", "shared").await;
+    cloud_skill(&f, &owner, "organization", "shared").await;
     cloud_skill(&f, &owner, "personal", "mine").await;
     let (_, first) = dispatch(&f, agent).await;
     to_state(&f, first, "running").await;
@@ -1242,7 +1242,7 @@ async fn cloud_anthropic_mounts_cached_files_and_keeps_personal_off_shared_conte
     to_state(&f, dm, "running").await;
     {
         let remote = mock.remote.lock().unwrap();
-        let shared = json!({"type":"file","file_id":"file_1","mount_path":"/owlspace-skills/workspace/shared/SKILL.md"});
+        let shared = json!({"type":"file","file_id":"file_1","mount_path":"/owlspace-skills/organization/shared/SKILL.md"});
         assert_eq!(remote.creates[0]["resources"][1], shared);
         assert_eq!(remote.creates[0]["resources"].as_array().unwrap().len(), 3);
         assert_eq!(
@@ -1288,7 +1288,7 @@ async fn cloud_anthropic_mounts_cached_files_and_keeps_personal_off_shared_conte
     assert!(
         remote.creates[2]["resources"]
             .to_string()
-            .contains("/workspace/shared/")
+            .contains("/organization/shared/")
     );
     assert_eq!(
         remote

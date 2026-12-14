@@ -1,4 +1,4 @@
-//! Text memory and its Workspace-scoped transaction rules.
+//! Text memory and its namespace-scoped transaction rules.
 
 use owlspace_types::{
     dispatch::{MemoryAlwaysLoad, MemoryContextSummary, MemoryIndexEntry},
@@ -8,8 +8,6 @@ use serde::Serialize;
 use sqlx::{PgConnection, Postgres, QueryBuilder};
 use time::OffsetDateTime;
 use uuid::Uuid;
-
-use crate::authority::WorkspaceScope;
 
 const MAX_FILE_BYTES: usize = 256 * 1024;
 const MAX_FILES: i64 = 500;
@@ -36,19 +34,22 @@ pub(crate) enum Error {
     NoMatch { revision: i64 },
     #[error("old_string occurs more than once; select a unique substring")]
     AmbiguousMatch { revision: i64 },
+    #[error("Agents cannot modify Organization Memory")]
+    Forbidden,
     #[error("Memory database operation failed")]
     Database(#[from] sqlx::Error),
 }
 
 #[derive(Clone, Copy)]
 pub(crate) enum Owner {
-    Workspace,
+    Organization,
+    Workspace(Uuid),
     Personal(Uuid),
 }
 
 #[derive(Clone, Copy)]
 pub(crate) struct Memory {
-    pub scope: WorkspaceScope,
+    pub organization_id: Uuid,
     pub owner: Owner,
 }
 
@@ -175,14 +176,16 @@ impl Memory {
     /// Literal scope predicates let both partial indexes work with prepared plans.
     fn namespace(self, query: &mut QueryBuilder<Postgres>) {
         query
-            .push(" WHERE (organization_id, workspace_id) = (")
-            .push_bind(self.scope.organization_id)
-            .push(", ")
-            .push_bind(self.scope.workspace_id)
-            .push(")");
+            .push(" WHERE organization_id = ")
+            .push_bind(self.organization_id);
         match self.owner {
-            Owner::Workspace => {
-                query.push(" AND scope = 'workspace' AND owner_account_id IS NULL");
+            Owner::Organization => {
+                query.push(" AND scope = 'organization'");
+            }
+            Owner::Workspace(workspace) => {
+                query
+                    .push(" AND scope = 'workspace' AND workspace_id = ")
+                    .push_bind(workspace);
             }
             Owner::Personal(account) => {
                 query
@@ -295,7 +298,17 @@ impl Memory {
             .then_some(MemoryContextSummary { always_load, index }))
     }
 
-    /// Caller holds the Workspace write fence and has authorized this namespace.
+    fn check_writer(self, writer: Writer) -> Result<(), Error> {
+        if matches!(
+            (self.owner, writer),
+            (Owner::Organization, Writer::Agent(_))
+        ) {
+            return Err(Error::Forbidden);
+        }
+        Ok(())
+    }
+
+    /// Caller holds the namespace write fence and has authorized this namespace.
     pub(crate) async fn change(
         self,
         db: &mut PgConnection,
@@ -303,6 +316,7 @@ impl Memory {
         path: &str,
         change: Change<'_>,
     ) -> Result<Option<MemoryFile>, Error> {
+        self.check_writer(writer)?;
         validate_path(path)?;
         let existing = self.find(db, path, true).await?;
         let row = existing.as_ref();
@@ -447,15 +461,16 @@ impl Memory {
                 .fetch_one(db)
                 .await?
         } else {
-            let (scope, owner) = match self.owner {
-                Owner::Workspace => ("workspace", None),
-                Owner::Personal(id) => ("personal", Some(id)),
+            let (scope, workspace, owner) = match self.owner {
+                Owner::Organization => ("organization", None, None),
+                Owner::Workspace(id) => ("workspace", Some(id), None),
+                Owner::Personal(id) => ("personal", None, Some(id)),
             };
             sqlx::query_as("INSERT INTO memory_files (organization_id, workspace_id, scope, owner_account_id, id,
                  path, content, description, byte_len, updated_by_account_id, updated_by_agent_id)
                  VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
                  RETURNING path, description, byte_len, revision, updated_at, content")
-                .bind(self.scope.organization_id).bind(self.scope.workspace_id).bind(scope).bind(owner).bind(Uuid::new_v4())
+                .bind(self.organization_id).bind(workspace).bind(scope).bind(owner).bind(Uuid::new_v4())
                 .bind(path).bind(content).bind(description).bind(len).bind(account).bind(agent).fetch_one(db).await?
         };
         Ok(updated.into())
@@ -464,16 +479,27 @@ impl Memory {
 
 pub(crate) async fn personal_instructions(
     db: &mut PgConnection,
-    scope: WorkspaceScope,
+    organization_id: Uuid,
     account: Uuid,
 ) -> sqlx::Result<String> {
     Ok(sqlx::query_scalar(
-        "SELECT instructions FROM workspace_personal_instructions
-         WHERE (organization_id, workspace_id, account_id) = ($1, $2, $3)",
+        "SELECT instructions FROM personal_instructions WHERE (organization_id, account_id) = ($1, $2)",
     )
-    .bind(scope.organization_id)
-    .bind(scope.workspace_id)
+    .bind(organization_id)
     .bind(account)
+    .fetch_optional(db)
+    .await?
+    .unwrap_or_default())
+}
+
+pub(crate) async fn organization_instructions(
+    db: &mut PgConnection,
+    organization_id: Uuid,
+) -> sqlx::Result<String> {
+    Ok(sqlx::query_scalar(
+        "SELECT instructions FROM organization_instructions WHERE organization_id = $1",
+    )
+    .bind(organization_id)
     .fetch_optional(db)
     .await?
     .unwrap_or_default())

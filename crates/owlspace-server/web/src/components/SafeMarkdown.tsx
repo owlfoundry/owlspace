@@ -2,6 +2,7 @@ import { Children, type ReactNode } from "react";
 import Markdown from "react-markdown";
 import { Link } from "react-router";
 import { basePath, type Schema } from "../api/session";
+import { FragmentLink } from "./FragmentLink";
 
 type Linked = Pick<Schema<"LinkedCard">, "card_id" | "card_number" | "title">;
 
@@ -95,9 +96,9 @@ export function SafeMarkdown({
             return linkedCard ? (
               chip(linkedCard)
             ) : href ? (
-              <a href={href} rel="noreferrer">
+              <FragmentLink href={href} rel="noreferrer">
                 {children}
-              </a>
+              </FragmentLink>
             ) : (
               <span>{children}</span>
             );

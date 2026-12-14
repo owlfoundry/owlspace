@@ -523,8 +523,13 @@ impl Server {
                 .await
                 .map_err(read::database)?
             {
-                let uri = skill_uri(summary.scope, scope.workspace_id, &summary.slug, "SKILL.md");
-                entries.insert(uri, NativeEntry::Stored(scope.workspace_id, summary));
+                let location = if summary.scope == SkillScope::Workspace {
+                    scope.workspace_id
+                } else {
+                    scope.organization_id
+                };
+                let uri = skill_uri(summary.scope, location, &summary.slug, "SKILL.md");
+                entries.insert(uri, NativeEntry::Stored(location, summary));
             }
         }
         for (uri, embedded) in &self.catalog.skills {
@@ -545,7 +550,7 @@ impl Server {
         let mut more = candidates.len() > PAGE_SIZE;
         candidates.truncate(PAGE_SIZE);
         let keys = candidates.iter().filter_map(|(_, entry)| match entry {
-            NativeEntry::Stored(workspace, summary) => Some((*workspace, summary.id)),
+            NativeEntry::Stored(_, summary) => Some(summary.id),
             NativeEntry::Embedded(_) => None,
         });
         let mut manifests = skill_manifests(&mut tx, caller.organization_id, keys).await?;
@@ -555,9 +560,7 @@ impl Server {
             let skill = match entry {
                 NativeEntry::Embedded(embedded) => embedded.skill.clone(),
                 NativeEntry::Stored(workspace, summary) => {
-                    let files = manifests
-                        .remove(&(workspace, summary.id))
-                        .ok_or_else(invalid_manifest)?;
+                    let files = manifests.remove(&summary.id).ok_or_else(invalid_manifest)?;
                     native_skill(workspace, &summary, uri, files)?
                 }
             };
@@ -608,13 +611,12 @@ impl Server {
                 .filter(|request| request.path == "SKILL.md")
                 .ok_or_else(unknown_skill)?;
             let (skills, summary) = self.stored_skill(&mut tx, caller, &request).await?;
-            let scope = skills.scope;
-            let key = (scope.workspace_id, summary.id);
-            let files = skill_manifests(&mut tx, scope.organization_id, std::iter::once(key))
-                .await?
-                .remove(&key)
-                .ok_or_else(invalid_manifest)?;
-            native_skill(scope.workspace_id, &summary, uri.to_owned(), files)?
+            let files =
+                skill_manifests(&mut tx, skills.organization_id, std::iter::once(summary.id))
+                    .await?
+                    .remove(&summary.id)
+                    .ok_or_else(invalid_manifest)?;
+            native_skill(request.location, &summary, uri.to_owned(), files)?
         };
         tx.commit().await.map_err(read::database)?;
         Ok(GetSkillResult::new(skill)
@@ -628,10 +630,26 @@ impl Server {
         caller: &McpCaller,
         request: &StoredUri<'_>,
     ) -> Result<(Skills, SkillSummary), ErrorData> {
-        let (scope, principal) = caller
-            .read_workspace(&self.auth, tx, request.workspace_id)
-            .await
-            .map_err(read::failure)?;
+        let (scope, principal) = if request.scope == SkillScope::Workspace {
+            caller
+                .read_workspace(&self.auth, tx, request.location)
+                .await
+                .map_err(read::failure)?
+        } else if request.location == caller.organization_id {
+            self.live_workspaces(tx, caller, WorkspaceAction::Read)
+                .await?
+                .into_iter()
+                .next()
+                .ok_or_else(unknown_skill)?
+        } else if request.scope == SkillScope::Personal {
+            // A legacy Personal URI used a Workspace ID as its locator.
+            caller
+                .read_workspace(&self.auth, tx, request.location)
+                .await
+                .map_err(read::failure)?
+        } else {
+            return Err(unknown_skill());
+        };
         let skills = super::skills::visible(scope, &principal);
         let summary = skills
             .by_slug(tx, request.scope, request.slug)
@@ -721,9 +739,9 @@ const PATH_SEGMENT: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'.')
     .remove(b'~');
 
-fn skill_uri(scope: SkillScope, workspace: Uuid, slug: &str, path: &str) -> String {
+fn skill_uri(scope: SkillScope, location: Uuid, slug: &str, path: &str) -> String {
     use std::fmt::Write as _;
-    let mut uri = format!("skill://{}/{workspace}/{slug}", scope.as_str());
+    let mut uri = format!("skill://{}/{location}/{slug}", scope.as_str());
     for segment in path.split('/') {
         write!(uri, "/{}", utf8_percent_encode(segment, PATH_SEGMENT)).expect("String write");
     }
@@ -732,7 +750,7 @@ fn skill_uri(scope: SkillScope, workspace: Uuid, slug: &str, path: &str) -> Stri
 
 struct StoredUri<'a> {
     scope: SkillScope,
-    workspace_id: Uuid,
+    location: Uuid,
     slug: &'a str,
     path: String,
 }
@@ -741,19 +759,20 @@ impl<'a> StoredUri<'a> {
     fn parse(uri: &'a str) -> Option<Self> {
         let mut parts = uri.strip_prefix("skill://")?.splitn(4, '/');
         let scope = match parts.next()? {
+            "organization" => SkillScope::Organization,
             "workspace" => SkillScope::Workspace,
             "personal" => SkillScope::Personal,
             _ => return None,
         };
-        let workspace_id = parts.next()?.parse().ok()?;
+        let location = parts.next()?.parse().ok()?;
         let slug = parts.next()?;
         let path = percent_decode_str(parts.next()?)
             .decode_utf8()
             .ok()?
             .into_owned();
-        (uri == skill_uri(scope, workspace_id, slug, &path)).then_some(Self {
+        (uri == skill_uri(scope, location, slug, &path)).then_some(Self {
             scope,
-            workspace_id,
+            location,
             slug,
             path,
         })
@@ -770,7 +789,6 @@ fn invalid_manifest() -> ErrorData {
 
 #[derive(sqlx::FromRow)]
 struct ManifestFile {
-    workspace_id: Uuid,
     skill_id: Uuid,
     path: String,
     byte_len: i32,
@@ -781,25 +799,20 @@ struct ManifestFile {
 async fn skill_manifests(
     db: &mut PgConnection,
     organization_id: Uuid,
-    keys: impl Iterator<Item = (Uuid, Uuid)>,
-) -> Result<BTreeMap<(Uuid, Uuid), Vec<ManifestFile>>, ErrorData> {
-    let (workspaces, ids): (Vec<_>, Vec<_>) = keys.unzip();
+    keys: impl Iterator<Item = Uuid>,
+) -> Result<BTreeMap<Uuid, Vec<ManifestFile>>, ErrorData> {
+    let ids = keys.collect::<Vec<_>>();
     let mut manifests = BTreeMap::<_, Vec<_>>::new();
     if ids.is_empty() {
         return Ok(manifests);
     }
     // Fetch all authorized page entries together. Companion files contribute metadata only.
     let rows: Vec<ManifestFile> = sqlx::query_as(
-        "SELECT f.workspace_id, f.skill_id, f.path, f.byte_len, f.sha256, CASE WHEN f.path = 'SKILL.md' THEN f.content END AS markdown
-        FROM unnest($2::uuid[], $3::uuid[]) AS selected(workspace_id, skill_id)
-        JOIN skill_files f USING (workspace_id, skill_id)
-        WHERE f.organization_id = $1 ORDER BY f.path COLLATE \"C\"",
-    ).bind(organization_id).bind(&workspaces).bind(&ids).fetch_all(db).await.map_err(read::database)?;
+        "SELECT skill_id, path, byte_len, sha256, CASE WHEN path = 'SKILL.md' THEN content END AS markdown
+        FROM skill_files WHERE organization_id = $1 AND skill_id = ANY($2) ORDER BY path COLLATE \"C\"",
+    ).bind(organization_id).bind(&ids).fetch_all(db).await.map_err(read::database)?;
     for file in rows {
-        manifests
-            .entry((file.workspace_id, file.skill_id))
-            .or_default()
-            .push(file);
+        manifests.entry(file.skill_id).or_default().push(file);
     }
     Ok(manifests)
 }

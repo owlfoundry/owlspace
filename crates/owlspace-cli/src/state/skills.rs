@@ -12,7 +12,11 @@ use futures_util::{StreamExt as _, TryStreamExt as _, stream};
 use owlspace_client::{ClientError, OwlSpaceClient};
 use owlspace_types::{
     dispatch::DeliverySkillEntry,
-    skills::{SkillDetail, SkillFileEncoding, SkillFilter, SkillList, SkillScope},
+    skills::{
+        MAX_SKILL_FILE_BYTES as MAX_FILE_BYTES, MAX_SKILL_FILES as MAX_FILES,
+        MAX_SKILL_PACKAGE_BYTES as MAX_BYTES, SkillDetail, SkillFileEncoding, SkillFilter,
+        SkillList, SkillScope,
+    },
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -20,16 +24,19 @@ use uuid::Uuid;
 
 use super::{Secret, StateError, StateResult, integrations::AgentIntegration, storage};
 
-const SCOPES: [SkillScope; 2] = [SkillScope::Workspace, SkillScope::Personal];
-const MAX_FILES: usize = 256;
-const MAX_FILE_BYTES: usize = 512 * 1024;
-const MAX_BYTES: usize = 4 * 1024 * 1024;
+const SCOPES: [SkillScope; 3] = [
+    SkillScope::Organization,
+    SkillScope::Workspace,
+    SkillScope::Personal,
+];
 const DOWNLOAD_CONCURRENCY: usize = 4;
 const LEGACY_DELIVERY_LIMIT: usize = 100;
 
 /// Roots available to a particular launch, as authorized by that delivery.
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct MaterializedSkills {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub organization_dir: Option<PathBuf>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub workspace_dir: Option<PathBuf>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -41,13 +48,16 @@ pub struct MaterializedSkills {
 impl MaterializedSkills {
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.workspace_dir.is_none() && self.personal_dir.is_none()
+        self.organization_dir.is_none()
+            && self.workspace_dir.is_none()
+            && self.personal_dir.is_none()
     }
 
     pub(crate) fn roots(&self) -> impl Iterator<Item = &Path> {
-        self.workspace_dir
+        self.personal_dir
             .iter()
-            .chain(&self.personal_dir)
+            .chain(&self.workspace_dir)
+            .chain(&self.organization_dir)
             .map(PathBuf::as_path)
     }
 }
@@ -60,6 +70,7 @@ pub struct SyncReport {
     pub synced: usize,
     pub unchanged: usize,
     pub removed: usize,
+    pub organization_dir: Option<PathBuf>,
     pub workspace_dir: Option<PathBuf>,
     pub personal_dir: Option<PathBuf>,
 }
@@ -109,6 +120,8 @@ impl SkillSource {
 
 #[derive(Clone, Default, Deserialize, Serialize)]
 struct Manifest {
+    #[serde(default)]
+    organization: BTreeMap<String, Entry>,
     workspace: BTreeMap<String, Entry>,
     personal: BTreeMap<String, Entry>,
 }
@@ -122,6 +135,7 @@ struct Entry {
 impl Manifest {
     fn entries(&self, scope: SkillScope) -> &BTreeMap<String, Entry> {
         match scope {
+            SkillScope::Organization => &self.organization,
             SkillScope::Workspace => &self.workspace,
             SkillScope::Personal => &self.personal,
         }
@@ -129,6 +143,7 @@ impl Manifest {
 
     fn entries_mut(&mut self, scope: SkillScope) -> &mut BTreeMap<String, Entry> {
         match scope {
+            SkillScope::Organization => &mut self.organization,
             SkillScope::Workspace => &mut self.workspace,
             SkillScope::Personal => &mut self.personal,
         }
@@ -166,19 +181,18 @@ impl AgentIntegration<'_> {
     pub async fn sync_skills(
         &self,
         source: SkillSource,
-        workspace_only: bool,
+        shared_only: bool,
     ) -> StateResult<SyncReport> {
         let root = self.root(false)?.map(|path| path.join("synced-skills"));
         let before_list = {
             let _lock = cache_read_lock(root.as_deref())?;
             read_manifest(root.as_deref())?
         };
-        let list = source
-            .list(workspace_only.then_some(SkillFilter::Workspace))
-            .await?;
+        let list = source.list(None).await?;
         let wanted: Vec<_> = list
             .items
             .iter()
+            .filter(|item| !shared_only || item.scope != SkillScope::Personal)
             .map(|item| Wanted {
                 scope: item.scope,
                 slug: &item.slug,
@@ -186,11 +200,7 @@ impl AgentIntegration<'_> {
                 id: Some(item.id),
             })
             .collect();
-        let scopes = if workspace_only {
-            &SCOPES[..1]
-        } else {
-            &SCOPES
-        };
+        let scopes = if shared_only { &SCOPES[..2] } else { &SCOPES };
         let (plan, dirs) = self
             .reconcile_skills(scopes, &wanted, false, Some(&before_list), || Ok(source))
             .await?;
@@ -198,6 +208,7 @@ impl AgentIntegration<'_> {
             synced: plan.fetch.len(),
             unchanged: plan.unchanged,
             removed: plan.remove.len(),
+            organization_dir: dirs.organization_dir,
             workspace_dir: dirs.workspace_dir,
             personal_dir: dirs.personal_dir,
         })
@@ -218,19 +229,27 @@ impl AgentIntegration<'_> {
         let partial_personal = skills.len() == LEGACY_DELIVERY_LIMIT
             && represented(SkillScope::Workspace)
             && represented(SkillScope::Personal);
-        let prune: Vec<_> = SCOPES
-            .into_iter()
-            .filter(|&scope| {
-                represented(scope) && !(partial_personal && scope == SkillScope::Personal)
-            })
-            .collect();
-        let wanted: Vec<_> = skills
-            .iter()
+        let mut effective = BTreeMap::<&str, &DeliverySkillEntry>::new();
+        for skill in skills {
+            let winner = effective.entry(&skill.slug).or_insert(skill);
+            if skill.scope.precedence() > winner.scope.precedence() {
+                *winner = skill;
+            }
+        }
+        let wanted: Vec<_> = effective
+            .into_values()
             .map(|skill| Wanted {
                 scope: skill.scope,
                 slug: &skill.slug,
                 digest: &skill.digest,
                 id: None,
+            })
+            .collect();
+        let prune: Vec<_> = SCOPES
+            .into_iter()
+            .filter(|&scope| {
+                wanted.iter().any(|skill| skill.scope == scope)
+                    && !(partial_personal && scope == SkillScope::Personal)
             })
             .collect();
         let (_, dirs) = self
@@ -333,29 +352,29 @@ fn materialized(
     wanted: &[Wanted<'_>],
     lock: Option<storage::Lock>,
 ) -> StateResult<MaterializedSkills> {
-    let scope_dir = |scope: SkillScope| {
-        root.filter(|_| wanted.iter().any(|skill| skill.scope == scope))
-            .map(|path| path.join(scope.as_str()))
-    };
-    let mut personal_dir = scope_dir(SkillScope::Personal);
-    if let Some(dir) = &personal_dir
-        && !prune.contains(&SkillScope::Personal)
-    {
-        // A legacy partial catalog is additive, but mounting the root exposes every package.
-        for child in dir.join(SKILL_DIR).read_dir()? {
-            let name = child?.file_name();
-            if !wanted
-                .iter()
-                .any(|skill| skill.scope == SkillScope::Personal && name == skill.slug)
-            {
-                personal_dir = None;
-                break;
+    let scope_dir = |scope: SkillScope| -> StateResult<Option<PathBuf>> {
+        let Some(root) = root.filter(|_| wanted.iter().any(|skill| skill.scope == scope)) else {
+            return Ok(None);
+        };
+        let dir = root.join(scope.as_str());
+        if !prune.contains(&scope) {
+            // A partial catalog is additive, but mounting the root exposes every package.
+            for child in dir.join(SKILL_DIR).read_dir()? {
+                let name = child?.file_name();
+                if !wanted
+                    .iter()
+                    .any(|skill| skill.scope == scope && name == skill.slug)
+                {
+                    return Ok(None);
+                }
             }
         }
-    }
+        Ok(Some(dir))
+    };
     Ok(MaterializedSkills {
-        workspace_dir: scope_dir(SkillScope::Workspace),
-        personal_dir,
+        organization_dir: scope_dir(SkillScope::Organization)?,
+        workspace_dir: scope_dir(SkillScope::Workspace)?,
+        personal_dir: scope_dir(SkillScope::Personal)?,
         cache_lock: lock.map(Arc::new),
     })
 }

@@ -787,12 +787,18 @@ async fn cloud_runtime_channel_defers_concurrent_attention_and_dm_has_its_own_co
 }
 
 async fn seed_cloud_context(f: &Fixture) {
-    sqlx::query("INSERT INTO workspace_personal_instructions (organization_id, workspace_id, account_id, instructions)
-        VALUES ($1,$2,$3,'owner context')")
-        .bind(f.scope.organization_id).bind(f.scope.workspace_id).bind(f.owner).execute(&f.pool).await.unwrap();
+    sqlx::query(
+        "INSERT INTO personal_instructions (organization_id, account_id, instructions)
+        VALUES ($1,$2,'owner context')",
+    )
+    .bind(f.scope.organization_id)
+    .bind(f.owner)
+    .execute(&f.pool)
+    .await
+    .unwrap();
     sqlx::query("INSERT INTO memory_files (organization_id, workspace_id, id, scope, owner_account_id, path, content, description, byte_len)
-        VALUES ($1,$2,gen_random_uuid(),'personal',$3,'MEMORY.md','# Owner facts','Owner facts',13)")
-        .bind(f.scope.organization_id).bind(f.scope.workspace_id).bind(f.owner).execute(&f.pool).await.unwrap();
+        VALUES ($1,NULL,gen_random_uuid(),'personal',$2,'MEMORY.md','# Owner facts','Owner facts',13)")
+        .bind(f.scope.organization_id).bind(f.owner).execute(&f.pool).await.unwrap();
     sqlx::query("INSERT INTO memory_files (organization_id, workspace_id, id, scope, path, content, description, byte_len)
         SELECT $1,$2,gen_random_uuid(),'workspace', 'facts/' || n || '.md', repeat(chr(1),200), repeat(chr(1),200),200
         FROM generate_series(1,100) n")

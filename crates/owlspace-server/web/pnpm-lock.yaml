@@ -20,6 +20,9 @@ importers:
       '@tanstack/react-query':
         specifier: ^5.108.7
         version: 5.108.7(@types/react@19.3.3)(react@19.3.1)
+      js-yaml:
+        specifier: 4.3.2
+        version: 4.3.2
       openapi-fetch:
         specifier: 0.17.0
         version: 0.17.0

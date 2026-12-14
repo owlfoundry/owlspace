@@ -4,8 +4,13 @@ import { useLocale } from "../i18n/provider";
 import { SettingsNav } from "./SettingsNav";
 import { visibleSettings } from "./settings";
 import { useQuery } from "@tanstack/react-query";
-import { useEffect, useState, type ReactNode } from "react";
-import { useLocation, useNavigate } from "react-router";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
+import {
+  useBlocker,
+  useLocation,
+  useNavigate,
+  type BlockerFunction,
+} from "react-router";
 import { type Schema } from "../api/session";
 import { boardsOptions, cardsOptions, usePeople } from "../api/boards";
 import { channelsOptions, channelPolicyOptions } from "../api/discussions";
@@ -13,7 +18,9 @@ import { readable } from "../api/workspace";
 import { useWorkspaceSocket } from "../api/ws";
 import { useInboxBadge } from "../api/inbox";
 import { CommandPalette, type Command } from "../components/ui/CommandPalette";
+import { FragmentLink } from "../components/FragmentLink";
 import { Button, Dialog, ErrorState } from "../components/ui";
+import { ConfirmAction } from "../components/ui/Operations";
 import { useAction } from "../components/ui/action";
 import { signOut } from "../pages/Auth";
 import {
@@ -22,7 +29,12 @@ import {
   isReadOnly,
   type WorkspaceProps,
 } from "../pages/Workspace";
-import { settingsPath, workspacePath, type Section } from "../routes";
+import {
+  blockAgentContextNavigation,
+  settingsPath,
+  workspacePath,
+  type Section,
+} from "../routes";
 import { Sidebar, discussionIdentity } from "./Sidebar";
 import { WorkspaceSwitcher } from "./WorkspaceSwitcher";
 import { commandPaletteShortcut } from "./keyboard";
@@ -67,7 +79,11 @@ function Notices({ notices }: { notices: Schema<"DeploymentNotice">[] }) {
             <aside className="notice row spread" key={notice.notice_id}>
               <div>
                 {notice.message}{" "}
-                {href && <a href={href}>{t("common.learnMore")}</a>}
+                {href && (
+                  <FragmentLink href={href}>
+                    {t("common.learnMore")}
+                  </FragmentLink>
+                )}
               </div>
               {notice.dismissible && (
                 <Button
@@ -101,11 +117,15 @@ export function AppShell({
   tenancy,
   section,
   reference,
+  navigationLocked,
+  contextDirty,
   capabilities,
   session,
   children,
 }: WorkspaceProps & {
   section: Section;
+  navigationLocked: boolean;
+  contextDirty: boolean;
   reference: string | undefined;
   capabilities: Schema<"CapabilitiesResponse">;
   session: Schema<"SessionContext">;
@@ -130,6 +150,18 @@ export function AppShell({
   const [drawer, setDrawer] = useState(false);
   const [palette, setPalette] = useState(false);
   const [create, setCreate] = useState(false);
+  const [confirmSignOut, setConfirmSignOut] = useState(false);
+  const shouldBlock = useCallback<BlockerFunction>(
+    (attempt) =>
+      blockAgentContextNavigation(attempt, navigationLocked, contextDirty),
+    [navigationLocked, contextDirty],
+  );
+  const blocker = useBlocker(shouldBlock);
+  useEffect(() => {
+    if (navigationLocked && blocker.state === "blocked") blocker.reset();
+  }, [blocker, navigationLocked]);
+  const blocked =
+    !navigationLocked && blocker.state === "blocked" ? blocker : null;
   const scope = { org: org.organization_id, workspace: workspace.workspace_id };
   const reconnecting = useWorkspaceSocket(scope.org, scope.workspace);
   const unread = useInboxBadge(
@@ -160,11 +192,12 @@ export function AppShell({
   });
   const open = (path: string) => {
     setDrawer(false);
-    navigate(path);
+    void navigate(path);
   };
   useEffect(() => {
     const keydown = (event: KeyboardEvent) => {
       if (
+        !navigationLocked &&
         commandPaletteShortcut(
           event,
           Array.from(
@@ -180,11 +213,17 @@ export function AppShell({
     };
     window.addEventListener("keydown", keydown);
     return () => window.removeEventListener("keydown", keydown);
-  }, []);
+  }, [navigationLocked]);
   const availableNavigation = navigation.filter(({ section }) =>
-    ["boards", "inbox", "channels", "dms", "files", "settings"].includes(
-      section,
-    ),
+    [
+      "boards",
+      "inbox",
+      "channels",
+      "dms",
+      "files",
+      "for-agents",
+      "settings",
+    ].includes(section),
   );
   const commands: Command[] = [
     ...availableNavigation.map(({ section }) => ({
@@ -251,6 +290,7 @@ export function AppShell({
           })()
         : undefined;
   const search = () => {
+    if (navigationLocked) return;
     setDrawer(false);
     setPalette(true);
   };
@@ -270,8 +310,14 @@ export function AppShell({
       canOpenDm={!readOnly}
       allowed={new Set(availableNavigation.map((item) => item.section))}
       close={() => setDrawer(false)}
-      onSearch={search}
-      onSignOut={() => void logout.run(signOut)}
+      onSearch={() => {
+        if (!navigationLocked) search();
+      }}
+      onSignOut={() => {
+        if (navigationLocked) return;
+        if (contextDirty) setConfirmSignOut(true);
+        else void logout.run(signOut);
+      }}
       signingOut={logout.pending}
       signOutNotice={<ErrorState error={logout.error} />}
       switcher={
@@ -311,10 +357,21 @@ export function AppShell({
     <div
       className={`shell${collapsed ? " shell--collapsed" : ""}${work ? " shell--work" : settings ? " shell--settings" : ""}`}
     >
-      <a className="skip-link" href="#workspace-content">
+      <a
+        className="skip-link"
+        href="#workspace-content"
+        onClick={(event) => {
+          const content = document.getElementById("workspace-content");
+          if (!content) return;
+          // Move focus without adding an untracked fragment history entry.
+          event.preventDefault();
+          content.focus();
+          content.scrollIntoView();
+        }}
+      >
         {t("nav.skip")}
       </a>
-      <aside className="sidebar ui-sidebar">
+      <aside className="sidebar ui-sidebar" inert={navigationLocked}>
         {settings ? (
           <SettingsNav
             org={org}
@@ -333,13 +390,15 @@ export function AppShell({
           workspace={workspace.name}
           title={title}
           reconnecting={reconnecting}
-          onMenu={() => setDrawer(true)}
+          onMenu={() => {
+            if (!navigationLocked) setDrawer(true);
+          }}
           onSearch={search}
           {...(work
             ? { titleSlot: setBarTitle, actionsSlot: setBarActions }
             : {})}
         />
-        <main className="content" id="workspace-content">
+        <main className="content" id="workspace-content" tabIndex={-1}>
           <div className="shell-notices">
             <Notices
               key={capabilities.notices
@@ -365,7 +424,7 @@ export function AppShell({
         </main>
       </div>
       <Dialog
-        open={drawer}
+        open={drawer && !navigationLocked && !blocked && !confirmSignOut}
         close={() => setDrawer(false)}
         title={t("nav.title")}
         kind="navigation"
@@ -385,10 +444,38 @@ export function AppShell({
         </div>
       </Dialog>
       <CommandPalette
-        open={palette}
+        open={palette && !navigationLocked && !blocked && !confirmSignOut}
         close={() => setPalette(false)}
         commands={commands}
       />
+      {blocked ? (
+        <Dialog open title={t("context.discard")} close={blocked.reset}>
+          <p>{t("context.leaveDetail")}</p>
+          <div className="row operation-actions">
+            <Button onClick={blocked.reset}>{t("common.cancel")}</Button>
+            <Button
+              variant="danger"
+              onClick={() => {
+                setConfirmSignOut(false);
+                blocked.proceed();
+              }}
+            >
+              {t("context.discard")}
+            </Button>
+          </div>
+        </Dialog>
+      ) : (
+        confirmSignOut &&
+        !navigationLocked && (
+          <ConfirmAction
+            title={t("context.discard")}
+            detail={t("context.leaveDetail")}
+            label={t("context.discard")}
+            close={() => setConfirmSignOut(false)}
+            perform={() => logout.run(signOut)}
+          />
+        )
+      )}
       <CreateWorkspace
         open={create}
         close={() => setCreate(false)}

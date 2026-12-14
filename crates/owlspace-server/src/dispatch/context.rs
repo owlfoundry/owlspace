@@ -5,7 +5,7 @@ use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::{
-    auth::AuthService,
+    auth::{AgentAuthority, AuthService},
     authority::{WorkspaceAction, WorkspaceScope},
     memory::{Memory, Owner},
     skills::Skills,
@@ -85,14 +85,20 @@ async fn resolve_personal_context_access(
     })
 }
 
-/// Resolve the same Personal grant used by delivery input and Remote MCP.
-/// Session storage may only use the owner-exclusive grant (DM or Schedule).
+/// Fence the Cloud upload snapshot against the managed claim before reading packages.
+/// Only owner-exclusive sessions (DM or Schedule) may persist Personal Skills.
 pub(crate) async fn cloud_skill_owner(
+    auth: &AuthService,
     tx: &mut Transaction<'_, Postgres>,
     scope: WorkspaceScope,
     delivery_id: Uuid,
     claim_generation: Uuid,
-) -> sqlx::Result<Option<Uuid>> {
+    personal_session: bool,
+) -> Result<Option<Uuid>> {
+    let key = Key {
+        scope,
+        id: delivery_id,
+    };
     let delivery: Delivery = sqlx::query_as(
         "SELECT * FROM deliveries
         WHERE (organization_id, workspace_id, id, claim_generation) = ($1, $2, $3, $4)",
@@ -101,9 +107,24 @@ pub(crate) async fn cloud_skill_owner(
     .bind(scope.workspace_id)
     .bind(delivery_id)
     .bind(claim_generation)
-    .fetch_one(&mut **tx)
-    .await?;
+    .fetch_optional(&mut **tx)
+    .await?
+    .ok_or(DeliveryError::Stale)?;
+    if delivery.local()
+        || !delivery.claimed(store::now(tx).await?)
+        || !store::authority(auth, tx, key, &delivery).await?
+        || store::anchor(tx, key, &delivery).await?.is_none()
+    {
+        return Err(DeliveryError::Stale);
+    }
+    if !personal_session {
+        return Ok(None);
+    }
     let owner = delivery_owner(tx, scope, &delivery).await?;
+    auth.authority()
+        .authorizer()
+        .agent_owner(tx, scope, owner, WorkspaceAction::Read)
+        .await?;
     let access = resolve_personal_context_access(tx, scope, owner, &delivery).await?;
     Ok(access.personal_memory.then_some(owner))
 }
@@ -157,14 +178,17 @@ fn targets(delivery: &Delivery, card: Option<(Uuid, Uuid)>) -> InstructionTarget
 
 pub(crate) struct ClaimedContext<'a> {
     pub tx: Transaction<'a, Postgres>,
-    pub owner: Uuid,
-    pub agent: Uuid,
+    pub agent: AgentAuthority,
     pub access: PersonalContextAccess,
     key: Key,
     delivery: Delivery,
 }
 
 impl ClaimedContext<'_> {
+    pub(crate) const fn generation(&self) -> Option<Uuid> {
+        self.delivery.claim_generation
+    }
+
     pub(crate) async fn instruction_targets(&mut self) -> sqlx::Result<InstructionTargets> {
         let scope = self.key.scope;
         let card = if let Some(card) = self
@@ -227,8 +251,7 @@ pub(crate) async fn claimed<'a>(
     let access = resolve_personal_context_access(&mut tx, scope, owner, &delivery).await?;
     Ok(ClaimedContext {
         tx,
-        owner,
-        agent: agent.agent_id,
+        agent,
         access,
         key,
         delivery,
@@ -244,6 +267,7 @@ pub(crate) async fn delivery_layers(
 ) -> sqlx::Result<InstructionLayers> {
     #[derive(sqlx::FromRow)]
     struct Row {
+        organization: String,
         workspace: String,
         personal: Option<String>,
         board: Option<String>,
@@ -252,12 +276,13 @@ pub(crate) async fn delivery_layers(
         machine: Option<String>,
         agent: Option<String>,
     }
-    let row: Row = sqlx::query_as("SELECT w.instructions AS workspace,
+    let row: Row = sqlx::query_as("SELECT COALESCE(o.instructions, '') AS organization, w.instructions AS workspace,
            CASE WHEN $8::uuid IS NOT NULL THEN COALESCE(p.instructions, '') END AS personal,
            b.instructions AS board, c.instructions AS column, ch.instructions AS channel,
            m.instructions AS machine, a.instructions AS agent
         FROM workspaces w
-        LEFT JOIN workspace_personal_instructions p ON (p.organization_id, p.workspace_id, p.account_id) = (w.organization_id, w.id, $8)
+        LEFT JOIN organization_instructions o ON o.organization_id = w.organization_id
+        LEFT JOIN personal_instructions p ON (p.organization_id, p.account_id) = (w.organization_id, $8)
         LEFT JOIN boards b ON (b.organization_id, b.workspace_id, b.id) = (w.organization_id, w.id, $3)
         LEFT JOIN columns c ON (c.organization_id, c.workspace_id, c.board_id, c.id) = (b.organization_id, b.workspace_id, b.id, $4)
         LEFT JOIN channels ch ON (ch.organization_id, ch.workspace_id, ch.id) = (w.organization_id, w.id, $5)
@@ -269,6 +294,7 @@ pub(crate) async fn delivery_layers(
         .bind(selectors.machine_id).bind(selectors.agent_id).bind(personal_owner)
         .fetch_one(&mut **tx).await?;
     Ok(InstructionLayers {
+        organization: Some(row.organization),
         workspace: Some(row.workspace),
         personal: row.personal,
         board: row.board,
@@ -296,6 +322,7 @@ pub(super) async fn project(
     .await?;
     let mut has_instructions = false;
     for layer in [
+        &mut layers.organization,
         &mut layers.workspace,
         &mut layers.personal,
         &mut layers.board,
@@ -311,15 +338,21 @@ pub(super) async fn project(
             *layer = None;
         }
     }
+    let organization = Memory {
+        organization_id: scope.organization_id,
+        owner: Owner::Organization,
+    }
+    .project(tx)
+    .await?;
     let workspace = Memory {
-        scope,
-        owner: Owner::Workspace,
+        organization_id: scope.organization_id,
+        owner: Owner::Workspace(scope.workspace_id),
     }
     .project(tx)
     .await?;
     let personal = if access.personal_memory {
         Memory {
-            scope,
+            organization_id: scope.organization_id,
             owner: Owner::Personal(owner),
         }
         .project(tx)
@@ -327,16 +360,16 @@ pub(super) async fn project(
     } else {
         None
     };
-    let memory = (workspace.is_some() || personal.is_some()).then_some(DeliveryMemory {
-        workspace,
-        personal,
-    });
-    let skills = Skills {
-        scope,
-        personal: access.personal_instructions.then_some(owner),
-    }
-    .project(tx)
-    .await?;
+    let memory = (organization.is_some() || workspace.is_some() || personal.is_some()).then_some(
+        DeliveryMemory {
+            organization,
+            workspace,
+            personal,
+        },
+    );
+    let skills = Skills::workspace(scope, access.personal_instructions.then_some(owner))
+        .project(tx)
+        .await?;
     Ok(
         (has_instructions || memory.is_some() || skills.is_some()).then_some(DeliveryContext {
             instructions: has_instructions.then_some(layers),

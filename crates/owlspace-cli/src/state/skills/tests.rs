@@ -525,3 +525,45 @@ fn package_limits_apply_to_decoded_files_and_bytes() {
         ));
     }
 }
+
+#[tokio::test]
+async fn delivery_materializes_one_package_per_slug_without_exposing_lower_priority_roots() {
+    let (_dir, state, alias, installation) = profile();
+    let target = state.integration(&alias, installation, WORKSPACE, AGENT);
+    target
+        .install(Some(&IntegrationSelection {
+            harness: "claude".into(),
+            channel: "headless-stream".into(),
+            exec: None,
+        }))
+        .unwrap();
+    let organization = package(
+        Uuid::from_u128(30),
+        SkillScope::Organization,
+        "organization",
+        false,
+    );
+    let workspace = package(SKILL, SkillScope::Workspace, "workspace", false);
+    let personal = package(PERSONAL, SkillScope::Personal, "personal", false);
+    let (origin, worker) = mock(vec![
+        listed(&[&organization, &workspace, &personal]),
+        detail(&organization),
+        detail(&workspace),
+        detail(&personal),
+    ]);
+    target.sync_skills(source(&origin), false).await.unwrap();
+    worker.join().unwrap();
+    let tiers = [entry(&organization), entry(&workspace), entry(&personal)];
+    for (count, expected) in [(3, "personal"), (2, "workspace"), (1, "organization")] {
+        let ready = target
+            .delivery_skills(&tiers[..count], || panic!("all packages already cached"))
+            .await
+            .unwrap();
+        let roots = ready.roots().collect::<Vec<_>>();
+        assert_eq!(roots.len(), 1);
+        assert_eq!(
+            fs::read_to_string(roots[0].join(SKILL_DIR).join("same/SKILL.md")).unwrap(),
+            expected
+        );
+    }
+}

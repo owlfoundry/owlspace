@@ -15,7 +15,7 @@ use serde::Deserialize;
 use time::OffsetDateTime;
 use uuid::Uuid;
 
-use super::{Machine, bindings::InstructionTarget};
+use super::{Machine, bindings::InstructionTarget, context::ContextTarget};
 use crate::{
     auth::{
         AuthError, AuthService, BrowserMutation, Result, VerifiedSession, feed::Feed, http::Source,
@@ -76,6 +76,50 @@ impl Binding {
     }
 }
 
+fn browser_context_routes() -> Router<AuthService> {
+    Router::new()
+        .route(
+            "/organizations/{org}/workspaces/{workspace}/instructions",
+            get(get_workspace_instructions)
+                .put(set_workspace_instructions)
+                .layer(crate::auth::http::CONTENT_JSON_LIMIT),
+        )
+        .route(
+            "/organizations/{org}/workspaces/{workspace}/instructions/personal",
+            get(get_personal_instructions)
+                .put(set_personal_instructions)
+                .layer(crate::auth::http::CONTENT_JSON_LIMIT),
+        )
+        .route(
+            "/organizations/{org}/instructions",
+            get(get_organization_instructions)
+                .put(set_organization_instructions)
+                .layer(crate::auth::http::CONTENT_JSON_LIMIT),
+        )
+        .route(
+            "/organizations/{org}/personal/instructions",
+            get(get_personal_instructions)
+                .put(set_personal_instructions)
+                .layer(crate::auth::http::CONTENT_JSON_LIMIT),
+        )
+        .nest(
+            "/organizations/{org}/memories/{scope}",
+            super::memory::routes(),
+        )
+        .nest(
+            "/organizations/{org}/skills",
+            super::skills::browser_routes(),
+        )
+        .nest(
+            "/organizations/{org}/workspaces/{workspace}/memories/{scope}",
+            super::memory::routes(),
+        )
+        .nest(
+            "/organizations/{org}/workspaces/{workspace}/skills",
+            super::skills::browser_routes(),
+        )
+}
+
 impl AuthService {
     pub(in crate::auth) fn browser_fleet_routes() -> Router<Self> {
         let binding_routes = Router::new()
@@ -132,26 +176,7 @@ impl AuthService {
                 "/organizations/{org}/workspaces/{workspace}/groups/{group}/machines/{machine}",
                 put(grant_group_machine).delete(remove_group_machine),
             )
-            .route(
-                "/organizations/{org}/workspaces/{workspace}/instructions",
-                get(get_workspace_instructions)
-                    .put(set_workspace_instructions)
-                    .layer(crate::auth::http::CONTENT_JSON_LIMIT),
-            )
-            .route(
-                "/organizations/{org}/workspaces/{workspace}/instructions/personal",
-                get(get_personal_instructions)
-                    .put(set_personal_instructions)
-                    .layer(crate::auth::http::CONTENT_JSON_LIMIT),
-            )
-            .nest(
-                "/organizations/{org}/workspaces/{workspace}/memories/{scope}",
-                super::memory::routes(),
-            )
-            .nest(
-                "/organizations/{org}/workspaces/{workspace}/skills",
-                super::skills::browser_routes(),
-            )
+            .merge(browser_context_routes())
             .route(
                 "/organizations/{org}/workspaces/{workspace}/projects",
                 get(workspace_projects).post(create_project),
@@ -553,28 +578,45 @@ async fn get_workspace_instructions(
 async fn get_personal_instructions(
     State(service): State<AuthService>,
     session: VerifiedSession,
-    Path(path): Path<Workspace>,
+    Path(target): Path<ContextTarget>,
 ) -> Result<Json<Instructions>> {
-    Ok(Json(
-        service
-            .personal_instructions(&session, path.scope())
-            .await?,
-    ))
+    Ok(Json(Instructions {
+        instructions: service.context_instructions(&session, target, true).await?,
+    }))
 }
 
 async fn set_personal_instructions(
     State(service): State<AuthService>,
     BrowserMutation(session): BrowserMutation,
-    Path(path): Path<Workspace>,
+    Path(target): Path<ContextTarget>,
     Json(input): Json<Instructions>,
 ) -> Result<StatusCode> {
     service
-        .set_instructions(
-            &session,
-            path.scope(),
-            InstructionTarget::Personal,
-            &input.instructions,
-        )
+        .set_context_instructions(&session, target, true, &input.instructions)
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn get_organization_instructions(
+    State(service): State<AuthService>,
+    session: VerifiedSession,
+    Path(target): Path<ContextTarget>,
+) -> Result<Json<Instructions>> {
+    Ok(Json(Instructions {
+        instructions: service
+            .context_instructions(&session, target, false)
+            .await?,
+    }))
+}
+
+async fn set_organization_instructions(
+    State(service): State<AuthService>,
+    BrowserMutation(session): BrowserMutation,
+    Path(target): Path<ContextTarget>,
+    Json(input): Json<Instructions>,
+) -> Result<StatusCode> {
+    service
+        .set_context_instructions(&session, target, false, &input.instructions)
         .await?;
     Ok(StatusCode::NO_CONTENT)
 }

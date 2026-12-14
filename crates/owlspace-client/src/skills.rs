@@ -5,7 +5,7 @@ use uuid::Uuid;
 use crate::{ClientError, OwlSpaceClient, auth::bearer, error::Surface, transport::json};
 
 impl OwlSpaceClient {
-    /// List Skill packages visible to the Machine, scoped PAT, or Agent credential.
+    /// List Organization, Workspace, and eligible Personal Skills visible to the credential.
     /// An Agent uses `delivery_id` to read Personal Skills authorized for that delivery.
     ///
     /// # Errors

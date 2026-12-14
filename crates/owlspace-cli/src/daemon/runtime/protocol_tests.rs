@@ -787,30 +787,38 @@ async fn openclaw_one_shot_requires_fenced_fetch_and_matching_terminal_document(
 async fn claude_stream_receives_only_the_materialized_scope_roots() {
     let root = tempfile::tempdir().unwrap();
     let adapter = Claude(launch("claude-skills", "headless-stream"));
+    let organization = root.path().join("organization");
     let workspace = root.path().join("workspace");
     let personal = root.path().join("personal");
-    for has_personal in [true, false] {
+    for (has_organization, has_personal) in
+        [(true, true), (true, false), (false, true), (false, false)]
+    {
         let mut pinned = turn(&adapter, root.path(), None);
         pinned.input.skills = MaterializedSkills {
+            organization_dir: has_organization.then(|| organization.clone()),
             workspace_dir: Some(workspace.clone()),
             personal_dir: has_personal.then(|| personal.clone()),
             ..MaterializedSkills::default()
         };
         let prompt = pinned.input.prompt();
+        assert_eq!(prompt.contains("organization_dir"), has_organization);
         assert!(prompt.contains("workspace_dir"));
         assert_eq!(prompt.contains("personal_dir"), has_personal);
         let mut active = adapter.start(pinned).unwrap();
+        assert_eq!(active.personal_skills_mounted, has_personal);
         adopted(&mut active, false).await;
         settled(&mut active, DeliveryOutcome::Succeeded).await;
         let trace = fs::read_to_string(root.path().join("skill-launch")).unwrap();
+        let org = organization.display();
         let ws = workspace.display();
         let pv = personal.display();
         assert_eq!(
             trace,
-            if has_personal {
-                format!("{ws}|{pv}\n{ws}\n{pv}")
-            } else {
-                format!("{ws}\n{ws}\n")
+            match (has_organization, has_personal) {
+                (true, true) => format!("{pv}|{ws}|{org}\n{org}\n{ws}\n{pv}"),
+                (true, false) => format!("{ws}|{org}\n{org}\n{ws}\n"),
+                (false, false) => format!("{ws}\n\n{ws}\n"),
+                (false, true) => format!("{pv}|{ws}\n\n{ws}\n{pv}"),
             }
         );
     }
@@ -883,16 +891,19 @@ async fn claude_stream_still_runs_after_skill_service_failure() {
     server.await.unwrap();
     assert!(pinned.input.skills.is_empty());
     let prompt = pinned.input.prompt();
+    assert!(!prompt.contains("organization_dir"));
+    assert!(!prompt.contains("workspace_dir"));
     assert!(!prompt.contains("personal_dir"));
     assert!(prompt.contains(&format!(
         "skills read --delivery {}",
         pinned.input.delivery_id
     )));
     let mut active = adapter.start(pinned).unwrap();
+    assert!(!active.personal_skills_mounted);
     adopted(&mut active, false).await;
     settled(&mut active, DeliveryOutcome::Succeeded).await;
     assert_eq!(
         fs::read_to_string(root.path().join("skill-launch")).unwrap(),
-        "\n\n"
+        "\n\n\n"
     );
 }

@@ -371,6 +371,8 @@ pub struct DeliverySkillEntry {
 #[derive(Debug, Default, Serialize, Deserialize, ToSchema)]
 pub struct InstructionLayers {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub organization: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub personal: Option<String>,
@@ -388,6 +390,8 @@ pub struct InstructionLayers {
 
 #[derive(Debug, Default, Serialize, Deserialize, ToSchema)]
 pub struct DeliveryMemory {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub organization: Option<MemoryContextSummary>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace: Option<MemoryContextSummary>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

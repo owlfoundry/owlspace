@@ -292,6 +292,7 @@ export function Sidebar({
           <span>{t("nav.allCards")}</span>
         </NavLink>
         {resource("files", t("nav.files"))}
+        {resource("for-agents", t("nav.forAgents"))}
         <div className="nav-scroll-groups">
           <NavigationGroup
             active={(section === "boards" && !allCards) || section === "cards"}

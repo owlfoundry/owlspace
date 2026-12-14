@@ -11,6 +11,7 @@ export const sectionLabels = {
   channels: "nav.channels",
   dms: "nav.dms",
   files: "nav.files",
+  "for-agents": "nav.forAgents",
   settings: "settings",
   credentials: "settings.credentials",
   overview: "workspace.workspaceOverview",

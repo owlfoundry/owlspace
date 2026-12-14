@@ -186,6 +186,9 @@ async fn serve_provider(State(state): State<Arc<Mutex<Provider>>>, request: Requ
         assert_eq!(main.last_modified(), Some(zip::DateTime::default()));
         main.read_to_string(&mut body).unwrap();
         assert!(body.contains(&format!("name: {slug}")));
+        if slug == "shared" {
+            assert!(body.contains("Scope fixture: workspace"), "{body}");
+        }
         let mut remote = state.lock().unwrap();
         remote.skill_uploads.push(slug.into());
         return if remote.fail_skill_upload {
@@ -1341,20 +1344,26 @@ async fn cloud_openai_native_skills_are_cached_and_personal_stays_out_of_shared_
     let (machine, agent, credential) =
         verified_agent(&f, &owner, "openai_agents", binding(&template())).await;
     cloud_skill(&f, &owner, "workspace", "shared").await;
+    cloud_skill(&f, &owner, "organization", "shared").await;
+    cloud_skill(&f, &owner, "organization", "base").await;
     cloud_skill(&f, &owner, "personal", "mine").await;
     let shared = json!({"type":"skill_reference","skill_id":"skill_shared","version":"1"});
+    let organization = json!({"type":"skill_reference","skill_id":"skill_base","version":"1"});
     let private = json!({"type":"skill_reference","skill_id":"skill_mine","version":"1"});
 
     for i in 0..2 {
         let (_, delivery) = work(&f, agent).await;
         to_state(&f, delivery, "running").await;
         let remote = mock.state();
-        assert_eq!(remote.creates[i]["environment"]["skills"], json!([shared]));
+        assert_eq!(
+            remote.creates[i]["environment"]["skills"],
+            json!([shared, organization])
+        );
         assert_eq!(
             remote.creates[i]["environment"]["environment_template_id"],
             TEMPLATE
         );
-        assert_eq!(remote.skill_uploads, ["shared"]);
+        assert_eq!(remote.skill_uploads, ["shared", "base"]);
     }
     let dm = owner_dm(&f, agent).await;
     to_state(&f, dm, "running").await;
@@ -1362,9 +1371,9 @@ async fn cloud_openai_native_skills_are_cached_and_personal_stays_out_of_shared_
         let remote = mock.state();
         assert_eq!(
             remote.creates[2]["environment"]["skills"],
-            json!([private, shared])
+            json!([private, shared, organization])
         );
-        assert_eq!(remote.skill_uploads, ["shared", "mine"]);
+        assert_eq!(remote.skill_uploads, ["shared", "base", "mine"]);
     }
     cloud_skill(&f, &owner, "workspace", "fallback").await;
     mock.state().fail_skill_upload = true;
@@ -1372,13 +1381,16 @@ async fn cloud_openai_native_skills_are_cached_and_personal_stays_out_of_shared_
     to_state(&f, delivery, "running").await;
     {
         let remote = mock.state();
-        assert_eq!(remote.creates[3]["environment"]["skills"], json!([shared]));
-        assert_eq!(remote.skill_uploads, ["shared", "mine", "fallback"]);
+        assert_eq!(
+            remote.creates[3]["environment"]["skills"],
+            json!([shared, organization])
+        );
+        assert_eq!(remote.skill_uploads, ["shared", "base", "mine", "fallback"]);
         assert_eq!(remote.event_count("agent.session.input.message"), 4);
     }
     let mappings: i64 = sqlx::query_scalar("SELECT count(*) FROM cloud_skill_mappings WHERE machine_id=$1 AND provider_kind='openai_agents'")
         .bind(machine).fetch_one(&pool).await.unwrap();
-    assert_eq!(mappings, 2);
+    assert_eq!(mappings, 3);
     let fallback =
         crate::cloud::read_cloud_skill(&f, &credential, "workspace", "fallback", delivery).await;
     assert!(

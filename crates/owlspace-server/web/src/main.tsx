@@ -2,7 +2,8 @@
 
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
-import { BrowserRouter } from "react-router";
+import { createBrowserRouter } from "react-router";
+import { RouterProvider } from "react-router/dom";
 import { QueryClientProvider } from "@tanstack/react-query";
 
 import { ThemeProvider } from "./theme";
@@ -19,16 +20,17 @@ import "./styles/cloud.css";
 const root = document.getElementById("root");
 if (root) {
   initializeLocale();
+  const router = createBrowserRouter([{ path: "*", element: <App /> }], {
+    basename: basePath,
+  });
   createRoot(root).render(
     <StrictMode>
       <QueryClientProvider client={queryClient}>
-        <BrowserRouter basename={basePath}>
-          <ThemeProvider>
-            <LocaleProvider>
-              <App />
-            </LocaleProvider>
-          </ThemeProvider>
-        </BrowserRouter>
+        <ThemeProvider>
+          <LocaleProvider>
+            <RouterProvider router={router} />
+          </LocaleProvider>
+        </ThemeProvider>
       </QueryClientProvider>
     </StrictMode>,
   );

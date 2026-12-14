@@ -7,6 +7,7 @@ use utoipa::ToSchema;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum MemoryScope {
+    Organization,
     Workspace,
     Personal,
 }
@@ -39,4 +40,6 @@ pub struct PutMemoryFile {
     pub path: String,
     pub content: String,
     pub expected_revision: Option<i64>,
+    #[serde(default)]
+    pub create_only: bool,
 }

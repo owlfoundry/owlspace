@@ -7,16 +7,22 @@ use axum::{
     response::{IntoResponse, Response},
     routing::get,
 };
-use owlspace_types::skills::{CreateSkill, SkillDetail, SkillFilter, SkillList, UpdateSkill};
+use owlspace_types::{
+    memory::MemoryScope,
+    skills::{CreateSkill, SkillDetail, SkillFilter, SkillList, SkillScope, UpdateSkill},
+};
 use serde::Deserialize;
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
-use super::{MACHINE_PREFIX, agents::AGENT_PREFIX, http::bearer, load_machine_credential};
+use super::{
+    MACHINE_PREFIX, agents::AGENT_PREFIX, context::ContextTarget, http::bearer,
+    load_machine_credential,
+};
 use crate::{
     auth::{AuthError, AuthService, BearerSurface, BrowserMutation, Secret, VerifiedSession},
     authority::{
-        HumanCaller, InviteScope, WorkspaceAction, WorkspaceScope,
+        HumanCaller, WorkspaceAction, WorkspaceScope,
         records::{AuditOutcome, audit},
     },
     dispatch::{DeliveryError, context},
@@ -24,7 +30,7 @@ use crate::{
 };
 
 pub(super) fn browser_routes() -> Router<AuthService> {
-    // A valid 1 MiB UTF-8 bundle can grow sixfold through JSON escaping.
+    // Allow transport overhead and base64 for heavily escaped package content.
     let body_limit = DefaultBodyLimit::max(16 * 1024 * 1024);
     Router::new()
         .route("/", get(browser_list).post(create).layer(body_limit))
@@ -44,17 +50,26 @@ pub(super) fn machine_routes() -> Router<AuthService> {
 }
 
 #[derive(Deserialize)]
-struct Target {
+struct SkillTarget {
     org: Uuid,
-    workspace: Uuid,
+    workspace: Option<Uuid>,
+    skill: Uuid,
 }
 
-impl Target {
-    const fn scope(&self) -> WorkspaceScope {
-        WorkspaceScope {
-            organization_id: self.org,
-            workspace_id: self.workspace,
+impl SkillTarget {
+    const fn context(&self) -> ContextTarget {
+        ContextTarget {
+            org: self.org,
+            workspace: self.workspace,
         }
+    }
+}
+
+const fn level(scope: SkillScope) -> MemoryScope {
+    match scope {
+        SkillScope::Organization => MemoryScope::Organization,
+        SkillScope::Workspace => MemoryScope::Workspace,
+        SkillScope::Personal => MemoryScope::Personal,
     }
 }
 
@@ -110,19 +125,16 @@ impl IntoResponse for HttpError {
 async fn browser_reader<'a>(
     auth: &'a AuthService,
     session: &VerifiedSession,
-    scope: WorkspaceScope,
+    target: ContextTarget,
 ) -> Result<(Transaction<'a, Postgres>, Skills)> {
     let mut tx = auth.begin_read().await?;
     let caller = auth.recheck_caller(&mut tx, session).await?;
-    auth.authority()
-        .authorizer()
-        .workspace(&mut tx, caller, scope, WorkspaceAction::Read)
-        .await
-        .map_err(AuthError::from)?;
+    target.read_as(auth, &mut tx, caller).await?;
     Ok((
         tx,
         Skills {
-            scope,
+            organization_id: target.org,
+            workspace_id: target.workspace,
             personal: Some(caller.account_id),
         },
     ))
@@ -131,20 +143,23 @@ async fn browser_reader<'a>(
 async fn browser_list(
     State(auth): State<AuthService>,
     session: VerifiedSession,
-    Path(target): Path<Target>,
+    Path(target): Path<ContextTarget>,
     Query(query): Query<ListQuery>,
 ) -> Result<Json<SkillList>> {
-    let (tx, skills) = browser_reader(&auth, &session, target.scope()).await?;
+    if target.workspace.is_none() && query.scope == SkillFilter::Workspace {
+        return Err(AuthError::NotFound.into());
+    }
+    let (tx, skills) = browser_reader(&auth, &session, target).await?;
     list(tx, skills, query.scope).await
 }
 
 async fn browser_read(
     State(auth): State<AuthService>,
     session: VerifiedSession,
-    Path((org, workspace, skill)): Path<(Uuid, Uuid, Uuid)>,
+    Path(target): Path<SkillTarget>,
 ) -> Result<Json<SkillDetail>> {
-    let (tx, skills) = browser_reader(&auth, &session, Target { org, workspace }.scope()).await?;
-    read(tx, skills, skill).await
+    let (tx, skills) = browser_reader(&auth, &session, target.context()).await?;
+    read(tx, skills, target.skill).await
 }
 
 async fn machine_reader<'a>(
@@ -165,10 +180,13 @@ async fn machine_reader<'a>(
             })?;
         return Ok((
             claim.tx,
-            Skills {
+            Skills::workspace(
                 scope,
-                personal: claim.access.personal_instructions.then_some(claim.owner),
-            },
+                claim
+                    .access
+                    .personal_instructions
+                    .then_some(claim.agent.owner_account_id),
+            ),
         ));
     }
     let mut tx = auth.begin_read().await?;
@@ -203,17 +221,25 @@ async fn machine_reader<'a>(
             .account_id,
         )
     };
-    Ok((tx, Skills { scope, personal }))
+    Ok((tx, Skills::workspace(scope, personal)))
 }
 
 async fn machine_list(
     State(auth): State<AuthService>,
     headers: HeaderMap,
-    Path(target): Path<Target>,
+    Path((org, workspace)): Path<(Uuid, Uuid)>,
     Query(query): Query<ListQuery>,
 ) -> Result<Json<SkillList>> {
-    let (tx, skills) =
-        machine_reader(&auth, target.scope(), bearer(&headers)?, query.delivery_id).await?;
+    let (tx, skills) = machine_reader(
+        &auth,
+        WorkspaceScope {
+            organization_id: org,
+            workspace_id: workspace,
+        },
+        bearer(&headers)?,
+        query.delivery_id,
+    )
+    .await?;
     list(tx, skills, query.scope).await
 }
 
@@ -225,7 +251,10 @@ async fn machine_read(
 ) -> Result<Json<SkillDetail>> {
     let (tx, skills) = machine_reader(
         &auth,
-        Target { org, workspace }.scope(),
+        WorkspaceScope {
+            organization_id: org,
+            workspace_id: workspace,
+        },
         bearer(&headers)?,
         query.delivery_id,
     )
@@ -259,17 +288,18 @@ async fn read(
 async fn create(
     State(auth): State<AuthService>,
     BrowserMutation(session): BrowserMutation,
-    Path(target): Path<Target>,
+    Path(target): Path<ContextTarget>,
     Json(input): Json<CreateSkill>,
 ) -> Result<(StatusCode, Json<SkillDetail>)> {
     let package = Package::parse(input.files)?;
-    let scope = target.scope();
     let mut tx = auth.begin().await?;
-    let (caller, actor) = auth
-        .lock_settings_workspace(&mut tx, &session, scope)
+    let caller = target.fence(&auth, &mut tx, &session).await?;
+    let (scope, actor) = target
+        .write_as(&auth, &mut tx, caller, level(input.scope))
         .await?;
     let skills = Skills {
-        scope,
+        organization_id: target.org,
+        workspace_id: target.workspace,
         personal: Some(caller.account_id),
     };
     let detail = skills
@@ -277,7 +307,7 @@ async fn create(
         .await?;
     audit(
         &mut tx,
-        InviteScope::Workspace(scope),
+        scope,
         actor,
         detail.summary.id,
         AuditOutcome::Fleet("skill.create"),
@@ -291,23 +321,27 @@ async fn create(
 async fn update(
     State(auth): State<AuthService>,
     BrowserMutation(session): BrowserMutation,
-    Path((org, workspace, skill)): Path<(Uuid, Uuid, Uuid)>,
+    Path(target): Path<SkillTarget>,
     Json(input): Json<UpdateSkill>,
 ) -> Result<Json<SkillDetail>> {
     let package = Package::parse(input.files)?;
-    let scope = Target { org, workspace }.scope();
     let mut tx = auth.begin().await?;
-    let (caller, actor) = auth
-        .lock_settings_workspace(&mut tx, &session, scope)
-        .await?;
+    let location = target.context();
+    let caller = location.fence(&auth, &mut tx, &session).await?;
+    location.read_as(&auth, &mut tx, caller).await?;
     let skills = Skills {
-        scope,
+        organization_id: target.org,
+        workspace_id: target.workspace,
         personal: Some(caller.account_id),
     };
+    let summary = skills.summary(&mut tx, target.skill).await?;
+    let (scope, actor) = location
+        .write_as(&auth, &mut tx, caller, level(summary.scope))
+        .await?;
     let detail = skills
         .update(
             &mut tx,
-            skill,
+            target.skill,
             caller.account_id,
             package,
             input.expected_revision,
@@ -315,9 +349,9 @@ async fn update(
         .await?;
     audit(
         &mut tx,
-        InviteScope::Workspace(scope),
+        scope,
         actor,
-        skill,
+        target.skill,
         AuditOutcome::Fleet("skill.update"),
     )
     .await
@@ -329,26 +363,30 @@ async fn update(
 async fn delete(
     State(auth): State<AuthService>,
     BrowserMutation(session): BrowserMutation,
-    Path((org, workspace, skill)): Path<(Uuid, Uuid, Uuid)>,
+    Path(target): Path<SkillTarget>,
     Query(input): Query<DeleteQuery>,
 ) -> Result<StatusCode> {
-    let scope = Target { org, workspace }.scope();
     let mut tx = auth.begin().await?;
-    let (caller, actor) = auth
-        .lock_settings_workspace(&mut tx, &session, scope)
-        .await?;
+    let location = target.context();
+    let caller = location.fence(&auth, &mut tx, &session).await?;
+    location.read_as(&auth, &mut tx, caller).await?;
     let skills = Skills {
-        scope,
+        organization_id: target.org,
+        workspace_id: target.workspace,
         personal: Some(caller.account_id),
     };
+    let summary = skills.summary(&mut tx, target.skill).await?;
+    let (scope, actor) = location
+        .write_as(&auth, &mut tx, caller, level(summary.scope))
+        .await?;
     skills
-        .delete(&mut tx, skill, input.expected_revision)
+        .delete(&mut tx, target.skill, input.expected_revision)
         .await?;
     audit(
         &mut tx,
-        InviteScope::Workspace(scope),
+        scope,
         actor,
-        skill,
+        target.skill,
         AuditOutcome::Fleet("skill.delete"),
     )
     .await

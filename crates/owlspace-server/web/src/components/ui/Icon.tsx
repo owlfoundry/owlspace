@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 
 const shapes = {
+  sliders: <path d="M2 4h12M2 8h12M2 12h12M8 2.5v3M5 6.5v3m6 1v3" />,
   lock: (
     <>
       <rect x="3.5" y="7" width="9" height="6.5" rx="1.4" />

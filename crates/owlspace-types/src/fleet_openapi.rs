@@ -126,6 +126,22 @@ endpoint!(set_personal_instructions, put "/api/browser/organizations/{org}/works
     request_body (content = Instructions),
     params(("org" = Uuid, Path), ("workspace" = Uuid, Path)),
     security(("browser_session" = [], "origin" = [], "csrf" = [])));
+
+json_endpoint!(get_organization_instructions, get "/api/browser/organizations/{org}/instructions", 200 "Organization instructions" => Instructions,
+    params(("org" = Uuid, Path)),
+    security(("browser_session" = [])));
+endpoint!(set_organization_instructions, put "/api/browser/organizations/{org}/instructions", 204 "Organization instructions saved",
+    request_body (content = Instructions),
+    params(("org" = Uuid, Path)),
+    security(("browser_session" = [], "origin" = [], "csrf" = [])));
+
+json_endpoint!(get_organization_personal_instructions, get "/api/browser/organizations/{org}/personal/instructions", 200 "The caller's Personal Instructions" => Instructions,
+    params(("org" = Uuid, Path)),
+    security(("browser_session" = [])));
+endpoint!(set_organization_personal_instructions, put "/api/browser/organizations/{org}/personal/instructions", 204 "Personal Instructions saved",
+    request_body (content = Instructions),
+    params(("org" = Uuid, Path)),
+    security(("browser_session" = [], "origin" = [], "csrf" = [])));
 #[utoipa::path(get, path = "/api/browser/organizations/{org}/workspaces/{workspace}/machines/{machine}/project-directories",
     params(("org" = Uuid, Path), ("workspace" = Uuid, Path), ("machine" = Uuid, Path)),
     security(("browser_session" = [])),

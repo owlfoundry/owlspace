@@ -1,0 +1,541 @@
+import { useRef, useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  ContextError,
+  deleteMemory,
+  fetchMemory,
+  memoriesQuery,
+  memoryQuery,
+  memorySaveConflict,
+  revisionConflict,
+  saveMemory,
+} from "../../api/agent-context";
+import {
+  markDraftConflict,
+  memoryIssue,
+  memoryLimits,
+  memoryWriteBody,
+  utf8Size,
+  type RevisionDraft,
+} from "../../api/agent-context-model";
+import { formatBytes } from "../../api/format";
+import type { Schema } from "../../api/session";
+import { Button, ErrorState, Field, Icon, Input } from "../../components/ui";
+import { ConfirmAction, Time } from "../../components/ui/Operations";
+import { useLocale } from "../../i18n/provider";
+import {
+  Badge,
+  Conflict,
+  Empty,
+  MarkdownWorkbench,
+  QueryState,
+  useSelectionGuard,
+  useWorkbenchAction,
+  visibleInherited,
+  type ModuleProps,
+} from "./Workbench";
+
+type MemoryFile = Schema<"MemoryFile">;
+type Summary = Schema<"MemoryFileSummary">;
+type Selection =
+  { kind: "file"; path: string } | { kind: "new"; path: string; key: number };
+const indexPath = "MEMORY.md";
+const sorted = (items: readonly Summary[]) =>
+  [...items].sort((a, b) =>
+    a.path === indexPath
+      ? -1
+      : b.path === indexPath
+        ? 1
+        : a.path.localeCompare(b.path),
+  );
+
+export function Memory(props: ModuleProps) {
+  const { target, workspaceRead, lock } = props;
+  const { t } = useLocale();
+  const [expanded, setExpanded] = useState(false);
+  const inherited = visibleInherited(target.layer, workspaceRead);
+  return (
+    <div className="context-flow">
+      <div className="context-resource-head">
+        <p className="context-scope-line">{t("context.memoryIntro")}</p>
+        {target.layer === "organization" && (
+          <Badge>{t("context.orgMemoryBadge")}</Badge>
+        )}
+      </div>
+      <MemoryWorkbench {...props} />
+      {inherited.length > 0 && (
+        <details
+          className="context-inherited"
+          onToggle={({ currentTarget }) => {
+            if (!lock.pending) setExpanded(currentTarget.open);
+          }}
+        >
+          <summary
+            onClick={(event) => {
+              if (lock.locked()) event.preventDefault();
+            }}
+          >
+            {t("context.inheritedMemory")}
+          </summary>
+          {expanded && (
+            <div className="context-inherited-body">
+              {inherited.map((layer) => (
+                <section className="context-inherited-layer" key={layer}>
+                  <div className="context-resource-head">
+                    <h3>{t(layer)}</h3>
+                    {layer === "organization" && (
+                      <Badge>{t("context.orgMemoryBadge")}</Badge>
+                    )}
+                  </div>
+                  <MemoryWorkbench
+                    {...props}
+                    target={{ ...target, layer }}
+                    canWrite={false}
+                  />
+                </section>
+              ))}
+            </div>
+          )}
+        </details>
+      )}
+    </div>
+  );
+}
+
+function MemoryWorkbench(props: ModuleProps) {
+  const { target, canWrite, lock } = props;
+  const { t } = useLocale();
+  const list = useQuery(memoriesQuery(target));
+  const newKey = useRef(0);
+  const [selection, setSelection] = useState<Selection | null>(null);
+  const [filter, setFilter] = useState("");
+  const [dirty, setLocalDirty] = useState(false);
+  const setDirty = (dirty: boolean) => {
+    setLocalDirty(dirty);
+    if (canWrite) lock.setDirty("memory", dirty);
+  };
+  const guard = useSelectionGuard(dirty, lock.pending);
+  const select = (next: Selection | null) =>
+    guard.select(() => {
+      setSelection(next);
+      setDirty(false);
+    });
+  if (!list.data)
+    return <QueryState error={list.error} retry={() => void list.refetch()} />;
+  const items = sorted(list.data);
+  const full = items.length >= memoryLimits.count;
+  const newFile = (path: string) =>
+    select({ kind: "new", path, key: ++newKey.current });
+  if (!items.length && !selection)
+    return (
+      <Empty
+        icon="folder"
+        title={t("context.memoryEmpty")}
+        detail={t("context.memoryHint")}
+      >
+        {canWrite && (
+          <>
+            <Button
+              variant="primary"
+              disabled={lock.pending}
+              onClick={() => newFile(indexPath)}
+            >
+              {t("context.createIndex")}
+            </Button>
+            <Button disabled={lock.pending} onClick={() => newFile("")}>
+              {t("context.newFile")}
+            </Button>
+          </>
+        )}
+      </Empty>
+    );
+  return (
+    <div className={`context-master ${selection ? "context-has-detail" : ""}`}>
+      <aside
+        className="context-master-menu"
+        aria-label={t("context.memoryFiles")}
+      >
+        <div className="context-menu-heading">
+          <h3>{t("context.memoryFiles")}</h3>
+          {canWrite && (
+            <Button
+              variant="quiet"
+              size="sm"
+              disabled={lock.pending || full}
+              icon={<Icon name="plus" />}
+              onClick={() => newFile("")}
+            >
+              {t("context.newFile")}
+            </Button>
+          )}
+        </div>
+        {items.length > 5 && (
+          <div className="context-list-search">
+            <Input
+              type="search"
+              controlSize="full"
+              aria-label={t("context.filterFiles")}
+              placeholder={t("context.filterFiles")}
+              value={filter}
+              disabled={lock.pending}
+              onChange={({ currentTarget }) => setFilter(currentTarget.value)}
+            />
+          </div>
+        )}
+        <ul className="context-list">
+          {items
+            .filter(({ path }) =>
+              path.toLocaleLowerCase().includes(filter.toLocaleLowerCase()),
+            )
+            .map(({ path }) => (
+              <li key={path}>
+                <button
+                  type="button"
+                  aria-current={
+                    selection?.kind === "file" && selection.path === path
+                      ? "true"
+                      : undefined
+                  }
+                  disabled={lock.pending}
+                  onClick={() => {
+                    if (selection?.path !== path || selection.kind !== "file")
+                      select({ kind: "file", path });
+                  }}
+                >
+                  <Icon name="file" />
+                  <span className="context-list-copy">
+                    <strong>{path}</strong>
+                    {path === indexPath && (
+                      <Badge
+                        title={t("context.memoryInjection", {
+                          size: formatBytes(memoryLimits.injected),
+                          count: memoryLimits.summaries,
+                        })}
+                      >
+                        {t("context.autoInject", {
+                          size: formatBytes(memoryLimits.injected),
+                        })}
+                      </Badge>
+                    )}
+                  </span>
+                </button>
+              </li>
+            ))}
+        </ul>
+        <div className="context-quota">
+          {t("context.memoryQuota", {
+            count: items.length,
+            limit: memoryLimits.count,
+            used: formatBytes(
+              items.reduce((sum, { byte_len }) => sum + byte_len, 0),
+            ),
+            total: formatBytes(memoryLimits.total),
+          })}
+        </div>
+      </aside>
+      <div className="context-master-detail">
+        {selection ? (
+          <>
+            <Button
+              className="context-mobile-back"
+              variant="quiet"
+              size="sm"
+              disabled={lock.pending}
+              onClick={() => select(null)}
+            >
+              {t("context.backToFiles")}
+            </Button>
+            {selection.kind === "new" ? (
+              <MemoryEditor
+                key={`new:${selection.key}`}
+                {...props}
+                initialPath={selection.path}
+                items={items}
+                setDirty={setDirty}
+                close={() => setSelection(null)}
+                open={(path) => setSelection({ kind: "file", path })}
+              />
+            ) : (
+              <MemoryDetail
+                key={selection.path}
+                {...props}
+                path={selection.path}
+                items={items}
+                setDirty={setDirty}
+                close={() => setSelection(null)}
+                open={(path) => setSelection({ kind: "file", path })}
+              />
+            )}
+          </>
+        ) : (
+          <Empty icon="file" title={t("context.chooseFile")} />
+        )}
+      </div>
+      {guard.dialog}
+    </div>
+  );
+}
+
+type EditorProps = ModuleProps & {
+  items: Summary[];
+  setDirty: (_dirty: boolean) => void;
+  close: () => void;
+  open: (_path: string) => void;
+};
+function MemoryDetail({ path, ...props }: EditorProps & { path: string }) {
+  const query = useQuery(memoryQuery(props.target, path));
+  if (!query.data)
+    return (
+      <QueryState error={query.error} retry={() => void query.refetch()} />
+    );
+  return <MemoryEditor {...props} initialPath={path} current={query.data} />;
+}
+
+function MemoryEditor({
+  target,
+  lock,
+  canWrite,
+  items,
+  initialPath,
+  current,
+  setDirty,
+  close,
+  open,
+}: EditorProps & { initialPath: string; current?: MemoryFile }) {
+  const { t } = useLocale();
+  const client = useQueryClient();
+  const [draft, setDraft] = useState<RevisionDraft<{
+    path: string;
+    content: string;
+  }> | null>(current ? null : { value: { path: initialPath, content: "" } });
+  const [confirmRevision, setConfirmRevision] = useState<number>();
+  const [duplicate, setDuplicate] = useState(false);
+  const action = useWorkbenchAction(lock);
+  const value = draft?.value ?? {
+    path: initialPath,
+    content: current?.content ?? "",
+  };
+  const problem =
+    draft && memoryIssue(value.path, value.content, items, !current);
+  const addFile = !current;
+  const changed =
+    !!draft &&
+    (addFile ||
+      draft.value.content !== current.content ||
+      draft.revision !== current.revision);
+  const update = (next: typeof value) => {
+    if (addFile && next.path !== value.path) {
+      setDuplicate(false);
+      setDraft({ value: next });
+      action.clear();
+    } else {
+      setDraft({
+        ...draft,
+        value: next,
+        ...(!draft && current && { revision: current.revision }),
+      });
+    }
+    setDirty(
+      addFile
+        ? next.path !== initialPath || !!next.content
+        : next.content !== current.content ||
+            (draft?.revision !== undefined &&
+              draft.revision !== current.revision),
+    );
+  };
+  const listKey = memoriesQuery(target).queryKey;
+  function discard() {
+    setDuplicate(false);
+    setDirty(false);
+    action.clear();
+    if (current) setDraft(null);
+    else close();
+  }
+  async function latest(path: string) {
+    try {
+      return await fetchMemory(target, path);
+    } catch (error) {
+      if (error instanceof ContextError && error.status === 404) return null;
+      throw error;
+    }
+  }
+  function put(overwrite: boolean) {
+    if (!canWrite || !draft || problem || !changed || lock.pending) return;
+    void action.run(async (proof) => {
+      let revision = draft.revision;
+      if (overwrite) {
+        const found = await latest(value.path);
+        proof();
+        if (!found && current) throw new ContextError(404);
+        revision = found?.revision;
+      }
+      try {
+        const saved = await saveMemory(
+          target,
+          memoryWriteBody(value, revision),
+          proof,
+        );
+        const detailKey = memoryQuery(target, saved.path).queryKey;
+        await client.cancelQueries({ queryKey: detailKey, exact: true });
+        proof();
+        client.setQueryData(detailKey, saved);
+        setDraft(null);
+        setDuplicate(false);
+        setDirty(false);
+        open(saved.path);
+        await client.invalidateQueries({ queryKey: listKey, exact: true });
+      } catch (error) {
+        if (!memorySaveConflict(error)) throw error;
+        setDuplicate(
+          error instanceof ContextError && error.code === "memory_exists",
+        );
+        setDraft(markDraftConflict(draft, "save"));
+      }
+    });
+  }
+  function reload() {
+    void action.run(async (proof) => {
+      const found = await latest(value.path);
+      proof();
+      if (found) {
+        const detailKey = memoryQuery(target, found.path).queryKey;
+        await client.cancelQueries({ queryKey: detailKey, exact: true });
+        proof();
+        client.setQueryData(detailKey, found);
+        setDraft(null);
+        setDuplicate(false);
+        setDirty(false);
+        open(found.path);
+      } else {
+        setDirty(false);
+        close();
+      }
+      await client.invalidateQueries({ queryKey: listKey, exact: true });
+    });
+  }
+  const closeConfirm = () => {
+    setConfirmRevision(undefined);
+    lock.setEditing(false);
+  };
+  return (
+    <section className="context-detail" aria-busy={lock.pending}>
+      <div className="context-detail-head">
+        <h3>{current?.path ?? t("context.newFile")}</h3>
+        {current && (
+          <div className="context-actions">
+            <Badge>
+              {t("context.revision", {
+                revision: draft?.revision ?? current.revision,
+              })}
+            </Badge>
+            <Time value={current.updated_at} />
+          </div>
+        )}
+      </div>
+      {addFile && (
+        <Field label={t("context.path")}>
+          <Input
+            value={value.path}
+            disabled={lock.pending}
+            controlSize="full"
+            onChange={({ currentTarget }) =>
+              update({ ...value, path: currentTarget.value })
+            }
+          />
+        </Field>
+      )}
+      <MarkdownWorkbench
+        body={value.content}
+        label={t("context.memoryContent")}
+        pending={lock.pending}
+        {...(canWrite && {
+          onChange: (content: string) => update({ ...value, content }),
+        })}
+      />
+      {problem && changed && !!value.path && (
+        <p className="context-problem" role="alert">
+          {t(`context.${problem}`)}
+        </p>
+      )}
+      <ErrorState error={action.error} />
+      {draft?.conflict && (
+        <Conflict
+          kind={draft.conflict}
+          {...(duplicate && { message: t("context.memoryCreateConflict") })}
+          pending={lock.pending}
+          reload={reload}
+          {...(!problem && { overwrite: () => put(true) })}
+        />
+      )}
+      <div className="context-footer">
+        <span className="context-counter">
+          {formatBytes(utf8Size(value.content))} /{" "}
+          {formatBytes(memoryLimits.file)}
+        </span>
+        {canWrite && (
+          <div className="context-actions">
+            {current && (
+              <Button
+                variant="quiet-danger"
+                disabled={lock.pending || !!draft?.conflict}
+                onClick={() => {
+                  lock.setEditing(true);
+                  setConfirmRevision(draft?.revision ?? current.revision);
+                }}
+              >
+                {t("context.deleteFile")}
+              </Button>
+            )}
+            {draft && (
+              <Button disabled={lock.pending} onClick={discard}>
+                {t("context.discard")}
+              </Button>
+            )}
+            <Button
+              variant="primary"
+              pending={lock.pending}
+              disabled={!changed || !!problem || !!draft?.conflict}
+              onClick={() => put(false)}
+            >
+              {t("common.save")}
+            </Button>
+          </div>
+        )}
+      </div>
+      {confirmRevision !== undefined && current && (
+        <ConfirmAction
+          title={t("context.deleteFile")}
+          detail={t("context.deleteFileDetail", { name: current.path })}
+          label={t("context.deleteFile")}
+          close={closeConfirm}
+          perform={() =>
+            lock.run(async (proof) => {
+              const revision = confirmRevision;
+              try {
+                await deleteMemory(target, current.path, revision, proof);
+                proof();
+              } catch (error) {
+                if (!revisionConflict(error)) throw error;
+                setDraft(
+                  markDraftConflict(draft ?? { value, revision }, "delete"),
+                );
+                return;
+              }
+              setDirty(false);
+              closeConfirm();
+              close();
+              client.removeQueries({
+                queryKey: memoryQuery(target, current.path).queryKey,
+                exact: true,
+              });
+              await client.invalidateQueries({
+                queryKey: listKey,
+                exact: true,
+              });
+            })
+          }
+        />
+      )}
+    </section>
+  );
+}
