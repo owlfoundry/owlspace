@@ -509,7 +509,7 @@ impl Default for ServerConfig {
             gateway_url: None,
             gateway_internal_bind: None,
             maintenance_interval: Some(Duration::from_hours(6)),
-            scheduler_max_wait: None,
+            scheduler_max_wait: Some(Duration::from_secs(60)),
             max_active_event_triggers: None,
             bind: SocketAddr::from((Ipv4Addr::LOCALHOST, 8080)),
             migration_mode: MigrationMode::Verify,
@@ -1113,7 +1113,7 @@ mod tests {
         let path = file.path().to_str().unwrap();
         let defaults = load(&[], &[]).unwrap();
         assert_eq!(defaults.maintenance_interval, Some(Duration::from_hours(6)));
-        assert_eq!(defaults.scheduler_max_wait, None);
+        assert_eq!(defaults.scheduler_max_wait, Some(Duration::from_secs(60)));
         let toml = load(&["--config", path], &[]).unwrap();
         assert_eq!(toml.maintenance_interval, Some(Duration::from_mins(30)));
         assert_eq!(toml.scheduler_max_wait, Some(Duration::from_secs(10)));

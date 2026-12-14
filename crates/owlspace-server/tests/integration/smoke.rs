@@ -30,6 +30,7 @@ use sqlx::{
     postgres::{PgConnectOptions, PgPoolOptions},
 };
 use tower::ServiceExt;
+use uuid::Uuid;
 
 use common::postgres_empty;
 
@@ -425,6 +426,7 @@ async fn assert_baseline(pool: &PgPool) {
             20_261_214_000_001,
             20_261_214_000_002,
             20_261_214_000_003,
+            20_261_214_000_004,
         ]
     );
     migrations::verify(pool).await.unwrap();
@@ -627,4 +629,36 @@ async fn core_identity_baseline_includes_remote_mcp_oauth_tables() {
             .unwrap();
         assert!(present, "missing {table}");
     }
+}
+
+#[tokio::test]
+async fn production_limits_upgrade_existing_history() {
+    const VERSION: i64 = 20_261_214_000_004;
+    let Some((_db, url, admin)) = postgres_empty().await else {
+        return;
+    };
+    let previous = Migrator::with_migrations(
+        CORE_MIGRATOR
+            .iter()
+            .take_while(|m| m.version < VERSION)
+            .cloned()
+            .collect::<Vec<_>>(),
+    );
+    previous.run(&admin).await.unwrap();
+    assert!(matches!(
+        migrations::verify(&admin).await,
+        Err(MigrationError::MissingVersion(VERSION))
+    ));
+    migrations::apply(&inline(&url)).await.unwrap();
+    assert_baseline(&admin).await;
+    let widened: i64 = sqlx::query_scalar("SELECT count(*) FROM pg_constraint WHERE conname IN
+        ('workspaces_instructions_check','workspace_machines_instructions_check','agents_instructions_check','boards_instructions_check','columns_instructions_check')
+        AND pg_get_constraintdef(oid) LIKE '%32000%'").fetch_one(&admin).await.unwrap();
+    assert_eq!(widened, 5);
+    let cursor: (Uuid, Uuid) =
+        sqlx::query_as("SELECT organization_id, workspace_id FROM file_maintenance_cursor")
+            .fetch_one(&admin)
+            .await
+            .unwrap();
+    assert_eq!(cursor, (Uuid::nil(), Uuid::nil()));
 }

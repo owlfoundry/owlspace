@@ -587,7 +587,7 @@ impl AuthService {
         target: InstructionTarget,
         text: &str,
     ) -> Result<()> {
-        check_text(text, 16000, true)?;
+        check_text(text, owlspace_types::fleet::MAX_INSTRUCTION_CHARS, true)?;
         let mut tx = self.begin().await?;
         let (caller, actor) = self
             .lock_settings_workspace(&mut tx, session, scope)

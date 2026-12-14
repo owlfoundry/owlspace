@@ -77,7 +77,18 @@ fn batch_request(body: &Bytes) -> Result<Option<u32>, (StatusCode, &'static str)
 
 async fn tick(State(runner): State<JobRunner>, body: Bytes) -> Response {
     match batch_request(&body) {
-        Ok(batch) => job_response(runner.run_due_jobs(batch).await),
+        Ok(batch) => {
+            // The external scheduler can time out while a provider attempt is
+            // settling. Core owns that admitted work, not the HTTP connection.
+            let task = tokio::spawn(async move { runner.run_due_jobs(batch).await });
+            match task.await {
+                Ok(result) => job_response(result),
+                Err(error) => {
+                    tracing::warn!(%error, "Core tick task failed");
+                    StatusCode::SERVICE_UNAVAILABLE.into_response()
+                }
+            }
+        }
         Err(error) => error.into_response(),
     }
 }
@@ -109,6 +120,14 @@ fn job_response(result: Result<DueJobRun, JobError>) -> Response {
         }
         Err(JobError::InvalidBatchSize) => {
             (StatusCode::BAD_REQUEST, "max_batch_size must be positive").into_response()
+        }
+        Err(error @ JobError::FileMaintenance { next_wake_at, .. }) => {
+            tracing::warn!(%error, "Core maintenance partially failed");
+            let mut response = (StatusCode::SERVICE_UNAVAILABLE, error.to_string()).into_response();
+            if let Some(deadline) = next_wake_at {
+                record_next_wake_at(&mut response, deadline);
+            }
+            response
         }
         Err(error) => {
             tracing::warn!(%error, "Core job pass failed");

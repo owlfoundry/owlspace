@@ -244,13 +244,17 @@ fn endpoint(remote: &mut Remote, parts: &axum::http::request::Parts, path: &str)
             let mut config =
                 json!({"model":"test-model","connection_tools":[{"connection_id":"conn_owl"}]});
             if remote.pinned_skill {
-                config["skills"] = json!([{"skill_id":"sk_pinned","revision_id":"skr_pinned","expose_in_instructions":false}]);
+                config["skills"] = json!([{"skill_id":"sk_pinned","expose_in_instructions":false}]);
             }
             Json(wire_fixture::<a13n::raw::models::AgentRevision>(json!({
                 "id":revision,"agent_id":AGENT,"config":config
             })))
             .into_response()
         }
+        ["skills", "sk_pinned"] => Json(wire_fixture::<a13n::raw::models::Skill>(json!({
+            "id":"sk_pinned", "name":"collision", "default_revision_id":"skr_pinned"
+        })))
+        .into_response(),
         ["skills", "sk_pinned", "revisions", "skr_pinned"] => {
             let config = wire_fixture::<a13n::raw::models::SkillManifest>(json!({
                 "name":"collision", "source":{"kind":"upload","upload_id":"upl_pinned"}

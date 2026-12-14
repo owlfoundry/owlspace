@@ -4,6 +4,9 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use uuid::Uuid;
 
+/// Maximum number of Unicode characters in an instruction layer.
+pub const MAX_INSTRUCTION_CHARS: usize = 32_000;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum MachineKind {
@@ -146,7 +149,8 @@ pub struct WorkspaceMachine {
 #[derive(Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Instructions {
-    #[schema(max_length = 16000)]
+    /// Up to 32,000 Unicode characters.
+    #[schema(max_length = 32000)]
     pub instructions: String,
 }
 

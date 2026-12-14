@@ -319,6 +319,11 @@ async fn validate_fields(
     scope: WorkspaceScope,
     fields: &ChannelFields,
 ) -> Result<()> {
+    if fields.instructions.chars().count() > owlspace_types::fleet::MAX_INSTRUCTION_CHARS
+        || fields.instructions.contains('\0')
+    {
+        return Err(ChannelError::Invalid("invalid Channel instructions"));
+    }
     if fields.name.trim().is_empty()
         || fields.loop_guard_warning_override.is_some_and(|n| n < 0)
         || fields.loop_guard_hard_stop_override.is_some_and(|n| n < 0)

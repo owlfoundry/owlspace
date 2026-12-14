@@ -242,7 +242,16 @@ impl Scheduler {
                         self.wake.arm_earlier(deadline);
                     }
                 }
-                Err(error) => tracing::warn!(%error, "Core maintenance pass failed"),
+                Err(error) => {
+                    if let super::JobError::FileMaintenance {
+                        next_wake_at: Some(deadline),
+                        ..
+                    } = &error
+                    {
+                        self.wake.arm_earlier(*deadline);
+                    }
+                    tracing::warn!(%error, "Core maintenance pass failed");
+                }
             }
         }
     }

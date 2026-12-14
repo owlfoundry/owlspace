@@ -20,7 +20,8 @@ use tokio::{
 use uuid::Uuid;
 
 pub(super) const MAX_SIGNED_TTL: Duration = Duration::from_mins(15);
-pub(super) const COPY_TIMEOUT: Duration = Duration::from_secs(30);
+pub(super) const COPY_TIMEOUT: Duration = Duration::from_secs(180);
+const OBJECT_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 pub(crate) const DOWNLOAD_TYPE: &str = "application/octet-stream";
 const CHECKSUM: &str = "x-amz-checksum-sha256";
 
@@ -117,7 +118,7 @@ impl ObjectStore {
             .map_err(|_| StoreError::Configuration)?;
         let client = Client::builder()
             .redirect(reqwest::redirect::Policy::none())
-            .timeout(COPY_TIMEOUT)
+            .timeout(OBJECT_REQUEST_TIMEOUT)
             .build()?;
         Ok(Self::S3(Arc::new(S3Store {
             bucket,
@@ -174,7 +175,14 @@ impl ObjectStore {
             return Err(StoreError::Verification);
         }
         match self {
-            Self::Local(root) => local_copy(root, stage, candidate, size, digest).await?,
+            Self::Local(root) => {
+                tokio::time::timeout(
+                    COPY_TIMEOUT,
+                    local_copy(root, stage, candidate, size, digest),
+                )
+                .await
+                .map_err(|_| StoreError::Timeout)??;
+            }
             Self::S3(s3) => {
                 tokio::time::timeout(COPY_TIMEOUT, s3.copy(stage, candidate, size, &expected))
                     .await
@@ -238,7 +246,7 @@ impl ObjectStore {
         limit: usize,
     ) -> Result<Option<Vec<u8>>, StoreError> {
         validate_key(key)?;
-        tokio::time::timeout(COPY_TIMEOUT, async {
+        tokio::time::timeout(OBJECT_REQUEST_TIMEOUT, async {
             let mut bytes = Vec::new();
             match self {
                 Self::Local(root) => {
@@ -250,7 +258,11 @@ impl ObjectStore {
                 }
                 Self::S3(s3) => {
                     let action = s3.bucket.get_object(Some(&s3.credentials), key);
-                    let response = s3.client.get(action.sign(COPY_TIMEOUT)).send().await?;
+                    let response = s3
+                        .client
+                        .get(action.sign(OBJECT_REQUEST_TIMEOUT))
+                        .send()
+                        .await?;
                     require_success(&response)?;
                     let mut stream = response.bytes_stream();
                     while let Some(chunk) = stream.next().await {
@@ -287,7 +299,11 @@ impl ObjectStore {
             }
             Self::S3(s3) => {
                 let action = s3.bucket.delete_object(Some(&s3.credentials), key);
-                let response = s3.client.delete(action.sign(COPY_TIMEOUT)).send().await?;
+                let response = s3
+                    .client
+                    .delete(action.sign(OBJECT_REQUEST_TIMEOUT))
+                    .send()
+                    .await?;
                 if response.status() == reqwest::StatusCode::NOT_FOUND {
                     return Ok(());
                 }
@@ -397,6 +413,7 @@ impl S3Store {
         let mut response = self
             .client
             .put(action.sign(COPY_TIMEOUT))
+            .timeout(COPY_TIMEOUT)
             .header("x-amz-copy-source", source)
             .header("x-amz-metadata-directive", "REPLACE")
             .header(header::CONTENT_TYPE, DOWNLOAD_TYPE)

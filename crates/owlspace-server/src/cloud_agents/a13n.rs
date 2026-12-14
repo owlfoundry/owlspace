@@ -43,7 +43,7 @@ const REVISION_PAGES: usize = 2;
 const RECOVERY_PAGES: usize = 8;
 const MAX_STOP_RUNS: usize = 8;
 const PARALLEL_READS: usize = 8;
-const MAX_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
+const MAX_RESPONSE_BYTES: usize = super::MAX_PROVIDER_RESPONSE_BYTES;
 
 pub(crate) struct A13nServiceDriver;
 
@@ -58,8 +58,8 @@ impl<'a> Api<'a> {
         // The SDK appends paths to the base URL and forcibly disables redirects and HTTP retries.
         let client = Client::builder(&connection.base_url)
             .bearer(Secret::new(connection.api_key.expose()))
-            .connect_timeout(Duration::from_secs(2))
-            .timeout(Duration::from_secs(8))
+            .connect_timeout(Duration::from_secs(5))
+            .timeout(Duration::from_secs(30))
             .response_limit(MAX_RESPONSE_BYTES)
             .max_retries(0)
             .build()
@@ -174,7 +174,7 @@ impl<'a> Api<'a> {
             return Ok(PreparedSkills::None);
         }
         let mut selections = revision.config.skills.unwrap_or_default();
-        let original_count = selections.len();
+        let mut changed = false;
         let mut names: HashSet<_> = revision
             .config
             .builtin_skills
@@ -182,8 +182,13 @@ impl<'a> Api<'a> {
             .flatten()
             .map(|name| name.to_string())
             .collect();
-        for selection in &selections {
-            names.insert(self.pinned_skill_name(selection).await?);
+        for selection in &mut selections {
+            let (name, version) = self.resolved_skill(selection).await?;
+            names.insert(name);
+            if !matches!(selection.revision_id, Some(Some(_))) {
+                selection.revision_id = Some(Some(version));
+                changed = true;
+            }
         }
         for package in &skills.packages {
             if !names.insert(package.slug.clone()) {
@@ -197,12 +202,13 @@ impl<'a> Api<'a> {
                 .mappings
                 .get(&package.digest)
                 .expect("skill mapping exists");
+            changed = true;
             selections.push(models::SkillSelection {
                 revision_id: Some(Some(mapping.version.clone())),
                 ..models::SkillSelection::new(mapping.id.clone())
             });
         }
-        if selections.len() == original_count {
+        if !changed {
             return Ok(PreparedSkills::None);
         }
         Ok(PreparedSkills::A13n(A13nRunSkills {
@@ -211,7 +217,10 @@ impl<'a> Api<'a> {
         }))
     }
 
-    async fn pinned_skill_name(&self, selection: &models::SkillSelection) -> Result<String, Error> {
+    async fn resolved_skill(
+        &self,
+        selection: &models::SkillSelection,
+    ) -> Result<(String, String), Error> {
         let resources = self.resources();
         let skill = resources.skills().at(&selection.skill_id);
         let version = if let Some(Some(id)) = &selection.revision_id {
@@ -234,7 +243,7 @@ impl<'a> Api<'a> {
             .data;
         ensure_identity(&pinned.id, &version)?;
         ensure_identity(&pinned.skill_id, &selection.skill_id)?;
-        Ok(pinned.config.name)
+        Ok((pinned.config.name, version))
     }
 
     async fn workspace(&self) -> Result<(), Error> {

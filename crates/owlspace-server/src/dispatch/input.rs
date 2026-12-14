@@ -22,6 +22,7 @@ use super::{
 };
 
 pub(super) const FIRST_PAGE: i64 = 24;
+const FIRST_PAGE_BYTES: usize = 192 * 1024;
 
 #[derive(Debug)]
 pub enum DeliveryInput {
@@ -288,13 +289,10 @@ pub(super) async fn channel(
         AND entry_kind='message' AND deleted_at IS NULL AND (NOT $7 OR author_account_id IS NOT NULL) ORDER BY seq LIMIT $8")
         .bind(s.organization_id).bind(s.workspace_id).bind(channel_id).bind(thread_epoch).bind(page.after).bind(page.to)
         .bind(d.input_kind=="dm").bind(page.limit+1).fetch_all(&mut **tx).await?;
-    let omitted_after_seq = if rows.len() > usize::try_from(page.limit).expect("bounded page limit")
-    {
+    let count_truncated = rows.len() > usize::try_from(page.limit).expect("bounded page limit");
+    if count_truncated {
         rows.pop();
-        rows.last().map(|m| m.seq)
-    } else {
-        None
-    };
+    }
     let mut triggering_index = None;
     let mut appended_trigger = false;
     if page.first
@@ -323,11 +321,15 @@ pub(super) async fn channel(
     }
     links::hydrate(tx, s, channel_id, &mut rows).await?;
     let mut rows = attachments(auth, tx, key, d, rows).await?;
-    let triggering_message = if appended_trigger {
-        rows.pop()
+    let mut triggering_message = if appended_trigger { rows.pop() } else { None };
+    let page_len = if page.first {
+        fit_first_page(&rows, triggering_index, &mut triggering_message)?
     } else {
-        triggering_index.map(|i| rows[i].clone())
+        rows.len()
     };
+    let deferred = count_truncated || page_len < rows.len();
+    rows.truncate(page_len);
+    let omitted_after_seq = rows.last().filter(|_| deferred).map(|row| row.message.seq);
     Ok(ChannelInput {
         channel_id,
         thread_epoch,
@@ -342,6 +344,49 @@ pub(super) async fn channel(
             None
         },
     })
+}
+
+fn fit_first_page(
+    rows: &[ChannelMessage],
+    triggering_index: Option<usize>,
+    triggering_message: &mut Option<ChannelMessage>,
+) -> Result<usize> {
+    let wire_size = |row: &ChannelMessage| -> Result<usize> {
+        let dto = crate::auth::dispatch::channel_message_dto(row.clone())?;
+        Ok(serde_json::to_vec(&dto)
+            .expect("delivery message serializes")
+            .len()
+            + 1)
+    };
+    let sizes = rows.iter().map(wire_size).collect::<Result<Vec<_>>>()?;
+    let prefix = |mut used| {
+        let count = sizes
+            .iter()
+            .enumerate()
+            .take_while(|&(index, &size)| {
+                used += size;
+                index == 0 || used <= FIRST_PAGE_BYTES
+            })
+            .count();
+        (count, sizes[..count].iter().sum::<usize>())
+    };
+    let reserved = triggering_message
+        .as_ref()
+        .map(wire_size)
+        .transpose()?
+        .unwrap_or(0);
+    let (mut page_len, used) = prefix(reserved);
+    if let Some(index) = triggering_index {
+        if index >= page_len {
+            // A deferred trigger is still visible separately on the first page.
+            (page_len, _) = prefix(sizes[index]);
+            *triggering_message = Some(rows[index].clone());
+        } else if used + sizes[index] <= FIRST_PAGE_BYTES {
+            // Preserve the historical separate field while it fits the budget.
+            *triggering_message = Some(rows[index].clone());
+        }
+    }
+    Ok(page_len)
 }
 
 async fn attachments(

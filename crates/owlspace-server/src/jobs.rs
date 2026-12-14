@@ -5,11 +5,12 @@ mod maintenance;
 mod routes;
 mod wake;
 
-use std::{future::Future, pin::Pin, sync::Arc, time::Instant};
+use std::{future::Future, pin::Pin, sync::Arc, time::Duration as WallDuration};
 
 use sqlx::PgPool;
 use thiserror::Error;
 use time::{Duration, OffsetDateTime};
+use tokio::time::{Instant, timeout_at};
 
 use crate::{
     auth::AuthService,
@@ -28,6 +29,9 @@ pub(crate) use wake::{collect_committed_wake, publish_next_wake_at, record_commi
 const DEFAULT_BATCH_SIZE: u32 = 100;
 const MAX_BATCH_SIZE: u32 = 1_000;
 const RETRY_DELAY: Duration = Duration::seconds(30);
+const TICK_BUDGET: WallDuration = WallDuration::from_secs(30);
+const CARRIER_RESERVE: WallDuration = WallDuration::from_secs(22);
+const NOTIFICATION_RESERVE: WallDuration = WallDuration::from_secs(18);
 
 /// A UTC wake deadline and the number of items processed in this pass.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -75,6 +79,16 @@ pub enum JobError {
     /// A delivery operation failed.
     #[error("delivery job operation failed")]
     Delivery(#[from] crate::dispatch::DeliveryError),
+    /// A bounded file accounting pass reconciled some Workspaces and failed others.
+    #[error("file accounting maintenance reconciled {processed} workspaces; {failed} failed")]
+    FileMaintenance {
+        /// Workspaces reconciled successfully.
+        processed: u64,
+        /// Workspaces that failed reconciliation.
+        failed: u64,
+        /// Deadline established by the trailing due sweep.
+        next_wake_at: Option<OffsetDateTime>,
+    },
     /// No usable key is available for a webhook signing secret.
     #[error(
         "OWLSPACE_WEBHOOK_ENCRYPTION_KEY is missing or cannot decrypt stored outbound webhooks"
@@ -240,14 +254,56 @@ impl JobRunner {
     /// # Errors
     /// Rejects zero batch size or a failure in a Core due consumer.
     pub async fn run_due_jobs(&self, max_batch_size: Option<u32>) -> Result<DueJobRun, JobError> {
-        let claim_deadline = Instant::now() + TICK_CLAIM_BUDGET;
+        let deadline = Instant::now() + TICK_BUDGET;
         let batch = batch_size(max_batch_size)?;
-        let mut outcome = if let Some(gateway) = &self.carrier_gateway {
-            carriers::run(&self.pool, gateway, self, batch).await?
-        } else {
-            DueJobOutcome::default()
-        };
-        outcome.merge(self.fire_and_drain_until(batch, claim_deadline).await?);
+        let carrier_deadline = deadline - CARRIER_RESERVE;
+        let mut carriers = Box::pin(async {
+            if let Some(gateway) = &self.carrier_gateway {
+                carriers::run(&self.pool, gateway, self, batch, carrier_deadline).await
+            } else {
+                Ok(DueJobOutcome::default())
+            }
+        });
+        let carrier_result = timeout_at(carrier_deadline, &mut carriers).await.ok();
+        // Give Core delivery first access to the tick, then admit independent
+        // work without cancelling an in-flight provider attempt or its settlement.
+        let mut core = Box::pin(self.drain_core(batch, deadline - NOTIFICATION_RESERVE));
+        let core_result = timeout_at(deadline - NOTIFICATION_RESERVE, &mut core)
+            .await
+            .ok();
+        let core_deferred = core_result.is_none();
+        let (carriers, core, notifications, hooks, files) = tokio::join!(
+            async {
+                match carrier_result {
+                    Some(result) => result,
+                    None => carriers.await,
+                }
+            },
+            async {
+                match core_result {
+                    Some(result) => result,
+                    None => core.await,
+                }
+            },
+            self.drain_notifications(batch, deadline - TICK_CLAIM_BUDGET),
+            self.run_due_hooks(batch),
+            self.run_file_jobs(batch),
+        );
+        let mut outcome = carriers?;
+        outcome.merge(core?);
+        outcome.merge(notifications?);
+        outcome.merge(hooks);
+        outcome.merge(files);
+        // A late producer may have committed after a downstream consumer read
+        // its deadline. Revisit those queues instead of returning a stale idle wake.
+        if core_deferred {
+            outcome.arm_earlier(OffsetDateTime::now_utc());
+        }
+        Ok(outcome)
+    }
+
+    async fn run_file_jobs(&self, batch: u32) -> DueJobOutcome {
+        let mut outcome = DueJobOutcome::default();
         if let Some(files) = &self.files {
             match files.run_file_jobs(batch).await {
                 Ok(result) => outcome.merge(DueJobOutcome {
@@ -260,6 +316,11 @@ impl JobRunner {
                 }
             }
         }
+        outcome
+    }
+
+    async fn run_due_hooks(&self, batch: u32) -> DueJobOutcome {
+        let mut outcome = DueJobOutcome::default();
         for (hook_index, hook) in self.due_hooks.iter().enumerate() {
             match hook.run(&self.pool, batch).await {
                 Ok(result) => outcome.merge(result),
@@ -269,43 +330,63 @@ impl JobRunner {
                 }
             }
         }
-        Ok(outcome)
+        outcome
     }
 
     pub(crate) async fn fire_and_drain(&self, batch: u32) -> Result<DueJobOutcome, JobError> {
-        self.fire_and_drain_until(batch, Instant::now() + TICK_CLAIM_BUDGET)
-            .await
+        let deadline = Instant::now() + TICK_CLAIM_BUDGET;
+        let mut outcome = self.drain_core(batch, deadline).await?;
+        outcome.merge(self.drain_notifications(batch, deadline).await?);
+        Ok(outcome)
     }
 
-    async fn fire_and_drain_until(
+    async fn drain_core(&self, batch: u32, deadline: Instant) -> Result<DueJobOutcome, JobError> {
+        let automation = crate::automation::runner::run_due(self, &self.pool, batch, deadline);
+        tokio::pin!(automation);
+        let automation_result = timeout_at(deadline - WallDuration::from_secs(2), &mut automation)
+            .await
+            .ok();
+        let automation_deferred = automation_result.is_none();
+        let (automation, dispatch) = tokio::join!(
+            async {
+                match automation_result {
+                    Some(result) => result,
+                    None => automation.await,
+                }
+            },
+            crate::presence::with_request_jobs(
+                self.clone(),
+                crate::dispatch::run(
+                    &self.dispatch,
+                    &self.pool,
+                    self.carrier_gateway.as_ref(),
+                    batch,
+                    deadline,
+                ),
+            ),
+        );
+        let mut outcome = dispatch?;
+        outcome.merge(automation?.outcome(&self.pool).await?);
+        if automation_deferred {
+            outcome.arm_earlier(OffsetDateTime::now_utc());
+        }
+        Ok(outcome)
+    }
+
+    async fn drain_notifications(
         &self,
         batch: u32,
         claim_deadline: Instant,
     ) -> Result<DueJobOutcome, JobError> {
-        let automation = crate::automation::runner::run_due(self, &self.pool, batch).await?;
-        let mut outcome = crate::presence::with_request_jobs(
-            self.clone(),
-            crate::dispatch::run(
-                &self.dispatch,
-                &self.pool,
-                self.carrier_gateway.as_ref(),
-                batch,
-            ),
+        notifications::run_due(
+            &self.pool,
+            &self.dispatch.auth,
+            self.push.as_ref(),
+            self.webhook.as_ref(),
+            batch,
+            || Instant::now() < claim_deadline,
         )
-        .await?;
-        outcome.merge(automation.outcome(&self.pool).await?);
-        outcome.merge(
-            notifications::run_due(
-                &self.pool,
-                &self.dispatch.auth,
-                self.push.as_ref(),
-                self.webhook.as_ref(),
-                batch,
-                || Instant::now() < claim_deadline,
-            )
-            .await?,
-        );
-        Ok(outcome)
+        .await
     }
 
     /// Prune bounded batches per Core retention rule, run extension maintenance, then sweep due work.
@@ -328,9 +409,11 @@ impl JobRunner {
             )
             .await?,
         );
-        if let Some(files) = &self.files {
-            processed = processed.saturating_add(maintenance::files(files).await);
-        }
+        let file_pass = if let Some(files) = &self.files {
+            maintenance::files(files, batch).await
+        } else {
+            Ok((0, 0))
+        };
         for (hook_index, hook) in self.maintenance_hooks.iter().enumerate() {
             match hook.run(&self.pool, batch).await {
                 Ok(count) => processed = processed.saturating_add(count),
@@ -338,7 +421,18 @@ impl JobRunner {
             }
         }
         let mut outcome = self.run_due_jobs(Some(batch)).await?;
-        outcome.processed = outcome.processed.saturating_add(processed);
+        let (file_processed, failed) = file_pass?;
+        if failed > 0 {
+            return Err(JobError::FileMaintenance {
+                processed: file_processed,
+                failed,
+                next_wake_at: outcome.next_wake_at,
+            });
+        }
+        outcome.processed = outcome
+            .processed
+            .saturating_add(processed)
+            .saturating_add(file_processed);
         Ok(outcome)
     }
 }

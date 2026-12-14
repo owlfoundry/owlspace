@@ -145,6 +145,8 @@ pub struct ChannelFields {
     #[serde(default)]
     pub topic: String,
     #[serde(default)]
+    /// Up to 32,000 Unicode characters.
+    #[schema(max_length = 32000)]
     pub instructions: String,
     pub project_id: Option<Uuid>,
     #[serde(default)]

@@ -33,7 +33,8 @@ const CONCURRENT_ROWS: u32 = 8;
 const POLL: Duration = Duration::seconds(10);
 const RETRY: Duration = Duration::seconds(20);
 const IMMEDIATE: Duration = Duration::ZERO;
-const REMOTE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+const REMOTE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(45);
+const SKILL_PREPARATION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
 const STOP_ATTEMPTS: i32 = 4;
 const INPUT_PAGE_SIZE: i64 = 8;
 const INPUT_PAGES: usize = 8;
@@ -299,11 +300,12 @@ impl CloudAgentRuntime {
         }
         // Skill preparation has its own budget. A timed-out upload cannot consume
         // the time reserved for submitting the turn itself.
-        let prepared = remote(provider.driver.prepare_skills(
-            provider.conn,
-            &run.binding_json,
-            &mut snapshot,
-        ))
+        let prepared = tokio::time::timeout(
+            SKILL_PREPARATION_TIMEOUT,
+            provider
+                .driver
+                .prepare_skills(provider.conn, &run.binding_json, &mut snapshot),
+        )
         .await;
         if let Err(error) = skills::save_mappings(
             auth,
@@ -315,7 +317,7 @@ impl CloudAgentRuntime {
         {
             tracing::warn!(provider = ?provider.conn.provider_kind, %error, "could not save cloud skill cache");
         }
-        prepared.unwrap_or_default()
+        prepared.ok().and_then(Result::ok).unwrap_or_default()
     }
 
     async fn fence_after_preparation(&self, run: &mut Run) -> Result<bool, JobError> {
@@ -801,8 +803,20 @@ async fn read_turn_input(
         {
             return Err(DeliveryError::Stale);
         }
-        used += json_size(&page.messages);
-        if used > INPUT_BODY_BYTES {
+        let fitting = page
+            .messages
+            .iter()
+            .take_while(|message| {
+                used += json_size(*message) + 1;
+                used <= INPUT_BODY_BYTES
+            })
+            .count();
+        if fitting < page.messages.len() {
+            page.messages.truncate(fitting);
+            if let Some(last) = page.messages.last() {
+                channel.omitted_after_seq = Some(last.message.seq);
+                channel.messages.append(&mut page.messages);
+            }
             break;
         }
         channel.messages.append(&mut page.messages);

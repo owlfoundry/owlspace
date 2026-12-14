@@ -2,7 +2,7 @@ use futures_util::{StreamExt as _, stream};
 use owlspace_types::{fleet::DeliveryPurpose, ws::GatewayPushRequest};
 use sqlx::{PgPool, Postgres, Transaction};
 use time::{Duration, OffsetDateTime};
-use tokio::{sync::watch, task::JoinHandle};
+use tokio::{sync::watch, task::JoinHandle, time::Instant};
 use uuid::Uuid;
 
 use crate::{
@@ -98,6 +98,7 @@ pub(crate) async fn run(
     pool: &PgPool,
     gateway: Option<&GatewayClient>,
     max: u32,
+    deadline: Instant,
 ) -> Result<DueJobOutcome> {
     use sqlx::AssertSqlSafe;
     let sql=format!("SELECT organization_id,workspace_id,id,machine_id,route_mode='managed' AS managed,
@@ -110,7 +111,8 @@ pub(crate) async fn run(
         .fetch_all(pool)
         .await?;
     let processed = stream::iter(candidates)
-        .map(|candidate| pass_one(dispatch, gateway, candidate))
+        .take_while(|_| std::future::ready(Instant::now() < deadline))
+        .map(|candidate| pass_one(dispatch, gateway, candidate, deadline))
         .buffer_unordered(PARALLEL)
         .fold(Ok(0), |sum, result| async move {
             sum.and_then(|sum| result.map(|done| sum + u64::from(done)))
@@ -140,6 +142,7 @@ async fn pass_one(
     dispatch: &Dispatch,
     gateway: Option<&GatewayClient>,
     candidate: Candidate,
+    admission_deadline: Instant,
 ) -> Result<bool> {
     let k = candidate.key();
     let executor = dispatch.auth.executor_for(
@@ -227,6 +230,9 @@ async fn pass_one(
         .unwrap_or(now + CLAIM_WINDOW)
         .min(d.pending_since() + MAX_PENDING_AGE);
     let route = route(&mut tx, k, &d).await?;
+    if Instant::now() >= admission_deadline {
+        return Ok(false);
+    }
     mark_offered(&mut tx, k, generation, epoch, now, deadline).await?;
     tx.commit().await?;
     let offer = Offer {

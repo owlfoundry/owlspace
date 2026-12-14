@@ -314,7 +314,7 @@ fn channel_input_dto(
     })
 }
 
-fn channel_message_dto(
+pub(crate) fn channel_message_dto(
     row: dispatch::ChannelMessage,
 ) -> Result<dto::DeliveryChannelMessage, DeliveryError> {
     Ok(dto::DeliveryChannelMessage {

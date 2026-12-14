@@ -20,7 +20,7 @@ pub(super) fn routes() -> Router<AuthService> {
     Router::new()
         .route("/files", get(list))
         // JSON may encode each content byte as a six-byte escape.
-        .route("/file", get(read).put(put).delete(delete).layer(DefaultBodyLimit::max(400 * 1024)))
+        .route("/file", get(read).put(put).delete(delete).layer(DefaultBodyLimit::max(2 * 1024 * 1024)))
 }
 
 #[derive(Deserialize)]

@@ -89,7 +89,9 @@ impl AuthService {
             )
             .route(
                 "/agents/{agent}/instructions",
-                get(get_agent_instructions).put(set_agent_instructions),
+                get(get_agent_instructions)
+                    .put(set_agent_instructions)
+                    .layer(crate::auth::http::CONTENT_JSON_LIMIT),
             )
             .route(
                 "/agents/{agent}/runtime-config",
@@ -97,7 +99,9 @@ impl AuthService {
             )
             .route(
                 "/instructions",
-                get(get_machine_instructions).put(set_machine_instructions),
+                get(get_machine_instructions)
+                    .put(set_machine_instructions)
+                    .layer(crate::auth::http::CONTENT_JSON_LIMIT),
             )
             .route("/project-directories", get(project_directories));
         Router::new()
@@ -125,11 +129,15 @@ impl AuthService {
             )
             .route(
                 "/organizations/{org}/workspaces/{workspace}/instructions",
-                get(get_workspace_instructions).put(set_workspace_instructions),
+                get(get_workspace_instructions)
+                    .put(set_workspace_instructions)
+                    .layer(crate::auth::http::CONTENT_JSON_LIMIT),
             )
             .route(
                 "/organizations/{org}/workspaces/{workspace}/instructions/personal",
-                get(get_personal_instructions).put(set_personal_instructions),
+                get(get_personal_instructions)
+                    .put(set_personal_instructions)
+                    .layer(crate::auth::http::CONTENT_JSON_LIMIT),
             )
             .nest(
                 "/organizations/{org}/workspaces/{workspace}/memories/{scope}",

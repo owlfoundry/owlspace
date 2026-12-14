@@ -674,7 +674,7 @@ impl Server {
         };
         tx.commit().await.map_err(read::database)?;
         let resource = match std::str::from_utf8(&bytes) {
-            Ok(text) if !text.contains('\0') || embedded.is_some() => {
+            Ok(text) if embedded.is_some() || dynamic_skill_fits_as_text(text) => {
                 ResourceContents::text(text, uri).with_mime_type(
                     if uri
                         .rsplit_once('.')
@@ -693,6 +693,21 @@ impl Server {
             .with_cache_scope(CacheScope::Private)
             .with_ttl_ms(0))
     }
+}
+
+fn dynamic_skill_fits_as_text(text: &str) -> bool {
+    // Reserve envelope/URI space. A 512 KiB resource can expand past the
+    // 2 MiB MCP response cap as JSON text, but always fits as a base64 blob.
+    !text.contains('\0')
+        && text
+            .bytes()
+            .map(|byte| match byte {
+                b'"' | b'\\' | b'\n' | b'\r' | b'\t' | 8 | 12 => 2,
+                0..=31 => 6,
+                _ => 1,
+            })
+            .sum::<usize>()
+            <= super::MAX_RESPONSE - 4096
 }
 
 enum NativeEntry<'a> {

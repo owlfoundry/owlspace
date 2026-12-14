@@ -300,6 +300,11 @@ impl SpaceFiles {
 
     /// Reconcile under the same Organization and Workspace fences as file admission.
     pub async fn reconcile_usage(&self, scope: WorkspaceScope) -> Result<()> {
+        self.reconcile_usage_batch(scope, 1000).await
+    }
+
+    async fn reconcile_usage_batch(&self, scope: WorkspaceScope, batch: u32) -> Result<()> {
+        let limit = i64::from(batch);
         let mut tx = self.begin().await?;
         self.authority
             .lock_org(&mut tx, scope.organization_id)
@@ -316,17 +321,17 @@ impl SpaceFiles {
         let cutoff = now - limits.chat_churn_window.max(Duration::days(1));
         if deleted {
             tx.commit().await?;
-            return self.prune_intents(scope, cutoff).await;
+            return self.prune_intents(scope, cutoff, limit).await;
         }
         intents::usage(&mut tx, scope).await?;
         let changes = super::StorageChanges::capture(&mut tx, &self.authority, [scope]).await?;
         let versions: Vec<SpaceVersion> = sqlx::query_as("SELECT * FROM space_file_versions
             WHERE (organization_id, workspace_id) = ($1,$2) AND retirement_requested_at IS NOT NULL AND deleted_at IS NULL
-            ORDER BY path_id, version_id FOR UPDATE")
-            .bind(scope.organization_id).bind(scope.workspace_id).fetch_all(&mut *tx).await?;
+            ORDER BY path_id, version_id LIMIT $3 FOR UPDATE")
+            .bind(scope.organization_id).bind(scope.workspace_id).bind(limit).fetch_all(&mut *tx).await?;
         let mut expired_chat = if let Some(retention) = limits.chat_retention {
             self.references
-                .expire_chat(&mut tx, scope, now - retention, 1000)
+                .expire_chat(&mut tx, scope, now - retention, batch)
                 .await?
         } else {
             Vec::new()
@@ -348,11 +353,16 @@ impl SpaceFiles {
             enqueue(&mut tx, scope, &key, now).await?;
         }
         changes.commit(tx, &self.authority).await?;
-        self.prune_intents(scope, cutoff).await?;
+        self.prune_intents(scope, cutoff, limit).await?;
         Ok(())
     }
 
-    async fn prune_intents(&self, scope: WorkspaceScope, cutoff: OffsetDateTime) -> Result<()> {
+    async fn prune_intents(
+        &self,
+        scope: WorkspaceScope,
+        cutoff: OffsetDateTime,
+        limit: i64,
+    ) -> Result<()> {
         let mut tx = self.begin().await?;
         if locked_workspace_deleted(&mut tx, scope).await?.is_none() {
             return Ok(());
@@ -360,38 +370,61 @@ impl SpaceFiles {
         sqlx::query("DELETE FROM upload_intents WHERE (organization_id, workspace_id) = ($1,$2)
             AND intent_id IN (SELECT intent_id FROM upload_intents WHERE (organization_id, workspace_id) = ($1,$2)
                 AND status NOT IN ('pending','publishing') AND GREATEST(created_at, expires_at, admitted_at) < $3
-                ORDER BY intent_id LIMIT 1000 FOR UPDATE)")
-            .bind(scope.organization_id).bind(scope.workspace_id).bind(cutoff).execute(&mut *tx).await?;
+                ORDER BY intent_id LIMIT $4 FOR UPDATE)")
+            .bind(scope.organization_id).bind(scope.workspace_id).bind(cutoff).bind(limit).execute(&mut *tx).await?;
         tx.commit().await?;
         Ok(())
     }
 
-    pub(crate) async fn maintain_files(&self) -> Result<u64> {
-        // Keyset batches bound transaction size and allow foreground writes between Workspaces.
-        let mut after = (Uuid::nil(), Uuid::nil());
+    pub(crate) async fn maintain_files(&self, batch: u32) -> sqlx::Result<(u64, u64)> {
+        let limit = i64::from(batch);
+        let mut tx = self.pool.begin().await?;
+        let Some((organization_id, workspace_id)) = sqlx::query_as::<_, (Uuid, Uuid)>(
+            "SELECT organization_id, workspace_id FROM file_maintenance_cursor
+             WHERE singleton FOR UPDATE SKIP LOCKED",
+        )
+        .fetch_optional(&mut *tx)
+        .await?
+        else {
+            return Ok((0, 0));
+        };
+        let mut scopes: Vec<(Uuid, Uuid)> = sqlx::query_as(
+            "SELECT organization_id, id FROM workspaces WHERE (organization_id, id) > ($1,$2)
+             ORDER BY organization_id, id LIMIT $3",
+        )
+        .bind(organization_id)
+        .bind(workspace_id)
+        .bind(limit + 1)
+        .fetch_all(&mut *tx)
+        .await?;
+        // Reserve the range before reconciliation so replicas do not hold the
+        // cursor lock through workspace transactions. Wrap after the last range.
+        let next = if scopes.len() > batch as usize {
+            scopes.pop();
+            *scopes.last().expect("positive maintenance batch")
+        } else {
+            (Uuid::nil(), Uuid::nil())
+        };
+        sqlx::query("UPDATE file_maintenance_cursor SET organization_id=$1, workspace_id=$2 WHERE singleton")
+            .bind(next.0).bind(next.1).execute(&mut *tx).await?;
+        tx.commit().await?;
+
         let mut processed = 0;
-        loop {
-            let scopes: Vec<(Uuid, Uuid)> = sqlx::query_as(
-                "SELECT organization_id, id FROM workspaces
-                WHERE (organization_id, id) > ($1,$2) ORDER BY organization_id, id LIMIT 128",
-            )
-            .bind(after.0)
-            .bind(after.1)
-            .fetch_all(&self.pool)
-            .await?;
-            if scopes.is_empty() {
-                return Ok(processed);
-            }
-            for (organization_id, workspace_id) in scopes {
-                self.reconcile_usage(WorkspaceScope {
-                    organization_id,
-                    workspace_id,
-                })
-                .await?;
-                after = (organization_id, workspace_id);
-                processed += 1;
+        let mut failed = 0;
+        for (organization_id, workspace_id) in scopes {
+            let scope = WorkspaceScope {
+                organization_id,
+                workspace_id,
+            };
+            match self.reconcile_usage_batch(scope, batch).await {
+                Ok(()) => processed += 1,
+                Err(error) => {
+                    failed += 1;
+                    tracing::warn!(%organization_id, %workspace_id, ?error, "file accounting maintenance failed");
+                }
             }
         }
+        Ok((processed, failed))
     }
 }
 

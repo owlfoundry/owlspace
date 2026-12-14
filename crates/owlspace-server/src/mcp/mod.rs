@@ -70,7 +70,7 @@ const VERSION_HEADER: &str = "mcp-protocol-version";
 const MAX_REQUEST: usize = 1024 * 1024;
 const MAX_RESPONSE: usize = 2 * 1024 * 1024;
 const MAX_IN_FLIGHT: usize = 32;
-const UPLOAD_TIMEOUT: Duration = Duration::from_secs(10);
+const UPLOAD_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Clone)]
 struct Server {

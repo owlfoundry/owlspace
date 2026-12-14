@@ -754,3 +754,151 @@ async fn optional_wait_cap_discovers_a_deadline_without_local_notification() {
     shutdown.send(()).unwrap();
     timeout(TIMEOUT, running).await.unwrap().unwrap();
 }
+
+#[tokio::test]
+async fn scheduler_carrier_round_leaves_due_kicks_and_runs_downstream_hook() {
+    let Some((_db, url, pool)) = postgres_migrated().await else {
+        return;
+    };
+    let (account, organization, workspace) = seed_cleanup_organization(&pool).await;
+    setup_jobs(&pool).await;
+    insert_job(&pool, OffsetDateTime::now_utc()).await.unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let callback = format!("http://{}", listener.local_addr().unwrap());
+    let gateway = tokio::spawn(async move {
+        axum::serve(
+            listener,
+            Router::new().route(
+                "/internal/ws/kick",
+                post(|| async { std::future::pending::<StatusCode>().await }),
+            ),
+        )
+        .await
+        .unwrap();
+    });
+    let machine = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO machines (organization_id,id,owner_account_id,installation_id,kind,name)
+        VALUES ($1,$2,$3,gen_random_uuid(),'local_daemon','Slow test Gateway')",
+    )
+    .bind(organization)
+    .bind(machine)
+    .bind(account)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO ws_connections (organization_id,workspace_id,kind,principal_id,machine_id,
+        credential_version,daemon_generation,gateway_url,kick_requested_at,kick_retry_at)
+        SELECT $1,$2,'machine',$3::text,$3::uuid,1,gen_random_uuid(),$4,clock_timestamp(),clock_timestamp()
+        FROM generate_series(1,100)")
+        .bind(organization).bind(workspace).bind(machine.to_string()).bind(callback).execute(&pool).await.unwrap();
+    let built = ServerBuilder::single_organization(ServerConfig {
+        scheduler: SchedulerMode::External,
+        internal_shared_secret: Some(secret("carrier-budget-test")),
+        ..config(url)
+    })
+    .with_due_job_hook(TestJobs(None))
+    .build_server()
+    .await
+    .unwrap();
+    let run = timeout(
+        Duration::from_secs(12),
+        built.jobs.unwrap().run_due_jobs(None),
+    )
+    .await
+    .expect("slow Gateway rounds must not exhaust the scheduler tick")
+    .unwrap();
+    gateway.abort();
+    let due: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM ws_connections WHERE kick_retry_at <= clock_timestamp()",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(due, 68);
+    let unfinished: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM ws_connections WHERE kick_lease_until IS NOT NULL",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(unfinished, 0);
+    assert!(run.next_wake_at.unwrap() <= OffsetDateTime::now_utc());
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM test_jobs")
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+        0
+    );
+}
+
+#[tokio::test]
+async fn scheduler_file_maintenance_resumes_after_failure_and_reconciles_tail() {
+    let Some((_db, url, pool)) = postgres_migrated().await else {
+        return;
+    };
+    let (_, organization, _) = seed_cleanup_organization(&pool).await;
+    let bad = Uuid::from_u128(1);
+    let good = Uuid::from_u128(2);
+    sqlx::query(
+        "INSERT INTO workspaces (organization_id,id,name) VALUES ($1,$2,'Broken'),($1,$3,'Tail')",
+    )
+    .bind(organization)
+    .bind(bad)
+    .bind(good)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO workspace_usage (organization_id,workspace_id,space_files_bytes)
+        VALUES ($1,$2,41),($1,$3,42)",
+    )
+    .bind(organization)
+    .bind(bad)
+    .bind(good)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "ALTER TABLE workspace_usage ADD CONSTRAINT test_broken_workspace
+        CHECK (workspace_id <> '00000000-0000-0000-0000-000000000001' OR space_files_bytes <> 0)",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let storage = tempfile::tempdir().unwrap();
+    let built = ServerBuilder::single_organization(ServerConfig {
+        storage: Some(owlspace_server::config::PayloadStorage::Local(
+            storage.path().into(),
+        )),
+        ..config(url)
+    })
+    .build_server()
+    .await
+    .unwrap();
+    let jobs = built.jobs.unwrap();
+    assert!(matches!(
+        jobs.run_maintenance(Some(1)).await,
+        Err(JobError::FileMaintenance {
+            processed: 0,
+            failed: 1,
+            ..
+        })
+    ));
+    assert_eq!(
+        sqlx::query_scalar::<_, Uuid>("SELECT workspace_id FROM file_maintenance_cursor")
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+        bad
+    );
+    jobs.run_maintenance(Some(1)).await.unwrap();
+    let tail: i64 =
+        sqlx::query_scalar("SELECT space_files_bytes FROM workspace_usage WHERE workspace_id=$1")
+            .bind(good)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(tail, 0);
+}

@@ -116,7 +116,7 @@ pub(super) fn tool(name: &str) -> Option<Tool> {
             required.push(field);
         }
         let schema = match (field, kind.trim_end_matches('?')) {
-            ("limit", _) => json!({"type":"integer","minimum":1,"maximum":50,"default":20}),
+            ("limit", _) => json!({"type":"integer","minimum":1,"maximum":100,"default":20}),
             (_, "i") => json!({"type":"integer","minimum":1}),
             (_, "u") => json!({"type":"string","format":"uuid"}),
             _ => json!({"type":"string"}),
@@ -477,9 +477,9 @@ async fn memory_operation(
         "memory_file_grep" => {
             let input: Grep = parse(args)?;
             let limit = input.limit.unwrap_or(20);
-            if !(1..=50).contains(&limit) || input.query.is_empty() {
+            if !(1..=100).contains(&limit) || input.query.is_empty() {
                 return Err(invalid(
-                    "Supply a nonempty query and a limit between 1 and 50",
+                    "Supply a nonempty query and a limit between 1 and 100",
                 ));
             }
             memory

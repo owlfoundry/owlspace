@@ -25,7 +25,7 @@ use crate::{
 
 pub(super) fn browser_routes() -> Router<AuthService> {
     // A valid 1 MiB UTF-8 bundle can grow sixfold through JSON escaping.
-    let body_limit = DefaultBodyLimit::max(6 * 1024 * 1024 + 128 * 1024);
+    let body_limit = DefaultBodyLimit::max(16 * 1024 * 1024);
     Router::new()
         .route("/", get(browser_list).post(create).layer(body_limit))
         .route(

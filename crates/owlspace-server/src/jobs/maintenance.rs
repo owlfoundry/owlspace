@@ -111,14 +111,8 @@ pub(super) async fn archive_terminal(
     Ok(archived)
 }
 
-pub(super) async fn files(files: &SpaceFiles) -> u64 {
-    match files.maintain_files().await {
-        Ok(processed) => processed,
-        Err(error) => {
-            tracing::warn!(%error, "file accounting maintenance failed");
-            0
-        }
-    }
+pub(super) async fn files(files: &SpaceFiles, batch: u32) -> Result<(u64, u64), JobError> {
+    Ok(files.maintain_files(batch).await?)
 }
 
 async fn prune_sessions(

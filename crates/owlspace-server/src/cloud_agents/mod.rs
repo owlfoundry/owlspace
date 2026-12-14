@@ -27,3 +27,22 @@ pub(crate) fn register_builtin_drivers(registry: &mut CloudDriverRegistry) {
 
 mod skills;
 pub use skills::{A13nRunSkills, PreparedSkills, SkillSnapshot};
+
+const MAX_PROVIDER_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
+
+async fn decode_provider_json<T: serde::de::DeserializeOwned>(
+    mut response: reqwest::Response,
+) -> Result<T, CloudDriverError> {
+    let mut body = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|_| CloudDriverError::Unavailable)?
+    {
+        if chunk.len() > MAX_PROVIDER_RESPONSE_BYTES - body.len() {
+            return Err(CloudDriverError::Unavailable);
+        }
+        body.extend_from_slice(&chunk);
+    }
+    serde_json::from_slice(&body).map_err(|_| CloudDriverError::Unavailable)
+}

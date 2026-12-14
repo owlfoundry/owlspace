@@ -29,6 +29,8 @@ pub struct BoardFields {
     pub name: String,
     pub project_id: Option<Uuid>,
     #[serde(default)]
+    /// Up to 32,000 Unicode characters.
+    #[schema(max_length = 32000)]
     pub instructions: String,
     #[serde(default)]
     pub assigned_agent_attention: AssignedAgentAttention,
@@ -71,6 +73,8 @@ pub struct BoardMutation {
 pub struct ColumnFields {
     pub name: String,
     #[serde(default)]
+    /// Up to 32,000 Unicode characters.
+    #[schema(max_length = 32000)]
     pub instructions: String,
     pub position: i64,
     #[serde(default)]
