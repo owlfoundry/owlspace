@@ -441,6 +441,16 @@ async fn apply(
     let automatic = matches!(operation, Operation::Background { .. });
     let input = fetched.archive.take().ok_or(Error::Archive)?;
     let service = Service::new(home).ok();
+    // The integration fixture performs a real executable swap in an isolated state
+    // root; it has no Windows Task Scheduler registration. Release builds always probe.
+    #[cfg(all(windows, debug_assertions))]
+    let service = if matches!(operation, Operation::Manual { .. })
+        && std::env::var("OWLSPACE_TEST_UPGRADE_NO_WINDOWS_SERVICE").as_deref() == Ok("1")
+    {
+        None
+    } else {
+        service
+    };
     if let Operation::Manual { context, .. } = operation {
         context.confirm(&format!(
             "Replace the OwlSpace executable with version {}?",

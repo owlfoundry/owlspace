@@ -174,7 +174,7 @@ pub(super) async fn fixture(
     let capture = slot.clone();
     let built = configure(ServerBuilder::single_organization(ServerConfig {
         mode: ServerMode::Core,
-        gateway_url: Some("http://127.0.0.1:9".into()),
+        gateway_url: Some(common::refused_http_url()),
         database_url: Some(secret(url)),
         auth_local_signup_enabled: true,
         bootstrap_admin_email: Some("cloud-owner@example.test".into()),
@@ -1244,7 +1244,7 @@ async fn cloud_dispatch_never_uses_wrapper_or_gateway_and_stop_survives_lease_ex
     .await;
     sqlx::query("INSERT INTO ws_connections (organization_id,workspace_id,kind,principal_id,machine_id,
         credential_version,daemon_generation,gateway_url,state) VALUES ($1,$2,'machine',$3::uuid::text,$3,1,gen_random_uuid(),$4,'open')")
-        .bind(f.scope.organization_id).bind(f.scope.workspace_id).bind(machine).bind("http://127.0.0.1:9").execute(&pool).await.unwrap();
+        .bind(f.scope.organization_id).bind(f.scope.workspace_id).bind(machine).bind(common::refused_http_url()).execute(&pool).await.unwrap();
     let card = f
         .create(
             human(f.owner),

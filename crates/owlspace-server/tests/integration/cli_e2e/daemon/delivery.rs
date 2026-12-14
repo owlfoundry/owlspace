@@ -68,6 +68,7 @@ struct Traffic {
     claims: AtomicUsize,
     completions: AtomicUsize,
     renewals: AtomicUsize,
+    renewed: Notify,
 }
 
 async fn observe(State(traffic): State<Arc<Traffic>>, request: Request, next: Next) -> Response {
@@ -96,7 +97,12 @@ async fn observe(State(traffic): State<Arc<Traffic>>, request: Request, next: Ne
                     .unwrap();
             }
         } else if path.ends_with("/renew") {
-            traffic.renewals.fetch_add(1, Ordering::Relaxed);
+            let response = next.run(request).await;
+            if response.status().is_success() {
+                traffic.renewals.fetch_add(1, Ordering::Relaxed);
+                traffic.renewed.notify_one();
+            }
+            return response;
         } else if path.ends_with("/report") {
             traffic.reports.fetch_add(1, Ordering::Relaxed);
             if traffic.stall_report.load(Ordering::Relaxed) {
@@ -766,26 +772,9 @@ async fn pg17_cli_daemon_settles_finished_while_report_retries_timeout() {
         .await;
     let delivery = h.dispatch(card, "slow-report").await;
     h.entry("turn", delivery, 0).await;
-    let lease = || async {
-        sqlx::query_scalar::<_, ::time::OffsetDateTime>(
-            "SELECT lease_until FROM deliveries WHERE id=$1",
-        )
-        .bind(delivery)
-        .fetch_one(&h.f.pool)
+    time::timeout(Duration::from_secs(40), h.traffic.renewed.notified())
         .await
-        .unwrap()
-    };
-    let original = lease().await;
-    time::timeout(Duration::from_secs(40), async {
-        loop {
-            if lease().await > original {
-                break;
-            }
-            time::sleep(Duration::from_millis(50)).await;
-        }
-    })
-    .await
-    .expect("renew succeeds even while report keeps timing out");
+        .expect("Core commits a renewal while the report is stalled");
     assert!(h.traffic.renewals.load(Ordering::Relaxed) > 0);
     // The first renewal and the reports are independent; let the middleware
     // observe at least two reports and then the next retry before releasing work.

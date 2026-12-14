@@ -228,8 +228,6 @@ async fn mock() -> (Arc<Provider>, tokio::task::JoinHandle<()>) {
             if let Some((started, release)) = gate {
                 started.send(()).unwrap();
                 let _ = release.await;
-            } else {
-                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
             }
             Json(p.response("test-only-provider-rotated-token"))
         }))
@@ -375,18 +373,17 @@ async fn grant_owner(p: &Provider, db: &str, selector: &[&str]) -> std::process:
         ("OWLSPACE_OWLAUTH_ENCRYPTION_KEY", B64.encode([73; 32])),
         ("OWLSPACE_OWLAUTH_WEBHOOK_SECRET", B64.encode(CURRENT)),
     ];
-    let selector: Vec<_> = selector.iter().map(|s| (*s).to_owned()).collect();
-    tokio::task::spawn_blocking(move || {
-        std::process::Command::new(env!("CARGO_BIN_EXE_owlspace-server"))
-            .env_clear()
-            .envs(env)
-            .args(["admin", "grant-owner"])
-            .args(selector)
-            .output()
-            .unwrap()
-    })
-    .await
-    .unwrap()
+    let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_owlspace-server"));
+    command
+        .kill_on_drop(true)
+        .env_clear()
+        .envs(env)
+        .args(["admin", "grant-owner"])
+        .args(selector);
+    tokio::time::timeout(std::time::Duration::from_secs(15), command.output())
+        .await
+        .expect("grant-owner command exceeded its deadline")
+        .expect("run grant-owner command")
 }
 
 fn event(p: &Provider, kind: &str, app: &str, revision: i64, name: &str) -> Value {
@@ -1193,19 +1190,26 @@ async fn jwks_handoff_live_introspection_fenced_refresh_webhooks_and_operator_re
     .execute(&pool)
     .await
     .unwrap();
-    let (a, b) = tokio::join!(
-        call(&app, Method::POST, &pat_path, input.clone(), Some(&browser)),
-        call(&app, Method::POST, &pat_path, input.clone(), Some(&browser))
-    );
-    let statuses = [a.status(), b.status()];
-    assert!(statuses.contains(&S::CREATED));
-    assert!(
-        statuses
-            .into_iter()
-            .all(|status| status == S::CREATED || status == S::SERVICE_UNAVAILABLE)
-    );
+    let introspections = provider.introspections.load(SeqCst);
+    let (started_tx, started_rx) = oneshot::channel();
+    let (release_tx, release_rx) = oneshot::channel();
+    *provider.refresh_gate.lock().unwrap() = Some((started_tx, release_rx));
+    let request = || call(&app, Method::POST, &pat_path, input.clone(), Some(&browser));
+    let (winner, ()) = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        tokio::join!(request(), async {
+            started_rx
+                .await
+                .expect("first refresh reached the provider");
+            assert_eq!(request().await.status(), S::SERVICE_UNAVAILABLE);
+            assert_eq!(provider.refreshes.load(SeqCst), 1);
+            release_tx.send(()).expect("release the first refresh");
+        })
+    })
+    .await
+    .expect("both requests settle while forcing refresh overlap");
+    assert_eq!(winner.status(), S::CREATED);
     assert_eq!(provider.refreshes.load(SeqCst), 1);
-    assert!(provider.introspections.load(SeqCst) >= 3);
+    assert_eq!(provider.introspections.load(SeqCst), introspections + 1);
     expect(
         call(
             &app,

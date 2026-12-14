@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, path::Path, time::Duration};
+use std::{collections::BTreeMap, future::Future, path::Path, time::Duration};
 
 use futures_util::{SinkExt, StreamExt};
 use owlspace_client::{
@@ -15,9 +15,10 @@ use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
     task::JoinHandle,
+    time::timeout,
 };
 use tokio_tungstenite::{
-    accept_hdr_async,
+    WebSocketStream, accept_hdr_async,
     tungstenite::{
         Message,
         handshake::server::{Request, Response},
@@ -47,7 +48,32 @@ impl Captured {
     }
 }
 
+const IO_TIMEOUT: Duration = Duration::from_secs(5);
+
+async fn socket_io<F: Future>(step: &str, future: F) -> F::Output {
+    timeout(IO_TIMEOUT, future).await.expect(step)
+}
+
+async fn accept(listener: &TcpListener) -> TcpStream {
+    socket_io("client connected to the mock", listener.accept())
+        .await
+        .expect("accept client connection")
+        .0
+}
+
+fn assert_no_connection(listener: TcpListener) {
+    let listener = listener.into_std().unwrap();
+    match listener.accept() {
+        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
+        result => panic!("unexpected connection after the client call settled: {result:?}"),
+    }
+}
+
 async fn capture(socket: &mut TcpStream) -> Captured {
+    socket_io("complete client HTTP request", capture_request(socket)).await
+}
+
+async fn capture_request(socket: &mut TcpStream) -> Captured {
     let mut head = Vec::new();
     while !head.ends_with(b"\r\n\r\n") {
         head.push(socket.read_u8().await.expect("request head"));
@@ -101,12 +127,12 @@ impl Reply {
 async fn mock_http(
     count: usize,
     handler: impl Fn(usize, Captured) -> Option<Reply> + Send + 'static,
-) -> (String, JoinHandle<()>) {
+) -> (String, JoinHandle<TcpListener>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind mock");
     let origin = format!("http://{}", listener.local_addr().expect("mock address"));
     let mock = tokio::spawn(async move {
         for index in 0..count {
-            let (mut socket, _) = listener.accept().await.expect("accept mock request");
+            let mut socket = accept(&listener).await;
             let request = capture(&mut socket).await;
             if let Some(response) = handler(index, request) {
                 let mut header = format!(
@@ -129,6 +155,7 @@ async fn mock_http(
                     .expect("mock body");
             }
         }
+        listener
     });
     (origin, mock)
 }
@@ -244,11 +271,7 @@ async fn redirects_are_not_followed_and_pat_exchange_is_anonymous() {
         .unwrap();
     assert!(matches!(error, ClientError::HttpStatus(status) if status.as_u16() == 307));
     assert!(!format!("{error:?} {error}").contains("secret"));
-    assert!(
-        tokio::time::timeout(Duration::from_millis(60), sink.accept())
-            .await
-            .is_err()
-    );
+    assert_no_connection(sink);
     mock.await.unwrap();
 }
 
@@ -293,18 +316,28 @@ async fn classifies_wire_conflicts_quota_and_unknown_commit_without_retry() {
         Some("https://example.com/upgrade")
     );
     assert_eq!((quota.limit, quota.current), (10, Some(9)));
-    let result = OwlSpaceClient::new(&origin)
-        .unwrap()
-        .redeem_enrollment(&EnrollmentRedemption {
+    let enrollment_client = OwlSpaceClient::new(&origin).unwrap();
+    let result = timeout(
+        IO_TIMEOUT,
+        enrollment_client.redeem_enrollment(&EnrollmentRedemption {
             code: "enrollment-secret".into(),
             organization_id: ORG,
             machine_id: INTENT,
             installation_id: WS,
             name: "test".into(),
-        })
-        .await;
+        }),
+    )
+    .await
+    .expect("redemption settles without retrying an unknown commit");
     assert!(matches!(result, Err(ClientError::UnknownCommit)));
-    mock.await.unwrap();
+    assert_no_connection(mock.await.unwrap());
+}
+
+async fn ws_frame(stream: &mut WebSocketStream<TcpStream>) -> Message {
+    socket_io("client WebSocket frame", stream.next())
+        .await
+        .unwrap()
+        .unwrap()
 }
 
 #[tokio::test]
@@ -322,8 +355,9 @@ async fn websocket_requires_one_positive_epoch_and_roundtrips_typed_frames() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
         let peer = tokio::spawn(async move {
-            let (socket, _) = listener.accept().await.unwrap();
-            let mut stream =
+            let socket = accept(&listener).await;
+            let mut stream = socket_io(
+                "WebSocket upgrade deadline",
                 accept_hdr_async(socket, |request: &Request, mut response: Response| {
                     assert_eq!(request.uri().path(), "/api/machine/ws");
                     assert_eq!(
@@ -338,21 +372,19 @@ async fn websocket_requires_one_positive_epoch_and_roundtrips_typed_frames() {
                         );
                     }
                     Ok(response)
-                })
-                .await
-                .unwrap();
+                }),
+            )
+            .await
+            .unwrap();
             if valid {
-                let txt = stream.next().await.unwrap().unwrap().into_text().unwrap();
+                let txt = ws_frame(&mut stream).await.into_text().unwrap();
                 assert_eq!(
                     serde_json::from_str::<MachineWsClientMessage>(&txt).unwrap(),
                     MachineWsClientMessage::BindingAck {
                         binding_version: 42
                     }
                 );
-                assert_eq!(
-                    stream.next().await.unwrap().unwrap().into_text().unwrap(),
-                    "ping"
-                );
+                assert_eq!(ws_frame(&mut stream).await.into_text().unwrap(), "ping");
                 stream.send(Message::Text("pong".into())).await.unwrap();
                 stream.send(Message::Ping(vec![1, 2].into())).await.unwrap();
                 stream
@@ -361,17 +393,18 @@ async fn websocket_requires_one_positive_epoch_and_roundtrips_typed_frames() {
                     ))
                     .await
                     .unwrap();
-                assert!(matches!(
-                    stream.next().await.unwrap().unwrap(),
-                    Message::Pong(_)
-                ));
+                assert!(matches!(ws_frame(&mut stream).await, Message::Pong(_)));
                 stream.send(Message::Close(None)).await.unwrap();
             }
         });
         let client = OwlSpaceClient::new(&origin)
             .unwrap()
             .machine(MachineCredential::new("machine-secret").unwrap());
-        let result = client.connect_ws(WS, INTENT).await;
+        let result = socket_io(
+            "client WebSocket handshake deadline",
+            client.connect_ws(WS, INTENT),
+        )
+        .await;
         if valid {
             let (mut stream, epoch) = result.unwrap();
             assert_eq!(epoch, 13);
@@ -383,16 +416,25 @@ async fn websocket_requires_one_positive_epoch_and_roundtrips_typed_frames() {
                 .unwrap();
             stream.ping_gateway().await.unwrap();
             assert_eq!(
-                stream.receive_event().await.unwrap(),
+                socket_io("gateway pong deadline", stream.receive_event())
+                    .await
+                    .unwrap(),
                 Some(MachineWsEvent::GatewayPong)
             );
             assert_eq!(
-                stream.receive().await.unwrap(),
+                socket_io("server WebSocket frame deadline", stream.receive())
+                    .await
+                    .unwrap(),
                 Some(MachineWsServerMessage::BindingsChanged {
                     binding_version: 43
                 })
             );
-            assert_eq!(stream.receive().await.unwrap(), None);
+            assert_eq!(
+                socket_io("server WebSocket frame deadline", stream.receive())
+                    .await
+                    .unwrap(),
+                None
+            );
         } else {
             assert!(matches!(result, Err(ClientError::Protocol)));
         }
@@ -476,7 +518,7 @@ async fn chat_s3_upload_retains_signed_headers_even_at_deployment_origin_without
     let origin = format!("http://{}", listener.local_addr().unwrap());
     let signed_url = format!("{origin}/payload?X-Amz-Signature=a%2Fb%2Bsecret");
     let peer = tokio::spawn(async move {
-        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut socket = accept(&listener).await;
         let request = capture(&mut socket).await;
         assert_eq!(
             request.header("idempotency-key"),
@@ -486,7 +528,7 @@ async fn chat_s3_upload_retains_signed_headers_even_at_deployment_origin_without
         assert_eq!(request.json()["expected_thread_epoch"], 19);
         let reply = json!({"intent_id":INTENT, "expires_at":"test", "upload":{"kind":"s3", "url":signed_url, "content_length":3, "checksum_sha256":SIGNED_DIGEST}}).to_string();
         socket.write_all(format!("HTTP/1.1 201 Created\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}", reply.len()).as_bytes()).await.unwrap();
-        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut socket = accept(&listener).await;
         let request = capture(&mut socket).await;
         assert_eq!(
             request.line,
@@ -627,11 +669,7 @@ async fn websocket_does_not_follow_handshake_redirects() {
     };
     assert!(matches!(error, ClientError::HttpStatus(status) if status.as_u16() == 302));
     assert!(!format!("{error:?} {error}").contains("secret"));
-    assert!(
-        tokio::time::timeout(Duration::from_millis(60), sink.accept())
-            .await
-            .is_err()
-    );
+    assert_no_connection(sink);
     mock.await.unwrap();
 }
 

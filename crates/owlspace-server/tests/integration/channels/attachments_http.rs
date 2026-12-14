@@ -7,7 +7,7 @@ use super::{
     http::{Credential, MACHINE, json_request, raw_request, uid},
     *,
 };
-use crate::files::versity::{S3_KEY, S3_SECRET, Versity};
+use crate::files::versity::Versity;
 
 pub(super) async fn intent(
     f: &Fixture,
@@ -255,6 +255,8 @@ async fn versity_s3_message_attachment_upload_download_preview_and_promotion() {
         mut endpoint,
         bucket,
         client,
+        access_key,
+        secret_key,
     } = Versity::start().await;
     if endpoint.host_str() == Some("localhost") {
         endpoint.set_host(Some("127.0.0.1")).unwrap();
@@ -263,8 +265,8 @@ async fn versity_s3_message_attachment_upload_download_preview_and_promotion() {
         endpoint: endpoint.clone(),
         bucket,
         region: "us-east-1".into(),
-        access_key: secret(S3_KEY),
-        secret_key: secret(S3_SECRET),
+        access_key: secret(access_key),
+        secret_key: secret(secret_key),
     });
     let f = server_fixture(url, pool, None, Some(storage), FileLimits::default(), "/").await;
     let owner = f.owner_browser().await;
@@ -370,7 +372,9 @@ async fn versity_s3_message_attachment_upload_download_preview_and_promotion() {
         .await["space_files"]["used"],
         bytes.len()
     );
-    server.rm().await.unwrap();
+    if let Some(server) = server {
+        server.rm().await.unwrap();
+    }
 }
 
 #[tokio::test]

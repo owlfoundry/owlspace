@@ -1,8 +1,9 @@
 pub(super) mod auth;
 
-use std::{env, thread, time::Duration};
+use std::{env, sync::OnceLock, thread, time::Duration};
 
 use owlspace_server::CORE_MIGRATOR;
+use sha2::{Digest as _, Sha256};
 use sqlx::{
     AssertSqlSafe, ConnectOptions, Connection, PgConnection, PgPool,
     postgres::{PgConnectOptions, PgPoolOptions},
@@ -16,10 +17,46 @@ use testcontainers::{
 use tokio::sync::OnceCell;
 use uuid::Uuid;
 
-const TEMPLATE: &str = "owlspace_template";
+fn template_name() -> &'static str {
+    static NAME: OnceLock<String> = OnceLock::new();
+    NAME.get_or_init(|| {
+        let mut fingerprint = Sha256::new();
+        for migration in CORE_MIGRATOR.iter() {
+            fingerprint.update(migration.version.to_be_bytes());
+            fingerprint.update(&migration.checksum);
+        }
+        // Leave headroom below PostgreSQL's 63-byte identifier limit.
+        let id = Uuid::from_slice(&fingerprint.finalize()[..16]).unwrap();
+        format!("owlspace_template_{}", id.simple())
+    })
+}
+
+pub fn docker_required() -> bool {
+    env::var("OWLSPACE_REQUIRE_DOCKER")
+        .is_ok_and(|value| matches!(value.as_str(), "1" | "true" | "TRUE"))
+}
+
+fn ephemeral_ci(options: &PgConnectOptions) -> bool {
+    // Only the GitHub-hosted service is disposable; local and remote shared DBs retain cleanup.
+    env::var("GITHUB_ACTIONS").as_deref() == Ok("true")
+        && env::var("OWLSPACE_EPHEMERAL_TEST_DB").as_deref() == Ok("1")
+        && options.get_host() == "127.0.0.1"
+}
 const TEMPLATE_LOCK: i64 = i64::from_be_bytes(*b"OWLSTEST");
 static SHARED_OPTIONS: OnceCell<PgConnectOptions> = OnceCell::const_new();
 static TEMPLATE_READY: OnceCell<()> = OnceCell::const_new();
+
+/// Reserve a loopback port without listening, so connects are refused until this test ends.
+pub fn refused_http_url() -> String {
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let address = socket.local_addr().unwrap();
+    tokio::spawn(async move {
+        std::future::pending::<()>().await;
+        drop(socket);
+    });
+    format!("http://{address}")
+}
 
 pub struct TestDatabase {
     _container: Option<ContainerAsync<GenericImage>>,
@@ -111,13 +148,14 @@ async fn shared_postgres(url: &str, migrated: bool) -> (TestDatabase, String, Pg
         })
         .await;
     let name = format!("test_{}", Uuid::new_v4().simple());
+    let template = template_name();
     let mut admin = options.connect().await.unwrap();
     if migrated {
         TEMPLATE_READY
-            .get_or_init(|| async { prepare_template(&mut admin, options).await })
+            .get_or_init(|| async { prepare_template(&mut admin, options, template).await })
             .await;
         sqlx::raw_sql(AssertSqlSafe(format!(
-            "CREATE DATABASE {name} TEMPLATE {TEMPLATE}"
+            "CREATE DATABASE {name} TEMPLATE {template}"
         )))
         .execute(&mut admin)
         .await
@@ -132,7 +170,7 @@ async fn shared_postgres(url: &str, migrated: bool) -> (TestDatabase, String, Pg
     }
     let guard = TestDatabase {
         _container: None,
-        shared: Some(SharedDatabase {
+        shared: (!ephemeral_ci(options)).then(|| SharedDatabase {
             admin: options.clone(),
             name: name.clone(),
             reader: None,
@@ -147,7 +185,7 @@ async fn shared_postgres(url: &str, migrated: bool) -> (TestDatabase, String, Pg
     (guard, options.to_url_lossy().into(), pool)
 }
 
-async fn prepare_template(admin: &mut PgConnection, options: &PgConnectOptions) {
+async fn prepare_template(admin: &mut PgConnection, options: &PgConnectOptions, name: &str) {
     // Separate test runs may use the same PostgreSQL instance.
     sqlx::query("SELECT pg_advisory_lock($1)")
         .bind(TEMPLATE_LOCK)
@@ -156,30 +194,36 @@ async fn prepare_template(admin: &mut PgConnection, options: &PgConnectOptions) 
         .unwrap();
     let allows_connections: Option<bool> =
         sqlx::query_scalar("SELECT datallowconn FROM pg_database WHERE datname = $1")
-            .bind(TEMPLATE)
+            .bind(name)
             .fetch_optional(&mut *admin)
             .await
             .unwrap();
     // A template still accepting connections was left by an interrupted migration.
     if allows_connections != Some(false) {
-        sqlx::raw_sql("DROP DATABASE IF EXISTS owlspace_template WITH (FORCE)")
-            .execute(&mut *admin)
-            .await
-            .unwrap();
-        sqlx::raw_sql("CREATE DATABASE owlspace_template TEMPLATE template0")
-            .execute(&mut *admin)
-            .await
-            .unwrap();
-        let mut template = options.clone().database(TEMPLATE).connect().await.unwrap();
+        sqlx::raw_sql(AssertSqlSafe(format!(
+            "DROP DATABASE IF EXISTS {name} WITH (FORCE)"
+        )))
+        .execute(&mut *admin)
+        .await
+        .unwrap();
+        sqlx::raw_sql(AssertSqlSafe(format!(
+            "CREATE DATABASE {name} TEMPLATE template0"
+        )))
+        .execute(&mut *admin)
+        .await
+        .unwrap();
+        let mut template = options.clone().database(name).connect().await.unwrap();
         CORE_MIGRATOR
             .run(&mut template)
             .await
             .expect("migrate the shared PostgreSQL template");
         template.close().await.unwrap();
-        sqlx::raw_sql("ALTER DATABASE owlspace_template ALLOW_CONNECTIONS false")
-            .execute(&mut *admin)
-            .await
-            .unwrap();
+        sqlx::raw_sql(AssertSqlSafe(format!(
+            "ALTER DATABASE {name} ALLOW_CONNECTIONS false"
+        )))
+        .execute(&mut *admin)
+        .await
+        .unwrap();
     }
     sqlx::query("SELECT pg_advisory_unlock($1)")
         .bind(TEMPLATE_LOCK)
@@ -222,8 +266,7 @@ async fn container_postgres(migrated: bool) -> Option<(TestDatabase, String, PgP
         Ok(container) => container,
         Err(error) => {
             assert!(
-                !env::var("OWLSPACE_REQUIRE_DOCKER")
-                    .is_ok_and(|value| matches!(value.as_str(), "1" | "true" | "TRUE")),
+                !docker_required(),
                 "could not start the required PostgreSQL 17 container: {error}"
             );
             eprintln!("skipping PostgreSQL 17 test (Docker unavailable): {error}");

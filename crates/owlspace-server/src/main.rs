@@ -108,6 +108,7 @@ async fn main() -> ExitCode {
         }
     };
 
+    let bind = listener.local_addr().unwrap_or(bind);
     info!(
         mode = mode.as_str(),
         scheduler = ?scheduler,
@@ -121,7 +122,11 @@ async fn main() -> ExitCode {
 async fn serve(listener: TcpListener, app: BuiltServer) -> ExitCode {
     let private = match (app.private_bind, app.private_router) {
         (Some(address), Some(router)) => match TcpListener::bind(address).await {
-            Ok(listener) => Some((listener, router)),
+            Ok(listener) => {
+                let bind = listener.local_addr().unwrap_or(address);
+                info!(%bind, "owlspace-server private listener");
+                Some((listener, router))
+            }
             Err(error) => {
                 error!(%address, %error, "failed to bind private listener");
                 return ExitCode::FAILURE;

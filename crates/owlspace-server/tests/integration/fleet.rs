@@ -39,7 +39,7 @@ struct Fixture {
 }
 
 async fn fixture(url: String, pool: &PgPool) -> Fixture {
-    fleet_fixture(url, pool, "http://127.0.0.1:9".into()).await
+    fleet_fixture(url, pool, common::refused_http_url()).await
 }
 
 async fn fleet_fixture(url: String, pool: &PgPool, gateway_url: String) -> Fixture {
@@ -2284,7 +2284,7 @@ impl owlspace_server::authority::QuotaPolicy for FleetPlan {
 fn planned_server(url: String) -> owlspace_server::ServerBuilder {
     owlspace_server::ServerBuilder::single_organization(ServerConfig {
         mode: ServerMode::Core,
-        gateway_url: Some("http://127.0.0.1:9".into()),
+        gateway_url: Some(common::refused_http_url()),
         database_url: Some(secret(url)),
         bootstrap_admin_email: Some("owner@example.test".into()),
         bootstrap_admin_password: Some(secret(PASSWORD)),

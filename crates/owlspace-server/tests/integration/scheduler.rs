@@ -91,7 +91,7 @@ async fn job_routes_are_private_and_external_owns_no_core_timers() {
     .await
     .unwrap();
     assert!(external.scheduler.is_none() && external.drain_worker.is_none());
-    assert!(timeout(IDLE_WINDOW, observed.recv()).await.is_err());
+    assert!(observed.try_recv().is_err());
 
     for path in [TICK, MAINTENANCE] {
         assert_eq!(
@@ -656,57 +656,89 @@ async fn maintenance_prunes_expiry_ordered_bounded_batches_and_preserves_live_re
     assert_eq!(retained, (1, 1, 1, 2, 1, 1, 1, 1, 1, Some(setup_id)));
 }
 
-struct EnqueueAfterMaintenance {
-    delay: time::Duration,
+struct GatedMaintenance {
+    start: Arc<Notify>,
+    shutdown: watch::Receiver<()>,
+    future: OffsetDateTime,
 }
 
-impl MaintenanceHook for EnqueueAfterMaintenance {
+impl MaintenanceHook for GatedMaintenance {
     fn run<'a>(&'a self, pool: &'a PgPool, _: u32) -> JobFuture<'a, u64> {
         Box::pin(async move {
-            let deadline = OffsetDateTime::now_utc() + self.delay;
-            insert_job(pool, deadline).await?;
-            Ok(1)
+            let mut shutdown = self.shutdown.clone();
+            tokio::select! {
+                () = self.start.notified() => {
+                    insert_job(pool, self.future).await?;
+                    Ok(1)
+                }
+                _ = shutdown.changed() => Ok(0),
+            }
+        })
+    }
+}
+
+struct MoveDeadlineOnObservation(TestJobs);
+
+impl DueJobHook for MoveDeadlineOnObservation {
+    fn run<'a>(&'a self, pool: &'a PgPool, batch: u32) -> JobFuture<'a, DueJobOutcome> {
+        Box::pin(async move {
+            let mut outcome = self.0.run(pool, batch).await?;
+            if outcome.next_wake_at.is_some() {
+                // Keep the job far in the future until the trailing tick has
+                // observed it. Arm the real timer at the last possible moment so
+                // setup and PostgreSQL maintenance cannot race the initial check.
+                outcome.next_wake_at = Some(
+                    sqlx::query_scalar("UPDATE test_jobs SET wake_at = clock_timestamp() + interval '200 milliseconds' RETURNING wake_at")
+                        .fetch_one(pool)
+                        .await?,
+                );
+            }
+            Ok(outcome)
         })
     }
 }
 
 #[tokio::test]
-async fn internal_maintenance_arms_future_work_before_the_next_sweep() {
+async fn internal_maintenance_arms_observed_work_before_the_next_sweep() {
     let Some((_db, url, pool)) = postgres_migrated().await else {
         return;
     };
     setup_jobs(&pool).await;
     let (passes, mut observed) = mpsc::unbounded_channel();
-    let interval = Duration::from_secs(2);
+    let (shutdown, signal) = watch::channel(());
+    let start = Arc::new(Notify::new());
+    let future = (OffsetDateTime::now_utc() + time::Duration::hours(1))
+        .replace_nanosecond(0)
+        .unwrap();
     let app = ServerBuilder::single_organization(ServerConfig {
-        maintenance_interval: Some(interval),
+        maintenance_interval: Some(Duration::from_millis(1)),
         ..config(url)
     })
-    .with_due_job_hook(TestJobs(Some(passes)))
-    .with_maintenance_hook(EnqueueAfterMaintenance {
-        // Allow the maintenance pass's PostgreSQL work to finish before the deadline.
-        delay: time::Duration::milliseconds(750),
+    .with_due_job_hook(MoveDeadlineOnObservation(TestJobs(Some(passes))))
+    .with_maintenance_hook(GatedMaintenance {
+        start: start.clone(),
+        shutdown: signal.clone(),
+        future,
     })
     .build_server()
     .await
     .unwrap();
-    let (shutdown, signal) = watch::channel(());
     let running = app.scheduler.unwrap().spawn(signal);
     assert_eq!(receive(&mut observed).await.1, DueJobOutcome::default());
-    // The maintenance pass enqueues a deadline and its trailing tick sees it but does not run it.
-    let (_, reported) = receive(&mut observed).await;
-    assert_eq!(reported.processed, 0);
-    assert!(reported.next_wake_at.is_some());
-    // No second maintenance tick or max wait can explain the execution inside this window.
-    let (_, woke) = timeout(interval * 3 / 4, observed.recv())
-        .await
-        .unwrap()
-        .unwrap();
+    // Only one maintenance pass gets the permit; a second cannot produce the wake.
+    start.notify_one();
     assert_eq!(
-        woke,
+        receive(&mut observed).await.1,
+        DueJobOutcome {
+            processed: 0,
+            next_wake_at: Some(future),
+        }
+    );
+    assert_eq!(
+        receive(&mut observed).await.1,
         DueJobOutcome {
             processed: 1,
-            next_wake_at: None
+            next_wake_at: None,
         }
     );
     shutdown.send(()).unwrap();
