@@ -203,7 +203,7 @@ fn endpoint(remote: &mut Remote, parts: &axum::http::request::Parts, path: &str)
             assert_eq!(parts.headers[header::IF_MATCH], format!("\"{THREAD}:3\""));
             assert!(remote.later_status.is_none());
             remote.later_withdrawn = true;
-            Json(json!({"thread":{"id":THREAD}, "entry":entry(remote, id), "run":null})).into_response()
+            Json(json!({"thread":thread(false), "entry":entry(remote, id), "run":null})).into_response()
         }
         ["threads", THREAD, "inbox", id] => Json(entry(remote, id)).into_response(),
         ["threads", THREAD, "inbox"] => inbox(remote),
@@ -230,6 +230,9 @@ fn endpoint(remote: &mut Remote, parts: &axum::http::request::Parts, path: &str)
 }
 
 fn inbox(remote: &Remote) -> Response {
+    let request = remote.traffic.last().unwrap();
+    assert_eq!(request.query["view"], "detailed");
+    assert_eq!(request.query["kind"], "message");
     let mut entries = vec![entry(remote, ENTRY)];
     if remote
         .traffic
@@ -398,11 +401,12 @@ fn entry(remote: &Remote, id: &str) -> Value {
         .iter()
         .find(|item| item.method == Method::POST && item.path == path)
         .unwrap();
-    json!({
+    wire_fixture::<a13n::raw::models::EntryView>(json!({
         "id":id, "thread_id":THREAD, "assigned_run_id":assigned_run_id, "options":post.body["options"],
+        "principal_id":"prn_test", "kind":"message", "delivery":"queue",
         "status": if id == LATER_ENTRY && remote.later_withdrawn { "withdrawn" }
                  else if assigned_run_id.is_some() { "assigned" } else { "pending" },
-    })
+    }))
 }
 
 fn submit(remote: &mut Remote, first: bool) -> Response {
@@ -434,7 +438,7 @@ fn submit(remote: &mut Remote, first: bool) -> Response {
     };
     (
         Status::CREATED,
-        Json(json!({"thread":{"id":THREAD}, "entry":entry(remote, entry_id), "run":run})),
+        Json(json!({"thread":thread(false), "entry":entry(remote, entry_id), "run":run})),
     )
         .into_response()
 }
@@ -457,15 +461,15 @@ fn run(remote: &Remote, id: &str) -> Value {
         }
         _ => Value::Null,
     };
-    // Service echoes the effective run options, including the literal `fresh` / `existing`
-    // discriminator that a13n 0.19.0's generated RunEnvironment cannot decode.
+    // Keep the effective environment in the response so the SDK decodes it in RunOptions.
     let source = if id == LATER_RUN { LATER_ENTRY } else { ENTRY };
     let options = &entry(remote, source)["options"];
-    json!({
+    wire_fixture::<a13n::raw::models::RunView>(json!({
         "id":id,"thread_id":THREAD,"status":status,"parent_run_id":parent,"trigger":trigger,
+        "agent_id":AGENT,"workspace_id":SCOPE,"session_id":"ses_test","principal_id":"prn_test",
         "wait_reason":remote.wait_reason.filter(|_| waiting),"pending":pending,
         "output":(status == "completed").then_some("Completed by mock A13N"),"options":options,
-    })
+    }))
 }
 
 fn resume(remote: &mut Remote) -> Response {
@@ -930,7 +934,9 @@ async fn cloud_a13n_core_cancellation_reconciles_lost_thread_receipt() {
     let (f, owner) = fixture(&url, &pool, |b| b).await;
     let mock = Mock::start().await;
     let (_, agent) = configure(&f, &owner, &mock).await;
-    put_binding(&f, &owner, agent, binding(), Status::OK).await;
+    let mut config = binding();
+    config["binding"]["environment"] = json!({"mode":"run_none"});
+    put_binding(&f, &owner, agent, config, Status::OK).await;
     mock.state.lock().unwrap().lose_receipt = LostReceipt::First;
     let id = dispatch(&f, &new_card(&f).await, agent).await;
     for _ in 0..8 {
@@ -961,6 +967,15 @@ async fn cloud_a13n_core_cancellation_reconciles_lost_thread_receipt() {
             .filter(|request| request.method == Method::POST && request.path == "threads")
             .count(),
         1
+    );
+    let submitted = remote
+        .traffic
+        .iter()
+        .find(|request| request.method == Method::POST && request.path == "threads")
+        .unwrap();
+    assert_eq!(
+        submitted.body["options"]["environment"],
+        json!({"mode":"none"})
     );
     assert_eq!(
         remote
