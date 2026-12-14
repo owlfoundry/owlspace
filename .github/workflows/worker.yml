@@ -1,29 +1,11 @@
 name: Cloudflare Worker Adapter
 
 on:
-  pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
-    paths:
-      - "deploy/cloudflare/worker/**"
-      - "crates/owlspace-types/**"
-      - "crates/owlspace-server/**"
-      - "Cargo.toml"
-      - "Cargo.lock"
-      - "rust-toolchain.toml"
-      - "Makefile"
-      - ".github/workflows/worker.yml"
-  push:
-    branches: [main]
-    paths:
-      - "deploy/cloudflare/worker/**"
-      - "crates/owlspace-types/**"
-      - "crates/owlspace-server/**"
-      - "Cargo.toml"
-      - "Cargo.lock"
-      - "rust-toolchain.toml"
-      - "Makefile"
-      - ".github/workflows/worker.yml"
-  workflow_dispatch:
+  workflow_call:
+    inputs:
+      rust-artifact:
+        required: true
+        type: string
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
@@ -31,19 +13,13 @@ env:
 permissions:
   contents: read
 
-concurrency:
-  group: worker-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref_name }}
-  cancel-in-progress: true
-
 jobs:
   worker:
     name: Check Cloudflare Worker adapter
-    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
-      CARGO_PROFILE_DEV_DEBUG: "0"
-      OWLSPACE_GATEWAY_BIN: ${{ github.workspace }}/target/ci-gateway/owlspace-server
+      OWLSPACE_GATEWAY_BIN: ${{ github.workspace }}/target/debug/owlspace-server
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -75,40 +51,13 @@ jobs:
       - name: Check Worker adapter
         run: make worker-check
 
-      - name: Install Rust toolchain and hash Gateway inputs
-        id: rust
-        run: |
-          rustc --version --verbose | sed -n 's/^commit-hash: /commit=/p' >> "$GITHUB_OUTPUT"
-          inputs=$(git ls-tree -r -z HEAD -- Cargo.toml Cargo.lock rust-toolchain.toml Makefile crates/owlspace-types crates/owlspace-server .github/workflows/worker.yml | sha256sum | awk '{print $1}')
-          printf 'inputs=%s\n' "$inputs" >> "$GITHUB_OUTPUT"
-
-      - name: Restore the Gateway binary for these exact build inputs
-        id: gateway
-        uses: actions/cache/restore@v6
+      - name: Download the Gateway built in this run
+        uses: actions/download-artifact@v8
         with:
-          path: ${{ env.OWLSPACE_GATEWAY_BIN }}
-          key: gateway-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.commit }}-${{ steps.rust.outputs.inputs }}
-
-      - name: Cache Cargo dependencies for the Gateway build
-        if: steps.gateway.outputs.cache-hit != 'true'
-        uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: owlspace-ci-gateway-${{ runner.arch }}
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-
-      - name: Build the Rust Gateway
-        if: steps.gateway.outputs.cache-hit != 'true'
-        run: |
-          make web-install web-build
-          cargo build --locked --package owlspace-server --bin owlspace-server
-          install -D target/debug/owlspace-server "$OWLSPACE_GATEWAY_BIN"
+          name: ${{ inputs.rust-artifact }}
+          path: target
 
       - name: Test the shared Gateway contract
-        run: make gateway-contract-test
-
-      - name: Save the tested Gateway binary on main
-        if: github.ref == 'refs/heads/main' && steps.gateway.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v6
-        with:
-          path: ${{ env.OWLSPACE_GATEWAY_BIN }}
-          key: ${{ steps.gateway.outputs.cache-primary-key }}
+        run: |
+          tar --zstd -xf target/ci-gateway.tar.zst
+          make gateway-contract-test

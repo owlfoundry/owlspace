@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { QueryClient, QueryObserver } from "@tanstack/react-query";
+import { fileURLToPath, URL } from "node:url";
+import { createServer } from "vite";
 import {
   canReadCloudBinding,
   cloudAgentCapabilities,
@@ -24,7 +26,7 @@ const organization = {
 };
 const administrator = { account_id: "alex", organizations: [organization] };
 
-test("Org admin demotion cancels stale Runtime queries and disables binding reads for a Member without the Machine", async () => {
+test("Org admin demotion cancels stale Runtime queries and disables binding reads for a Member without the Machine", async (t) => {
   const member = {
     ...administrator,
     organizations: [
@@ -35,43 +37,81 @@ test("Org admin demotion cancels stale Runtime queries and disables binding read
       },
     ],
   };
-  const client = new QueryClient();
-  const privateQueries = [
-    ["cloud-connections", "design"],
-    ["cloud-catalog", "design", "machine"],
-    ["cloud-webhook", "design", "machine"],
-    ["cloud-binding", "design", "machine", "studio", "agent"],
-    ["organization-machines", "design", true, "alex"],
-    ["workspace-machines", "design", "studio"],
-    [
-      "machine-binding",
-      { org: "design", workspace: "studio", machine: "machine" },
-    ],
-  ];
-  const bindingKey = privateQueries[3];
-  privateQueries.forEach((key) =>
-    client.setQueryData(key, { remote_agent_id: "admin-only" }),
+  // Load the app's TSX modules in Node without starting an HTTP listener or a browser.
+  const globals = {
+    document: { baseURI: "https://owlspace.test/" },
+    location: { origin: "https://owlspace.test" },
+    window: { addEventListener() {} },
+    BroadcastChannel: undefined,
+  };
+  const saved = Object.getOwnPropertyDescriptors(globalThis);
+  for (const [name, value] of Object.entries(globals)) {
+    Object.defineProperty(globalThis, name, { configurable: true, value });
+  }
+  t.after(() => {
+    for (const name of Object.keys(globals)) {
+      if (saved[name]) Object.defineProperty(globalThis, name, saved[name]);
+      else delete globalThis[name];
+    }
+  });
+  const vite = await createServer({
+    root: fileURLToPath(new URL("../", import.meta.url)),
+    configFile: false,
+    server: { middlewareMode: true, ws: false },
+  });
+  t.after(() => vite.close());
+  const { cloudBindingOptions } = await vite.ssrLoadModule(
+    "/src/pages/cloud/CloudAgents.tsx",
   );
-  client.setQueryData(["workspace", "design", "studio", "cards"], ["card"]);
-  let requestCount = 0;
+  const { cloudConnectionsOptions } = await vite.ssrLoadModule(
+    "/src/pages/cloud/Connections.tsx",
+  );
+  const { catalogOptions } = await vite.ssrLoadModule(
+    "/src/pages/cloud/Catalog.tsx",
+  );
+  const { machineBindingOptions } = await vite.ssrLoadModule(
+    "/src/pages/fleet/Agents.tsx",
+  );
+  const { workspaceMachineOptions } = await vite.ssrLoadModule(
+    "/src/components/ProjectPicker.tsx",
+  );
+  const { cardsOptions } = await vite.ssrLoadModule("/src/api/boards.ts");
+  const { api } = await vite.ssrLoadModule("/src/api/session.ts");
+  const scope = { org: "design", workspace: "studio" };
+  const binding = cloudBindingOptions(scope, "machine", "agent");
+  const privateQueries = [
+    binding,
+    cloudConnectionsOptions(scope.org),
+    catalogOptions({ org: scope.org, machine_id: "machine" }),
+    workspaceMachineOptions(scope),
+    machineBindingOptions({ ...scope, machine: "machine" }),
+  ];
+  const publicKey = cardsOptions(scope).queryKey;
+  const client = new QueryClient();
+  for (const { queryKey } of privateQueries) {
+    client.setQueryData(queryKey, { remote_agent_id: "admin-only" });
+  }
+  client.setQueryData(publicKey, ["card"]);
   let canceled = false;
-  const queryFn = ({ signal }) =>
-    new Promise((_, reject) => {
-      requestCount += 1;
-      signal.addEventListener("abort", () => {
-        canceled = true;
-        reject(signal.reason);
-      });
-    });
+  const get = t.mock.method(
+    api,
+    "GET",
+    (_route, { signal }) =>
+      new Promise((_, reject) => {
+        signal.addEventListener("abort", () => {
+          canceled = true;
+          reject(signal.reason);
+        });
+      }),
+  );
   const before = workspaceCapabilities(organization, space);
   const observer = new QueryObserver(client, {
-    queryKey: bindingKey,
-    queryFn,
+    ...binding,
     enabled: canReadCloudBinding(before.organizationAdmin, false),
   });
   const stop = observer.subscribe(() => {});
   try {
-    assert.equal(requestCount, 1);
+    assert.equal(get.mock.callCount(), 1);
     assert.notEqual(
       runtimeAuthorityFingerprint(administrator),
       runtimeAuthorityFingerprint(member),
@@ -82,25 +122,21 @@ test("Org admin demotion cancels stale Runtime queries and disables binding read
       member.organizations[0].workspaces[0],
     );
     const canReadBinding = canReadCloudBinding(after.organizationAdmin, false);
-    const known = canReadBinding && !!client.getQueryData(bindingKey);
+    const known = canReadBinding && !!client.getQueryData(binding.queryKey);
     assert.equal(canReadBinding, false);
     assert.equal(known, false);
     observer.setOptions({
-      queryKey: bindingKey,
-      queryFn,
+      ...binding,
       enabled: canReadBinding,
       refetchOnWindowFocus: "always",
     });
     client.getQueryCache().onFocus();
     await Promise.resolve();
-    assert.equal(requestCount, 1);
+    assert.equal(get.mock.callCount(), 1);
     assert.equal(canceled, true);
-    for (const key of privateQueries)
-      assert.equal(client.getQueryData(key), undefined);
-    assert.deepEqual(
-      client.getQueryData(["workspace", "design", "studio", "cards"]),
-      ["card"],
-    );
+    for (const { queryKey } of privateQueries)
+      assert.equal(client.getQueryData(queryKey), undefined);
+    assert.deepEqual(client.getQueryData(publicKey), ["card"]);
   } finally {
     stop();
     client.clear();

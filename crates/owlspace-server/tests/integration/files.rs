@@ -282,6 +282,8 @@ async fn s3_space_files_and_verification_scenarios() {
         endpoint,
         bucket,
         client,
+        access_key,
+        secret_key,
     } = Versity::start().await;
     let region = "us-east-1";
     let bucket_api = rusty_s3::Bucket::new(
@@ -291,14 +293,14 @@ async fn s3_space_files_and_verification_scenarios() {
         region,
     )
     .unwrap();
-    let creds = rusty_s3::Credentials::new(S3_KEY, S3_SECRET);
+    let creds = rusty_s3::Credentials::new(&access_key, &secret_key);
     let sign_for = std::time::Duration::from_secs(30);
     let store = ObjectStore::s3(
         endpoint.clone(),
         bucket.clone(),
         region.to_owned(),
-        S3_KEY.to_owned(),
-        S3_SECRET.to_owned(),
+        access_key,
+        secret_key,
     )
     .unwrap();
     let files = SpaceFiles::new(pool.clone(), fixture.authority.clone(), store.clone());
@@ -415,7 +417,9 @@ async fn s3_space_files_and_verification_scenarios() {
         StatusCode::NOT_FOUND
     );
     files_http::s3_round_trip(endpoint, bucket, &client).await;
-    server.rm().await.unwrap();
+    if let Some(server) = server {
+        server.rm().await.unwrap();
+    }
 }
 
 async fn force_jobs_due(pool: &PgPool) {

@@ -111,28 +111,27 @@ fn end_on_cancel() -> bool {
 }
 
 fn spawn_writer() -> std::process::Child {
-    let mut writer = Command::new(env::current_exe().unwrap())
+    Command::new(env::current_exe().unwrap())
         .arg("writer-child")
         .spawn()
-        .unwrap();
-    let deadline = std::time::Instant::now() + Duration::from_secs(3);
-    while !Path::new(".writer-ready").exists() {
-        assert!(writer.try_wait().unwrap().is_none());
-        assert!(std::time::Instant::now() < deadline, "writer did not start");
-        thread::sleep(Duration::from_millis(10));
-    }
-    writer
+        .unwrap()
 }
 
 fn writer_child() {
-    fs::write(".writer-ready", "ready").unwrap();
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
-    while std::time::Instant::now() < deadline {
-        if Path::new(".writer-release").exists() {
-            fs::write(".writer-continued", "writer survived stop").unwrap();
-            return;
+    use std::{io::Read, net::{SocketAddr, TcpStream}};
+
+    let address: SocketAddr = fs::read_to_string(".writer-control").unwrap().parse().unwrap();
+    let mut socket = TcpStream::connect_timeout(&address, Duration::from_secs(5)).unwrap();
+    socket.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
+    socket.set_write_timeout(Some(Duration::from_secs(3))).unwrap();
+    let mut command = [0; 7];
+    match socket.read_exact(&mut command) {
+        Ok(()) => {
+            assert_eq!(&command, b"release");
+            socket.write_all(b"!").unwrap();
         }
-        thread::sleep(Duration::from_millis(10));
+        Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => (),
+        Err(error) => panic!("writer control disconnected: {error}"),
     }
 }
 

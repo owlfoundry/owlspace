@@ -7,7 +7,7 @@ DEV_COMPOSE := docker compose --file dev/compose.yml
 
 .PHONY: help install format lint lint-workflows test-scripts migrations-check compose-check release-check \
 	openapi contracts contracts-check \
-	rust-check rust-test test-pg deny docker-build mcp-interop-install \
+	rust-check rust-test test-pg ci-rust-build ci-rust-restore ci-rust-test deny docker-build mcp-interop-install \
 	web-install web-check web-build \
 	worker-install worker-check gateway-contract-test \
 	site-install site-dev site-check site-build \
@@ -85,11 +85,45 @@ rust-check: web-build ## Check Rust formatting and Clippy (-D warnings) across t
 	cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 
 rust-test: web-build ## Run Rust workspace unit and integration tests (Docker PG optional)
+ifneq ($(filter 1 true TRUE,$(OWLSPACE_REQUIRE_DOCKER)),)
+	OWLSPACE_CLI_BIN="$(abspath $(or $(CARGO_TARGET_DIR),target))/debug/owlspace" sh scripts/test-postgres.sh cargo test --workspace --locked
+else
 	cargo test --workspace --locked
+endif
 
 test-pg: web-build ## Run Rust workspace tests with a required shared PostgreSQL 17 instance
 	# Cargo builds the CLI for its integration tests before running the workspace tests.
 	OWLSPACE_CLI_BIN="$(abspath $(or $(CARGO_TARGET_DIR),target))/debug/owlspace" sh scripts/test-postgres.sh cargo test --workspace --locked
+
+# CI archives only runnable targets, preserving Cargo's embedded CARGO_BIN_EXE paths.
+ci-rust-build:
+	@mkdir -p target/ci-rust
+	@cargo test --workspace --locked --no-run --target-dir target --message-format=json-render-diagnostics > target/ci-rust/artifacts.jsonl || { jq -r 'select(.reason == "compiler-message") | .message.rendered' target/ci-rust/artifacts.jsonl >&2; exit 1; }
+	@jq -r --arg root "$$PWD/" 'select(.reason == "compiler-artifact" and .profile.test and .executable) | [(.manifest_path | ltrimstr($$root) | sub("/Cargo.toml$$"; "")), .target.name, (.executable | ltrimstr($$root))] | @tsv' target/ci-rust/artifacts.jsonl > target/ci-rust/tests.tsv
+	@test -s target/ci-rust/tests.tsv
+	@printf '%s\n' "$$PWD" > target/ci-rust/workspace
+	@{ cut -f3 target/ci-rust/tests.tsv; printf '%s\n' target/debug/owlspace target/debug/owlspace-server target/ci-rust/tests.tsv target/ci-rust/workspace; } > target/ci-rust/archive-files
+	tar --zstd -cf target/ci-rust.tar.zst -T target/ci-rust/archive-files
+	tar --zstd -cf target/ci-gateway.tar.zst target/debug/owlspace-server
+
+ci-rust-restore:
+	tar --zstd -xf target/ci-rust.tar.zst
+	@test "$$PWD" = "$$(cat target/ci-rust/workspace)" || { echo 'Cargo test executables require the original checkout path' >&2; exit 1; }
+
+ci-rust-test:
+	@set -eu; ran=0; \
+	while IFS="$$(printf '\t')" read -r dir name executable; do \
+	  case "$(CI_RUST_SUITE):$$dir:$$name" in \
+	    server:crates/owlspace-server:*) set -- --skip cli_e2e:: ;; \
+	    cli-e2e:crates/owlspace-server:integration) set -- cli_e2e:: ;; \
+	    native:crates/owlspace-server:*) continue ;; \
+	    native:crates/*:*) set -- ;; \
+	    *) continue ;; \
+	  esac; \
+	  (cd "$$dir" && "$(CURDIR)/$$executable" "$$@"); \
+	  ran=1; \
+	done < target/ci-rust/tests.tsv; \
+	test "$$ran" = 1 || { echo 'No executables matched CI_RUST_SUITE' >&2; exit 1; }
 
 deny: ## Run cargo-deny advisories, licenses, bans, and sources checks
 	cargo deny check advisories licenses bans sources

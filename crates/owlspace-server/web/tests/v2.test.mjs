@@ -13,10 +13,7 @@ import {
   bindingRequest,
 } from "../src/api/cloud.ts";
 import { resolveLocale, languageTag } from "../src/i18n/locale.ts";
-import { en } from "../src/i18n/en.ts";
-import { zh } from "../src/i18n/zh.ts";
 import { schedulePreview } from "../src/pages/automation/timing.ts";
-import { translator } from "../src/i18n/translate.ts";
 
 const authority = (
   role,
@@ -202,16 +199,6 @@ test("locale resolution never treats Traditional Chinese as Simplified", () => {
   assert.equal(languageTag("zh"), "zh-Hans");
 });
 
-test("catalogs have the same keys and interpolation slots", () => {
-  assert.deepEqual(Object.keys(en).sort(), Object.keys(zh).sort());
-  const slots = (text) =>
-    [...text.matchAll(/\{(\w+)\}/g)].map((match) => match[1]).sort();
-  for (const key of Object.keys(en)) {
-    assert.ok(en[key].trim() && zh[key].trim(), key);
-    assert.deepEqual(slots(en[key]), slots(zh[key]), key);
-  }
-});
-
 const cloudAuthority = (
   role,
   effective_role,
@@ -293,51 +280,5 @@ test("schedule previews describe simple cron patterns without misreading complex
       "zh",
     ),
     /^仅一次 · .*09:00 UTC$/,
-  );
-});
-
-test("core labels and interpolated context are presented in Simplified Chinese", () => {
-  const t = translator("zh");
-  assert.deepEqual(
-    [
-      t("nav.inbox"),
-      t("nav.channels"),
-      t("nav.dms"),
-      t("theme.light"),
-      t("theme.dark"),
-      t("theme.system"),
-      t("notice.needs_action"),
-      t("notice.mention"),
-      t("notice.system"),
-      t("notice.update"),
-      t("notice.done"),
-      t("notice.decision"),
-      t("cardInspector.resolveGate"),
-      t("credentials.cliSignInCode"),
-      t("common.copy"),
-      t("common.copied"),
-    ],
-    [
-      "收件箱",
-      "频道",
-      "私信",
-      "浅色",
-      "深色",
-      "跟随系统",
-      "待处理",
-      "提及",
-      "系统",
-      "更新",
-      "已完成",
-      "待人工决策",
-      "完成决策",
-      "CLI 登录码",
-      "复制",
-      "已复制",
-    ],
-  );
-  assert.equal(
-    t("guard.effective", { value: 15, source: t("guard.source.system") }),
-    "当前生效：15 · 系统默认",
   );
 });

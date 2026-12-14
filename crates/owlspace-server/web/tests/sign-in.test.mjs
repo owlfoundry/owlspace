@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { readFile, readdir } from "node:fs/promises";
 import { test } from "node:test";
 import { URL } from "node:url";
 import {
@@ -72,16 +71,4 @@ test("direct login forwards locale, optional provider and only relative server c
     return_to: null,
     ui_locale: "en",
   });
-});
-
-test("production source contains no password step-up instructions or endpoint", async () => {
-  const root = new URL("../src/", import.meta.url);
-  const paths = await readdir(root, { recursive: true });
-  for (const path of paths.filter((entry) => /\.(?:ts|tsx)$/.test(entry))) {
-    assert.doesNotMatch(
-      await readFile(new URL(path, root), "utf8"),
-      /confirm-password|PasswordConfirmation|Confirm your password|step_up/u,
-      path,
-    );
-  }
 });

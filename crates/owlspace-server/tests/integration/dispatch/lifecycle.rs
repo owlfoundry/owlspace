@@ -283,7 +283,6 @@ async fn external_tick_returns_the_settled_five_second_retry() {
     assert!(built.scheduler.is_none() && built.drain_worker.is_none());
 
     let (_, id) = reserved(&f, target.agent_id).await;
-    tokio::time::sleep(Duration::from_millis(150)).await;
     assert_eq!(row(&f, id).await.0, "pending");
     assert!(gateway.pushes.lock().unwrap().is_empty());
 

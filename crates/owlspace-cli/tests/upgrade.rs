@@ -1,12 +1,6 @@
 //! Real executable and release-archive fixtures; no live release service is needed.
 
-use std::{
-    fs,
-    io::{self, Write as _},
-    path::Path,
-    process::Command,
-    time::Duration,
-};
+use std::{fs, io::Write as _, path::Path, time::Duration};
 
 use owlspace_cli::{daemon::ipc, state::StateHome};
 use semver::Version;
@@ -15,8 +9,14 @@ use sha2::{Digest as _, Sha256};
 use tokio::{
     io::{AsyncReadExt as _, AsyncWriteExt as _},
     net::TcpListener,
-    time,
+    process::Command,
+    time::{self, Instant},
 };
+
+#[path = "fixtures/build.rs"]
+mod fixture;
+
+const COMMAND_DEADLINE: Duration = Duration::from_secs(20);
 
 const EXE: &str = if cfg!(windows) {
     "owlspace.exe"
@@ -29,17 +29,19 @@ const BUILT: &str = env!("CARGO_BIN_EXE_owlspace");
 fn compiled_binary_verifies_existing_state_read_only_without_credentials_or_network() {
     let scratch = tempfile::tempdir().unwrap();
     let root = scratch.path().canonicalize().unwrap().join("unused-state");
-    let version = Command::new(BUILT).arg("--version").output().unwrap();
+    let version = fixture::output(BUILT, COMMAND_DEADLINE, |command| {
+        command.arg("--version");
+    });
     assert_eq!(
         String::from_utf8_lossy(&version.stdout).trim(),
         concat!("owlspace ", env!("CARGO_PKG_VERSION"))
     );
     let run = |flag| {
-        let output = Command::new(BUILT)
-            .args(["upgrade", flag, "--json"])
-            .env("OWLSPACE_HOME", &root)
-            .output()
-            .unwrap();
+        let output = fixture::output(BUILT, COMMAND_DEADLINE, |command| {
+            command
+                .args(["upgrade", flag, "--json"])
+                .env("OWLSPACE_HOME", &root);
+        });
         let report: Value = serde_json::from_slice(&output.stdout).unwrap();
         assert!(output.status.success(), "{report}");
         assert_eq!(report["data"]["ipc_protocol_version"], ipc::VERSION);
@@ -73,6 +75,7 @@ fn compress(path: &Path) -> Vec<u8> {
 
 #[cfg(windows)]
 fn compress(path: &Path) -> Vec<u8> {
+    use std::io;
     use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
     let mut archive = ZipWriter::new(io::Cursor::new(Vec::new()));
     let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
@@ -110,12 +113,11 @@ fn install_downgraded_binary(install: &Path) -> Vec<u8> {
         .unwrap();
     #[cfg(target_os = "macos")]
     assert!(
-        Command::new("/usr/bin/codesign")
-            .args(["--force", "--sign", "-"])
-            .arg(install)
-            .status()
-            .unwrap()
-            .success()
+        fixture::output("/usr/bin/codesign", COMMAND_DEADLINE, |command| {
+            command.args(["--force", "--sign", "-"]).arg(install);
+        })
+        .status
+        .success()
     );
     candidate
 }
@@ -199,11 +201,11 @@ fn verify_integration_after_upgrade(
     );
     assert_eq!(fs::read(&assets.1).unwrap(), b"operator edited hook");
     for (command, exit) in [("status", 0), ("doctor", 3)] {
-        let output = Command::new(install)
-            .args([command, "--json", "--profile", "upgrade-fixture"])
-            .env("OWLSPACE_HOME", state)
-            .output()
-            .unwrap();
+        let output = fixture::output(install, COMMAND_DEADLINE, |child| {
+            child
+                .args([command, "--json", "--profile", "upgrade-fixture"])
+                .env("OWLSPACE_HOME", state);
+        });
         assert_eq!(
             output.status.code(),
             Some(exit),
@@ -242,34 +244,15 @@ async fn manual_upgrade_replaces_executable_and_verifies_real_candidate_with_fix
         &json!({"version":version, "archive_name":file, "target":target, "sha256":hash}),
     )
     .unwrap();
-    let mut exchange = [
+    let exchange = [
         ("release-manifest.json", manifest),
         ("SHA256SUMS", format!("{hash}  {file}\n").into_bytes()),
         (file.as_str(), archive),
     ];
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let server = async {
-        for (name, body) in &mut exchange {
-            let (mut stream, _) = listener.accept().await.unwrap();
-            let mut request = Vec::new();
-            while !request.ends_with(b"\r\n\r\n") {
-                request.push(stream.read_u8().await.unwrap());
-                assert!(request.len() < 8192);
-            }
-            assert!(
-                String::from_utf8_lossy(&request).starts_with(&format!("GET /{name} HTTP/1.1\r\n"))
-            );
-            let headers = format!(
-                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                body.len()
-            );
-            stream.write_all(headers.as_bytes()).await.unwrap();
-            stream.write_all(body).await.unwrap();
-        }
-        io::Result::Ok(())
-    };
-    let command = tokio::process::Command::new(&install)
+    let mut command = Command::new(&install);
+    command
         .args([
             "upgrade",
             "--yes",
@@ -278,14 +261,46 @@ async fn manual_upgrade_replaces_executable_and_verifies_real_candidate_with_fix
             &format!("http://{addr}"),
         ])
         .env("OWLSPACE_HOME", &state)
-        .kill_on_drop(true)
-        .output();
-    let (output, ()) = time::timeout(Duration::from_secs(75), async {
-        tokio::try_join!(command, server)
-    })
-    .await
-    .unwrap()
-    .unwrap();
+        .env("OWLSPACE_TEST_UPGRADE_NO_WINDOWS_SERVICE", "1");
+    let output = fixture::command_output(command, COMMAND_DEADLINE);
+    tokio::pin!(output);
+    let mut journal = Vec::new();
+    let deadline = Instant::now() + COMMAND_DEADLINE;
+    for (name, body) in &exchange {
+        let serve = async {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") {
+                request.push(stream.read_u8().await.unwrap());
+                assert!(request.len() < 8192);
+            }
+            journal.push(
+                String::from_utf8_lossy(&request)
+                    .lines()
+                    .next()
+                    .unwrap()
+                    .to_owned(),
+            );
+            assert_eq!(journal.last().unwrap(), &format!("GET /{name} HTTP/1.1"));
+            let headers = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            stream.write_all(headers.as_bytes()).await.unwrap();
+            stream.write_all(body).await.unwrap();
+        };
+        // Poll the fixture first so an exit concurrent with the last write is
+        // accepted only after the corresponding request was recorded and served.
+        tokio::select! {
+            biased;
+            Ok(()) = time::timeout_at(deadline, serve) => {}
+            early = &mut output => panic!("upgrade exited before serving {name}; requests: {journal:?}; status: {}; stdout: {}; stderr: {}", early.status, String::from_utf8_lossy(&early.stdout), String::from_utf8_lossy(&early.stderr)),
+            () = time::sleep_until(deadline) => panic!("upgrade did not finish requesting {name}; requests: {journal:?}"),
+        }
+    }
+    let output = time::timeout_at(deadline, output)
+        .await
+        .unwrap_or_else(|_| panic!("upgrade did not exit; requests: {journal:?}"));
     let report: Value = serde_json::from_slice(&output.stdout)
         .unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&output.stderr)));
     assert!(
@@ -338,11 +353,11 @@ fn recovery_recognizes_an_already_promoted_image_and_completes_local_verificatio
         })
         .unwrap();
     let status = |command: &str| {
-        let output = Command::new(&executable)
-            .args([command, "--json", "--yes"])
-            .env("OWLSPACE_HOME", &root)
-            .output()
-            .unwrap();
+        let output = fixture::output(&executable, COMMAND_DEADLINE, |child| {
+            child
+                .args([command, "--json", "--yes"])
+                .env("OWLSPACE_HOME", &root);
+        });
         let report: Value = serde_json::from_slice(&output.stdout).unwrap();
         assert!(
             output.status.success(),

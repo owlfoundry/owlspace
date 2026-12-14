@@ -22,7 +22,7 @@ use crate::{
         self,
         auth::{BROWSER, expect, secret},
     },
-    files::versity::{S3_KEY, S3_SECRET, Versity},
+    files::versity::Versity,
 };
 
 async fn upload(
@@ -432,6 +432,8 @@ async fn http_s3_comment_upload_download_preview_and_promotion() {
         mut endpoint,
         bucket,
         client,
+        access_key,
+        secret_key,
     } = Versity::start().await;
     // The Browser test origin uses localhost. A different port alone is not cookieless.
     if endpoint.host_str() == Some("localhost") {
@@ -441,8 +443,8 @@ async fn http_s3_comment_upload_download_preview_and_promotion() {
         endpoint: endpoint.clone(),
         bucket,
         region: "us-east-1".into(),
-        access_key: secret(S3_KEY),
-        secret_key: secret(S3_SECRET),
+        access_key: secret(access_key),
+        secret_key: secret(secret_key),
     });
     let (f, _) = server_fixture(url, pool, Some(storage)).await;
     let browser = f.owner_browser().await;
@@ -585,7 +587,9 @@ async fn http_s3_comment_upload_download_preview_and_promotion() {
             .await;
         }
     }
-    server.rm().await.unwrap();
+    if let Some(server) = server {
+        server.rm().await.unwrap();
+    }
 }
 
 #[tokio::test]

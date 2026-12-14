@@ -816,7 +816,7 @@ async fn external_scheduler_returns_the_earliest_deadline_without_a_future_timer
     open_carrier(&f, &flow).await;
     let external = core(&url, None).await;
     assert!(external.scheduler.is_none());
-    let first = OffsetDateTime::now_utc() + Duration::milliseconds(800);
+    let first = OffsetDateTime::now_utc() + Duration::minutes(10);
     let schedules = Schedules::new(&f.auth);
     let caller = human(f.owner);
     let soon = schedules
@@ -873,11 +873,8 @@ async fn external_scheduler_returns_the_earliest_deadline_without_a_future_timer
         deadline
     );
     assert!(external.drain_worker.is_none());
-    tokio::time::sleep(
-        (deadline - OffsetDateTime::now_utc()).unsigned_abs()
-            + std::time::Duration::from_millis(200),
-    )
-    .await;
+    let due_at = due(&f, soon.id).await;
+    assert!(due_at < OffsetDateTime::now_utc());
     assert_eq!(
         count(
             &f,

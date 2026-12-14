@@ -247,8 +247,19 @@ async fn acp_mcp_trial(harness: &str, mode: &str, same_origin: bool) {
         "https://other-origin.invalid/api/mcp".to_owned()
     };
     fs::write(root.path().join(".fixture-mcp-url"), &mcp_url).unwrap();
+    let accepted = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = accepted.clone();
+    let (settled_tx, mut settled_rx) = oneshot::channel();
     let core = tokio::spawn(async move {
-        let (stream, _) = listener.accept().await.unwrap();
+        let stream = match tokio::select! {
+            biased;
+            accepted = listener.accept() => Some(accepted),
+            _ = &mut settled_rx => None,
+        } {
+            Some(stream) => stream.unwrap().0,
+            None => return,
+        };
+        count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let mut stream = BufReader::new(stream);
         let mut request = String::new();
         stream.read_line(&mut request).await.unwrap();
@@ -288,18 +299,16 @@ async fn acp_mcp_trial(harness: &str, mode: &str, same_origin: bool) {
     let mut active = adapter.start(pinned).unwrap();
     adopted(&mut active, harness == "a13n-harness-ui").await;
     settled(&mut active, DeliveryOutcome::Succeeded).await;
-    if harness == "opencode" {
-        time::timeout(Duration::from_secs(2), core)
-            .await
-            .unwrap()
-            .unwrap();
-    } else {
-        assert!(
-            !core.is_finished(),
-            "{harness} contacted capabilities for disabled HTTP MCP"
-        );
-        core.abort();
-    }
+    let _ = settled_tx.send(());
+    time::timeout(Duration::from_secs(2), core)
+        .await
+        .expect("capabilities listener finished after invocation settled")
+        .unwrap();
+    assert_eq!(
+        accepted.load(std::sync::atomic::Ordering::Relaxed),
+        usize::from(harness == "opencode"),
+        "unexpected HTTP MCP capabilities connection from {harness}"
+    );
 }
 
 #[tokio::test]
@@ -638,8 +647,32 @@ async fn pty_ignores_wrong_fence_and_adopts_exact_fetch_before_bounded_stop() {
     ));
 }
 
-async fn stop_with_writer(active: &mut ActiveInvocation, root: &Path, protocol_reply: bool) {
-    assert!(root.join(".writer-ready").is_file());
+async fn writer_control(root: &Path) -> tokio::net::TcpListener {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    fs::write(
+        root.join(".writer-control"),
+        listener.local_addr().unwrap().to_string(),
+    )
+    .unwrap();
+    listener
+}
+
+async fn accept_writer(listener: &tokio::net::TcpListener) -> tokio::net::TcpStream {
+    time::timeout(Duration::from_secs(5), listener.accept())
+        .await
+        .expect("grandchild connected to its exclusive control socket")
+        .unwrap()
+        .0
+}
+
+async fn stop_with_writer(
+    active: &mut ActiveInvocation,
+    root: &Path,
+    mut control: tokio::net::TcpStream,
+    protocol_reply: bool,
+) {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
     active.commands.send(Command::Stop(None)).await.unwrap();
     let Event::Finished {
         outcome: TurnOutcome::Interrupted,
@@ -655,57 +688,75 @@ async fn stop_with_writer(active: &mut ActiveInvocation, root: &Path, protocol_r
         stop,
         StopEvidence::Quiescent | StopEvidence::Unknown
     ));
-    // If the writer survived, unblock it so it can leave evidence and exit.
-    // This also cleans up a writer when a platform cannot verify its stop.
-    fs::write(root.join(".writer-release"), "release").unwrap();
-    assert!(
-        time::timeout(Duration::from_millis(350), async {
-            while !root.join(".writer-continued").is_file() {
-                time::sleep(Duration::from_millis(10)).await;
-            }
-        })
+
+    // A surviving writer acknowledges release before exiting. A writer killed by
+    // the adapter instead produces EOF without ever acknowledging the command.
+    let _ = control.write_all(b"release").await;
+    let mut byte = [0];
+    let closed = time::timeout(Duration::from_secs(3), control.read(&mut byte))
         .await
-        .is_err(),
-        "the owned grandchild survived stop ({stop:?})"
+        .expect("owned grandchild closed its control socket");
+    assert!(
+        matches!(closed, Ok(0))
+            || closed.as_ref().is_err_and(|error| {
+                matches!(
+                    error.kind(),
+                    std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::ConnectionAborted
+                )
+            }),
+        "the owned grandchild survived stop ({stop:?}): {closed:?}"
     );
 }
 
 #[tokio::test]
 async fn acp_cancel_error_with_live_grandchild_requires_owned_cleanup() {
     let root = tempfile::tempdir().unwrap();
+    let control = writer_control(root.path()).await;
     let mut active = start(&acp("opencode", "acp-writer"), root.path());
     adopted(&mut active, false).await;
-    stop_with_writer(&mut active, root.path(), true).await;
+    stop_with_writer(
+        &mut active,
+        root.path(),
+        accept_writer(&control).await,
+        true,
+    )
+    .await;
 }
 
 #[tokio::test]
 async fn claude_interrupt_result_with_live_grandchild_requires_owned_cleanup() {
     let root = tempfile::tempdir().unwrap();
+    let control = writer_control(root.path()).await;
     let mut active = start(
         &Claude(launch("claude-writer", "headless-stream")),
         root.path(),
     );
     adopted(&mut active, false).await;
-    stop_with_writer(&mut active, root.path(), true).await;
+    stop_with_writer(
+        &mut active,
+        root.path(),
+        accept_writer(&control).await,
+        true,
+    )
+    .await;
 }
 
 #[tokio::test]
 async fn openclaw_one_shot_stop_with_live_grandchild_requires_owned_cleanup() {
     let root = tempfile::tempdir().unwrap();
+    let control = writer_control(root.path()).await;
     fs::write(root.path().join(".fixture-writer"), "").unwrap();
     let adapter = OpenClaw(launch("openclaw-one-shot", "one-shot"));
     let pinned = turn(&adapter, root.path(), None);
     let fence = pinned.fetched.clone();
     let mut active = adapter.start(pinned).unwrap();
-    time::timeout(Duration::from_secs(5), async {
-        while !root.path().join(".writer-ready").is_file() || !super::observed_fetch(&fence) {
-            time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .unwrap();
+    let writer = accept_writer(&control).await;
+    assert!(
+        super::observed_fetch(&fence),
+        "one-shot registered the fetch fence before launching"
+    );
     assert!(matches!(event(&mut active).await, Event::Running { .. }));
-    stop_with_writer(&mut active, root.path(), false).await;
+    stop_with_writer(&mut active, root.path(), writer, false).await;
 }
 
 #[tokio::test]

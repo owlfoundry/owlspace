@@ -5,9 +5,11 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { TextDecoderStream } from "node:stream/web";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { URLSearchParams } from "node:url";
+import { stripVTControlCharacters } from "node:util";
 import WebSocket from "ws";
 
 const secret = "gateway-contract-fixture-key";
@@ -42,13 +44,6 @@ async function listen(server) {
   return server.address().port;
 }
 
-async function freePort() {
-  const server = createServer();
-  const port = await listen(server);
-  await new Promise((resolve) => server.close(resolve));
-  return port;
-}
-
 function hold() {
   let release;
   const waiting = new Promise((resolve) => {
@@ -64,6 +59,8 @@ async function coreFixture(t) {
     requests: [],
     epoch: 0,
     holdOpen: null,
+    pendingEpochs: new Set(),
+    prematureFrames: [],
     holdFrame: null,
     holdTick: null,
     holdSse: null,
@@ -110,8 +107,16 @@ async function coreFixture(t) {
       if (body.event.type === "ws_open" && state.holdOpen) {
         const gate = state.holdOpen;
         state.holdOpen = null;
+        state.pendingEpochs.add(body.carrier.epoch);
         const status = await gate.waiting;
+        state.pendingEpochs.delete(body.carrier.epoch);
         return respond(res, status ?? 204);
+      }
+      if (
+        body.event.type === "machine_frame" &&
+        state.pendingEpochs.has(body.carrier.epoch)
+      ) {
+        state.prematureFrames.push(body);
       }
       if (body.event.type === "machine_frame" && state.holdFrame) {
         const gate = state.holdFrame;
@@ -130,7 +135,9 @@ async function coreFixture(t) {
       } else state.sweeps++;
       return respond(res, 200, {
         processed: 0,
-        next_wake_at: state.nextMaintenance ?? null,
+        next_wake_at: path.endsWith("/maintenance")
+          ? (state.nextMaintenance ?? null)
+          : null,
       });
     }
     if (path === "/healthz") return respond(res, 200, { status: "ok" });
@@ -183,14 +190,9 @@ async function coreFixture(t) {
 }
 
 async function gateway(t, mode, core) {
-  const port = await freePort();
-  const address = `http://127.0.0.1:${port}`;
-  let privateAddress;
   let child;
   let output = "";
   if (mode === "rust") {
-    const privatePort = await freePort();
-    privateAddress = `http://127.0.0.1:${privatePort}`;
     assert.ok(
       process.env.OWLSPACE_GATEWAY_BIN,
       "run via make gateway-contract-test or set OWLSPACE_GATEWAY_BIN",
@@ -198,15 +200,16 @@ async function gateway(t, mode, core) {
     child = spawn(process.env.OWLSPACE_GATEWAY_BIN, ["--mode", "gateway"], {
       env: {
         ...process.env,
-        OWLSPACE_BIND: `127.0.0.1:${port}`,
+        OWLSPACE_BIND: "127.0.0.1:0",
         OWLSPACE_CORE_URL: core.origin,
-        OWLSPACE_GATEWAY_INTERNAL_BIND: `127.0.0.1:${privatePort}`,
+        OWLSPACE_GATEWAY_INTERNAL_BIND: "127.0.0.1:0",
+        RUST_LOG: "info",
+        NO_COLOR: "1",
         OWLSPACE_INTERNAL_SHARED_SECRET: secret,
       },
     });
   } else {
     const state = await mkdtemp(join(tmpdir(), "owlspace-wrangler-"));
-    privateAddress = `${address}/__fixture/private`;
     child = spawn(
       process.execPath,
       [
@@ -216,7 +219,7 @@ async function gateway(t, mode, core) {
         "--config",
         "tests/wrangler.jsonc",
         "--port",
-        String(port),
+        "0",
         "--ip",
         "127.0.0.1",
         "--test-scheduled",
@@ -241,23 +244,56 @@ async function gateway(t, mode, core) {
   child.stderr.on("data", (chunk) => {
     output += chunk;
   });
-  await until(async () => {
+  let spawnError;
+  child.on("error", (error) => {
+    spawnError = error;
+  });
+  const { address, privateAddress } = await until(async () => {
+    assert.ifError(spawnError);
     assert.equal(child.exitCode, null, output);
-    return fetch(`${address}/healthz`, { signal: AbortSignal.timeout(250) })
+    const visible = stripVTControlCharacters(output);
+    const publicBind =
+      mode === "rust"
+        ? visible.match(
+            /owlspace-server listening[^\n]*\bbind=(127\.0\.0\.1:\d+)/,
+          )?.[1]
+        : visible.match(/Ready on http:\/\/(127\.0\.0\.1:\d+)/)?.[1];
+    if (!publicBind) return false;
+    const address = `http://${publicBind}`;
+    const privateBind =
+      mode === "rust"
+        ? visible.match(
+            /owlspace-server private listener[^\n]*\bbind=(127\.0\.0\.1:\d+)/,
+          )?.[1]
+        : null;
+    if (mode === "rust" && !privateBind) return false;
+    const privateAddress = privateBind
+      ? `http://${privateBind}`
+      : `${address}/__fixture/private`;
+    const ready = await fetch(`${address}/healthz`, {
+      signal: AbortSignal.timeout(500),
+    })
       .then(async (res) => {
         await res.body?.cancel();
         return res.ok;
       })
       .catch(() => false);
+    return ready && { address, privateAddress };
   }, `Gateway (${mode}) TCP readiness`);
   return { address, privateAddress };
 }
 
 async function stop(child) {
-  if (child.exitCode !== null || child.signalCode !== null) return;
-  const stopped = once(child, "exit");
+  if (!child.pid || child.exitCode !== null || child.signalCode !== null)
+    return;
+  const stopped = once(child, "exit", { signal: AbortSignal.timeout(5_000) });
   child.kill();
-  await stopped;
+  try {
+    await stopped;
+  } catch (error) {
+    child.kill("SIGKILL");
+    throw error;
+  }
 }
 
 function dial(address, path, headers) {
@@ -428,24 +464,44 @@ for (const mode of ["rust", "wrangler"]) {
         state.events.find(
           (item) => item.event.frame?.binding_version === version,
         );
-      first.socket.send(ack(7));
-      await delay(50);
+      await new Promise((resolve, reject) => {
+        first.socket.send(ack(7), (error) =>
+          error ? reject(error) : resolve(),
+        );
+      });
+      if (mode === "wrangler") {
+        await until(
+          () => first.inbox.shift() === "fixture:ack-7-entered",
+          "pre-open ACK entered the Wrangler Hub",
+        );
+      } else {
+        // Rust waits for open confirmation before polling the WebSocket. This
+        // ping, sent after the ACK on the same socket, is answered after release.
+        first.socket.send("ping");
+      }
+      await result(
+        await command(privateAddress, "push", machinePush(firstCarrier)),
+        503,
+        { reason: "pending_open" },
+      );
       assert.equal(
         seenAck(7),
         undefined,
         "hold frame until Core confirms open",
       );
       pending.release();
+      if (mode === "rust") {
+        await until(
+          () => first.inbox.shift() === "pong",
+          "queued pre-open ping",
+        );
+      }
       await waitPush(privateAddress, machinePush(firstCarrier), 1);
       await until(() => first.inbox.length === 1, "first binding change");
       assert.deepEqual(
         JSON.parse(first.inbox.shift()),
         machinePush(firstCarrier).frame,
       );
-      const traffic = state.events.length;
-      first.socket.send("ping");
-      await until(() => first.inbox.shift() === "pong", "local text keepalive");
-      assert.equal(state.events.length, traffic);
       const accepted = await until(() => seenAck(7), "forwarded pre-open ACK");
       assert.deepEqual(accepted, {
         carrier: firstCarrier,
@@ -454,6 +510,15 @@ for (const mode of ["rust", "wrangler"]) {
           frame: { type: "binding_ack", binding_version: 7 },
         },
       });
+      assert.deepEqual(
+        state.prematureFrames,
+        [],
+        "no ACK reaches Core before open confirmation",
+      );
+      const traffic = state.events.length;
+      first.socket.send("ping");
+      await until(() => first.inbox.shift() === "pong", "local text keepalive");
+      assert.equal(state.events.length, traffic);
       first.socket.send(ack(8));
       first.socket.send(ack(9));
       first.socket.send("ping");
@@ -849,11 +914,11 @@ for (const mode of ["rust", "wrangler"]) {
           "private, no-store",
         );
         assert.equal(response.headers.get("x-owlspace-next-wake-at"), null);
-        const reader = response.body.getReader();
-        assert.equal(
-          Buffer.from((await reader.read()).value).toString(),
-          "data: first\n\n",
-        );
+        const events = sseFrames(response.body);
+        assert.deepEqual(await events.next(), {
+          value: "data: first",
+          done: false,
+        });
         const proxied = state.requests.findLast(
           (req) => req.path === "/api/mcp",
         ).headers;
@@ -875,11 +940,11 @@ for (const mode of ["rust", "wrangler"]) {
         assert.equal(proxied["x-forwarded-host"], undefined);
         assert.equal(proxied["x-owlspace-next-wake-at"], undefined);
         streaming.release();
-        assert.equal(
-          Buffer.from((await reader.read()).value).toString(),
-          "data: end\n\n",
-        );
-        assert.equal((await reader.read()).done, true);
+        assert.deepEqual(await events.next(), {
+          value: "data: end",
+          done: false,
+        });
+        assert.equal((await events.next()).done, true);
       } finally {
         streaming.release();
       }
@@ -893,6 +958,19 @@ for (const mode of ["rust", "wrangler"]) {
       if (mode === "wrangler") await schedulerContract(address, state);
     },
   );
+}
+
+async function* sseFrames(stream) {
+  let pending = "";
+  for await (const chunk of stream.pipeThrough(new TextDecoderStream())) {
+    pending += chunk;
+    let end;
+    while ((end = pending.indexOf("\n\n")) !== -1) {
+      yield pending.slice(0, end);
+      pending = pending.slice(end + 2);
+    }
+  }
+  assert.equal(pending, "", "SSE stream ended between frame delimiters");
 }
 
 async function schedulerContract(address, state) {
@@ -916,7 +994,7 @@ async function schedulerContract(address, state) {
   try {
     await result(await set(Date.now() + 50), 204);
     await until(() => state.ticks === 1, "scheduled Core tick");
-    const earlier = Date.now() + 20_000;
+    const earlier = Date.now() + 120_000;
     await Promise.all([
       set(earlier + 30_000),
       set(earlier),
@@ -926,14 +1004,37 @@ async function schedulerContract(address, state) {
     );
     assert.equal(await alarm(), earlier);
     tick.release();
-    // Maintenance supplies an observable RPC after the paused tick returned null.
-    state.nextMaintenance = new Date(earlier + 60_000).toISOString();
-    await result(
-      await fetch(`${address}/__scheduled?cron=0%20*/6%20*%20*%20*`),
-      200,
+    const completions = async () =>
+      (await fetch(`${address}/__fixture/scheduler-completions`)).json();
+    await until(
+      async () => (await completions()).alarms === 1,
+      "completion of the paused Core tick alarm",
     );
-    await until(() => state.sweeps === 1, "maintenance handoff");
     assert.equal(await alarm(), earlier);
+    const maintain = async (next, count) => {
+      state.nextMaintenance = new Date(next).toISOString();
+      await result(
+        await fetch(`${address}/__scheduled?cron=0%20*/6%20*%20*%20*`),
+        200,
+      );
+      await until(
+        async () => (await completions()).maintenance === count,
+        `maintenance ${count} completed`,
+      );
+      assert.equal(state.sweeps, count);
+    };
+    await maintain(earlier + 60_000, 1);
+    assert.equal(
+      await alarm(),
+      earlier,
+      "maintenance cannot postpone an earlier alarm",
+    );
+    await maintain(earlier - 30_000, 2);
+    assert.equal(
+      await alarm(),
+      earlier - 30_000,
+      "maintenance can advance the current alarm",
+    );
   } finally {
     tick.release();
   }

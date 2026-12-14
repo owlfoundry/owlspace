@@ -1049,7 +1049,7 @@ async fn mcp_hides_private_conversations_and_fences_cross_replica_card_cursors()
 
 #[tokio::test]
 async fn typescript_sdks_interoperate_with_core_and_gateway() {
-    if std::env::var_os("OWLSPACE_TEST_POSTGRES_URL").is_none() {
+    if std::env::var_os("OWLSPACE_TEST_POSTGRES_URL").is_none() && !common::docker_required() {
         return;
     }
     let (_db, url, pool) = common::postgres_migrated()

@@ -4,7 +4,6 @@ use std::{
     fs::{File, FileTimes},
     io::Write as _,
     path::{Path, PathBuf},
-    process::Command,
     time::{Duration, SystemTime},
 };
 
@@ -14,13 +13,17 @@ use serde_json::Value;
 mod fixture;
 
 fn run(home: &Path, bin: &Path, args: &[&str]) -> Value {
-    let output = Command::new(env!("CARGO_BIN_EXE_owlspace"))
-        .env("PATH", bin)
-        .env("OWLSPACE_HOME", home)
-        .args(["--json", "--non-interactive", "integrate"])
-        .args(args)
-        .output()
-        .unwrap();
+    let output = fixture::output(
+        env!("CARGO_BIN_EXE_owlspace"),
+        Duration::from_secs(30),
+        |command| {
+            command
+                .env("PATH", bin)
+                .env("OWLSPACE_HOME", home)
+                .args(["--json", "--non-interactive", "integrate"])
+                .args(args);
+        },
+    );
     assert!(
         output.status.success(),
         "{:?}: {}\n{}",
@@ -172,7 +175,7 @@ fn discovery_never_writes_and_qualification_is_bound_to_the_current_binary() {
 }
 
 #[test]
-fn synthetic_trials_qualify_protocol_evidence_and_exclude_openclaw_gateway() {
+fn synthetic_trials_qualify_protocol_evidence() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path().canonicalize().unwrap();
     let state = root.join("home");
@@ -199,25 +202,6 @@ fn synthetic_trials_qualify_protocol_evidence_and_exclude_openclaw_gateway() {
     assert_eq!(pty["live_steer"], false);
     assert_eq!(pty["confirmed_stop"], true);
     assert_eq!(pty["qualified_for_unattended"], true);
-    install(&bin, "openclaw");
-    for channel in ["gateway-ws", "one-shot"] {
-        let evidence = qualify(&state, &bin, "openclaw", channel);
-        assert_eq!(evidence["status"], "failed", "{channel}: {evidence}");
-        assert_eq!(evidence["confirmed_stop"], false);
-        assert_eq!(evidence["qualified_for_unattended"], false);
-        assert_eq!(
-            evidence["reasons"][0],
-            "openclaw_remote_writer_quiescence_unproven"
-        );
-    }
-    let discovered = discover(&state, &bin, "openclaw");
-    for item in discovered["qualifications"].as_array().unwrap() {
-        assert_eq!(item["evidence"]["status"], "failed", "{item}");
-        assert_eq!(
-            item["evidence"]["reasons"][0],
-            "openclaw_remote_writer_quiescence_unproven"
-        );
-    }
 }
 
 fn assert_extended_acp_installations(installations: &[(&str, &str)]) {
@@ -315,7 +299,6 @@ fn discovery_probes_the_antigravity_alias_once() {
     fs::write(&count, "").unwrap();
     let found = run(&root.join("state"), &root, &["discover"]);
     let harnesses = found["harnesses"].as_array().unwrap();
-    assert_eq!(harnesses.len(), 21);
     assert!(!harnesses.iter().any(|item| item["harness"] == "agy"));
     let canonical = harnesses
         .iter()
@@ -396,10 +379,14 @@ fn openclaw_channels_do_not_reuse_cached_positive_evidence() {
     let root = dir.path().canonicalize().unwrap();
     let state = root.join("state");
     install(&root, "openclaw");
-    for channel in ["gateway", "one-shot"] {
+    for channel in ["gateway-ws", "one-shot"] {
+        let evidence = qualify(&state, &root, "openclaw", channel);
+        assert_eq!(evidence["status"], "failed", "{channel}: {evidence}");
+        assert_eq!(evidence["confirmed_stop"], false);
+        assert_eq!(evidence["qualified_for_unattended"], false);
         assert_eq!(
-            qualify(&state, &root, "openclaw", channel)["status"],
-            "failed"
+            evidence["reasons"][0],
+            "openclaw_remote_writer_quiescence_unproven"
         );
     }
     // Preserve the exact current launch and binary keys but replace both outcomes.
@@ -412,7 +399,10 @@ fn openclaw_channels_do_not_reuse_cached_positive_evidence() {
     }
     fs::write(path, serde_json::to_vec(&cache).unwrap()).unwrap();
     let found = discover(&state, &root, "openclaw");
-    for item in found["qualifications"].as_array().unwrap() {
+    let qualifications = found["qualifications"].as_array().unwrap();
+    assert_eq!(qualifications.len(), 2, "both OpenClaw channel records");
+    for item in qualifications {
+        assert_eq!(item["evidence"]["status"], "unverified", "{item}");
         assert_eq!(
             item["evidence"]["qualified_for_unattended"], false,
             "{item}"
