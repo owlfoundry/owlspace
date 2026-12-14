@@ -7,7 +7,7 @@ use uuid::Uuid;
 use crate::{
     auth::AuthService,
     authority::{WorkspaceAction, WorkspaceScope},
-    memory::{self, Memory, Owner},
+    memory::{Memory, Owner},
 };
 
 use super::{
@@ -162,15 +162,24 @@ pub(crate) async fn claimed<'a>(
     action: WorkspaceAction,
 ) -> Result<ClaimedContext<'a>> {
     let key = Key { scope, id };
-    let write = matches!(action, WorkspaceAction::Write);
-    let (mut tx, delivery, admission) = store::lock_with_policy(
-        auth,
-        key,
-        false,
-        if write { Policy::Write } else { Policy::Read },
-    )
-    .await?
-    .ok_or(DeliveryError::NotFound)?;
+    let (mut tx, delivery, write_admission) = if action == WorkspaceAction::Write {
+        let (tx, delivery, admission) = store::lock_with_policy(auth, key, false, Policy::Write)
+            .await?
+            .ok_or(DeliveryError::NotFound)?;
+        (tx, delivery, admission.write)
+    } else {
+        let mut tx = auth.begin_read().await?;
+        let delivery = sqlx::query_as(
+            "SELECT * FROM deliveries WHERE (organization_id, workspace_id, id) = ($1, $2, $3)",
+        )
+        .bind(scope.organization_id)
+        .bind(scope.workspace_id)
+        .bind(id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or(DeliveryError::NotFound)?;
+        (tx, delivery, Ok(()))
+    };
     let agent = auth.agent_identity(&mut tx, bearer, scope, action).await?;
     if (agent.agent_id, agent.machine_id) != (delivery.target_agent_id, delivery.machine_id)
         || !delivery.claimed(store::now(&mut tx).await?)
@@ -179,7 +188,7 @@ pub(crate) async fn claimed<'a>(
     {
         return Err(DeliveryError::NotFound);
     }
-    admission.write?;
+    write_admission?;
     let owner = agent.owner_account_id;
     let access = resolve_personal_context_access(&mut tx, scope, owner, &delivery).await?;
     Ok(ClaimedContext {
@@ -202,15 +211,19 @@ pub(crate) async fn delivery_layers(
     #[derive(sqlx::FromRow)]
     struct Row {
         workspace: String,
+        personal: Option<String>,
         board: Option<String>,
         column: Option<String>,
         channel: Option<String>,
         machine: Option<String>,
         agent: Option<String>,
     }
-    let row: Row = sqlx::query_as("SELECT w.instructions AS workspace, b.instructions AS board,
-           c.instructions AS column, ch.instructions AS channel, m.instructions AS machine, a.instructions AS agent
+    let row: Row = sqlx::query_as("SELECT w.instructions AS workspace,
+           CASE WHEN $8::uuid IS NOT NULL THEN COALESCE(p.instructions, '') END AS personal,
+           b.instructions AS board, c.instructions AS column, ch.instructions AS channel,
+           m.instructions AS machine, a.instructions AS agent
         FROM workspaces w
+        LEFT JOIN workspace_personal_instructions p ON (p.organization_id, p.workspace_id, p.account_id) = (w.organization_id, w.id, $8)
         LEFT JOIN boards b ON (b.organization_id, b.workspace_id, b.id) = (w.organization_id, w.id, $3)
         LEFT JOIN columns c ON (c.organization_id, c.workspace_id, c.board_id, c.id) = (b.organization_id, b.workspace_id, b.id, $4)
         LEFT JOIN channels ch ON (ch.organization_id, ch.workspace_id, ch.id) = (w.organization_id, w.id, $5)
@@ -219,15 +232,11 @@ pub(crate) async fn delivery_layers(
         WHERE (w.organization_id, w.id) = ($1, $2)")
         .bind(scope.organization_id).bind(scope.workspace_id)
         .bind(selectors.board_id).bind(selectors.column_id).bind(selectors.channel_id)
-        .bind(selectors.machine_id).bind(selectors.agent_id).fetch_one(&mut **tx).await?;
-    let personal = if let Some(owner) = personal_owner {
-        Some(memory::personal_instructions(tx, scope, owner).await?)
-    } else {
-        None
-    };
+        .bind(selectors.machine_id).bind(selectors.agent_id).bind(personal_owner)
+        .fetch_one(&mut **tx).await?;
     Ok(InstructionLayers {
         workspace: Some(row.workspace),
-        personal,
+        personal: row.personal,
         board: row.board,
         column: row.column,
         channel: row.channel,

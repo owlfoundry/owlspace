@@ -73,7 +73,7 @@ struct FilePath {
 #[derive(Deserialize)]
 struct DeleteFile {
     path: String,
-    expected_revision: i64,
+    expected_revision: Option<i64>,
 }
 
 #[derive(Debug, thiserror::Error)]

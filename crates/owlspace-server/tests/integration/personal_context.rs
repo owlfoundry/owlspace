@@ -289,16 +289,26 @@ async fn browser_memory_crud_validates_scope_paths_size_and_revisions() {
         S::CONFLICT,
     )
     .await;
+    browser(
+        &f,
+        &writer,
+        Method::DELETE,
+        &format!("{get}&expected_revision=2"),
+        Value::Null,
+        S::NO_CONTENT,
+    )
+    .await;
+    browser(
+        &f,
+        &writer,
+        Method::PUT,
+        personal,
+        json!({"path":dir,"content":"unconditional delete"}),
+        S::OK,
+    )
+    .await;
     for status in [S::NO_CONTENT, S::NOT_FOUND] {
-        browser(
-            &f,
-            &writer,
-            Method::DELETE,
-            &format!("{get}&expected_revision=2"),
-            Value::Null,
-            status,
-        )
-        .await;
+        browser(&f, &writer, Method::DELETE, get, Value::Null, status).await;
     }
     for path in [
         "../outside",
@@ -422,6 +432,17 @@ async fn exercise_tools(f: &Fixture, token: &str, scope: &str, delivery: Option<
         success(&appended)["content"],
         "# Bravo\nUpdated foo\n[A.]\ntail"
     );
+    let unicode = run(
+        "memory_file_append",
+        json!({"path":"test/b.md","content":"İstanbul"}),
+    )
+    .await;
+    assert_eq!(success(&unicode)["revision"], 4);
+    let grep = run("memory_file_grep", json!({"query":"i\u{0307}stanbul"})).await;
+    assert_eq!(
+        success(&grep)["matches"],
+        json!([{"path":"test/b.md","line_number":5,"line":"İstanbul"}])
+    );
     let occupied = run(
         "memory_file_move",
         json!({"from_path":"test/b.md","to_path":"test/new.md"}),
@@ -433,21 +454,19 @@ async fn exercise_tools(f: &Fixture, token: &str, scope: &str, delivery: Option<
         json!({"from_path":"test/b.md","to_path":"test/moved.md"}),
     )
     .await;
-    assert_eq!(success(&moved)["revision"], 4);
-    let stale = run(
+    assert_eq!(success(&moved)["revision"], 5);
+    let legacy = run(
         "memory_file_delete",
-        json!({"path":"test/moved.md","revision":3}),
+        json!({"path":"test/moved.md","revision":5}),
     )
     .await;
-    failure(&stale, "revision_conflict");
-    for (path, revision) in [("test/moved.md", 4), ("test/new.md", 1)] {
-        let deleted = run(
-            "memory_file_delete",
-            json!({"path":path,"revision":revision}),
-        )
-        .await;
+    assert_eq!(legacy["error"]["code"], -32602);
+    for path in ["test/moved.md", "test/new.md"] {
+        let deleted = run("memory_file_delete", json!({"path":path})).await;
         assert_eq!(success(&deleted), &json!({"deleted":true}));
     }
+    let missing = run("memory_file_delete", json!({"path":"test/new.md"})).await;
+    failure(&missing, "not_found");
 }
 
 #[tokio::test]
@@ -944,7 +963,30 @@ async fn personal_context_eligibility_follows_real_dm_schedule_card_and_channel_
     for (target, id, expected) in steps {
         let claim = check_delivery(&f, &built.router, target, id, expected).await;
         let layers = &claim["input"]["context"]["instructions"];
-        if id == owner_mention {
+        if id == dm_owner {
+            let mut write = f.pool.begin().await.unwrap();
+            sqlx::query(
+                "SELECT id FROM workspaces WHERE (organization_id, id) = ($1, $2) FOR UPDATE",
+            )
+            .bind(f.scope.organization_id)
+            .bind(f.scope.workspace_id)
+            .fetch_one(&mut *write)
+            .await
+            .unwrap();
+            let response = tokio::time::timeout(
+                std::time::Duration::from_secs(5),
+                tool(
+                    &f,
+                    &target.credential,
+                    "memory_file_grep",
+                    json!({"delivery_id":id,"scope":"personal","query":"first"}),
+                ),
+            )
+            .await
+            .expect("read-only Personal Memory must not wait for the Workspace row lock");
+            assert_eq!(success(&response)["matches"][0]["path"], "a.md");
+            write.rollback().await.unwrap();
+        } else if id == owner_mention {
             assert_eq!(layers["channel"], "channel layer");
             assert_eq!(layers["machine"], "machine layer");
             assert_eq!(layers["agent"], "agent layer");

@@ -12358,7 +12358,7 @@ export interface operations {
     delete_memory_file: {
         parameters: {
             query: {
-                expected_revision: number;
+                expected_revision?: number;
                 path: string;
             };
             header?: never;

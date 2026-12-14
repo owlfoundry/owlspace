@@ -23,7 +23,7 @@ fn put_memory_file() {}
 
 #[utoipa::path(delete, path = "/api/browser/organizations/{org}/workspaces/{workspace}/memories/{scope}/file",
     params(("org" = Uuid, Path), ("workspace" = Uuid, Path), ("scope" = MemoryScope, Path),
-        ("path" = String, Query), ("expected_revision" = i64, Query)),
+        ("path" = String, Query), ("expected_revision" = Option<i64>, Query)),
     security(("browser_session" = [], "origin" = [], "csrf" = [])),
     responses((status = 204, description = "Memory file deleted"),
         (status = 404, description = "Memory file not found", body = AuthFailure),

@@ -5,7 +5,7 @@ use owlspace_types::{
     memory::{MemoryFile, MemoryFileSummary},
 };
 use serde::Serialize;
-use sqlx::PgConnection;
+use sqlx::{PgConnection, Postgres, QueryBuilder};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
@@ -14,7 +14,7 @@ use crate::authority::WorkspaceScope;
 const MAX_FILE_BYTES: usize = 65_536;
 const MAX_FILES: i64 = 200;
 const MAX_BYTES: i64 = 1_048_576;
-const ALWAYS_LOAD: &str = "MEMORY.md";
+const FILE_COLUMNS: &str = "path, description, byte_len, revision, updated_at, content";
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum Error {
@@ -79,7 +79,7 @@ pub(crate) enum Change<'a> {
     },
     Append(&'a str),
     Move(&'a str),
-    Delete(i64),
+    Delete(Option<i64>),
 }
 
 #[derive(sqlx::FromRow)]
@@ -126,27 +126,6 @@ pub(crate) struct Match {
     line: String,
 }
 
-// All operations use the same authorized namespace selector. Writes additionally
-// hold the Workspace lock before reading or changing any Memory rows.
-macro_rules! query {
-    ($self:expr, $query:ident, $before:literal, $after:literal) => {{
-        let (scope, owner) = match $self.owner {
-            Owner::Workspace => ("workspace", None),
-            Owner::Personal(account) => ("personal", Some(account)),
-        };
-        sqlx::$query(concat!(
-            $before,
-            " WHERE (organization_id, workspace_id) = ($1, $2) AND scope = $3
-              AND (owner_account_id = $4 OR ($4 IS NULL AND owner_account_id IS NULL)) ",
-            $after
-        ))
-        .bind($self.scope.organization_id)
-        .bind($self.scope.workspace_id)
-        .bind(scope)
-        .bind(owner)
-    }};
-}
-
 fn validate_path(path: &str) -> Result<(), Error> {
     if path.len() > 256
         || path.chars().any(|ch| ch == '\\' || ch.is_control())
@@ -173,15 +152,36 @@ fn description(content: &str) -> String {
 }
 
 impl Memory {
+    /// Literal scope predicates let both partial indexes work with prepared plans.
+    fn namespace(self, query: &mut QueryBuilder<Postgres>) {
+        query
+            .push(" WHERE (organization_id, workspace_id) = (")
+            .push_bind(self.scope.organization_id)
+            .push(", ")
+            .push_bind(self.scope.workspace_id)
+            .push(")");
+        match self.owner {
+            Owner::Workspace => {
+                query.push(" AND scope = 'workspace' AND owner_account_id IS NULL");
+            }
+            Owner::Personal(account) => {
+                query
+                    .push(" AND scope = 'personal' AND owner_account_id = ")
+                    .push_bind(account);
+            }
+        }
+    }
+
     pub(crate) async fn list(self, db: &mut PgConnection) -> sqlx::Result<Vec<MemoryFileSummary>> {
-        let rows: Vec<Summary> = query!(
-            self,
-            query_as,
+        let mut query = QueryBuilder::new(
             "SELECT path, description, byte_len, revision, updated_at FROM memory_files",
-            "ORDER BY path COLLATE \"C\""
-        )
-        .fetch_all(db)
-        .await?;
+        );
+        self.namespace(&mut query);
+        let rows: Vec<Summary> = query
+            .push(" ORDER BY path COLLATE \"C\"")
+            .build_query_as()
+            .fetch_all(db)
+            .await?;
         Ok(rows.into_iter().map(Into::into).collect())
     }
 
@@ -191,22 +191,14 @@ impl Memory {
         path: &str,
         write: bool,
     ) -> sqlx::Result<Option<Row>> {
-        let stmt = if write {
-            query!(
-                self,
-                query_as,
-                "SELECT path, description, byte_len, revision, updated_at, content FROM memory_files",
-                "AND path = $5 FOR UPDATE"
-            )
-        } else {
-            query!(
-                self,
-                query_as,
-                "SELECT path, description, byte_len, revision, updated_at, content FROM memory_files",
-                "AND path = $5"
-            )
-        };
-        stmt.bind(path).fetch_optional(db).await
+        let mut query = QueryBuilder::new("SELECT ");
+        query.push(FILE_COLUMNS).push(" FROM memory_files");
+        self.namespace(&mut query);
+        query.push(" AND path = ").push_bind(path);
+        if write {
+            query.push(" FOR UPDATE");
+        }
+        query.build_query_as().fetch_optional(db).await
     }
 
     pub(crate) async fn read(self, db: &mut PgConnection, path: &str) -> Result<MemoryFile, Error> {
@@ -227,16 +219,18 @@ impl Memory {
         if !prefix.is_empty() {
             validate_path(prefix.strip_suffix('/').unwrap_or(prefix))?;
         }
-        let files: Vec<(String, String)> = query!(
-            self,
-            query_as,
-            "SELECT path, content FROM memory_files",
-            "AND starts_with(path, $5) ORDER BY path COLLATE \"C\""
-        )
-        .bind(prefix)
-        .fetch_all(db)
-        .await?;
+        if needle.contains('\0') {
+            return Ok(Vec::new());
+        }
         let needle = needle.to_lowercase();
+        let mut query = QueryBuilder::new("SELECT path, content FROM memory_files");
+        self.namespace(&mut query);
+        // SQL lowercasing is only a safe filter for ASCII files; keep Rust's
+        // Unicode line matching independent of the database's collation.
+        let files: Vec<(String, String)> = query.push(" AND starts_with(path, ").push_bind(prefix)
+            .push(") AND (strpos(lower(content COLLATE \"C\"), lower(").push_bind(&needle)
+            .push(" COLLATE \"C\")) > 0 OR octet_length(content) <> char_length(content)) ORDER BY path COLLATE \"C\"")
+            .build_query_as().fetch_all(db).await?;
         let mut matches = Vec::new();
         for (path, content) in files {
             for (index, line) in content.lines().enumerate() {
@@ -259,38 +253,26 @@ impl Memory {
         self,
         db: &mut PgConnection,
     ) -> sqlx::Result<Option<MemoryContextSummary>> {
-        let content: Option<String> = query!(
-            self,
-            query_scalar,
-            "SELECT content FROM memory_files",
-            "AND path = $5"
-        )
-        .bind(ALWAYS_LOAD)
-        .fetch_optional(&mut *db)
-        .await?;
-        let always_load = content.map(|mut content| {
-            let truncated = content.len() > 8192;
-            content.truncate(content.floor_char_boundary(8192));
-            MemoryAlwaysLoad { content, truncated }
-        });
-        let index: Vec<(String, String)> = query!(
-            self,
-            query_as,
-            "SELECT path, description FROM memory_files",
-            "AND path <> $5 ORDER BY path COLLATE \"C\" LIMIT 100"
-        )
-        .bind(ALWAYS_LOAD)
-        .fetch_all(db)
-        .await?;
-        Ok(
-            (always_load.is_some() || !index.is_empty()).then(|| MemoryContextSummary {
-                always_load,
-                index: index
-                    .into_iter()
-                    .map(|(path, description)| MemoryIndexEntry { path, description })
-                    .collect(),
-            }),
-        )
+        let mut query = QueryBuilder::new("SELECT path, description,
+            CASE WHEN path = 'MEMORY.md' THEN left(content, 8193) END, byte_len > 8192 FROM memory_files");
+        self.namespace(&mut query);
+        let files: Vec<(String, String, Option<String>, bool)> = query
+            .push(" ORDER BY (path = 'MEMORY.md') DESC, path COLLATE \"C\" LIMIT 101")
+            .build_query_as()
+            .fetch_all(db)
+            .await?;
+        let mut always_load = None;
+        let mut index = Vec::new();
+        for (path, description, content, truncated) in files {
+            if let Some(mut content) = content {
+                content.truncate(content.floor_char_boundary(8192));
+                always_load = Some(MemoryAlwaysLoad { content, truncated });
+            } else if index.len() < 100 {
+                index.push(MemoryIndexEntry { path, description });
+            }
+        }
+        Ok((always_load.is_some() || !index.is_empty())
+            .then_some(MemoryContextSummary { always_load, index }))
     }
 
     /// Caller holds the Workspace write fence and has authorized this namespace.
@@ -351,18 +333,36 @@ impl Memory {
                     return Err(Error::Exists);
                 }
                 let (account, agent) = writer.ids();
-                let updated: Row = query!(self, query_as, "UPDATE memory_files SET path = $6, revision = revision + 1,
-                     updated_by_account_id = $7, updated_by_agent_id = $8, updated_at = clock_timestamp()",
-                     "AND path = $5 RETURNING path, description, byte_len, revision, updated_at, content")
-                    .bind(path).bind(destination).bind(account).bind(agent).fetch_one(db).await?;
+                let mut query = QueryBuilder::new("UPDATE memory_files SET path = ");
+                query
+                    .push_bind(destination)
+                    .push(", revision = revision + 1, updated_by_account_id = ")
+                    .push_bind(account)
+                    .push(", updated_by_agent_id = ")
+                    .push_bind(agent)
+                    .push(", updated_at = clock_timestamp()");
+                self.namespace(&mut query);
+                let updated: Row = query
+                    .push(" AND path = ")
+                    .push_bind(path)
+                    .push(" RETURNING ")
+                    .push(FILE_COLUMNS)
+                    .build_query_as()
+                    .fetch_one(db)
+                    .await?;
                 return Ok(Some(updated.into()));
             }
             Change::Delete(expected) => {
-                if row.ok_or(Error::NotFound)?.summary.revision != expected {
+                let revision = row.ok_or(Error::NotFound)?.summary.revision;
+                if expected.is_some_and(|expected| revision != expected) {
                     return Err(Error::Revision);
                 }
-                query!(self, query, "DELETE FROM memory_files", "AND path = $5")
-                    .bind(path)
+                let mut query = QueryBuilder::new("DELETE FROM memory_files");
+                self.namespace(&mut query);
+                query
+                    .push(" AND path = ")
+                    .push_bind(path)
+                    .build()
                     .execute(db)
                     .await?;
                 return Ok(None);
@@ -393,14 +393,10 @@ impl Memory {
         let len = i32::try_from(content.len()).expect("bounded content");
         let old = old_len.unwrap_or(0);
         if old_len.is_none() || len > old {
-            let (files, bytes): (i64, i64) = query!(
-                self,
-                query_as,
-                "SELECT count(*), COALESCE(sum(byte_len), 0) FROM memory_files",
-                ""
-            )
-            .fetch_one(&mut *db)
-            .await?;
+            let mut query =
+                QueryBuilder::new("SELECT count(*), COALESCE(sum(byte_len), 0) FROM memory_files");
+            self.namespace(&mut query);
+            let (files, bytes): (i64, i64) = query.build_query_as().fetch_one(&mut *db).await?;
             if (old_len.is_none() && files >= MAX_FILES) || bytes + i64::from(len - old) > MAX_BYTES
             {
                 return Err(Error::Full);
@@ -409,10 +405,27 @@ impl Memory {
         let description = description(&content);
         let (account, agent) = writer.ids();
         let updated: Row = if old_len.is_some() {
-            query!(self, query_as, "UPDATE memory_files SET content = $6, description = $7, byte_len = $8, revision = revision + 1,
-                 updated_by_account_id = $9, updated_by_agent_id = $10, updated_at = clock_timestamp()",
-                 "AND path = $5 RETURNING path, description, byte_len, revision, updated_at, content")
-                .bind(path).bind(content).bind(description).bind(len).bind(account).bind(agent).fetch_one(db).await?
+            let mut query = QueryBuilder::new("UPDATE memory_files SET content = ");
+            query
+                .push_bind(content)
+                .push(", description = ")
+                .push_bind(description)
+                .push(", byte_len = ")
+                .push_bind(len)
+                .push(", revision = revision + 1, updated_by_account_id = ")
+                .push_bind(account)
+                .push(", updated_by_agent_id = ")
+                .push_bind(agent)
+                .push(", updated_at = clock_timestamp()");
+            self.namespace(&mut query);
+            query
+                .push(" AND path = ")
+                .push_bind(path)
+                .push(" RETURNING ")
+                .push(FILE_COLUMNS)
+                .build_query_as()
+                .fetch_one(db)
+                .await?
         } else {
             let (scope, owner) = match self.owner {
                 Owner::Workspace => ("workspace", None),

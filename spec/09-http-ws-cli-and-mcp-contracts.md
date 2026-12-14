@@ -530,9 +530,9 @@ Paths are relative to `/api/browser/organizations/{org}/workspaces/{workspace}`.
 
 - `GET /instructions/personal` returns the caller's `Instructions`, with empty text before the first saved value. `PUT /instructions/personal` saves up to 16,000 characters, records `workspace.personal_instructions.set`, and returns `204`.
 - `GET /memories/{scope}/files` lists file summaries in path order. `GET /memories/{scope}/file?path=...` returns the summary and text. The scope is `workspace` or `personal`.
-- `PUT /memories/{scope}/file` creates or replaces `{path, content}` and returns the saved file. An optional `expected_revision` requires a matching existing revision. `DELETE /memories/{scope}/file?path=...&expected_revision=...` requires a matching revision and returns `204`. A stale precondition returns `409`; a read or delete of a missing path returns `404`.
+- `PUT /memories/{scope}/file` creates or replaces `{path, content}` and returns the saved file. `DELETE /memories/{scope}/file?path=...` deletes the file and returns `204`. Both accept an optional `expected_revision` that checks the file currently at that path. A stale precondition returns `409`; a read or delete of a missing path returns `404`.
 
-Memory paths are relative UTF-8 of up to 256 bytes, with `/` separators and no empty, `.` or `..` segments, backslashes, or control characters. Files hold up to 64 KiB of UTF-8 text, up to 200 files and 1 MiB total in each Workspace or Personal namespace. The description is the first nonempty line, stripped of leading Markdown heading markers and whitespace and limited to 200 characters. A new file starts at revision 1. Replacing, editing, appending, and moving advance that file's revision. A path and revision compare against the file currently at that path and do not identify a previous file that occupied it.
+Memory paths are relative UTF-8 of up to 256 bytes, with `/` separators and no empty, `.` or `..` segments, backslashes, or control characters. Files hold up to 64 KiB of UTF-8 text, up to 200 files and 1 MiB total in each Workspace or Personal namespace. The description is the first nonempty line, stripped of leading Markdown heading markers and whitespace and limited to 200 characters. A new file starts at revision 1. Replacing, editing, appending, and moving advance that file's revision.
 
 ### Remote MCP and delivery input
 
@@ -543,7 +543,7 @@ Memory tools take `workspace_id` and `scope`. Workspace Memory and human Persona
 - `memory_file_view` lists the index, or reads a `path` with its revision, total line count, and optional inclusive 1-based `start_line` and `end_line` bounds.
 - `memory_file_grep` searches case-insensitive literal text, with optional path prefix and bounded matching lines (default 20, maximum 50).
 - `memory_file_create` requires an unused path. `memory_file_edit` replaces a unique nonempty literal substring; missing and ambiguous matches return the current revision in the tool error. `memory_file_append` appends on a new line or creates the file.
-- `memory_file_move` renames to an unused path atomically. `memory_file_delete` requires a matching `revision`.
+- `memory_file_move` renames to an unused path atomically. `memory_file_delete` deletes the file at `path`.
 
 Create, edit, append, and move return a receipt with `path`, `revision`, `byte_len`, and `updated_at`. Use `memory_file_view` to read the file or its description.
 

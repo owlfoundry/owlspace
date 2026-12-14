@@ -89,11 +89,7 @@ pub(super) fn tool(name: &str) -> Option<Tool> {
             "from_path:s to_path:s",
             false,
         ),
-        "memory_file_delete" => (
-            "Delete a Memory file at the supplied revision.",
-            "path:s revision:i",
-            false,
-        ),
+        "memory_file_delete" => ("Delete a Memory file by path.", "path:s", false),
         _ => return None,
     };
     let mut properties = Map::from_iter([
@@ -224,7 +220,6 @@ struct Move {
 #[serde(deny_unknown_fields)]
 struct Delete {
     path: String,
-    revision: i64,
 }
 
 fn parse<T: DeserializeOwned>(args: Value) -> Result<T, ErrorData> {
@@ -534,7 +529,7 @@ async fn memory_operation(
         "memory_file_delete" => {
             let input: Delete = parse(args)?;
             memory
-                .change(tx, writer, &input.path, Change::Delete(input.revision))
+                .change(tx, writer, &input.path, Change::Delete(None))
                 .await
                 .map(|_| json!({"deleted":true}))
         }
