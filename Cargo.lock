@@ -4,9 +4,9 @@ version = 4
 
 [[package]]
 name = "a13n"
-version = "0.19.0"
+version = "0.20.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e6f2159780332fbf856fff25f30751aa70d2b831d44ad370f758fe3ec49a9d97"
+checksum = "046d6ab85f7645ec89442faf8748eb21d7d92d9c578377e9cad2523ff61d8910"
 dependencies = [
  "base64 0.22.1",
  "bytes",
@@ -3045,8 +3045,6 @@ version = "1.0.157"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
 dependencies = [
- "foldhash",
- "indexmap 2.14.2",
  "itoa",
  "memchr",
  "serde",

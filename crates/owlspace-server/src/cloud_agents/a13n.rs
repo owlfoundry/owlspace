@@ -16,8 +16,7 @@ use owlspace_types::cloud_agents::{
     A13nCatalogAgent, A13nEnvironmentSelection as Environment, A13nMemoryAccess,
     CloudAgentBinding as Binding, CloudCatalogResource, CloudProviderCatalog, CloudProviderKind,
 };
-use reqwest::{Method, RequestBuilder, StatusCode};
-use serde::{Deserialize, de::DeserializeOwned};
+use reqwest::StatusCode;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use url::Url;
@@ -54,11 +53,8 @@ impl<'a> Api<'a> {
         // The SDK appends paths to the base URL and forcibly disables redirects and HTTP retries.
         let client = Client::builder(&connection.base_url)
             .bearer(Secret::new(connection.api_key.expose()))
-            .http_builder(
-                reqwest::Client::builder()
-                    .connect_timeout(Duration::from_secs(2))
-                    .timeout(Duration::from_secs(8)),
-            )
+            .connect_timeout(Duration::from_secs(2))
+            .timeout(Duration::from_secs(8))
             .response_limit(MAX_RESPONSE_BYTES)
             .max_retries(0)
             .build()
@@ -69,8 +65,6 @@ impl<'a> Api<'a> {
         })
     }
 
-    // The public SDK handle API projects submit/resume receipts down to handles. The generated
-    // resource API retains the related Thread, Entry and Run IDs without another network read.
     fn resources(&self) -> sdk::ServiceResources<'_> {
         raw::resources(&self.client)
     }
@@ -152,76 +146,32 @@ impl<'a> Api<'a> {
         available.then_some(()).ok_or(Error::Rejected)
     }
 
-    async fn entry(&self, thread: &str, entry: &str) -> Result<EntryView, Error> {
-        let view: EntryView = self
-            .project(
-                Method::GET,
-                &["threads", thread, "inbox", entry],
-                |request| request,
-            )
-            .await?;
+    async fn entry(&self, thread: &str, entry: &str) -> Result<models::EntryView, Error> {
+        let view = self
+            .client
+            .threads()
+            .handle(thread)
+            .inbox()
+            .handle(entry)
+            .get()
+            .await
+            .map_err(sdk_error)?;
         ensure_identity(&view.id, entry)?;
         ensure_identity(&view.thread_id, thread)?;
         Ok(view)
     }
 
-    async fn run(&self, thread: &str, id: &str) -> Result<RunView, Error> {
-        let run: RunView = self
-            .project(Method::GET, &["runs", id], |request| request)
-            .await?;
+    async fn run(&self, thread: &str, id: &str) -> Result<models::RunView, Error> {
+        let run = self
+            .client
+            .runs()
+            .handle(id)
+            .get()
+            .await
+            .map_err(sdk_error)?;
         ensure_identity(&run.thread_id, thread)?;
         ensure_identity(&run.id, id)?;
         Ok(run)
-    }
-
-    // a13n 0.19.0's generated RunEnvironment deserializer rejects the Service's valid
-    // `fresh` and `existing` discriminators. Responses embedding RunOptions therefore use a
-    // narrow projection, using the SDK's authenticated and configured HTTP client. Requests
-    // still use generated input models; never replay a mutation after a decode failure.
-    async fn project<T: DeserializeOwned>(
-        &self,
-        method: Method,
-        path: &[&str],
-        configure: impl FnOnce(RequestBuilder) -> RequestBuilder,
-    ) -> Result<T, ProjectError> {
-        if path.iter().any(|part| matches!(*part, "" | "." | "..")) {
-            return Err(ProjectError::Rejected);
-        }
-        self.client
-            .execute(async move |configuration| {
-                let mut url =
-                    Url::parse(&configuration.base_path).map_err(|_| ProjectError::Rejected)?;
-                url.path_segments_mut()
-                    .map_err(|()| ProjectError::Rejected)?
-                    .pop_if_empty()
-                    .extend(["api", "v1"])
-                    .extend(path.iter().copied());
-                let mut response = configure(configuration.client.request(method, url))
-                    .send()
-                    .await
-                    .map_err(|_| ProjectError::Unavailable)?;
-                let status = response.status();
-                if !status.is_success() {
-                    return Err(ProjectError::Status(status));
-                }
-                let mut bytes = Vec::new();
-                while let Some(chunk) = response
-                    .chunk()
-                    .await
-                    .map_err(|_| ProjectError::Unavailable)?
-                {
-                    if chunk.len() > MAX_RESPONSE_BYTES.saturating_sub(bytes.len()) {
-                        return Err(ProjectError::Unavailable);
-                    }
-                    bytes.extend_from_slice(&chunk);
-                }
-                serde_json::from_slice(&bytes).map_err(|_| ProjectError::Unavailable)
-            })
-            .await
-            .map_err(|error| match error {
-                raw::CallError::Operation(error) => error,
-                raw::CallError::Closed => ProjectError::Unavailable,
-            })
     }
 
     async fn run_id(&self, handle: &RemoteRunHandle, thread: &str) -> Result<String, Error> {
@@ -236,29 +186,22 @@ impl<'a> Api<'a> {
     }
 
     async fn recover_entry(&self, thread: &str, marker: &str) -> Result<CloudSubmitReceipt, Error> {
-        let mut cursor: Option<String> = None;
-        let mut entries = Vec::new();
-        for _ in 0..RECOVERY_PAGES {
-            let page: EntryPage = self
-                .project(Method::GET, &["threads", thread, "inbox"], |request| {
-                    let request = request
-                        .query(&[("kind", "message")])
-                        .query(&[("limit", PAGE_SIZE)]);
-                    match cursor.as_ref() {
-                        Some(cursor) => request.query(&[("cursor", cursor)]),
-                        None => request,
-                    }
-                })
-                .await?;
-            entries.extend(page.items);
-            if page.next_cursor.is_none() {
-                break;
-            }
-            if page.next_cursor == cursor || page.next_cursor.as_deref() == Some("") {
-                return Err(Error::Unavailable);
-            }
-            cursor = page.next_cursor;
-        }
+        let pager = self
+            .resources()
+            .threads()
+            .at(thread)
+            .inbox()
+            .pages(sdk::InboxListOptions {
+                kind: Some("message".into()),
+                view: Some("detailed".into()),
+                limit: Some(PAGE_SIZE),
+                ..Default::default()
+            });
+        let (entries, _) = collect_pages(pager, RECOVERY_PAGES, |page| match page {
+            models::ResponseListInbox::AnyOf0(page) => Ok(page.items),
+            models::ResponseListInbox::AnyOf1(_) => Err(Error::Unavailable),
+        })
+        .await?;
         let entry = unique_match(entries, |entry| {
             entry.thread_id == thread && has_marker(entry.options.labels.as_ref(), marker)
         })?
@@ -328,20 +271,30 @@ impl<'a> Api<'a> {
         }
         // A13N fences withdrawal with the current Thread ETag. If acceptance races with it,
         // the next poll resolves the assignment and cancels the exact Run instead.
-        let thread_resource = self.resources().threads().at(thread);
-        let current = thread_resource
-            .get(sdk::ThreadGetOptions::default())
+        let current = self
+            .client
+            .threads()
+            .handle(thread)
+            .get()
+            .send_raw()
             .await
             .map_err(sdk_error)?;
-        ensure_identity(&current.data.id, thread)?;
+        ensure_identity(&current.value.id, thread)?;
         let etag = current.etag().ok_or(Error::Unavailable)?.to_owned();
-        let receipt: Submitted = self
-            .project(
-                Method::DELETE,
-                &["threads", thread, "inbox", id],
-                |request| request.header(reqwest::header::IF_MATCH, etag),
-            )
-            .await?;
+        // The public withdraw method returns a handle, not the withdrawal state in the receipt.
+        let receipt = self
+            .resources()
+            .threads()
+            .at(thread)
+            .inbox()
+            .at(id)
+            .delete(sdk::EntryDeleteOptions {
+                if_match: etag,
+                ..Default::default()
+            })
+            .await
+            .map_err(sdk_error)?
+            .data;
         ensure_identity(&receipt.thread.id, thread)?;
         ensure_identity(&receipt.entry.id, id)?;
         ensure_identity(&receipt.entry.thread_id, thread)?;
@@ -386,18 +339,16 @@ impl<'a> Api<'a> {
 
         let mut id = id.to_owned();
         for _ in 0..MAX_STOP_RUNS {
-            let response = self
-                .project(Method::POST, &["runs", &id, "cancel"], |request| request)
-                .await;
+            let response = self.client.runs().handle(&id).cancel().await;
             let (run, conflict) = match response {
                 Ok(run) => (run, false),
-                Err(ProjectError::Status(StatusCode::CONFLICT)) => {
+                Err(error) if error.status() == Some(StatusCode::CONFLICT.as_u16()) => {
                     let Ok(run) = self.run(thread, &id).await else {
                         return Ok(StopDisposition::Unknown);
                     };
                     (run, true)
                 }
-                Err(error) => return Err(error.into()),
+                Err(error) => return Err(sdk_error(error)),
             };
             ensure_identity(&run.thread_id, thread)?;
             ensure_identity(&run.id, &id)?;
@@ -431,83 +382,22 @@ fn ensure_identity(actual: &str, expected: &str) -> Result<(), Error> {
 }
 
 fn sdk_error(error: a13n::Error) -> Error {
-    // The SDK exposes provider-controlled detail and error strings. Never log or propagate them.
+    // Keep ambiguous SDK mutation outcomes recoverable and never surface provider data.
     match error {
         a13n::Error::InvalidInput | a13n::Error::MissingParameter(_) => Error::Rejected,
-        a13n::Error::Api(error) => StatusCode::from_u16(error.status)
-            .map_or(Error::Unavailable, |status| {
-                ProjectError::Status(status).into()
-            }),
-        _ => Error::Unavailable,
-    }
-}
-
-enum ProjectError {
-    Rejected,
-    Unavailable,
-    Status(StatusCode),
-}
-
-impl From<ProjectError> for Error {
-    fn from(error: ProjectError) -> Self {
-        match error {
-            ProjectError::Rejected => Self::Rejected,
-            ProjectError::Status(status)
-                if status.is_client_error()
+        a13n::Error::Api(error)
+            if StatusCode::from_u16(error.status).is_ok_and(|status| {
+                status.is_client_error()
                     && !matches!(
                         status,
                         StatusCode::REQUEST_TIMEOUT | StatusCode::TOO_MANY_REQUESTS
-                    ) =>
-            {
-                Self::Rejected
-            }
-            _ => Self::Unavailable,
+                    )
+            }) =>
+        {
+            Error::Rejected
         }
+        _ => Error::Unavailable,
     }
-}
-
-#[derive(Deserialize)]
-struct Identity {
-    id: String,
-}
-
-#[derive(Deserialize)]
-struct EntryView {
-    id: String,
-    thread_id: String,
-    assigned_run_id: Option<String>,
-    status: models::EntryStatus,
-    options: EntryLabels,
-}
-
-#[derive(Deserialize)]
-struct EntryLabels {
-    labels: Option<HashMap<String, String>>,
-}
-
-#[derive(Deserialize)]
-struct EntryPage {
-    items: Vec<EntryView>,
-    next_cursor: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct RunView {
-    id: String,
-    thread_id: String,
-    parent_run_id: Option<String>,
-    trigger: models::Trigger,
-    status: models::RunStatus,
-    wait_reason: Option<models::WaitReason>,
-    pending: Option<models::Pending1>,
-    output: Option<Value>,
-}
-
-#[derive(Deserialize)]
-struct Submitted {
-    thread: Identity,
-    entry: EntryView,
-    run: Option<RunView>,
 }
 
 async fn collect_pages<S: sdk::PageSource, T>(
@@ -570,7 +460,7 @@ fn normalized_mcp_url(value: &str) -> Option<Url> {
     Some(url)
 }
 
-fn entry_state(entry: &EntryView) -> Result<RemoteRunState, Error> {
+fn entry_state(entry: &models::EntryView) -> Result<RemoteRunState, Error> {
     use models::EntryStatus;
 
     Ok(match entry.status {
@@ -599,7 +489,7 @@ fn is_resume_of(
         && *trigger == models::Trigger::Resume
 }
 
-fn run_state(run: RunView) -> Result<RemoteRunState, Error> {
+fn run_state(run: models::RunView) -> Result<RemoteRunState, Error> {
     use models::RunStatus;
 
     Ok(match run.status {
@@ -608,7 +498,7 @@ fn run_state(run: RunView) -> Result<RemoteRunState, Error> {
         RunStatus::Completed => RemoteRunState::Completed {
             summary: run
                 .output
-                .as_ref()
+                .as_deref()
                 .and_then(Value::as_str)
                 .map(|text| text.chars().take(1024).collect()),
         },
@@ -618,7 +508,7 @@ fn run_state(run: RunView) -> Result<RemoteRunState, Error> {
         RunStatus::Cancelled => RemoteRunState::Cancelled,
         RunStatus::Waiting => {
             if run.wait_reason == Some(models::WaitReason::Approval)
-                && let Some(models::Pending1::AnyOf0(pending)) = run.pending
+                && let Some(models::Pending1::AnyOf0(pending)) = run.pending.map(|pending| *pending)
                 && pending.calls.is_empty()
                 && !pending.approvals.is_empty()
                 && pending.approvals.len() <= 128
@@ -742,36 +632,21 @@ fn turn_body(request: &CloudTurnSubmit<'_>, first: bool, marker: &str) -> Result
 }
 
 fn run_environment(environment: &Environment) -> a13n::Patch<Box<models::RunEnvironment>> {
-    match environment {
-        Environment::RunExisting { environment_id } => {
-            a13n::Patch::Value(Box::new(models::RunEnvironment::ExistingRunEnvironment(
-                Box::new(models::ExistingRunEnvironment::new(
-                    environment_id.clone(),
-                    models::existing_run_environment::Mode::Existing,
-                )),
-            )))
-        }
-        Environment::RunFresh { template_id } => {
-            a13n::Patch::Value(Box::new(models::RunEnvironment::FreshRunEnvironment(
-                Box::new(models::FreshRunEnvironment::new(
-                    models::fresh_run_environment::Mode::Fresh,
-                    template_id.clone(),
-                )),
-            )))
-        }
-        Environment::RunNone => {
-            a13n::Patch::Value(Box::new(models::RunEnvironment::None(Box::new(
-                models::NoPrimaryEnvironment::new(models::no_primary_environment::Mode::None),
-            ))))
-        }
-        Environment::AgentDefault | Environment::ThreadInstance { .. } => a13n::Patch::Omit,
-    }
+    use models::RunEnvironment;
+
+    let selection = match environment {
+        Environment::RunExisting { environment_id } => RunEnvironment::existing(environment_id),
+        Environment::RunFresh { template_id } => RunEnvironment::fresh(template_id),
+        Environment::RunNone => RunEnvironment::none(),
+        Environment::AgentDefault | Environment::ThreadInstance { .. } => return a13n::Patch::Omit,
+    };
+    a13n::Patch::Value(Box::new(selection))
 }
 
 fn input_parts(input: &Value) -> Vec<models::Part> {
     // Split at UTF-8 boundaries: the Core delivery budget may exceed one A13N TextPart.
-    // The SDK enables serde_json/preserve_order across the workspace. Preserve the pre-SDK
-    // text bytes for the same idempotent request, whose nested input is serialized as a string.
+    // Canonicalize the nested JSON text so the same idempotent request keeps the same bytes,
+    // regardless of map insertion order or the workspace's serde_json features.
     let mut input = input.clone();
     input.sort_all_objects();
     let text = input.to_string();
@@ -1121,21 +996,29 @@ impl CloudAgentDriver for A13nServiceDriver {
             }
             let body = turn_body(&request, thread.is_none(), &marker)?;
             let key = request.submission_key;
-            let receipt: Submitted = match (thread, body) {
+            let receipt = match (thread, body) {
                 (Some(id), Turn::Existing(message)) => {
-                    api.project(Method::POST, &["threads", id, "inbox"], |request| {
-                        request.header("Idempotency-Key", key).json(&message)
-                    })
-                    .await?
+                    api.client
+                        .threads()
+                        .handle(id)
+                        .inbox()
+                        .create(message)
+                        .idempotency_key(key)
+                        .send_receipt()
+                        .await
                 }
                 (None, Turn::New(body)) => {
-                    api.project(Method::POST, &["threads"], |request| {
-                        request.header("Idempotency-Key", key).json(&body)
-                    })
-                    .await?
+                    api.client
+                        .threads()
+                        .create(*body)
+                        .idempotency_key(key)
+                        .send_receipt()
+                        .await
                 }
                 _ => return Err(Error::Rejected),
-            };
+            }
+            .map_err(sdk_error)?
+            .value;
             if let Some(thread) = thread {
                 ensure_identity(&receipt.thread.id, thread)?;
             }
@@ -1146,7 +1029,7 @@ impl CloudAgentDriver for A13nServiceDriver {
                     if receipt.entry.assigned_run_id.as_ref() != Some(&run.id) {
                         return Err(Error::Unavailable);
                     }
-                    (Some(run.id.clone()), run_state(run)?)
+                    (Some(run.id.clone()), run_state(*run)?)
                 }
                 None if receipt.entry.assigned_run_id.is_none() => (None, RemoteRunState::Queued),
                 None => return Err(Error::Unavailable),
@@ -1226,11 +1109,16 @@ impl CloudAgentDriver for A13nServiceDriver {
                 let identity = json!([&run, approval_ids]);
                 let key = format!("owlspace-resume-{}", digest(identity.to_string()));
                 let body = models::Resume::new(approvals, HashMap::new());
-                let successor: RunView = api
-                    .project(Method::POST, &["runs", &run, "resume"], |request| {
-                        request.header("Idempotency-Key", key).json(&body)
-                    })
-                    .await?;
+                let successor = api
+                    .client
+                    .runs()
+                    .handle(&run)
+                    .resume_request(body)
+                    .idempotency_key(key)
+                    .send_receipt()
+                    .await
+                    .map_err(sdk_error)?
+                    .value;
                 if !is_resume_of(
                     &successor.id,
                     &successor.thread_id,
