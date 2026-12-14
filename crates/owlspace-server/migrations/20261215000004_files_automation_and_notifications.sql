@@ -1,5 +1,39 @@
 -- OwlSpace Core: files automation and notifications (PostgreSQL 17).
 
+CREATE TABLE workspace_event_heads (
+    organization_id uuid NOT NULL,
+    workspace_id uuid NOT NULL,
+    last_seq bigint NOT NULL DEFAULT 0 CHECK (last_seq >= 0),
+    pruned_before_seq bigint NOT NULL DEFAULT 0 CHECK (pruned_before_seq >= 0 AND pruned_before_seq <= last_seq),
+    PRIMARY KEY (organization_id, workspace_id),
+    FOREIGN KEY (organization_id, workspace_id) REFERENCES workspaces (organization_id, id) ON DELETE CASCADE
+);
+
+CREATE TABLE workspace_events (
+    organization_id uuid NOT NULL,
+    workspace_id uuid NOT NULL,
+    seq bigint NOT NULL CHECK (seq > 0),
+    event_id uuid NOT NULL,
+    event_type text NOT NULL CHECK (event_type <> ''),
+    resource_kind text NOT NULL CHECK (resource_kind <> ''),
+    resource_id uuid NOT NULL,
+    resource_revision bigint,
+    actor_kind text NOT NULL CHECK (actor_kind <> ''),
+    actor_id uuid,
+    -- Historical correlation survives independent audit retention.
+    audit_event_id uuid,
+    correlation_id uuid,
+    causation_id uuid,
+    payload jsonb NOT NULL,
+    occurred_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    expires_at timestamptz NOT NULL CHECK (expires_at > occurred_at),
+    PRIMARY KEY (organization_id, workspace_id, seq),
+    UNIQUE (event_id),
+    FOREIGN KEY (organization_id, workspace_id) REFERENCES workspaces (organization_id, id) ON DELETE CASCADE,
+    UNIQUE (organization_id, workspace_id, event_id)
+);
+CREATE INDEX workspace_events_expiry_idx ON workspace_events (organization_id, workspace_id, seq);
+
 CREATE TABLE workspace_usage (
     organization_id uuid NOT NULL,
     workspace_id uuid NOT NULL,
@@ -639,3 +673,12 @@ CREATE INDEX notification_deliveries_webhook_history_idx
 ALTER TABLE space_paths ADD CONSTRAINT space_paths_current_version_fk
     FOREIGN KEY (organization_id, workspace_id, path_id, current_version_id)
     REFERENCES space_file_versions (organization_id, workspace_id, path_id, version_id);
+
+CREATE TABLE file_maintenance_cursor (
+    singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
+    organization_id uuid NOT NULL,
+    workspace_id uuid NOT NULL
+);
+
+INSERT INTO file_maintenance_cursor (organization_id, workspace_id)
+    VALUES ('00000000-0000-0000-0000-000000000000', '00000000-0000-0000-0000-000000000000');

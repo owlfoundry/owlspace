@@ -3510,21 +3510,10 @@ async fn runtime_capabilities(f: &Fixture, machine_id: Uuid) -> Value {
 }
 
 #[tokio::test]
-async fn machine_project_directories_round_trip_large_inventory_after_upgrade() {
-    let Some((_db, url, pool)) = common::postgres_empty().await else {
+async fn machine_project_directories_round_trip_large_inventory_on_the_baseline() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
         return;
     };
-    let previous = sqlx::migrate::Migrator::with_migrations(
-        owlspace_server::CORE_MIGRATOR
-            .iter()
-            .take(5)
-            .cloned()
-            .collect::<Vec<_>>(),
-    );
-    previous.run(&pool).await.unwrap();
-    owlspace_server::migrations::apply(&secret(&url))
-        .await
-        .unwrap();
     let f = fixture(url, &pool).await;
     let (machine_id, token) = machine(&f, "local_daemon", &[f.scope.workspace_id]).await;
     let report_path = format!("{M}/project-directories");

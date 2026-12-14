@@ -12,6 +12,7 @@ CREATE TABLE machines (
     acked_binding_version bigint NOT NULL DEFAULT 0 CHECK (acked_binding_version BETWEEN 0 AND binding_version),
     binding_retry_at timestamptz,
     binding_lease_until timestamptz,
+    observed_runtime_capabilities jsonb,
     PRIMARY KEY (organization_id, id),
     UNIQUE (organization_id, installation_id),
     UNIQUE (organization_id, id, owner_account_id),
@@ -30,7 +31,7 @@ CREATE TABLE workspace_machines (
     machine_id uuid NOT NULL,
     detached_at timestamptz,
     default_agent_id uuid,
-    instructions text NOT NULL DEFAULT '' CHECK (char_length(instructions) <= 16000),
+    instructions text NOT NULL DEFAULT '' CHECK (char_length(instructions) <= 32000),
     PRIMARY KEY (organization_id, workspace_id, machine_id),
     FOREIGN KEY (organization_id, workspace_id) REFERENCES workspaces (organization_id, id),
     FOREIGN KEY (organization_id, machine_id) REFERENCES machines (organization_id, id),
@@ -45,9 +46,10 @@ CREATE TABLE agents (
     machine_id uuid NOT NULL,
     owner_account_id uuid NOT NULL,
     name text NOT NULL CHECK (char_length(btrim(name)) BETWEEN 1 AND 128),
-    instructions text NOT NULL DEFAULT '' CHECK (char_length(instructions) <= 16000),
+    instructions text NOT NULL DEFAULT '' CHECK (char_length(instructions) <= 32000),
     delivery_purposes text[] NOT NULL CHECK (
-        cardinality(delivery_purposes) BETWEEN 1 AND 3 AND array_ndims(delivery_purposes) = 1
+        cardinality(delivery_purposes) BETWEEN 0 AND 3
+        AND (cardinality(delivery_purposes) = 0 OR array_ndims(delivery_purposes) = 1)
         AND delivery_purposes <@ ARRAY['work', 'attention', 'automation']::text[]
         AND cardinality(delivery_purposes) = (('work' = ANY(delivery_purposes))::integer
             + ('attention' = ANY(delivery_purposes))::integer + ('automation' = ANY(delivery_purposes))::integer)
@@ -55,6 +57,8 @@ CREATE TABLE agents (
     permissions text[] NOT NULL CHECK (permissions <@ ARRAY['read', 'write', 'automation_write', 'dispatch']::text[]),
     credential_version bigint NOT NULL DEFAULT 1 CHECK (credential_version > 0),
     removed_at timestamptz,
+    desired_runtime_config jsonb,
+    observed_runtime_state jsonb,
     PRIMARY KEY (organization_id, workspace_id, id),
     UNIQUE (organization_id, workspace_id, machine_id, id),
     FOREIGN KEY (organization_id, workspace_id, machine_id) REFERENCES workspace_machines (organization_id, workspace_id, machine_id),
@@ -88,6 +92,22 @@ CREATE TABLE agent_credentials (
     FOREIGN KEY (organization_id, workspace_id, agent_id) REFERENCES agents (organization_id, workspace_id, id)
 );
 CREATE UNIQUE INDEX agent_credentials_active ON agent_credentials (organization_id, workspace_id, agent_id) WHERE revoked_at IS NULL;
+
+CREATE TABLE agent_connect_codes (
+    code_hash bytea PRIMARY KEY CHECK (octet_length(code_hash) = 32),
+    organization_id uuid NOT NULL,
+    workspace_id uuid NOT NULL,
+    machine_id uuid NOT NULL,
+    agent_id uuid NOT NULL,
+    issued_by_account_id uuid NOT NULL REFERENCES accounts (id),
+    expires_at timestamptz NOT NULL,
+    consumed_at timestamptz,
+    created_at timestamptz NOT NULL DEFAULT statement_timestamp(),
+    FOREIGN KEY (organization_id, workspace_id, machine_id, agent_id)
+        REFERENCES agents (organization_id, workspace_id, machine_id, id)
+);
+CREATE INDEX agent_connect_codes_agent ON agent_connect_codes (organization_id, workspace_id, machine_id, agent_id);
+CREATE INDEX agent_connect_codes_expiry ON agent_connect_codes (expires_at);
 
 CREATE TABLE enrollments (
     id uuid PRIMARY KEY,
@@ -130,7 +150,7 @@ CREATE TABLE machine_project_directories (
     machine_id uuid NOT NULL,
     path text NOT NULL CHECK (char_length(btrim(path)) BETWEEN 1 AND 2048),
     name text NOT NULL CHECK (char_length(btrim(name)) BETWEEN 1 AND 128),
-    slot smallint NOT NULL CHECK (slot BETWEEN 1 AND 64),
+    slot smallint NOT NULL CHECK (slot >= 1),
     PRIMARY KEY (organization_id, machine_id, path),
     UNIQUE (organization_id, machine_id, slot),
     FOREIGN KEY (organization_id, machine_id) REFERENCES machines (organization_id, id)
