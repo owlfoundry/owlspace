@@ -15,6 +15,7 @@ export function Promotion({
   account,
   close,
   privateSource,
+  visible = true,
 }: {
   scope: Scope;
   file: Attachment;
@@ -22,6 +23,7 @@ export function Promotion({
   account: string;
   close: () => void;
   privateSource: boolean;
+  visible?: boolean;
 }) {
   const { t } = useLocale();
   const action = useAction();
@@ -30,7 +32,9 @@ export function Promotion({
     path: string;
     expected_revision: number;
     operation_id: string;
+    proof: ReturnType<typeof sessionProof>;
   }>();
+  if (!visible) return null;
   return (
     <Dialog
       open
@@ -46,17 +50,22 @@ export function Promotion({
             if (!target) {
               const destination = path.trim();
               if (!destination) return;
+              const proof = sessionProof(account, scope);
+              const expected_revision = await fileRevision(scope, destination);
+              proof();
               setTarget({
                 path: destination,
-                expected_revision: await fileRevision(scope, destination),
+                proof,
+                expected_revision,
                 operation_id: crypto.randomUUID(),
               });
             } else {
-              sessionProof(account)();
+              const { proof, ...body } = target;
+              proof();
               required(
                 await api.POST(`${attachmentApi}/promote`, {
                   params: { path: { ...scope, id: file.id } },
-                  body: target,
+                  body,
                 }),
               );
               close();

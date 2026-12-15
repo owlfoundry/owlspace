@@ -172,7 +172,7 @@ export function GuardPolicy({
   });
   const current = organization ? inherited : workspace;
   const policy = readable(current);
-  const parent = organization ? null : readable(inherited);
+  const parent = !organization && canReadOrg ? readable(inherited) : null;
   function edit(name: keyof Policy, value: string) {
     if (!policy) return;
     setDraft((old) => ({

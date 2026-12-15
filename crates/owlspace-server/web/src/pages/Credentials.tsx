@@ -4,7 +4,13 @@ import { SegmentedControl } from "../components/ui";
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { NavLink } from "react-router";
-import { api, ensureOk, required, type Schema } from "../api/session";
+import {
+  api,
+  ensureOk,
+  required,
+  sessionProof,
+  type Schema,
+} from "../api/session";
 import {
   authorizedData,
   ConfirmAction,
@@ -85,11 +91,13 @@ const surfaceName = (surface: Schema<"PatSurface">) =>
 
 function IssueCredential({
   org,
+  account,
 
   close,
   issued,
 }: {
   org: Org;
+  account: string;
 
   close: () => void;
   issued: () => void;
@@ -136,18 +144,30 @@ function IssueCredential({
             expires_at,
             workspaces,
           } satisfies Schema<"PatRequest">;
+          const proof = sessionProof(
+            account,
+            ...workspaces.map(({ workspace_id }) => ({
+              org: org.organization_id,
+              workspace: workspace_id,
+            })),
+          );
           if (kind === "code") {
             const data = authorizedData(
-              await api.POST("/api/browser/pat-exchange-codes", { body }),
+              await api.POST("/api/browser/pat-exchange-codes", {
+                body,
+                headers: proof(),
+              }),
             );
+            proof();
             setReveal({
               label: t("credentials.cliSignInCode"),
               command: personalExchangeCommand(data.code),
             });
           } else {
             const data = authorizedData(
-              await api.POST("/api/browser/pats", { body }),
+              await api.POST("/api/browser/pats", { body, headers: proof() }),
             );
+            proof();
             setReveal({ label: issueTitles[kind], value: data.token });
           }
           issued();
@@ -243,11 +263,13 @@ async function removeCredential(org: string, entry: Entry) {
 
 function CredentialList({
   org,
+  account,
   issuing,
   closeIssue,
 }: {
   issuing: boolean;
   closeIssue: () => void;
+  account: string;
   org: Org;
 }) {
   const { t } = useLocale();
@@ -413,6 +435,7 @@ function CredentialList({
       {issuing && (
         <IssueCredential
           org={org}
+          account={account}
 
           close={closeIssue}
           issued={refresh}
@@ -504,6 +527,7 @@ export function Credentials({
         <CredentialList
           key={org.organization_id}
           org={org}
+          account={session.account_id}
           issuing={issuing}
           closeIssue={() => setIssuing(false)}
         />

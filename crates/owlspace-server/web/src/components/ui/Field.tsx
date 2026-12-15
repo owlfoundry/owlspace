@@ -3,7 +3,6 @@ import {
   createContext,
   useContext,
   useId,
-  type InputHTMLAttributes,
   type ComponentPropsWithRef,
   type ReactNode,
 } from "react";
@@ -23,7 +22,7 @@ export function Input({
   controlSize,
   className = "",
   ...props
-}: InputHTMLAttributes<HTMLInputElement> & { controlSize?: ControlSize }) {
+}: ComponentPropsWithRef<"input"> & { controlSize?: ControlSize }) {
   const label = useFieldLabel();
   const size = controlSize ? `control--${controlSize}` : "";
   return (

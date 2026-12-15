@@ -67,7 +67,7 @@ function Compose({
   canWrite: boolean;
   onError: (_error: unknown) => void;
 }) {
-  const { t } = useLocale();
+  const { locale, t } = useLocale();
   const [draft, setDraft] = useState("");
   const [mentions, setMentions] = useState<Mention[]>([]);
   const [uncertain, setUncertain] = useState(false);
@@ -224,7 +224,7 @@ function Compose({
                       {
                         key: file.name,
                         name: file.name,
-                        detail: formatBytes(file.size),
+                        detail: formatBytes(file.size, locale),
                         remove: () => setFile(null),
                       },
                     ]

@@ -20,7 +20,15 @@
 .button:hover {
   background: var(--owl-surface-hover);
 }
-.button:not([class*="button--"]):hover:not(:disabled) {
+.button:not(
+    :is(
+      .button--primary,
+      .button--quiet,
+      .button--quiet-danger,
+      .button--danger,
+      .button--decision
+    )
+  ):hover:not(:disabled) {
   border-color: var(--owl-border-strong);
 }
 .button:disabled {

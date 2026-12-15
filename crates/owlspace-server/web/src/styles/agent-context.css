@@ -140,17 +140,11 @@
   justify-content: center;
   margin-top: 0.35rem;
 }
-.context-panel,
 .context-master {
   min-width: 0;
   background: var(--owl-surface);
   border: 1px solid var(--owl-border);
   border-radius: 0.65rem;
-}
-.context-panel {
-  display: grid;
-  gap: 0.8rem;
-  padding: clamp(0.75rem, 2vw, 1.2rem);
 }
 .context-master {
   display: grid;
@@ -295,10 +289,6 @@
   min-width: 0;
   padding: clamp(0.7rem, 1.8vw, 1.1rem);
   overflow-wrap: anywhere;
-}
-.context-instructions .context-source,
-.context-instructions .context-preview {
-  min-height: clamp(16rem, 39vh, 29rem);
 }
 .context-editor .context-source {
   background: transparent;

@@ -41,7 +41,10 @@ export function AgentContext({
   const { t } = useLocale();
   const [params, setParams] = useSearchParams();
   const requested = contextTab(params.get("tab"));
-  const lock = useWorkbenchLock(account);
+  const lock = useWorkbenchLock(account, {
+    org: org.organization_id,
+    ...(layer === "workspace" ? { workspace: workspace.workspace_id } : {}),
+  });
   useEffect(() => {
     onLockChange(lock.pending || lock.editing);
   }, [lock.pending, lock.editing, onLockChange]);

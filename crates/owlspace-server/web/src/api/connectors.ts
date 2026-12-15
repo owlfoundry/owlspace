@@ -1,5 +1,7 @@
+import { infiniteQueryOptions, queryOptions } from "@tanstack/react-query";
 import { ApiError, api, required, type Schema } from "./session";
 import { workspaceApi, type Scope } from "./workspace";
+import { ValidationError } from "../i18n/validation-error";
 
 export type ConnectorScope = Schema<"ConnectorScope">;
 export type ConnectorLocation = Scope & { scope: ConnectorScope };
@@ -20,7 +22,52 @@ const target = (location: ConnectorLocation, connector: string) => ({
 });
 
 export const connectorsKey = (org: string) => ["connectors", org] as const;
+export const connectorScopeKey = ({
+  org,
+  scope,
+  workspace,
+}: ConnectorLocation) =>
+  [
+    ...connectorsKey(org),
+    scope,
+    scope === "workspace" ? workspace : null,
+  ] as const;
+export const connectorDetailsKey = (location: ConnectorLocation, id: string) =>
+  [...connectorScopeKey(location), "detail", id] as const;
+export const connectorAuthorityScope = ({
+  org,
+  scope,
+  workspace,
+}: ConnectorLocation) => (scope === "workspace" ? { org, workspace } : { org });
+export const connectorListOptions = (location: ConnectorLocation) =>
+  queryOptions({
+    queryKey: [...connectorScopeKey(location), "list"] as const,
+    queryFn: ({ signal }: { signal: AbortSignal }) =>
+      listConnectors(location, signal),
+    meta: { clearOnAccessLoss: true },
+  });
+export const connectorDetailOptions = (
+  location: ConnectorLocation,
+  item: Schema<"ConnectorSummary">,
+) =>
+  queryOptions({
+    queryKey: [
+      ...connectorDetailsKey(location, item.id),
+      item.configuration_revision,
+      item.catalog_revision,
+    ] as const,
+    queryFn: ({ signal }: { signal: AbortSignal }) =>
+      connectorDetail(location, item.id, signal),
+    meta: { clearOnAccessLoss: true },
+  });
 export const composioKey = (org: string) => ["composio", org] as const;
+export const composioConfigOptions = (org: string) =>
+  queryOptions({
+    queryKey: [...composioKey(org), "config"] as const,
+    queryFn: ({ signal }: { signal: AbortSignal }) =>
+      composioConfig(org, signal),
+    meta: { clearOnAccessLoss: true },
+  });
 
 export async function listConnectors(
   location: ConnectorLocation,
@@ -55,7 +102,7 @@ export async function createConnector(
   body: Schema<"CreateConnector">,
 ) {
   const { org, workspace } = location;
-  return required(
+  return connectorWrite(
     await api.POST(collection(location), {
       params: { path: { org, workspace } },
       body,
@@ -69,9 +116,27 @@ export async function updateConnector(
   body: Schema<"UpdateConnector">,
 ) {
   const { base, params } = target(location, id);
-  return required(
+  return connectorWrite(
     await api.PATCH(`${base}/{connector}` as const, { params, body }),
   );
+}
+
+function connectorWrite<T>(result: {
+  data?: T;
+  response: Response;
+  error?: unknown;
+}) {
+  const { response, error } = result;
+  if (
+    response.status === 409 &&
+    typeof error === "object" &&
+    error !== null &&
+    "code" in error &&
+    error.code === "connector_slug_exists"
+  ) {
+    throw new ValidationError("connectors.slugTaken");
+  }
+  return required(result);
 }
 
 export async function deleteConnector(
@@ -164,6 +229,20 @@ export async function deleteComposioKey(
   });
   if (!response.ok) throw new ApiError(response.status);
 }
+
+export const composioToolkitOptions = (
+  org: string,
+  revision: number,
+  search: string,
+) =>
+  infiniteQueryOptions({
+    queryKey: [...composioKey(org), "toolkits", revision, search] as const,
+    queryFn: ({ pageParam, signal }) =>
+      composioToolkits(org, search, pageParam, signal),
+    initialPageParam: undefined as string | undefined,
+    getNextPageParam: (page) => page.next_cursor ?? undefined,
+    meta: { clearOnAccessLoss: true },
+  });
 
 export async function composioToolkits(
   org: string,

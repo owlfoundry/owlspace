@@ -381,7 +381,7 @@ export function CommentComposer({
   people: People;
   refresh: () => Promise<unknown>;
 }) {
-  const { t } = useLocale();
+  const { locale, t } = useLocale();
   const [body, setBody] = useState("");
   const [file, setFile] = useState<File>();
   const [base, setBase] = useState(card.revision);
@@ -485,7 +485,7 @@ export function CommentComposer({
                       {
                         key: file.name,
                         name: file.name,
-                        detail: formatBytes(file.size),
+                        detail: formatBytes(file.size, locale),
                         remove: () => setFile(undefined),
                       },
                     ]

@@ -1,3 +1,4 @@
+import { isComposingKey } from "./ime";
 import { useLocale } from "../../i18n/provider";
 import { useEffect, useState } from "react";
 import { Dialog, Input, Kbd } from "./index";
@@ -66,7 +67,7 @@ function CommandSearch({
         aria-autocomplete="list"
         aria-activedescendant={matches.length ? `command-${index}` : undefined}
         onKeyDown={(event) => {
-          if (!matches.length) return;
+          if (isComposingKey(event) || !matches.length) return;
           if (event.key === "ArrowDown" || event.key === "ArrowUp") {
             event.preventDefault();
             const delta = event.key === "ArrowDown" ? 1 : -1;

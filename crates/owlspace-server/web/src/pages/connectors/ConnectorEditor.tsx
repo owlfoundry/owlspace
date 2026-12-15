@@ -1,8 +1,8 @@
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import {
-  composioKey,
-  composioToolkits,
+  composioConfigOptions,
+  composioToolkitOptions,
   createConnector,
   listPresets,
   updateConnector,
@@ -10,12 +10,16 @@ import {
 } from "../../api/connectors";
 import {
   connectorSlug,
+  connectorSlugPattern,
+  validConnectorSlug,
   remoteAuth,
   remoteCredentials,
   tokenMethods,
   type RemoteAuth,
 } from "../../api/connector-model";
-import type { Schema } from "../../api/session";
+import { isReadDenied, queryClient, type Schema } from "../../api/session";
+import { readable } from "../../api/workspace";
+import { ValidationError } from "../../i18n/validation-error";
 import {
   Button,
   Checkbox,
@@ -32,31 +36,46 @@ import {
   Textarea,
 } from "../../components/ui";
 import { OperationForm } from "../../components/ui/Operations";
-import { field } from "../../components/ui/action";
+import { field, isRevisionConflict } from "../../components/ui/action";
 import { useLocale } from "../../i18n/provider";
 import { ConnectorIcon } from "./ConnectorIcon";
+import { RevisionReview, useConnectorRevision } from "./RevisionReview";
 
 type Preset = Schema<"ConnectorPreset">;
 type Toolkit = Schema<"ComposioToolkit">;
 type Connector = Schema<"ConnectorSummary">;
-type Setup = { preset?: Preset; toolkit?: Toolkit };
+type Setup =
+  | { preset?: Preset; toolkit?: never; configurationRevision?: never }
+  | { preset?: never; toolkit: Toolkit; configurationRevision: number };
 
 export function ConnectorEditor({
   location,
   current,
-  composioConfigured,
+  projectRevision,
+  projectReady,
+  projectFeedback,
+  reload,
   close,
   changed,
 }: {
   location: ConnectorLocation;
   current?: Connector | undefined;
-  composioConfigured: boolean;
+  projectRevision: number | undefined;
+  projectReady: boolean;
+  projectFeedback: ReactNode;
+  reload: (_id: string) => Promise<Connector | undefined>;
   close: () => void;
   changed: () => Promise<void>;
 }) {
   const { t } = useLocale();
   const [setup, setSetup] = useState<Setup>();
   const [pending, setPending] = useState(false);
+  const toolkitChanged =
+    !!setup?.toolkit && setup.configurationRevision !== projectRevision;
+  useLayoutEffect(() => {
+    // Keep the submitted form and its dialog lock until that request settles.
+    if (toolkitChanged && !pending) setSetup(undefined);
+  }, [pending, toolkitChanged]);
   return (
     <Dialog
       open
@@ -65,22 +84,36 @@ export function ConnectorEditor({
       close={close}
       dismissible={!pending}
     >
-      {current || setup ? (
+      {current || (setup && (!toolkitChanged || pending)) ? (
         <ConnectorForm
           location={location}
           current={current}
           setup={setup}
+          toolkitUnavailable={
+            !!setup?.toolkit && (!projectReady || toolkitChanged)
+          }
+          projectFeedback={
+            toolkitChanged ? (
+              <p role="status">{t("connectors.toolkitChanged")}</p>
+            ) : (
+              projectFeedback
+            )
+          }
+          reload={() =>
+            current ? reload(current.id) : Promise.resolve(undefined)
+          }
           back={() => (current ? close() : setSetup(undefined))}
           busy={setPending}
           saved={async () => {
-            await changed();
             close();
+            await changed();
           }}
         />
       ) : (
         <ConnectorPicker
           org={location.org}
-          composioConfigured={composioConfigured}
+          projectRevision={projectReady ? projectRevision : undefined}
+          projectFeedback={projectFeedback}
           choose={setSetup}
         />
       )}
@@ -90,36 +123,35 @@ export function ConnectorEditor({
 
 function ConnectorPicker({
   org,
-  composioConfigured,
+  projectRevision,
+  projectFeedback,
   choose,
 }: {
   org: string;
-  composioConfigured: boolean;
+  projectRevision: number | undefined;
+  projectFeedback: ReactNode;
   choose: (_setup: Setup) => void;
 }) {
   const { t } = useLocale();
   const [mode, setMode] = useState<"presets" | "custom" | "composio">(
     "presets",
   );
-  const active = !composioConfigured && mode === "composio" ? "presets" : mode;
   return (
     <div className="stack">
       <SegmentedControl
         label={t("connectors.creationPath")}
-        value={active}
+        value={mode}
         options={[
           { value: "presets", label: t("connectors.presets") },
           { value: "custom", label: t("connectors.custom") },
-          ...(composioConfigured
-            ? [{ value: "composio" as const, label: "Composio Cloud" }]
-            : []),
+          { value: "composio", label: "Composio Cloud" },
         ]}
         onChange={setMode}
       />
-      {active === "presets" && (
+      {mode === "presets" && (
         <Presets choose={(preset) => choose({ preset })} />
       )}
-      {active === "custom" && (
+      {mode === "custom" && (
         <div className="connector-picker-option">
           <ConnectorIcon name="Remote MCP" />
           <div>
@@ -131,9 +163,18 @@ function ConnectorPicker({
           </Button>
         </div>
       )}
-      {active === "composio" && (
-        <Toolkits org={org} choose={(toolkit) => choose({ toolkit })} />
-      )}
+      {mode === "composio" &&
+        (projectRevision === undefined ? (
+          projectFeedback
+        ) : (
+          <Toolkits
+            org={org}
+            revision={projectRevision}
+            choose={(toolkit) =>
+              choose({ toolkit, configurationRevision: projectRevision })
+            }
+          />
+        ))}
     </div>
   );
 }
@@ -197,22 +238,28 @@ function Presets({ choose }: { choose: (_preset: Preset) => void }) {
 
 function Toolkits({
   org,
+  revision,
   choose,
 }: {
   org: string;
+  revision: number;
   choose: (_toolkit: Toolkit) => void;
 }) {
   const { t } = useLocale();
   const [draft, setDraft] = useState("");
   const [search, setSearch] = useState("");
-  const catalog = useInfiniteQuery({
-    queryKey: [...composioKey(org), "toolkits", search],
-    queryFn: ({ pageParam, signal }) =>
-      composioToolkits(org, search, pageParam, signal),
-    initialPageParam: undefined as string | undefined,
-    getNextPageParam: (page) => page.next_cursor ?? undefined,
-  });
-  const items = catalog.data?.pages.flatMap((page) => page.items);
+  const catalog = useInfiniteQuery(
+    composioToolkitOptions(org, revision, search),
+  );
+  const denied = isReadDenied(catalog.error);
+  useLayoutEffect(() => {
+    if (denied)
+      void queryClient.invalidateQueries({
+        queryKey: composioConfigOptions(org).queryKey,
+        exact: true,
+      });
+  }, [denied, org]);
+  const items = readable(catalog)?.pages.flatMap((page) => page.items);
   return (
     <>
       <form
@@ -268,7 +315,7 @@ function Toolkits({
             detail={t("connectors.trySearch")}
           />
         ))}
-      {catalog.hasNextPage && (
+      {items && catalog.hasNextPage && (
         <Button
           disabled={catalog.isFetching}
           onClick={() => void catalog.fetchNextPage()}
@@ -280,41 +327,151 @@ function Toolkits({
   );
 }
 
-function ConnectorForm({
-  current,
-  setup,
-  location,
-  back,
-  busy,
-  saved,
-}: {
+type ConnectorFormProps = {
   current?: Connector | undefined;
   setup?: Setup | undefined;
   location: ConnectorLocation;
+  toolkitUnavailable: boolean;
+  projectFeedback: ReactNode;
   back: () => void;
   busy: (_pending: boolean) => void;
   saved: () => Promise<void>;
+};
+
+function ConnectorForm({
+  current,
+  reload,
+  ...props
+}: ConnectorFormProps & {
+  reload: () => Promise<Connector | undefined>;
 }) {
   const { t } = useLocale();
+  const draft = useConnectorRevision(current, reload);
+  return (
+    <ConnectorFormFields
+      {...props}
+      key={draft.base?.configuration_revision ?? "create"}
+      current={draft.base}
+      reject={draft.reject}
+      review={
+        draft.review && (
+          <RevisionReview
+            draft={draft}
+            describe={(latest) => (
+              <>
+                <p>
+                  {t("connectors.latestConnector", {
+                    name: latest.title,
+                    slug: latest.slug,
+                  })}
+                </p>
+                <p>{latest.endpoint_url}</p>
+                <p>
+                  {t(
+                    latest.enabled
+                      ? "connectors.enabled"
+                      : "connectors.status.disabled",
+                  )}{" "}
+                  · {t("connectors.auth")}:{" "}
+                  {latest.auth_kind === "composio_oauth"
+                    ? "Composio OAuth"
+                    : t(`connectors.auth.${latest.auth_kind}`)}
+                </p>
+                <p className="muted">{t("connectors.reloadDraft")}</p>
+              </>
+            )}
+          />
+        )
+      }
+    />
+  );
+}
+
+export function connectorFormDefaults(current?: Connector, setup?: Setup) {
+  const preset = setup?.preset;
+  const toolkit = setup?.toolkit;
+  return {
+    title: current?.title ?? preset?.title ?? toolkit?.name ?? "",
+    slug:
+      current?.slug ??
+      preset?.key ??
+      (toolkit ? connectorSlug(toolkit.slug) : undefined),
+    endpoint: current?.endpoint_url ?? preset?.endpoint_url ?? "",
+    auth:
+      remoteAuth.find(
+        (kind) => kind === (current?.auth_kind ?? preset?.auth_kind),
+      ) ?? "none",
+    description:
+      current?.description ??
+      preset?.description ??
+      toolkit?.description?.slice(0, 512) ??
+      "",
+    enabled: current?.enabled ?? true,
+  };
+}
+
+export function connectorFormValues(
+  data: FormData,
+  {
+    title,
+    endpoint,
+    auth,
+    composio,
+    replaceCredentials,
+    staticClient,
+  }: {
+    title: string;
+    endpoint: string;
+    auth: RemoteAuth;
+    composio: boolean;
+    replaceCredentials: boolean;
+    staticClient: boolean;
+  },
+) {
+  const slug = field(data, "slug");
+  if (!validConnectorSlug(slug))
+    throw new ValidationError("connectors.slugRule");
+  return {
+    shared: {
+      title: title.trim(),
+      slug,
+      description: field(data, "description"),
+      enabled: data.has("enabled"),
+    },
+    remote: composio
+      ? {}
+      : {
+          endpoint_url: endpoint.trim(),
+          auth_kind: auth,
+          credentials:
+            remoteCredentials(auth, data, replaceCredentials, staticClient) ??
+            null,
+        },
+  };
+}
+
+function ConnectorFormFields({
+  current,
+  setup,
+  location,
+  toolkitUnavailable,
+  projectFeedback,
+  back,
+  busy,
+  saved,
+  reject,
+  review,
+}: ConnectorFormProps & { reject: () => void; review: ReactNode }) {
+  const { t } = useLocale();
+  const fields = useRef<HTMLFieldSetElement>(null);
   const preset = setup?.preset;
   const toolkit = setup?.toolkit;
   const composio = !!toolkit || current?.driver_kind === "composio";
-  const [title, setTitle] = useState(
-    current?.title ?? preset?.title ?? toolkit?.name ?? "",
-  );
-  const [slug, setSlug] = useState(
-    current?.slug ??
-      preset?.key ??
-      (toolkit ? connectorSlug(toolkit.slug) : undefined),
-  );
-  const [endpoint, setEndpoint] = useState(
-    current?.endpoint_url ?? preset?.endpoint_url ?? "",
-  );
-  const [auth, setAuth] = useState<RemoteAuth>(
-    remoteAuth.find(
-      (kind) => kind === (current?.auth_kind ?? preset?.auth_kind),
-    ) ?? "none",
-  );
+  const defaults = connectorFormDefaults(current, setup);
+  const [title, setTitle] = useState(defaults.title);
+  const [slug, setSlug] = useState(defaults.slug);
+  const [endpoint, setEndpoint] = useState(defaults.endpoint);
+  const [auth, setAuth] = useState(defaults.auth);
   const [replace, setReplace] = useState(false);
   const [staticClient, setStaticClient] = useState(false);
   const connectionChanged =
@@ -329,43 +486,52 @@ function ConnectorForm({
     !connectionChanged && !!current?.oauth_has_static_client && replace;
   const configured =
     auth === "oauth2" ? current?.oauth_has_static_client : current?.has_secret;
+  const slugValue = slug ?? connectorSlug(title);
+  const slugInvalid = !validConnectorSlug(slugValue);
 
   return (
     <OperationForm
       label={t(current ? "common.save" : "connectors.create")}
       onPendingChange={busy}
+      disabled={!!review || toolkitUnavailable || slugInvalid}
       alternative={(pending) => (
         <Button disabled={pending} onClick={back}>
           {t(current ? "common.cancel" : "connectors.back")}
         </Button>
       )}
       onSubmit={async (data) => {
-        const shared = {
-          title: title.trim(),
-          slug: field(data, "slug").trim(),
-          description: field(data, "description"),
-          enabled: data.has("enabled"),
-        };
-        const remote = !composio
-          ? {
-              endpoint_url: endpoint.trim(),
-              auth_kind: auth,
-              credentials:
-                remoteCredentials(
-                  auth,
-                  data,
-                  replaceCredentials,
-                  staticClient || staticRequired,
-                ) ?? null,
-            }
-          : {};
+        const { shared, remote } = connectorFormValues(data, {
+          title,
+          endpoint,
+          auth,
+          composio,
+          replaceCredentials,
+          staticClient: staticClient || staticRequired,
+        });
         if (current) {
-          await updateConnector(location, current.id, {
-            ...shared,
-            ...remote,
-            expected_revision: current.configuration_revision,
-          });
+          try {
+            await updateConnector(location, current.id, {
+              ...shared,
+              ...remote,
+              expected_revision: current.configuration_revision,
+            });
+          } catch (error) {
+            if (!isRevisionConflict(error)) throw error;
+            reject();
+            return;
+          }
         } else if (toolkit) {
+          const project = queryClient.getQueryState(
+            composioConfigOptions(location.org).queryKey,
+          );
+          if (
+            project?.status !== "success" ||
+            project.isInvalidated ||
+            !project.data?.configured ||
+            project.data.configuration_revision !== setup.configurationRevision
+          ) {
+            throw new ValidationError("connectors.toolkitChanged");
+          }
           await createConnector(location, {
             ...shared,
             scope: location.scope,
@@ -384,11 +550,20 @@ function ConnectorForm({
             refresh: auth !== "oauth2",
           });
         }
+        fields.current
+          ?.querySelectorAll<HTMLInputElement>('input[type="password"]')
+          .forEach((input) => {
+            input.value = "";
+          });
         await saved();
       }}
     >
       {(pending) => (
-        <fieldset className="operation-fieldset stack" disabled={pending}>
+        <fieldset
+          ref={fields}
+          className="operation-fieldset stack"
+          disabled={pending}
+        >
           {(preset || toolkit) && (
             <div className="connector-identity">
               <ConnectorIcon
@@ -407,13 +582,15 @@ function ConnectorForm({
                 onChange={(event) => setTitle(event.target.value)}
               />
             </Field>
-            <Field label={t("connectors.slug")}>
+            <Field label={t("connectors.slug")} hint={t("connectors.slugRule")}>
               <Input
                 required
                 name="slug"
                 className="mono"
                 maxLength={64}
-                value={slug ?? connectorSlug(title)}
+                pattern={connectorSlugPattern}
+                aria-invalid={slugInvalid && Boolean(title || slug)}
+                value={slugValue}
                 onChange={(event) => setSlug(event.target.value)}
               />
             </Field>
@@ -423,12 +600,7 @@ function ConnectorForm({
               name="description"
               rows={2}
               maxLength={512}
-              defaultValue={
-                current?.description ??
-                preset?.description ??
-                toolkit?.description?.slice(0, 512) ??
-                ""
-              }
+              defaultValue={defaults.description}
             />
           </Field>
           {!composio && (
@@ -518,11 +690,10 @@ function ConnectorForm({
               )}
             </>
           )}
+          {review}
+          {toolkitUnavailable && projectFeedback}
           <label className="row">
-            <Checkbox
-              name="enabled"
-              defaultChecked={current?.enabled ?? true}
-            />
+            <Checkbox name="enabled" defaultChecked={defaults.enabled} />
             {t("connectors.enabled")}
           </label>
         </fieldset>

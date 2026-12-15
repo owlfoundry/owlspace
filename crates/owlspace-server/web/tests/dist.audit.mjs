@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { readdir, readFile } from "node:fs/promises";
 import { test } from "node:test";
 import { URL } from "node:url";
+import { runInNewContext } from "node:vm";
 
 const dist = new URL("../dist/", import.meta.url);
 
@@ -63,12 +64,212 @@ test("PWA markup and resources have no inline CSS/script or inlined asset URLs",
   }
 });
 
-test("PWA worker presents reminders only", async () => {
-  const worker = await text(dist, "sw.js");
-  assert.match(worker, /addEventListener\(["']push["']/);
-  assert.match(worker, /addEventListener\(["']notificationclick["']/);
-  assert.doesNotMatch(
-    worker,
-    /addEventListener\(["']fetch["']|\bonfetch\b|\b(?:caches|CacheStorage)\b/,
-  );
+async function loadWorker({
+  windows = [],
+  languages = ["en"],
+  preferences = new Map(),
+} = {}) {
+  const events = new Map();
+  const calls = [];
+  const scope = "https://owlspace.test/nested/app/";
+  const forbidden = () =>
+    assert.fail(
+      "The reminder worker must not access Cache Storage or intercept fetches",
+    );
+  const self = {
+    addEventListener(name, listener) {
+      assert.equal(events.has(name), false);
+      events.set(name, listener);
+    },
+    set onfetch(_) {
+      forbidden();
+    },
+    get caches() {
+      return forbidden();
+    },
+    navigator: { languages },
+    registration: {
+      scope,
+      showNotification: async (title, options) =>
+        calls.push([
+          "notification",
+          title,
+          JSON.parse(JSON.stringify(options)),
+        ]),
+    },
+    clients: {
+      claim: async () => calls.push(["claim"]),
+      matchAll: async (options) => {
+        assert.equal(options.type, "window");
+        return windows;
+      },
+      openWindow: async (url) => calls.push(["open", url]),
+    },
+    clearTimeout: globalThis.clearTimeout,
+    setTimeout: globalThis.setTimeout,
+    MessageChannel: class {
+      port1 = { close() {} };
+      port2 = { postMessage: (data) => this.port1.onmessage({ data }) };
+    },
+    indexedDB: {
+      open(_name, version) {
+        assert.equal(version, 1);
+        const open = {
+          result: {
+            close() {},
+            transaction(name, mode) {
+              assert.equal(name, "notification-locale");
+              const emit = (result) => {
+                globalThis.queueMicrotask(() => transaction.oncomplete());
+                return { result };
+              };
+              const transaction = {
+                objectStore() {
+                  return {
+                    get: (key) => {
+                      assert.equal(mode, "readonly");
+                      return emit(preferences.get(key));
+                    },
+                    put: (value, key) => {
+                      assert.equal(mode, "readwrite");
+                      preferences.set(key, value);
+                      return emit(key);
+                    },
+                    delete: (key) => {
+                      assert.equal(mode, "readwrite");
+                      preferences.delete(key);
+                      return emit(undefined);
+                    },
+                  };
+                },
+              };
+              return transaction;
+            },
+          },
+        };
+        globalThis.queueMicrotask(() => open.onsuccess());
+        return open;
+      },
+    },
+  };
+  const globals = { self, URL };
+  for (const key of ["caches", "CacheStorage"])
+    Object.defineProperty(globals, key, { get: forbidden });
+  runInNewContext(await text(dist, "sw.js"), globals);
+  async function dispatch(name, event = {}) {
+    let task;
+    const listener = events.get(name);
+    assert.ok(listener, `Worker did not register ${name}`);
+    listener({
+      ...event,
+      waitUntil(result) {
+        task = result;
+      },
+    });
+    await task;
+  }
+  return { calls, events, scope, dispatch };
+}
+
+test("PWA worker registers only reminder listeners and navigates the scoped Inbox", async () => {
+  const navigated = [];
+  const window = {
+    url: "https://owlspace.test/nested/app/boards",
+    focus: async () => navigated.push("focus"),
+    navigate: async (url) => navigated.push(url),
+  };
+  const worker = await loadWorker({ windows: [window] });
+  assert.deepEqual([...worker.events.keys()].sort(), [
+    "activate",
+    "message",
+    "notificationclick",
+    "push",
+  ]);
+  await worker.dispatch("activate");
+  assert.deepEqual(worker.calls, [["claim"]]);
+  let closed = 0;
+  await worker.dispatch("notificationclick", {
+    notification: {
+      close() {
+        closed++;
+      },
+    },
+  });
+  assert.equal(closed, 1);
+  assert.deepEqual(navigated, ["focus", `${worker.scope}inbox`]);
+  const onlyOtherApp = await loadWorker({
+    windows: [{ url: "https://owlspace.test/unrelated/" }],
+  });
+  await onlyOtherApp.dispatch("notificationclick", {
+    notification: { close() {} },
+  });
+  assert.deepEqual(onlyOtherApp.calls, [["open", `${worker.scope}inbox`]]);
+});
+
+test("PWA push ignores private payload fields and persists only a scoped locale preference", async () => {
+  const preferences = new Map();
+  const options = { preferences, languages: ["en", "zh-CN"] };
+  const worker = await loadWorker(options);
+  const tag = "a".repeat(64);
+  const details = {
+    body: "private message",
+    title: "private title",
+    room: "private room",
+  };
+  const locale = (value, source) =>
+    worker.dispatch("message", {
+      data: { type: "owlspace:notification-locale", locale: value, ...details },
+      source: { url: source },
+    });
+  await locale("zh", "https://owlspace.test/outside");
+  assert.equal(preferences.size, 0);
+  await locale("zh", `${worker.scope}boards`);
+  assert.deepEqual([...preferences], [[worker.scope, "zh"]]);
+  const restarted = await loadWorker(options);
+  await restarted.dispatch("push", {
+    data: { json: () => ({ tag, ...details }) },
+  });
+  assert.deepEqual(restarted.calls, [
+    [
+      "notification",
+      "OwlSpace",
+      { body: "你有一条新动态。打开收件箱查看。", tag },
+    ],
+  ]);
+  await locale("system", `${worker.scope}boards`);
+  assert.equal(preferences.size, 0);
+  await worker.dispatch("push", {
+    data: { json: () => ({ tag: "invalid", ...details }) },
+  });
+  assert.deepEqual(worker.calls, [
+    [
+      "notification",
+      "OwlSpace",
+      {
+        body: "You have a new update. Open your inbox to see it.",
+        tag: "owlspace-inbox-reminder",
+      },
+    ],
+  ]);
+});
+
+test("PWA push defers to an Inbox refresh only when a focused client confirms it", async () => {
+  let message;
+  const worker = await loadWorker({
+    windows: [
+      {
+        focused: true,
+        visibilityState: "visible",
+        postMessage(value, [port]) {
+          message = value;
+          port.postMessage("refreshed");
+        },
+      },
+    ],
+  });
+  await worker.dispatch("push", {
+    data: { json: () => ({ tag: "a".repeat(64) }) },
+  });
+  assert.equal(message, "owlspace:refresh-inbox");
+  assert.deepEqual(worker.calls, []);
 });

@@ -1,0 +1,150 @@
+import {
+  isFleetAuthorityQuery,
+  queryAuthorityScope,
+} from "./runtime-authority.ts";
+import {
+  boardEventQueries,
+  chatFilesAccess,
+  chatFilesKey,
+  isChatFilesQuery,
+  isDiscussionDetail,
+  workspaceDomains,
+  type Scope,
+} from "./workspace-cache.ts";
+import type { QueryClient } from "@tanstack/react-query";
+
+export function workspaceEventQuery(
+  key: readonly unknown[],
+  scope: Scope,
+  topic?: string,
+) {
+  const owner = queryAuthorityScope(key);
+  if (
+    !owner ||
+    owner.org !== scope.org ||
+    (owner.workspace && owner.workspace !== scope.workspace)
+  )
+    return false;
+  if (!topic || topic === "workspace") return true;
+  if (topic === "agent-context") return key[0] === "agent-context";
+  if (topic === "channels")
+    return workspaceDomains(
+      key,
+      scope,
+      "channels",
+      "channel-policy",
+      "cards",
+      "files",
+      "roster",
+    );
+  if (topic.startsWith("board:"))
+    return boardEventQueries(key, scope, topic.slice(6));
+  if (topic === "fleet")
+    return workspaceDomains(key, scope, "fleet") || isFleetAuthorityQuery(key);
+  return workspaceDomains(key, scope, topic);
+}
+
+function refreshWorkspaceDomains(
+  client: QueryClient,
+  scope: Scope,
+  topic?: string,
+) {
+  if (topic === "workspace" || topic === "channels") {
+    client.removeQueries({
+      type: "inactive",
+      predicate: ({ queryKey }) => isDiscussionDetail(queryKey, scope),
+    });
+  }
+  return client.invalidateQueries({
+    predicate: ({ queryKey }) =>
+      !isChatFilesQuery(queryKey, scope) &&
+      workspaceEventQuery(queryKey, scope, topic),
+  });
+}
+
+export async function refreshWorkspaceQueries(
+  client: QueryClient,
+  scope: Scope,
+  topic?: string,
+) {
+  await Promise.all([
+    workspaceEventQuery(chatFilesKey(scope), scope, topic)
+      ? chatFilesAccess(client, scope).refresh()
+      : undefined,
+    refreshWorkspaceDomains(client, scope, topic),
+  ]);
+}
+
+export function workspaceVisibilityRefresh(
+  client: QueryClient,
+  scope: Scope,
+  isCurrent: () => boolean,
+) {
+  const files = chatFilesAccess(client, scope);
+  const domains = queueVisibilityRefresh(async (topic) => {
+    if (isCurrent()) await refreshWorkspaceDomains(client, scope, topic);
+  });
+  return {
+    files: files.refresh,
+    domains,
+    channels: () => Promise.all([files.refresh(), domains("channels")]),
+  };
+}
+
+export function reconnectDelay(attempt: number, random = Math.random) {
+  const ceiling = Math.min(30_000, 500 * 2 ** Math.min(attempt, 6));
+  return Math.round(ceiling * (0.5 + 0.5 * random()));
+}
+
+export function coalesceRecovery(
+  job: (_urgent: boolean) => Promise<void>,
+  now = Date.now,
+) {
+  let pending: Promise<void> | undefined;
+  let lastFinished = -Infinity;
+  let repeat = false;
+  return function recover(urgent = false): Promise<void> {
+    if (pending) {
+      if (urgent) repeat = true;
+      return pending;
+    }
+    if (!urgent && now() - lastFinished < 750) return Promise.resolve();
+    pending = Promise.resolve().then(async () => {
+      try {
+        let runUrgent = urgent;
+        do {
+          repeat = false;
+          await job(runUrgent);
+          runUrgent = repeat;
+        } while (repeat);
+      } finally {
+        lastFinished = now();
+        pending = undefined;
+      }
+    });
+    return pending;
+  };
+}
+
+type VisibilityTopic = "channels" | "workspace";
+export function queueVisibilityRefresh(
+  job: (_topic: VisibilityTopic) => Promise<void>,
+) {
+  let next: VisibilityTopic | undefined;
+  let running: Promise<void> | undefined;
+  return (topic: VisibilityTopic) => {
+    if (next !== "workspace") next = topic;
+    running ??= Promise.resolve().then(async () => {
+      try {
+        while (next) {
+          const current = next;
+          next = undefined;
+          await job(current);
+        }
+      } finally {
+        running = undefined;
+      }
+    });
+    return running;
+  };
+}

@@ -104,7 +104,7 @@ export function Memory(props: ModuleProps) {
 
 function MemoryWorkbench(props: ModuleProps) {
   const { target, canWrite, lock } = props;
-  const { t } = useLocale();
+  const { locale, t } = useLocale();
   const list = useQuery(memoriesQuery(target));
   const newKey = useRef(0);
   const [selection, setSelection] = useState<Selection | null>(null);
@@ -208,12 +208,12 @@ function MemoryWorkbench(props: ModuleProps) {
                     {path === indexPath && (
                       <Badge
                         title={t("context.memoryInjection", {
-                          size: formatBytes(memoryLimits.injected),
+                          size: formatBytes(memoryLimits.injected, locale),
                           count: memoryLimits.summaries,
                         })}
                       >
                         {t("context.autoInject", {
-                          size: formatBytes(memoryLimits.injected),
+                          size: formatBytes(memoryLimits.injected, locale),
                         })}
                       </Badge>
                     )}
@@ -228,8 +228,9 @@ function MemoryWorkbench(props: ModuleProps) {
             limit: memoryLimits.count,
             used: formatBytes(
               items.reduce((sum, { byte_len }) => sum + byte_len, 0),
+              locale,
             ),
-            total: formatBytes(memoryLimits.total),
+            total: formatBytes(memoryLimits.total, locale),
           })}
         </div>
       </aside>
@@ -302,7 +303,7 @@ function MemoryEditor({
   close,
   open,
 }: EditorProps & { initialPath: string; current?: MemoryFile }) {
-  const { t } = useLocale();
+  const { locale, t } = useLocale();
   const client = useQueryClient();
   const [draft, setDraft] = useState<RevisionDraft<{
     path: string;
@@ -469,8 +470,8 @@ function MemoryEditor({
       )}
       <div className="context-footer">
         <span className="context-counter">
-          {formatBytes(utf8Size(value.content))} /{" "}
-          {formatBytes(memoryLimits.file)}
+          {formatBytes(utf8Size(value.content), locale)} /{" "}
+          {formatBytes(memoryLimits.file, locale)}
         </span>
         {canWrite && (
           <div className="context-actions">

@@ -1,3 +1,4 @@
+import { formatBytes } from "../../api/format";
 import { useLocale } from "../../i18n/provider";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { useState } from "react";
@@ -15,7 +16,7 @@ import {
 } from "../../components/ui";
 import { useAction } from "../../components/ui/action";
 import { RevisionDelete } from "../../components/ui/RevisionDialogs";
-import { bytes, refreshFiles } from "./model";
+import { refreshFiles } from "./model";
 import { Upload } from "./UploadDialog";
 
 export function SpaceVersionFacts({
@@ -23,7 +24,7 @@ export function SpaceVersionFacts({
 }: {
   version: Schema<"SpaceFileVersion">;
 }) {
-  const { t } = useLocale();
+  const { locale, t } = useLocale();
   return (
     <dl className="collab-facts">
       <dt>{t("files.versionId")}</dt>
@@ -31,7 +32,7 @@ export function SpaceVersionFacts({
         <code>{version.version_id}</code>
       </dd>
       <dt>{t("common.size")}</dt>
-      <dd>{bytes(version.size_bytes)}</dd>
+      <dd>{formatBytes(version.size_bytes, locale)}</dd>
       <dt>{t("common.type")}</dt>
       <dd>{version.content_type}</dd>
       <dt>SHA-256</dt>

@@ -50,15 +50,6 @@
   margin: 0;
   font-size: 0.85rem;
 }
-.cloud-details-card {
-  border-block-start: 1px solid var(--owl-border);
-  padding-block-start: 10px;
-}
-.cloud-details-card .segmented {
-  align-self: start;
-  max-inline-size: 100%;
-  flex-wrap: wrap;
-}
 .cloud-detail h3 small {
   color: var(--owl-muted);
 }
@@ -110,7 +101,7 @@
 [data-dialog-kind="agent-setup"] {
   inline-size: min(600px, calc(100% - 32px));
 }
-[data-dialog-kind$="-setup"] .dialog-body {
+[data-dialog-kind$="-setup"] .dialog-content {
   padding: 24px;
 }
 .cloud-provider-grid {
@@ -155,7 +146,7 @@
     grid-column: 3;
   }
 }
-[data-dialog-kind="machine-setup"] .dialog-body > .segmented {
+[data-dialog-kind="machine-setup"] .dialog-content > .segmented {
   margin-block-end: 4px;
 }
 .machine-form-disclosure {

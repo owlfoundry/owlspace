@@ -1,3 +1,4 @@
+import { isComposingKey } from "./ime";
 import { useLocale } from "../../i18n/provider";
 import {
   Children,
@@ -317,7 +318,7 @@ function Picker({
     choose(value);
   }
   function keyboard(event: KeyboardEvent) {
-    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+    if (isComposingKey(event)) return;
     if (event.key === "Escape") {
       event.preventDefault();
       event.stopPropagation();

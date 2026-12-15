@@ -347,7 +347,7 @@ function SkillRows({
   related: ReturnType<typeof skillOverrides<Summary>>;
   pending: boolean;
 }) {
-  const { t } = useLocale();
+  const { locale, t } = useLocale();
   return (
     <ul className="context-list context-skill-list">
       {rows.map((skill) => {
@@ -367,7 +367,7 @@ function SkillRows({
                 <span className="context-list-meta">
                   {t("context.skillSummary", {
                     count: skill.file_count,
-                    size: formatBytes(skill.total_bytes),
+                    size: formatBytes(skill.total_bytes, locale),
                     revision: skill.revision,
                   })}
                 </span>
@@ -460,7 +460,7 @@ function SkillEditor({
   close,
   open,
 }: EditorProps & { current?: Detail; initial?: SkillFile[] }) {
-  const { t } = useLocale();
+  const { locale, t } = useLocale();
   const client = useQueryClient();
   const [draft, setDraft] = useState<RevisionDraft<SkillFile[]> | null>(
     initial ? { value: initial } : null,
@@ -737,7 +737,7 @@ function SkillEditor({
           <Icon name="file" />
           <span>
             {t("context.binaryFile", {
-              size: formatBytes(skillFileSize(file)),
+              size: formatBytes(skillFileSize(file), locale),
             })}
           </span>
         </div>
@@ -761,8 +761,8 @@ function SkillEditor({
           {t("context.packageQuota", {
             count: files.length,
             limit: skillLimits.files,
-            size: formatBytes(skillPackageSize(files)),
-            total: formatBytes(skillLimits.total),
+            size: formatBytes(skillPackageSize(files), locale),
+            total: formatBytes(skillLimits.total, locale),
           })}
         </span>
         {canWrite && (
