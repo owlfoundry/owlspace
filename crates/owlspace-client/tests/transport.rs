@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, future::Future, path::Path, time::Duration};
+use std::{collections::BTreeMap, future::Future, io::ErrorKind, path::Path, time::Duration};
 
 use futures_util::{SinkExt, StreamExt};
 use owlspace_client::{
@@ -149,10 +149,18 @@ async fn mock_http(
                     .await
                     .expect("mock headers");
                 socket.write_all(b"\r\n").await.expect("header terminator");
-                socket
-                    .write_all(response.body.as_bytes())
-                    .await
-                    .expect("mock body");
+                // The client can reject an oversized response from Content-Length alone.
+                if let Err(error) = socket.write_all(response.body.as_bytes()).await {
+                    assert!(
+                        matches!(
+                            error.kind(),
+                            ErrorKind::BrokenPipe
+                                | ErrorKind::ConnectionReset
+                                | ErrorKind::ConnectionAborted
+                        ),
+                        "mock body: {error}"
+                    );
+                }
             }
         }
         listener
