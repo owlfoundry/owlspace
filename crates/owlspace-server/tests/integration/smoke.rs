@@ -37,6 +37,7 @@ use common::postgres_empty;
 const AGENT_CONTEXT_BASELINE_VERSION: i64 = 20_261_215_000_006;
 const CONNECTORS_VERSION: i64 = 20_261_215_000_007;
 const CONNECTOR_OAUTH_VERSION: i64 = 20_261_215_000_008;
+const COMPOSIO_VERSION: i64 = 20_261_215_000_009;
 
 fn inline(url: &str) -> SecretSource {
     SecretSource::Inline(SecretValue::new(url.to_owned()))
@@ -505,6 +506,7 @@ async fn assert_baseline(pool: &PgPool) {
             AGENT_CONTEXT_BASELINE_VERSION,
             CONNECTORS_VERSION,
             CONNECTOR_OAUTH_VERSION,
+            COMPOSIO_VERSION,
         ]
     );
     migrations::verify(pool).await.unwrap();
@@ -578,6 +580,7 @@ async fn assert_baseline_tables(pool: &PgPool) {
         "connectors",
         "connector_tools",
         "connector_auth_flows",
+        "organization_composio_configs",
     ] {
         assert!(tables.iter().any(|name| name == table), "missing {table}");
     }
@@ -626,6 +629,13 @@ async fn assert_baseline_columns(pool: &PgPool) {
         ),
         ("memory_files", "workspace_id", ("uuid", "YES", None)),
         ("skills", "workspace_id", ("uuid", "YES", None)),
+        ("connectors", "composio_toolkit_slug", ("text", "YES", None)),
+        ("connector_tools", "provider_version", ("text", "YES", None)),
+        (
+            "organization_composio_configs",
+            "encrypted_api_key",
+            ("bytea", "NO", None),
+        ),
     ] {
         let (kind, nullable, default): (String, String, Option<String>) = sqlx::query_as(
             "SELECT data_type, is_nullable, column_default FROM information_schema.columns

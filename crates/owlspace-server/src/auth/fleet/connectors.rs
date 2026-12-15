@@ -12,8 +12,10 @@ use axum::{
 };
 use owlspace_types::{
     connectors::{
-        ConnectorAuthKind, ConnectorDetail, ConnectorFilter, ConnectorList, ConnectorOAuthStart,
-        ConnectorScope, ConnectorSummary, ConnectorToolSummary, CreateConnector, UpdateConnector,
+        ComposioConfigStatus, ComposioToolkit, ComposioToolkitPage, ComposioToolkitQuery,
+        ConnectorAuthKind, ConnectorDetail, ConnectorDriverKind, ConnectorFilter, ConnectorList,
+        ConnectorOAuthStart, ConnectorScope, ConnectorSummary, ConnectorToolSummary,
+        CreateConnector, PutComposioConfig, UpdateConnector,
     },
     memory::MemoryScope,
 };
@@ -29,7 +31,7 @@ use crate::{
         AuthorizedHuman, InviteScope,
         records::{AuditOutcome, audit},
     },
-    connectors::{Directory, Error, presets::PRESETS, search},
+    connectors::{Directory, Error, composio::Flow, presets::PRESETS, search},
 };
 
 type Result<T> = std::result::Result<T, Error>;
@@ -41,6 +43,19 @@ pub(super) fn routes() -> Router<AuthService> {
         .route("/{connector}/refresh", post(refresh))
         .route("/{connector}/oauth/start", post(oauth_start))
         .route("/{connector}/oauth/disconnect", post(oauth_disconnect))
+        .route("/{connector}/oauth/check", post(composio_check))
+}
+
+pub(super) fn organization_routes() -> Router<AuthService> {
+    routes()
+        .route(
+            "/composio/config",
+            get(composio_status)
+                .put(put_composio_config)
+                .delete(delete_composio_config),
+        )
+        .route("/composio/toolkits", get(composio_toolkits))
+        .route("/composio/toolkits/{slug}", get(composio_toolkit))
 }
 
 pub(super) fn global_routes() -> Router<AuthService> {
@@ -52,6 +67,11 @@ pub(super) fn global_routes() -> Router<AuthService> {
         .route(
             "/connectors/oauth/callback/{issuer_hash}",
             get(oauth_callback).head(|| async { callback_headers(StatusCode::METHOD_NOT_ALLOWED) }),
+        )
+        .route(
+            "/connectors/composio/callback",
+            get(composio_callback)
+                .head(|| async { callback_headers(StatusCode::METHOD_NOT_ALLOWED) }),
         )
 }
 
@@ -116,6 +136,7 @@ impl IntoResponse for Error {
             ),
             Self::NeedsAuth => (StatusCode::CONFLICT, "needs_auth"),
             Self::Busy => (StatusCode::SERVICE_UNAVAILABLE, "connector_busy"),
+            Self::Provider(_) => (StatusCode::BAD_GATEWAY, "connector_provider_error"),
         };
         (
             status,
@@ -224,7 +245,12 @@ async fn create(
     .await
     .map_err(AuthError::from)?;
     let summary = directory.summary(&mut tx, id, &auth.connectors).await?;
-    let target = if refresh && summary.enabled && summary.auth_kind != ConnectorAuthKind::OAuth2 {
+    let target = if refresh
+        && summary.enabled
+        && !matches!(
+            summary.auth_kind,
+            ConnectorAuthKind::OAuth2 | ConnectorAuthKind::ComposioOAuth
+        ) {
         Some(directory.configuration(&mut tx, id).await?)
     } else {
         None
@@ -319,20 +345,37 @@ async fn oauth_start(
     let (mut tx, directory, _, _, _) = writer(&auth, &target, &session).await?;
     let configuration = directory.configuration(&mut tx, target.connector).await?;
     tx.commit().await?;
-    let start = auth
-        .connectors
-        .oauth_start(&configuration, &auth.origin)
-        .await?;
-    let (mut tx, _, _, _, _) = writer(&auth, &target, &session).await?;
-    let expires_at = auth
-        .connectors
-        .save_oauth_flow(&mut tx, &configuration, session.session_id(), &start)
-        .await?;
-    tx.commit().await?;
+    let (authorization_url, expires_at) =
+        if configuration.driver_kind == ConnectorDriverKind::Composio {
+            let start = auth
+                .connectors
+                .start_composio(&auth, &configuration, &auth.origin, target.workspace)
+                .await?;
+            let (mut tx, directory, _, _, _) = writer(&auth, &target, &session).await?;
+            let configuration = directory.configuration(&mut tx, target.connector).await?;
+            let expires_at = auth
+                .connectors
+                .save_composio_flow(&mut tx, &configuration, session.session_id(), &start)
+                .await?;
+            tx.commit().await?;
+            (start.authorization_url, expires_at)
+        } else {
+            let start = auth
+                .connectors
+                .oauth_start(&configuration, &auth.origin)
+                .await?;
+            let (mut tx, _, _, _, _) = writer(&auth, &target, &session).await?;
+            let expires_at = auth
+                .connectors
+                .save_oauth_flow(&mut tx, &configuration, session.session_id(), &start)
+                .await?;
+            tx.commit().await?;
+            (start.authorization_url, expires_at)
+        };
     Ok((
         [(header::CACHE_CONTROL, "no-store")],
         Json(ConnectorOAuthStart {
-            authorization_url: start.authorization_url,
+            authorization_url,
             expires_at,
         }),
     ))
@@ -370,6 +413,10 @@ async fn oauth_callback(
         }
         _ => false,
     };
+    callback_redirect(&auth, connected)
+}
+
+fn callback_redirect(auth: &AuthService, connected: bool) -> impl IntoResponse + use<> {
     let status = if connected { "connected" } else { "error" };
     callback_headers(Redirect::to(&format!(
         "{}account?oauth={status}",
@@ -449,9 +496,21 @@ async fn oauth_disconnect(
 ) -> Result<Json<ConnectorSummary>> {
     let (mut tx, directory, connector, scope, actor) = writer(&auth, &target, &session).await?;
     let configuration = directory.configuration(&mut tx, connector.id).await?;
-    auth.connectors
-        .oauth_disconnect(&mut tx, &configuration)
-        .await?;
+    let (directory, scope, actor) = if configuration.driver_kind == ConnectorDriverKind::Composio {
+        tx.commit().await?;
+        auth.connectors.revoke_composio(&auth, &configuration).await;
+        let (fresh_tx, directory, _, scope, actor) = writer(&auth, &target, &session).await?;
+        tx = fresh_tx;
+        auth.connectors
+            .clear_composio_binding(&mut tx, &configuration)
+            .await?;
+        (directory, scope, actor)
+    } else {
+        auth.connectors
+            .oauth_disconnect(&mut tx, &configuration)
+            .await?;
+        (directory, scope, actor)
+    };
     audit(
         &mut tx,
         scope,
@@ -466,4 +525,204 @@ async fn oauth_disconnect(
         .await?;
     tx.commit().await?;
     Ok(Json(summary))
+}
+
+#[derive(Deserialize)]
+struct ComposioCallback {
+    state: String,
+}
+
+async fn composio_callback(
+    State(auth): State<AuthService>,
+    session: std::result::Result<VerifiedSession, AuthError>,
+    query: std::result::Result<Query<ComposioCallback>, QueryRejection>,
+) -> impl IntoResponse {
+    let connected = match (session, query) {
+        (Ok(session), Ok(Query(query))) => async {
+            let flow = auth
+                .connectors
+                .take_composio_flow(&auth, session.session_id(), &query.state)
+                .await?;
+            let target = Target {
+                org: flow.organization_id,
+                workspace: flow.workspace(),
+                connector: flow.connector_id,
+            };
+            verify_composio(&auth, &session, &target, Some(flow)).await
+        }
+        .await
+        .is_ok(),
+        _ => false,
+    };
+    callback_redirect(&auth, connected)
+}
+
+async fn composio_check(
+    State(auth): State<AuthService>,
+    BrowserMutation(session): BrowserMutation,
+    Path(target): Path<Target>,
+) -> Result<Json<ConnectorSummary>> {
+    Ok(Json(verify_composio(&auth, &session, &target, None).await?))
+}
+
+async fn verify_composio(
+    auth: &AuthService,
+    session: &VerifiedSession,
+    target: &Target,
+    flow: Option<Flow>,
+) -> Result<ConnectorSummary> {
+    let (mut tx, directory, _, _, _) = writer(auth, target, session).await?;
+    let configuration = directory.configuration(&mut tx, target.connector).await?;
+    tx.commit().await?;
+    let verified = auth
+        .connectors
+        .verify_composio_pending(auth, &configuration, flow)
+        .await?;
+    let (mut tx, directory, _, scope, actor) = writer(auth, target, session).await?;
+    auth.connectors
+        .finish_composio_flow(&mut tx, &configuration, verified)
+        .await?;
+    audit(
+        &mut tx,
+        scope,
+        actor,
+        target.connector,
+        AuditOutcome::Fleet("connector.oauth.connect"),
+    )
+    .await
+    .map_err(AuthError::from)?;
+    let configuration = directory.configuration(&mut tx, target.connector).await?;
+    let connected = directory
+        .summary(&mut tx, target.connector, &auth.connectors)
+        .await?;
+    tx.commit().await?;
+    match auth
+        .connectors
+        .refresh(auth, directory, configuration)
+        .await
+    {
+        Ok(refreshed) => Ok(refreshed),
+        Err(Error::NeedsAuth) => Err(Error::NeedsAuth),
+        Err(_) => Ok(connected),
+    }
+}
+
+async fn composio_admin<'a>(
+    auth: &'a AuthService,
+    org: Uuid,
+    session: &VerifiedSession,
+) -> Result<Transaction<'a, Postgres>> {
+    let location = ContextTarget {
+        org,
+        workspace: None,
+    };
+    let mut tx = auth.begin().await?;
+    let caller = location.fence(auth, &mut tx, session).await?;
+    location
+        .write_as(auth, &mut tx, caller, MemoryScope::Organization)
+        .await?;
+    Ok(tx)
+}
+
+async fn composio_status(
+    State(auth): State<AuthService>,
+    session: VerifiedSession,
+    Path(location): Path<ContextTarget>,
+) -> Result<Json<ComposioConfigStatus>> {
+    let (mut tx, _) = reader(&auth, location, &session).await?;
+    let status = auth
+        .connectors
+        .composio_status(&mut tx, location.org)
+        .await?;
+    tx.commit().await?;
+    Ok(Json(status))
+}
+
+async fn put_composio_config(
+    State(auth): State<AuthService>,
+    BrowserMutation(session): BrowserMutation,
+    Path(location): Path<ContextTarget>,
+    Json(input): Json<PutComposioConfig>,
+) -> Result<Json<ComposioConfigStatus>> {
+    let mut tx = composio_admin(&auth, location.org, &session).await?;
+    let status = auth
+        .connectors
+        .composio_status(&mut tx, location.org)
+        .await?;
+    if input.expected_revision != status.configuration_revision {
+        return Err(Error::Revision);
+    }
+    tx.commit().await?;
+    auth.connectors
+        .validate_composio_key(&input.api_key)
+        .await?;
+    let mut tx = composio_admin(&auth, location.org, &session).await?;
+    let status = auth
+        .connectors
+        .put_composio_key(
+            &mut tx,
+            location.org,
+            &input.api_key,
+            input.expected_revision,
+        )
+        .await?;
+    tx.commit().await?;
+    Ok(Json(status))
+}
+
+async fn delete_composio_config(
+    State(auth): State<AuthService>,
+    BrowserMutation(session): BrowserMutation,
+    Path(location): Path<ContextTarget>,
+    Query(input): Query<Delete>,
+) -> Result<StatusCode> {
+    let mut tx = composio_admin(&auth, location.org, &session).await?;
+    auth.connectors
+        .delete_composio_key(&mut tx, location.org, input.expected_revision)
+        .await?;
+    tx.commit().await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+struct ComposioToolkitPath {
+    org: Uuid,
+    slug: String,
+}
+
+async fn composio_toolkits(
+    State(auth): State<AuthService>,
+    session: VerifiedSession,
+    Path(location): Path<ContextTarget>,
+    Query(query): Query<ComposioToolkitQuery>,
+) -> Result<Json<ComposioToolkitPage>> {
+    let (tx, _) = reader(&auth, location, &session).await?;
+    tx.commit().await?;
+    Ok(Json(
+        auth.connectors
+            .composio_toolkits(&auth, location.org, query)
+            .await?,
+    ))
+}
+
+async fn composio_toolkit(
+    State(auth): State<AuthService>,
+    session: VerifiedSession,
+    Path(target): Path<ComposioToolkitPath>,
+) -> Result<Json<ComposioToolkit>> {
+    let (tx, _) = reader(
+        &auth,
+        ContextTarget {
+            org: target.org,
+            workspace: None,
+        },
+        &session,
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(Json(
+        auth.connectors
+            .composio_toolkit(&auth, target.org, &target.slug)
+            .await?,
+    ))
 }

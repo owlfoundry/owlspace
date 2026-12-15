@@ -153,6 +153,7 @@ pub struct ServerBuilder {
     cloud_drivers: cloud_agents::CloudDriverRegistry,
     extension_routes: Vec<Box<dyn FnOnce(AuthService) -> Router + Send>>,
     mcp_extension: Option<Arc<dyn McpExtensionProvider>>,
+    test_composio: Option<connectors::composio::Endpoints>,
     #[cfg(test)]
     test_outbound_client: Option<outbound::OutboundHttpClient>,
     #[cfg(test)]
@@ -192,6 +193,7 @@ impl ServerBuilder {
             cloud_drivers,
             extension_routes: Vec::new(),
             mcp_extension: None,
+            test_composio: None,
             #[cfg(test)]
             test_outbound_client: None,
             #[cfg(test)]
@@ -283,6 +285,19 @@ impl ServerBuilder {
         self
     }
 
+    /// Route Composio requests and Connect Links to an HTTP mock bound to loopback.
+    ///
+    /// # Errors
+    /// Rejects non-loopback addresses and addresses without a port.
+    #[doc(hidden)]
+    pub fn with_composio_loopback_test(
+        mut self,
+        address: std::net::SocketAddr,
+    ) -> Result<Self, ConfigError> {
+        self.test_composio = Some(connectors::composio::Endpoints::for_loopback_test(address)?);
+        Ok(self)
+    }
+
     /// Grant owner access from the server host after verifying migrations.
     /// # Errors
     /// Returns a configuration, migration, or owner resolution failure.
@@ -356,6 +371,9 @@ impl ServerBuilder {
         notifications::verify_webhook_setup(&pool, state.webhook_key.as_deref()).await?;
         let files = configured_files(&config, &pool, &self.authority).await?;
         let mut auth = AuthService::new(pool.clone(), self.authority, self.tenancy_mode, &config)?;
+        if let Some(endpoints) = self.test_composio {
+            auth.connectors.composio = endpoints;
+        }
         auth.managed_executor = self.managed_executor;
         auth.cloud_drivers = self.cloud_drivers;
         auth.web_push_enabled = notifications.push.is_some();

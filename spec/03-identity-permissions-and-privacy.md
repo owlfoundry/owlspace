@@ -149,6 +149,8 @@ Core resolves a recorded human account directly or through its Workspace Member 
 
 Each [Connector](09-http-ws-cli-and-mcp-contracts.md#connectors) belongs to one Organization, Workspace, or Personal namespace. Browser management uses the same namespace authority as Skill packages: Organization Admin or Owner, Workspace `Write`, or the active Personal owner with Organization role `member` or above.
 
+Organization members can read Composio key status and browse the Organization's upstream toolkit directory. Only Organization Admins and Owners can set, rotate, or remove the key. Composio authorization uses the Connector's namespace write authority and an opaque Connector identity independent of the initiating human account.
+
 Connector proxy tools require current Workspace `Write`. Human Scoped PAT and MCP OAuth callers see their Organization and Workspace Connectors and their own Personal Connectors within the delegated grant. Agents also see Organization and Workspace Connectors. An Agent can see or use an Owner Personal Connector only with the `delivery_id` of its live claim and a source eligible for Personal Instructions and Skills in the table above. Other actors’ deliveries, Ambient attention, and Event Triggers grant no Personal Connector access. Machine Credentials have no Connector authority.
 
 Core authorizes access to the Connector. Its upstream credential determines upstream access; the Connector has no separate per-tool ACL.

@@ -370,23 +370,23 @@ impl Server {
             if config.needs_auth() {
                 return Ok(needs_auth());
             }
-            if !access
+            let Some(provider_version) = access
                 .directory
-                .has_tool(&mut access.tx, id, &input.tool)
+                .tool_version(&mut access.tx, id, &input.tool)
                 .await
                 .map_err(store_error)?
-            {
+            else {
                 return Ok(unavailable("tool"));
-            }
+            };
             access.tx.commit().await.map_err(read::database)?;
             self.auth
                 .connectors
                 .call(
                     &self.auth,
-                    access.scope,
-                    access.actor,
+                    (access.scope, access.actor),
                     config,
                     input.tool,
+                    provider_version,
                     arguments,
                 )
                 .await

@@ -8,11 +8,7 @@ use sqlx::{AssertSqlSafe, Postgres, QueryBuilder, Transaction};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
-use super::{
-    Connectors, Error, oauth,
-    remote_mcp::{Catalog, Failure},
-    scope_from_db, secrets,
-};
+use super::{Connectors, Error, composio, oauth, remote_mcp::Catalog, scope_from_db, secrets};
 
 const DELIVERY_CONNECTOR_BYTES: usize = 32 * 1024;
 
@@ -20,13 +16,13 @@ const VISIBLE: &str = "c.organization_id = $1 AND (
     c.scope = 'organization' OR (c.scope = 'workspace' AND c.workspace_id = $2)
     OR (c.scope = 'personal' AND c.owner_account_id = $3))";
 pub(super) const CONFIG: &str = "c.id, c.organization_id, c.workspace_id, c.owner_account_id, c.scope, c.slug,
-    c.title, c.description, c.enabled, c.endpoint_url, c.auth_kind, c.encrypted_secret, c.header_names,
+    c.title, c.description, c.enabled, c.endpoint_url, c.auth_kind, c.driver_kind, c.composio_toolkit_slug, c.encrypted_secret, c.header_names,
     c.key_version, c.configuration_revision, c.catalog_revision, c.preset_key, c.status, c.token_version,
     c.refresh_deadline, COALESCE(c.refresh_deadline <= clock_timestamp(), false) AS claim_expired";
 const SUMMARY: &str = "c.id, c.organization_id, c.workspace_id, c.scope, c.slug, c.title, c.description,
     c.enabled, c.driver_kind, c.endpoint_url, c.auth_kind, c.header_names, c.status, c.last_error,
     c.configuration_revision, c.catalog_revision, c.catalog_refreshed_at, c.created_at, c.updated_at,
-    c.preset_key, c.encrypted_secret, c.key_version,
+    c.preset_key, c.composio_toolkit_slug, c.encrypted_secret, c.key_version,
     (SELECT count(*) FROM connector_tools t WHERE t.organization_id = c.organization_id AND t.connector_id = c.id) AS tool_count";
 const SCOPE_ORDER: &str =
     "CASE c.scope WHEN 'organization' THEN 0 WHEN 'workspace' THEN 1 ELSE 2 END";
@@ -49,6 +45,7 @@ struct SummaryRow {
     description: String,
     enabled: bool,
     driver_kind: String,
+    composio_toolkit_slug: Option<String>,
     endpoint_url: String,
     auth_kind: String,
     header_names: Vec<String>,
@@ -71,7 +68,16 @@ fn auth_kind(kind: &str) -> ConnectorAuthKind {
         "bearer" => ConnectorAuthKind::Bearer,
         "custom_headers" => ConnectorAuthKind::CustomHeaders,
         "oauth2" => ConnectorAuthKind::OAuth2,
+        "composio_oauth" => ConnectorAuthKind::ComposioOAuth,
         _ => unreachable!("connector auth kind constraint"),
+    }
+}
+
+fn driver_kind(kind: &str) -> ConnectorDriverKind {
+    match kind {
+        "remote_mcp" => ConnectorDriverKind::RemoteMcp,
+        "composio" => ConnectorDriverKind::Composio,
+        _ => unreachable!("connector driver kind constraint"),
     }
 }
 
@@ -100,6 +106,24 @@ impl SummaryRow {
         let oauth_has_static_client = oauth.as_ref().is_some_and(oauth::Stored::has_static_client);
         let (oauth_connected, oauth_scope, oauth_expires_at) = match oauth {
             Some(oauth::Stored::Connected(bundle)) => (true, bundle.scope, bundle.expires_at),
+            _ if auth_kind == ConnectorAuthKind::ComposioOAuth => (
+                composio::stored(
+                    connectors.key.as_ref(),
+                    &secrets::Binding {
+                        organization_id: row.organization_id,
+                        connector_id: row.id,
+                        key_version: row.key_version,
+                        auth_kind,
+                        endpoint_url: &row.endpoint_url,
+                    },
+                    row.encrypted_secret.as_deref(),
+                )
+                .ok()
+                .flatten()
+                .is_some_and(|binding| binding.connected),
+                None,
+                None,
+            ),
             _ => (false, None, None),
         };
         ConnectorSummary {
@@ -111,10 +135,8 @@ impl SummaryRow {
             title: row.title,
             description: row.description,
             enabled: row.enabled,
-            driver_kind: match row.driver_kind.as_str() {
-                "remote_mcp" => ConnectorDriverKind::RemoteMcp,
-                _ => unreachable!("connector driver kind constraint"),
-            },
+            driver_kind: driver_kind(&row.driver_kind),
+            composio_toolkit_slug: row.composio_toolkit_slug,
             endpoint_url: row.endpoint_url,
             auth_kind,
             preset_key: row.preset_key,
@@ -154,6 +176,8 @@ pub(crate) struct Configuration {
     pub(super) enabled: bool,
     pub(super) endpoint_url: String,
     pub(super) auth_kind: ConnectorAuthKind,
+    pub(crate) driver_kind: ConnectorDriverKind,
+    pub(super) composio_toolkit_slug: Option<String>,
     pub(super) encrypted_secret: Option<Vec<u8>>,
     pub(super) header_names: Vec<String>,
     pub(super) key_version: i16,
@@ -181,6 +205,8 @@ impl<'r> sqlx::FromRow<'r, sqlx::postgres::PgRow> for Configuration {
             enabled: row.try_get("enabled")?,
             endpoint_url: row.try_get("endpoint_url")?,
             auth_kind: auth_kind(row.try_get("auth_kind")?),
+            driver_kind: driver_kind(row.try_get("driver_kind")?),
+            composio_toolkit_slug: row.try_get("composio_toolkit_slug")?,
             encrypted_secret: row.try_get("encrypted_secret")?,
             header_names: row.try_get("header_names")?,
             key_version: row.try_get("key_version")?,
@@ -197,7 +223,10 @@ impl<'r> sqlx::FromRow<'r, sqlx::postgres::PgRow> for Configuration {
 
 impl Configuration {
     pub(crate) fn needs_auth(&self) -> bool {
-        self.auth_kind == ConnectorAuthKind::OAuth2 && self.status == "needs_auth"
+        matches!(
+            self.auth_kind,
+            ConnectorAuthKind::OAuth2 | ConnectorAuthKind::ComposioOAuth
+        ) && self.status == "needs_auth"
     }
 
     pub(super) fn binding(&self) -> secrets::Binding<'_> {
@@ -212,13 +241,14 @@ impl Configuration {
 
     pub(super) async fn insert(&self, tx: &mut Transaction<'_, Postgres>) -> Result<(), Error> {
         sqlx::query("INSERT INTO connectors (id, organization_id, workspace_id, owner_account_id,
-            scope, slug, title, description, enabled, endpoint_url, auth_kind, encrypted_secret, header_names, key_version, preset_key, status)
-            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,
-             CASE WHEN NOT $9 THEN 'disabled' WHEN $11 = 'oauth2' THEN 'needs_auth' ELSE 'ready' END)")
+            scope, slug, title, description, enabled, endpoint_url, auth_kind, encrypted_secret, header_names, key_version, preset_key, driver_kind, composio_toolkit_slug, status)
+            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,
+             CASE WHEN NOT $9 THEN 'disabled' WHEN $11 IN ('oauth2', 'composio_oauth') THEN 'needs_auth' ELSE 'ready' END)")
             .bind(self.id).bind(self.organization_id).bind(self.workspace_id).bind(self.owner_account_id)
             .bind(self.scope.as_str()).bind(&self.slug).bind(&self.title).bind(&self.description)
             .bind(self.enabled).bind(&self.endpoint_url).bind(self.auth_kind.as_str()).bind(&self.encrypted_secret)
-            .bind(&self.header_names).bind(self.key_version).bind(&self.preset_key).execute(&mut **tx).await.map_err(mutation_error)?;
+            .bind(&self.header_names).bind(self.key_version).bind(&self.preset_key)
+            .bind(self.driver_kind.as_str()).bind(&self.composio_toolkit_slug).execute(&mut **tx).await.map_err(mutation_error)?;
         Ok(())
     }
 
@@ -237,7 +267,7 @@ impl Configuration {
             token_version = CASE WHEN $11 THEN 0 ELSE token_version END,
             refresh_deadline = CASE WHEN $11 THEN NULL ELSE refresh_deadline END,
             status = CASE WHEN NOT $7 THEN 'disabled' WHEN status = 'disabled' OR $15
-                THEN CASE WHEN $9 = 'oauth2' AND NOT $16 THEN 'needs_auth' ELSE 'ready' END ELSE status END,
+                THEN CASE WHEN $9 IN ('oauth2', 'composio_oauth') AND NOT $16 THEN 'needs_auth' ELSE 'ready' END ELSE status END,
             last_error = CASE WHEN NOT $7 OR $15 THEN NULL ELSE last_error END,
             server_instructions = CASE WHEN $15 THEN NULL ELSE server_instructions END,
             catalog_refreshed_at = CASE WHEN $15 THEN NULL ELSE catalog_refreshed_at END,
@@ -404,14 +434,14 @@ impl Directory {
             .await?)
     }
 
-    pub(crate) async fn has_tool(
+    pub(crate) async fn tool_version(
         self,
         tx: &mut Transaction<'_, Postgres>,
         id: Uuid,
         tool: &str,
-    ) -> Result<bool, Error> {
-        Ok(sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM connector_tools WHERE (organization_id,connector_id,tool_name) = ($1,$2,$3))")
-            .bind(self.organization_id).bind(id).bind(tool).fetch_one(&mut **tx).await?)
+    ) -> Result<Option<Option<String>>, Error> {
+        Ok(sqlx::query_scalar("SELECT provider_version FROM connector_tools WHERE (organization_id,connector_id,tool_name) = ($1,$2,$3)")
+            .bind(self.organization_id).bind(id).bind(tool).fetch_optional(&mut **tx).await?)
     }
 
     pub(crate) async fn tools(
@@ -533,11 +563,11 @@ impl Remote {
     pub(super) async fn publish(
         &self,
         tx: &mut Transaction<'_, Postgres>,
-        catalog: Result<Catalog, Failure>,
+        catalog: Result<Catalog, &'static str>,
     ) -> Result<(), Error> {
         let (instructions, error) = match &catalog {
             Ok(snapshot) => (snapshot.instructions.as_deref(), None),
-            Err(error) => (None, Some(error.message())),
+            Err(error) => (None, Some(*error)),
         };
         let touched = sqlx::query("UPDATE connectors SET status = CASE WHEN $5::text IS NULL THEN 'ready' ELSE 'error' END,
             last_error = $5, server_instructions = CASE WHEN $5 IS NULL THEN $6 ELSE server_instructions END,
@@ -552,10 +582,10 @@ impl Remote {
         if let Ok(snapshot) = catalog {
             clear_tools(tx, self.organization_id, self.id).await?;
             if !snapshot.tools.is_empty() {
-                QueryBuilder::new("INSERT INTO connector_tools (organization_id,connector_id,tool_name,description,input_schema,annotations_json,schema_bytes) ")
+                QueryBuilder::new("INSERT INTO connector_tools (organization_id,connector_id,tool_name,description,input_schema,annotations_json,schema_bytes,provider_version) ")
                     .push_values(snapshot.tools, |mut row, tool| { row.push_bind(self.organization_id).push_bind(self.id)
                         .push_bind(tool.name).push_bind(tool.description).push_bind(tool.input_schema)
-                        .push_bind(tool.annotations).push_bind(tool.schema_bytes); })
+                        .push_bind(tool.annotations).push_bind(tool.schema_bytes).push_bind(&snapshot.provider_version); })
                     .build().execute(&mut **tx).await?;
             }
         }

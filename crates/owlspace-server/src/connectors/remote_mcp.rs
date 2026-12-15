@@ -35,22 +35,25 @@ use tokio_util::sync::CancellationToken;
 
 use super::{Prepared, secrets::Headers};
 
-const MAX_RESPONSE: usize = 2 * 1024 * 1024;
-const MAX_CATALOG_BYTES: usize = 4 * 1024 * 1024;
-const MAX_TOOLS: usize = 1024;
-const MAX_SCHEMA: usize = 64 * 1024;
+pub(super) const MAX_RESPONSE: usize = 2 * 1024 * 1024;
+pub(super) const MAX_CATALOG_BYTES: usize = 4 * 1024 * 1024;
+pub(super) const MAX_TOOLS: usize = 1024;
+pub(super) const MAX_SCHEMA: usize = 64 * 1024;
 const MAX_INSTRUCTIONS: usize = 16 * 1024;
-const REFRESH_TIMEOUT: Duration = Duration::from_secs(20);
-const CALL_TIMEOUT: Duration = Duration::from_secs(45);
+pub(super) const REFRESH_TIMEOUT: Duration = Duration::from_secs(20);
+pub(super) const CALL_TIMEOUT: Duration = Duration::from_secs(45);
 const SESSION_HEADER: &str = "mcp-session-id";
 
 pub(super) fn client() -> Result<Client, reqwest::Error> {
+    client_builder().build()
+}
+
+pub(super) fn client_builder() -> reqwest::ClientBuilder {
     Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .retry(reqwest::retry::never())
         .connect_timeout(Duration::from_secs(5))
         .timeout(CALL_TIMEOUT)
-        .build()
 }
 
 #[derive(Clone, Copy, Debug, thiserror::Error)]
@@ -344,10 +347,11 @@ pub(super) struct CatalogTool {
 
 pub(super) struct Catalog {
     pub(super) instructions: Option<String>,
+    pub(super) provider_version: Option<String>,
     pub(super) tools: Vec<CatalogTool>,
 }
 
-fn any_json_text(value: &Value, matches: &impl Fn(&str) -> bool) -> bool {
+pub(super) fn any_json_text(value: &Value, matches: &impl Fn(&str) -> bool) -> bool {
     match value {
         Value::String(text) => matches(text),
         Value::Array(items) => items.iter().any(|item| any_json_text(item, matches)),
@@ -358,7 +362,7 @@ fn any_json_text(value: &Value, matches: &impl Fn(&str) -> bool) -> bool {
     }
 }
 
-fn contains_nul(value: &Value) -> bool {
+pub(super) fn contains_nul(value: &Value) -> bool {
     any_json_text(value, &|text| text.contains('\0'))
 }
 
@@ -446,6 +450,7 @@ pub(super) async fn refresh_catalog(
         }
         Ok(Catalog {
             instructions,
+            provider_version: None,
             tools,
         })
     })

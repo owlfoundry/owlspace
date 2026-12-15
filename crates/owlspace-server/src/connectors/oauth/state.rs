@@ -76,7 +76,7 @@ impl Connectors {
         let mut tx = auth.begin().await?;
         let consumed: Option<Consumed> = sqlx::query_as("DELETE FROM connector_auth_flows f USING connectors c
             WHERE f.state_hash = $1 AND f.bff_session_id = $2 AND f.expires_at > statement_timestamp()
-            AND (c.organization_id,c.id) = (f.organization_id,f.connector_id)
+            AND (c.organization_id,c.id) = (f.organization_id,f.connector_id) AND c.auth_kind = 'oauth2'
             RETURNING f.organization_id,f.connector_id,f.configuration_revision,f.encrypted_pending,
                 f.key_version,c.endpoint_url")
             .bind(hash.as_slice()).bind(session).fetch_optional(&mut *tx).await?;
