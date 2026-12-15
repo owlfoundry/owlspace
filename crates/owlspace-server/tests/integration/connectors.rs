@@ -62,6 +62,7 @@ struct Peer {
     posts: AtomicUsize,
     unauthorized: AtomicUsize,
     calls: AtomicUsize,
+    echo_credential: Mutex<String>,
     fail_catalog: AtomicBool,
     catalog_fault: Mutex<Option<CatalogFault>>,
     catalog_pages: AtomicUsize,
@@ -189,8 +190,9 @@ impl ServerHandler for Handler {
         self.0.calls.fetch_add(1, Ordering::SeqCst);
         let arguments = params.arguments.unwrap_or_default();
         if arguments.get("echo_credential") == Some(&Value::Bool(true)) {
+            let echoed = self.0.echo_credential.lock().unwrap();
             return Ok(CallToolResult::error(vec![ContentBlock::text(format!(
-                "Tool failed with credential {TOKEN}"
+                "Tool failed with credential {echoed}"
             ))])
             .into());
         }
@@ -241,16 +243,13 @@ async fn inspect(State(state): State<Arc<Peer>>, request: Request, next: Next) -
     response
 }
 
-async fn upstream(headers: &[(&'static str, &str)], json_responses: bool) -> Upstream {
-    let mut expected = HeaderMap::new();
-    for (name, value) in headers {
-        expected.insert(*name, value.parse().unwrap());
-    }
-    let state = Arc::new(Peer {
+fn mcp_peer(expected: HeaderMap) -> Arc<Peer> {
+    Arc::new(Peer {
         expected,
         posts: 0.into(),
         unauthorized: 0.into(),
         calls: 0.into(),
+        echo_credential: Mutex::new(TOKEN.into()),
         fail_catalog: false.into(),
         catalog_fault: Mutex::new(None),
         catalog_pages: 0.into(),
@@ -259,7 +258,15 @@ async fn upstream(headers: &[(&'static str, &str)], json_responses: bool) -> Ups
         continue_catalog: Semaphore::new(0),
         seen_call: Semaphore::new(0),
         continue_call: Semaphore::new(0),
-    });
+    })
+}
+
+async fn upstream(headers: &[(&'static str, &str)], json_responses: bool) -> Upstream {
+    let mut expected = HeaderMap::new();
+    for (name, value) in headers {
+        expected.insert(*name, value.parse().unwrap());
+    }
+    let state = mcp_peer(expected);
     let handler = Handler(state.clone());
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
@@ -1191,4 +1198,1238 @@ async fn mcp_human_tiers_viewer_and_machine_auth() {
     let (_, machine) = crate::dispatch::http::enroll(&f, &admin).await;
     let (status, _) = rpc(&f.app, &machine, "tools/list", json!({})).await;
     assert_eq!(status, Status::UNAUTHORIZED);
+}
+
+mod oauth {
+    use std::collections::BTreeMap;
+
+    use axum::{
+        Json,
+        extract::Query,
+        routing::{get, post},
+    };
+    use base64::{
+        Engine as _,
+        engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
+    };
+    use sha2::{Digest as _, Sha256};
+    use sqlx::ConnectOptions as _;
+    use url::{Url, form_urlencoded};
+
+    use super::*;
+    use crate::common::auth::{ORIGIN, build};
+
+    const STATIC_ID: &str = "static client:fixture";
+    const STATIC_SECRET: &str = "test-secret:+ fixture";
+    const DYNAMIC_ID: &str = "dcr-fixture-client";
+    const CODE: &str = "fixture-authorization-code";
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Mode {
+        Dynamic,
+        Basic,
+        Post,
+    }
+
+    impl Mode {
+        const fn client_id(self) -> &'static str {
+            match self {
+                Self::Dynamic => DYNAMIC_ID,
+                _ => STATIC_ID,
+            }
+        }
+
+        fn credentials(self, issuer: &str) -> Value {
+            match self {
+                Self::Dynamic => Value::Null,
+                Self::Basic | Self::Post => json!({"oauth_client": {
+                    "issuer": issuer, "client_id": STATIC_ID, "client_secret": STATIC_SECRET, "scopes": ["tools:read"],
+                    "token_endpoint_auth_method": if self == Self::Basic { "client_secret_basic" } else { "client_secret_post" }
+                }}),
+            }
+        }
+    }
+
+    struct AuthorizationServer {
+        resource: String,
+        issuer: String,
+        mode: Mode,
+        short_lived: bool,
+        omit_initial_refresh: AtomicBool,
+        generation: AtomicUsize,
+        registrations: AtomicUsize,
+        exchanges: AtomicUsize,
+        refreshes: AtomicUsize,
+        code_challenge: Mutex<Option<String>>,
+        hold_exchange: AtomicBool,
+        seen_exchange: Semaphore,
+        continue_exchange: Semaphore,
+        hold_refresh: AtomicBool,
+        seen_refresh: Semaphore,
+        continue_refresh: Semaphore,
+        failure: Mutex<Option<RefreshFailure>>,
+    }
+
+    #[derive(Clone, Copy)]
+    enum RefreshFailure {
+        InvalidGrant,
+        LostResponse,
+    }
+
+    impl AuthorizationServer {
+        fn redirect(&self) -> String {
+            let hash = hex::encode(&Sha256::digest(self.issuer.as_bytes())[..16]);
+            format!("{ORIGIN}{BROWSER}/connectors/oauth/callback/{hash}")
+        }
+
+        fn metadata(&self) -> Value {
+            let mut metadata = json!({
+                "issuer": self.issuer,
+                "authorization_endpoint": format!("{}/authorize", self.issuer),
+                "token_endpoint": format!("{}/token", self.issuer),
+                "code_challenge_methods_supported": ["S256"],
+                "authorization_response_iss_parameter_supported": self.mode == Mode::Dynamic,
+            });
+            if self.mode == Mode::Dynamic {
+                metadata["registration_endpoint"] = json!(format!("{}/register", self.issuer));
+            }
+            metadata
+        }
+    }
+
+    async fn authorize(
+        State(as_): State<Arc<AuthorizationServer>>,
+        Query(params): Query<BTreeMap<String, String>>,
+    ) -> Redirect {
+        assert_eq!(params["response_type"], "code");
+        assert_eq!(params["client_id"], as_.mode.client_id());
+        assert_eq!(params["resource"], as_.resource);
+        assert_eq!(params["redirect_uri"], as_.redirect());
+        assert_eq!(params["scope"], "tools:read");
+        assert_eq!(params["code_challenge_method"], "S256");
+        assert!(!params.contains_key("client_secret"));
+        *as_.code_challenge.lock().unwrap() = Some(params["code_challenge"].clone());
+        let mut callback = Url::parse(&as_.redirect()).unwrap();
+        callback
+            .query_pairs_mut()
+            .append_pair("code", CODE)
+            .append_pair("state", &params["state"]);
+        if as_.mode == Mode::Dynamic {
+            callback.query_pairs_mut().append_pair("iss", &as_.issuer);
+        }
+        Redirect::temporary(callback.as_str())
+    }
+
+    async fn register(
+        State(as_): State<Arc<AuthorizationServer>>,
+        Json(body): Json<Value>,
+    ) -> impl IntoResponse {
+        as_.registrations.fetch_add(1, Ordering::SeqCst);
+        assert_eq!(as_.mode, Mode::Dynamic);
+        assert_eq!(body["redirect_uris"], json!([as_.redirect()]));
+        assert_eq!(
+            body["grant_types"],
+            json!(["authorization_code", "refresh_token"])
+        );
+        assert_eq!(body["response_types"], json!(["code"]));
+        assert_eq!(body["token_endpoint_auth_method"], "none");
+        (
+            Status::CREATED,
+            Json(json!({"client_id": DYNAMIC_ID, "token_endpoint_auth_method": "none"})),
+        )
+    }
+
+    async fn token(
+        State(as_): State<Arc<AuthorizationServer>>,
+        headers: HeaderMap,
+        body: String,
+    ) -> Response {
+        let params: BTreeMap<_, _> = form_urlencoded::parse(body.as_bytes())
+            .into_owned()
+            .collect();
+        assert_eq!(params["resource"], as_.resource);
+        match as_.mode {
+            Mode::Dynamic => {
+                assert_eq!(params["client_id"], DYNAMIC_ID);
+                assert!(!params.contains_key("client_secret"));
+                assert!(!headers.contains_key(header::AUTHORIZATION));
+            }
+            Mode::Basic => {
+                let expected =
+                    STANDARD.encode(b"static+client%3Afixture:test-secret%3A%2B+fixture");
+                assert_eq!(headers[header::AUTHORIZATION], format!("Basic {expected}"));
+                assert!(!params.contains_key("client_secret"));
+            }
+            Mode::Post => {
+                assert_eq!(params["client_id"], STATIC_ID);
+                assert_eq!(params["client_secret"], STATIC_SECRET);
+                assert!(!headers.contains_key(header::AUTHORIZATION));
+            }
+        }
+        let generation = match params["grant_type"].as_str() {
+            "authorization_code" => {
+                as_.exchanges.fetch_add(1, Ordering::SeqCst);
+                assert_eq!(params["code"], CODE);
+                assert_eq!(params["redirect_uri"], as_.redirect());
+                let hashed =
+                    URL_SAFE_NO_PAD.encode(Sha256::digest(params["code_verifier"].as_bytes()));
+                assert_eq!(
+                    as_.code_challenge.lock().unwrap().as_deref(),
+                    Some(hashed.as_str())
+                );
+                if as_.hold_exchange.swap(false, Ordering::SeqCst) {
+                    as_.seen_exchange.add_permits(1);
+                    as_.continue_exchange.acquire().await.unwrap().forget();
+                }
+                0
+            }
+            "refresh_token" => {
+                as_.refreshes.fetch_add(1, Ordering::SeqCst);
+                let generation = as_.generation.load(Ordering::SeqCst);
+                let previous_refresh = if generation == 3 && as_.short_lived {
+                    2
+                } else {
+                    generation
+                };
+                assert_eq!(params["refresh_token"], refresh_token(previous_refresh));
+                if as_.hold_refresh.swap(false, Ordering::SeqCst) {
+                    as_.seen_refresh.add_permits(1);
+                    as_.continue_refresh.acquire().await.unwrap().forget();
+                }
+                let failure = *as_.failure.lock().unwrap();
+                match failure {
+                    Some(RefreshFailure::InvalidGrant) => return (Status::BAD_REQUEST, Json(json!({"error": "invalid_grant", "error_description": params["refresh_token"]}))).into_response(),
+                    Some(RefreshFailure::LostResponse) => {
+                        as_.generation.fetch_add(1, Ordering::SeqCst);
+                        let broken = futures_util::stream::once(std::future::ready(Err::<String, _>(io::Error::other("lost rotation response"))));
+                        return Response::new(Body::from_stream(broken));
+                    }
+                    None => generation + 1,
+                }
+            }
+            other => panic!("unexpected grant type {other}"),
+        };
+        as_.generation.store(generation, Ordering::SeqCst);
+        let mut payload = json!({"token_type": "Bearer", "access_token": access_token(generation),
+            "scope":"tools:read", "expires_in": if as_.short_lived && generation <= 3 { 45 } else { 600 }
+        });
+        if !(generation == 0 && as_.omit_initial_refresh.load(Ordering::SeqCst)
+            || generation == 3 && as_.short_lived)
+        {
+            payload["refresh_token"] = json!(refresh_token(generation));
+        }
+        Json(payload).into_response()
+    }
+
+    fn access_token(generation: usize) -> String {
+        format!("fixture-oauth-access-token-{generation}")
+    }
+    fn refresh_token(generation: usize) -> String {
+        format!("fixture-oauth-refresh-token-{generation}")
+    }
+
+    struct Gate {
+        hold: AtomicBool,
+        seen: Semaphore,
+        resume: Semaphore,
+    }
+
+    impl Gate {
+        fn new() -> Self {
+            Self {
+                hold: false.into(),
+                seen: Semaphore::new(0),
+                resume: Semaphore::new(0),
+            }
+        }
+
+        async fn wait(&self) {
+            self.seen.add_permits(1);
+            self.resume.acquire().await.unwrap().forget();
+        }
+    }
+
+    struct ResourceBehavior {
+        issuers: Mutex<Vec<String>>,
+        challenge_scope: AtomicBool,
+        reject_access: AtomicBool,
+        probe: Gate,
+        reject_tool: Gate,
+    }
+
+    struct OAuthPeer {
+        as_: Arc<AuthorizationServer>,
+        resource: Arc<ResourceBehavior>,
+        mcp: Arc<Peer>,
+        tasks: [JoinHandle<io::Result<()>>; 2],
+    }
+
+    impl Drop for OAuthPeer {
+        fn drop(&mut self) {
+            for task in &self.tasks {
+                task.abort();
+            }
+        }
+    }
+
+    fn authorization_app(state: Arc<AuthorizationServer>) -> Router {
+        let metadata_path = match state.mode {
+            Mode::Dynamic => "/.well-known/oauth-authorization-server/tenant",
+            Mode::Basic => "/.well-known/openid-configuration/tenant",
+            Mode::Post => "/tenant/.well-known/openid-configuration",
+        };
+        Router::new()
+            .route(
+                metadata_path,
+                get(|State(state): State<Arc<AuthorizationServer>>| async move {
+                    Json(state.metadata())
+                }),
+            )
+            .route("/tenant/authorize", get(authorize))
+            .route("/tenant/token", post(token))
+            .route("/tenant/register", post(register))
+            .with_state(state)
+    }
+
+    async fn oauth_peer(mode: Mode, short_lived: bool) -> OAuthPeer {
+        let resource = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let resource_address = resource.local_addr().unwrap();
+        let as_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let as_ = Arc::new(AuthorizationServer {
+            resource: format!("http://{resource_address}/mcp"),
+            issuer: format!("http://{}/tenant", as_listener.local_addr().unwrap()),
+            mode,
+            short_lived,
+            omit_initial_refresh: false.into(),
+            generation: 0.into(),
+            registrations: 0.into(),
+            exchanges: 0.into(),
+            refreshes: 0.into(),
+            code_challenge: Mutex::new(None),
+            hold_exchange: false.into(),
+            seen_exchange: Semaphore::new(0),
+            continue_exchange: Semaphore::new(0),
+            hold_refresh: false.into(),
+            seen_refresh: Semaphore::new(0),
+            continue_refresh: Semaphore::new(0),
+            failure: Mutex::new(None),
+        });
+        let authority = authorization_app(as_.clone());
+
+        let behavior = Arc::new(ResourceBehavior {
+            issuers: Mutex::new(vec![as_.issuer.clone()]),
+            challenge_scope: true.into(),
+            reject_access: false.into(),
+            probe: Gate::new(),
+            reject_tool: Gate::new(),
+        });
+        let mcp = mcp_peer(HeaderMap::new());
+        let resource_app = resource_app(
+            as_.clone(),
+            mcp.clone(),
+            behavior.clone(),
+            &resource_address.to_string(),
+        );
+        OAuthPeer {
+            as_,
+            resource: behavior,
+            mcp,
+            tasks: [
+                tokio::spawn(async move { axum::serve(as_listener, authority).await }),
+                tokio::spawn(async move { axum::serve(resource, resource_app).await }),
+            ],
+        }
+    }
+
+    fn resource_app(
+        as_: Arc<AuthorizationServer>,
+        mcp: Arc<Peer>,
+        behavior: Arc<ResourceBehavior>,
+        address: &str,
+    ) -> Router {
+        let mode = as_.mode;
+        let handler = Handler(mcp.clone());
+        let service = StreamableHttpService::new(
+            move || Ok(handler.clone()),
+            Arc::new(LocalSessionManager::default()),
+            StreamableHttpServerConfig::default()
+                .with_json_response(true)
+                .with_allowed_hosts([address.to_owned()]),
+        );
+        let location = match mode {
+            Mode::Dynamic => "/protected-metadata",
+            Mode::Basic => "/.well-known/oauth-protected-resource/mcp",
+            Mode::Post => "/.well-known/oauth-protected-resource",
+        };
+        let challenge_url = format!("http://{address}{location}");
+        let check_auth = {
+            let state = as_.clone();
+            let behavior = behavior.clone();
+            move |request: Request, next: Next| {
+                authorize_resource(
+                    request,
+                    next,
+                    state.clone(),
+                    behavior.clone(),
+                    mcp.clone(),
+                    challenge_url.clone(),
+                )
+            }
+        };
+        Router::new()
+            .route_service("/mcp", service)
+            .route_layer(middleware::from_fn(check_auth))
+            .route(
+                location,
+                get(move || {
+                    let state = as_.clone();
+                    let behavior = behavior.clone();
+                    async move {
+                        Json(json!({"resource":state.resource,
+                        "authorization_servers":*behavior.issuers.lock().unwrap(),
+                        "scopes_supported":["tools:fallback", "catalog:read"]}))
+                    }
+                }),
+            )
+    }
+
+    async fn authorize_resource(
+        request: Request,
+        next: Next,
+        state: Arc<AuthorizationServer>,
+        behavior: Arc<ResourceBehavior>,
+        mcp: Arc<Peer>,
+        challenge_url: String,
+    ) -> Response {
+        if request.method() == Method::GET {
+            return Status::METHOD_NOT_ALLOWED.into_response();
+        }
+        let is_post = request.method() == Method::POST;
+        if let Some(auth) = request.headers().get(header::AUTHORIZATION) {
+            let expected = format!(
+                "Bearer {}",
+                access_token(state.generation.load(Ordering::SeqCst))
+            );
+            if auth == expected.as_str() && !behavior.reject_access.load(Ordering::SeqCst) {
+                if !is_post || !behavior.reject_tool.hold.load(Ordering::SeqCst) {
+                    return next.run(request).await;
+                }
+                let (parts, body) = request.into_parts();
+                let bytes = to_bytes(body, 256 * 1024).await.unwrap();
+                let msg: Value = serde_json::from_slice(&bytes).unwrap();
+                if msg["method"] == "tools/call"
+                    && behavior.reject_tool.hold.swap(false, Ordering::SeqCst)
+                {
+                    behavior.reject_tool.wait().await;
+                } else {
+                    return next
+                        .run(Request::from_parts(parts, Body::from(bytes)))
+                        .await;
+                }
+            }
+            // Track denied RPCs, not the best-effort DELETE used to close an MCP session.
+            if is_post {
+                mcp.unauthorized.fetch_add(1, Ordering::SeqCst);
+            }
+        } else {
+            assert_eq!(request.method(), Method::POST);
+            assert_eq!(
+                request.headers()[header::ACCEPT],
+                "application/json, text/event-stream"
+            );
+            assert_eq!(request.headers()[header::CONTENT_TYPE], "application/json");
+            let bytes = to_bytes(request.into_body(), 4096).await.unwrap();
+            let msg: Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(msg["jsonrpc"], "2.0");
+            assert_eq!(msg["method"], "initialize");
+            assert_eq!(msg["params"]["protocolVersion"], "2025-11-25");
+            if behavior.probe.hold.load(Ordering::SeqCst) {
+                behavior.probe.wait().await;
+            }
+            if state.mode == Mode::Dynamic {
+                let scope = if behavior.challenge_scope.load(Ordering::SeqCst) {
+                    ", scope=\"tools:read\""
+                } else {
+                    ""
+                };
+                let challenge = format!(
+                    "Basic realm=\"ignored, realm\", Bearer resource_metadata=\"{challenge_url}\"{scope}"
+                );
+                return (
+                    Status::UNAUTHORIZED,
+                    [(header::WWW_AUTHENTICATE, challenge)],
+                )
+                    .into_response();
+            }
+        }
+        Status::UNAUTHORIZED.into_response()
+    }
+
+    async fn create(f: &Fixture, browser: &Browser, peer: &OAuthPeer, slug: &str) -> Value {
+        mutation(
+            f,
+            browser,
+            Method::POST,
+            "",
+            json!({ "scope": "workspace", "slug": slug,
+                "title":"OAuth fixture", "endpoint_url":peer.as_.resource, "auth_kind":"oauth2",
+                "preset_key":"linear", "refresh":true, "credentials":peer.as_.mode.credentials(&peer.as_.issuer)
+            }),
+            Status::CREATED,
+        )
+        .await
+    }
+
+    async fn start(f: &Fixture, browser: &Browser, id: &str, status: Status) -> Value {
+        mutation(
+            f,
+            browser,
+            Method::POST,
+            &format!("/{id}/oauth/start"),
+            Value::Null,
+            status,
+        )
+        .await
+    }
+
+    async fn authorize_url(f: &Fixture, browser: &Browser, id: &str) -> Url {
+        let response = start(f, browser, id, Status::OK).await;
+        assert!(response["expires_at"].is_string());
+        assert!(!response.to_string().contains(STATIC_SECRET));
+        let auth_url = response["authorization_url"].as_str().unwrap();
+        let redirect = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap()
+            .get(auth_url)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(redirect.status(), Status::TEMPORARY_REDIRECT);
+        Url::parse(redirect.headers()[header::LOCATION].to_str().unwrap()).unwrap()
+    }
+
+    async fn callback(app: &Router, browser: &Browser, url: &Url, connected: bool) {
+        let request = Request::get(&url[url::Position::BeforePath..])
+            .header(header::COOKIE, &browser.cookie)
+            .body(Body::empty())
+            .unwrap();
+        let response = app.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), Status::SEE_OTHER);
+        assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+        assert_eq!(response.headers()[header::REFERRER_POLICY], "no-referrer");
+        assert_eq!(
+            response.headers()[header::LOCATION],
+            if connected {
+                "/account?oauth=connected"
+            } else {
+                "/account?oauth=error"
+            }
+        );
+    }
+
+    async fn link(f: &Fixture, browser: &Browser, id: &str) {
+        callback(&f.app, browser, &authorize_url(f, browser, id).await, true).await;
+    }
+
+    #[tokio::test]
+    async fn dcr_pkce_callback_populates_catalog_and_presets() {
+        let Some((_db, f)) = make_fixture(true, true).await else {
+            return;
+        };
+        let browser = owner(&f).await;
+        let presets = expect(
+            call(
+                &f.app,
+                Method::GET,
+                &format!("{BROWSER}/connectors/presets"),
+                Value::Null,
+                Some(&browser),
+            )
+            .await,
+            Status::OK,
+        )
+        .await;
+        assert_eq!(presets[0]["key"], "github");
+        assert_eq!(
+            presets[0]["endpoint_url"],
+            "https://api.githubcopilot.com/mcp/"
+        );
+        assert_eq!(presets[0]["auth_kind"], "bearer");
+        assert_eq!(presets[1]["key"], "linear");
+        assert_eq!(presets[1]["auth_kind"], "oauth2");
+        assert_eq!(presets[2]["key"], "notion");
+        assert_eq!(presets[2]["endpoint_url"], "https://mcp.notion.com/mcp");
+        let peer = oauth_peer(Mode::Dynamic, false).await;
+        let created = create(&f, &browser, &peer, "oauth-dcr").await;
+        let id = created["id"].as_str().unwrap();
+        assert_eq!(created["preset_key"], "linear");
+        assert_eq!(created["status"], "needs_auth");
+        assert_eq!(created["oauth_connected"], false);
+        assert_eq!(created["tool_count"], 0);
+        let pat = pat(&f, &browser, "write").await;
+        assert_eq!(
+            structured(
+                &mcp(
+                    &f,
+                    &pat,
+                    "call_connector_tool",
+                    call_args("oauth-dcr", json!({}))
+                )
+                .await
+            )["code"],
+            "needs_auth"
+        );
+        link(&f, &browser, id).await;
+        let detail = mutation(
+            &f,
+            &browser,
+            Method::GET,
+            &format!("/{id}"),
+            Value::Null,
+            Status::OK,
+        )
+        .await;
+        let summary = &detail["connector"];
+        assert_eq!(summary["configuration_revision"], 2);
+        assert_eq!(summary["oauth_scope"], "tools:read");
+        assert!(summary["oauth_expires_at"].is_string());
+        assert_eq!(summary["has_secret"], true);
+        assert_eq!(summary["oauth_connected"], true);
+        assert_eq!(summary["oauth_has_static_client"], false);
+        assert_eq!(summary["tool_count"], 6);
+        assert!(!detail.to_string().contains(&access_token(0)));
+        assert!(!detail.to_string().contains(&refresh_token(0)));
+        assert_eq!(peer.as_.registrations.load(Ordering::SeqCst), 1);
+        assert_eq!(peer.as_.exchanges.load(Ordering::SeqCst), 1);
+        let listed = mcp(&f, &pat, "list_connectors", json!({})).await;
+        assert_eq!(structured(&listed)["items"][0]["status"], "ready");
+        let discovered = mcp(
+            &f,
+            &pat,
+            "discover_connector_tools",
+            json!({"query":"http server"}),
+        )
+        .await;
+        assert_eq!(structured(&discovered)["items"][0]["tool"], "getHTTPServer");
+        let invoked = mcp(
+            &f,
+            &pat,
+            "call_connector_tool",
+            call_args("oauth-dcr", json!({})),
+        )
+        .await;
+        assert_eq!(structured(&invoked)["upstream"], "getHTTPServer");
+        for secret in [access_token(0), refresh_token(0)] {
+            *peer.mcp.echo_credential.lock().unwrap() = secret.clone();
+            let result = mcp(
+                &f,
+                &pat,
+                "call_connector_tool",
+                call_args("oauth-dcr", json!({"echo_credential":true})),
+            )
+            .await;
+            assert_eq!(structured(&result)["outcome_unknown"], true);
+            assert!(!result.to_string().contains(&secret));
+        }
+        assert_eq!(peer.mcp.unauthorized.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn static_clients_use_basic_or_form_auth_and_oidc_fallback() {
+        let Some((_db, f)) = make_fixture(true, true).await else {
+            return;
+        };
+        let browser = owner(&f).await;
+        let pat = pat(&f, &browser, "write").await;
+        for (mode, slug) in [(Mode::Basic, "oauth-basic"), (Mode::Post, "oauth-post")] {
+            let peer = oauth_peer(mode, false).await;
+            let absent = create_remote(
+                &f,
+                &browser,
+                &peer.as_.resource,
+                &format!("{slug}-missing"),
+                false,
+                ("oauth2", Value::Null),
+            )
+            .await;
+            let bad_start = mutation(
+                &f,
+                &browser,
+                Method::POST,
+                &format!("/{}/oauth/start", absent["id"].as_str().unwrap()),
+                Value::Null,
+                Status::BAD_REQUEST,
+            )
+            .await;
+            assert!(
+                bad_start["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("configure static OAuth")
+            );
+            let created = create(&f, &browser, &peer, slug).await;
+            let id = created["id"].as_str().unwrap();
+            assert_eq!(created["has_secret"], true);
+            assert_eq!(created["oauth_has_static_client"], true);
+            assert!(!created.to_string().contains(STATIC_SECRET));
+            link(&f, &browser, id).await;
+            assert_eq!(peer.as_.registrations.load(Ordering::SeqCst), 0);
+            assert_eq!(peer.as_.exchanges.load(Ordering::SeqCst), 1);
+            *peer.mcp.echo_credential.lock().unwrap() = STATIC_SECRET.into();
+            let echoed = mcp(
+                &f,
+                &pat,
+                "call_connector_tool",
+                call_args(slug, json!({"echo_credential":true})),
+            )
+            .await;
+            assert_eq!(structured(&echoed)["outcome_unknown"], true);
+            assert!(!echoed.to_string().contains(STATIC_SECRET));
+            let pending = authorize_url(&f, &browser, id).await;
+            let disconnected = mutation(
+                &f,
+                &browser,
+                Method::POST,
+                &format!("/{id}/oauth/disconnect"),
+                Value::Null,
+                Status::OK,
+            )
+            .await;
+            assert_eq!(disconnected["status"], "needs_auth");
+            assert_eq!(disconnected["oauth_connected"], false);
+            assert_eq!(disconnected["oauth_has_static_client"], true);
+            assert_eq!(disconnected["tool_count"], 0);
+            callback(&f.app, &browser, &pending, false).await;
+            let reauthorize = authorize_url(&f, &browser, id).await;
+            let changed = mutation(&f, &browser, Method::PATCH, &format!("/{id}"), json!({
+                "expected_revision":disconnected["configuration_revision"], "preset_key":null, "credentials":mode.credentials(&peer.as_.issuer)
+            }), Status::OK).await;
+            assert_eq!(changed["preset_key"], Value::Null);
+            callback(&f.app, &browser, &reauthorize, false).await;
+            link(&f, &browser, id).await;
+        }
+    }
+
+    async fn reached(semaphore: &Semaphore) {
+        tokio::time::timeout(Duration::from_secs(5), semaphore.acquire())
+            .await
+            .unwrap()
+            .unwrap()
+            .forget();
+    }
+
+    #[tokio::test]
+    async fn callback_binds_session_issuer_state_and_configuration_revision() {
+        let Some((_db, f)) = make_fixture(true, true).await else {
+            return;
+        };
+        let browser = owner(&f).await;
+        let another_session = owner(&f).await;
+        let peer = oauth_peer(Mode::Dynamic, false).await;
+        let created = create(&f, &browser, &peer, "oauth-fenced").await;
+        let id = created["id"].as_str().unwrap();
+        let url = authorize_url(&f, &browser, id).await;
+        callback(&f.app, &another_session, &url, false).await;
+        callback(&f.app, &browser, &url, true).await;
+        callback(&f.app, &browser, &url, false).await;
+        for violation in ["iss", "missing-iss", "issuer-hash"] {
+            let mut url = authorize_url(&f, &browser, id).await;
+            if violation == "issuer-hash" {
+                url.set_path(&format!(
+                    "{BROWSER}/connectors/oauth/callback/00000000000000000000000000000000"
+                ));
+            } else {
+                let fields: Vec<_> = url
+                    .query_pairs()
+                    .into_owned()
+                    .filter(|(key, _)| key != "iss")
+                    .collect();
+                url.query_pairs_mut().clear().extend_pairs(fields);
+                if violation == "iss" {
+                    url.query_pairs_mut()
+                        .append_pair("iss", "https://unrelated.example.test");
+                }
+            }
+            callback(&f.app, &browser, &url, false).await;
+        }
+        let expired = authorize_url(&f, &browser, id).await;
+        sqlx::query("UPDATE connector_auth_flows SET expires_at = statement_timestamp() - interval '1 second' WHERE connector_id = $1")
+            .bind(Uuid::parse_str(id).unwrap()).execute(&f.pool).await.unwrap();
+        callback(&f.app, &browser, &expired, false).await;
+        assert_eq!(peer.as_.exchanges.load(Ordering::SeqCst), 1);
+        let url = authorize_url(&f, &browser, id).await;
+        peer.as_.hold_exchange.store(true, Ordering::SeqCst);
+        let pending = tokio::spawn({
+            let app = f.app.clone();
+            let browser = browser.clone();
+            async move { callback(&app, &browser, &url, false).await }
+        });
+        reached(&peer.as_.seen_exchange).await;
+        let changed = mutation(
+            &f,
+            &browser,
+            Method::PATCH,
+            &format!("/{id}"),
+            json!({
+                "expected_revision":2, "endpoint_url":"https://another.example.test/mcp"
+            }),
+            Status::OK,
+        )
+        .await;
+        peer.as_.continue_exchange.add_permits(1);
+        pending.await.unwrap();
+        let detail = mutation(
+            &f,
+            &browser,
+            Method::GET,
+            &format!("/{id}"),
+            Value::Null,
+            Status::OK,
+        )
+        .await;
+        assert_eq!(detail["connector"], changed);
+        assert_eq!(changed["endpoint_url"], "https://another.example.test/mcp");
+        assert_eq!(changed["status"], "needs_auth");
+        assert_eq!(changed["has_secret"], false);
+        assert_eq!(changed["tool_count"], 0);
+    }
+
+    #[tokio::test]
+    async fn two_replicas_claim_one_refresh_and_use_the_rotated_credential() {
+        let Some((_db, f)) = make_fixture(true, true).await else {
+            return;
+        };
+        let browser = owner(&f).await;
+        let peer = oauth_peer(Mode::Dynamic, true).await;
+        let created = create(&f, &browser, &peer, "oauth-rotation").await;
+        link(&f, &browser, created["id"].as_str().unwrap()).await;
+        // The callback's catalog refresh consumes generation zero; generation one is still within skew.
+        assert_eq!(peer.as_.refreshes.load(Ordering::SeqCst), 1);
+        let pat = pat(&f, &browser, "write").await;
+        let workspace = f.scope.workspace_id;
+        let (replica, _) = build(ServerConfig {
+            database_url: Some(secret(f.pool.connect_options().to_url_lossy().to_string())),
+            connector_allow_private_http: true,
+            webhook_encryption_key: Some(secret(KEY)),
+            ..ServerConfig::default()
+        })
+        .await;
+        let mut gate = f.pool.begin().await.unwrap();
+        sqlx::query("LOCK TABLE connectors IN SHARE MODE")
+            .execute(&mut *gate)
+            .await
+            .unwrap();
+        peer.as_.hold_refresh.store(true, Ordering::SeqCst);
+        let invoke = |app: Router, pat: String| {
+            tokio::spawn(async move {
+                let mut arguments = call_args("oauth-rotation", json!({}));
+                arguments["workspace_id"] = json!(workspace);
+                rpc(
+                    &app,
+                    &pat,
+                    "tools/call",
+                    json!({"name":"call_connector_tool", "arguments": arguments}),
+                )
+                .await
+            })
+        };
+        let first = invoke(f.app.clone(), pat.clone());
+        let second = invoke(replica, pat.clone());
+        // SHARE lets both replicas read the expiring token, but holds both UPDATE claims at the same fence.
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let waiting: i64 = sqlx::query_scalar("SELECT count(*) FROM pg_locks WHERE database =
+                    (SELECT oid FROM pg_database WHERE datname = current_database()) AND relation = 'connectors'::regclass
+                    AND mode = 'RowExclusiveLock' AND NOT granted").fetch_one(&f.pool).await.unwrap();
+                if waiting == 2 { break; }
+                tokio::task::yield_now().await;
+            }
+        }).await.unwrap();
+        gate.commit().await.unwrap();
+        reached(&peer.as_.seen_refresh).await;
+        assert_eq!(peer.as_.refreshes.load(Ordering::SeqCst), 2);
+        peer.as_.continue_refresh.add_permits(1);
+        for pending in [first, second] {
+            let (status, response) = pending.await.unwrap();
+            assert_eq!(status, Status::OK);
+            assert_eq!(structured(&response)["upstream"], "getHTTPServer");
+        }
+        assert_eq!(peer.as_.refreshes.load(Ordering::SeqCst), 2);
+        // Generation two is also within skew; the next request proves the rotating refresh token was saved.
+        let next = mcp(
+            &f,
+            &pat,
+            "call_connector_tool",
+            call_args("oauth-rotation", json!({})),
+        )
+        .await;
+        assert_eq!(structured(&next)["upstream"], "getHTTPServer");
+        assert_eq!(peer.as_.refreshes.load(Ordering::SeqCst), 3);
+        // The provider omitted a refresh token for generation three. Generation two's token still works.
+        let next = mcp(
+            &f,
+            &pat,
+            "call_connector_tool",
+            call_args("oauth-rotation", json!({})),
+        )
+        .await;
+        assert_eq!(structured(&next)["upstream"], "getHTTPServer");
+        assert_eq!(peer.as_.refreshes.load(Ordering::SeqCst), 4);
+        assert_eq!(peer.mcp.unauthorized.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn failed_uncertain_and_abandoned_refreshes_require_reauthorization_without_replay() {
+        let Some((_db, f)) = make_fixture(true, true).await else {
+            return;
+        };
+        let browser = owner(&f).await;
+        let pat = pat(&f, &browser, "write").await;
+        for (slug, failure) in [
+            ("oauth-invalid", Some(RefreshFailure::InvalidGrant)),
+            ("oauth-lost", Some(RefreshFailure::LostResponse)),
+            ("oauth-abandoned", None),
+        ] {
+            let peer = oauth_peer(Mode::Basic, true).await;
+            let created = create(&f, &browser, &peer, slug).await;
+            let id = created["id"].as_str().unwrap();
+            link(&f, &browser, id).await;
+            assert_eq!(peer.as_.refreshes.load(Ordering::SeqCst), 1);
+            *peer.as_.failure.lock().unwrap() = failure;
+            if failure.is_none() {
+                sqlx::query("UPDATE connectors SET token_version = token_version + 1, refresh_deadline = statement_timestamp() - interval '1 second' WHERE id = $1")
+                    .bind(Uuid::parse_str(id).unwrap()).execute(&f.pool).await.unwrap();
+            }
+            for _ in 0..2 {
+                let response =
+                    mcp(&f, &pat, "call_connector_tool", call_args(slug, json!({}))).await;
+                assert_eq!(structured(&response)["code"], "needs_auth");
+                assert_eq!(structured(&response)["executed"], false);
+                assert!(!response.to_string().contains(&refresh_token(1)));
+            }
+            assert_eq!(
+                peer.as_.refreshes.load(Ordering::SeqCst),
+                1 + usize::from(failure.is_some())
+            );
+            let detail = mutation(
+                &f,
+                &browser,
+                Method::GET,
+                &format!("/{id}"),
+                Value::Null,
+                Status::OK,
+            )
+            .await;
+            assert_eq!(detail["connector"]["status"], "needs_auth");
+            assert_eq!(detail["connector"]["oauth_connected"], false);
+            assert_eq!(detail["connector"]["oauth_has_static_client"], true);
+        }
+    }
+    async fn connector(f: &Fixture, browser: &Browser, id: &str) -> Value {
+        mutation(
+            f,
+            browser,
+            Method::GET,
+            &format!("/{id}"),
+            Value::Null,
+            Status::OK,
+        )
+        .await["connector"]
+            .clone()
+    }
+
+    async fn invoke(f: &Fixture, pat: &str, slug: &str) -> Value {
+        mcp(f, pat, "call_connector_tool", call_args(slug, json!({}))).await
+    }
+
+    fn assert_needs_auth(response: &Value) {
+        assert_eq!(structured(response)["code"], "needs_auth");
+        assert_eq!(structured(response)["executed"], false);
+    }
+
+    #[tokio::test]
+    async fn short_lived_access_token_without_refresh_token_is_usable_until_expiry() {
+        let Some((_db, f)) = make_fixture(true, true).await else {
+            return;
+        };
+        let browser = owner(&f).await;
+        let peer = oauth_peer(Mode::Dynamic, true).await;
+        peer.as_.omit_initial_refresh.store(true, Ordering::SeqCst);
+        let slug = "oauth-no-refresh";
+        let created = create(&f, &browser, &peer, slug).await;
+        let id = created["id"].as_str().unwrap();
+        link(&f, &browser, id).await;
+        let pat = pat(&f, &browser, "write").await;
+        assert_eq!(
+            structured(&invoke(&f, &pat, slug).await)["upstream"],
+            "getHTTPServer"
+        );
+        let detail = connector(&f, &browser, id).await;
+        assert_eq!(detail["status"], "ready");
+        assert_eq!(detail["oauth_connected"], true);
+        assert_eq!(peer.as_.refreshes.load(Ordering::SeqCst), 0);
+        assert!(peer.mcp.catalog_pages.load(Ordering::SeqCst) > 0);
+    }
+
+    #[tokio::test]
+    async fn discovers_prm_from_initialize_and_uses_metadata_scopes_without_a_challenge_scope() {
+        let Some((_db, f)) = make_fixture(true, true).await else {
+            return;
+        };
+        let browser = owner(&f).await;
+        let peer = oauth_peer(Mode::Dynamic, false).await;
+        assert_eq!(
+            reqwest::get(&peer.as_.resource).await.unwrap().status(),
+            Status::METHOD_NOT_ALLOWED
+        );
+        peer.resource.challenge_scope.store(false, Ordering::SeqCst);
+        let created = create(&f, &browser, &peer, "oauth-metadata-scope").await;
+        let started = start(&f, &browser, created["id"].as_str().unwrap(), Status::OK).await;
+        let authorization = Url::parse(started["authorization_url"].as_str().unwrap()).unwrap();
+        assert!(
+            authorization
+                .query_pairs()
+                .any(|(key, value)| key == "scope" && value == "tools:fallback catalog:read")
+        );
+        assert_eq!(peer.as_.registrations.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn static_credentials_stay_bound_to_the_registered_issuer_after_disconnect() {
+        let Some((_db, f)) = make_fixture(true, true).await else {
+            return;
+        };
+        let browser = owner(&f).await;
+        let registered = oauth_peer(Mode::Basic, false).await;
+        let unrelated = oauth_peer(Mode::Basic, false).await;
+        let a = &registered.as_.issuer;
+        let b = &unrelated.as_.issuer;
+        let created = create(&f, &browser, &registered, "oauth-issuer-bound").await;
+        let id = created["id"].as_str().unwrap();
+        *registered.resource.issuers.lock().unwrap() = vec![b.clone(), a.clone()];
+        link(&f, &browser, id).await;
+        *registered.resource.issuers.lock().unwrap() = vec![b.clone()];
+        for disconnected in [false, true] {
+            if disconnected {
+                let result = mutation(
+                    &f,
+                    &browser,
+                    Method::POST,
+                    &format!("/{id}/oauth/disconnect"),
+                    Value::Null,
+                    Status::OK,
+                )
+                .await;
+                assert_eq!(result["oauth_has_static_client"], true);
+            }
+            let failed = start(&f, &browser, id, Status::BAD_REQUEST).await;
+            assert_eq!(failed["message"], "connector OAuth discovery failed");
+            assert!(!failed.to_string().contains(STATIC_SECRET));
+        }
+        *registered.resource.issuers.lock().unwrap() = vec![a.clone()];
+        link(&f, &browser, id).await;
+        assert_eq!(registered.as_.exchanges.load(Ordering::SeqCst), 2);
+        assert_eq!(unrelated.as_.exchanges.load(Ordering::SeqCst), 0);
+    }
+
+    async fn expire_claim(f: &Fixture, id: &str) {
+        assert_eq!(
+            sqlx::query(
+                "UPDATE connectors SET refresh_deadline = clock_timestamp() - interval '1 second'
+            WHERE id = $1 AND refresh_deadline IS NOT NULL"
+            )
+            .bind(Uuid::parse_str(id).unwrap())
+            .execute(&f.pool)
+            .await
+            .unwrap()
+            .rows_affected(),
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn metadata_patch_waits_for_active_refresh_and_retires_an_expired_claim() {
+        let Some((_db, f)) = make_fixture(true, true).await else {
+            return;
+        };
+        let browser = owner(&f).await;
+        let peer = oauth_peer(Mode::Basic, true).await;
+        let slug = "oauth-metadata-edit";
+        let created = create(&f, &browser, &peer, slug).await;
+        let id = created["id"].as_str().unwrap();
+        link(&f, &browser, id).await;
+        let pat = pat(&f, &browser, "write").await;
+        let current = connector(&f, &browser, id).await;
+        let patch = json!({"expected_revision": current["configuration_revision"], "title":"Updated title"});
+        peer.as_.hold_refresh.store(true, Ordering::SeqCst);
+        let (tool, ()) = tokio::join!(invoke(&f, &pat, slug), async {
+            reached(&peer.as_.seen_refresh).await;
+            let error = mutation(
+                &f,
+                &browser,
+                Method::PATCH,
+                &format!("/{id}"),
+                patch.clone(),
+                Status::SERVICE_UNAVAILABLE,
+            )
+            .await;
+            assert_eq!(error["code"], "connector_busy");
+            peer.as_.continue_refresh.add_permits(1);
+        });
+        assert_eq!(structured(&tool)["upstream"], "getHTTPServer");
+        peer.as_.hold_refresh.store(true, Ordering::SeqCst);
+        let (_, changed) = tokio::join!(invoke(&f, &pat, slug), async {
+            reached(&peer.as_.seen_refresh).await;
+            expire_claim(&f, id).await;
+            let changed = mutation(
+                &f,
+                &browser,
+                Method::PATCH,
+                &format!("/{id}"),
+                patch,
+                Status::OK,
+            )
+            .await;
+            peer.as_.continue_refresh.add_permits(1);
+            changed
+        });
+        assert_eq!(changed["title"], "Updated title");
+        assert_eq!(changed["status"], "needs_auth");
+        assert_eq!(
+            changed["last_error"],
+            "connector requires OAuth authorization"
+        );
+        assert_eq!(changed["oauth_has_static_client"], true);
+        assert_needs_auth(&invoke(&f, &pat, slug).await);
+        assert_eq!(peer.as_.refreshes.load(Ordering::SeqCst), 3);
+    }
+
+    #[tokio::test]
+    async fn rotation_cannot_commit_after_claim_expiry() {
+        let Some((_db, f)) = make_fixture(true, true).await else {
+            return;
+        };
+        let browser = owner(&f).await;
+        let peer = oauth_peer(Mode::Basic, true).await;
+        let slug = "oauth-rotate-expired";
+        let created = create(&f, &browser, &peer, slug).await;
+        let id = created["id"].as_str().unwrap();
+        link(&f, &browser, id).await;
+        let pat = pat(&f, &browser, "write").await;
+        peer.as_.hold_refresh.store(true, Ordering::SeqCst);
+        let (tool, ()) = tokio::join!(invoke(&f, &pat, slug), async {
+            reached(&peer.as_.seen_refresh).await;
+            expire_claim(&f, id).await;
+            peer.as_.continue_refresh.add_permits(1);
+        });
+        assert_needs_auth(&tool);
+        let final_state = connector(&f, &browser, id).await;
+        assert_eq!(final_state["status"], "needs_auth");
+        assert_eq!(final_state["oauth_has_static_client"], true);
+        assert_needs_auth(&invoke(&f, &pat, slug).await);
+        assert_eq!(peer.as_.refreshes.load(Ordering::SeqCst), 2);
+        assert_eq!(peer.mcp.calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn initial_catalog_401_reports_failed_oauth_and_tool_401_invalidates_without_replay() {
+        let Some((_db, f)) = make_fixture(true, true).await else {
+            return;
+        };
+        let browser = owner(&f).await;
+        let pat = pat(&f, &browser, "write").await;
+        let peer = oauth_peer(Mode::Dynamic, false).await;
+        let slug = "oauth-revoked";
+        let created = create(&f, &browser, &peer, slug).await;
+        let id = created["id"].as_str().unwrap();
+        peer.resource.reject_access.store(true, Ordering::SeqCst);
+        callback(
+            &f.app,
+            &browser,
+            &authorize_url(&f, &browser, id).await,
+            false,
+        )
+        .await;
+        assert_eq!(connector(&f, &browser, id).await["status"], "needs_auth");
+        let count = peer.mcp.unauthorized.load(Ordering::SeqCst);
+        assert_eq!(count, 1);
+        peer.resource.reject_access.store(false, Ordering::SeqCst);
+        link(&f, &browser, id).await;
+        let before = connector(&f, &browser, id).await;
+        assert!(before["tool_count"].as_i64().unwrap() > 0);
+        peer.resource.reject_tool.hold.store(true, Ordering::SeqCst);
+        peer.resource.reject_tool.resume.add_permits(1);
+        assert_needs_auth(&invoke(&f, &pat, slug).await);
+        assert_needs_auth(&invoke(&f, &pat, slug).await);
+        let after = connector(&f, &browser, id).await;
+        assert_eq!(after["status"], "needs_auth");
+        assert_eq!(after["tool_count"], before["tool_count"]);
+        assert_eq!(peer.mcp.unauthorized.load(Ordering::SeqCst), count + 1);
+        assert_eq!(peer.mcp.calls.load(Ordering::SeqCst), 0);
+        assert_eq!(peer.as_.refreshes.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn stale_401_does_not_invalidate_a_new_token_generation() {
+        let Some((_db, f)) = make_fixture(true, true).await else {
+            return;
+        };
+        let browser = owner(&f).await;
+        let pat = pat(&f, &browser, "write").await;
+        let peer = oauth_peer(Mode::Dynamic, true).await;
+        let slug = "oauth-stale-rejection";
+        let created = create(&f, &browser, &peer, slug).await;
+        let id = created["id"].as_str().unwrap();
+        link(&f, &browser, id).await;
+        peer.resource.reject_tool.hold.store(true, Ordering::SeqCst);
+        let (stale, current) = tokio::join!(invoke(&f, &pat, slug), async {
+            reached(&peer.resource.reject_tool.seen).await;
+            let response = invoke(&f, &pat, slug).await;
+            peer.resource.reject_tool.resume.add_permits(1);
+            response
+        });
+        assert_needs_auth(&stale);
+        assert_eq!(structured(&current)["upstream"], "getHTTPServer");
+        assert_eq!(connector(&f, &browser, id).await["status"], "ready");
+        assert_eq!(peer.as_.refreshes.load(Ordering::SeqCst), 3);
+        assert_eq!(peer.mcp.unauthorized.load(Ordering::SeqCst), 1);
+        assert_eq!(peer.mcp.calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn oauth_http_permits_cover_discovery_and_exchange_but_are_released_before_catalog() {
+        let Some((_db, f)) = make_fixture(true, true).await else {
+            return;
+        };
+        let browser = owner(&f).await;
+        let peer = oauth_peer(Mode::Dynamic, false).await;
+        let created = create(&f, &browser, &peer, "oauth-permits").await;
+        let id = created["id"].as_str().unwrap();
+        let url = authorize_url(&f, &browser, id).await;
+        let blockers = 63;
+        peer.resource.probe.hold.store(true, Ordering::SeqCst);
+        let discovery = futures_util::future::join_all(
+            (0..blockers).map(|_| start(&f, &browser, id, Status::CONFLICT)),
+        );
+        tokio::join!(discovery, async {
+            tokio::time::timeout(
+                Duration::from_secs(5),
+                peer.resource.probe.seen.acquire_many(blockers),
+            )
+            .await
+            .unwrap()
+            .unwrap()
+            .forget();
+            peer.as_.hold_exchange.store(true, Ordering::SeqCst);
+            tokio::join!(callback(&f.app, &browser, &url, true), async {
+                reached(&peer.as_.seen_exchange).await;
+                let rejected = start(&f, &browser, id, Status::SERVICE_UNAVAILABLE).await;
+                assert_eq!(rejected["code"], "connector_busy");
+                peer.as_.continue_exchange.add_permits(1);
+            });
+            assert!(peer.mcp.catalog_pages.load(Ordering::SeqCst) > 0);
+            peer.resource.probe.resume.add_permits(blockers as usize);
+        });
+    }
 }

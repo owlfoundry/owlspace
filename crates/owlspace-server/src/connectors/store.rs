@@ -9,7 +9,7 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 
 use super::{
-    Error,
+    Connectors, Error, oauth,
     remote_mcp::{Catalog, Failure},
     scope_from_db, secrets,
 };
@@ -19,12 +19,14 @@ const DELIVERY_CONNECTOR_BYTES: usize = 32 * 1024;
 const VISIBLE: &str = "c.organization_id = $1 AND (
     c.scope = 'organization' OR (c.scope = 'workspace' AND c.workspace_id = $2)
     OR (c.scope = 'personal' AND c.owner_account_id = $3))";
-const CONFIG: &str = "c.id, c.organization_id, c.workspace_id, c.owner_account_id, c.scope, c.slug,
+pub(super) const CONFIG: &str = "c.id, c.organization_id, c.workspace_id, c.owner_account_id, c.scope, c.slug,
     c.title, c.description, c.enabled, c.endpoint_url, c.auth_kind, c.encrypted_secret, c.header_names,
-    c.key_version, c.configuration_revision, c.catalog_revision";
+    c.key_version, c.configuration_revision, c.catalog_revision, c.preset_key, c.status, c.token_version,
+    c.refresh_deadline, COALESCE(c.refresh_deadline <= clock_timestamp(), false) AS claim_expired";
 const SUMMARY: &str = "c.id, c.organization_id, c.workspace_id, c.scope, c.slug, c.title, c.description,
     c.enabled, c.driver_kind, c.endpoint_url, c.auth_kind, c.header_names, c.status, c.last_error,
     c.configuration_revision, c.catalog_revision, c.catalog_refreshed_at, c.created_at, c.updated_at,
+    c.preset_key, c.encrypted_secret, c.key_version,
     (SELECT count(*) FROM connector_tools t WHERE t.organization_id = c.organization_id AND t.connector_id = c.id) AS tool_count";
 const SCOPE_ORDER: &str =
     "CASE c.scope WHEN 'organization' THEN 0 WHEN 'workspace' THEN 1 ELSE 2 END";
@@ -58,6 +60,9 @@ struct SummaryRow {
     created_at: OffsetDateTime,
     updated_at: OffsetDateTime,
     tool_count: i64,
+    preset_key: Option<String>,
+    encrypted_secret: Option<Vec<u8>>,
+    key_version: i16,
 }
 
 fn auth_kind(kind: &str) -> ConnectorAuthKind {
@@ -65,13 +70,39 @@ fn auth_kind(kind: &str) -> ConnectorAuthKind {
         "none" => ConnectorAuthKind::None,
         "bearer" => ConnectorAuthKind::Bearer,
         "custom_headers" => ConnectorAuthKind::CustomHeaders,
+        "oauth2" => ConnectorAuthKind::OAuth2,
         _ => unreachable!("connector auth kind constraint"),
     }
 }
 
-impl From<SummaryRow> for ConnectorSummary {
-    fn from(row: SummaryRow) -> Self {
-        Self {
+impl SummaryRow {
+    fn summary(self, connectors: &Connectors) -> ConnectorSummary {
+        let row = self;
+        let auth_kind = auth_kind(&row.auth_kind);
+        let oauth = if auth_kind == ConnectorAuthKind::OAuth2 {
+            oauth::stored(
+                connectors.key.as_ref(),
+                &secrets::Binding {
+                    organization_id: row.organization_id,
+                    connector_id: row.id,
+                    key_version: row.key_version,
+                    auth_kind,
+                    endpoint_url: &row.endpoint_url,
+                },
+                row.encrypted_secret.as_deref(),
+            )
+            .inspect_err(|_| tracing::warn!(organization_id = %row.organization_id, connector_id = %row.id, key_version = row.key_version, "Unable to decrypt connector OAuth credentials"))
+            .ok()
+            .flatten()
+        } else {
+            None
+        };
+        let oauth_has_static_client = oauth.as_ref().is_some_and(oauth::Stored::has_static_client);
+        let (oauth_connected, oauth_scope, oauth_expires_at) = match oauth {
+            Some(oauth::Stored::Connected(bundle)) => (true, bundle.scope, bundle.expires_at),
+            _ => (false, None, None),
+        };
+        ConnectorSummary {
             id: row.id,
             organization_id: row.organization_id,
             workspace_id: row.workspace_id,
@@ -85,12 +116,19 @@ impl From<SummaryRow> for ConnectorSummary {
                 _ => unreachable!("connector driver kind constraint"),
             },
             endpoint_url: row.endpoint_url,
-            auth_kind: auth_kind(&row.auth_kind),
+            auth_kind,
+            preset_key: row.preset_key,
+            has_secret: row.encrypted_secret.is_some(),
+            oauth_connected,
+            oauth_scope,
+            oauth_expires_at,
+            oauth_has_static_client,
             header_names: row.header_names,
             status: match row.status.as_str() {
                 "ready" => ConnectorStatus::Ready,
                 "error" => ConnectorStatus::Error,
                 "disabled" => ConnectorStatus::Disabled,
+                "needs_auth" => ConnectorStatus::NeedsAuth,
                 _ => unreachable!("connector status constraint"),
             },
             last_error: row.last_error,
@@ -121,6 +159,11 @@ pub(crate) struct Configuration {
     pub(super) key_version: i16,
     pub(super) revision: i64,
     pub(super) catalog_revision: i64,
+    pub(super) preset_key: Option<String>,
+    pub(super) status: String,
+    pub(super) token_version: i64,
+    pub(super) refresh_deadline: Option<OffsetDateTime>,
+    pub(super) claim_expired: bool,
 }
 
 impl<'r> sqlx::FromRow<'r, sqlx::postgres::PgRow> for Configuration {
@@ -143,11 +186,20 @@ impl<'r> sqlx::FromRow<'r, sqlx::postgres::PgRow> for Configuration {
             key_version: row.try_get("key_version")?,
             revision: row.try_get("configuration_revision")?,
             catalog_revision: row.try_get("catalog_revision")?,
+            preset_key: row.try_get("preset_key")?,
+            status: row.try_get("status")?,
+            token_version: row.try_get("token_version")?,
+            refresh_deadline: row.try_get("refresh_deadline")?,
+            claim_expired: row.try_get("claim_expired")?,
         })
     }
 }
 
 impl Configuration {
+    pub(crate) fn needs_auth(&self) -> bool {
+        self.auth_kind == ConnectorAuthKind::OAuth2 && self.status == "needs_auth"
+    }
+
     pub(super) fn binding(&self) -> secrets::Binding<'_> {
         secrets::Binding {
             organization_id: self.organization_id,
@@ -160,37 +212,50 @@ impl Configuration {
 
     pub(super) async fn insert(&self, tx: &mut Transaction<'_, Postgres>) -> Result<(), Error> {
         sqlx::query("INSERT INTO connectors (id, organization_id, workspace_id, owner_account_id,
-            scope, slug, title, description, enabled, endpoint_url, auth_kind, encrypted_secret, header_names, key_version, status)
-            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14, CASE WHEN $9 THEN 'ready' ELSE 'disabled' END)")
+            scope, slug, title, description, enabled, endpoint_url, auth_kind, encrypted_secret, header_names, key_version, preset_key, status)
+            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,
+             CASE WHEN NOT $9 THEN 'disabled' WHEN $11 = 'oauth2' THEN 'needs_auth' ELSE 'ready' END)")
             .bind(self.id).bind(self.organization_id).bind(self.workspace_id).bind(self.owner_account_id)
             .bind(self.scope.as_str()).bind(&self.slug).bind(&self.title).bind(&self.description)
             .bind(self.enabled).bind(&self.endpoint_url).bind(self.auth_kind.as_str()).bind(&self.encrypted_secret)
-            .bind(&self.header_names).bind(self.key_version).execute(&mut **tx).await.map_err(mutation_error)?;
+            .bind(&self.header_names).bind(self.key_version).bind(&self.preset_key).execute(&mut **tx).await.map_err(mutation_error)?;
         Ok(())
     }
 
     pub(super) async fn update(
         &self,
         tx: &mut Transaction<'_, Postgres>,
-        endpoint_changed: bool,
+        replace_secret: bool,
+        clear_catalog: bool,
+        oauth_connected: bool,
     ) -> Result<(), Error> {
         let updated = sqlx::query("UPDATE connectors SET slug = $4, title = $5, description = $6, enabled = $7,
-            endpoint_url = $8, auth_kind = $9, encrypted_secret = $10, header_names = $11, key_version = $12,
-            status = CASE WHEN NOT $7 THEN 'disabled' WHEN status = 'disabled' OR $13 THEN 'ready' ELSE status END,
-            last_error = CASE WHEN NOT $7 OR $13 THEN NULL ELSE last_error END,
-            server_instructions = CASE WHEN $13 THEN NULL ELSE server_instructions END,
-            catalog_refreshed_at = CASE WHEN $13 THEN NULL ELSE catalog_refreshed_at END,
+            endpoint_url = $8, auth_kind = $9, preset_key = $10,
+            encrypted_secret = CASE WHEN $11 THEN $12 ELSE encrypted_secret END,
+            header_names = CASE WHEN $11 THEN $13 ELSE header_names END,
+            key_version = CASE WHEN $11 THEN $14 ELSE key_version END,
+            token_version = CASE WHEN $11 THEN 0 ELSE token_version END,
+            refresh_deadline = CASE WHEN $11 THEN NULL ELSE refresh_deadline END,
+            status = CASE WHEN NOT $7 THEN 'disabled' WHEN status = 'disabled' OR $15
+                THEN CASE WHEN $9 = 'oauth2' AND NOT $16 THEN 'needs_auth' ELSE 'ready' END ELSE status END,
+            last_error = CASE WHEN NOT $7 OR $15 THEN NULL ELSE last_error END,
+            server_instructions = CASE WHEN $15 THEN NULL ELSE server_instructions END,
+            catalog_refreshed_at = CASE WHEN $15 THEN NULL ELSE catalog_refreshed_at END,
             configuration_revision = configuration_revision + 1, updated_at = clock_timestamp()
             WHERE (organization_id,id,configuration_revision) = ($1,$2,$3)")
             .bind(self.organization_id).bind(self.id).bind(self.revision)
             .bind(&self.slug).bind(&self.title).bind(&self.description).bind(self.enabled).bind(&self.endpoint_url)
-            .bind(self.auth_kind.as_str()).bind(&self.encrypted_secret).bind(&self.header_names).bind(self.key_version)
-            .bind(endpoint_changed).execute(&mut **tx).await.map_err(mutation_error)?;
+            .bind(self.auth_kind.as_str()).bind(&self.preset_key).bind(replace_secret).bind(&self.encrypted_secret)
+            .bind(&self.header_names).bind(self.key_version).bind(clear_catalog).bind(oauth_connected)
+            .execute(&mut **tx).await.map_err(mutation_error)?;
         if updated.rows_affected() == 0 {
             return Err(Error::Revision);
         }
-        if endpoint_changed {
+        if clear_catalog {
             clear_tools(tx, self.organization_id, self.id).await?;
+        }
+        if self.auth_kind == ConnectorAuthKind::OAuth2 || replace_secret {
+            clear_flows(tx, self.organization_id, self.id).await?;
         }
         Ok(())
     }
@@ -245,6 +310,7 @@ impl Directory {
         tx: &mut Transaction<'_, Postgres>,
         scope: Option<ConnectorScope>,
         active_only: bool,
+        connectors: &Connectors,
     ) -> Result<Vec<ConnectorSummary>, Error> {
         let sql = format!("SELECT {SUMMARY} FROM connectors c WHERE {VISIBLE} AND ($4::text IS NULL OR c.scope = $4)
             AND (NOT $5 OR (c.enabled AND c.status <> 'disabled')) ORDER BY {SCOPE_ORDER}, c.slug COLLATE \"C\"");
@@ -257,7 +323,7 @@ impl Directory {
             .fetch_all(&mut **tx)
             .await?
             .into_iter()
-            .map(Into::into)
+            .map(|row| row.summary(connectors))
             .collect())
     }
 
@@ -265,6 +331,7 @@ impl Directory {
         self,
         tx: &mut Transaction<'_, Postgres>,
         id: Uuid,
+        connectors: &Connectors,
     ) -> Result<ConnectorSummary, Error> {
         let sql = format!("SELECT {SUMMARY} FROM connectors c WHERE {VISIBLE} AND c.id = $4");
         sqlx::query_as::<_, SummaryRow>(AssertSqlSafe(sql))
@@ -274,7 +341,7 @@ impl Directory {
             .bind(id)
             .fetch_optional(&mut **tx)
             .await?
-            .map(Into::into)
+            .map(|row| row.summary(connectors))
             .ok_or(Error::NotFound)
     }
 
@@ -356,7 +423,7 @@ impl Directory {
     ) -> Result<Vec<ToolRow>, Error> {
         let sql = format!("SELECT c.scope, c.slug AS connector, t.tool_name AS tool, t.description, t.input_schema,
             t.annotations_json AS annotations, c.server_instructions, t.schema_bytes FROM connectors c JOIN connector_tools t
-            ON (t.organization_id,t.connector_id) = (c.organization_id,c.id) WHERE {VISIBLE} AND c.enabled AND c.status <> 'disabled'
+            ON (t.organization_id,t.connector_id) = (c.organization_id,c.id) WHERE {VISIBLE} AND c.enabled AND c.status NOT IN ('disabled', 'needs_auth')
             AND ($4::text IS NULL OR c.scope = $4) AND ($5::uuid[] IS NULL OR c.id = ANY($5)) AND ($6::text IS NULL OR t.tool_name = $6)");
         Ok(sqlx::query_as(AssertSqlSafe(sql))
             .bind(self.organization_id)
@@ -418,8 +485,8 @@ pub(super) struct Remote {
     pub(super) id: Uuid,
     pub(super) scope: ConnectorScope,
     pub(super) slug: String,
-    organization_id: Uuid,
-    configuration_revision: i64,
+    pub(super) organization_id: Uuid,
+    pub(super) configuration_revision: i64,
     catalog_revision: i64,
 }
 
@@ -436,7 +503,20 @@ impl From<Configuration> for Remote {
     }
 }
 
-async fn clear_tools(
+pub(super) async fn clear_flows(
+    tx: &mut Transaction<'_, Postgres>,
+    organization: Uuid,
+    id: Uuid,
+) -> sqlx::Result<()> {
+    sqlx::query("DELETE FROM connector_auth_flows WHERE (organization_id,connector_id) = ($1,$2)")
+        .bind(organization)
+        .bind(id)
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
+}
+
+pub(super) async fn clear_tools(
     tx: &mut Transaction<'_, Postgres>,
     organization: Uuid,
     id: Uuid,
@@ -463,7 +543,7 @@ impl Remote {
             last_error = $5, server_instructions = CASE WHEN $5 IS NULL THEN $6 ELSE server_instructions END,
             catalog_revision = catalog_revision + CASE WHEN $5 IS NULL THEN 1 ELSE 0 END,
             catalog_refreshed_at = CASE WHEN $5 IS NULL THEN clock_timestamp() ELSE catalog_refreshed_at END, updated_at = clock_timestamp()
-            WHERE (organization_id,id,configuration_revision,catalog_revision) = ($1,$2,$3,$4) AND enabled")
+            WHERE (organization_id,id,configuration_revision,catalog_revision) = ($1,$2,$3,$4) AND enabled AND status <> 'needs_auth'")
             .bind(self.organization_id).bind(self.id).bind(self.configuration_revision).bind(self.catalog_revision)
             .bind(error).bind(instructions).execute(&mut **tx).await?;
         if touched.rows_affected() == 0 {

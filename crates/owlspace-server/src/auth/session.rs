@@ -31,6 +31,10 @@ impl VerifiedSession {
         self.account_id
     }
 
+    pub(crate) const fn session_id(&self) -> Uuid {
+        self.id
+    }
+
     pub(super) fn csrf_token(&self) -> &str {
         &self.csrf
     }

@@ -78,6 +78,7 @@ impl Binding {
 
 fn browser_context_routes() -> Router<AuthService> {
     super::instructions::routes()
+        .merge(super::connectors::global_routes())
         .nest(
             "/organizations/{org}/memories/{scope}",
             super::memory::routes(),

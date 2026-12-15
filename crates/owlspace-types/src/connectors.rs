@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use time::OffsetDateTime;
 use utoipa::ToSchema;
 use uuid::Uuid;
@@ -52,6 +52,8 @@ pub enum ConnectorAuthKind {
     None,
     Bearer,
     CustomHeaders,
+    #[serde(rename = "oauth2")]
+    OAuth2,
 }
 
 impl ConnectorAuthKind {
@@ -61,6 +63,7 @@ impl ConnectorAuthKind {
             Self::None => "none",
             Self::Bearer => "bearer",
             Self::CustomHeaders => "custom_headers",
+            Self::OAuth2 => "oauth2",
         }
     }
 }
@@ -77,6 +80,7 @@ pub enum ConnectorStatus {
     Ready,
     Error,
     Disabled,
+    NeedsAuth,
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -85,6 +89,28 @@ pub struct ConnectorCredentials {
     pub bearer: Option<String>,
     #[schema(write_only)]
     pub custom_headers: Option<BTreeMap<String, String>>,
+    #[schema(write_only)]
+    pub oauth_client: Option<StaticOAuthClient>,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TokenEndpointAuthMethod {
+    #[default]
+    None,
+    ClientSecretBasic,
+    ClientSecretPost,
+}
+
+#[derive(Deserialize, Serialize, ToSchema)]
+pub struct StaticOAuthClient {
+    pub issuer: String,
+    pub client_id: String,
+    #[schema(write_only)]
+    pub client_secret: Option<String>,
+    #[serde(default)]
+    pub token_endpoint_auth_method: TokenEndpointAuthMethod,
+    pub scopes: Option<Vec<String>>,
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -99,6 +125,7 @@ pub struct CreateConnector {
     pub refresh: bool,
     pub endpoint_url: String,
     pub auth_kind: ConnectorAuthKind,
+    pub preset_key: Option<String>,
     #[schema(write_only)]
     pub credentials: Option<ConnectorCredentials>,
 }
@@ -112,11 +139,26 @@ pub struct UpdateConnector {
     pub enabled: Option<bool>,
     pub endpoint_url: Option<String>,
     pub auth_kind: Option<ConnectorAuthKind>,
+    #[serde(default, deserialize_with = "nullable_patch")]
+    #[schema(value_type = Option<String>)]
+    pub preset_key: Option<Option<String>>,
     #[schema(write_only)]
     pub credentials: Option<ConnectorCredentials>,
 }
 
+#[expect(
+    clippy::option_option,
+    reason = "PATCH distinguishes omission, null, and a new preset"
+)]
+fn nullable_patch<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Option<String>>, D::Error> {
+    Option::deserialize(d).map(Some)
+}
+
 #[derive(Debug, Deserialize, Serialize, ToSchema)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "the summary exposes independent wire flags, not a state machine"
+)]
 pub struct ConnectorSummary {
     pub id: Uuid,
     pub organization_id: Uuid,
@@ -130,6 +172,14 @@ pub struct ConnectorSummary {
     pub endpoint_url: String,
     pub auth_kind: ConnectorAuthKind,
     pub header_names: Vec<String>,
+    pub preset_key: Option<String>,
+    pub has_secret: bool,
+    pub oauth_connected: bool,
+    pub oauth_scope: Option<String>,
+    #[serde(with = "time::serde::rfc3339::option")]
+    #[schema(value_type = Option<String>)]
+    pub oauth_expires_at: Option<OffsetDateTime>,
+    pub oauth_has_static_client: bool,
     pub status: ConnectorStatus,
     pub last_error: Option<String>,
     pub configuration_revision: i64,
@@ -170,4 +220,21 @@ pub struct DeliveryConnector {
     pub title: String,
     pub description: String,
     pub tool_count: i64,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct ConnectorPreset {
+    pub key: &'static str,
+    pub title: &'static str,
+    pub endpoint_url: &'static str,
+    pub auth_kind: ConnectorAuthKind,
+    pub description: &'static str,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct ConnectorOAuthStart {
+    pub authorization_url: String,
+    #[serde(with = "time::serde::rfc3339")]
+    #[schema(value_type = String)]
+    pub expires_at: OffsetDateTime,
 }

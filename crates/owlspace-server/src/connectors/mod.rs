@@ -1,5 +1,7 @@
 //! Core-owned Remote MCP connector configuration, catalog, and execution.
 
+pub(crate) mod oauth;
+pub(crate) mod presets;
 mod remote_mcp;
 pub(crate) mod search;
 mod secrets;
@@ -9,11 +11,12 @@ mod url;
 use std::{sync::Arc, time::Instant};
 
 use owlspace_types::connectors::{
-    ConnectorScope, ConnectorSummary, CreateConnector, UpdateConnector,
+    ConnectorAuthKind, ConnectorCredentials, ConnectorScope, ConnectorSummary, CreateConnector,
+    UpdateConnector,
 };
 use rmcp::model::{CallToolResult, JsonObject};
 use sqlx::{Postgres, Transaction};
-use tokio::sync::Semaphore;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use uuid::Uuid;
 
 use crate::{
@@ -25,8 +28,8 @@ use crate::{
     config::ConfigError,
 };
 
-use store::{Configuration, Remote};
-pub(crate) use store::{Directory, ToolRow};
+use store::Remote;
+pub(crate) use store::{Configuration, Directory, ToolRow};
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum Error {
@@ -40,6 +43,8 @@ pub(crate) enum Error {
     Revision,
     #[error("connector slug already exists in this namespace")]
     SlugExists,
+    #[error("connector requires OAuth authorization")]
+    NeedsAuth,
     #[error("connector encryption is unavailable")]
     Encryption,
     #[error("connector concurrency limit reached")]
@@ -75,6 +80,13 @@ impl Connectors {
         })
     }
 
+    fn try_io_permit(&self) -> Result<OwnedSemaphorePermit, Error> {
+        self.permits
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| Error::Busy)
+    }
+
     pub(crate) async fn create(
         &self,
         tx: &mut Transaction<'_, Postgres>,
@@ -99,13 +111,15 @@ impl Connectors {
             key_version: secrets::KEY_VERSION,
             revision: 1,
             catalog_revision: 0,
+            preset_key: input.preset_key,
+            status: String::new(),
+            token_version: 0,
+            refresh_deadline: None,
+            claim_expired: false,
         };
         let mut configuration = self.validate(configuration)?;
-        (configuration.encrypted_secret, configuration.header_names) = secrets::encrypt(
-            self.key.as_ref(),
-            &configuration.binding(),
-            input.credentials,
-        )?;
+        (configuration.encrypted_secret, configuration.header_names) =
+            self.encrypt(&configuration.binding(), input.credentials)?;
         configuration.insert(tx).await?;
         Ok(configuration.id)
     }
@@ -129,20 +143,45 @@ impl Connectors {
         configuration.enabled = input.enabled.unwrap_or(configuration.enabled);
         configuration.endpoint_url = input.endpoint_url.unwrap_or(configuration.endpoint_url);
         configuration.auth_kind = input.auth_kind.unwrap_or(configuration.auth_kind);
+        if let Some(preset) = input.preset_key {
+            configuration.preset_key = preset;
+        }
         let mut configuration = self.validate(configuration)?;
         let endpoint_changed = configuration.endpoint_url != previous_url;
-        if endpoint_changed
-            || configuration.auth_kind != previous_auth
-            || input.credentials.is_some()
-        {
+        let auth_changed = configuration.auth_kind != previous_auth;
+        let replace_secret = endpoint_changed || auth_changed || input.credentials.is_some();
+        let oauth = configuration.auth_kind == ConnectorAuthKind::OAuth2;
+        let clear_catalog = endpoint_changed || auth_changed || (oauth && replace_secret);
+        let oauth_connected =
+            oauth && !replace_secret && self.prepare_oauth_edit(tx, &configuration).await?;
+        if replace_secret {
             configuration.key_version = secrets::KEY_VERSION;
-            (configuration.encrypted_secret, configuration.header_names) = secrets::encrypt(
-                self.key.as_ref(),
-                &configuration.binding(),
-                input.credentials,
-            )?;
+            (configuration.encrypted_secret, configuration.header_names) =
+                self.encrypt(&configuration.binding(), input.credentials)?;
         }
-        configuration.update(tx, endpoint_changed).await
+        configuration
+            .update(tx, replace_secret, clear_catalog, oauth_connected)
+            .await
+    }
+
+    fn encrypt(
+        &self,
+        binding: &secrets::Binding<'_>,
+        credentials: Option<ConnectorCredentials>,
+    ) -> Result<(Option<Vec<u8>>, Vec<String>), Error> {
+        if binding.auth_kind == ConnectorAuthKind::OAuth2 {
+            Ok((
+                oauth::encrypt_static(
+                    self.key.as_ref(),
+                    binding,
+                    credentials,
+                    self.allow_private_http,
+                )?,
+                Vec::new(),
+            ))
+        } else {
+            secrets::encrypt(self.key.as_ref(), binding, credentials)
+        }
     }
 
     fn validate(&self, mut configuration: Configuration) -> Result<Configuration, Error> {
@@ -160,6 +199,13 @@ impl Connectors {
                 "connector description must be at most 512 characters",
             ));
         }
+        if configuration
+            .preset_key
+            .as_ref()
+            .is_some_and(|key| !presets::PRESETS.iter().any(|preset| preset.key == key))
+        {
+            return Err(Error::Invalid("unknown connector preset"));
+        }
         configuration.endpoint_url =
             url::parse(&configuration.endpoint_url, self.allow_private_http).map_err(|_| {
                 Error::Invalid("connector endpoint URL violates the deployment URL policy")
@@ -167,26 +213,40 @@ impl Connectors {
         Ok(configuration)
     }
 
-    pub(crate) fn prepare(&self, configuration: Configuration) -> Result<Prepared, Error> {
+    async fn prepare(
+        &self,
+        auth: &AuthService,
+        configuration: Configuration,
+    ) -> Result<Prepared, Error> {
         let endpoint =
             url::parse(&configuration.endpoint_url, self.allow_private_http).map_err(|_| {
                 Error::Invalid("connector endpoint URL violates the deployment URL policy")
             })?;
-        let headers =
-            if configuration.auth_kind == owlspace_types::connectors::ConnectorAuthKind::None {
-                secrets::Headers::default()
-            } else {
-                self.key.as_ref().ok_or(Error::Encryption)?.open(
-                    &configuration.binding(),
-                    configuration
-                        .encrypted_secret
-                        .as_deref()
-                        .ok_or(Error::Encryption)?,
-                )?
-            };
+        let (headers, oauth_token_version) = match configuration.auth_kind {
+            ConnectorAuthKind::None => (secrets::Headers::default(), None),
+            ConnectorAuthKind::OAuth2 => {
+                let (headers, version) = self.oauth_headers(auth, &configuration).await?;
+                (headers, Some(version))
+            }
+            _ => (
+                secrets::Headers::from_values(
+                    self.key.as_ref().ok_or(Error::Encryption)?.open(
+                        &configuration.binding(),
+                        None,
+                        configuration
+                            .encrypted_secret
+                            .as_deref()
+                            .ok_or(Error::Encryption)?,
+                    )?,
+                )
+                .map_err(|_| Error::Encryption)?,
+                None,
+            ),
+        };
         Ok(Prepared {
             endpoint,
             headers: Arc::new(headers),
+            oauth_token_version,
             remote: Remote::from(configuration),
         })
     }
@@ -195,18 +255,22 @@ impl Connectors {
         &self,
         auth: &AuthService,
         directory: Directory,
-        prepared: Prepared,
+        configuration: Configuration,
     ) -> Result<ConnectorSummary, Error> {
-        let permit = self
-            .permits
-            .clone()
-            .try_acquire_owned()
-            .map_err(|_| Error::Busy)?;
+        let permit = self.try_io_permit()?;
+        let prepared = self.prepare(auth, configuration).await?;
         let result = remote_mcp::refresh_catalog(&self.http, &prepared).await;
         drop(permit);
+        if matches!(result, Err(remote_mcp::Failure::Unauthorized))
+            && let Some(version) = prepared.oauth_token_version
+        {
+            self.invalidate_oauth(auth, &prepared.remote, version)
+                .await?;
+            return Err(Error::NeedsAuth);
+        }
         let mut tx = auth.begin().await?;
         prepared.remote.publish(&mut tx, result).await?;
-        let summary = directory.summary(&mut tx, prepared.remote.id).await?;
+        let summary = directory.summary(&mut tx, prepared.remote.id, self).await?;
         tx.commit().await?;
         Ok(summary)
     }
@@ -216,15 +280,12 @@ impl Connectors {
         auth: &AuthService,
         scope: WorkspaceScope,
         actor: AuditActor,
-        prepared: Prepared,
+        configuration: Configuration,
         tool: String,
         arguments: JsonObject,
     ) -> Result<CallToolResult, Error> {
-        let permit = self
-            .permits
-            .clone()
-            .try_acquire_owned()
-            .map_err(|_| Error::Busy)?;
+        let permit = self.try_io_permit()?;
+        let prepared = self.prepare(auth, configuration).await?;
         let started = Instant::now();
         let execution = remote_mcp::call_tool(&self.http, &prepared, &tool, arguments).await;
         let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
@@ -260,6 +321,13 @@ impl Connectors {
                 "Failed to record connector call audit event"
             );
         }
+        if execution.unauthorized()
+            && let Some(version) = prepared.oauth_token_version
+        {
+            self.invalidate_oauth(auth, &prepared.remote, version)
+                .await?;
+            return Err(Error::NeedsAuth);
+        }
         Ok(execution.result())
     }
 }
@@ -267,6 +335,7 @@ impl Connectors {
 pub(crate) struct Prepared {
     endpoint: String,
     headers: Arc<secrets::Headers>,
+    oauth_token_version: Option<i64>,
     remote: Remote,
 }
 

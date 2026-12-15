@@ -172,6 +172,13 @@ fn store_error(error: Error) -> ErrorData {
     }
 }
 
+fn needs_auth() -> CallToolResult {
+    CallToolResult::structured_error(json!({
+        "status": "unavailable", "code": "needs_auth", "field": "connector", "executed": false,
+        "message": "Connector requires OAuth authorization."
+    }))
+}
+
 fn directory_result(data: Value) -> CallToolResult {
     let mut response = CallToolResult::structured(data);
     compact_tool_result(
@@ -255,7 +262,12 @@ impl Server {
             .await?;
         let connectors = access
             .directory
-            .list(&mut access.tx, input.scope.scope(), true)
+            .list(
+                &mut access.tx,
+                input.scope.scope(),
+                true,
+                &self.auth.connectors,
+            )
             .await
             .map_err(store_error)?;
         access.tx.commit().await.map_err(read::database)?;
@@ -350,6 +362,14 @@ impl Server {
             return Ok(unavailable("connector"));
         };
         if let Some(arguments) = input.arguments {
+            let config = access
+                .directory
+                .configuration(&mut access.tx, id)
+                .await
+                .map_err(store_error)?;
+            if config.needs_auth() {
+                return Ok(needs_auth());
+            }
             if !access
                 .directory
                 .has_tool(&mut access.tx, id, &input.tool)
@@ -358,12 +378,6 @@ impl Server {
             {
                 return Ok(unavailable("tool"));
             }
-            let config = access
-                .directory
-                .configuration(&mut access.tx, id)
-                .await
-                .map_err(store_error)?;
-            let target = self.auth.connectors.prepare(config).map_err(store_error)?;
             access.tx.commit().await.map_err(read::database)?;
             self.auth
                 .connectors
@@ -371,12 +385,15 @@ impl Server {
                     &self.auth,
                     access.scope,
                     access.actor,
-                    target,
+                    config,
                     input.tool,
                     arguments,
                 )
                 .await
-                .map_err(store_error)
+                .or_else(|error| match error {
+                    Error::NeedsAuth => Ok(needs_auth()),
+                    _ => Err(store_error(error)),
+                })
         } else {
             let rows = access
                 .directory

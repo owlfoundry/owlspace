@@ -8,6 +8,7 @@ use ring::{
     hmac,
     rand::{SecureRandom, SystemRandom},
 };
+use serde::{Serialize, de::DeserializeOwned};
 use uuid::Uuid;
 
 use super::Error;
@@ -27,8 +28,12 @@ pub(super) struct Binding<'a> {
 }
 
 impl Binding<'_> {
-    fn aad(&self) -> aead::Aad<Vec<u8>> {
+    fn aad(&self, flow_state: Option<&[u8; 32]>) -> aead::Aad<Vec<u8>> {
         let mut bytes = DOMAIN.to_vec();
+        if let Some(state) = flow_state {
+            bytes.extend(b"\0oauth-flow\0");
+            bytes.extend(state);
+        }
         bytes.extend(self.organization_id.as_bytes());
         bytes.extend(self.connector_id.as_bytes());
         bytes.extend(self.key_version.to_be_bytes());
@@ -46,7 +51,13 @@ impl Key {
         Ok(Self(Arc::new(aead::LessSafeKey::new(key))))
     }
 
-    pub(super) fn seal(&self, binding: &Binding<'_>, mut bytes: Vec<u8>) -> Result<Vec<u8>, Error> {
+    pub(super) fn seal<T: Serialize>(
+        &self,
+        binding: &Binding<'_>,
+        flow_state: Option<&[u8; 32]>,
+        value: &T,
+    ) -> Result<Vec<u8>, Error> {
+        let mut bytes = serde_json::to_vec(value).map_err(|_| Error::Encryption)?;
         let mut nonce = [0; 12];
         SystemRandom::new()
             .fill(&mut nonce)
@@ -54,7 +65,7 @@ impl Key {
         self.0
             .seal_in_place_append_tag(
                 aead::Nonce::assume_unique_for_key(nonce),
-                binding.aad(),
+                binding.aad(flow_state),
                 &mut bytes,
             )
             .map_err(|_| Error::Encryption)?;
@@ -63,7 +74,12 @@ impl Key {
         Ok(envelope)
     }
 
-    pub(super) fn open(&self, binding: &Binding<'_>, envelope: &[u8]) -> Result<Headers, Error> {
+    pub(super) fn open<T: DeserializeOwned>(
+        &self,
+        binding: &Binding<'_>,
+        flow_state: Option<&[u8; 32]>,
+        envelope: &[u8],
+    ) -> Result<T, Error> {
         if binding.key_version != KEY_VERSION {
             return Err(Error::Encryption);
         }
@@ -72,18 +88,17 @@ impl Key {
         let mut bytes = bytes.to_vec();
         let plaintext = self
             .0
-            .open_in_place(nonce, binding.aad(), &mut bytes)
+            .open_in_place(nonce, binding.aad(flow_state), &mut bytes)
             .map_err(|_| Error::Encryption)?;
-        let entries = serde_json::from_slice(plaintext).map_err(|_| Error::Encryption)?;
-        Headers::from_values(entries).map_err(|_| Error::Encryption)
+        serde_json::from_slice(plaintext).map_err(|_| Error::Encryption)
     }
 }
 
 #[derive(Default)]
-pub(super) struct Headers(pub Vec<(HeaderName, HeaderValue)>);
+pub(super) struct Headers(pub Vec<(HeaderName, HeaderValue)>, Vec<String>);
 
 impl Headers {
-    fn from_values(entries: BTreeMap<String, String>) -> Result<Self, Error> {
+    pub(super) fn from_values(entries: BTreeMap<String, String>) -> Result<Self, Error> {
         let mut headers = Vec::with_capacity(entries.len());
         for (name, value) in entries {
             let name = HeaderName::try_from(name)
@@ -93,20 +108,37 @@ impl Headers {
             value.set_sensitive(true);
             headers.push((name, value));
         }
-        Ok(Self(headers))
+        Ok(Self(headers, Vec::new()))
+    }
+
+    pub(super) fn oauth(access_token: &str, extra_secrets: Vec<String>) -> Result<Self, Error> {
+        let mut headers = Self::from_values(BTreeMap::from([(
+            "authorization".to_owned(),
+            format!("Bearer {access_token}"),
+        )]))?;
+        headers.1 = extra_secrets;
+        Ok(headers)
     }
 
     pub(super) fn echo_candidates(&self) -> impl Iterator<Item = &str> {
-        self.0.iter().filter_map(|(name, value)| {
-            let value = value.to_str().ok()?;
-            let secret = if *name == AUTHORIZATION {
-                value.strip_prefix("Bearer ").unwrap_or(value)
-            } else {
-                value
-            };
-            // Short header settings commonly appear in unrelated JSON fields.
-            (secret.len() >= 12).then_some(secret)
-        })
+        self.0
+            .iter()
+            .filter_map(|(name, value)| {
+                let value = value.to_str().ok()?;
+                let secret = if *name == AUTHORIZATION {
+                    value.strip_prefix("Bearer ").unwrap_or(value)
+                } else {
+                    value
+                };
+                // Short header settings commonly appear in unrelated JSON fields.
+                (secret.len() >= 12).then_some(secret)
+            })
+            .chain(
+                self.1
+                    .iter()
+                    .map(String::as_str)
+                    .filter(|secret| secret.len() >= 12),
+            )
     }
 }
 
@@ -143,6 +175,7 @@ pub(super) fn encrypt(
             Some(ConnectorCredentials {
                 bearer: Some(token),
                 custom_headers: None,
+                oauth_client: None,
             }),
         ) if !token.is_empty()
             && token.len() <= 4096
@@ -155,6 +188,7 @@ pub(super) fn encrypt(
             Some(ConnectorCredentials {
                 bearer: None,
                 custom_headers: Some(headers),
+                oauth_client: None,
             }),
         ) if !headers.is_empty() && headers.len() <= 16 => {
             let mut normalized = BTreeMap::new();
@@ -187,7 +221,8 @@ pub(super) fn encrypt(
         Vec::new()
     };
     Headers::from_values(entries.clone())?;
-    let bytes = serde_json::to_vec(&entries).map_err(|_| Error::Encryption)?;
-    let secret = key.ok_or(Error::Encryption)?.seal(binding, bytes)?;
+    let secret = key
+        .ok_or(Error::Encryption)?
+        .seal(binding, None, &entries)?;
     Ok((Some(secret), header_names))
 }

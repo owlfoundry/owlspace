@@ -2,15 +2,18 @@
 
 use axum::{
     Json, Router,
-    extract::{Path, Query, State},
-    http::StatusCode,
-    response::{IntoResponse, Response},
+    extract::{
+        Path, Query, State,
+        rejection::{PathRejection, QueryRejection},
+    },
+    http::{StatusCode, header},
+    response::{IntoResponse, Redirect, Response},
     routing::{get, post},
 };
 use owlspace_types::{
     connectors::{
-        ConnectorDetail, ConnectorFilter, ConnectorList, ConnectorScope, ConnectorSummary,
-        ConnectorToolSummary, CreateConnector, UpdateConnector,
+        ConnectorAuthKind, ConnectorDetail, ConnectorFilter, ConnectorList, ConnectorOAuthStart,
+        ConnectorScope, ConnectorSummary, ConnectorToolSummary, CreateConnector, UpdateConnector,
     },
     memory::MemoryScope,
 };
@@ -26,7 +29,7 @@ use crate::{
         AuthorizedHuman, InviteScope,
         records::{AuditOutcome, audit},
     },
-    connectors::{Directory, Error, search},
+    connectors::{Directory, Error, presets::PRESETS, search},
 };
 
 type Result<T> = std::result::Result<T, Error>;
@@ -36,6 +39,20 @@ pub(super) fn routes() -> Router<AuthService> {
         .route("/", get(list).post(create))
         .route("/{connector}", get(detail).patch(update).delete(remove))
         .route("/{connector}/refresh", post(refresh))
+        .route("/{connector}/oauth/start", post(oauth_start))
+        .route("/{connector}/oauth/disconnect", post(oauth_disconnect))
+}
+
+pub(super) fn global_routes() -> Router<AuthService> {
+    Router::new()
+        .route(
+            "/connectors/presets",
+            get(|_: VerifiedSession| async { Json(PRESETS) }),
+        )
+        .route(
+            "/connectors/oauth/callback/{issuer_hash}",
+            get(oauth_callback).head(|| async { callback_headers(StatusCode::METHOD_NOT_ALLOWED) }),
+        )
 }
 
 #[derive(Deserialize)]
@@ -97,6 +114,7 @@ impl IntoResponse for Error {
                 StatusCode::SERVICE_UNAVAILABLE,
                 "connector_encryption_unavailable",
             ),
+            Self::NeedsAuth => (StatusCode::CONFLICT, "needs_auth"),
             Self::Busy => (StatusCode::SERVICE_UNAVAILABLE, "connector_busy"),
         };
         (
@@ -134,7 +152,9 @@ async fn writer<'a>(
     let caller = location.fence(auth, &mut tx, session).await?;
     location.read_as(auth, &mut tx, caller).await?;
     let directory = directory(location, caller.account_id);
-    let connector = directory.summary(&mut tx, target.connector).await?;
+    let connector = directory
+        .summary(&mut tx, target.connector, &auth.connectors)
+        .await?;
     let (scope, actor) = location
         .write_as(auth, &mut tx, caller, namespace(connector.scope))
         .await?;
@@ -151,7 +171,9 @@ async fn list(
     if target.workspace.is_none() && input.scope.scope() == Some(ConnectorScope::Workspace) {
         return Err(Error::NotFound);
     }
-    let connectors = directory.list(&mut tx, input.scope.scope(), false).await?;
+    let connectors = directory
+        .list(&mut tx, input.scope.scope(), false, &auth.connectors)
+        .await?;
     tx.commit().await?;
     Ok(Json(ConnectorList { connectors }))
 }
@@ -162,7 +184,9 @@ async fn detail(
     Path(target): Path<Target>,
 ) -> Result<Json<ConnectorDetail>> {
     let (mut tx, directory) = reader(&auth, target.context(), &session).await?;
-    let connector = directory.summary(&mut tx, target.connector).await?;
+    let connector = directory
+        .summary(&mut tx, target.connector, &auth.connectors)
+        .await?;
     let tools = directory
         .browser_tools(&mut tx, connector.id)
         .await?
@@ -199,12 +223,9 @@ async fn create(
     )
     .await
     .map_err(AuthError::from)?;
-    let summary = directory.summary(&mut tx, id).await?;
-    let target = if refresh && summary.enabled {
-        Some(
-            auth.connectors
-                .prepare(directory.configuration(&mut tx, id).await?)?,
-        )
+    let summary = directory.summary(&mut tx, id, &auth.connectors).await?;
+    let target = if refresh && summary.enabled && summary.auth_kind != ConnectorAuthKind::OAuth2 {
+        Some(directory.configuration(&mut tx, id).await?)
     } else {
         None
     };
@@ -240,7 +261,9 @@ async fn update(
     )
     .await
     .map_err(AuthError::from)?;
-    let summary = directory.summary(&mut tx, connector.id).await?;
+    let summary = directory
+        .summary(&mut tx, connector.id, &auth.connectors)
+        .await?;
     tx.commit().await?;
     Ok(Json(summary))
 }
@@ -279,11 +302,168 @@ async fn refresh(
             "enable the connector before refreshing its catalog",
         ));
     }
-    let prepared = auth
-        .connectors
-        .prepare(directory.configuration(&mut tx, connector.id).await?)?;
+    let configuration = directory.configuration(&mut tx, connector.id).await?;
     tx.commit().await?;
     Ok(Json(
-        auth.connectors.refresh(&auth, directory, prepared).await?,
+        auth.connectors
+            .refresh(&auth, directory, configuration)
+            .await?,
     ))
+}
+
+async fn oauth_start(
+    State(auth): State<AuthService>,
+    BrowserMutation(session): BrowserMutation,
+    Path(target): Path<Target>,
+) -> Result<impl IntoResponse> {
+    let (mut tx, directory, _, _, _) = writer(&auth, &target, &session).await?;
+    let configuration = directory.configuration(&mut tx, target.connector).await?;
+    tx.commit().await?;
+    let start = auth
+        .connectors
+        .oauth_start(&configuration, &auth.origin)
+        .await?;
+    let (mut tx, _, _, _, _) = writer(&auth, &target, &session).await?;
+    let expires_at = auth
+        .connectors
+        .save_oauth_flow(&mut tx, &configuration, session.session_id(), &start)
+        .await?;
+    tx.commit().await?;
+    Ok((
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(ConnectorOAuthStart {
+            authorization_url: start.authorization_url,
+            expires_at,
+        }),
+    ))
+}
+
+#[derive(Deserialize)]
+struct Callback {
+    state: String,
+    code: Option<String>,
+    iss: Option<String>,
+    error: Option<String>,
+}
+
+fn callback_headers(response: impl IntoResponse) -> impl IntoResponse {
+    (
+        [
+            (header::CACHE_CONTROL, "no-store"),
+            (header::REFERRER_POLICY, "no-referrer"),
+        ],
+        response,
+    )
+}
+
+async fn oauth_callback(
+    State(auth): State<AuthService>,
+    session: std::result::Result<VerifiedSession, AuthError>,
+    path: std::result::Result<Path<String>, PathRejection>,
+    query: std::result::Result<Query<Callback>, QueryRejection>,
+) -> impl IntoResponse {
+    let connected = match (session, path, query) {
+        (Ok(session), Ok(Path(issuer_hash)), Ok(Query(query))) => {
+            complete_oauth(&auth, &session, &issuer_hash, query)
+                .await
+                .is_ok()
+        }
+        _ => false,
+    };
+    let status = if connected { "connected" } else { "error" };
+    callback_headers(Redirect::to(&format!(
+        "{}account?oauth={status}",
+        auth.base_path
+    )))
+}
+
+async fn complete_oauth(
+    auth: &AuthService,
+    session: &VerifiedSession,
+    issuer_hash: &str,
+    query: Callback,
+) -> Result<()> {
+    let (org, connector, revision, pending) = auth
+        .connectors
+        .take_oauth_flow(auth, session.session_id(), &query.state)
+        .await?;
+    pending.verify_issuer(issuer_hash, query.iss.as_deref())?;
+    let code = query
+        .code
+        .filter(|code| !code.is_empty() && query.error.is_none())
+        .ok_or(Error::Invalid("OAuth authorization was not completed"))?;
+    let target = Target {
+        org,
+        workspace: pending.return_workspace_id,
+        connector,
+    };
+    let mut tx = auth.begin_read().await?;
+    let caller = auth.recheck_caller(&mut tx, session).await?;
+    let context = target.context();
+    context.read_as(auth, &mut tx, caller).await?;
+    let summary = directory(context, caller.account_id)
+        .summary(&mut tx, connector, &auth.connectors)
+        .await?;
+    context
+        .check_write_as(auth, &mut tx, caller, namespace(summary.scope))
+        .await?;
+    if summary.configuration_revision != revision
+        || !summary.enabled
+        || summary.auth_kind != ConnectorAuthKind::OAuth2
+    {
+        return Err(Error::Revision);
+    }
+    tx.commit().await?;
+
+    let tokens = auth.connectors.oauth_exchange(pending, &code).await?;
+    let (mut tx, directory, _, scope, actor) = writer(auth, &target, session).await?;
+    let configuration = directory.configuration(&mut tx, connector).await?;
+    auth.connectors
+        .finish_oauth_flow(&mut tx, &configuration, revision, tokens)
+        .await?;
+    audit(
+        &mut tx,
+        scope,
+        actor,
+        connector,
+        AuditOutcome::Fleet("connector.oauth.connect"),
+    )
+    .await
+    .map_err(AuthError::from)?;
+    let configuration = directory.configuration(&mut tx, connector).await?;
+    tx.commit().await?;
+    if let Err(Error::NeedsAuth) = auth
+        .connectors
+        .refresh(auth, directory, configuration)
+        .await
+    {
+        return Err(Error::NeedsAuth);
+    }
+    Ok(())
+}
+
+async fn oauth_disconnect(
+    State(auth): State<AuthService>,
+    BrowserMutation(session): BrowserMutation,
+    Path(target): Path<Target>,
+) -> Result<Json<ConnectorSummary>> {
+    let (mut tx, directory, connector, scope, actor) = writer(&auth, &target, &session).await?;
+    let configuration = directory.configuration(&mut tx, connector.id).await?;
+    auth.connectors
+        .oauth_disconnect(&mut tx, &configuration)
+        .await?;
+    audit(
+        &mut tx,
+        scope,
+        actor,
+        connector.id,
+        AuditOutcome::Fleet("connector.oauth.disconnect"),
+    )
+    .await
+    .map_err(AuthError::from)?;
+    let summary = directory
+        .summary(&mut tx, connector.id, &auth.connectors)
+        .await?;
+    tx.commit().await?;
+    Ok(Json(summary))
 }
