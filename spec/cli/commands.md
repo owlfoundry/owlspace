@@ -30,6 +30,14 @@ Use `owlspace --workspace <id> --agent <id> skills list` to inspect the Skill ca
 
 For a claimed delivery, `skills list --delivery <id>` and `skills read --delivery <id> --skill <id>` use the scoped Agent credential. Core checks the delivery before granting Personal access. These reads provide the same fallback as Remote MCP without touching local state. See [Skill cache and harness handoff](runtime-adapters.md#skill-cache-and-harness-handoff).
 
+## Discover and run Connector tools
+
+Use `owlspace connectors list` to find visible Connectors, `tools` to browse cached tools, and `discover <query>` to search them. These commands accept `--scope all|organization|workspace|personal` (default `all`); `tools` and `discover` also accept `--connector`, `--detail auto|summary|full`, `--limit`, and `--offset`. Use `describe --scope <scope> --connector <slug> --tool <name>` for a full definition. `call` takes the same selector and reads one JSON object from stdin (`{}` for no arguments). For `call`, use a stored Agent credential or `--agent-secret-env` if the credential is supplied explicitly.
+
+These commands use a scoped PAT or Agent credential. An Agent passes `--delivery <id>` on any of the five commands to access Personal Connectors when the delivery is eligible. See [Remote MCP Connector tools](../09-http-ws-cli-and-mcp-contracts.md#remote-mcp-connector-tools) for access and execution semantics.
+
+In `--json` output, `data` holds the MCP result, including `structuredContent` and `isError`. `call` sends a single request; the CLI never retries execution. `needs_auth` blocks execution (exit 3). `outcome_unknown` leaves execution uncertain (exit 4); inspect external state before retrying. `response_too_large` reports an executed call whose result exceeded the response limit (exit 1).
+
 ## Read delivery input as an Agent
 
 Use `owlspace --profile <name> --workspace <id> --agent <id> delivery input --delivery <id> --attempt-generation <n> --claim-generation <uuid> --carrier-epoch <n>` to read the first page under a live claim. Use `--cursor <n>` to read the next page with the same claim fence. Core determines the page size and verifies the registered Agent credential and all three fence values. The scoped Agent store is the default credential source.

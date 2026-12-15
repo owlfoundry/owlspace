@@ -218,7 +218,7 @@ pub(crate) async fn send(
     send_request(request, surface, false).await
 }
 
-async fn send_request(
+pub(crate) async fn send_request(
     request: RequestBuilder,
     surface: Surface,
     read_only: bool,

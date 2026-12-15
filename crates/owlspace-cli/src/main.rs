@@ -3,6 +3,7 @@
 mod automation;
 mod cards;
 mod channels;
+mod connectors;
 mod daemon_command;
 mod delivery;
 mod files;
@@ -133,6 +134,9 @@ enum Command {
     /// List or sync Skills for a local Agent.
     #[command(subcommand)]
     Skills(skills::Command),
+    /// Discover and invoke Workspace connector tools.
+    #[command(subcommand)]
+    Connectors(connectors::Command),
     /// Use a claimed Agent delivery's fenced input.
     #[command(subcommand)]
     Delivery(delivery::Command),
@@ -402,6 +406,7 @@ impl Command {
             Self::Config(args) => local::config(context, args).await,
             Self::Integrate(args) => integrate::run(context, args).await,
             Self::Skills(args) => skills::run(context, args).await,
+            Self::Connectors(args) => connectors::run(context, args).await,
             Self::Delivery(args) => delivery::run(context, args).await,
             Self::Fs(args) => files::run(context, args).await,
             Self::Card(args) => cards::run(context, args).await,

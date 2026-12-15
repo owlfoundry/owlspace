@@ -1,8 +1,9 @@
-//! Typed clients for OwlSpace's Machine API, with separate credential boundaries.
+//! Typed OwlSpace API clients with separate credential boundaries.
 
 mod auth;
 mod automation;
 mod channels;
+mod connectors;
 mod dispatch;
 mod error;
 mod files;
@@ -15,6 +16,9 @@ mod ws;
 pub use auth::{AgentCredential, MachineCredential, ScopedPat};
 pub use automation::RunQuery;
 pub use channels::ChannelHistoryQuery;
+pub use connectors::{
+    ConnectorToolDetail, ConnectorToolQuery, ConnectorToolResult, ConnectorToolSelector,
+};
 pub use dispatch::DeliveryInputQuery;
 pub use error::{ClientError, Conflict, QuotaExceeded};
 pub use files::{

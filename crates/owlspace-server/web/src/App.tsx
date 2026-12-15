@@ -35,6 +35,7 @@ import {
   signOut,
 } from "./pages/Auth";
 import { AccountTabs, Credentials } from "./pages/Credentials";
+import { ConnectorOAuthNotice } from "./pages/connectors/OAuthNotice";
 import { OAuthConsent } from "./pages/OAuthConsent";
 import { Members, OrganizationMemberships } from "./pages/Members";
 import { OrganizationWorkspaces } from "./pages/OrganizationWorkspaces";
@@ -63,6 +64,12 @@ const AgentsPage = lazy(() =>
 const MachinesPage = lazy(() =>
   import("./pages/Machines").then(({ MachinesPage }) => ({
     default: MachinesPage,
+  })),
+);
+
+const Connectors = lazy(() =>
+  import("./pages/Connectors").then(({ Connectors }) => ({
+    default: Connectors,
   })),
 );
 
@@ -260,6 +267,9 @@ function AvailableWorkspaces({
             <Suspense fallback={<SurfaceSkeleton kind="settings" />}>
               {page === "automation" && <Automation {...props} />}
               {page === "webhooks" && <Webhooks {...props} />}
+              {page === "connectors" && (
+                <Connectors {...props} account={session.account_id} />
+              )}
               {page === "agents" && (
                 <AgentsPage
                   {...props}
@@ -352,7 +362,17 @@ function AvailableWorkspaces({
       <AuthFrame title={t("app.yourPreferences")}>
         <AccountTabs profile="/account" credentials="/account/credentials" />
         {pathname === "/account" ? (
-          <Account session={session} local={capabilities.auth_local_password} />
+          <>
+            <ConnectorOAuthNotice
+              account={session.account_id}
+              organizations={session.organizations}
+              tenancy={tenancy}
+            />
+            <Account
+              session={session}
+              local={capabilities.auth_local_password}
+            />
+          </>
         ) : (
           <Credentials session={session} capabilities={capabilities} />
         )}

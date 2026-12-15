@@ -16,6 +16,7 @@ import "./styles/primitives.css";
 import "./styles/shell.css";
 import "./styles/surfaces.css";
 import "./styles/cloud.css";
+import "./styles/connectors.css";
 
 const root = document.getElementById("root");
 if (root) {

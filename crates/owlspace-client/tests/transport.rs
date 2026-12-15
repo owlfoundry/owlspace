@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, future::Future, path::Path, time::Duration};
+use std::{collections::BTreeMap, future::Future, io::ErrorKind, path::Path, time::Duration};
 
 use futures_util::{SinkExt, StreamExt};
 use owlspace_client::{
@@ -149,10 +149,18 @@ async fn mock_http(
                     .await
                     .expect("mock headers");
                 socket.write_all(b"\r\n").await.expect("header terminator");
-                socket
-                    .write_all(response.body.as_bytes())
-                    .await
-                    .expect("mock body");
+                // The client can reject an oversized response from Content-Length alone.
+                if let Err(error) = socket.write_all(response.body.as_bytes()).await {
+                    assert!(
+                        matches!(
+                            error.kind(),
+                            ErrorKind::BrokenPipe
+                                | ErrorKind::ConnectionReset
+                                | ErrorKind::ConnectionAborted
+                        ),
+                        "mock body: {error}"
+                    );
+                }
             }
         }
         listener
@@ -792,4 +800,139 @@ async fn skill_reads_use_scoped_machine_routes_and_optional_delivery_queries() {
         .await
         .unwrap();
     server.await.unwrap();
+}
+
+#[tokio::test]
+async fn connector_mcp_accepts_json_and_sse_and_preserves_tool_failures() {
+    use owlspace_client::{ConnectorToolQuery, ConnectorToolSelector};
+    use owlspace_types::connectors::{ConnectorFilter, ConnectorScope};
+
+    let names = [
+        "list_connectors",
+        "list_connector_tools",
+        "discover_connector_tools",
+        "describe_connector_tool",
+        "call_connector_tool",
+        "call_connector_tool",
+        "call_connector_tool",
+    ];
+    let outcomes = ["needs_auth", "outcome_unknown", "response_too_large"];
+    let (origin, mock) = mock_http(names.len(), move |index, request| {
+        assert_eq!(request.line, "POST /api/mcp HTTP/1.1");
+        assert_eq!(request.header("authorization"), Some("Bearer agent-secret"));
+        assert_eq!(request.header("content-type"), Some("application/json"));
+        assert_eq!(request.header("accept"), Some("application/json, text/event-stream"));
+        assert_eq!(request.header("mcp-protocol-version"), Some("2025-11-25"));
+        let body = request.json();
+        assert_eq!(body["jsonrpc"], "2.0");
+        assert_eq!(body["method"], "tools/call");
+        assert_eq!(body["params"]["name"], names[index]);
+        let args = &body["params"]["arguments"];
+        assert_eq!(args["workspace_id"], json!(WS));
+        assert_eq!(args["delivery_id"], json!(INTENT));
+        assert_eq!(args["scope"], "personal");
+        if index == 2 {
+            assert_eq!(args["query"], "inspect");
+        }
+        if index >= 3 {
+            assert_eq!(args["connector"], "test");
+            assert_eq!(args["tool"], "inspect");
+        }
+        let structured = if index >= 4 {
+            assert_eq!(args["arguments"], json!({"input": true}));
+            json!({"code":outcomes[index - 4], "outcome_unknown":index == 5})
+        } else {
+            json!({"items": []})
+        };
+        let result = json!({"jsonrpc":"2.0", "id":body["id"], "result": {
+            "content": [{"type":"text", "text":"fixture"}],
+            "structuredContent":structured, "isError":index >= 4,
+        }});
+        if index % 2 == 0 {
+            Some(Reply::json(200, &result))
+        } else {
+            let suffix = result.to_string();
+            Some(Reply {
+                status: 200,
+                headers: vec![("Content-Type", "text/event-stream; charset=utf-8".into())],
+                body: format!("\u{feff}: primed\r\ndata: {{\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\"}}\r\n\r\ndata: {{\r\ndata: {}\r\n\r\n", &suffix[1..]),
+            })
+        }
+    }).await;
+    let client = agent(&origin);
+    let query = ConnectorToolQuery {
+        scope: ConnectorFilter::Personal,
+        delivery_id: Some(INTENT),
+        ..Default::default()
+    };
+    let selector = ConnectorToolSelector {
+        scope: ConnectorScope::Personal,
+        connector: "test",
+        tool: "inspect",
+        delivery_id: Some(INTENT),
+    };
+    for result in [
+        client.list_connectors(query.scope, query.delivery_id).await,
+        client.list_connector_tools(query).await,
+        client.discover_connector_tools("inspect", query).await,
+        client.describe_connector_tool(selector).await,
+    ] {
+        let result = result.unwrap();
+        assert!(!result.is_error);
+        assert_eq!(result.structured_content, Some(json!({"items":[]})));
+    }
+    for outcome in outcomes {
+        let args = serde_json::from_value(json!({"input":true})).unwrap();
+        let result = client.call_connector_tool(selector, args).await.unwrap();
+        assert!(result.is_error);
+        assert_eq!(result.structured_content.unwrap()["code"], outcome);
+        assert_eq!(result.content[0]["text"], "fixture");
+    }
+    assert_no_connection(mock.await.unwrap());
+}
+
+#[tokio::test]
+async fn connector_mcp_does_not_follow_redirects_and_cannot_confirm_a_failed_call() {
+    use owlspace_client::ConnectorToolSelector;
+    use owlspace_types::connectors::{ConnectorFilter, ConnectorScope};
+
+    let redirect_target = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let target = format!("http://{}", redirect_target.local_addr().unwrap());
+    let (origin, mock) = mock_http(3, move |index, _| {
+        Some(match index {
+            0 => Reply {
+                status: 307,
+                headers: vec![("Location", target.clone())],
+                body: String::new(),
+            },
+            1 => Reply::bytes(504, "gateway timeout"),
+            _ => Reply::json(200, &json!("x".repeat(2 * 1024 * 1024))),
+        })
+    })
+    .await;
+    let client = agent(&origin);
+    let selector = ConnectorToolSelector {
+        scope: ConnectorScope::Workspace,
+        connector: "test",
+        tool: "inspect",
+        delivery_id: None,
+    };
+    assert!(
+        client
+            .list_connectors(ConnectorFilter::All, None)
+            .await
+            .is_err()
+    );
+    assert!(matches!(
+        client
+            .call_connector_tool(selector, serde_json::Map::new())
+            .await,
+        Err(ClientError::UnknownCommit)
+    ));
+    assert!(matches!(
+        client.list_connectors(ConnectorFilter::All, None).await,
+        Err(ClientError::Protocol)
+    ));
+    assert_no_connection(redirect_target);
+    assert_no_connection(mock.await.unwrap());
 }
