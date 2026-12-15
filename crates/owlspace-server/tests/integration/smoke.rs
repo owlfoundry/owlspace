@@ -34,8 +34,7 @@ use uuid::Uuid;
 
 use common::postgres_empty;
 
-const PRODUCTION_LIMITS_MIGRATION_VERSION: i64 = 20_261_214_000_005;
-const THREE_TIER_MIGRATION_VERSION: i64 = 20_261_214_000_006;
+const AGENT_CONTEXT_BASELINE_VERSION: i64 = 20_261_215_000_006;
 
 fn inline(url: &str) -> SecretSource {
     SecretSource::Inline(SecretValue::new(url.to_owned()))
@@ -127,256 +126,40 @@ async fn appended_migration_preserves_core_history_for_rolling_verification() {
 }
 
 #[tokio::test]
-async fn runtime_config_migration_upgrades_the_four_migration_baseline() {
+async fn core_verify_rejects_a_missing_baseline_module() {
     let Some((_db, url, admin)) = postgres_empty().await else {
         return;
     };
-    let baseline =
-        Migrator::with_migrations(CORE_MIGRATOR.iter().take(4).cloned().collect::<Vec<_>>());
-    baseline.run(&admin).await.unwrap();
-    assert!(matches!(
-        migrations::verify(&admin).await,
-        Err(MigrationError::MissingVersion(20_261_212_000_005))
-    ));
-
-    migrations::apply(&inline(&url)).await.unwrap();
-    assert_baseline(&admin).await;
-    let columns: Vec<String> = sqlx::query_scalar(
-        "SELECT column_name FROM information_schema.columns
-         WHERE table_schema = 'public' AND table_name IN ('agents', 'machines')
-           AND column_name IN ('desired_runtime_config', 'observed_runtime_capabilities', 'observed_runtime_state')
-           AND data_type = 'jsonb' AND is_nullable = 'YES' ORDER BY column_name",
-    )
-    .fetch_all(&admin)
-    .await
-    .unwrap();
-    assert_eq!(
-        columns,
-        [
-            "desired_runtime_config",
-            "observed_runtime_capabilities",
-            "observed_runtime_state"
-        ]
-    );
-}
-
-#[tokio::test]
-async fn cloud_agent_migration_upgrades_the_pre_cloud_history() {
-    const VERSION: i64 = 20_261_213_050_443;
-    let Some((_db, url, admin)) = postgres_empty().await else {
-        return;
-    };
-    let previous = Migrator::with_migrations(
+    let incomplete = Migrator::with_migrations(
         CORE_MIGRATOR
             .iter()
-            .filter(|migration| migration.version < VERSION)
+            .filter(|migration| migration.version != AGENT_CONTEXT_BASELINE_VERSION)
             .cloned()
             .collect::<Vec<_>>(),
     );
-    previous.run(&admin).await.unwrap();
+    incomplete.run(&admin).await.unwrap();
     assert!(matches!(
         migrations::verify(&admin).await,
-        Err(MigrationError::MissingVersion(VERSION))
+        Err(MigrationError::MissingVersion(
+            AGENT_CONTEXT_BASELINE_VERSION
+        ))
     ));
     migrations::apply(&inline(&url)).await.unwrap();
     assert_baseline(&admin).await;
-    let tables: Vec<String> = sqlx::query_scalar(
-        "SELECT table_name FROM information_schema.tables WHERE table_schema = 'public'
-         AND table_name IN ('cloud_service_connections','cloud_agent_bindings','cloud_context_bindings',
-           'cloud_delivery_runs','cloud_webhook_deliveries') ORDER BY table_name",
-    ).fetch_all(&admin).await.unwrap();
-    assert_eq!(
-        tables,
-        [
-            "cloud_agent_bindings",
-            "cloud_context_bindings",
-            "cloud_delivery_runs",
-            "cloud_service_connections",
-            "cloud_webhook_deliveries"
-        ]
-    );
 }
 
 #[tokio::test]
-async fn cloud_turn_submit_fence_upgrades_the_cloud_runtime_history() {
-    const VERSION: i64 = 20_261_213_050_445;
+async fn agent_context_baseline_requires_organization_without_workspace() {
     let Some((_db, url, admin)) = postgres_empty().await else {
         return;
     };
-    let previous = Migrator::with_migrations(
-        CORE_MIGRATOR
-            .iter()
-            .filter(|migration| migration.version < VERSION)
-            .cloned()
-            .collect::<Vec<_>>(),
-    );
-    previous.run(&admin).await.unwrap();
-    assert!(matches!(
-        migrations::verify(&admin).await,
-        Err(MigrationError::MissingVersion(VERSION))
-    ));
     migrations::apply(&inline(&url)).await.unwrap();
-    assert_baseline(&admin).await;
-    let column: (String, String, Option<String>) = sqlx::query_as(
-        "SELECT data_type, is_nullable, column_default FROM information_schema.columns
-         WHERE table_schema='public' AND table_name='cloud_delivery_runs'
-           AND column_name='turn_submit_started_at'",
-    )
-    .fetch_one(&admin)
-    .await
-    .unwrap();
-    assert_eq!(
-        column,
-        ("timestamp with time zone".into(), "YES".into(), None)
-    );
-}
-
-#[tokio::test]
-async fn personal_context_migration_upgrades_the_pre_context_history() {
-    const VERSION: i64 = 20_261_214_000_001;
-    let Some((_db, url, admin)) = postgres_empty().await else {
-        return;
-    };
-    let previous = Migrator::with_migrations(
-        CORE_MIGRATOR
-            .iter()
-            .take_while(|migration| migration.version < VERSION)
-            .cloned()
-            .collect::<Vec<_>>(),
-    );
-    previous.run(&admin).await.unwrap();
-    assert!(matches!(
-        migrations::verify(&admin).await,
-        Err(MigrationError::MissingVersion(VERSION))
-    ));
-    migrations::apply(&inline(&url)).await.unwrap();
-    assert_baseline(&admin).await;
-    let tables: Vec<String> = sqlx::query_scalar("SELECT table_name FROM information_schema.tables
-        WHERE table_schema = 'public' AND table_name IN ('memory_files', 'personal_instructions', 'organization_instructions') ORDER BY table_name")
-        .fetch_all(&admin).await.unwrap();
-    assert_eq!(
-        tables,
-        [
-            "memory_files",
-            "organization_instructions",
-            "personal_instructions"
-        ]
-    );
-}
-
-#[tokio::test]
-async fn cloud_scope_and_connect_code_migration_upgrades_the_prior_history() {
-    const PREVIOUS_VERSION: i64 = 20_261_214_000_003;
-    const VERSION: i64 = 20_261_214_000_004;
-    let Some((_db, url, admin)) = postgres_empty().await else {
-        return;
-    };
-    let previous = Migrator::with_migrations(
-        CORE_MIGRATOR
-            .iter()
-            .take_while(|migration| migration.version <= PREVIOUS_VERSION)
-            .cloned()
-            .collect::<Vec<_>>(),
-    );
-    previous.run(&admin).await.unwrap();
-    let applied: i64 = sqlx::query_scalar("SELECT max(version) FROM _sqlx_migrations")
-        .fetch_one(&admin)
-        .await
-        .unwrap();
-    assert_eq!(applied, PREVIOUS_VERSION);
-    assert!(matches!(
-        migrations::verify(&admin).await,
-        Err(MigrationError::MissingVersion(VERSION))
-    ));
-    migrations::apply(&inline(&url)).await.unwrap();
-    assert_baseline(&admin).await;
-    let added: (String, bool) = sqlx::query_as("SELECT column_default, to_regclass('agent_connect_codes') IS NOT NULL
-        FROM information_schema.columns WHERE table_schema='public' AND table_name='cloud_service_connections'
-        AND column_name='workspace_scope'").fetch_one(&admin).await.unwrap();
-    assert_eq!(added, ("'selected_workspaces'::text".to_string(), true));
-}
-
-#[tokio::test]
-async fn three_tier_migration_keeps_the_latest_personal_context_and_its_files() {
-    const PREVIOUS: i64 = PRODUCTION_LIMITS_MIGRATION_VERSION;
-    const VERSION: i64 = THREE_TIER_MIGRATION_VERSION;
-    let Some((_db, url, admin)) = postgres_empty().await else {
-        return;
-    };
-    let previous = Migrator::with_migrations(
-        CORE_MIGRATOR
-            .iter()
-            .take_while(|migration| migration.version <= PREVIOUS)
-            .cloned()
-            .collect::<Vec<_>>(),
-    );
-    previous.run(&admin).await.unwrap();
-    let applied: i64 = sqlx::query_scalar("SELECT max(version) FROM _sqlx_migrations")
-        .fetch_one(&admin)
-        .await
-        .unwrap();
-    assert_eq!(applied, PREVIOUS);
-    let [org, first, second, account] = std::array::from_fn(|_| uuid::Uuid::new_v4());
-    let mut tx = admin.begin().await.unwrap();
-    sqlx::query("INSERT INTO organizations (id, kind, name, default_workspace_id) VALUES ($1,'team','Org',$2)")
-        .bind(org).bind(first).execute(&mut *tx).await.unwrap();
-    sqlx::query(
-        "INSERT INTO workspaces (organization_id,id,name) VALUES ($1,$2,'First'),($1,$3,'Second')",
-    )
-    .bind(org)
-    .bind(first)
-    .bind(second)
-    .execute(&mut *tx)
-    .await
-    .unwrap();
-    sqlx::query("INSERT INTO accounts (id,display_name) VALUES ($1,'Member')")
+    let account = Uuid::new_v4();
+    sqlx::query("INSERT INTO accounts (id, display_name) VALUES ($1, 'Member')")
         .bind(account)
-        .execute(&mut *tx)
+        .execute(&admin)
         .await
         .unwrap();
-    for (workspace, text, age) in [(first, "old", 2_i32), (second, "new", 1)] {
-        sqlx::query("INSERT INTO workspace_personal_instructions (organization_id,workspace_id,account_id,instructions,updated_at)
-            VALUES ($1,$2,$3,$4,now()-make_interval(days => $5))")
-            .bind(org).bind(workspace).bind(account).bind(text).bind(age).execute(&mut *tx).await.unwrap();
-        sqlx::query("INSERT INTO memory_files (organization_id,workspace_id,id,scope,owner_account_id,path,content,byte_len,updated_at,revision)
-            VALUES ($1,$2,gen_random_uuid(),'personal',$3,'MEMORY.md',$4,3,now()-make_interval(days => $5),CASE WHEN $5 = 2 THEN 7 ELSE 1 END)")
-            .bind(org).bind(workspace).bind(account).bind(text).bind(age).execute(&mut *tx).await.unwrap();
-        let id: uuid::Uuid = sqlx::query_scalar("INSERT INTO skills (organization_id,workspace_id,id,scope,owner_account_id,slug,description,digest,total_bytes,file_count,updated_at)
-            VALUES ($1,$2,gen_random_uuid(),'personal',$3,'notes',$4,repeat('0',64),3,1,now()-make_interval(days => $5)) RETURNING id")
-            .bind(org).bind(workspace).bind(account).bind(text).bind(age).fetch_one(&mut *tx).await.unwrap();
-        sqlx::query("INSERT INTO skill_files (organization_id,workspace_id,skill_id,path,content,byte_len,sha256)
-            VALUES ($1,$2,$3,'SKILL.md',$4,3,repeat('0',64))")
-            .bind(org).bind(workspace).bind(id).bind(text.as_bytes()).execute(&mut *tx).await.unwrap();
-    }
-    tx.commit().await.unwrap();
-    assert!(matches!(
-        migrations::verify(&admin).await,
-        Err(MigrationError::MissingVersion(VERSION))
-    ));
-    migrations::apply(&inline(&url)).await.unwrap();
-    assert_baseline(&admin).await;
-    let instructions: Vec<String> = sqlx::query_scalar(
-        "SELECT instructions FROM personal_instructions WHERE organization_id=$1 AND account_id=$2",
-    )
-    .bind(org)
-    .bind(account)
-    .fetch_all(&admin)
-    .await
-    .unwrap();
-    assert_eq!(instructions, ["new"]);
-    let memory: Vec<(String, Option<uuid::Uuid>, i64)> = sqlx::query_as("SELECT content,workspace_id,revision FROM memory_files WHERE organization_id=$1 AND owner_account_id=$2")
-        .bind(org).bind(account).fetch_all(&admin).await.unwrap();
-    assert_eq!(memory, [("new".into(), None, 8)]);
-    let skills: Vec<(String, Option<uuid::Uuid>, Vec<u8>)> = sqlx::query_as("SELECT description,workspace_id,content FROM skills s JOIN skill_files f
-        ON (f.organization_id,f.skill_id)=(s.organization_id,s.id) WHERE s.organization_id=$1 AND owner_account_id=$2")
-        .bind(org).bind(account).fetch_all(&admin).await.unwrap();
-    assert_eq!(skills, [("new".into(), None, b"new".to_vec())]);
-    let old_table: bool =
-        sqlx::query_scalar("SELECT to_regclass('workspace_personal_instructions') IS NOT NULL")
-            .fetch_one(&admin)
-            .await
-            .unwrap();
-    assert!(!old_table);
     assert_context_requires_organization(&admin, account).await;
 }
 
@@ -562,32 +345,222 @@ async fn history_exists(pool: &PgPool) -> bool {
 }
 
 async fn assert_baseline(pool: &PgPool) {
-    let mut versions: Vec<i64> =
+    let versions: Vec<i64> =
         sqlx::query_scalar("SELECT version FROM _sqlx_migrations WHERE success ORDER BY version")
             .fetch_all(pool)
             .await
             .unwrap();
-    assert_eq!(versions.pop(), Some(THREE_TIER_MIGRATION_VERSION));
     assert_eq!(
         versions,
         [
-            20_261_212_000_001,
-            20_261_212_000_002,
-            20_261_212_000_003,
-            20_261_212_000_004,
-            20_261_212_000_005,
-            20_261_213_050_442,
-            20_261_213_050_443,
-            20_261_213_050_444,
-            20_261_213_050_445,
-            20_261_214_000_001,
-            20_261_214_000_002,
-            20_261_214_000_003,
-            20_261_214_000_004,
-            20_261_214_000_005,
+            20_261_215_000_001,
+            20_261_215_000_002,
+            20_261_215_000_003,
+            20_261_215_000_004,
+            20_261_215_000_005,
+            AGENT_CONTEXT_BASELINE_VERSION,
         ]
     );
     migrations::verify(pool).await.unwrap();
+    assert_baseline_tables(pool).await;
+    assert_baseline_columns(pool).await;
+    assert_baseline_constraints_and_seed(pool).await;
+}
+
+async fn assert_baseline_tables(pool: &PgPool) {
+    let tables: Vec<String> =
+        sqlx::query_scalar("SELECT tablename FROM pg_tables WHERE schemaname = 'public'")
+            .fetch_all(pool)
+            .await
+            .unwrap();
+    for table in [
+        "accounts",
+        "organizations",
+        "organization_members",
+        "workspaces",
+        "principals",
+        "bff_sessions",
+        "personal_access_tokens",
+        "oauth_clients",
+        "oauth_grants",
+        "oauth_grant_workspaces",
+        "oauth_auth_codes",
+        "oauth_tokens",
+        "idempotency_records",
+        "audit_events",
+        "machines",
+        "workspace_machines",
+        "agents",
+        "agent_connect_codes",
+        "machine_project_directories",
+        "ws_connections",
+        "boards",
+        "columns",
+        "cards",
+        "work_claims",
+        "blocking_gates",
+        "channels",
+        "channel_messages",
+        "space_paths",
+        "space_file_versions",
+        "card_artifacts",
+        "attachments",
+        "upload_intents",
+        "workspace_usage",
+        "file_maintenance_cursor",
+        "workspace_event_heads",
+        "workspace_events",
+        "schedules",
+        "schedule_runs",
+        "event_triggers",
+        "trigger_runs",
+        "deliveries",
+        "guard_counters",
+        "notifications",
+        "outbound_webhooks",
+        "cloud_service_connections",
+        "cloud_agent_bindings",
+        "cloud_context_bindings",
+        "cloud_delivery_runs",
+        "cloud_webhook_deliveries",
+        "cloud_skill_mappings",
+        "organization_instructions",
+        "personal_instructions",
+        "memory_files",
+        "skills",
+        "skill_files",
+    ] {
+        assert!(tables.iter().any(|name| name == table), "missing {table}");
+    }
+    assert!(
+        !tables
+            .iter()
+            .any(|name| name == "workspace_personal_instructions")
+    );
+}
+
+async fn assert_baseline_columns(pool: &PgPool) {
+    for (table, column, definition) in [
+        (
+            "machines",
+            "observed_runtime_capabilities",
+            ("jsonb", "YES", None),
+        ),
+        ("agents", "observed_runtime_state", ("jsonb", "YES", None)),
+        ("agents", "desired_runtime_config", ("jsonb", "YES", None)),
+        (
+            "machine_project_directories",
+            "slot",
+            ("smallint", "NO", None),
+        ),
+        (
+            "cloud_service_connections",
+            "workspace_scope",
+            ("text", "NO", Some("'selected_workspaces'::text")),
+        ),
+        (
+            "cloud_context_bindings",
+            "native_skills_mounted",
+            ("boolean", "NO", Some("false")),
+        ),
+        (
+            "cloud_delivery_runs",
+            "a13n_skill_override",
+            ("jsonb", "YES", None),
+        ),
+        (
+            "cloud_delivery_runs",
+            "turn_submit_started_at",
+            ("timestamp with time zone", "YES", None),
+        ),
+        ("memory_files", "workspace_id", ("uuid", "YES", None)),
+        ("skills", "workspace_id", ("uuid", "YES", None)),
+    ] {
+        let (kind, nullable, default): (String, String, Option<String>) = sqlx::query_as(
+            "SELECT data_type, is_nullable, column_default FROM information_schema.columns
+              WHERE table_schema = 'public' AND table_name = $1 AND column_name = $2",
+        )
+        .bind(table)
+        .bind(column)
+        .fetch_one(pool)
+        .await
+        .unwrap_or_else(|err| panic!("missing {table}.{column}: {err}"));
+        assert_eq!(
+            (kind.as_str(), nullable.as_str(), default.as_deref()),
+            definition,
+            "{table}.{column}"
+        );
+    }
+}
+
+async fn assert_baseline_constraints_and_seed(pool: &PgPool) {
+    let constraints: std::collections::HashMap<String, String> = sqlx::query_as(
+        "SELECT conname::text, pg_get_constraintdef(oid) FROM pg_constraint
+          WHERE connamespace = 'public'::regnamespace AND convalidated",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap()
+    .into_iter()
+    .collect();
+    for table in [
+        "workspaces",
+        "workspace_machines",
+        "agents",
+        "boards",
+        "columns",
+    ] {
+        assert_eq!(
+            constraints
+                .get(&format!("{table}_instructions_check"))
+                .map(String::as_str),
+            Some("CHECK ((char_length(instructions) <= 32000))"),
+        );
+    }
+    for (name, definition) in [
+        (
+            "machine_project_directories_slot_check",
+            "CHECK ((slot >= 1))",
+        ),
+        (
+            "cloud_context_bindings_pkey",
+            "PRIMARY KEY (organization_id, workspace_id, id)",
+        ),
+        ("memory_files_pkey", "PRIMARY KEY (organization_id, id)"),
+        ("skills_pkey", "PRIMARY KEY (organization_id, id)"),
+        (
+            "skill_files_pkey",
+            "PRIMARY KEY (organization_id, skill_id, path)",
+        ),
+        (
+            "skill_files_organization_id_skill_id_fkey",
+            "FOREIGN KEY (organization_id, skill_id) REFERENCES skills(organization_id, id) ON DELETE CASCADE",
+        ),
+    ] {
+        assert_eq!(
+            constraints.get(name).map(String::as_str),
+            Some(definition),
+            "{name}"
+        );
+    }
+    for name in [
+        "organizations_default_workspace_fk",
+        "workspaces_default_project_fk",
+        "workspace_machines_default_agent_fk",
+        "principals_agent_fk",
+        "cards_execution_assignee_fk",
+        "space_paths_current_version_fk",
+        "memory_files_namespace_check",
+        "skills_namespace_check",
+    ] {
+        assert!(constraints.contains_key(name), "missing {name}");
+    }
+    let cursor: Vec<(Uuid, Uuid)> =
+        sqlx::query_as("SELECT organization_id, workspace_id FROM file_maintenance_cursor")
+            .fetch_all(pool)
+            .await
+            .unwrap();
+    assert_eq!(cursor, [(Uuid::nil(), Uuid::nil())]);
 }
 
 fn baseline_version() -> i64 {
@@ -759,65 +732,4 @@ async fn json_body(response: axum::response::Response) -> Value {
     assert_eq!(response.status(), StatusCode::OK);
     let body = to_bytes(response.into_body(), 8_192).await.unwrap();
     serde_json::from_slice(&body).unwrap()
-}
-
-#[tokio::test]
-async fn core_identity_baseline_includes_remote_mcp_oauth_tables() {
-    let Some((_db, url, pool)) = postgres_empty().await else {
-        return;
-    };
-    let before: Option<String> = sqlx::query_scalar("SELECT to_regclass('oauth_grants')::text")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert_eq!(before, None);
-    migrations::apply(&inline(&url)).await.unwrap();
-    assert_baseline(&pool).await;
-    for table in [
-        "oauth_clients",
-        "oauth_grants",
-        "oauth_grant_workspaces",
-        "oauth_auth_codes",
-        "oauth_tokens",
-    ] {
-        let present: bool = sqlx::query_scalar("SELECT to_regclass($1) IS NOT NULL")
-            .bind(table)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-        assert!(present, "missing {table}");
-    }
-}
-
-#[tokio::test]
-async fn production_limits_upgrade_existing_history() {
-    let Some((_db, url, admin)) = postgres_empty().await else {
-        return;
-    };
-    let previous = Migrator::with_migrations(
-        CORE_MIGRATOR
-            .iter()
-            .take_while(|m| m.version < PRODUCTION_LIMITS_MIGRATION_VERSION)
-            .cloned()
-            .collect::<Vec<_>>(),
-    );
-    previous.run(&admin).await.unwrap();
-    assert!(matches!(
-        migrations::verify(&admin).await,
-        Err(MigrationError::MissingVersion(
-            PRODUCTION_LIMITS_MIGRATION_VERSION
-        ))
-    ));
-    migrations::apply(&inline(&url)).await.unwrap();
-    assert_baseline(&admin).await;
-    let widened: i64 = sqlx::query_scalar("SELECT count(*) FROM pg_constraint WHERE conname IN
-        ('workspaces_instructions_check','workspace_machines_instructions_check','agents_instructions_check','boards_instructions_check','columns_instructions_check')
-        AND pg_get_constraintdef(oid) LIKE '%32000%'").fetch_one(&admin).await.unwrap();
-    assert_eq!(widened, 5);
-    let cursor: (Uuid, Uuid) =
-        sqlx::query_as("SELECT organization_id, workspace_id FROM file_maintenance_cursor")
-            .fetch_one(&admin)
-            .await
-            .unwrap();
-    assert_eq!(cursor, (Uuid::nil(), Uuid::nil()));
 }

@@ -1,6 +1,15 @@
 # 08. Storage and migrations
 
-Install the four baseline migrations from `crates/owlspace-server/migrations/` into empty PostgreSQL 17: identity and authority; fleet and dispatch; Kanban and discussion; files, automation, and notifications. Use SQLx's default 14-digit UTC format `YYYYMMDDHHMMSS_<snake_case>.sql` for forward-only migrations. Every newly merged migration must have a timestamp strictly greater than the highest previously merged version so rolling verification can recognize a newer suffix. After the first supported persistent deployment, preserve all applied files and append new migrations.
+Install the six baseline migrations from `crates/owlspace-server/migrations/` into an empty PostgreSQL 17 database in the following order:
+
+1. **Identity and authority:** accounts, credentials, sessions, OAuth, Organizations, Workspaces, members, principals, groups, audit, and idempotency.
+2. **Fleet and dispatch:** Machines and Workspace attachments, Agents and their credentials, enrollments, connect codes, WebSocket connections, and project directories and bindings.
+3. **Kanban and discussion:** Boards, Columns, Cards and their workflow relations, saved views, Channels, and messages.
+4. **Files, automation, and notifications:** Space Files and Card artifacts, usage and maintenance, replay events, schedules, triggers, deliveries and Guard counters, notifications, Push, and webhooks.
+5. **Cloud managed Agents:** provider connections, Agent and context bindings, delivery runs, webhook receipts, and Skill mappings.
+6. **Agent context:** Organization and Personal Instructions, three-scope Memory files, Skill packages, and Skill files.
+
+An `ALTER TABLE ... ADD CONSTRAINT` closes a foreign-key cycle after both relations exist. The baseline replaces pre-0.1 development migration histories; those databases are not an in-place upgrade source for this baseline. Use SQLx's 14-digit UTC format `YYYYMMDDHHMMSS_<snake_case>.sql` for forward-only migrations. Every new version must exceed the highest merged version so rolling verification can recognize a newer suffix. Preserve the applied baseline and append new migrations for supported persistent deployments.
 
 Export `owlspace-server`'s SQLx `Migrator` and advisory lock key so downstream wrappers can run Core migrations on a direct PostgreSQL connection before applying isolated extension migrations under a distinct schema, migration table, and lock key. Separate migration execution (`--migration-mode apply` or `--migrate-only` on a direct connection) from pooled runtime startup (`--migration-mode verify`). Test empty installs and upgrades from deployed histories.
 
@@ -48,7 +57,7 @@ The Organization write fence serializes Organization and Personal Memory mutatio
 
 The namespace write fence serializes creation, quota and revision checks, replacement, and deletion. Replacement commits the incremented revision and complete file set together. Deletion cascades to package files. Audit events `skill.create`, `skill.update`, and `skill.delete` share the mutation transaction. Read authorization and data use a single read-only snapshot without row locks. The effective delivery catalog resolves authorized slugs before applying its item limit.
 
-Migration `20261214000006_three_tier_org_and_personal_context.sql` consolidates preexisting Workspace Personal Instructions, Memory, and Skills into the Organization-wide Personal namespace. When several Workspaces supplied the same instruction record, path, or slug, retain the most recently updated record and its package files; stable source identifiers break timestamp ties. A merged Memory path advances past every prior revision to invalidate stale writes. Migration retains unique records even if their combined namespace exceeds a quota; an over-quota namespace may remove records or replace existing content without expanding past the applicable limit. This contract migration removes the old table and file keys. Retire all older Core replicas before applying it, then start the new Core build. Upgrade local CLI and daemon installations before publishing Organization Skills: older clients cannot decode the new Skill scope.
+Use CLI and daemon versions that support the Organization scope when publishing Organization Skills; older clients cannot decode that scope.
 
 ### Cloud skill mappings
 

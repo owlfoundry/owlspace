@@ -1,46 +1,12 @@
 -- OwlSpace Core: kanban and discussion (PostgreSQL 17).
 
-CREATE TABLE workspace_event_heads (
-    organization_id uuid NOT NULL,
-    workspace_id uuid NOT NULL,
-    last_seq bigint NOT NULL DEFAULT 0 CHECK (last_seq >= 0),
-    pruned_before_seq bigint NOT NULL DEFAULT 0 CHECK (pruned_before_seq >= 0 AND pruned_before_seq <= last_seq),
-    PRIMARY KEY (organization_id, workspace_id),
-    FOREIGN KEY (organization_id, workspace_id) REFERENCES workspaces (organization_id, id) ON DELETE CASCADE
-);
-
-CREATE TABLE workspace_events (
-    organization_id uuid NOT NULL,
-    workspace_id uuid NOT NULL,
-    seq bigint NOT NULL CHECK (seq > 0),
-    event_id uuid NOT NULL,
-    event_type text NOT NULL CHECK (event_type <> ''),
-    resource_kind text NOT NULL CHECK (resource_kind <> ''),
-    resource_id uuid NOT NULL,
-    resource_revision bigint,
-    actor_kind text NOT NULL CHECK (actor_kind <> ''),
-    actor_id uuid,
-    -- Historical correlation survives independent audit retention.
-    audit_event_id uuid,
-    correlation_id uuid,
-    causation_id uuid,
-    payload jsonb NOT NULL,
-    occurred_at timestamptz NOT NULL DEFAULT clock_timestamp(),
-    expires_at timestamptz NOT NULL CHECK (expires_at > occurred_at),
-    PRIMARY KEY (organization_id, workspace_id, seq),
-    UNIQUE (event_id),
-    FOREIGN KEY (organization_id, workspace_id) REFERENCES workspaces (organization_id, id) ON DELETE CASCADE,
-    UNIQUE (organization_id, workspace_id, event_id)
-);
-CREATE INDEX workspace_events_expiry_idx ON workspace_events (organization_id, workspace_id, seq);
-
 CREATE TABLE boards (
     organization_id uuid NOT NULL,
     workspace_id uuid NOT NULL,
     id uuid NOT NULL,
     project_id uuid,
     name text NOT NULL CHECK (char_length(btrim(name)) BETWEEN 1 AND 128),
-    instructions text NOT NULL DEFAULT '' CHECK (char_length(instructions) <= 16000),
+    instructions text NOT NULL DEFAULT '' CHECK (char_length(instructions) <= 32000),
     assigned_agent_attention text NOT NULL DEFAULT 'only_mention' CHECK (assigned_agent_attention IN ('only_mention', 'all')),
     loop_guard_warning_override integer CHECK (loop_guard_warning_override >= 0),
     loop_guard_hard_stop_override integer CHECK (loop_guard_hard_stop_override >= 0),
@@ -60,7 +26,7 @@ CREATE TABLE columns (
     board_id uuid NOT NULL,
     id uuid NOT NULL,
     name text NOT NULL CHECK (char_length(btrim(name)) BETWEEN 1 AND 128),
-    instructions text NOT NULL DEFAULT '' CHECK (char_length(instructions) <= 16000),
+    instructions text NOT NULL DEFAULT '' CHECK (char_length(instructions) <= 32000),
     category text NOT NULL CHECK (category IN ('backlog', 'ready', 'active', 'review', 'blocked', 'done', 'cancelled')),
     position bigint NOT NULL,
     is_default_for_category boolean NOT NULL DEFAULT false,
