@@ -19,6 +19,7 @@
   min-inline-size: 0;
 }
 .sidebar {
+  container: desktop-sidebar / inline-size;
   position: sticky;
   inset-block-start: 0;
   block-size: 100dvh;
@@ -197,19 +198,12 @@ a.nav-label:hover {
   gap: 7px;
   border-block-start: 1px solid var(--owl-border);
 }
-.theme-row,
 .profile-row,
 .profile-link {
   display: flex;
   align-items: center;
   gap: 6px;
   min-inline-size: 0;
-}
-.theme-row {
-  justify-content: space-between;
-  padding-inline: 4px;
-  color: var(--owl-muted);
-  font-size: 11px;
 }
 .profile-link {
   flex: 1;
@@ -291,22 +285,6 @@ a.nav-label:hover {
   .shell--collapsed .sidebar-brand .workspace-switchers {
     inline-size: 100%;
   }
-  .shell--collapsed
-    .sidebar
-    :is(
-      .workspace-switcher .picker-trigger-value,
-      .workspace-switcher .picker-chevron,
-      .organization-switcher,
-      .search-trigger span,
-      .search-trigger kbd,
-      .nav-label,
-      .nav-add,
-      .nav-link > span:not(.nav-avatar, .nav-cue-dot),
-      .theme-row,
-      .profile-link > span:last-child
-    ) {
-    display: none;
-  }
   .shell--collapsed .sidebar .nav-section-heading {
     display: none;
   }
@@ -343,21 +321,6 @@ a.nav-label:hover {
   .sidebar-brand .workspace-switchers {
     inline-size: 100%;
   }
-  .sidebar
-    :is(
-      .workspace-switcher .picker-trigger-value,
-      .workspace-switcher .picker-chevron,
-      .organization-switcher,
-      .search-trigger span,
-      .search-trigger kbd,
-      .nav-label,
-      .nav-add,
-      .nav-link > span:not(.nav-avatar, .nav-cue-dot),
-      .theme-row,
-      .profile-link > span:last-child
-    ) {
-    display: none;
-  }
   .sidebar .nav-section-heading {
     display: none;
   }
@@ -380,6 +343,21 @@ a.nav-label:hover {
     position: absolute;
     inset-inline-end: calc(50% - 13px);
     inset-block-start: 3px;
+  }
+}
+@container desktop-sidebar (width < 70px) {
+  :is(
+    .workspace-switcher .picker-trigger-value,
+    .workspace-switcher .picker-chevron,
+    .organization-switcher,
+    .search-trigger span,
+    .search-trigger kbd,
+    .nav-label,
+    .nav-add,
+    .nav-link > span:not(.nav-avatar, .nav-cue-dot),
+    .profile-link > span:last-child
+  ) {
+    display: none;
   }
 }
 @media (width < 1024px) {

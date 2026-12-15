@@ -397,13 +397,6 @@ label.scope-choice {
   white-space: normal;
   overflow-wrap: anywhere;
 }
-.fleet-machine {
-  min-inline-size: 0;
-}
-.fleet-machine-header {
-  padding: 16px;
-  border-block-end: 1px solid var(--owl-border);
-}
 .machine-name {
   flex-wrap: nowrap;
 }
@@ -416,9 +409,6 @@ label.scope-choice {
   border-radius: 8px;
   background: var(--owl-sidebar);
   color: var(--owl-muted);
-}
-.fleet-machine-body {
-  padding: 16px;
 }
 .machine-observation {
   padding: 12px;
@@ -434,7 +424,6 @@ label.scope-choice {
   font-size: 12px;
   color: var(--owl-muted);
 }
-.fleet-machine h3,
 .project-picker h3,
 .group-controls h3 {
   font-size: 14px;
@@ -450,9 +439,6 @@ label.scope-choice {
 .runtime-list code {
   color: var(--owl-muted);
   font-size: 12px;
-}
-.agent-list {
-  gap: 0;
 }
 .fleet-agent {
   border-block-start: 1px solid var(--owl-border);
@@ -515,9 +501,7 @@ label.scope-choice {
   gap: 8px;
 }
 @media (max-width: 480px) {
-  .operation-card,
-  .fleet-machine-header,
-  .fleet-machine-body {
+  .operation-card {
     padding: 12px;
   }
   .operation-section-head {
@@ -605,10 +589,6 @@ label.scope-choice {
 }
 .product-settings[open] summary {
   margin-block-end: 9px;
-}
-.product-checklist {
-  display: grid;
-  gap: 6px;
 }
 .product-check {
   display: flex;
@@ -719,7 +699,7 @@ label.scope-choice {
   flex: 1 1 145px;
   max-inline-size: min(100%, 260px);
 }
-:is(.board-toolbar, .inbox-preferences) [aria-expanded="true"] > .ui-icon {
+.board-toolbar [aria-expanded="true"] > .ui-icon {
   rotate: 180deg;
 }
 .board-columns {
@@ -961,14 +941,12 @@ label.scope-choice {
   gap: 6px;
   margin-block-start: 6px;
 }
-.inbox-group footer .button,
-.inbox-preferences > .button {
+.inbox-group footer .button {
   border-color: var(--owl-border);
   color: var(--owl-muted);
 }
 .inspector-actions .button:hover,
-.inbox-group footer .button:hover,
-.inbox-preferences > .button:hover {
+.inbox-group footer .button:hover {
   color: var(--owl-ink);
 }
 .inspector-section {
@@ -1120,23 +1098,6 @@ label.scope-choice {
 .inbox-toolbar {
   margin-block: 0 12px;
 }
-.inbox-preferences {
-  margin-block: 6px 10px;
-}
-.inbox-preferences .settings-card {
-  margin-block-start: 8px;
-}
-.inbox-bulk {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 5px;
-  margin-block: 8px;
-}
-.inbox-bulk span {
-  font-size: 12px;
-  color: var(--owl-subtle);
-}
 .inbox-groups {
   display: grid;
   gap: 12px;
@@ -1184,8 +1145,7 @@ label.scope-choice {
   gap: 4px;
   padding-inline-start: 20px;
 }
-.inbox-group .button,
-.inbox-bulk .button {
+.inbox-group .button {
   min-block-size: 30px;
   font-size: 12px;
 }
@@ -1502,22 +1462,6 @@ label.scope-choice {
   display: grid;
   gap: 16px;
   min-inline-size: 0;
-}
-.discussion-header > .row {
-  align-items: flex-start;
-}
-.discussion-header .collab-name > p {
-  margin-block-start: 5px;
-  color: var(--owl-muted);
-}
-.discussion-header h1,
-.discussion-header p {
-  margin: 0;
-}
-.discussion-header h1 {
-  font-size: clamp(22px, 3vw, 30px);
-  letter-spacing: -0.035em;
-  overflow-wrap: anywhere;
 }
 .channel-settings-fields > .button {
   justify-self: end;
@@ -2219,7 +2163,7 @@ dialog[data-dialog-kind="compact"] {
   overflow-x: auto;
   scrollbar-width: thin;
 }
-.inbox-toolbar .segmented-control {
+.inbox-toolbar .segmented {
   flex-wrap: nowrap;
   white-space: nowrap;
 }

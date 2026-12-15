@@ -15,26 +15,47 @@ export function connectorScope(value: string | null): ConnectorScope {
 export function connectorActions(
   connector: Schema<"ConnectorSummary">,
   writable: boolean,
+  projectConfigured: boolean | undefined,
 ) {
-  const oauth =
-    connector.auth_kind === "oauth2" || connector.driver_kind === "composio";
+  const composio = connector.driver_kind === "composio";
+  const oauth = connector.auth_kind === "oauth2" || composio;
   const needsAuth = connector.status === "needs_auth";
-  const connect =
-    writable &&
-    oauth &&
-    connector.enabled &&
-    needsAuth &&
-    !connector.oauth_connected;
+  const pending =
+    composio && connector.has_secret && !connector.oauth_connected;
+  const providerAvailable = !composio || projectConfigured === true;
   return {
-    connect,
-    check: connect && connector.driver_kind === "composio",
+    connect:
+      writable &&
+      oauth &&
+      connector.enabled &&
+      needsAuth &&
+      !connector.oauth_connected &&
+      providerAvailable,
+    check:
+      writable &&
+      pending &&
+      connector.enabled &&
+      needsAuth &&
+      providerAvailable,
     disconnect:
       writable &&
       oauth &&
-      (connector.oauth_connected ||
-        (connector.driver_kind === "composio" && needsAuth)),
-    refresh: writable && connector.enabled && !needsAuth,
-  };
+      providerAvailable &&
+      (connector.oauth_connected || pending),
+    refresh: writable && connector.enabled && !needsAuth && providerAvailable,
+    status:
+      !composio || !connector.enabled || connector.status === "error"
+        ? undefined
+        : projectConfigured === false
+          ? "missingKey"
+          : projectConfigured === undefined
+            ? undefined
+            : connector.oauth_connected
+              ? "connected"
+              : pending
+                ? "pending"
+                : "notConnected",
+  } as const;
 }
 
 export function authorizeUrl(value: string) {
@@ -50,6 +71,14 @@ export function authorizeUrl(value: string) {
     // The callback link must be an absolute HTTP(S) URL.
   }
   throw new ValidationError("connectors.invalidAuthUrl");
+}
+
+export const connectorSlugPattern = "[a-z0-9]+(?:-[a-z0-9]+)*";
+
+const validSlug = new RegExp(`^${connectorSlugPattern}$`);
+
+export function validConnectorSlug(slug: string) {
+  return slug.length <= 64 && validSlug.test(slug);
 }
 
 export function connectorSlug(name: string) {

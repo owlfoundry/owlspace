@@ -20,7 +20,10 @@ import { sessionProof } from "../../api/session";
 import { ContextError, type ContextProof } from "../../api/agent-context";
 
 export type Lock = ReturnType<typeof useWorkbenchLock>;
-export function useWorkbenchLock(account: string) {
+export function useWorkbenchLock(
+  account: string,
+  scope: import("../../api/runtime-authority").AuthorityScope,
+) {
   const lock = useRef(false);
   const [pending, setPending] = useState(false);
   const [editing, setEditing] = useState(false);
@@ -43,7 +46,7 @@ export function useWorkbenchLock(account: string) {
       lock.current = true;
       setPending(true);
       try {
-        await job(sessionProof(account));
+        await job(sessionProof(account, scope));
       } finally {
         lock.current = false;
         setPending(false);

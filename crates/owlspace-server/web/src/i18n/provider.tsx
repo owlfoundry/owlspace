@@ -56,6 +56,22 @@ export function LocaleProvider({ children }: { children: ReactNode }) {
   const locale = preference === "system" ? systemLocale : preference;
   useLayoutEffect(() => configureDocument(locale), [locale]);
   useEffect(() => {
+    if (!import.meta.env.PROD || !("serviceWorker" in navigator)) return;
+    let canceled = false;
+    void navigator.serviceWorker.ready
+      .then(({ active }) => {
+        if (!canceled)
+          active?.postMessage({
+            type: "owlspace:notification-locale",
+            locale: preference,
+          });
+      })
+      .catch(() => {});
+    return () => {
+      canceled = true;
+    };
+  }, [preference]);
+  useEffect(() => {
     const onLanguage = () =>
       setSystemLocale(resolveLocale(navigator.languages));
     window.addEventListener("languagechange", onLanguage);

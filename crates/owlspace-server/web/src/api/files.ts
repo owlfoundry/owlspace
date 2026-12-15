@@ -20,7 +20,7 @@ export async function publishFile(
   file: File,
   operation_id: string,
 ) {
-  const proof = sessionProof(account);
+  const proof = sessionProof(account, scope);
   const sha256 = await checksum(file);
   proof();
   const intent = required(

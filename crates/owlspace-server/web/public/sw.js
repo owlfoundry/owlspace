@@ -2,6 +2,58 @@ self.addEventListener("activate", (event) => {
   event.waitUntil(self.clients.claim());
 });
 
+function notificationLocale(locale) {
+  return new Promise((resolve, reject) => {
+    const open = self.indexedDB.open("owlspace-preferences", 1);
+    open.onupgradeneeded = () =>
+      open.result.createObjectStore("notification-locale");
+    open.onerror = () => reject(open.error);
+    open.onsuccess = () => {
+      const db = open.result;
+      const transaction = db.transaction(
+        "notification-locale",
+        locale ? "readwrite" : "readonly",
+      );
+      const store = transaction.objectStore("notification-locale");
+      const scope = self.registration.scope;
+      const request =
+        locale === "system"
+          ? store.delete(scope)
+          : locale
+            ? store.put(locale, scope)
+            : store.get(scope);
+      transaction.oncomplete = () => {
+        db.close();
+        resolve(request.result);
+      };
+      transaction.onabort = () => {
+        db.close();
+        reject(transaction.error);
+      };
+    };
+  });
+}
+
+self.addEventListener("message", (event) => {
+  const locale = event.data?.locale;
+  if (
+    event.data?.type === "owlspace:notification-locale" &&
+    (locale === "en" || locale === "zh" || locale === "system") &&
+    event.source?.url?.startsWith(self.registration.scope)
+  ) {
+    event.waitUntil(notificationLocale(locale).catch(() => {}));
+  }
+});
+
+function systemLocale() {
+  const languages = self.navigator.languages ?? [self.navigator.language];
+  for (const language of languages) {
+    if (/^en(?:-|$)/i.test(language)) return "en";
+    if (/^zh(?:$|-(?:hans|cn|sg)(?:-|$))/i.test(language)) return "zh";
+  }
+  return "en";
+}
+
 async function confirmedRefresh() {
   const windows = await self.clients.matchAll({ type: "window" });
   const focused = windows.find(
@@ -38,8 +90,13 @@ self.addEventListener("push", (event) => {
         (await confirmedRefresh().catch(() => false))
       )
         return;
+      const locale =
+        (await notificationLocale().catch(() => null)) ?? systemLocale();
       await self.registration.showNotification("OwlSpace", {
-        body: "You have a new update. Open your inbox to see it.",
+        body:
+          locale === "zh"
+            ? "你有一条新动态。打开收件箱查看。"
+            : "You have a new update. Open your inbox to see it.",
         tag,
       });
     })(),

@@ -42,6 +42,25 @@ export const en = {
   "connectors.expires": "Token expires",
   "connectors.configured": "Configured",
   "connectors.notConfigured": "Not configured",
+  "connectors.composioStatus.missingKey": "Composio key required",
+  "connectors.composioStatus.connected": "Connected",
+  "connectors.composioStatus.pending": "Awaiting verification",
+  "connectors.composioStatus.notConnected": "Not connected",
+  "connectors.missingKeyHint":
+    "Ask an Organization Admin to configure a Composio key in Organization Connectors.",
+  "connectors.slugRule":
+    "Use 1–64 lowercase ASCII letters or digits, with single hyphens between segments (for example, my-connector).",
+  "connectors.slugTaken":
+    "This slug is already used in this scope. Choose another.",
+  "connectors.revisionConflict":
+    "Someone changed this configuration. Load the latest version before submitting again.",
+  "connectors.reloadRevision": "Load latest configuration",
+  "connectors.acceptRevision": "Use this revision",
+  "connectors.reloadDraft":
+    "Using this version replaces your draft and clears any credentials you entered. Reapply the changes you still want to make.",
+  "connectors.latestConnector": "Latest: {name} ({slug}).",
+  "connectors.toolkitChanged":
+    "Composio settings changed or could not be verified. Check the settings before choosing a toolkit.",
   "connectors.updateKey": "Update key",
   "connectors.configureKey": "Configure Composio key",
   "connectors.removeKey": "Remove key",
@@ -249,7 +268,6 @@ export const en = {
   "settings.members": "Members & invites",
   "settings.agents": "Agents",
   "settings.runtime": "Runtime",
-  "runtime.myMachines": "My machines",
   "runtime.otherMachines": "Other machines",
   "runtime.chooseMachineLabel": "Choose machine",
   "runtime.machineProvider": "Cloud provider",
@@ -334,7 +352,6 @@ export const en = {
   "runtime.unbound": "Unbound",
   "runtime.addAgent": "Add Agent",
   "runtime.chooseConnection": "Choose the machine that will run this Agent.",
-  "runtime.noConnection": "Set up a machine before registering an Agent.",
   "runtime.dispatchGroups": "Dispatch groups",
   "runtime.noAgentsHelp":
     "Register an Agent on a machine attached to this workspace.",
@@ -370,6 +387,12 @@ export const en = {
   "common.cancel": "Cancel",
   "common.close": "Close dialog",
   "common.refreshing": "Refreshing…",
+  "recovery.title": "OwlSpace could not load this page",
+  "recovery.detail":
+    "Reload to get the current version of OwlSpace. Unsaved changes may be lost.",
+  "recovery.preload":
+    "Part of OwlSpace could not load. Save any changes before reloading.",
+  "recovery.reload": "Reload OwlSpace",
   "common.loading": "Loading…",
   "common.retry": "Retry",
   "provider.local": "Local machine",
@@ -602,7 +625,6 @@ export const en = {
   "cloud.loadingAgents": "Loading cloud agents",
   "cloud.noAgents": "No cloud agents.",
   "cloud.revoked": "Credential revoked",
-  "cloud.connectRuntime": "Connect a runtime",
   "cloud.edit": "Edit machine",
   "cloud.detach": "Detach",
   "cloud.disconnect": "Disconnect",
@@ -612,7 +634,6 @@ export const en = {
   "common.add": "+ Add",
   "common.remove": "Remove",
   "common.details": "Details",
-  "common.hideDetails": "Hide details",
   "common.yes": "Enabled",
   "common.no": "Disabled",
   "common.readOnly": "Read only",
@@ -1070,7 +1091,6 @@ export const en = {
   "cardInspector.readyBecomesAvailableWhenPrerequisitesAreComplete":
     "Ready becomes available when prerequisites are complete.",
   "cardInspector.resolutionNote": "Resolution note",
-  "cardInspector.resolveGate": "Resolve decision",
   "cardInspector.currentAgentUnknown": "Current Agent · Unknown",
   "cardInspector.noPrerequisites": "No prerequisites.",
   "cardInspector.title": "title",
@@ -1339,7 +1359,6 @@ export const en = {
   "discussions.public": "Public",
   "discussions.chooseAConversation": "Choose a conversation",
   "discussions.chooseAChannel": "Choose a Channel",
-  "fleet.machineEnrollmentToken": "Machine enrollment token",
   "fleet.localMachine": "Local Machine",
   "fleet.managedService": "Managed service",
   "fleet.presenceUnknown": "Presence unknown",

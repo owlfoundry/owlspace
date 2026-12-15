@@ -3,11 +3,7 @@ import { ApiError, type Schema } from "./session";
 
 export const workspaceApi =
   "/api/browser/organizations/{org}/workspaces/{workspace}";
-export type Scope = { org: string; workspace: string };
-export const workspaceKey = (
-  scope: Scope,
-  ...parts: (string | number | boolean | null)[]
-) => ["workspace", scope.org, scope.workspace, ...parts] as const;
+export { workspaceKey, type Scope } from "./workspace-cache";
 export const cardApi = `${workspaceApi}/cards/{card}` as const;
 export const boardApi = `${workspaceApi}/boards/{board}` as const;
 export const inboxApi = `${workspaceApi}/inbox` as const;

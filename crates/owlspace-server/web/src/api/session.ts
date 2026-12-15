@@ -1,5 +1,5 @@
 import { ValidationError } from "../i18n/validation-error.ts";
-import { QueryClient, useQuery } from "@tanstack/react-query";
+import { QueryCache, QueryClient, useQuery } from "@tanstack/react-query";
 import type { Middleware } from "openapi-fetch";
 import { useSyncExternalStore } from "react";
 
@@ -8,7 +8,9 @@ import type { components } from "../generated/browser-api";
 import { createBrowserClient } from "./client";
 import {
   clearRuntimeAuthorityCache,
-  runtimeAuthorityFingerprint,
+  createAuthorityEpochs,
+  requestAuthorityScope,
+  type AuthorityScope,
 } from "./runtime-authority";
 
 export type Schema<T extends keyof components["schemas"]> =
@@ -22,11 +24,18 @@ const raw = createBrowserClient();
 export const api = createBrowserClient();
 export const queryClient = new QueryClient({
   defaultOptions: { queries: { retry: false, staleTime: 15_000 } },
+  queryCache: new QueryCache({
+    onError(error, query) {
+      if (query.meta?.clearOnAccessLoss && isReadDenied(error))
+        query.setState({ data: undefined, dataUpdatedAt: 0 });
+    },
+  }),
 });
 
-let epoch = 0;
+const epochs = createAuthorityEpochs();
+export const identityEpoch = epochs.identityEpoch;
+export const authorityGeneration = epochs.authorityGeneration;
 let active: Schema<"SessionContext"> | null = null;
-let authorityFingerprint: string | undefined;
 let pending:
   | { task: Promise<Schema<"SessionContext"> | null>; abort: AbortController }
   | undefined;
@@ -35,8 +44,10 @@ const subscribe = (notify: () => void) => {
   subscribers.add(notify);
   return () => subscribers.delete(notify);
 };
-const snapshot = () => epoch;
-export const useSessionEpoch = () => useSyncExternalStore(subscribe, snapshot);
+export const useIdentityEpoch = () =>
+  useSyncExternalStore(subscribe, identityEpoch);
+export const useScopeGeneration = (scope: AuthorityScope) =>
+  useSyncExternalStore(subscribe, () => epochs.scopeGeneration(scope));
 
 const channel =
   typeof BroadcastChannel === "undefined"
@@ -50,31 +61,40 @@ export function onIdentityCleared(cleanup: () => void) {
   };
 }
 
-const requests = new WeakMap<Request, number>();
+const requests = new WeakMap<Request, () => void>();
+
+function authorityFence(scopes: AuthorityScope[]) {
+  const start = identityEpoch();
+  const generations = scopes.map(epochs.scopeGeneration);
+  return () => {
+    if (
+      start !== identityEpoch() ||
+      scopes.some(
+        (scope, index) => epochs.scopeGeneration(scope) !== generations[index],
+      )
+    )
+      throw stale();
+  };
+}
 const mutations = new Set(["POST", "PUT", "PATCH", "DELETE"]);
 const stale = () => new DOMException("The session changed", "AbortError");
 
 // A browser permission operation can outlive the account that initiated it.
-export function sessionProof(account: string) {
-  const start = epoch;
+export function sessionProof(account: string, ...scopes: AuthorityScope[]) {
+  const check = authorityFence(scopes);
   const token = active?.csrf_token;
   return () => {
-    if (
-      !token ||
-      start !== epoch ||
-      active?.account_id !== account ||
-      active.csrf_token !== token
-    )
+    check();
+    if (!token || active?.account_id !== account || active.csrf_token !== token)
       throw stale();
     return { "x-owlspace-csrf": token };
   };
 }
 
 export function clearIdentity(broadcast = true) {
-  epoch++;
+  epochs.clearIdentity();
   identityCleanups.forEach((cleanup) => cleanup());
   active = null;
-  authorityFingerprint = undefined;
   pending?.abort.abort();
   pending = undefined;
   void queryClient.cancelQueries();
@@ -83,11 +103,16 @@ export function clearIdentity(broadcast = true) {
   if (broadcast) channel?.postMessage("session-changed");
   subscribers.forEach((notify) => notify());
 }
+function revalidateAfterIdentityHint() {
+  // The cookie may have changed while the old session read was in flight.
+  clearIdentity(false);
+  void revalidateSession().catch(() => {});
+}
 channel?.addEventListener("message", (event: MessageEvent<unknown>) => {
-  if (event.data === "session-changed") clearIdentity(false);
+  if (event.data === "session-changed") revalidateAfterIdentityHint();
 });
 window.addEventListener("pageshow", (event) => {
-  if (event.persisted) clearIdentity(false);
+  if (event.persisted) revalidateAfterIdentityHint();
 });
 
 export class ApiError extends Error {
@@ -107,6 +132,11 @@ export class ApiError extends Error {
   }
 }
 
+export const isReadDenied = (
+  error: unknown,
+): error is ApiError & { status: 403 | 404 } =>
+  error instanceof ApiError && (error.status === 403 || error.status === 404);
+
 export function ensureOk(response: Response) {
   if (!response.ok) throw new ApiError(response.status);
 }
@@ -120,37 +150,35 @@ export function required<T>(result: { data?: T; response: Response }): T {
 
 function readSession() {
   if (pending) return pending.task;
-  const start = epoch;
+  const start = identityEpoch();
   const abort = new AbortController();
   const task = raw
-    .GET("/api/browser/auth/session", { signal: abort.signal })
+    .GET("/api/browser/auth/session", {
+      signal: abort.signal,
+      cache: "no-store",
+    })
     .then((result) => {
-      if (start !== epoch) throw stale();
+      if (start !== identityEpoch()) throw stale();
       const current = result.response.status === 401 ? null : required(result);
+      const previous = active;
       if (
-        active &&
-        (active.account_id !== current?.account_id ||
-          active.csrf_token !== current.csrf_token)
+        previous &&
+        (previous.account_id !== current?.account_id ||
+          previous.csrf_token !== current.csrf_token)
       ) {
         clearIdentity(false);
-        throw stale();
+        active = current;
+        queryClient.setQueryData(["session", identityEpoch()], current);
+        return current;
       }
-      const fingerprint = current
-        ? runtimeAuthorityFingerprint(current)
-        : undefined;
-      const authorityChanged =
-        authorityFingerprint !== undefined &&
-        authorityFingerprint !== fingerprint;
       active = current;
-      authorityFingerprint = fingerprint;
-      if (authorityChanged) {
-        // Remount permission-dependent views with the new session before an old
-        // dialog or observer can reuse a permission from the previous session.
-        epoch++;
-        pending = undefined;
-        queryClient.setQueryData(["session", epoch], current);
-        clearRuntimeAuthorityCache(queryClient);
-        subscribers.forEach((notify) => notify());
+      if (previous && current) {
+        const changes = epochs.update(previous, current);
+        if (changes.length) {
+          clearRuntimeAuthorityCache(queryClient, changes);
+          queryClient.setQueryData(["session", start], current);
+          subscribers.forEach((notify) => notify());
+        }
       }
       return current;
     });
@@ -163,9 +191,10 @@ function readSession() {
 }
 
 export async function revalidateSession() {
-  const start = epoch;
+  const start = identityEpoch();
   const current = await readSession();
-  if (start === epoch) queryClient.setQueryData(["session", start], current);
+  if (start === identityEpoch())
+    queryClient.setQueryData(["session", start], current);
   return current;
 }
 
@@ -175,11 +204,12 @@ export async function reloadSession() {
 
 api.use({
   async onRequest({ request }) {
-    const start = epoch;
-    requests.set(request, start);
+    const scope = requestAuthorityScope(new URL(request.url).pathname);
+    const check = authorityFence(scope ? [scope] : []);
+    requests.set(request, check);
     if (mutations.has(request.method)) {
       const current = active ?? (await readSession());
-      if (start !== epoch) throw stale();
+      check();
       const proof = request.headers.get("x-owlspace-csrf");
       if (proof && proof !== current?.csrf_token) throw stale();
       if (current && !proof)
@@ -188,8 +218,8 @@ api.use({
     return request;
   },
   async onResponse({ request, response }) {
-    const start = requests.get(request);
-    if (start !== epoch) throw stale();
+    const check = requests.get(request);
+    check?.();
     if (response.status === 401 && active) {
       // Recheck a rejected password change without ending a valid session.
       if (
@@ -203,14 +233,14 @@ api.use({
     if (response.status === 403 && request.headers.has("x-owlspace-csrf")) {
       // Refresh session proof for the user's next attempt. A write is never replayed.
       await readSession().catch(() => {});
-      if (start !== epoch) throw stale();
+      check?.();
     }
     return response;
   },
 } satisfies Middleware);
 
 export function useSession() {
-  const current = useSessionEpoch();
+  const current = useIdentityEpoch();
   return useQuery({
     queryKey: ["session", current],
     queryFn: readSession,
@@ -219,7 +249,7 @@ export function useSession() {
 }
 
 export function useCapabilities(authenticated: boolean) {
-  const current = useSessionEpoch();
+  const current = useIdentityEpoch();
   return useQuery({
     queryKey: ["capabilities", current, authenticated],
     queryFn: async ({ signal }) =>

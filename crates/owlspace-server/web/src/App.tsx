@@ -12,7 +12,7 @@ import { Link, Navigate, Route, Routes, useLocation } from "react-router";
 import {
   useCapabilities,
   useSession,
-  useSessionEpoch,
+  useIdentityEpoch,
   type Schema,
 } from "./api/session";
 import {
@@ -35,7 +35,10 @@ import {
   signOut,
 } from "./pages/Auth";
 import { AccountTabs, Credentials } from "./pages/Credentials";
-import { ConnectorOAuthNotice } from "./pages/connectors/OAuthNotice";
+import {
+  ConnectorOAuthNotice,
+  forgetConnectorReturn,
+} from "./pages/connectors/OAuthNotice";
 import { OAuthConsent } from "./pages/OAuthConsent";
 import { Members, OrganizationMemberships } from "./pages/Members";
 import { OrganizationWorkspaces } from "./pages/OrganizationWorkspaces";
@@ -437,6 +440,13 @@ function Experience() {
   const session = useSession();
   const capabilities = useCapabilities(!!session.data);
   const where = useLocation();
+  const signedOutCallback =
+    session.data === null &&
+    where.pathname === "/account" &&
+    new URLSearchParams(where.search).has("oauth");
+  useEffect(() => {
+    if (signedOutCallback) forgetConnectorReturn();
+  }, [signedOutCallback]);
   if (
     (session.isError && session.data === undefined) ||
     (capabilities.isError && !capabilities.data)
@@ -484,7 +494,9 @@ function Experience() {
       replace
       to="/login"
       state={{
-        returnTo: safeReturn(`${where.pathname}${where.search}${where.hash}`),
+        returnTo: signedOutCallback
+          ? "/account"
+          : safeReturn(`${where.pathname}${where.search}${where.hash}`),
       }}
     />
   );
@@ -536,6 +548,6 @@ function Experience() {
 }
 
 export function App() {
-  const epoch = useSessionEpoch();
-  return <Experience key={epoch} />;
+  const identityEpoch = useIdentityEpoch();
+  return <Experience key={identityEpoch} />;
 }

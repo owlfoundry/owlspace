@@ -14,7 +14,7 @@ export function FileDropzone({
   required?: boolean;
   disabled?: boolean;
 }) {
-  const { t } = useLocale();
+  const { locale, t } = useLocale();
   const label = useFieldLabel();
   const input = useRef<HTMLInputElement>(null);
   const button = useRef<HTMLButtonElement>(null);
@@ -105,7 +105,7 @@ export function FileDropzone({
           <span>
             <strong>{file.name}</strong>
             <small>
-              {formatBytes(file.size)} {t("filePicker.changeFile")}
+              {formatBytes(file.size, locale)} {t("filePicker.changeFile")}
             </small>
           </span>
         ) : (

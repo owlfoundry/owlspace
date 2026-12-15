@@ -1,8 +1,9 @@
+import { formatBytes } from "../../api/format";
 import { ActionMenu } from "../../components/ui/ActionMenu";
 import { languageTag } from "../../i18n/locale";
 import { useLocale } from "../../i18n/provider";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
-import { useState } from "react";
+import { useId, useState, useSyncExternalStore } from "react";
 import { Link } from "react-router";
 import {
   attachmentPreview,
@@ -10,7 +11,12 @@ import {
   removeAttachment,
 } from "../../api/attachments";
 import { channelsOptions, isDm } from "../../api/discussions";
-import { ApiError, api, required } from "../../api/session";
+import {
+  chatFilesAccess,
+  chatFilesKey,
+  visibleChatFiles,
+} from "../../api/workspace-cache";
+import { ApiError, api, queryClient, required } from "../../api/session";
 import {
   readable,
   workspaceApi,
@@ -27,7 +33,7 @@ import {
   Skeleton,
 } from "../../components/ui";
 import { useAction } from "../../components/ui/action";
-import { type Attachment, bytes, refreshFiles } from "./model";
+import { type Attachment, refreshFiles } from "./model";
 import { Promotion } from "./PromoteDialog";
 
 export function ChatFilesTab({
@@ -43,7 +49,7 @@ export function ChatFilesTab({
   account: string;
   writable: boolean;
 }) {
-  const { t } = useLocale();
+  const { locale, t } = useLocale();
   const channels = readable(useQuery(channelsOptions(scope)));
   const storage = useQuery({
     queryKey: workspaceKey(scope, "files", "usage"),
@@ -55,22 +61,34 @@ export function ChatFilesTab({
         }),
       ),
   });
+  // A new tab visit starts without any attachment data from an older observer.
+  const view = useId();
+  const access = chatFilesAccess(queryClient, scope);
+  const generation = useSyncExternalStore(access.subscribe, access.snapshot);
   const query = useInfiniteQuery({
-    queryKey: workspaceKey(scope, "files", "chat"),
+    queryKey: chatFilesKey(scope, view),
+    gcTime: 0,
+    meta: { clearOnAccessLoss: true },
     initialPageParam: "",
-    queryFn: async ({ pageParam, signal }) =>
-      required(
+    queryFn: async ({ pageParam, signal }) => {
+      const generation = access.snapshot();
+      const page = required(
         await api.GET(`${workspaceApi}/attachments`, {
           params: {
             path: scope,
             query: pageParam ? { cursor: pageParam } : {},
           },
           signal,
+          cache: "no-store",
         }),
-      ),
+      );
+      return { ...page, generation };
+    },
     getNextPageParam: (page) => page.next_cursor ?? undefined,
   });
-  const files = readable(query)?.pages.flatMap((page) => page.items);
+  const authorized = visibleChatFiles(query, generation);
+  const files = query.data?.pages.flatMap((page) => page.items);
+  const visible = authorized !== undefined;
   const usage = readable(storage)?.chat_files;
   function source(file: Attachment) {
     if (file.owner_kind === "card_comment")
@@ -85,8 +103,9 @@ export function ChatFilesTab({
     <>
       {usage && (
         <p className="meta">
-          {t("chatFilesTab.visibleUsage")} {bytes(usage.used)}{" "}
-          {t("chatFilesTab.organizationPool")} {bytes(usage.limit)} ·{" "}
+          {t("chatFilesTab.visibleUsage")} {formatBytes(usage.used, locale)}{" "}
+          {t("chatFilesTab.organizationPool")}{" "}
+          {formatBytes(usage.limit, locale)} ·{" "}
           {usage.retention_seconds == null
             ? t("chatFilesTab.noTimeBasedExpiry")
             : t("files.retentionHours", {
@@ -94,14 +113,18 @@ export function ChatFilesTab({
               })}
         </p>
       )}
-      {query.isPending && <Skeleton label={t("files.loading")} />}
-      <ErrorState error={query.error} />
+      {!visible && !query.isError && <Skeleton label={t("files.loading")} />}
+      <ErrorState
+        error={query.error}
+        again={() => void query.refetch({ cancelRefetch: false })}
+      />
       {files &&
         (files.length ? (
-          <ul className="collab-list">
+          <ul className="collab-list" hidden={!visible}>
             {files.map((file) => (
               <AttachmentRow
                 key={file.id}
+                visible={visible}
                 scope={scope}
                 file={file}
                 workspace={workspace}
@@ -114,17 +137,19 @@ export function ChatFilesTab({
             ))}
           </ul>
         ) : (
-          <EmptyState
-            title={t("files.noChat")}
-            detail={t(
-              "chatFilesTab.filesSharedInReadableDiscussionsAppearHere",
-            )}
-          />
+          visible && (
+            <EmptyState
+              title={t("files.noChat")}
+              detail={t(
+                "chatFilesTab.filesSharedInReadableDiscussionsAppearHere",
+              )}
+            />
+          )
         ))}
-      {query.hasNextPage && (
+      {authorized && query.hasNextPage && (
         <Button
           disabled={query.isFetchingNextPage}
-          onClick={() => void query.fetchNextPage()}
+          onClick={() => void query.fetchNextPage({ cancelRefetch: false })}
         >
           {t("files.more")}
         </Button>
@@ -161,6 +186,7 @@ export function AttachmentRow({
   refresh,
   privateSource,
   sourceLink,
+  visible = true,
 }: {
   scope: Scope;
   file: Attachment;
@@ -171,6 +197,7 @@ export function AttachmentRow({
   refresh: () => Promise<unknown>;
   privateSource?: boolean;
   sourceLink?: string | undefined;
+  visible?: boolean;
 }) {
   const { t, locale } = useLocale();
   const [preview, setPreview] = useState<string>();
@@ -184,8 +211,8 @@ export function AttachmentRow({
       : videoTypes.includes(file.content_type)
         ? "video"
         : null;
-  return (
-    <li className="collab-item attachment-item">
+  const content = visible ? (
+    <>
       <div className="attachment-row">
         <span className="file-mark">
           <Icon name="file" />
@@ -193,7 +220,7 @@ export function AttachmentRow({
         <div className="collab-name">
           <strong>{file.filename}</strong>
           <span className="meta">
-            {bytes(file.size_bytes)} ·{" "}
+            {formatBytes(file.size_bytes, locale)} ·{" "}
             {new Intl.DateTimeFormat(languageTag(locale), {
               dateStyle: "medium",
             }).format(new Date(file.created_at))}
@@ -283,16 +310,6 @@ export function AttachmentRow({
         <video className="collab-preview" src={preview} controls />
       )}
       <ErrorState error={action.error} />
-      {promote && file.available && (
-        <Promotion
-          scope={scope}
-          file={file}
-          account={account}
-          workspace={workspace}
-          privateSource={privateSource ?? true}
-          close={() => setPromote(false)}
-        />
-      )}
       <Dialog
         open={remove}
         title={t("files.removeChat")}
@@ -321,6 +338,22 @@ export function AttachmentRow({
           {t("files.remove")}
         </Button>
       </Dialog>
+    </>
+  ) : null;
+  return (
+    <li className="collab-item attachment-item" hidden={!visible}>
+      {content}
+      {promote && file.available && (
+        <Promotion
+          scope={scope}
+          file={file}
+          account={account}
+          workspace={workspace}
+          privateSource={privateSource ?? true}
+          close={() => setPromote(false)}
+          visible={visible}
+        />
+      )}
     </li>
   );
 }

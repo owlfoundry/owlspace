@@ -1,30 +1,89 @@
 import type { QueryClient } from "@tanstack/react-query";
 import type { Schema } from "./session";
 
-export function runtimeAuthorityFingerprint(session: Schema<"SessionContext">) {
-  return JSON.stringify([
-    session.account_id,
-    session.organizations
-      .map(
-        (org) =>
-          [
-            org.organization_id,
-            org.role,
-            org.suspended,
-            org.workspaces
-              .map(
-                (space) =>
-                  [
-                    space.workspace_id,
-                    space.effective_role,
-                    space.lifecycle,
-                  ] as const,
-              )
-              .sort(([left], [right]) => left.localeCompare(right)),
-          ] as const,
+export type AuthorityScope = { org: string; workspace?: string };
+type AuthorityChange = AuthorityScope & { accessLost?: boolean };
+type Session = Schema<"SessionContext">;
+
+function roles(session: Session) {
+  return new Map(
+    session.organizations.map((org) => [
+      org.organization_id,
+      {
+        grant: JSON.stringify([org.role, org.suspended]),
+        workspaces: new Map(
+          org.workspaces.map((space) => [space.workspace_id, space]),
+        ),
+      },
+    ]),
+  );
+}
+
+export function authorityChanges(before: Session, after: Session) {
+  const old = roles(before);
+  const next = roles(after);
+  const changed: AuthorityChange[] = [];
+  for (const org of new Set([...old.keys(), ...next.keys()])) {
+    const prev = old.get(org);
+    const current = next.get(org);
+    if (!prev || !current) {
+      changed.push(current ? { org } : { org, accessLost: true });
+      continue;
+    }
+    if (prev.grant !== current.grant) changed.push({ org });
+    for (const workspace of new Set([
+      ...prev.workspaces.keys(),
+      ...current.workspaces.keys(),
+    ])) {
+      const oldWorkspace = prev.workspaces.get(workspace);
+      const newWorkspace = current.workspaces.get(workspace);
+      if (
+        !oldWorkspace ||
+        !newWorkspace ||
+        oldWorkspace.effective_role !== newWorkspace.effective_role ||
+        oldWorkspace.lifecycle !== newWorkspace.lifecycle
       )
-      .sort(([left], [right]) => left.localeCompare(right)),
-  ]);
+        changed.push(
+          !newWorkspace || newWorkspace.lifecycle === "deleted"
+            ? { org, workspace, accessLost: true }
+            : { org, workspace },
+        );
+    }
+  }
+  return changed;
+}
+
+export function createAuthorityEpochs() {
+  let identity = 0;
+  let authority = 0;
+  const generations = new Map<string, number>();
+  const scopeKey = ({ org, workspace }: AuthorityScope) =>
+    JSON.stringify([org, workspace]);
+  const scopeGeneration = (scope?: AuthorityScope) =>
+    scope
+      ? Math.max(
+          generations.get(scopeKey({ org: scope.org })) ?? 0,
+          generations.get(scopeKey(scope)) ?? 0,
+        )
+      : 0;
+  return {
+    identityEpoch: () => identity,
+    authorityGeneration: () => authority,
+    scopeGeneration,
+    clearIdentity() {
+      identity++;
+      generations.clear();
+    },
+    update(before: Session, after: Session) {
+      const changed = authorityChanges(before, after);
+      if (changed.length) {
+        authority++;
+        for (const scope of changed)
+          generations.set(scopeKey(scope), authority);
+      }
+      return changed;
+    },
+  };
 }
 
 export function organizationCloudQueries<T>(
@@ -34,7 +93,22 @@ export function organizationCloudQueries<T>(
   return organizationAdmin ? [makeQuery()] : [];
 }
 
-const runtimeQueryFamilies = new Set<unknown>([
+function parseScope(
+  org: unknown,
+  workspace?: unknown,
+): AuthorityScope | undefined {
+  if (typeof org === "string")
+    return typeof workspace === "string" ? { org, workspace } : { org };
+}
+
+export function requestAuthorityScope(path: string) {
+  const match = path.match(
+    /^\/api\/browser\/organizations\/([^/]+)(?:\/workspaces\/([^/]+))?/,
+  );
+  return (match && parseScope(match[1], match[2])) || undefined;
+}
+
+const fleetFamilies = new Set<unknown>([
   "cloud-connections",
   "cloud-catalog",
   "cloud-webhook",
@@ -43,15 +117,99 @@ const runtimeQueryFamilies = new Set<unknown>([
   "workspace-machines",
   "machine-binding",
   "fleet-instructions",
-  "agent-context",
-  "connectors",
+  "fleet-group-memberships",
+  "workspace-groups",
+]);
+export const isFleetAuthorityQuery = (key: readonly unknown[]) =>
+  fleetFamilies.has(key[0]);
+
+const orgFamilies = new Set<unknown>([
+  "cloud-connections",
+  "cloud-catalog",
+  "cloud-webhook",
+  "organization-machines",
+  "org-members",
+  "oauth-grants",
+  "pat-credentials",
+  "webhook-defaults",
+  "organization-guard",
   "composio",
 ]);
 
-export function clearRuntimeAuthorityCache(client: QueryClient) {
-  // Removing also destroys in-flight queries; resetting or invalidating would
-  // refetch through observers that still have the previous grants.
+export function queryAuthorityScope(
+  key: readonly unknown[],
+): AuthorityScope | undefined {
+  const [family, first, second, third, fourth] = key;
+  if (family === "agent-context")
+    return parseScope(second, third === "workspace" ? fourth : undefined);
+  if (family === "connectors")
+    return parseScope(first, second === "workspace" ? third : undefined);
+  if (family === "workspace" || family === "workspace-machines")
+    return parseScope(first, second);
+  if (family === "cloud-binding") return parseScope(first, third);
+  if (orgFamilies.has(family)) return parseScope(first);
+  const path = family === "invites" ? second : first;
+  if (path && typeof path === "object" && "org" in path)
+    return parseScope(
+      path.org,
+      family !== "invites" || first === "workspace"
+        ? "workspace" in path
+          ? path.workspace
+          : undefined
+        : undefined,
+    );
+}
+
+const authorityFamilies = new Set<unknown>([
+  ...orgFamilies,
+  ...fleetFamilies,
+  "workspace-members",
+  "invites",
+  "roster",
+  "agent-context",
+  "connectors",
+]);
+const permissionDomains = new Set<unknown>([
+  "channels",
+  "channel-policy",
+  "files",
+  "roster",
+  "fleet",
+  "webhooks",
+  "loop-guard-policy",
+]);
+
+export function clearRuntimeAuthorityCache(
+  client: QueryClient,
+  changes: AuthorityChange[],
+) {
+  if (!changes.length) return;
+  // Remove old and in-flight data rather than refetching old observers.
   client.removeQueries({
-    predicate: ({ queryKey }) => runtimeQueryFamilies.has(queryKey[0]),
+    predicate: ({ queryKey }) => {
+      const scope = queryAuthorityScope(queryKey);
+      if (!scope) return false;
+      const sensitive =
+        authorityFamilies.has(queryKey[0]) ||
+        (queryKey[0] === "workspace" && permissionDomains.has(queryKey[3]));
+      return changes.some(
+        (change) =>
+          change.org === scope.org &&
+          (!change.workspace || change.workspace === scope.workspace) &&
+          (change.accessLost || sensitive),
+      );
+    },
   });
+}
+
+export function workspaceCandidates<T extends { account_id: string }>(
+  canListOrg: boolean,
+  organization: readonly T[] | undefined,
+  roster: readonly T[] | undefined,
+  existing: ReadonlySet<string>,
+  ownAccount: string,
+) {
+  return ((canListOrg ? organization : undefined) ?? roster ?? []).filter(
+    ({ account_id }) => account_id !== ownAccount && !existing.has(account_id),
+  );
 }

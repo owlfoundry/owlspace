@@ -10,6 +10,8 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "react-router";
 import { openDm, refreshDiscussions } from "../api/discussions";
 import { workspacePath } from "../routes";
+import { accessLost, readable } from "../api/workspace";
+import { workspaceCandidates } from "../api/runtime-authority";
 import {
   api,
   appUrl,
@@ -171,6 +173,7 @@ function Person({ name, role }: { name: string; role?: string | undefined }) {
 function useOrgMembers(path: ScopePath, enabled = true) {
   return useQuery({
     queryKey: ["org-members", path.org],
+    meta: { clearOnAccessLoss: true },
     enabled,
     queryFn: async ({ signal }) =>
       required(
@@ -204,6 +207,7 @@ function WorkspaceMembers({
   const key = ["workspace-members", path];
   const query = useQuery({
     queryKey: key,
+    meta: { clearOnAccessLoss: true },
     enabled: viewAdmin,
     queryFn: async ({ signal }) =>
       required(
@@ -238,13 +242,21 @@ function WorkspaceMembers({
     display_name: string;
     role?: Schema<"WorkspaceRole">;
   } | null>(null);
-  const existing = new Set(query.data?.map((person) => person.account_id));
-  const candidates = (orgMembers.data ?? roster.data ?? []).filter(
-    (person) => !existing.has(person.account_id) && person.account_id !== self,
+  const explicit = viewAdmin ? readable(query) : undefined;
+  const people = readable(roster);
+  const existing = new Set(explicit?.map((person) => person.account_id));
+  const candidates = workspaceCandidates<
+    Pick<Schema<"WorkspaceHuman">, "account_id" | "display_name">
+  >(
+    canListOrg && editable,
+    canListOrg && editable ? readable(orgMembers) : undefined,
+    people,
+    existing,
+    self,
   );
   const displayed = [
-    ...(query.data ?? []),
-    ...(roster.data ?? []).filter((person) => !existing.has(person.account_id)),
+    ...(explicit ?? []),
+    ...(people ?? []).filter((person) => !existing.has(person.account_id)),
   ];
   const finish = async () => {
     setTarget(null);
@@ -308,7 +320,7 @@ function WorkspaceMembers({
               <div className="row collab-wrap">
                 {startDm &&
                   person.account_id !== self &&
-                  (roster.data?.some(
+                  (people?.some(
                     (member) => member.account_id === person.account_id,
                   ) ??
                     false) && (
@@ -343,7 +355,7 @@ function WorkspaceMembers({
           />
         )
       )}
-      {editable && candidates.length > 0 && (
+      {editable && explicit !== undefined && candidates.length > 0 && (
         <form
           className="inline-form"
           onSubmit={(event) => {
@@ -372,7 +384,7 @@ function WorkspaceMembers({
       )}
       {!target && <ErrorState error={action.error} />}
       <Dialog
-        open={target !== null}
+        open={editable && !accessLost(query.error) && target !== null}
         close={() => setTarget(null)}
         title={t("members.editWorkspaceAccess")}
       >
@@ -445,6 +457,7 @@ function OrgMembers({
   const { t } = useLocale();
   const [edit, setEdit] = useState<Schema<"OrgMembership"> | null>(null);
   const members = useOrgMembers(path);
+  const denied = accessLost(members.error);
   const [reset, setReset] = useState<Schema<"OrgMembership"> | null>(null);
   const [url, setUrl] = useState("");
   const action = useAction();
@@ -454,7 +467,7 @@ function OrgMembers({
       {members.isPending && <Skeleton />}
       <ErrorState error={members.error} again={() => void members.refetch()} />
       <ul className="people">
-        {members.data?.map((person) => (
+        {readable(members)?.map((person) => (
           <li key={person.account_id} className="row spread">
             <Person
               name={person.display_name}
@@ -485,7 +498,7 @@ function OrgMembers({
           </li>
         ))}
       </ul>
-      {edit && (
+      {editable && !denied && edit && (
         <Dialog open close={() => setEdit(null)} title={t("org.changeRole")}>
           <OperationForm
             label={t("common.save")}
@@ -528,7 +541,7 @@ function OrgMembers({
         </Dialog>
       )}
       <Dialog
-        open={reset !== null}
+        open={canReset && !denied && reset !== null}
         close={() => {
           setReset(null);
           setUrl("");
@@ -586,6 +599,7 @@ function Invites({
   const orgOnly = scope === "organization";
   const invites = useQuery({
     queryKey: ["invites", scope, path],
+    meta: { clearOnAccessLoss: true },
     queryFn: async ({ signal }) =>
       required(
         await (orgOnly
@@ -599,11 +613,13 @@ function Invites({
             )),
       ),
   });
+  const visibleInvites = readable(invites);
+  const manage = editable && !accessLost(invites.error);
   return (
     <section className="section">
       <div className="row spread">
         <h2>{t("members.invitationLinks")}</h2>
-        {editable && (
+        {manage && (
           <Button
             variant="primary"
             onClick={() => {
@@ -618,15 +634,15 @@ function Invites({
       <p>{t("members.shareOneTimeLinksWithThePeople")}</p>
       {invites.isPending && <Skeleton />}
       <ErrorState error={invites.error} again={() => void invites.refetch()} />
-      {invites.data?.length === 0 && (
+      {visibleInvites?.length === 0 && (
         <EmptyState
           title={t("members.noInvitationLinks")}
           detail={t("members.newInvitationsAppearHereUntilTheyExpire")}
         />
       )}
-      {invites.data && invites.data.length > 0 && (
+      {visibleInvites && visibleInvites.length > 0 && (
         <ul className="people">
-          {invites.data.map((invite) => (
+          {visibleInvites.map((invite) => (
             <li className="row spread" key={invite.invite_id}>
               <div className="row">
                 <Pill>{t(roleLabels[invite.role])}</Pill>
@@ -644,7 +660,7 @@ function Invites({
                   </small>
                 )}
               </div>
-              {editable && (
+              {manage && (
                 <Button
                   variant="quiet"
                   disabled={action.pending}
@@ -677,7 +693,7 @@ function Invites({
       )}
       {!create && <ErrorState error={action.error} />}
       <Dialog
-        open={create}
+        open={manage && create}
         close={() => {
           setCreate(false);
           setUrl("");

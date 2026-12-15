@@ -187,10 +187,11 @@ export function EmptyState({
     </section>
   );
 }
-export function Skeleton({ label = "Loading" }: { label?: string }) {
+export function Skeleton({ label }: { label?: string }) {
+  const { t } = useLocale();
   return (
     <div role="status" className="skeleton">
-      <span className="sr-only">{label}</span>
+      <span className="sr-only">{label ?? t("common.loading")}</span>
       <i />
       <i />
       <i />

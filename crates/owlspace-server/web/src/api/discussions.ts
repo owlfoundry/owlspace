@@ -60,7 +60,7 @@ export async function sendMessage(
   attempt: Submission,
 ) {
   const { key, file, body } = attempt;
-  const proof = sessionProof(account);
+  const proof = sessionProof(account, path);
   const header = { "Idempotency-Key": key };
   try {
     if (file && !attempt.intent) {

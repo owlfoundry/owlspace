@@ -1,32 +1,34 @@
-import { useLayoutEffect, useRef, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useQuery, type UseQueryResult } from "@tanstack/react-query";
 import { useSearchParams } from "react-router";
+import { connectorCapabilities } from "../api/capabilities";
 import {
-  connectorCapabilities,
-  workspaceCapabilities,
-} from "../api/capabilities";
-import {
-  authorizeUrl,
   connectorActions,
   connectorScope,
   connectorScopes,
 } from "../api/connector-model";
 import {
   checkConnectorOAuth,
-  composioConfig,
-  composioKey,
-  connectorDetail,
-  connectorsKey,
-  deleteComposioKey,
+  composioConfigOptions,
+  connectorAuthorityScope,
+  connectorDetailOptions,
+  connectorDetailsKey,
+  connectorListOptions,
+  connectorScopeKey,
   deleteConnector,
   disconnectConnector,
-  listConnectors,
   refreshConnector,
-  setComposioKey,
   startConnectorOAuth,
   type ConnectorLocation,
 } from "../api/connectors";
-import { queryClient, type Schema } from "../api/session";
+import {
+  isReadDenied,
+  queryClient,
+  revalidateSession,
+  sessionProof,
+  useScopeGeneration,
+  type Schema,
+} from "../api/session";
 import { readable } from "../api/workspace";
 import {
   Button,
@@ -41,15 +43,30 @@ import {
 } from "../components/ui";
 import { ActionMenu } from "../components/ui/ActionMenu";
 import { OperationForm } from "../components/ui/Operations";
-import { field, useAction } from "../components/ui/action";
+import { field, isRevisionConflict, useAction } from "../components/ui/action";
 import { formatDate } from "../i18n/locale";
 import { useLocale, type Key } from "../i18n/provider";
 import { WorkspaceHeading, type WorkspaceProps } from "./Workspace";
 import { ConnectorEditor } from "./connectors/ConnectorEditor";
+import { writeComposioKey } from "./connectors/composio-write";
 import { ConnectorIcon } from "./connectors/ConnectorIcon";
-import { rememberConnectorReturn } from "./connectors/OAuthNotice";
+import {
+  forgetConnectorReturn,
+  rememberConnectorReturn,
+} from "./connectors/OAuthNotice";
+import {
+  createConnectorActionOwner,
+  matchesConnectorOAuthTarget,
+  redirectConnectorOAuth,
+} from "./connectors/redirect-owner";
+import {
+  RevisionReview,
+  useConnectorRevision,
+} from "./connectors/RevisionReview";
 
 type Connector = Schema<"ConnectorSummary">;
+type Config = Schema<"ComposioConfigStatus">;
+type Items = UseQueryResult<Schema<"ConnectorList">>;
 const scopeLabel = {
   personal: "personal",
   workspace: "workspace",
@@ -65,15 +82,17 @@ const statuses = {
 export function Connectors(props: WorkspaceProps & { account: string }) {
   const [search, setSearch] = useSearchParams();
   const scope = connectorScope(search.get("scope"));
+  const location = {
+    org: props.org.organization_id,
+    workspace: props.workspace.workspace_id,
+    scope,
+  };
+  const generation = useScopeGeneration(connectorAuthorityScope(location));
   return (
     <ConnectorScopeView
-      key={scope}
+      key={JSON.stringify([...connectorScopeKey(location), generation])}
       {...props}
-      location={{
-        org: props.org.organization_id,
-        workspace: props.workspace.workspace_id,
-        scope,
-      }}
+      location={location}
       changeScope={(scope) => setSearch({ scope })}
     />
   );
@@ -91,112 +110,302 @@ function ConnectorScopeView({
   changeScope: (_scope: ConnectorLocation["scope"]) => void;
 }) {
   const { t } = useLocale();
-  const [editor, setEditor] = useState<Connector | "add" | null>(null);
-  const [inspect, setInspect] = useState<Connector>();
-  const key = connectorsKey(location.org);
-  const configKey = composioKey(location.org);
-  const caps = connectorCapabilities(org, workspace);
-  const writable = caps[location.scope];
-  const showConfig =
-    location.scope === "organization" &&
-    workspaceCapabilities(org, workspace).organizationAdmin;
+  const oauthStarting = useRef(false);
   const items = useQuery({
-    queryKey: [
-      ...key,
-      "list",
-      location.scope,
-      location.scope === "workspace" ? location.workspace : null,
-    ],
-    queryFn: ({ signal }) => listConnectors(location, signal),
+    ...connectorListOptions(location),
+    enabled: () => !oauthStarting.current,
   });
-  const config = useQuery({
-    queryKey: [...configKey, "config"],
-    enabled: showConfig || editor === "add",
-    queryFn: ({ signal }) => composioConfig(location.org, signal),
-  });
-  const change = async () => {
-    await queryClient.invalidateQueries({ queryKey: key });
-  };
+  const denied = isReadDenied(items.error);
+  const { org: orgId, workspace: workspaceId, scope } = location;
+  useLayoutEffect(() => {
+    if (!denied) return;
+    queryClient.removeQueries({
+      queryKey: [
+        ...connectorScopeKey({ org: orgId, workspace: workspaceId, scope }),
+        "detail",
+      ],
+    });
+    void revalidateSession().catch(() => {});
+  }, [denied, orgId, workspaceId, scope]);
   const data = readable(items);
+  const writable = connectorCapabilities(org, workspace)[scope];
   return (
-    <div className="collab-surface connectors-page">
-      <WorkspaceHeading
-        title={t("settings.connectors")}
-        detail={t("connectors.subtitle")}
-      >
-        {writable && (
-          <Button variant="primary" onClick={() => setEditor("add")}>
-            {t("connectors.add")}
-          </Button>
-        )}
-      </WorkspaceHeading>
-      <div className="collab-tabs">
-        <SegmentedControl
-          label={t("connectors.scope")}
-          value={location.scope}
-          options={connectorScopes.map((scope) => ({
-            value: scope,
-            label: t(scopeLabel[scope]),
-          }))}
-          onChange={changeScope}
+    <div className="collab-surface">
+      {data ? (
+        <ConnectorDirectory
+          location={location}
+          items={items}
+          rows={data.connectors}
+          oauthStarting={oauthStarting}
+          writable={writable}
+          account={account}
+          changeScope={changeScope}
         />
-      </div>
-      {showConfig && (
+      ) : (
         <>
-          {config.isPending && (
-            <Skeleton label={t("connectors.loadingConfig")} />
-          )}
-          <ErrorState
-            error={config.error}
-            again={() => void config.refetch()}
-          />
-          {readable(config) && config.data && (
-            <ComposioConfig
-              org={location.org}
-              status={config.data}
-              writable={caps.organization}
-              changed={async () => {
-                await Promise.all([
-                  change(),
-                  queryClient.invalidateQueries({ queryKey: configKey }),
-                ]);
-              }}
-            />
-          )}
+          <ConnectorHeading />
+          <ScopeTabs scope={scope} changeScope={changeScope} />
+          <ErrorState error={items.error} again={() => void items.refetch()} />
+          {items.isPending && <Skeleton label={t("connectors.loading")} />}
         </>
       )}
-      <ErrorState error={items.error} again={() => void items.refetch()} />
-      {items.isPending && <Skeleton label={t("connectors.loading")} />}
-      {data &&
-        (data.connectors.length ? (
-          <ul className="collab-list connector-list">
-            {data.connectors.map((item) => (
-              <ConnectorRow
-                key={item.id}
-                item={item}
-                location={location}
-                account={account}
-                writable={writable}
-                changed={change}
-                inspect={() => setInspect(item)}
-                edit={() => setEditor(item)}
-              />
-            ))}
-          </ul>
-        ) : (
-          <EmptyState
-            title={t("connectors.empty")}
-            detail={t(
-              writable ? "connectors.emptyWrite" : "connectors.emptyRead",
-            )}
-          />
-        ))}
-      {editor && writable && (
+    </div>
+  );
+}
+
+function ConnectorHeading({
+  add,
+  busy,
+}: {
+  add?: (() => void) | undefined;
+  busy?: boolean;
+}) {
+  const { t } = useLocale();
+  return (
+    <WorkspaceHeading
+      title={t("settings.connectors")}
+      detail={t("connectors.subtitle")}
+    >
+      {add && (
+        <Button variant="primary" disabled={busy} onClick={add}>
+          {t("connectors.add")}
+        </Button>
+      )}
+    </WorkspaceHeading>
+  );
+}
+
+function ScopeTabs({
+  scope,
+  changeScope,
+}: {
+  scope: ConnectorLocation["scope"];
+  changeScope: (_scope: ConnectorLocation["scope"]) => void;
+}) {
+  const { t } = useLocale();
+  return (
+    <div className="collab-tabs">
+      <SegmentedControl
+        label={t("connectors.scope")}
+        value={scope}
+        options={connectorScopes.map((scope) => ({
+          value: scope,
+          label: t(scopeLabel[scope]),
+        }))}
+        onChange={changeScope}
+      />
+    </div>
+  );
+}
+
+function ConnectorDirectory({
+  location,
+  items,
+  rows,
+  oauthStarting,
+  writable,
+  account,
+  changeScope,
+}: {
+  location: ConnectorLocation;
+  items: Items;
+  rows: Connector[];
+  oauthStarting: { current: boolean };
+  writable: boolean;
+  account: string;
+  changeScope: (_scope: ConnectorLocation["scope"]) => void;
+}) {
+  const { t } = useLocale();
+  const [editor, setEditor] = useState<Connector | "add" | null>(null);
+  const [inspectId, setInspectId] = useState<string>();
+  const [busy, setBusy] = useState(false);
+  const [owner] = useState(() => createConnectorActionOwner(setBusy));
+  useLayoutEffect(
+    () => () => {
+      oauthStarting.current = false;
+      owner.cancel();
+    },
+    [oauthStarting, owner],
+  );
+  const inspect = rows.find(({ id }) => id === inspectId);
+  const editorAvailable =
+    writable &&
+    (editor === "add" || (editor && rows.some(({ id }) => id === editor.id)));
+  useLayoutEffect(() => {
+    if (!editorAvailable) setEditor(null);
+    if (!inspect) setInspectId(undefined);
+  }, [editorAvailable, inspect]);
+  const showConfig = location.scope === "organization";
+  const hasComposio = rows.some(
+    ({ driver_kind }) => driver_kind === "composio",
+  );
+  const projectOptions = composioConfigOptions(location.org);
+  const config = useQuery({
+    ...projectOptions,
+    enabled: showConfig || hasComposio || (writable && editor === "add"),
+  });
+  const status = readable(config);
+  const projectConfigured = config.isSuccess ? status?.configured : undefined;
+  const revision = status?.configured
+    ? (status.configuration_revision ?? undefined)
+    : undefined;
+  const projectFeedback = (
+    <>
+      {config.isPending && <Skeleton label={t("connectors.loadingConfig")} />}
+      <ErrorState error={config.error} again={() => void config.refetch()} />
+      {projectConfigured === false && (
+        <p className="muted">{t("connectors.missingKeyHint")}</p>
+      )}
+    </>
+  );
+  const listKey = connectorListOptions(location).queryKey;
+  const changed = async (id?: string) => {
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: listKey, exact: true }),
+      id &&
+        queryClient.invalidateQueries({
+          queryKey: connectorDetailsKey(location, id),
+        }),
+    ]);
+  };
+  const reload = async (id: string) => {
+    const { data } = await items.refetch({ throwOnError: true });
+    return data?.connectors.find((item) => item.id === id);
+  };
+  const open = (operation: () => void) => {
+    if (!owner.busy()) operation();
+  };
+  const startOAuth = async (item: Connector, owns: () => boolean) => {
+    const prove = sessionProof(account, connectorAuthorityScope(location));
+    const matches: Parameters<typeof redirectConnectorOAuth>[0]["matches"] = (
+      phase,
+    ) => {
+      const state = queryClient.getQueryState(listKey);
+      const latest =
+        state && readable(state)?.connectors.find(({ id }) => id === item.id);
+      if (!latest || !matchesConnectorOAuthTarget(item, latest, phase))
+        return false;
+      if (latest.driver_kind === "composio") {
+        const project = queryClient.getQueryState(projectOptions.queryKey);
+        if (
+          revision === undefined ||
+          project?.status !== "success" ||
+          project.isInvalidated ||
+          project.data?.configuration_revision !== revision
+        )
+          return false;
+      }
+      return connectorActions(latest, writable, projectConfigured).connect;
+    };
+    let leaving = false;
+    oauthStarting.current = true;
+    try {
+      prove();
+      const list = { queryKey: listKey, exact: true };
+      await queryClient.cancelQueries(list);
+      leaving = !!(await redirectConnectorOAuth({
+        owns,
+        matches,
+        prove,
+        start: () => {
+          // Returning to a scope after a launch must read any pending binding it created.
+          void queryClient.invalidateQueries({ ...list, refetchType: "none" });
+          return startConnectorOAuth(location, item.id);
+        },
+        redirect(url, expiresAt) {
+          rememberConnectorReturn(account, location, expiresAt);
+          try {
+            window.location.assign(url);
+          } catch (error) {
+            forgetConnectorReturn();
+            throw error;
+          }
+        },
+      }));
+      return leaving ? (true as const) : undefined;
+    } finally {
+      // A start may have persisted a pending binding even if we never navigate.
+      if (!leaving && owns()) {
+        oauthStarting.current = false;
+        try {
+          prove();
+          void changed(item.id);
+        } catch {
+          // Session revalidation has already retired this scope's queries.
+        }
+      }
+    }
+  };
+  return (
+    <>
+      <ConnectorHeading
+        add={writable ? () => open(() => setEditor("add")) : undefined}
+        busy={busy}
+      />
+      <ScopeTabs
+        scope={location.scope}
+        changeScope={(scope) => {
+          if (scope === location.scope) return;
+          oauthStarting.current = false;
+          owner.cancel();
+          changeScope(scope);
+        }}
+      />
+      {showConfig && status && (
+        <ComposioConfig
+          org={location.org}
+          account={account}
+          status={status}
+          writable={writable}
+          busy={busy}
+          open={open}
+          reload={async () =>
+            (await config.refetch({ throwOnError: true })).data
+          }
+        />
+      )}
+      {(showConfig || hasComposio) && projectFeedback}
+      <ErrorState
+        error={items.error}
+        {...(!busy && { again: () => void items.refetch() })}
+      />
+      {rows.length ? (
+        <ul className="collab-list">
+          {rows.map((item) => (
+            <ConnectorRow
+              key={item.id}
+              item={item}
+              location={location}
+              writable={writable}
+              busy={busy}
+              projectConfigured={projectConfigured}
+              changed={() => changed(item.id)}
+              reload={() => reload(item.id)}
+              runOwned={owner.run}
+              open={open}
+              startOAuth={(owns) => startOAuth(item, owns)}
+              inspect={() => setInspectId(item.id)}
+              edit={() => setEditor(item)}
+            />
+          ))}
+        </ul>
+      ) : (
+        <EmptyState
+          title={t("connectors.empty")}
+          detail={t(
+            writable ? "connectors.emptyWrite" : "connectors.emptyRead",
+          )}
+        />
+      )}
+      {editor && editorAvailable && (
         <ConnectorEditor
           location={location}
           current={editor === "add" ? undefined : editor}
-          composioConfigured={!!readable(config)?.configured && !config.error}
-          changed={change}
+          projectRevision={revision}
+          projectReady={projectConfigured === true}
+          projectFeedback={projectFeedback}
+          reload={(id) => reload(id)}
+          changed={() => changed(editor === "add" ? undefined : editor.id)}
           close={() => setEditor(null)}
         />
       )}
@@ -205,10 +414,10 @@ function ConnectorScopeView({
           key={inspect.id}
           location={location}
           item={inspect}
-          close={() => setInspect(undefined)}
+          close={() => setInspectId(undefined)}
         />
       )}
-    </div>
+    </>
   );
 }
 
@@ -238,52 +447,88 @@ export async function refreshConnectorRow(
 function ConnectorRow({
   item,
   location,
-  account,
   writable,
+  busy,
+  projectConfigured,
   changed,
+  reload,
+  runOwned,
+  open,
+  startOAuth,
   inspect,
   edit,
 }: {
   item: Connector;
   location: ConnectorLocation;
-  account: string;
   writable: boolean;
+  busy: boolean;
+  projectConfigured: boolean | undefined;
   changed: () => Promise<void>;
+  reload: () => Promise<Connector | undefined>;
+  runOwned: ReturnType<typeof createConnectorActionOwner>["run"];
+  open: (_operation: () => void) => void;
+  startOAuth: (_owns: () => boolean) => Promise<true | void>;
   inspect: () => void;
   edit: () => void;
 }) {
   const { t } = useLocale();
   const action = useAction();
-  const alive = useRef(false);
   const [confirmation, setConfirmation] = useState<ConnectorConfirmation>();
   const [notice, setNotice] = useState<
     "connectors.checkPending" | "connectors.refreshNeedsAuth"
   >();
+  const available = connectorActions(item, writable, projectConfigured);
+  const visibleConfirmation =
+    writable &&
+    confirmation &&
+    (confirmation.kind === "delete" ||
+      disconnectConfirmationCurrent(confirmation, item, available.disconnect))
+      ? confirmation
+      : undefined;
   useLayoutEffect(() => {
-    alive.current = true;
-    return () => {
-      alive.current = false;
-    };
-  }, []);
-  const available = connectorActions(item, writable);
-  const run = (operation: () => Promise<void>) =>
-    void action.run(async () => {
-      setNotice(undefined);
-      await operation();
+    if (!visibleConfirmation) setConfirmation(undefined);
+  }, [visibleConfirmation]);
+  const close = () => setConfirmation(undefined);
+  const run = (operation: Parameters<typeof runOwned>[0]) =>
+    void action.run(() =>
+      runOwned(async (owns) => {
+        setNotice(undefined);
+        return operation(owns);
+      }),
+    );
+  const performDisconnect = (snapshot: ConnectorConfirmation) =>
+    runOwned(async () => {
+      const latest = queryClient
+        .getQueryData(connectorListOptions(location).queryKey)
+        ?.connectors.find(({ id }) => id === snapshot.id);
+      const config = queryClient.getQueryState(
+        composioConfigOptions(location.org).queryKey,
+      );
+      const configured =
+        config?.status === "success" ? config.data?.configured : undefined;
+      if (
+        !latest ||
+        !disconnectConfirmationCurrent(
+          snapshot,
+          latest,
+          connectorActions(latest, writable, configured).disconnect,
+        )
+      ) {
+        close();
+        return;
+      }
+      await disconnectConnector(location, snapshot.id);
+      close();
+      await changed();
     });
-  const perform = async ({ kind, id, revision }: ConnectorConfirmation) => {
-    if (kind === "disconnect") await disconnectConnector(location, id);
-    else await deleteConnector(location, id, revision);
-    await changed();
-    setConfirmation(undefined);
-  };
   return (
     <li className="connector-row">
       <div className="connector-row-main">
         <button
           type="button"
           className="connector-identity connector-inspect"
-          onClick={inspect}
+          disabled={busy}
+          onClick={() => open(inspect)}
         >
           <ConnectorIcon preset={item.preset_key} name={item.title} />
           <span>
@@ -293,7 +538,11 @@ function ConnectorRow({
         </button>
         <div className="connector-facts">
           <Pill tone={statuses[item.status]}>
-            {t(`connectors.status.${item.status}`)}
+            {t(
+              available.status
+                ? `connectors.composioStatus.${available.status}`
+                : `connectors.status.${item.status}`,
+            )}
           </Pill>
           <span className="muted connector-count">
             {t("connectors.toolCount", { count: item.tool_count })}
@@ -303,17 +552,9 @@ function ConnectorRow({
           {available.connect && (
             <Button
               size="sm"
-              variant="primary"
-              disabled={action.pending}
-              onClick={() =>
-                run(async () => {
-                  const response = await startConnectorOAuth(location, item.id);
-                  if (!alive.current) return;
-                  const url = authorizeUrl(response.authorization_url);
-                  rememberConnectorReturn(account, location);
-                  window.location.assign(url);
-                })
-              }
+              pending={action.pending}
+              disabled={busy}
+              onClick={() => run(startOAuth)}
             >
               {t("connectors.connect")}
             </Button>
@@ -321,7 +562,7 @@ function ConnectorRow({
           {available.refresh && (
             <Button
               size="sm"
-              disabled={action.pending}
+              disabled={busy || action.pending}
               onClick={() =>
                 run(async () => {
                   setNotice(
@@ -334,15 +575,20 @@ function ConnectorRow({
             </Button>
           )}
           <ActionMenu label={t("connectors.actions", { name: item.title })}>
-            <Button size="sm" variant="quiet" onClick={inspect}>
+            <Button
+              size="sm"
+              variant="quiet"
+              disabled={busy}
+              onClick={() => open(inspect)}
+            >
               {t("connectors.tools")}
             </Button>
             {writable && (
               <Button
                 size="sm"
                 variant="quiet"
-                disabled={action.pending}
-                onClick={edit}
+                disabled={busy || action.pending}
+                onClick={() => open(edit)}
               >
                 {t("connectors.edit")}
               </Button>
@@ -351,7 +597,7 @@ function ConnectorRow({
               <Button
                 size="sm"
                 variant="quiet"
-                disabled={action.pending}
+                disabled={busy || action.pending}
                 onClick={() =>
                   run(async () => {
                     const connected = await checkConnectorOAuth(
@@ -372,10 +618,12 @@ function ConnectorRow({
               <Button
                 size="sm"
                 variant="quiet"
-                disabled={action.pending}
+                disabled={busy || action.pending}
                 onClick={() =>
-                  setConfirmation(
-                    snapshotConnectorConfirmation("disconnect", item),
+                  open(() =>
+                    setConfirmation(
+                      snapshotConnectorConfirmation("disconnect", item),
+                    ),
                   )
                 }
               >
@@ -386,9 +634,13 @@ function ConnectorRow({
               <Button
                 size="sm"
                 variant="quiet-danger"
-                disabled={action.pending}
+                disabled={busy || action.pending}
                 onClick={() =>
-                  setConfirmation(snapshotConnectorConfirmation("delete", item))
+                  open(() =>
+                    setConfirmation(
+                      snapshotConnectorConfirmation("delete", item),
+                    ),
+                  )
                 }
               >
                 {t("connectors.delete")}
@@ -403,42 +655,119 @@ function ConnectorRow({
           {t(notice)}
         </div>
       )}
-      {confirmation && (
+      {visibleConfirmation?.kind === "disconnect" && (
         <Confirm
-          title={t(`connectors.${confirmation.kind}`)}
-          text={t(`connectors.${confirmation.kind}Detail`, {
-            name: confirmation.title,
+          title={t("connectors.disconnect")}
+          text={t("connectors.disconnectDetail", {
+            name: visibleConfirmation.title,
           })}
-          close={() => setConfirmation(undefined)}
-          submit={() => perform(confirmation)}
+          close={close}
+          submit={() => performDisconnect(visibleConfirmation)}
+        />
+      )}
+      {visibleConfirmation?.kind === "delete" && (
+        <DeleteConnectorConfirmation
+          snapshot={visibleConfirmation}
+          close={close}
+          reload={reload}
+          submit={(revision) =>
+            runOwned(async () => {
+              await deleteConnector(location, item.id, revision);
+              close();
+              queryClient.removeQueries({
+                queryKey: connectorDetailsKey(location, item.id),
+              });
+              await changed();
+            })
+          }
         />
       )}
     </li>
   );
 }
 
+export function disconnectConfirmationCurrent(
+  snapshot: ConnectorConfirmation,
+  item: Pick<Connector, "id" | "configuration_revision">,
+  actionable: boolean,
+) {
+  return (
+    actionable &&
+    snapshot.id === item.id &&
+    snapshot.revision === item.configuration_revision
+  );
+}
+
+function DeleteConnectorConfirmation({
+  snapshot,
+  close,
+  reload,
+  submit,
+}: {
+  snapshot: ConnectorConfirmation;
+  close: () => void;
+  reload: () => Promise<Connector | undefined>;
+  submit: (_revision: number) => Promise<void>;
+}) {
+  const { t } = useLocale();
+  const draft = useConnectorRevision<
+    Pick<Connector, "title" | "configuration_revision">
+  >(
+    { title: snapshot.title, configuration_revision: snapshot.revision },
+    reload,
+  );
+  return (
+    <Confirm
+      title={t("connectors.delete")}
+      text={t("connectors.deleteDetail", { name: draft.base.title })}
+      close={close}
+      disabled={!!draft.review}
+      review={
+        <RevisionReview
+          draft={draft}
+          describe={({ title }) => (
+            <p>{t("connectors.deleteDetail", { name: title })}</p>
+          )}
+        />
+      }
+      submit={async () => {
+        try {
+          await submit(draft.base.configuration_revision);
+        } catch (error) {
+          if (!isRevisionConflict(error)) throw error;
+          draft.reject();
+        }
+      }}
+    />
+  );
+}
+
 function ComposioConfig({
   org,
+  account,
   status,
   writable,
-  changed,
+  busy,
+  open,
+  reload,
 }: {
   org: string;
-  status: Schema<"ComposioConfigStatus">;
+  account: string;
+  status: Config;
   writable: boolean;
-  changed: () => Promise<void>;
+  busy: boolean;
+  open: (_operation: () => void) => void;
+  reload: () => Promise<Config | undefined>;
 }) {
   const { t } = useLocale();
   const [dialog, setDialog] = useState<{
     kind: "edit" | "remove";
-    revision: number | null;
+    status: Config;
   }>();
-  const [pending, setPending] = useState(false);
+  useLayoutEffect(() => {
+    if (!writable) setDialog(undefined);
+  }, [writable]);
   const close = () => setDialog(undefined);
-  const revision = status.configuration_revision ?? null;
-  const title = t(
-    status.configured ? "connectors.updateKey" : "connectors.configureKey",
-  );
   return (
     <section className="connector-config" aria-label="Composio Cloud">
       <div className="row collab-wrap">
@@ -455,66 +784,148 @@ function ComposioConfig({
         <div className="row collab-wrap">
           <Button
             size="sm"
-            onClick={() => setDialog({ kind: "edit", revision })}
+            disabled={busy}
+            onClick={() => open(() => setDialog({ kind: "edit", status }))}
           >
-            {title}
+            {t(
+              status.configured
+                ? "connectors.updateKey"
+                : "connectors.configureKey",
+            )}
           </Button>
-          {status.configured && revision !== null && (
+          {status.configured && status.configuration_revision != null && (
             <Button
               size="sm"
               variant="quiet-danger"
-              onClick={() => setDialog({ kind: "remove", revision })}
+              disabled={busy}
+              onClick={() => open(() => setDialog({ kind: "remove", status }))}
             >
               {t("common.remove")}
             </Button>
           )}
         </div>
       )}
-      {dialog?.kind === "edit" && (
-        <Dialog
-          open
-          kind="compact"
-          title={title}
+      {writable && dialog && (
+        <ComposioKeyDialog
+          org={org}
+          account={account}
+          kind={dialog.kind}
+          status={dialog.status}
+          reload={reload}
           close={close}
-          dismissible={!pending}
-        >
-          <OperationForm
-            label={t("common.save")}
-            onPendingChange={setPending}
-            onSubmit={async (data) => {
-              await setComposioKey(org, {
-                api_key: field(data, "api_key"),
-                expected_revision: dialog.revision,
-              });
-              await changed();
-              close();
-            }}
-          >
+        />
+      )}
+    </section>
+  );
+}
+
+function ComposioKeyDialog({
+  org,
+  account,
+  kind,
+  status,
+  reload,
+  close,
+}: {
+  org: string;
+  account: string;
+  kind: "edit" | "remove";
+  status: Config;
+  reload: () => Promise<Config | undefined>;
+  close: () => void;
+}) {
+  const { t } = useLocale();
+  const draft = useConnectorRevision(status, reload);
+  const [pending, setPending] = useState(false);
+  const secret = useRef<HTMLInputElement>(null);
+  const revision = draft.base.configuration_revision ?? null;
+  const review = (
+    <RevisionReview
+      draft={draft}
+      describe={(latest) => (
+        <p>
+          {t(
+            latest.configured
+              ? "connectors.configured"
+              : "connectors.notConfigured",
+          )}
+        </p>
+      )}
+    />
+  );
+  const save = async (change: Parameters<typeof writeComposioKey>[2]) => {
+    try {
+      await writeComposioKey(account, org, change, () => {
+        if (secret.current) secret.current.value = "";
+        close();
+      });
+    } catch (error) {
+      if (!isRevisionConflict(error)) throw error;
+      draft.reject();
+    }
+  };
+  if (kind === "remove")
+    return (
+      <Confirm
+        title={t("connectors.removeKey")}
+        text={t(
+          revision === null
+            ? "connectors.notConfigured"
+            : "connectors.removeKeyDetail",
+        )}
+        close={close}
+        disabled={!!draft.review || revision === null}
+        review={review}
+        submit={() =>
+          revision === null
+            ? Promise.resolve()
+            : save({ kind: "remove", revision })
+        }
+      />
+    );
+  return (
+    <Dialog
+      open
+      kind="compact"
+      title={t(
+        draft.base.configured
+          ? "connectors.updateKey"
+          : "connectors.configureKey",
+      )}
+      close={close}
+      dismissible={!pending}
+    >
+      <OperationForm
+        label={t("common.save")}
+        disabled={!!draft.review}
+        onPendingChange={setPending}
+        onSubmit={(data) =>
+          save({
+            kind: "edit",
+            input: {
+              api_key: field(data, "api_key"),
+              expected_revision: revision,
+            },
+          })
+        }
+      >
+        {(submitting) => (
+          <>
             <Field label={t("connectors.apiKey")}>
               <Input
+                ref={secret}
                 type="password"
                 name="api_key"
                 autoComplete="new-password"
                 required
+                disabled={submitting}
               />
             </Field>
-          </OperationForm>
-        </Dialog>
-      )}
-      {dialog?.kind === "remove" && dialog.revision !== null && (
-        <Confirm
-          title={t("connectors.removeKey")}
-          text={t("connectors.removeKeyDetail")}
-          close={close}
-          submit={async () => {
-            if (dialog.revision === null) return;
-            await deleteComposioKey(org, dialog.revision);
-            await changed();
-            close();
-          }}
-        />
-      )}
-    </section>
+            {review}
+          </>
+        )}
+      </OperationForm>
+    </Dialog>
   );
 }
 
@@ -523,11 +934,15 @@ function Confirm({
   text,
   close,
   submit,
+  disabled = false,
+  review,
 }: {
   title: string;
   text: string;
   close: () => void;
   submit: () => Promise<void>;
+  disabled?: boolean;
+  review?: ReactNode;
 }) {
   const { t } = useLocale();
   const action = useAction();
@@ -541,6 +956,7 @@ function Confirm({
     >
       <div className="stack">
         <p>{text}</p>
+        {review}
         <ErrorState error={action.error} />
         <div className="form-actions">
           <Button disabled={action.pending} onClick={close}>
@@ -548,6 +964,7 @@ function Confirm({
           </Button>
           <Button
             variant="danger"
+            disabled={disabled}
             pending={action.pending}
             onClick={() => void action.run(submit)}
           >
@@ -570,16 +987,15 @@ function ConnectorTools({
 }) {
   const { t, locale } = useLocale();
   const [search, setSearch] = useState("");
-  const details = useQuery({
-    queryKey: [
-      ...connectorsKey(location.org),
-      "detail",
-      item.id,
-      item.configuration_revision,
-      item.catalog_revision,
-    ],
-    queryFn: ({ signal }) => connectorDetail(location, item.id, signal),
-  });
+  const details = useQuery(connectorDetailOptions(location, item));
+  const denied = isReadDenied(details.error);
+  const forbidden = isReadDenied(details.error) && details.error.status === 403;
+  useLayoutEffect(() => {
+    if (!denied) return;
+    close();
+    if (forbidden) void revalidateSession().catch(() => {});
+  }, [close, denied, forbidden]);
+  if (denied) return null;
   const data = readable(details);
   const filter = search.trim().toLowerCase();
   const tools = data?.tools.filter(({ description, tool }) =>

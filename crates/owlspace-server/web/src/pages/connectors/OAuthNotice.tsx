@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router";
-import { connectorScope } from "../../api/connector-model";
+import { connectorScopes } from "../../api/connector-model";
 import type { ConnectorLocation } from "../../api/connectors";
+import { onIdentityCleared } from "../../api/session";
 import { useLocale } from "../../i18n/provider";
 import {
   connectorsPath,
@@ -11,16 +12,86 @@ import {
 } from "../../routes";
 
 const returnKey = "owlspace.connector-oauth-return";
+type Source = ConnectorLocation & { account: string; expires_at: number };
+
+export function forgetConnectorReturn() {
+  try {
+    sessionStorage.removeItem(returnKey);
+  } catch {
+    // Storage can be unavailable; the callback can still show generic status.
+  }
+}
+
+onIdentityCleared(forgetConnectorReturn);
 
 export function rememberConnectorReturn(
   account: string,
-  location: ConnectorLocation,
+  { org, workspace, scope }: ConnectorLocation,
+  expiresAt: string,
 ) {
   try {
-    sessionStorage.setItem(returnKey, JSON.stringify({ account, ...location }));
+    const expires_at = Date.parse(expiresAt);
+    sessionStorage.setItem(
+      returnKey,
+      JSON.stringify({ account, org, workspace, scope, expires_at }),
+    );
   } catch {
-    // The account page can link to the default workspace without session storage.
+    // The callback works without a remembered source.
   }
+}
+
+export function readConnectorNotice(
+  oauth: string | null,
+  account: string,
+  now = Date.now(),
+) {
+  if (oauth !== "connected" && oauth !== "error") return null;
+  let raw: string | null = null;
+  try {
+    raw = sessionStorage.getItem(returnKey);
+  } catch {
+    // Storage access is optional.
+  }
+  if (raw === null) return { oauth, source: null };
+  try {
+    const source: Source | null = JSON.parse(raw);
+    if (
+      source?.account === account &&
+      typeof source.org === "string" &&
+      typeof source.workspace === "string" &&
+      connectorScopes.some((scope) => scope === source.scope) &&
+      Number.isFinite(source.expires_at) &&
+      source.expires_at > now
+    ) {
+      return { oauth, source };
+    }
+  } catch {
+    // A malformed source is not an account-bound callback.
+  }
+  return null;
+}
+
+export function connectorNoticeTarget(
+  source: Source | null,
+  organizations: Org[],
+  tenancy: Tenancy,
+) {
+  if (!source) {
+    const fallback = defaultWorkspace(organizations);
+    return fallback
+      ? connectorsPath(tenancy, fallback.org, fallback.workspace)
+      : undefined;
+  }
+  const org = organizations.find(
+    ({ organization_id }) => organization_id === source.org,
+  );
+  const workspace = org?.workspaces.find(
+    ({ workspace_id, lifecycle }) =>
+      workspace_id === source.workspace && lifecycle !== "deleted",
+  );
+  return org && workspace
+    ? connectorsPath(tenancy, org, workspace, source.scope)
+    : undefined;
 }
 
 export function ConnectorOAuthNotice({
@@ -35,64 +106,43 @@ export function ConnectorOAuthNotice({
   const { t } = useLocale();
   const [params, setParams] = useSearchParams();
   const oauth = params.get("oauth");
-  const [notice] = useState(() => {
-    if (oauth !== "connected" && oauth !== "error") return null;
-    let target: string | undefined;
-    try {
-      const saved = JSON.parse(sessionStorage.getItem(returnKey) ?? "null");
-      if (saved?.account === account) {
-        const org = organizations.find(
-          (org) => org.organization_id === saved.org,
-        );
-        const workspace = org?.workspaces.find(
-          (workspace) => workspace.workspace_id === saved.workspace,
-        );
-        if (org && workspace)
-          target = connectorsPath(
-            tenancy,
-            org,
-            workspace,
-            connectorScope(saved.scope),
-          );
-      }
-    } catch {
-      // Use an authorized workspace as the fallback.
-    }
-    const fallback = defaultWorkspace(organizations);
-    return {
-      oauth,
-      target:
-        target ??
-        (fallback
-          ? connectorsPath(tenancy, fallback.org, fallback.workspace)
-          : undefined),
-    };
-  });
+  const [notice, setNotice] = useState(() =>
+    readConnectorNotice(oauth, account),
+  );
   useEffect(() => {
     if (oauth === null) return;
     const clean = new URLSearchParams(params);
     clean.delete("oauth");
     setParams(clean, { replace: true });
-    try {
-      sessionStorage.removeItem(returnKey);
-    } catch {
-      // Storage can be unavailable in private browsing contexts.
-    }
+    forgetConnectorReturn();
   }, [oauth, params, setParams]);
+  const expires = notice?.source?.expires_at;
+  useEffect(() => {
+    if (expires === undefined) return;
+    const timeout = setTimeout(
+      () => setNotice(null),
+      Math.max(0, expires - Date.now()),
+    );
+    return () => clearTimeout(timeout);
+  }, [expires]);
+  if (
+    !notice ||
+    (notice.source &&
+      (notice.source.account !== account ||
+        notice.source.expires_at <= Date.now()))
+  )
+    return null;
+  const target = connectorNoticeTarget(notice.source, organizations, tenancy);
   return (
-    notice && (
-      <div className="connector-notice" role="status">
-        <span>
-          {t(
-            notice.oauth === "connected"
-              ? "connectors.oauthConnected"
-              : "connectors.oauthError",
-          )}
-        </span>
-        {notice.target && (
-          <Link to={notice.target}>{t("connectors.open")}</Link>
+    <div className="connector-notice" role="status">
+      <span>
+        {t(
+          notice.oauth === "connected"
+            ? "connectors.oauthConnected"
+            : "connectors.oauthError",
         )}
-      </div>
-    )
+      </span>
+      {target && <Link to={target}>{t("connectors.open")}</Link>}
+    </div>
   );
 }

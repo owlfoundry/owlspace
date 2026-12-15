@@ -9,6 +9,11 @@ import { QueryClientProvider } from "@tanstack/react-query";
 import { ThemeProvider } from "./theme";
 import { initializeLocale, LocaleProvider } from "./i18n/provider";
 import { App } from "./App";
+import {
+  AppErrorBoundary,
+  AppRecovery,
+  PreloadNotice,
+} from "./components/AppRecovery";
 import { appUrl, basePath, queryClient } from "./api/session";
 import "./styles/tokens.css";
 import "./styles/base.css";
@@ -21,15 +26,31 @@ import "./styles/connectors.css";
 const root = document.getElementById("root");
 if (root) {
   initializeLocale();
-  const router = createBrowserRouter([{ path: "*", element: <App /> }], {
-    basename: basePath,
-  });
+  const router = createBrowserRouter(
+    [
+      {
+        path: "*",
+        element: (
+          <>
+            <PreloadNotice />
+            <App />
+          </>
+        ),
+        errorElement: <AppRecovery />,
+      },
+    ],
+    {
+      basename: basePath,
+    },
+  );
   createRoot(root).render(
     <StrictMode>
       <QueryClientProvider client={queryClient}>
         <ThemeProvider>
           <LocaleProvider>
-            <RouterProvider router={router} />
+            <AppErrorBoundary>
+              <RouterProvider router={router} />
+            </AppErrorBoundary>
           </LocaleProvider>
         </ThemeProvider>
       </QueryClientProvider>
