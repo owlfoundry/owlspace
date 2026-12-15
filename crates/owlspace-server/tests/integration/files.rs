@@ -1528,7 +1528,12 @@ async fn slow_payload_gc_does_not_starve_due_job_hooks() {
     sink.abort();
     let result = result.expect("slow S3 DELETE starved due hooks").unwrap();
     assert_eq!(result.processed, 1, "only the due hook completed work");
-    assert!(result.next_wake_at.unwrap() <= OffsetDateTime::now_utc());
+    let due: bool = sqlx::query_scalar("SELECT $1 <= statement_timestamp()")
+        .bind(result.next_wake_at.unwrap())
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert!(due, "the next wake is due on the database clock");
     let rows: Vec<(String, i32, bool)> = sqlx::query_as(
         "SELECT storage_key, attempts, not_before <= clock_timestamp()
          FROM blob_gc_jobs ORDER BY storage_key",

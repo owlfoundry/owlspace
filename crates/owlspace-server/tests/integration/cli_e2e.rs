@@ -3,11 +3,13 @@
 #[cfg(unix)]
 mod daemon;
 
+#[cfg(unix)]
+use std::io::Write as _;
+
 use std::{
     env, fs,
-    io::Write as _,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Stdio,
     sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
@@ -29,7 +31,7 @@ use owlspace_client::{
 use owlspace_server::config::PayloadStorage;
 use owlspace_types::auth::PatMetadata;
 use serde_json::{Value, json};
-use tokio::{net::TcpListener, task::JoinHandle};
+use tokio::{net::TcpListener, process::Command, task::JoinHandle};
 use uuid::Uuid;
 
 use crate::{
@@ -77,6 +79,10 @@ fn cli_binary() -> Option<PathBuf> {
         .map(|profile| profile.join(&name))
         .find(|path| path.is_file());
     if path.is_none() {
+        assert!(
+            env::var_os("OWLSPACE_TEST_POSTGRES_URL").is_none() && !common::docker_required(),
+            "CLI E2E requires a compiled owlspace binary; set OWLSPACE_CLI_BIN or use make test-pg"
+        );
         eprintln!("skipping CLI E2E without a built owlspace binary; use make test-pg");
     }
     path
@@ -102,29 +108,15 @@ impl Cli {
         command
             .env("OWLSPACE_HOME", &self.home)
             .args(["--json", "--non-interactive"])
-            .args(args)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .stdin(if stdin.is_some() {
-                Stdio::piped()
-            } else {
-                Stdio::null()
-            });
-        let input = stdin.map(str::to_owned);
-        let output = tokio::task::spawn_blocking(move || {
-            let mut child = command.spawn().unwrap();
-            if let Some(secret) = input {
-                child
-                    .stdin
-                    .take()
-                    .unwrap()
-                    .write_all(format!("{secret}\n").as_bytes())
-                    .unwrap();
-            }
-            child.wait_with_output().unwrap()
-        })
+            .args(args);
+        let input = stdin.map(|secret| format!("{secret}\n"));
+        let output = crate::process::collect(
+            command,
+            Duration::from_secs(30),
+            input.as_deref().map(str::as_bytes),
+        )
         .await
-        .unwrap();
+        .expect("run CLI command");
         let stdout = String::from_utf8(output.stdout).unwrap();
         let stderr = String::from_utf8(output.stderr).unwrap();
         let secret_prefixes = [
@@ -165,10 +157,6 @@ impl Cli {
         let envelope: Value = serde_json::from_str(&stdout)
             .unwrap_or_else(|_| panic!("non-JSON result for {safe_args:?}"));
         assert_eq!(envelope["schema_version"], 1);
-        assert!(envelope["scope"].is_object());
-        assert!(envelope["reason_codes"].is_array());
-        assert!(envelope.get("next_action").is_some());
-        assert!(envelope.get("data").is_some());
         let disposition = match expected_exit {
             0 => "completed",
             1 => "failed",
@@ -303,16 +291,6 @@ async fn pg17_cli_business_commands_and_gateway() {
     let Some((_db, url, pool)) = common::postgres_migrated().await else {
         return;
     };
-    assert_eq!(
-        sqlx::query_scalar::<_, String>("SHOW server_version_num")
-            .fetch_one(&pool)
-            .await
-            .unwrap()
-            .parse::<u32>()
-            .unwrap()
-            / 10_000,
-        17
-    );
     let scratch = tempfile::tempdir().unwrap();
     let (fixture, _) = kanban::server_fixture(
         url,

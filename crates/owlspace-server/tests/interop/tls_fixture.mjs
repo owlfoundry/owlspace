@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { writeFileSync } from "node:fs";
 
 export function generateTestCertificate(path, host) {
-  const openssl = (...args) => execFileSync("openssl", args, { cwd: path, stdio: "pipe" });
+  const openssl = (...args) => execFileSync("openssl", args, { cwd: path, stdio: "pipe", timeout: 5_000 });
   openssl("req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-noenc", "-days", "1",
     "-subj", "/CN=OwlSpace ephemeral test CA", "-addext", "basicConstraints=critical,CA:TRUE",
     "-keyout", "ca.key", "-out", "ca.pem");

@@ -15,6 +15,9 @@ use super::{
 };
 use crate::{daemon::ipc::DeliveryInputFetched, harnesses};
 
+#[path = "../../../tests/fixtures/process.rs"]
+mod test_process;
+
 #[path = "../../../tests/fixtures/build.rs"]
 mod fixture;
 

@@ -919,7 +919,12 @@ async fn cloud_a13n_card_approval_successor_webhook_and_later_entry() {
         Status::OK,
     )
     .await;
-    signed_webhook(&f, machine, setup["webhook_secret"].as_str().unwrap()).await;
+    let secret = setup["webhook_secret"].as_str().unwrap();
+    let updated = json!({"type":"agent.session.updated"});
+    assert_webhook_wake(&f, machine, id, secret, "updated", &updated, true).await;
+    assert_webhook_wake(&f, machine, id, secret, "updated", &updated, false).await;
+    let completed = json!({"type":"run.completed", "data":{"id":SUCCESSOR,"thread_id":THREAD}});
+    assert_webhook_wake(&f, machine, id, secret, "completed", &completed, true).await;
     for _ in 0..4 {
         tick(&f).await;
     }
@@ -928,6 +933,7 @@ async fn cloud_a13n_card_approval_successor_webhook_and_later_entry() {
         ("succeeded".into(), Some(SUCCESSOR.into()), None, false)
     );
 
+    assert_webhook_wake(&f, machine, id, secret, "after-settlement", &updated, false).await;
     verify_later_entry(&f, &mock, &card, agent).await;
 }
 
@@ -975,20 +981,29 @@ async fn verify_later_entry(f: &Fixture, mock: &Mock, card: &Card, agent: Uuid) 
     assert_eq!(terminal(f, next).await.0, "succeeded");
 }
 
-async fn signed_webhook(f: &Fixture, machine: Uuid, secret: &str) {
+async fn assert_webhook_wake(
+    f: &Fixture,
+    machine: Uuid,
+    delivery: Uuid,
+    secret: &str,
+    webhook_id: &str,
+    payload: &Value,
+    nudged: bool,
+) {
     let key = hmac::Key::new(
         hmac::HMAC_SHA256,
         &STANDARD
             .decode(secret.strip_prefix("whsec_").unwrap())
             .unwrap(),
     );
-    let body =
-        json!({"type":"run.completed", "data":{"id":SUCCESSOR,"thread_id":THREAD}}).to_string();
+    let body = payload.to_string();
     let timestamp = OffsetDateTime::now_utc().unix_timestamp();
     let signature = STANDARD.encode(hmac::sign(
         &key,
-        format!("a13n-test.{timestamp}.{body}").as_bytes(),
+        format!("{webhook_id}.{timestamp}.{body}").as_bytes(),
     ));
+    let later: OffsetDateTime = sqlx::query_scalar("UPDATE cloud_delivery_runs SET next_poll_at=statement_timestamp()+interval '1 hour' WHERE delivery_id=$1 RETURNING next_poll_at")
+        .bind(delivery).fetch_one(&f.pool).await.unwrap();
     let response = f
         .app
         .clone()
@@ -996,7 +1011,7 @@ async fn signed_webhook(f: &Fixture, machine: Uuid, secret: &str) {
             Request::builder()
                 .method(Method::POST)
                 .uri(format!("/api/cloud-agents/webhooks/{machine}"))
-                .header("webhook-id", "a13n-test")
+                .header("webhook-id", webhook_id)
                 .header("webhook-timestamp", timestamp.to_string())
                 .header("webhook-signature", format!("v1,{signature}"))
                 .body(Body::from(body))
@@ -1005,7 +1020,17 @@ async fn signed_webhook(f: &Fixture, machine: Uuid, secret: &str) {
         .await
         .unwrap();
     assert_eq!(response.status(), Status::NO_CONTENT);
-    assert!(response.headers().contains_key("x-owlspace-next-wake-at"));
+    assert_eq!(
+        response.headers().contains_key("x-owlspace-next-wake-at"),
+        nudged
+    );
+    let next: OffsetDateTime =
+        sqlx::query_scalar("SELECT next_poll_at FROM cloud_delivery_runs WHERE delivery_id=$1")
+            .bind(delivery)
+            .fetch_one(&f.pool)
+            .await
+            .unwrap();
+    assert_eq!(next < later, nudged);
 }
 
 #[tokio::test]

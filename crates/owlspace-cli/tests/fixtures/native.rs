@@ -763,8 +763,11 @@ fn main() {
             for _ in 0..128 {
                 send("private terminal output ".repeat(64));
             }
-            fs::write(".pty-child-ready", "ready").unwrap();
-            hold();
+            let address = env::var("FIXTURE_PTY_SIGNAL").unwrap().parse().unwrap();
+            let mut hold = std::net::TcpStream::connect_timeout(&address, Duration::from_secs(3)).unwrap();
+            hold.set_read_timeout(Some(Duration::from_secs(15))).unwrap();
+            use std::io::Read as _;
+            let _ = hold.read(&mut [0]);
         }
         "hold" => {
             send("fixture PTY output");

@@ -1,4 +1,8 @@
-use std::{path::PathBuf, process::Command};
+#[path = "../../owlspace-cli/tests/fixtures/process.rs"]
+mod process;
+
+use std::{path::PathBuf, time::Duration};
+use tokio::process::Command;
 
 use axum::{
     Router,
@@ -60,8 +64,8 @@ async fn core_and_all_require_a_runtime_database() {
     }
 }
 
-#[test]
-fn notification_configuration_fails_before_connecting_to_postgres() {
+#[tokio::test]
+async fn notification_configuration_fails_before_connecting_to_postgres() {
     let public =
         "BP4z9KsN6nGRTbVYI_c7VJSPQTBtkgcy27mlmlMoZIIgDll6e3vCYLocInmYWAmS6TlzAC8wEqKK6PBru3jl7A8";
     let key = "yfWPiYE-n46HLnH0KqZOF1fJJU3MYrct3AELtAQ-oRw";
@@ -101,11 +105,13 @@ fn notification_configuration_fails_before_connecting_to_postgres() {
             "invalid environment setting OWLSPACE_WEBHOOK_ENCRYPTION_KEY",
         ),
     ] {
-        let output = Command::new(env!("CARGO_BIN_EXE_owlspace-server"))
+        let mut command = Command::new(env!("CARGO_BIN_EXE_owlspace-server"));
+        command
             .args(["--mode", "core"])
             .env_clear()
-            .envs(env.iter().copied())
-            .output()
+            .envs(env.iter().copied());
+        let output = process::collect(command, Duration::from_secs(15), None)
+            .await
             .unwrap();
         assert!(!output.status.success());
         let logs = format!(
@@ -120,16 +126,18 @@ fn notification_configuration_fails_before_connecting_to_postgres() {
     }
 }
 
-#[test]
-fn external_scheduler_fails_closed_for_core_and_all() {
+#[tokio::test]
+async fn external_scheduler_fails_closed_for_core_and_all() {
     for (mode, expected) in [
         ("core", "OWLSPACE_INTERNAL_SHARED_SECRET is required"),
         ("all", "external scheduling requires --mode core"),
     ] {
-        let output = Command::new(env!("CARGO_BIN_EXE_owlspace-server"))
+        let mut command = Command::new(env!("CARGO_BIN_EXE_owlspace-server"));
+        command
             .env_clear()
-            .args(["--mode", mode, "--scheduler", "external"])
-            .output()
+            .args(["--mode", mode, "--scheduler", "external"]);
+        let output = process::collect(command, Duration::from_secs(15), None)
+            .await
             .unwrap();
         assert!(!output.status.success());
         assert!(
@@ -139,14 +147,16 @@ fn external_scheduler_fails_closed_for_core_and_all() {
     }
 }
 
-#[test]
-fn split_gateway_requires_a_private_callback_listener() {
-    let output = Command::new(env!("CARGO_BIN_EXE_owlspace-server"))
+#[tokio::test]
+async fn split_gateway_requires_a_private_callback_listener() {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_owlspace-server"));
+    command
         .env_clear()
         .env("OWLSPACE_CORE_URL", "http://127.0.0.1:1")
         .env("OWLSPACE_INTERNAL_SHARED_SECRET", "test-gateway-only")
-        .args(["--mode", "gateway", "--bind", "127.0.0.1:0"])
-        .output()
+        .args(["--mode", "gateway", "--bind", "127.0.0.1:0"]);
+    let output = process::collect(command, Duration::from_secs(15), None)
+        .await
         .unwrap();
     assert!(!output.status.success());
     let logs = format!(
@@ -158,13 +168,15 @@ fn split_gateway_requires_a_private_callback_listener() {
     assert!(!logs.contains("owlspace-server listening"));
 }
 
-#[test]
-fn external_scheduler_rejects_unusable_credentials_without_leaking_them() {
-    let output = Command::new(env!("CARGO_BIN_EXE_owlspace-server"))
+#[tokio::test]
+async fn external_scheduler_rejects_unusable_credentials_without_leaking_them() {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_owlspace-server"));
+    command
         .env_clear()
         .env("OWLSPACE_INTERNAL_SHARED_SECRET", "canary,invalid")
-        .args(["--mode", "core", "--scheduler", "external"])
-        .output()
+        .args(["--mode", "core", "--scheduler", "external"]);
+    let output = process::collect(command, Duration::from_secs(15), None)
+        .await
         .unwrap();
     assert!(!output.status.success());
     let logs = format!(
@@ -176,23 +188,29 @@ fn external_scheduler_rejects_unusable_credentials_without_leaking_them() {
     assert!(!logs.contains("canary"));
 }
 
-#[test]
-fn credential_values_cannot_enter_cli_diagnostics() {
+#[tokio::test]
+async fn credential_values_cannot_enter_cli_diagnostics() {
     let binary = env!("CARGO_BIN_EXE_owlspace-server");
     for args in ["--database-url=postgresql://canary", "--bind=canary"] {
-        let output = Command::new(binary).arg(args).output().unwrap();
+        let mut command = Command::new(binary);
+        command.arg(args);
+        let output = process::collect(command, Duration::from_secs(15), None)
+            .await
+            .unwrap();
         assert!(!output.status.success());
         assert!(!String::from_utf8_lossy(&output.stderr).contains("canary"));
         assert!(!String::from_utf8_lossy(&output.stdout).contains("canary"));
     }
-    let output = Command::new(binary)
+    let mut command = Command::new(binary);
+    command
         .env_clear()
         .env(
             "OWLSPACE_MIGRATION_DATABASE_URL",
             "postgresql://canary:canary@localhost:1/db?canary=canary&sslmode=canary",
         )
-        .args(["--migrate-only"])
-        .output()
+        .args(["--migrate-only"]);
+    let output = process::collect(command, Duration::from_secs(15), None)
+        .await
         .unwrap();
     assert!(!output.status.success());
     assert!(!String::from_utf8_lossy(&output.stderr).contains("canary"));
@@ -204,4 +222,79 @@ async fn status(app: Router, uri: &'static str) -> StatusCode {
         .await
         .unwrap()
         .status()
+}
+
+#[tokio::test]
+async fn bounded_command_kills_descendants_and_collects_both_pipes() {
+    use std::io::Write as _;
+    const TEST: &str = "bounded_command_kills_descendants_and_collects_both_pipes";
+    const ROLE: &str = "OWLSPACE_PROCESS_TEST_ROLE";
+    const LOCK: &str = "OWLSPACE_PROCESS_TEST_LOCK";
+    let executable = std::env::current_exe().unwrap();
+    match std::env::var(ROLE).as_deref() {
+        Ok("parent") => {
+            // Exit the leader once the descendant holds the pipes and the lock.
+            let mut child = std::process::Command::new(executable)
+                .args(["--exact", TEST, "--nocapture"])
+                .env(ROLE, "descendant")
+                .spawn()
+                .unwrap();
+            let path = std::env::var_os(LOCK).unwrap();
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            while !std::path::Path::new(&path)
+                .with_extension("ready")
+                .is_file()
+            {
+                assert!(std::time::Instant::now() < deadline, "descendant not ready");
+                assert!(
+                    child.try_wait().unwrap().is_none(),
+                    "descendant exited before readiness"
+                );
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            // The descendant is intentionally still alive when the leader exits.
+            std::process::exit(0);
+        }
+        Ok("descendant") => {
+            let path = std::env::var_os(LOCK).unwrap();
+            let lock = std::fs::File::open(&path).unwrap();
+            lock.lock_shared().unwrap();
+            std::io::stdout().write_all(&vec![b'a'; 80_000]).unwrap();
+            std::io::stderr().write_all(&vec![b'b'; 80_000]).unwrap();
+            println!("stdout fixture ready");
+            eprintln!("stderr fixture ready");
+            std::fs::write(std::path::Path::new(&path).with_extension("ready"), "").unwrap();
+            std::thread::sleep(Duration::from_secs(12));
+        }
+        _ => {
+            let directory = tempfile::tempdir().unwrap();
+            let path = directory.path().join("descendant.lock");
+            let lock = std::fs::File::create(&path).unwrap();
+            let mut command = Command::new(executable);
+            command
+                .args(["--exact", TEST, "--nocapture"])
+                .env(ROLE, "parent")
+                .env(LOCK, path);
+            let error = process::collect(command, Duration::from_secs(2), None)
+                .await
+                .unwrap_err();
+            assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
+            let diagnostic = error.to_string();
+            assert!(
+                diagnostic.contains("stdout fixture ready")
+                    && diagnostic.contains("stderr fixture ready")
+            );
+            tokio::time::timeout(Duration::from_secs(1), async {
+                loop {
+                    match lock.try_lock() {
+                        Ok(()) => break,
+                        Err(std::fs::TryLockError::WouldBlock) => tokio::task::yield_now().await,
+                        Err(error) => panic!("cannot inspect descendant lock: {error}"),
+                    }
+                }
+            })
+            .await
+            .expect("descendant still holds its process-owned lock after timeout");
+        }
+    }
 }

@@ -402,15 +402,42 @@ async fn connect(home: &StateHome) -> io::Result<tokio::net::windows::named_pipe
     }
 }
 
+// Poll startup once before connecting: run_with_mode binds the private endpoint
+// before its first await. A real IPC round-trip then waits for reload to finish.
+#[cfg(test)]
+pub(crate) async fn start_test_daemon(
+    home: &StateHome,
+    managed: bool,
+) -> (
+    tokio::task::JoinHandle<Result<(), DaemonError>>,
+    super::DaemonStatus,
+) {
+    let mut startup = Box::pin(super::run_with_mode(home.clone(), managed));
+    assert!(
+        futures_util::poll!(&mut startup).is_pending(),
+        "daemon exited before IPC startup"
+    );
+    let mut running = tokio::spawn(startup);
+    let response = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        tokio::select! {
+            result = &mut running => panic!("daemon exited before IPC readiness: {result:?}"),
+            status = call(home, &Request::Status {}) => status.unwrap(),
+        }
+    })
+    .await;
+    let Ok(Some(Response::Status { daemon })) = response else {
+        running.abort();
+        panic!("daemon did not return IPC status: {response:?}");
+    };
+    (running, daemon)
+}
+
 #[cfg(all(unix, test))]
 mod tests {
     use std::os::unix::fs::PermissionsExt as _;
 
     use serde_json::json;
-    use tokio::{
-        net::UnixStream,
-        time::{self, Instant},
-    };
+    use tokio::net::UnixStream;
 
     use super::*;
     use crate::{daemon, state::StateError};
@@ -420,18 +447,9 @@ mod tests {
         let scratch = tempfile::tempdir().unwrap();
         let root = scratch.path().canonicalize().unwrap().join("state");
         let home = StateHome::open(root).unwrap();
-        let running = tokio::spawn(daemon::run(home.clone()));
-        let deadline = Instant::now() + Duration::from_secs(3);
-        let generation = loop {
-            if let Some(Response::Status { daemon }) =
-                call(&home, &Request::Status {}).await.unwrap()
-            {
-                assert!(daemon.profiles.is_empty());
-                break daemon.generation;
-            }
-            assert!(Instant::now() < deadline);
-            time::sleep(Duration::from_millis(5)).await;
-        };
+        let (running, status) = start_test_daemon(&home, false).await;
+        assert!(status.profiles.is_empty());
+        let generation = status.generation;
         let path = socket(&home);
         let mode = std::fs::metadata(&path).unwrap().permissions().mode();
         assert_eq!(mode & 0o7777, 0o600);
@@ -504,28 +522,11 @@ mod tests {
 #[cfg(all(windows, test))]
 #[tokio::test]
 async fn windows_private_pipe_accepts_current_user_and_rejects_incompatible_control() {
-    use std::time::Duration;
-    use tokio::time;
-
     let scratch = tempfile::tempdir().unwrap();
     let home = StateHome::open(scratch.path().canonicalize().unwrap().join("state")).unwrap();
-    let running = tokio::spawn(crate::daemon::run(home.clone()));
-    let generation = time::timeout(Duration::from_secs(40), async {
-        loop {
-            if running.is_finished() {
-                panic!("daemon exited before IPC became ready");
-            }
-            if let Some(Response::Status { daemon }) =
-                call(&home, &Request::Status {}).await.unwrap()
-            {
-                assert!(daemon.profiles.is_empty());
-                break daemon.generation;
-            }
-            time::sleep(Duration::from_millis(100)).await;
-        }
-    })
-    .await
-    .unwrap();
+    let (running, status) = start_test_daemon(&home, false).await;
+    assert!(status.profiles.is_empty());
+    let generation = status.generation;
     let name = pipe_name(&home, home.pipe_nonce().unwrap().unwrap()).unwrap();
     // A second first instance fails even for the owning user. The daemon must
     // keep its originally authenticated endpoint throughout this exchange.
@@ -578,10 +579,11 @@ try {
         .kill_on_drop(true)
         .args(["-NoProfile", "-NonInteractive", "-Command", SCRIPT])
         .env("OWLSPACE_TEST_PIPE", name);
-    let output = tokio::time::timeout(Duration::from_secs(15), command.output())
+    #[path = "../../tests/fixtures/process.rs"]
+    mod test_process;
+    let output = test_process::collect(command, std::time::Duration::from_secs(15), None)
         .await
-        .unwrap()
-        .unwrap();
+        .expect("run private pipe ACL probe");
     assert!(
         output.status.success(),
         "{}",

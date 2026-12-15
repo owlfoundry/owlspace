@@ -1,0 +1,162 @@
+#!/usr/bin/env python3
+"""Plan exact libtest filters from the Linux artifact and verify observed results."""
+
+from collections import Counter, defaultdict
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+
+ROOT = Path(__file__).resolve().parent.parent
+ARTIFACTS = ROOT / "target/ci-rust"
+PLANS = ARTIFACTS / "shards.json"
+SERVER = "crates/owlspace-server"
+MCP = "oauth::mcp::typescript_sdks_interoperate_with_core_and_gateway"
+VERSITY = {
+    "files::s3_space_files_and_verification_scenarios",
+    "channels::attachments_http::versity_s3_message_attachment_wiring",
+    "kanban::attachments_http::http_s3_comment_upload_download_preview_and_promotion",
+}
+SHARDS = ("server-pg-s3", "server-pg-interop", "server-pg")
+CLI = "cli-e2e"
+NATIVE = "native"
+RESULT = re.compile(r"^test (\S+) \.\.\. (ok|FAILED|ignored)(?:,.*)?$", re.MULTILINE)
+
+
+def artifact_tests():
+    inventory = set()
+    manifest = (ARTIFACTS / "tests.tsv").read_text().splitlines()
+    for row in manifest:
+        directory, target, executable = row.split("\t")
+        args = [ROOT / executable, "--list", "--format", "terse"]
+        discovered = subprocess.check_output(args, cwd=ROOT / directory, text=True)
+        ignored = subprocess.check_output([*args, "--ignored"], cwd=ROOT / directory, text=True)
+        if any(line.endswith(": test") for line in ignored.splitlines()):
+            raise ValueError(f"Ignored tests need an explicit CI policy: {executable}")
+        for line in discovered.splitlines():
+            if line.endswith(": test"):
+                test = (directory, target, executable, line.removesuffix(": test"))
+                if test in inventory:
+                    raise ValueError(f"Duplicate test in artifact inventory: {test}")
+                inventory.add(test)
+    return inventory
+
+
+def identity(test):
+    directory, target, _, name = test
+    return (directory, target, name)
+
+
+def cost_table():
+    lines = (ROOT / "scripts/ci-server-test-times.tsv").read_text().splitlines()
+    return dict((name, float(seconds)) for name, seconds in
+                (line.split("\t") for line in lines if line and not line.startswith("#")))
+
+
+def partition(inventory, cost):
+    groups = {suite: [] for suite in (*SHARDS, CLI, NATIVE)}
+    load = dict.fromkeys(SHARDS, 0.0)
+    regular = []
+
+    def add(suite, test):
+        groups[suite].append(test)
+        if suite in load:
+            load[suite] += cost.get(test[3], 0.15)
+
+    for test in sorted(inventory):
+        directory, target, _, name = test
+        if directory != SERVER:
+            add(NATIVE, test)
+        elif target == "integration" and name.startswith("cli_e2e::"):
+            add(CLI, test)
+        elif name in VERSITY:
+            add(SHARDS[0], test)
+        elif name == MCP or name.startswith("notifications::interop::"):
+            add(SHARDS[1], test)
+        else:
+            regular.append(test)
+
+    for test in sorted(regular, key=lambda test: (-cost.get(test[3], 0.15), test)):
+        add(min(load, key=load.__getitem__), test)
+
+    if Counter(test for group in groups.values() for test in group) != Counter(inventory):
+        raise ValueError("CI plan must cover every discovered test exactly once")
+    if any(not group for group in groups.values()):
+        raise ValueError("Every CI suite must contain at least one test")
+    if sum(test[3] == MCP for test in groups[SHARDS[1]]) != 1:
+        raise ValueError("CI requires exactly one MCP interoperability test")
+    if {test[3] for test in groups[SHARDS[0]]} & VERSITY != VERSITY:
+        raise ValueError("CI must schedule every real Versity S3 fixture test")
+    if len({identity(test) for test in inventory}) != len(inventory):
+        raise ValueError("CI test identity is ambiguous")
+    return groups, load
+
+
+def matrix():
+    return {"include": [
+        {"suite": suite, "versity": suite == SHARDS[0], "interop": suite == SHARDS[1]}
+        for suite in (*SHARDS, CLI)
+    ]}
+
+
+def plan():
+    suites, estimates = partition(artifact_tests(), cost_table())
+    PLANS.write_text(json.dumps(suites))
+    for suite, tests in suites.items():
+        workload = f"; measured-weight sum {estimates[suite]:.1f}s" if suite in estimates else ""
+        print(f"{suite}: {len(tests)} tests{workload}")
+    output = os.environ.get("GITHUB_OUTPUT")
+    if output:
+        with open(output, "a", encoding="utf-8") as stream:
+            print(f"matrix={json.dumps(matrix(), separators=(',', ':'))}", file=stream)
+
+
+def verify(result, expected):
+    observed = Counter(name for name, status in RESULT.findall(result) if status == "ok")
+    if observed != Counter(expected):
+        missing = Counter(expected) - observed
+        unexpected = observed - Counter(expected)
+        raise ValueError(f"Test result mismatch: missing={dict(missing)}, unexpected={dict(unexpected)}")
+    return len(observed)
+
+
+def run(suite):
+    suites = json.loads(PLANS.read_text())
+    planned = [tuple(test) for group in suites.values() for test in group]
+    if Counter(planned) != Counter(artifact_tests()):
+        raise ValueError("CI plan does not exactly match the restored test artifact")
+    selected = suites[suite]
+    if not selected:
+        raise ValueError(f"No tests planned for {suite}")
+    if suite != NATIVE and not os.environ.get("OWLSPACE_TEST_POSTGRES_URL"):
+        raise ValueError(f"{suite} requires OWLSPACE_TEST_POSTGRES_URL")
+    if suite == CLI and not Path(os.environ.get("OWLSPACE_CLI_BIN", "")).is_file():
+        raise ValueError("CLI end-to-end tests require the compiled OWLSPACE_CLI_BIN")
+    os.environ["OWLSPACE_NATIVE_FIXTURE_BIN"] = str(ARTIFACTS / "native-fixture")
+    by_executable = defaultdict(list)
+    for directory, _, executable, name in selected:
+        by_executable[(directory, executable)].append(name)
+    count = 0
+    for (directory, executable), names in by_executable.items():
+        command = [ROOT / executable, "--exact", "--format", "pretty", *sorted(names)]
+        result = subprocess.run(command, cwd=ROOT / directory, text=True, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, check=False)
+        print(result.stdout, end="", flush=True)
+        result.check_returncode()
+        count += verify(result.stdout, names)
+    if count != len(selected):
+        raise ValueError(f"{suite}: executed {count}, planned {len(selected)}")
+    print(f"{suite}: verified {count}/{len(selected)} exact test results; {len(planned)} total scheduled")
+
+
+if __name__ == "__main__":
+    match sys.argv[1:]:
+        case ["plan"]:
+            plan()
+        case ["run", suite]:
+            run(suite)
+        case _:
+            sys.exit("usage: ci-rust-tests.py plan | run SUITE")

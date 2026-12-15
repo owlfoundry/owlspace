@@ -13,6 +13,9 @@ use tokio::{
     time::{self, Instant},
 };
 
+#[path = "fixtures/process.rs"]
+mod test_process;
+
 #[path = "fixtures/build.rs"]
 mod fixture;
 

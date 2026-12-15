@@ -7,7 +7,6 @@ use axum::{
     body::Body,
     http::{Method, Request, StatusCode},
 };
-use base64::{Engine as _, engine::general_purpose::STANDARD};
 use owlspace_server::{
     authority::HumanCaller,
     automation::{
@@ -31,7 +30,6 @@ use owlspace_server::{
     kanban::{Card, Category, CommentContent, CommentEdit, CommentTarget, links::CardLinkScope},
 };
 use owlspace_types::cloud_agents::{CloudAgentBinding, CloudProviderKind};
-use ring::hmac;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use time::{Duration, OffsetDateTime};
@@ -625,7 +623,7 @@ async fn cloud_runtime_stale_worker_cannot_renew_after_provider_io() {
     }
     due(&pool, id).await;
     let jobs = f.jobs.clone();
-    let worker = tokio::spawn(async move { tick(&jobs).await });
+    let worker = TestWorker(tokio::spawn(async move { tick(&jobs).await }));
     let timeout = std::time::Duration::from_secs(5);
     tokio::time::timeout(timeout, fake.entered.notified())
         .await
@@ -660,10 +658,7 @@ async fn cloud_runtime_stale_worker_cannot_renew_after_provider_io() {
     sqlx::query("UPDATE cloud_delivery_runs SET worker_lease_token=$2, state='stopping', stop_requested_at=clock_timestamp() WHERE delivery_id=$1")
         .bind(id).bind(successor).execute(&mut *tx).await.unwrap();
     tx.commit().await.unwrap();
-    tokio::time::timeout(timeout, worker)
-        .await
-        .unwrap()
-        .unwrap();
+    worker.join().await;
     let after: (OffsetDateTime, Option<String>) =
         sqlx::query_as("SELECT lease_until,task_status FROM deliveries WHERE id=$1")
             .bind(id)
@@ -1052,6 +1047,23 @@ async fn cloud_runtime_observes_only_fitted_channel_context() {
     assert_eq!(appended["revision"], 3);
 }
 
+struct TestWorker(tokio::task::JoinHandle<()>);
+
+impl TestWorker {
+    async fn join(mut self) {
+        tokio::time::timeout(std::time::Duration::from_secs(10), &mut self.0)
+            .await
+            .expect("test worker did not finish before the deadline")
+            .unwrap();
+    }
+}
+
+impl Drop for TestWorker {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
 #[tokio::test]
 async fn cloud_runtime_settles_when_binding_changes_before_staging_input() {
     let Some((_db, url, pool)) = common::postgres_migrated().await else {
@@ -1085,7 +1097,7 @@ async fn cloud_runtime_settles_when_binding_changes_before_staging_input() {
         .unwrap();
     let jobs = f.jobs.clone();
     let worker_pool = pool.clone();
-    let worker = tokio::spawn(async move {
+    let worker = TestWorker(tokio::spawn(async move {
         for _ in 0..12 {
             due(&worker_pool, delivery).await;
             tick(&jobs).await;
@@ -1093,32 +1105,39 @@ async fn cloud_runtime_settles_when_binding_changes_before_staging_input() {
                 break;
             }
         }
-    });
-    let timeout = std::time::Duration::from_secs(10);
-    tokio::time::timeout(timeout, async {
+    }));
+    let change = tokio::time::timeout(std::time::Duration::from_secs(10), async {
         while state(&pool, delivery).await != "claimed" {
             tokio::task::yield_now().await;
         }
+        let binding = format!(
+            "{}/workspaces/{}/cloud/binding/{agent}",
+            org(&f),
+            f.scope.workspace_id
+        );
+        let mut desired = a13n_binding();
+        desired["auto_approve"] = json!(false);
+        call(&f.app, Method::PUT, &binding, desired, Some(&owner)).await
     })
-    .await
-    .unwrap();
-    let binding = format!(
-        "{}/workspaces/{}/cloud/binding/{agent}",
-        org(&f),
-        f.scope.workspace_id
-    );
-    let mut desired = a13n_binding();
-    desired["auto_approve"] = json!(false);
-    expect(
-        call(&f.app, Method::PUT, &binding, desired, Some(&owner)).await,
-        StatusCode::OK,
-    )
     .await;
-    blocker.commit().await.unwrap();
-    tokio::time::timeout(timeout, worker)
-        .await
-        .unwrap()
-        .unwrap();
+    let response = match change {
+        Ok(response) if response.status() == StatusCode::OK => {
+            tokio::time::timeout(std::time::Duration::from_secs(5), blocker.commit())
+                .await
+                .unwrap()
+                .unwrap();
+            response
+        }
+        result => {
+            let rollback =
+                tokio::time::timeout(std::time::Duration::from_secs(5), blocker.rollback()).await;
+            panic!(
+                "binding PUT did not succeed while the projection lock was held: {result:?}; rollback: {rollback:?}"
+            );
+        }
+    };
+    expect(response, StatusCode::OK).await;
+    worker.join().await;
     assert_eq!(
         cloud_state(&pool, delivery).await.as_deref(),
         Some("settling_failure")
@@ -1320,7 +1339,7 @@ async fn cloud_runtime_lease_covers_native_skill_preparation_and_turn_receipt() 
 
     fake.remote.lock().unwrap().pause_at = Some(PauseAt::PrepareSkills);
     let jobs = f.jobs.clone();
-    let worker = tokio::spawn(async move { tick(&jobs).await });
+    let worker = TestWorker(tokio::spawn(async move { tick(&jobs).await }));
     let wait = || tokio::time::timeout(std::time::Duration::from_secs(5), fake.entered.notified());
     wait()
         .await
@@ -1334,7 +1353,7 @@ async fn cloud_runtime_lease_covers_native_skill_preparation_and_turn_receipt() 
     sqlx::query("UPDATE cloud_delivery_runs SET worker_lease_until=worker_lease_until - interval '65 seconds' WHERE delivery_id=$1")
         .bind(id).execute(&pool).await.unwrap();
     fake.release.notify_one();
-    worker.await.unwrap();
+    worker.join().await;
 
     let receipt: (String, Option<String>, Option<Uuid>) = sqlx::query_as(
         "SELECT state,remote_run_id,worker_lease_token FROM cloud_delivery_runs WHERE delivery_id=$1",
@@ -1369,17 +1388,20 @@ async fn cloud_runtime_late_handle_is_stopped_and_an_uncertain_stop_isolates_con
     tick(&f.jobs).await;
     tick(&f.jobs).await;
     let jobs = f.jobs.clone();
-    let worker = tokio::spawn(async move { tick(&jobs).await });
+    let worker = TestWorker(tokio::spawn(async move { tick(&jobs).await }));
     tokio::time::timeout(std::time::Duration::from_secs(5), fake.entered.notified())
         .await
         .unwrap();
     // Exercise a committed cancellation while provider I/O is still outstanding.
     sqlx::query("UPDATE cloud_delivery_runs SET stop_requested_at=statement_timestamp(),next_poll_at=statement_timestamp() WHERE delivery_id=$1")
         .bind(id).execute(&pool).await.unwrap();
-    tick(&f.jobs).await; // A second Core pass must not acquire the live worker lease.
+    // A second Core pass must not acquire the live worker lease or reach the held provider.
+    tokio::time::timeout(std::time::Duration::from_secs(5), tick(&f.jobs))
+        .await
+        .expect("a second Core pass blocked behind the in-flight provider call");
     assert!(fake.remote.lock().unwrap().stops.is_empty());
     fake.release.notify_one();
-    worker.await.unwrap();
+    worker.join().await;
     to_state(&f, id, "failed").await;
     assert_eq!(fake.remote.lock().unwrap().stops.len(), 1);
     let isolated: bool = sqlx::query_scalar(
@@ -1396,82 +1418,6 @@ async fn cloud_runtime_late_handle_is_stopped_and_an_uncertain_stop_isolates_con
     let remote = fake.remote.lock().unwrap();
     assert_ne!(remote.turns[0].1, remote.turns[1].1);
     assert_eq!(remote.turns[0].1, remote.stops[0].context_ref);
-}
-
-#[tokio::test]
-async fn cloud_runtime_signed_webhook_wakes_the_connection_once() {
-    let Some((_db, url, pool)) = common::postgres_migrated().await else {
-        return;
-    };
-    let fake = Fake::default();
-    let (f, owner) = fixture(&url, &pool, |b| b.with_cloud_agent_driver(fake.clone())).await;
-    let (machine, agent, _) = verified_agent(&f, &owner, "a13n_service", a13n_binding()).await;
-    let (_, id) = dispatch_card(&f, agent).await;
-    to_state(&f, id, "running").await;
-    let setup = expect(
-        call(
-            &f.app,
-            Method::PUT,
-            &format!("{}/cloud/webhooks/{machine}", org(&f)),
-            json!({}),
-            Some(&owner),
-        )
-        .await,
-        StatusCode::OK,
-    )
-    .await;
-    let secret = setup["webhook_secret"]
-        .as_str()
-        .unwrap()
-        .strip_prefix("whsec_")
-        .unwrap();
-    let key = hmac::Key::new(hmac::HMAC_SHA256, &STANDARD.decode(secret).unwrap());
-    let body = r#"{"type":"agent.session.updated"}"#;
-    let timestamp = OffsetDateTime::now_utc().unix_timestamp();
-    for (webhook_id, nudged) in [
-        ("runtime-hook", true),
-        ("runtime-hook", false),
-        ("after-settlement", false),
-    ] {
-        if webhook_id == "after-settlement" {
-            fake.remote.lock().unwrap().observation = Observation::Done;
-            to_state(&f, id, "succeeded").await;
-        }
-        let signature = STANDARD.encode(hmac::sign(
-            &key,
-            format!("{webhook_id}.{timestamp}.{body}").as_bytes(),
-        ));
-        let later: OffsetDateTime = sqlx::query_scalar("UPDATE cloud_delivery_runs SET next_poll_at=statement_timestamp()+interval '1 hour' WHERE delivery_id=$1 RETURNING next_poll_at")
-            .bind(id).fetch_one(&pool).await.unwrap();
-        let response = f
-            .app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method(Method::POST)
-                    .uri(format!("/api/cloud-agents/webhooks/{machine}"))
-                    .header("webhook-id", webhook_id)
-                    .header("webhook-timestamp", timestamp.to_string())
-                    .header("webhook-signature", format!("v1,{signature}"))
-                    .body(Body::from(body))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::NO_CONTENT);
-        assert_eq!(
-            response.headers().contains_key("x-owlspace-next-wake-at"),
-            nudged
-        );
-        let next_at: OffsetDateTime =
-            sqlx::query_scalar("SELECT next_poll_at FROM cloud_delivery_runs WHERE delivery_id=$1")
-                .bind(id)
-                .fetch_one(&pool)
-                .await
-                .unwrap();
-        assert_eq!(next_at < later, nudged);
-    }
-    assert_eq!(state(&pool, id).await, "succeeded");
 }
 
 async fn trigger_delivery(f: &Fixture, agent: Uuid, instructions: &str) -> (Uuid, Uuid) {

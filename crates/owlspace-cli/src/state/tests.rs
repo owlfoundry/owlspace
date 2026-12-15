@@ -791,11 +791,9 @@ fn profile_removal_only_completes_under_the_current_drain_operation() {
 #[tokio::test]
 async fn graceful_daemon_stop_defers_for_recovery_and_force_keeps_the_receipt() {
     use crate::daemon::{
-        self, StopDisposition,
+        StopDisposition,
         ipc::{self, Request, Response},
     };
-    use std::time::Duration;
-    use tokio::time;
 
     let (_temp, home) = home();
     let profile = write_profile(&home, CredentialBackend::File);
@@ -816,20 +814,7 @@ async fn graceful_daemon_stop_defers_for_recovery_and_force_keeps_the_receipt() 
             )
         })
         .unwrap();
-    let running = tokio::spawn(daemon::run(home.clone()));
-    time::timeout(Duration::from_secs(3), async {
-        loop {
-            if matches!(
-                ipc::call(&home, &Request::Status {}).await.unwrap(),
-                Some(Response::Status { .. })
-            ) {
-                break;
-            }
-            time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .unwrap();
+    let (running, _) = ipc::start_test_daemon(&home, false).await;
     assert!(matches!(
         ipc::call(&home, &Request::Stop {}).await.unwrap(),
         Some(Response::RecoveryPending)
@@ -856,12 +841,7 @@ async fn graceful_daemon_stop_defers_for_recovery_and_force_keeps_the_receipt() 
 
 #[tokio::test]
 async fn upgrade_stop_defers_active_claim_but_preserves_pending_receipts() {
-    use crate::daemon::{
-        self,
-        ipc::{self, Request, Response},
-    };
-    use std::time::Duration;
-    use tokio::time;
+    use crate::daemon::ipc::{self, Request, Response};
 
     let (_tmp, home) = home();
     let profile = write_profile(&home, CredentialBackend::File);
@@ -894,19 +874,8 @@ async fn upgrade_stop_defers_active_claim_but_preserves_pending_receipts() {
             Ok(())
         })
         .unwrap();
-    let running = tokio::spawn(daemon::run_with_mode(home.clone(), true));
-    let generation = time::timeout(Duration::from_secs(40), async {
-        loop {
-            if let Some(Response::Status { daemon }) =
-                ipc::call(&home, &Request::Status {}).await.unwrap()
-            {
-                break daemon.generation;
-            }
-            time::sleep(Duration::from_millis(100)).await;
-        }
-    })
-    .await
-    .unwrap();
+    let (running, status) = ipc::start_test_daemon(&home, true).await;
+    let generation = status.generation;
     let request = Request::StopForUpgrade {
         generation,
         automatic: true,
@@ -994,25 +963,12 @@ async fn corrupt_global_config_blocks_graceful_drain_after_failed_startup_reload
 
 async fn assert_untrusted_drain_blocks(home: &StateHome) {
     use crate::daemon::{
-        self, StopDisposition,
+        StopDisposition,
         ipc::{self, Request, Response},
     };
-    use std::time::Duration;
-    use tokio::time;
 
-    let running = tokio::spawn(daemon::run_with_mode(home.clone(), true));
-    let generation = time::timeout(Duration::from_secs(40), async {
-        loop {
-            if let Some(Response::Status { daemon }) =
-                ipc::call(home, &Request::Status {}).await.unwrap()
-            {
-                break daemon.generation;
-            }
-            time::sleep(Duration::from_millis(100)).await;
-        }
-    })
-    .await
-    .unwrap();
+    let (running, status) = ipc::start_test_daemon(home, true).await;
+    let generation = status.generation;
     for request in [
         Request::Stop {},
         Request::StopForUpgrade {

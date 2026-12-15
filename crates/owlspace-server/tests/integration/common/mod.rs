@@ -32,8 +32,11 @@ fn template_name() -> &'static str {
 }
 
 pub fn docker_required() -> bool {
-    env::var("OWLSPACE_REQUIRE_DOCKER")
-        .is_ok_and(|value| matches!(value.as_str(), "1" | "true" | "TRUE"))
+    match env::var("OWLSPACE_REQUIRE_DOCKER").as_deref() {
+        Ok("1" | "true" | "TRUE") => true,
+        Ok("0" | "false" | "FALSE") | Err(env::VarError::NotPresent) => false,
+        _ => panic!("OWLSPACE_REQUIRE_DOCKER must be 0/1 or false/true"),
+    }
 }
 
 fn ephemeral_ci(options: &PgConnectOptions) -> bool {
@@ -56,6 +59,36 @@ pub fn refused_http_url() -> String {
         drop(socket);
     });
     format!("http://{address}")
+}
+
+/// Prove that the request reached the account lock before revoking its credential.
+pub async fn revoke_while_locked(
+    pool: &PgPool,
+    account: Uuid,
+    browser: bool,
+    request: impl std::future::Future<Output = axum::response::Response>,
+) -> axum::response::Response {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        let mut held = pool.begin().await.unwrap();
+        let blocker: i32 = sqlx::query_scalar("SELECT pg_backend_pid() FROM accounts WHERE id=$1 FOR UPDATE")
+            .bind(account).fetch_one(&mut *held).await.unwrap();
+        let revoke = async {
+            loop {
+                let waiting: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid)))")
+                    .bind(blocker).fetch_one(pool).await.unwrap();
+                if waiting { break; }
+                tokio::task::yield_now().await;
+            }
+            let update = if browser {
+                "UPDATE bff_sessions SET revoked_at=clock_timestamp() WHERE account_id=$1"
+            } else {
+                "UPDATE personal_access_tokens SET revoked_at=clock_timestamp() WHERE account_id=$1"
+            };
+            sqlx::query(update).bind(account).execute(&mut *held).await.unwrap();
+            held.commit().await.unwrap();
+        };
+        tokio::join!(request, revoke).0
+    }).await.expect("request did not wait for the test-held account lock or failed to finish after revocation")
 }
 
 pub struct TestDatabase {
@@ -130,7 +163,13 @@ pub async fn postgres_migrated() -> Option<(TestDatabase, String, PgPool)> {
 async fn postgres(migrated: bool) -> Option<(TestDatabase, String, PgPool)> {
     match env::var("OWLSPACE_TEST_POSTGRES_URL") {
         Ok(url) => Some(shared_postgres(&url, migrated).await),
-        Err(env::VarError::NotPresent) => container_postgres(migrated).await,
+        Err(env::VarError::NotPresent) if docker_required() => {
+            Some(container_postgres(migrated).await)
+        }
+        Err(env::VarError::NotPresent) => {
+            eprintln!("PostgreSQL 17 not enabled; use make test-pg");
+            None
+        }
         Err(error) => panic!("invalid OWLSPACE_TEST_POSTGRES_URL: {error}"),
     }
 }
@@ -232,7 +271,7 @@ async fn prepare_template(admin: &mut PgConnection, options: &PgConnectOptions, 
         .unwrap();
 }
 
-async fn container_postgres(migrated: bool) -> Option<(TestDatabase, String, PgPool)> {
+async fn container_postgres(migrated: bool) -> (TestDatabase, String, PgPool) {
     let image = GenericImage::new("postgres", "17-bookworm")
         .with_exposed_port(5432.tcp())
         .with_wait_for(WaitFor::message_on_stderr(
@@ -262,17 +301,10 @@ async fn container_postgres(migrated: bool) -> Option<(TestDatabase, String, PgP
                 .into(),
             );
         });
-    let container = match image.start().await {
-        Ok(container) => container,
-        Err(error) => {
-            assert!(
-                !docker_required(),
-                "could not start the required PostgreSQL 17 container: {error}"
-            );
-            eprintln!("skipping PostgreSQL 17 test (Docker unavailable): {error}");
-            return None;
-        }
-    };
+    let container = image
+        .start()
+        .await
+        .expect("start required PostgreSQL 17 container");
     let host = container.get_host().await.unwrap();
     let port = container.get_host_port_ipv4(5432).await.unwrap();
     let options = PgConnectOptions::new()
@@ -284,14 +316,14 @@ async fn container_postgres(migrated: bool) -> Option<(TestDatabase, String, PgP
     if migrated {
         CORE_MIGRATOR.run(&pool).await.unwrap();
     }
-    Some((
+    (
         TestDatabase {
             _container: Some(container),
             shared: None,
         },
         options.to_url_lossy().into(),
         pool,
-    ))
+    )
 }
 
 async fn wait_for_postgres(options: &PgConnectOptions) -> PgPool {

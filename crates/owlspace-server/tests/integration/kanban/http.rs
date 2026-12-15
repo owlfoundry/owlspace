@@ -10,12 +10,9 @@ use tower::ServiceExt as _;
 use uuid::Uuid;
 
 use super::{Category, Fixture, fixture};
-use crate::{
-    common::{
-        self,
-        auth::{BROWSER, Browser, ORIGIN, PASSWORD, call, expect, login, registration, session},
-    },
-    feeds::wait_for_lock,
+use crate::common::{
+    self,
+    auth::{BROWSER, Browser, ORIGIN, PASSWORD, call, expect, login, registration, session},
 };
 
 pub(super) const MACHINE: &str = "/api/machine";
@@ -826,115 +823,40 @@ async fn http_claim_gate_follow_and_agent_notify() {
 }
 
 #[tokio::test]
-async fn http_kanban_writes_recheck_browser_session_and_pat_after_account_lock() {
+async fn board_and_saved_view_writes_recheck_browser_session_and_pat_after_account_lock() {
     let Some((_db, url, pool)) = common::postgres_migrated().await else {
         return;
     };
     let f = fixture(url, pool).await;
-    let browser = f.owner_browser().await;
-    let pat = f.write_pat(&browser).await;
-    let b = format!("{}/boards", f.root(BROWSER));
-    let m = format!("{}/boards", f.root(MACHINE));
-    for (auth, uri, update) in [
+    for (route, body, count_query) in [
         (
-            Credential::Browser(&browser),
-            b,
-            "UPDATE bff_sessions SET revoked_at=clock_timestamp() WHERE account_id=$1",
-        ),
-        (
-            Credential::Bearer(&pat),
-            m,
-            "UPDATE personal_access_tokens SET revoked_at=clock_timestamp() WHERE account_id=$1",
-        ),
-    ] {
-        let mut held = f.pool.begin().await.unwrap();
-        sqlx::query("SELECT id FROM accounts WHERE id=$1 FOR UPDATE")
-            .bind(f.owner)
-            .execute(&mut *held)
-            .await
-            .unwrap();
-        let app = f.app.clone();
-        let call = json_request(
-            &app,
-            auth,
-            Method::POST,
-            &uri,
+            "boards",
             json!({"name":"Stale"}),
-            None,
-        );
-        let revoke = async {
-            wait_for_lock(&f.pool, "SELECT id FROM accounts WHERE id = ANY($1)").await;
-            sqlx::query(sqlx::AssertSqlSafe(update))
-                .bind(f.owner)
-                .execute(&mut *held)
-                .await
-                .unwrap();
-            held.commit().await.unwrap();
-        };
-        let (response, ()) = tokio::join!(call, revoke);
-        expect(response, S::UNAUTHORIZED).await;
-    }
-    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM boards")
-        .fetch_one(&f.pool)
-        .await
-        .unwrap();
-    assert_eq!(count, 0);
-}
-
-#[tokio::test]
-async fn http_saved_view_writes_recheck_browser_session_and_pat_after_account_lock() {
-    let Some((_db, url, pool)) = common::postgres_migrated().await else {
-        return;
-    };
-    let f = fixture(url, pool).await;
-    let browser = f.owner_browser().await;
-    let pat = f.write_pat(&browser).await;
-    let b = format!("{}/saved-views", f.root(BROWSER));
-    let m = format!("{}/saved-views", f.root(MACHINE));
-    for (auth, uri, update) in [
-        (
-            Credential::Browser(&browser),
-            b,
-            "UPDATE bff_sessions SET revoked_at=clock_timestamp() WHERE account_id=$1",
+            "SELECT count(*) FROM boards",
         ),
         (
-            Credential::Bearer(&pat),
-            m,
-            "UPDATE personal_access_tokens SET revoked_at=clock_timestamp() WHERE account_id=$1",
+            "saved-views",
+            json!({"name":"Stale","definition":{"filters":{},"display":{}}}),
+            "SELECT count(*) FROM saved_views",
         ),
     ] {
-        let mut held = f.pool.begin().await.unwrap();
-        sqlx::query("SELECT id FROM accounts WHERE id=$1 FOR UPDATE")
-            .bind(f.owner)
-            .execute(&mut *held)
+        let browser = f.owner_browser().await;
+        let pat = f.write_pat(&browser).await;
+        for (plane, auth, is_browser) in [
+            (BROWSER, Credential::Browser(&browser), true),
+            (MACHINE, Credential::Bearer(&pat), false),
+        ] {
+            let uri = format!("{}/{route}", f.root(plane));
+            let call = json_request(&f.app, auth, Method::POST, &uri, body.clone(), None);
+            let response = common::revoke_while_locked(&f.pool, f.owner, is_browser, call).await;
+            expect(response, S::UNAUTHORIZED).await;
+        }
+        let count: i64 = sqlx::query_scalar(count_query)
+            .fetch_one(&f.pool)
             .await
             .unwrap();
-        let app = f.app.clone();
-        let call = json_request(
-            &app,
-            auth,
-            Method::POST,
-            &uri,
-            json!({"name":"Stale","definition":{"filters":{},"display":{}}}),
-            None,
-        );
-        let revoke = async {
-            wait_for_lock(&f.pool, "SELECT id FROM accounts WHERE id = ANY($1)").await;
-            sqlx::query(sqlx::AssertSqlSafe(update))
-                .bind(f.owner)
-                .execute(&mut *held)
-                .await
-                .unwrap();
-            held.commit().await.unwrap();
-        };
-        let (response, ()) = tokio::join!(call, revoke);
-        expect(response, S::UNAUTHORIZED).await;
+        assert_eq!(count, 0, "{route}");
     }
-    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM saved_views")
-        .fetch_one(&f.pool)
-        .await
-        .unwrap();
-    assert_eq!(count, 0);
 }
 
 #[tokio::test]
