@@ -79,6 +79,36 @@ async fn count(f: &Fixture, query: &str, id: Uuid) -> i64 {
         .unwrap()
 }
 
+async fn tick_until_count(
+    f: &Fixture,
+    jobs: &owlspace_server::jobs::JobRunner,
+    query: &str,
+    id: Uuid,
+    expected: i64,
+) {
+    tokio::time::timeout(std::time::Duration::from_secs(20), async {
+        loop {
+            let outcome = jobs.run_due_jobs(None).await.unwrap();
+            if count(f, query, id).await == expected {
+                return;
+            }
+            // Honor short contention backoff without assuming all work is admitted
+            // in the tick that visits the end of a fairness scan.
+            let millis = outcome.next_wake_at.map_or(50, |wake| {
+                (wake - OffsetDateTime::now_utc())
+                    .whole_milliseconds()
+                    .clamp(10, 250)
+            });
+            tokio::time::sleep(std::time::Duration::from_millis(
+                u64::try_from(millis).unwrap(),
+            ))
+            .await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("expected {expected} rows for {id}: {query}"));
+}
+
 async fn latest_schedule_run(
     f: &Fixture,
     schedule: Uuid,
@@ -166,7 +196,14 @@ async fn concurrent_due_passes_keep_one_occurrence_and_skip_overlaps() {
         .execute(&f.pool)
         .await
         .unwrap();
-    jobs.run_due_jobs(None).await.unwrap();
+    tick_until_count(
+        &f,
+        &jobs,
+        "SELECT count(*) FROM schedule_runs WHERE schedule_id=$1",
+        recurring.id,
+        2,
+    )
+    .await;
     let (run, state, selected, _) = latest_schedule_run(&f, recurring.id).await;
     assert_eq!((state.as_str(), selected), ("skipped_overlap", None));
     assert_eq!(
@@ -1185,9 +1222,12 @@ async fn archived_card_supersedes_reserved_runs_with_their_deliveries() {
     let Some((_db, url, pool)) = common::postgres_migrated().await else {
         return;
     };
-    let f = fixture(url, pool).await;
+    let f = fixture(url.clone(), pool).await;
     let flow = target(&f).await;
     open_carrier(&f, &flow).await;
+    // The synthetic carrier has no socket in the in-process Gateway. Use a
+    // split Core so an unreachable remote Gateway does not invalidate its epoch.
+    let jobs = core(&url, None).await.jobs.unwrap();
     let owner = human(f.owner);
     let trigger = match_trigger(&f, "card.created", [flow.agent_id]).await;
     let board = f.board("Archived automation anchor").await;
@@ -1207,8 +1247,8 @@ async fn archived_card_supersedes_reserved_runs_with_their_deliveries() {
         .await
         .unwrap();
     due(&f, schedule.id).await;
-    f.jobs.run_due_jobs(None).await.unwrap();
-    assert_eq!(count(&f, "SELECT count(*) FROM deliveries WHERE card_id=$1 AND purpose='automation' AND state='offered'", card.id).await, 2);
+    let offered = "SELECT count(*) FROM deliveries WHERE card_id=$1 AND purpose='automation' AND state='offered'";
+    tick_until_count(&f, &jobs, offered, card.id, 2).await;
     f.action(owner, &card, CardAction::Archive).await.unwrap();
     assert_eq!(count(&f, "SELECT count(*) FROM deliveries WHERE card_id=$1 AND purpose='automation' AND state='superseded'", card.id).await, 2);
     assert_eq!(
@@ -1236,7 +1276,7 @@ async fn archived_card_supersedes_reserved_runs_with_their_deliveries() {
         .execute(&f.pool)
         .await
         .unwrap();
-    f.jobs.run_due_jobs(None).await.unwrap();
+    jobs.run_due_jobs(None).await.unwrap();
     let (_, state, selected, reason) = latest_schedule_run(&f, schedule.id).await;
     assert_eq!(
         (state.as_str(), selected, reason.as_deref()),
@@ -1299,4 +1339,85 @@ async fn interval_keeps_its_origin_when_live_policy_floor_increases() {
     let schedule = service.get(f.scope, caller, schedule.id).await.unwrap();
     assert_eq!(schedule.interval_origin, Some(origin));
     assert_eq!(schedule.next_run_at, Some(origin + Duration::seconds(660)));
+}
+
+#[tokio::test]
+async fn automation_due_revisits_unlocked_workspace_despite_new_arrivals() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let f = fixture(url.clone(), pool).await;
+    let mut tx = f.auth.begin().await.unwrap();
+    let healthy = f
+        .auth
+        .authority()
+        .create_workspace(
+            &mut tx,
+            owlspace_server::authority::HumanCaller {
+                account_id: f.owner,
+            },
+            f.scope.organization_id,
+            "Healthy schedule queue",
+            owlspace_server::authority::DefaultAccess::Write,
+        )
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let (a, b) = (Uuid::new_v4(), Uuid::new_v4());
+    let enqueue = |scope: owlspace_server::authority::WorkspaceScope, id, age: i32| {
+        sqlx::query(
+            "INSERT INTO schedules (organization_id,workspace_id,id,name,state,kind,once_at,
+             next_run_at,timezone,prompt,authorizer_account_id)
+             VALUES ($1,$2,$3,'Due','active','once',statement_timestamp()-$5 * interval '1 minute',
+             statement_timestamp()-$5 * interval '1 minute','UTC','Prompt',$4)",
+        )
+        .bind(scope.organization_id)
+        .bind(scope.workspace_id)
+        .bind(id)
+        .bind(f.owner)
+        .bind(age)
+        .execute(&f.pool)
+    };
+    enqueue(f.scope, a, 2).await.unwrap();
+    let mut locked = f.pool.begin().await.unwrap();
+    sqlx::query("SELECT id FROM workspaces WHERE (organization_id,id)=($1,$2) FOR UPDATE")
+        .bind(f.scope.organization_id)
+        .bind(f.scope.workspace_id)
+        .execute(&mut *locked)
+        .await
+        .unwrap();
+    let jobs = core(&url, None).await.jobs.unwrap();
+    let replica = core(&url, None).await.jobs.unwrap();
+    let runs = "SELECT count(*) FROM schedule_runs WHERE schedule_id=$1";
+    let before = OffsetDateTime::now_utc();
+    let retry = replica
+        .run_due_jobs(Some(1))
+        .await
+        .unwrap()
+        .next_wake_at
+        .unwrap();
+    assert!(
+        retry > before && retry <= before + time::Duration::seconds(2),
+        "{retry}"
+    );
+    let deferred: bool =
+        sqlx::query_scalar("SELECT retry_at IS NOT NULL FROM schedules WHERE id=$1")
+            .bind(a)
+            .fetch_one(&f.pool)
+            .await
+            .unwrap();
+    assert!(!deferred);
+    // B was due within the fairness pass's cutoff, but A is still locked.
+    enqueue(healthy, b, 1).await.unwrap();
+    jobs.run_due_jobs(Some(1)).await.unwrap();
+    assert_eq!(count(&f, runs, b).await, 1);
+    assert_eq!(count(&f, runs, a).await, 0);
+    locked.commit().await.unwrap();
+    // Each arrival is newer than the cursor and was due before its tick began.
+    // A moving cutoff would spend every batch on a new arrival and strand A.
+    for _ in 0..4 {
+        enqueue(healthy, Uuid::new_v4(), 0).await.unwrap();
+        replica.run_due_jobs(Some(1)).await.unwrap();
+    }
+    assert_eq!(count(&f, runs, a).await, 1);
 }

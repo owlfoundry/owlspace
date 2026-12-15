@@ -20,7 +20,7 @@ use uuid::Uuid;
 use super::{DueJobOutcome, JobRunner};
 use crate::{
     auth::{AuthError, AuthService, ISOLATION},
-    authority::WorkspaceScope,
+    authority::{AuthorityError, WorkspaceScope, try_lock_accounts, try_lock_workspace},
     carriers::CarrierRow,
     config::SecretValue,
     gateway::Sockets,
@@ -119,24 +119,27 @@ impl GatewayClient {
         Ok(self.send_browser(scope, carriers, hint).await)
     }
 
-    pub(crate) async fn invalidate_account(
+    pub(crate) async fn invalidate_accounts(
         &self,
         pool: &PgPool,
         scope: WorkspaceScope,
-        account: Uuid,
+        accounts: &[Uuid],
         hint: BrowserWsHint,
     ) -> Result<usize, sqlx::Error> {
+        if accounts.is_empty() {
+            return Ok(0);
+        }
         let carriers = sqlx::query_as(
             "SELECT c.gateway_url, c.principal_id, c.connection_epoch FROM ws_connections c
              JOIN bff_sessions s ON (s.id, s.account_id) = (c.bff_session_id, c.account_id)
-             WHERE (c.organization_id, c.workspace_id, c.account_id) = ($1, $2, $3)
+             WHERE (c.organization_id,c.workspace_id)=($1,$2) AND c.account_id=ANY($3)
                AND c.kind = 'browser' AND c.state = 'open' AND c.kick_requested_at IS NULL
                AND c.authority_expires_at > statement_timestamp()
                AND s.revoked_at IS NULL AND s.expires_at > statement_timestamp()",
         )
         .bind(scope.organization_id)
         .bind(scope.workspace_id)
-        .bind(account)
+        .bind(accounts)
         .fetch_all(pool)
         .await?;
         Ok(self.send_browser(scope, carriers, hint).await)
@@ -151,9 +154,12 @@ impl GatewayClient {
     ) -> Result<(), AuthError> {
         let mut channel_routes = Vec::new();
         let mut inbox_routes = Vec::new();
-        for row in auth.channel_carriers(scope, channel).await? {
+        for row in auth
+            .authorized_browser_carriers(scope, Some(channel), inbox)
+            .await?
+        {
             let route = (row.gateway_url, row.principal_id, row.connection_epoch);
-            if inbox.contains(&row.account_id) {
+            if row.inbox {
                 inbox_routes.push(route.clone());
             }
             channel_routes.push(route);
@@ -359,17 +365,14 @@ async fn promote_expiration(
             workspace_id: row.workspace_id,
             account,
         };
-        if let Err(error) = lock_expiration_authority(&mut tx, key).await {
-            if error
-                .as_database_error()
-                .and_then(sqlx::error::DatabaseError::code)
-                .as_deref()
-                == Some("55P03")
-            {
-                tx.rollback().await?;
-                return Ok(None);
-            }
-            return Err(error);
+        if !lock_expiration_authority(&mut tx, key).await? {
+            tx.rollback().await?;
+            tracing::debug!(
+                queue = "carrier_expiration",
+                skipped_busy = 1,
+                "authority unavailable"
+            );
+            return Ok(None);
         }
         presence::Before::capture(&mut tx, vec![key]).await?
     } else {
@@ -391,21 +394,23 @@ async fn promote_expiration(
     Ok(Some(transition))
 }
 
-async fn lock_expiration_authority(db: &mut PgConnection, key: presence::Key) -> sqlx::Result<()> {
-    // Use the same account → Workspace → carrier order and lock strengths as foreground
-    // presence writes without waiting on an authority row held by another transaction.
-    sqlx::query("SELECT id FROM accounts WHERE id = $1 FOR NO KEY UPDATE NOWAIT")
-        .bind(key.account)
-        .execute(&mut *db)
-        .await?;
-    sqlx::query(
-        "SELECT id FROM workspaces WHERE (organization_id, id) = ($1, $2) FOR UPDATE NOWAIT",
-    )
-    .bind(key.organization_id)
-    .bind(key.workspace_id)
-    .execute(db)
-    .await?;
-    Ok(())
+async fn lock_expiration_authority(
+    db: &mut PgConnection,
+    key: presence::Key,
+) -> sqlx::Result<bool> {
+    if !try_lock_accounts(db, &[key.account]).await? {
+        return Ok(false);
+    }
+    let scope = WorkspaceScope {
+        organization_id: key.organization_id,
+        workspace_id: key.workspace_id,
+    };
+    match try_lock_workspace(db, scope).await {
+        Ok(locked) => Ok(locked),
+        Err(AuthorityError::Denied) => Ok(false),
+        Err(AuthorityError::Database(error)) => Err(error),
+        Err(error) => Err(sqlx::Error::Protocol(error.to_string())),
+    }
 }
 
 async fn finish(

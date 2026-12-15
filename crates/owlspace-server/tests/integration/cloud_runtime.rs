@@ -554,13 +554,17 @@ async fn cloud_runtime_long_running_card_work_renews_despite_overlapping_attenti
 }
 
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "hold real database locks across the signed ingress and Work reservation"
+)]
 async fn cloud_runtime_card_work_does_not_wait_for_a_prior_attention_context() {
     let Some((_db, url, pool)) = common::postgres_migrated().await else {
         return;
     };
     let fake = Fake::default();
     let (f, owner) = fixture(&url, &pool, |b| b.with_cloud_agent_driver(fake.clone())).await;
-    let (_, agent, _) = verified_agent(&f, &owner, "a13n_service", a13n_binding()).await;
+    let (machine, agent, _) = verified_agent(&f, &owner, "a13n_service", a13n_binding()).await;
     let card = f
         .create(human(f.owner), f.board("Cloud work").await, "Work")
         .await;
@@ -586,7 +590,68 @@ async fn cloud_runtime_card_work_does_not_wait_for_a_prior_attention_context() {
         .unwrap()
         .delivery_id
         .unwrap();
-    to_state(&f, work, "running").await;
+    let setup = expect(
+        call(
+            &f.app,
+            Method::PUT,
+            &format!("{}/cloud/webhooks/{machine}", org(&f)),
+            json!({}),
+            Some(&owner),
+        )
+        .await,
+        StatusCode::OK,
+    )
+    .await;
+    let secret = setup["webhook_secret"]
+        .as_str()
+        .unwrap()
+        .strip_prefix("whsec_")
+        .unwrap();
+    let key = hmac::Key::new(hmac::HMAC_SHA256, &STANDARD.decode(secret).unwrap());
+    let mut old_run = pool.begin().await.unwrap();
+    let (blocker, original_poll): (i32, OffsetDateTime) = sqlx::query_as(
+        "SELECT pg_backend_pid(),next_poll_at FROM cloud_delivery_runs WHERE delivery_id=$1 FOR UPDATE",
+    ).bind(attention).fetch_one(&mut *old_run).await.unwrap();
+    let ingress = async {
+        // The Work reservation holds its run and is waiting for the prior Attention run.
+        // Ingress must skip both, commit its receipt, and leave the Attention deadline alone.
+        let deadline = std::time::Duration::from_secs(5);
+        tokio::time::timeout(deadline, async {
+            loop {
+                let waiting: bool = sqlx::query_scalar(
+                    "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid)) AND query LIKE '%cloud_delivery_runs%')",
+                ).bind(blocker).fetch_one(&pool).await.unwrap();
+                if waiting { break; }
+                tokio::task::yield_now().await;
+            }
+        }).await.expect("Work reached Attention isolation");
+        let webhook_id = "during-attention-isolation";
+        let body = r#"{"type":"agent.session.updated"}"#;
+        let timestamp = OffsetDateTime::now_utc().unix_timestamp();
+        let signature = STANDARD.encode(hmac::sign(
+            &key,
+            format!("{webhook_id}.{timestamp}.{body}").as_bytes(),
+        ));
+        let request = Request::post(format!("/api/cloud-agents/webhooks/{machine}"))
+            .header("webhook-id", webhook_id)
+            .header("webhook-timestamp", timestamp.to_string())
+            .header("webhook-signature", format!("v1,{signature}"))
+            .body(Body::from(body))
+            .unwrap();
+        let response = tokio::time::timeout(deadline, f.app.clone().oneshot(request))
+            .await
+            .expect("signed ingress must not wait on either run")
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+        assert!(!response.headers().contains_key("x-owlspace-next-wake-at"));
+        let (deadline_after, receipts): (OffsetDateTime, i64) = sqlx::query_as(
+            "SELECT next_poll_at,(SELECT count(*) FROM cloud_webhook_receipts WHERE machine_id=$2 AND webhook_id=$3)
+             FROM cloud_delivery_runs WHERE delivery_id=$1",
+        ).bind(attention).bind(machine).bind(webhook_id).fetch_one(&pool).await.unwrap();
+        assert_eq!((deadline_after, receipts), (original_poll, 1));
+        old_run.commit().await.unwrap();
+    };
+    tokio::join!(to_state(&f, work, "running"), ingress);
     let contexts: Vec<(Uuid, bool, bool)> = sqlx::query_as("SELECT r.delivery_id,c.isolated_at IS NOT NULL,r.stop_requested_at IS NOT NULL
         FROM cloud_delivery_runs r JOIN cloud_context_bindings c ON r.context_binding_id=c.id WHERE c.scope_id=$1")
         .bind(card.id).fetch_all(&pool).await.unwrap();
@@ -955,6 +1020,56 @@ async fn queue_near_budget_dm(f: &Fixture, agent: Uuid) -> Uuid {
         last = sent.message_id;
     }
     delivery_for_message(&f.pool, last.unwrap()).await
+}
+
+#[tokio::test]
+async fn maintenance_removes_old_cloud_receipts_and_only_unrecoverable_context_observations() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let fake = Fake::default();
+    let (f, owner) = fixture(&url, &pool, |b| b.with_cloud_agent_driver(fake.clone())).await;
+    let (machine, agent, _) = verified_agent(&f, &owner, "a13n_service", a13n_binding()).await;
+    let thread = channel(&f, agent).await;
+    let finished = attention(&f, &thread, agent, "First claim").await;
+    to_state(&f, finished, "running").await;
+    fake.remote.lock().unwrap().observation = Observation::Done;
+    to_state(&f, finished, "succeeded").await;
+    assert!(
+        sqlx::query_scalar::<_, bool>(
+            "SELECT submit_input IS NULL FROM cloud_delivery_runs WHERE delivery_id=$1"
+        )
+        .bind(finished)
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+    );
+    fake.remote.lock().unwrap().observation = Observation::Running;
+    let active = attention(&f, &thread, agent, "Second claim").await;
+    to_state(&f, active, "running").await;
+    sqlx::query("INSERT INTO delivery_context_observations
+            (organization_id,workspace_id,delivery_id,claim_generation,kind,scope,resource_key,updated_at)
+        SELECT d.organization_id,d.workspace_id,d.id,CASE WHEN item.key='live' THEN d.claim_generation ELSE gen_random_uuid() END,
+            'memory','workspace',item.key,statement_timestamp()-make_interval(hours=>item.hours)
+        FROM deliveries d JOIN (VALUES ($1::uuid,'terminal',25),($1,'recent-terminal',2),($2,'replaced',25),
+                                      ($2,'recent-replaced',2),($2,'live',25)) item(delivery,key,hours) ON item.delivery=d.id")
+        .bind(finished).bind(active).execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO cloud_webhook_receipts (organization_id,machine_id,webhook_id,event_type,received_at)
+          SELECT $1,$2,entry.id,'agent.session.updated',statement_timestamp()-make_interval(days=>entry.days)
+          FROM (VALUES ('old',8),('inside-window',6)) entry(id,days)")
+        .bind(f.scope.organization_id).bind(machine).execute(&pool).await.unwrap();
+    f.jobs.run_maintenance(None).await.unwrap();
+    let kept: Vec<String> = sqlx::query_scalar("SELECT resource_key FROM delivery_context_observations
+           WHERE delivery_id IN ($1,$2) AND resource_key IN ('terminal','recent-terminal','replaced','recent-replaced','live') ORDER BY resource_key")
+        .bind(finished).bind(active).fetch_all(&pool).await.unwrap();
+    assert_eq!(kept, ["live", "recent-replaced", "recent-terminal"]);
+    let receipts: Vec<String> =
+        sqlx::query_scalar("SELECT webhook_id FROM cloud_webhook_receipts WHERE machine_id=$1")
+            .bind(machine)
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(receipts, ["inside-window"]);
 }
 
 #[tokio::test]

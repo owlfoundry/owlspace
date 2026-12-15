@@ -5,10 +5,10 @@ use serde::Deserialize;
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
-use super::{AuthError, AuthService, Result, VerifiedSession};
+use super::{AuthError, AuthService, Result};
 use crate::authority::{
     AuthorityError, AuthorizedHuman, HumanCaller, InviteScope, OrgAction, OrgRole, WorkspaceAction,
-    WorkspaceScope,
+    WorkspaceScope, lock_personal_member, share_workspace_admission,
 };
 
 #[derive(Clone, Copy, Deserialize)]
@@ -51,6 +51,24 @@ impl ContextTarget {
         caller: HumanCaller,
         level: MemoryScope,
     ) -> Result<(InviteScope, AuthorizedHuman)> {
+        let authority = auth.authority();
+        if level == MemoryScope::Organization {
+            authority.lock_org_exclusive(tx, self.org).await?;
+        } else {
+            authority.lock_org_shared(tx, self.org).await?;
+        }
+        let actor = authority
+            .authorizer()
+            .organization(tx, caller, self.org, OrgAction::Discover)
+            .await?;
+        let minimum = if level == MemoryScope::Organization {
+            OrgRole::Admin
+        } else {
+            OrgRole::Member
+        };
+        if actor.organization_role < minimum {
+            return Err(AuthorityError::Denied.into());
+        }
         if level == MemoryScope::Workspace {
             let scope = self.workspace().ok_or(AuthError::NotFound)?;
             let actor = auth
@@ -58,7 +76,12 @@ impl ContextTarget {
                 .await?;
             return Ok((InviteScope::Workspace(scope), actor));
         }
-        self.check_write_as(auth, tx, caller, level).await
+        if level == MemoryScope::Personal {
+            lock_personal_member(tx, self.org, caller.account_id).await?;
+        }
+        self.read_as(auth, tx, caller).await?;
+        authority.check_write_access(tx, self.org).await?;
+        Ok((InviteScope::Organization(self.org), actor))
     }
 
     pub(super) async fn check_write_as(
@@ -75,6 +98,9 @@ impl ContextTarget {
                 .authorizer()
                 .workspace(tx, caller, scope, WorkspaceAction::Write)
                 .await?;
+            if actor.organization_role < OrgRole::Member {
+                return Err(AuthorityError::Denied.into());
+            }
             auth.authority().check_write_access(tx, self.org).await?;
             return Ok((InviteScope::Workspace(scope), actor));
         }
@@ -96,13 +122,23 @@ impl ContextTarget {
         Ok((InviteScope::Organization(self.org), actor))
     }
 
-    pub(super) async fn fence(
+    pub(super) async fn write_connector_as(
         self,
         auth: &AuthService,
         tx: &mut Transaction<'_, Postgres>,
-        session: &VerifiedSession,
-    ) -> Result<HumanCaller> {
-        auth.fence_organization(tx, session, self.org, OrgRole::Member)
-            .await
+        caller: HumanCaller,
+        level: MemoryScope,
+    ) -> Result<(InviteScope, AuthorizedHuman)> {
+        if level == MemoryScope::Organization {
+            return self.write_as(auth, tx, caller, level).await;
+        }
+        auth.authority().ensure_org_active(tx, self.org).await?;
+        if level == MemoryScope::Personal {
+            lock_personal_member(tx, self.org, caller.account_id).await?;
+        }
+        if let Some(workspace) = self.workspace() {
+            share_workspace_admission(tx, workspace).await?;
+        }
+        self.check_write_as(auth, tx, caller, level).await
     }
 }

@@ -83,7 +83,7 @@ impl AuthService {
         let secret = Secret::parse(bearer, MACHINE_PREFIX)?;
         let machine = self.lock_machine_credential_owner(&mut tx, &secret).await?;
         self.authority
-            .lock_org(&mut tx, machine.organization_id)
+            .lock_org_exclusive(&mut tx, machine.organization_id)
             .await?;
         self.authority
             .check_write_access(&mut tx, machine.organization_id)

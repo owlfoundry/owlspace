@@ -17,6 +17,74 @@ use testcontainers::{
 use tokio::sync::OnceCell;
 use uuid::Uuid;
 
+/// Ask this test database to send statement logs as notices to new connections.
+/// Core disables `SQLx` statement logging, so HTTP fixtures use the server's log instead.
+pub(super) async fn trace_core_queries(pool: &PgPool) {
+    let database: String = sqlx::query_scalar("SELECT quote_ident(current_database())")
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    sqlx::raw_sql(AssertSqlSafe(format!(
+        "ALTER DATABASE {database} SET log_parameter_max_length = 0;
+         ALTER DATABASE {database} SET client_min_messages = 'log';
+         ALTER DATABASE {database} SET log_statement = 'all'"
+    )))
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+/// Count SQL statements on one request future, without collecting statements from other tests.
+pub(super) async fn query_count<T>(work: impl Future<Output = T>) -> (T, usize) {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    use tracing::{
+        Event,
+        field::{Field, Visit},
+        instrument::WithSubscriber,
+    };
+    use tracing_subscriber::{
+        Registry,
+        layer::{Context, SubscriberExt},
+    };
+
+    struct StatementNotice(bool);
+    impl Visit for StatementNotice {
+        fn record_debug(&mut self, _: &Field, _: &dyn std::fmt::Debug) {}
+
+        fn record_str(&mut self, field: &Field, value: &str) {
+            self.0 = field.name() == "message"
+                && (value.starts_with("statement: ") || value.starts_with("execute "));
+        }
+    }
+
+    struct QueryCount(Arc<AtomicUsize>);
+    impl tracing_subscriber::Layer<Registry> for QueryCount {
+        fn on_event(&self, event: &Event<'_>, _: Context<'_, Registry>) {
+            let statement = match event.metadata().target() {
+                "sqlx::query" => true,
+                "sqlx::postgres::notice" => {
+                    let mut notice = StatementNotice(false);
+                    event.record(&mut notice);
+                    notice.0
+                }
+                _ => false,
+            };
+            if statement {
+                self.0.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
+
+    let count = Arc::new(AtomicUsize::new(0));
+    let result = work
+        .with_subscriber(Registry::default().with(QueryCount(count.clone())))
+        .await;
+    (result, count.load(Ordering::Relaxed))
+}
+
 fn template_name() -> &'static str {
     static NAME: OnceLock<String> = OnceLock::new();
     NAME.get_or_init(|| {

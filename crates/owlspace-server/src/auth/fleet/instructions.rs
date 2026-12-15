@@ -141,7 +141,7 @@ async fn create(
 ) -> Result<(StatusCode, Json<InstructionItem>), HttpError> {
     let mut tx = auth.begin().await?;
     let target = path.target();
-    let caller = target.fence(&auth, &mut tx, &session).await?;
+    let caller = auth.fence_session(&mut tx, &session).await?;
     let (scope, actor) = target.write_as(&auth, &mut tx, caller, level).await?;
     let item = path
         .namespace(level, caller.account_id)?
@@ -169,7 +169,7 @@ async fn update(
 ) -> Result<Json<InstructionItem>, HttpError> {
     let mut tx = auth.begin().await?;
     let target = path.target();
-    let caller = target.fence(&auth, &mut tx, &session).await?;
+    let caller = auth.fence_session(&mut tx, &session).await?;
     let (scope, actor) = target.write_as(&auth, &mut tx, caller, level).await?;
     let namespace = path.namespace(level, caller.account_id)?;
     let current =
@@ -204,7 +204,7 @@ async fn delete(
 ) -> Result<StatusCode, HttpError> {
     let mut tx = auth.begin().await?;
     let target = path.target();
-    let caller = target.fence(&auth, &mut tx, &session).await?;
+    let caller = auth.fence_session(&mut tx, &session).await?;
     let (scope, actor) = target.write_as(&auth, &mut tx, caller, level).await?;
     let namespace = path.namespace(level, caller.account_id)?;
     let item = current_item(namespace, &mut tx, path.item_id()?, input.expected_revision).await?;

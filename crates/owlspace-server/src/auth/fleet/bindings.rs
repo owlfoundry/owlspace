@@ -43,7 +43,9 @@ impl AuthService {
         machine_id: Uuid,
     ) -> Result<Option<OffsetDateTime>> {
         lock_accounts(tx, &[caller.account_id]).await?;
-        self.authority.lock_org(tx, scope.organization_id).await?;
+        self.authority
+            .lock_org_exclusive(tx, scope.organization_id)
+            .await?;
         self.fleet_role(tx, caller, scope.organization_id, OrgAction::Discover)
             .await?;
         let actor = self

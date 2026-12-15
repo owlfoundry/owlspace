@@ -254,19 +254,6 @@ impl AuthService {
         Ok(authorizer.workspace(tx, caller, scope, action).await?)
     }
 
-    async fn authorize_attachment(
-        &self,
-        tx: &mut Transaction<'_, Postgres>,
-        caller: HumanCaller,
-        scope: WorkspaceScope,
-    ) -> Result<()> {
-        self.authority
-            .authorizer()
-            .workspace(tx, caller, scope, WorkspaceAction::Write)
-            .await?;
-        Ok(())
-    }
-
     pub(in crate::auth) async fn machine_ws_admit(
         &self,
         tx: &mut Transaction<'_, Postgres>,
@@ -353,6 +340,9 @@ impl AuthService {
     ) -> Result<Machine> {
         let secret = Secret::parse(bearer, MACHINE_PREFIX)?;
         let machine = self.lock_machine_credential_owner(tx, &secret).await?;
+        self.authority
+            .lock_org_shared(tx, machine.organization_id)
+            .await?;
         lock_machine(tx, machine).await?;
         load_machine_credential(tx, &secret).await?;
         Ok(machine)

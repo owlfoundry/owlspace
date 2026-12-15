@@ -13,7 +13,7 @@ use super::{
 use crate::{
     auth::{AuthError, McpCaller, McpPrincipal},
     authority::{
-        InviteScope, WorkspaceAction,
+        InviteScope,
         records::{AuditOutcome, audit},
     },
     channels::Channels,
@@ -49,15 +49,9 @@ impl Server {
         let id = args.delivery_id.ok_or_else(|| {
             invalid("Agents must supply an active claimed delivery_id to get_instructions")
         })?;
-        let mut run = context::claimed(
-            &self.auth,
-            scope,
-            caller.token.expose(),
-            id,
-            WorkspaceAction::Read,
-        )
-        .await
-        .map_err(claimed_error)?;
+        let mut run = context::claimed(&self.auth, scope, caller.token.expose(), id, None)
+            .await
+            .map_err(claimed_error)?;
         let targets = run.instruction_targets().await.map_err(database)?;
         if !args.targets.within(targets) {
             return Err(invalid(

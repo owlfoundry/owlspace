@@ -1,4 +1,3 @@
-use futures_util::{StreamExt as _, stream};
 use owlspace_types::{fleet::DeliveryPurpose, ws::GatewayPushRequest};
 use sqlx::{PgPool, Postgres, Transaction};
 use time::{Duration, OffsetDateTime};
@@ -7,7 +6,10 @@ use uuid::Uuid;
 
 use crate::{
     authority::WorkspaceScope,
-    jobs::{DueJobOutcome, GatewayAttempt, GatewayClient, JobRunner, WakeCoordinator},
+    jobs::{
+        DueJobOutcome, GatewayAttempt, GatewayClient, JobRunner, WakeCoordinator,
+        scan::{Attempt, Queue},
+    },
 };
 
 use super::{
@@ -15,7 +17,7 @@ use super::{
     MANAGED_REQUEST_TIMEOUT, ManagedClaim, Offer, OfferRoute,
     lifecycle::Result,
     status,
-    store::{self, Carrier, Delivery, Key},
+    store::{self, Carrier, Delivery, Key, LockAttempt},
 };
 
 const CLAIM_WINDOW: Duration = Duration::minutes(5);
@@ -65,7 +67,7 @@ impl DrainWorker {
     }
 }
 
-#[derive(sqlx::FromRow)]
+#[derive(Clone, sqlx::FromRow)]
 struct Candidate {
     organization_id: Uuid,
     workspace_id: Uuid,
@@ -87,12 +89,6 @@ impl Candidate {
     }
 }
 
-// An offered attempt can be replayed only after its I/O lease expires or its retry
-// becomes due. The fixed claim deadline takes priority over both.
-const DEADLINE: &str = "CASE state WHEN 'pending' THEN retry_at
-    WHEN 'offered' THEN LEAST(claim_by,COALESCE(attempt_lease_until,retry_at))
-    WHEN 'receipted' THEN claim_by WHEN 'claimed' THEN lease_until END";
-
 pub(crate) async fn run(
     dispatch: &Dispatch,
     pool: &PgPool,
@@ -100,37 +96,23 @@ pub(crate) async fn run(
     max: u32,
     deadline: Instant,
 ) -> Result<DueJobOutcome> {
-    use sqlx::AssertSqlSafe;
-    let sql=format!("SELECT organization_id,workspace_id,id,machine_id,route_mode='managed' AS managed,
-        EXISTS (SELECT 1 FROM cloud_service_connections c WHERE (c.organization_id,c.machine_id)=(deliveries.organization_id,deliveries.machine_id)) AS byo
-        FROM deliveries
-        WHERE state IN ('pending','offered','receipted','claimed') AND ({DEADLINE})<=statement_timestamp()
-        ORDER BY ({DEADLINE}),organization_id,workspace_id,id LIMIT $1");
-    let candidates: Vec<Candidate> = sqlx::query_as(AssertSqlSafe(sql))
-        .bind(i64::from(max))
-        .fetch_all(pool)
-        .await?;
-    let processed = stream::iter(candidates)
-        .take_while(|_| std::future::ready(Instant::now() < deadline))
-        .map(|candidate| pass_one(dispatch, gateway, candidate, deadline))
-        .buffer_unordered(PARALLEL)
-        .fold(Ok(0), |sum, result| async move {
-            sum.and_then(|sum| result.map(|done| sum + u64::from(done)))
-        })
-        .await?;
+    let sweep = Queue::Dispatch.scan(pool,
+        ",machine_id, route_mode='managed' AS managed,
+        EXISTS (SELECT 1 FROM cloud_service_connections c WHERE
+            (c.organization_id,c.machine_id)=(deliveries.organization_id,deliveries.machine_id)) AS byo",
+        max, PARALLEL, deadline,
+        |candidate| pass_one(dispatch, gateway, candidate, deadline),
+    ).await?;
     let hints = status::publish(dispatch, pool, gateway, max).await?;
     // Claims settle before reading the deadline. A failed push may replace its
     // attempt lease with the earlier retry deadline, including in external mode.
-    let sql=format!("SELECT min(deadline) FROM (
-        SELECT min({DEADLINE}) AS deadline FROM deliveries WHERE state IN ('pending','offered','receipted','claimed')
-        UNION ALL SELECT min(status_dirty_at) FROM deliveries WHERE status_dirty_generation>status_notified_generation
-        ) d");
-    let next_wake_at = sqlx::query_scalar(AssertSqlSafe(sql))
-        .fetch_one(pool)
-        .await?;
+    let (dispatch_wake, status_wake) = tokio::try_join!(
+        Queue::Dispatch.wake(pool, sweep.back_off()),
+        Queue::Status.wake(pool, hints.back_off()),
+    )?;
     Ok(DueJobOutcome {
-        processed: processed + hints,
-        next_wake_at,
+        processed: sweep.processed + hints.processed,
+        next_wake_at: dispatch_wake.into_iter().chain(status_wake).min(),
     })
 }
 
@@ -143,7 +125,7 @@ async fn pass_one(
     gateway: Option<&GatewayClient>,
     candidate: Candidate,
     admission_deadline: Instant,
-) -> Result<bool> {
+) -> Result<Attempt> {
     let k = candidate.key();
     let executor = dispatch.auth.executor_for(
         k.scope,
@@ -151,30 +133,26 @@ async fn pass_one(
         candidate.managed,
         candidate.byo,
     );
-    let Some((mut tx, d, admission)) = store::lock_with_policy(
+    let lane = dispatch.auth.admit_workspace_worker(k.scope).await;
+    if Instant::now() >= admission_deadline {
+        return Ok(Attempt::Stale);
+    }
+    let (mut tx, d, admission) = match store::lock_attempt(
         &dispatch.auth,
         k,
         true,
         store::Policy::Replay { check_write: false },
     )
     .await?
-    else {
-        return Ok(false);
+    {
+        LockAttempt::Admitted(locked) => locked,
+        LockAttempt::Stale => return Ok(Attempt::Stale),
+        LockAttempt::Busy => return Ok(Attempt::Busy),
     };
     let now = store::now(&mut tx).await?;
-    let due = match d.state.as_str() {
-        "pending" => d.retry_at,
-        "offered" => d
-            .claim_by
-            .into_iter()
-            .chain(d.attempt_lease_until.or(d.retry_at))
-            .min(),
-        "receipted" => d.claim_by,
-        "claimed" => d.lease_until,
-        _ => None,
-    };
-    if due.is_none_or(|t| t > now) {
-        return Ok(false);
+    if d.dispatch_due_at.is_none_or(|due| due > now) {
+        tx.rollback().await?;
+        return Ok(Attempt::Stale);
     }
     let Some(anchor) = dispatch
         .live_anchor(&mut tx, k, &d, d.state != "claimed")
@@ -182,13 +160,13 @@ async fn pass_one(
     else {
         store::terminal(&mut tx, k, "superseded", "admission_changed").await?;
         tx.commit().await?;
-        return Ok(true);
+        return Ok(Attempt::Performed(1));
     };
     if d.state != "claimed" && !store::route_matches(&mut tx, k, &d, &anchor).await? {
         store::terminal(&mut tx, k, "superseded", "project_route_changed").await?;
         dispatch.refresh_route(&mut tx, k, &d).await?;
         tx.commit().await?;
-        return Ok(true);
+        return Ok(Attempt::Performed(1));
     }
     if let Some(reason) = failure_reason(&d, now) {
         let (_, effects) = dispatch
@@ -202,8 +180,9 @@ async fn pass_one(
             )
             .await?;
         tx.commit().await?;
+        drop(lane);
         dispatch.committed_effects(k.scope, now, effects).await;
-        return Ok(true);
+        return Ok(Attempt::Performed(1));
     }
     let ws = if executor.is_none() && !candidate.byo && gateway.is_some() {
         store::carrier(&mut tx, k.scope, d.machine_id).await?
@@ -218,7 +197,7 @@ async fn pass_one(
         )
         .await?;
         tx.commit().await?;
-        return Ok(true);
+        return Ok(Attempt::Performed(1));
     }
     let epoch = ws.as_ref().map(|c| c.epoch);
     // A changed carrier closes an unacknowledged generation. A resend to the
@@ -231,10 +210,12 @@ async fn pass_one(
         .min(d.pending_since() + MAX_PENDING_AGE);
     let route = route(&mut tx, k, &d).await?;
     if Instant::now() >= admission_deadline {
-        return Ok(false);
+        tx.rollback().await?;
+        return Ok(Attempt::Stale);
     }
     mark_offered(&mut tx, k, generation, epoch, now, deadline).await?;
     tx.commit().await?;
+    drop(lane);
     let offer = Offer {
         wire_version: 1,
         delivery_id: k.id,
@@ -264,7 +245,7 @@ async fn pass_one(
             .await;
     }
     settled?;
-    Ok(true)
+    Ok(Attempt::Performed(1))
 }
 
 fn offer_purpose(delivery: &Delivery) -> DeliveryPurpose {
@@ -419,10 +400,12 @@ async fn settle(
         || d.offer_epoch != epoch
         || d.attempt_lease_until != Some(lease)
     {
+        tx.rollback().await?;
         return Ok(());
     }
     let now = store::now(&mut tx).await?;
     if lease <= now {
+        tx.rollback().await?;
         return Ok(());
     }
     let Some(anchor) = dispatch.live_anchor(&mut tx, k, &d, true).await? else {

@@ -1,14 +1,20 @@
-use futures_util::TryStreamExt;
+use std::collections::HashMap;
+
+use futures_util::{TryStreamExt, stream::BoxStream};
 use owlspace_types::connectors::{
     ConnectorAuthKind, ConnectorDriverKind, ConnectorScope, ConnectorStatus, ConnectorSummary,
     DeliveryConnector,
 };
 use serde_json::Value;
-use sqlx::{AssertSqlSafe, Postgres, QueryBuilder, Transaction};
+use sqlx::{
+    AssertSqlSafe, FromRow, Postgres, QueryBuilder, Transaction, postgres::PgRow, query::QueryAs,
+};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
-use super::{Connectors, Error, composio, oauth, remote_mcp::Catalog, scope_from_db, secrets};
+use super::{
+    Connectors, Error, composio, oauth, remote_mcp::Catalog, scope_from_db, search, secrets,
+};
 
 const DELIVERY_CONNECTOR_BYTES: usize = 32 * 1024;
 
@@ -23,7 +29,7 @@ const SUMMARY: &str = "c.id, c.organization_id, c.workspace_id, c.scope, c.slug,
     c.enabled, c.driver_kind, c.endpoint_url, c.auth_kind, c.header_names, c.status, c.last_error,
     c.configuration_revision, c.catalog_revision, c.catalog_refreshed_at, c.created_at, c.updated_at,
     c.preset_key, c.composio_toolkit_slug, c.encrypted_secret, c.key_version,
-    (SELECT count(*) FROM connector_tools t WHERE t.organization_id = c.organization_id AND t.connector_id = c.id) AS tool_count";
+    count(t.tool_name) AS tool_count";
 const SCOPE_ORDER: &str =
     "CASE c.scope WHEN 'organization' THEN 0 WHEN 'workspace' THEN 1 ELSE 2 END";
 
@@ -105,7 +111,9 @@ impl SummaryRow {
         };
         let oauth_has_static_client = oauth.as_ref().is_some_and(oauth::Stored::has_static_client);
         let (oauth_connected, oauth_scope, oauth_expires_at) = match oauth {
-            Some(oauth::Stored::Connected(bundle)) => (true, bundle.scope, bundle.expires_at),
+            Some(oauth::Stored::Connected(bundle)) => {
+                (true, bundle.public_scope(), bundle.expires_at)
+            }
             _ if auth_kind == ConnectorAuthKind::ComposioOAuth => (
                 composio::stored(
                     connectors.key.as_ref(),
@@ -169,11 +177,11 @@ pub(crate) struct Configuration {
     pub(super) organization_id: Uuid,
     pub(super) workspace_id: Option<Uuid>,
     pub(super) owner_account_id: Option<Uuid>,
-    pub(super) scope: ConnectorScope,
+    pub(crate) scope: ConnectorScope,
     pub(super) slug: String,
     pub(super) title: String,
     pub(super) description: String,
-    pub(super) enabled: bool,
+    pub(crate) enabled: bool,
     pub(super) endpoint_url: String,
     pub(super) auth_kind: ConnectorAuthKind,
     pub(crate) driver_kind: ConnectorDriverKind,
@@ -264,7 +272,7 @@ impl Configuration {
             encrypted_secret = CASE WHEN $11 THEN $12 ELSE encrypted_secret END,
             header_names = CASE WHEN $11 THEN $13 ELSE header_names END,
             key_version = CASE WHEN $11 THEN $14 ELSE key_version END,
-            token_version = CASE WHEN $11 THEN 0 ELSE token_version END,
+            token_version = token_version + CASE WHEN $11 THEN 1 ELSE 0 END,
             refresh_deadline = CASE WHEN $11 THEN NULL ELSE refresh_deadline END,
             status = CASE WHEN NOT $7 THEN 'disabled' WHEN status = 'disabled' OR $15
                 THEN CASE WHEN $9 IN ('oauth2', 'composio_oauth') AND NOT $16 THEN 'needs_auth' ELSE 'ready' END ELSE status END,
@@ -302,25 +310,61 @@ fn mutation_error(error: sqlx::Error) -> Error {
     }
 }
 
-#[derive(sqlx::FromRow)]
-pub(crate) struct ToolRow {
-    pub scope: String,
-    pub connector: String,
-    pub tool: String,
-    pub description: String,
-    pub input_schema: Value,
-    pub annotations: Option<Value>,
-    pub server_instructions: Option<String>,
-    pub schema_bytes: i32,
+const TOOL_JOIN: &str =
+    "JOIN connector_tools t ON (t.organization_id,t.connector_id) = (c.organization_id,c.id)";
+const TOOL_COUNT_JOIN: &str =
+    "LEFT JOIN connector_tools t ON (t.organization_id,t.connector_id) = (c.organization_id,c.id)";
+const TOOL_FILTER: &str = "c.enabled AND c.status NOT IN ('disabled','needs_auth')
+    AND ($4::text IS NULL OR c.scope = $4) AND ($5::uuid[] IS NULL OR c.id = ANY($5))
+    AND ($6::text IS NULL OR t.tool_name = $6)";
+const TOOL_KEY: &str = "c.id AS connector_id, c.scope, c.slug AS connector, t.tool_name AS tool";
+const TOOL_DETAILS: &str = "t.description, t.schema_bytes, t.annotation_bytes";
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct ToolFilter<'a> {
+    pub(crate) scope: Option<ConnectorScope>,
+    pub(crate) ids: Option<&'a [Uuid]>,
+    pub(crate) tool: Option<&'a str>,
 }
 
-#[derive(sqlx::FromRow)]
-struct DeliveryRow {
-    scope: String,
-    slug: String,
-    title: String,
-    description: String,
-    tool_count: i64,
+#[derive(FromRow)]
+pub(super) struct ToolHead {
+    pub(super) connector_id: Uuid,
+    pub(super) scope: String,
+    pub(super) connector: String,
+    pub(super) tool: String,
+    pub(super) description: String,
+    pub(super) schema_bytes: i32,
+    pub(super) annotation_bytes: i32,
+}
+
+#[derive(FromRow)]
+pub(super) struct ScoringRow {
+    pub(super) connector_id: Uuid,
+    pub(super) scope: String,
+    pub(super) connector: String,
+    pub(super) tool: String,
+    pub(super) description: String,
+    pub(super) parameter_names: String,
+    pub(super) parameter_descriptions: String,
+}
+
+#[derive(FromRow)]
+pub(super) struct ToolPayload {
+    connector_id: Uuid,
+    tool: String,
+    pub(super) input_schema: Value,
+    pub(super) annotations_json: Option<Value>,
+}
+
+#[derive(FromRow, serde::Serialize)]
+pub(crate) struct ListedConnector {
+    pub(crate) scope: String,
+    pub(crate) slug: String,
+    pub(crate) title: String,
+    pub(crate) description: String,
+    pub(crate) status: String,
+    pub(crate) tool_count: i64,
 }
 
 impl Directory {
@@ -339,17 +383,18 @@ impl Directory {
         self,
         tx: &mut Transaction<'_, Postgres>,
         scope: Option<ConnectorScope>,
-        active_only: bool,
         connectors: &Connectors,
     ) -> Result<Vec<ConnectorSummary>, Error> {
-        let sql = format!("SELECT {SUMMARY} FROM connectors c WHERE {VISIBLE} AND ($4::text IS NULL OR c.scope = $4)
-            AND (NOT $5 OR (c.enabled AND c.status <> 'disabled')) ORDER BY {SCOPE_ORDER}, c.slug COLLATE \"C\"");
+        let sql = format!(
+            "SELECT {SUMMARY} FROM connectors c {TOOL_COUNT_JOIN}
+            WHERE {VISIBLE} AND ($4::text IS NULL OR c.scope = $4)
+            GROUP BY c.organization_id,c.id ORDER BY {SCOPE_ORDER}, c.slug COLLATE \"C\""
+        );
         Ok(sqlx::query_as::<_, SummaryRow>(AssertSqlSafe(sql))
             .bind(self.organization_id)
             .bind(self.workspace_id)
             .bind(self.personal)
             .bind(scope.map(ConnectorScope::as_str))
-            .bind(active_only)
             .fetch_all(&mut **tx)
             .await?
             .into_iter()
@@ -363,7 +408,9 @@ impl Directory {
         id: Uuid,
         connectors: &Connectors,
     ) -> Result<ConnectorSummary, Error> {
-        let sql = format!("SELECT {SUMMARY} FROM connectors c WHERE {VISIBLE} AND c.id = $4");
+        let sql = format!(
+            "SELECT {SUMMARY} FROM connectors c {TOOL_COUNT_JOIN} WHERE {VISIBLE} AND c.id = $4 GROUP BY c.organization_id,c.id"
+        );
         sqlx::query_as::<_, SummaryRow>(AssertSqlSafe(sql))
             .bind(self.organization_id)
             .bind(self.workspace_id)
@@ -444,24 +491,151 @@ impl Directory {
             .bind(self.organization_id).bind(id).bind(tool).fetch_optional(&mut **tx).await?)
     }
 
-    pub(crate) async fn tools(
+    fn tool_query<'a, O>(
+        self,
+        sql: String,
+        filter: ToolFilter<'a>,
+    ) -> QueryAs<'a, Postgres, O, sqlx::postgres::PgArguments>
+    where
+        O: for<'r> FromRow<'r, PgRow>,
+    {
+        sqlx::query_as(AssertSqlSafe(sql))
+            .bind(self.organization_id)
+            .bind(self.workspace_id)
+            .bind(self.personal)
+            .bind(filter.scope.map(ConnectorScope::as_str))
+            .bind(filter.ids)
+            .bind(filter.tool)
+    }
+
+    pub(super) async fn browse_heads(
+        self,
+        tx: &mut Transaction<'_, Postgres>,
+        filter: ToolFilter<'_>,
+        offset: usize,
+        limit: usize,
+    ) -> Result<(usize, Vec<ToolHead>), Error> {
+        let from = format!("FROM connectors c {TOOL_JOIN} WHERE {VISIBLE} AND {TOOL_FILTER}");
+        let (total,): (i64,) = self
+            .tool_query(format!("SELECT count(*) {from}"), filter)
+            .fetch_one(&mut **tx)
+            .await?;
+        let total = usize::try_from(total).expect("nonnegative tool count fits usize");
+        if offset >= total {
+            return Ok((total, Vec::new()));
+        }
+        let sql = format!("SELECT {TOOL_KEY}, {TOOL_DETAILS} {from}
+            ORDER BY {SCOPE_ORDER}, c.slug COLLATE \"C\", t.tool_name COLLATE \"C\" LIMIT $7 OFFSET $8");
+        let rows = self
+            .tool_query(sql, filter)
+            .bind(i64::try_from(limit).expect("page limit fits i64"))
+            .bind(i64::try_from(offset).expect("offset smaller than backend count"))
+            .fetch_all(&mut **tx)
+            .await?;
+        Ok((total, rows))
+    }
+
+    pub(super) fn scoring_rows<'a>(
+        self,
+        tx: &'a mut Transaction<'_, Postgres>,
+        filter: ToolFilter<'a>,
+    ) -> BoxStream<'a, sqlx::Result<ScoringRow>> {
+        self.tool_query(
+            format!(
+                "SELECT {TOOL_KEY}, t.description,t.parameter_names,t.parameter_descriptions
+            FROM connectors c {TOOL_JOIN} WHERE {VISIBLE} AND {TOOL_FILTER}"
+            ),
+            filter,
+        )
+        .fetch(&mut **tx)
+    }
+
+    pub(super) async fn ranked_tool_heads(
+        self,
+        tx: &mut Transaction<'_, Postgres>,
+        ids: Vec<Uuid>,
+        names: Vec<&str>,
+    ) -> sqlx::Result<Vec<ToolHead>> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let sql = format!("SELECT {TOOL_KEY}, {TOOL_DETAILS}
+            FROM unnest($2::uuid[], $3::text[]) WITH ORDINALITY AS page(id, tool_name, ordinal)
+            JOIN connector_tools t ON (t.organization_id,t.connector_id,t.tool_name) = ($1,page.id,page.tool_name)
+            JOIN connectors c ON (c.organization_id,c.id) = (t.organization_id,t.connector_id)
+            ORDER BY page.ordinal");
+        sqlx::query_as(AssertSqlSafe(sql))
+            .bind(self.organization_id)
+            .bind(ids)
+            .bind(names)
+            .fetch_all(&mut **tx)
+            .await
+    }
+
+    pub(super) async fn tool_payloads(
+        self,
+        tx: &mut Transaction<'_, Postgres>,
+        heads: &[ToolHead],
+    ) -> sqlx::Result<HashMap<(Uuid, String), ToolPayload>> {
+        let ids: Vec<_> = heads.iter().map(|row| row.connector_id).collect();
+        let names: Vec<_> = heads.iter().map(|row| row.tool.as_str()).collect();
+        let rows: Vec<ToolPayload> = sqlx::query_as(
+            "SELECT t.connector_id,t.tool_name AS tool,t.input_schema,t.annotations_json
+            FROM unnest($2::uuid[], $3::text[]) AS page(id,tool_name) JOIN connector_tools t
+            ON (t.organization_id,t.connector_id,t.tool_name) = ($1,page.id,page.tool_name)",
+        )
+        .bind(self.organization_id)
+        .bind(ids)
+        .bind(names)
+        .fetch_all(&mut **tx)
+        .await?;
+        Ok(rows
+            .into_iter()
+            .map(|row| ((row.connector_id, row.tool.clone()), row))
+            .collect())
+    }
+
+    pub(super) async fn instruction_sizes(
+        self,
+        tx: &mut Transaction<'_, Postgres>,
+        ids: &[Uuid],
+    ) -> sqlx::Result<HashMap<Uuid, i32>> {
+        let rows: Vec<_> = sqlx::query_as("SELECT id, octet_length(to_json(server_instructions)::text)
+            FROM connectors WHERE organization_id = $1 AND id = ANY($2) AND server_instructions IS NOT NULL")
+            .bind(self.organization_id).bind(ids).fetch_all(&mut **tx).await?;
+        Ok(rows.into_iter().collect())
+    }
+
+    pub(super) async fn instructions(
+        self,
+        tx: &mut Transaction<'_, Postgres>,
+        ids: &[Uuid],
+    ) -> sqlx::Result<HashMap<Uuid, String>> {
+        let rows: Vec<_> = sqlx::query_as(
+            "SELECT id, server_instructions FROM connectors
+            WHERE organization_id = $1 AND id = ANY($2) AND server_instructions IS NOT NULL",
+        )
+        .bind(self.organization_id)
+        .bind(ids)
+        .fetch_all(&mut **tx)
+        .await?;
+        Ok(rows.into_iter().collect())
+    }
+
+    pub(crate) async fn mcp_list(
         self,
         tx: &mut Transaction<'_, Postgres>,
         scope: Option<ConnectorScope>,
-        ids: Option<&[Uuid]>,
-        tool: Option<&str>,
-    ) -> Result<Vec<ToolRow>, Error> {
-        let sql = format!("SELECT c.scope, c.slug AS connector, t.tool_name AS tool, t.description, t.input_schema,
-            t.annotations_json AS annotations, c.server_instructions, t.schema_bytes FROM connectors c JOIN connector_tools t
-            ON (t.organization_id,t.connector_id) = (c.organization_id,c.id) WHERE {VISIBLE} AND c.enabled AND c.status NOT IN ('disabled', 'needs_auth')
-            AND ($4::text IS NULL OR c.scope = $4) AND ($5::uuid[] IS NULL OR c.id = ANY($5)) AND ($6::text IS NULL OR t.tool_name = $6)");
+    ) -> Result<Vec<ListedConnector>, Error> {
+        let sql = format!("SELECT c.scope,c.slug,c.title,c.description,c.status,count(t.tool_name) AS tool_count
+            FROM connectors c {TOOL_COUNT_JOIN} WHERE {VISIBLE} AND c.enabled AND c.status <> 'disabled'
+            AND ($4::text IS NULL OR c.scope = $4) GROUP BY c.organization_id,c.id
+            ORDER BY {SCOPE_ORDER}, c.slug COLLATE \"C\"");
         Ok(sqlx::query_as(AssertSqlSafe(sql))
             .bind(self.organization_id)
             .bind(self.workspace_id)
             .bind(self.personal)
             .bind(scope.map(ConnectorScope::as_str))
-            .bind(ids)
-            .bind(tool)
             .fetch_all(&mut **tx)
             .await?)
     }
@@ -479,10 +653,12 @@ impl Directory {
         self,
         tx: &mut Transaction<'_, Postgres>,
     ) -> sqlx::Result<Vec<DeliveryConnector>> {
-        let sql = format!("SELECT c.scope, c.slug, c.title, c.description, (SELECT count(*) FROM connector_tools t
-            WHERE (t.organization_id,t.connector_id) = (c.organization_id,c.id)) AS tool_count FROM connectors c
-            WHERE {VISIBLE} AND c.enabled AND c.status = 'ready' ORDER BY {SCOPE_ORDER}, c.slug COLLATE \"C\"");
-        let mut rows = sqlx::query_as::<_, DeliveryRow>(AssertSqlSafe(sql))
+        let sql = format!(
+            "SELECT c.scope,c.slug,c.title,c.description,c.status,count(t.tool_name) AS tool_count
+            FROM connectors c {TOOL_COUNT_JOIN} WHERE {VISIBLE} AND c.enabled AND c.status = 'ready'
+            GROUP BY c.organization_id,c.id ORDER BY {SCOPE_ORDER}, c.slug COLLATE \"C\""
+        );
+        let mut rows = sqlx::query_as::<_, ListedConnector>(AssertSqlSafe(sql))
             .bind(self.organization_id)
             .bind(self.workspace_id)
             .bind(self.personal)
@@ -582,10 +758,18 @@ impl Remote {
         if let Ok(snapshot) = catalog {
             clear_tools(tx, self.organization_id, self.id).await?;
             if !snapshot.tools.is_empty() {
-                QueryBuilder::new("INSERT INTO connector_tools (organization_id,connector_id,tool_name,description,input_schema,annotations_json,schema_bytes,provider_version) ")
-                    .push_values(snapshot.tools, |mut row, tool| { row.push_bind(self.organization_id).push_bind(self.id)
-                        .push_bind(tool.name).push_bind(tool.description).push_bind(tool.input_schema)
-                        .push_bind(tool.annotations).push_bind(tool.schema_bytes).push_bind(&snapshot.provider_version); })
+                QueryBuilder::new("INSERT INTO connector_tools (organization_id,connector_id,tool_name,description,input_schema,annotations_json,schema_bytes,provider_version,parameter_names,parameter_descriptions,annotation_bytes) ")
+                    .push_values(snapshot.tools, |mut row, tool| {
+                        let (names, descriptions) = search::parameter_text(&tool.input_schema);
+                        let annotation_bytes = tool.annotations.as_ref().map_or(0, |value| {
+                            i32::try_from(serde_json::to_vec(value).expect("JSON Value serializes").len())
+                                .expect("catalog length fits i32")
+                        });
+                        row.push_bind(self.organization_id).push_bind(self.id)
+                            .push_bind(tool.name).push_bind(tool.description).push_bind(tool.input_schema)
+                            .push_bind(tool.annotations).push_bind(tool.schema_bytes).push_bind(&snapshot.provider_version)
+                            .push_bind(names).push_bind(descriptions).push_bind(annotation_bytes);
+                    })
                     .build().execute(&mut **tx).await?;
             }
         }

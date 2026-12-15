@@ -1,12 +1,14 @@
 use std::collections::BTreeMap;
 
+use owlspace_types::memory::MemoryScope;
 use sqlx::{Postgres, Transaction, types::Json};
 use uuid::Uuid;
 
 use super::{AuthError, AuthService, Result, Secret, matches_digest, oauth, pat};
 use crate::authority::{
     AuthorityError, AuthorizedHuman, DefaultAccess, OrgRole, WorkspaceAction, WorkspaceAdmission,
-    WorkspaceRole, WorkspaceScope, lock_accounts, lock_workspace, workspace_authority_sql,
+    WorkspaceRole, WorkspaceScope, lock_accounts, lock_personal_member, lock_workspace,
+    share_workspace_admission, workspace_authority_sql,
 };
 
 /// The trusted adapter where a delegated Bearer credential was presented.
@@ -36,7 +38,9 @@ impl AuthService {
             WorkspaceAction::Read | WorkspaceAction::Discover => Ok(admission),
             WorkspaceAction::Write | WorkspaceAction::AutomationWrite => {
                 lock_accounts(tx, &[admission.account_id]).await?;
-                self.authority.lock_org(tx, scope.organization_id).await?;
+                self.authority
+                    .lock_org_exclusive(tx, scope.organization_id)
+                    .await?;
                 let quota = self
                     .authority
                     .check_write_access(tx, scope.organization_id)
@@ -51,6 +55,54 @@ impl AuthService {
             }
             _ => Err(AuthorityError::Denied.into()),
         }
+    }
+
+    pub(crate) async fn authorize_context_bearer(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        bearer: &str,
+        scope: WorkspaceScope,
+        action: WorkspaceAction,
+        level: MemoryScope,
+    ) -> Result<AuthorizedHuman> {
+        let admission = self
+            .delegated_identity(tx, bearer, BearerSurface::Mcp, scope, action)
+            .await?;
+        if action == WorkspaceAction::Read {
+            return Ok(admission);
+        }
+        lock_accounts(tx, &[admission.account_id]).await?;
+        if level == MemoryScope::Organization {
+            self.authority
+                .lock_org_exclusive(tx, scope.organization_id)
+                .await?;
+        } else {
+            self.authority
+                .lock_org_shared(tx, scope.organization_id)
+                .await?;
+        }
+        let quota = self
+            .authority
+            .check_write_access(tx, scope.organization_id)
+            .await;
+        if level == MemoryScope::Personal {
+            lock_personal_member(tx, scope.organization_id, admission.account_id).await?;
+            share_workspace_admission(tx, scope).await?;
+        } else if level == MemoryScope::Workspace {
+            lock_workspace(tx, scope).await?;
+        } else {
+            share_workspace_admission(tx, scope).await?;
+        }
+        let human = self
+            .delegated_identity(tx, bearer, BearerSurface::Mcp, scope, action)
+            .await?;
+        if (level == MemoryScope::Organization && human.organization_role < OrgRole::Admin)
+            || (level == MemoryScope::Personal && human.organization_role < OrgRole::Member)
+        {
+            return Err(AuthorityError::Denied.into());
+        }
+        quota?;
+        Ok(human)
     }
 
     // Application service writers use this both before and after acquiring their own locks.
@@ -90,53 +142,82 @@ impl AuthService {
         surface: BearerSurface,
         scope: WorkspaceScope,
     ) -> Result<DelegatedAdmission> {
+        self.delegated_admissions(
+            tx,
+            bearer,
+            surface,
+            scope.organization_id,
+            &[scope.workspace_id],
+        )
+        .await?
+        .pop()
+        .ok_or(AuthError::Unauthorized)
+    }
+
+    async fn delegated_admissions(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        token: &str,
+        surface: BearerSurface,
+        organization: Uuid,
+        candidates: &[Uuid],
+    ) -> Result<Vec<DelegatedAdmission>> {
         let (secret, selector, sql) =
-            if surface == BearerSurface::Mcp && bearer.starts_with(oauth::ACCESS_PREFIX) {
+            if surface == BearerSurface::Mcp && token.starts_with(oauth::ACCESS_PREFIX) {
                 (
-                    Secret::parse(bearer, oauth::ACCESS_PREFIX)?,
+                    Secret::parse(token, oauth::ACCESS_PREFIX)?,
                     self.mcp_resource(),
                     OAUTH_ADMISSION,
                 )
             } else {
-                let (surface, secret) = pat::pat_secret(bearer, surface)?;
+                let (surface, secret) = pat::pat_secret(token, surface)?;
                 (secret, pat::surface_text(surface).into(), PAT_ADMISSION)
             };
-        // Credential validity and Workspace authority share the same statement snapshot.
-        let row: DelegatedAdmission = sqlx::query_as(sql)
-            .bind(scope.organization_id)
-            .bind(scope.workspace_id)
+        // Credential validity and all requested Workspace grants share one snapshot.
+        let rows: Vec<DelegatedAdmission> = sqlx::query_as(sql)
+            .bind(organization)
+            .bind(candidates)
             .bind(secret.id)
             .bind(self.authority.authorizer().single_organization())
             .bind(selector)
-            .fetch_optional(&mut **tx)
-            .await?
-            .ok_or(AuthError::Unauthorized)?;
-        if !matches_digest(&row.verifier, &secret.verifier()) {
+            .fetch_all(&mut **tx)
+            .await?;
+        if rows
+            .first()
+            .is_some_and(|row| !matches_digest(&row.verifier, &secret.verifier()))
+        {
             return Err(AuthError::Unauthorized);
         }
-        Ok(row)
+        Ok(rows)
     }
 }
 
 const PAT_ADMISSION: &str = concat!(
-    "SELECT pat.account_id, pat.verifier, binding.scope, authority.* FROM personal_access_tokens pat
-     LEFT JOIN personal_access_token_workspaces binding ON (binding.organization_id, binding.token_id) = (pat.organization_id, pat.id) AND binding.workspace_id = $2
-     LEFT JOIN LATERAL (", workspace_authority_sql!("pat.account_id", "$4"), ") authority ON true
+    "SELECT candidate.id AS workspace_id, pat.account_id, pat.verifier, binding.scope, authority.*
+     FROM personal_access_tokens pat CROSS JOIN unnest($2::uuid[]) candidate(id)
+     LEFT JOIN personal_access_token_workspaces binding ON (binding.organization_id, binding.token_id, binding.workspace_id)
+          = (pat.organization_id, pat.id, candidate.id)
+     LEFT JOIN LATERAL (", workspace_authority_sql!("pat.account_id", "$4", "candidate.id"), ") authority ON true
      WHERE pat.organization_id = $1 AND pat.id = $3 AND pat.surface = $5
-     AND pat.revoked_at IS NULL AND (pat.expires_at IS NULL OR pat.expires_at > clock_timestamp())"
+     AND pat.revoked_at IS NULL AND (pat.expires_at IS NULL OR pat.expires_at > statement_timestamp())
+     ORDER BY candidate.id"
 );
 const OAUTH_ADMISSION: &str = concat!(
-    "SELECT g.account_id, t.verifier, binding.scope, authority.* FROM oauth_tokens t
+    "SELECT candidate.id AS workspace_id, g.account_id, t.verifier, binding.scope, authority.* FROM oauth_tokens t
      JOIN oauth_grants g ON (g.organization_id, g.id) = (t.organization_id, t.grant_id)
-     LEFT JOIN oauth_grant_workspaces binding ON (binding.organization_id, binding.grant_id) = (g.organization_id, g.id) AND binding.workspace_id = $2
-     LEFT JOIN LATERAL (", workspace_authority_sql!("g.account_id", "$4"), ") authority ON true
+     CROSS JOIN unnest($2::uuid[]) candidate(id)
+     LEFT JOIN oauth_grant_workspaces binding ON (binding.organization_id, binding.grant_id, binding.workspace_id)
+          = (g.organization_id, g.id, candidate.id)
+     LEFT JOIN LATERAL (", workspace_authority_sql!("g.account_id", "$4", "candidate.id"), ") authority ON true
      WHERE t.organization_id = $1 AND t.id = $3 AND t.kind = 'access' AND g.resource = $5
-       AND t.revoked_at IS NULL AND t.expires_at > clock_timestamp()
-       AND g.revoked_at IS NULL AND g.expires_at > clock_timestamp()"
+       AND t.revoked_at IS NULL AND t.expires_at > statement_timestamp()
+       AND g.revoked_at IS NULL AND g.expires_at > statement_timestamp()
+     ORDER BY candidate.id"
 );
 
 #[derive(sqlx::FromRow)]
 struct DelegatedAdmission {
+    workspace_id: Uuid,
     account_id: Uuid,
     verifier: Vec<u8>,
     scope: Option<String>,
@@ -187,7 +268,128 @@ pub(crate) enum McpPrincipal {
     Agent(super::AgentAuthority),
 }
 
+/// Live facts for discovery only. An actual tool call revalidates its credential and operation.
+pub(crate) struct VisibleWorkspace {
+    pub scope: WorkspaceScope,
+    pub admission: WorkspaceAdmission,
+    pub account: Uuid,
+    pub agent: Option<AgentDiscovery>,
+    human_write: bool,
+}
+
+pub(crate) struct AgentDiscovery {
+    pub identity: super::AgentAuthority,
+    pub permissions: Vec<String>,
+    pub automation_enabled: bool,
+}
+
+impl VisibleWorkspace {
+    pub(crate) fn admitted(&self, action: WorkspaceAction) -> Option<McpPrincipal> {
+        if let Some(agent) = &self.agent {
+            let required = match action {
+                WorkspaceAction::Read => "read",
+                WorkspaceAction::Write => "write",
+                WorkspaceAction::AutomationWrite => "automation_write",
+                _ => return None,
+            };
+            if !agent
+                .permissions
+                .iter()
+                .any(|permission| permission == required)
+            {
+                return None;
+            }
+            self.admission
+                .authorize_agent_owner(self.account, action)
+                .ok()?;
+            Some(McpPrincipal::Agent(agent.identity))
+        } else {
+            if matches!(
+                action,
+                WorkspaceAction::Write | WorkspaceAction::AutomationWrite
+            ) && !self.human_write
+            {
+                return None;
+            }
+            self.admission
+                .authorize(self.account, action)
+                .ok()
+                .map(McpPrincipal::Human)
+        }
+    }
+
+    pub(crate) fn claim_notice_eligible(&self) -> bool {
+        self.agent
+            .as_ref()
+            .is_some_and(|agent| agent.automation_enabled)
+            && self.admitted(WorkspaceAction::Read).is_some()
+            && self
+                .admission
+                .authorize_agent_owner(self.account, WorkspaceAction::Write)
+                .is_ok()
+    }
+}
+
 impl McpCaller {
+    pub(crate) async fn discovery_snapshot(
+        &self,
+        auth: &AuthService,
+        tx: &mut Transaction<'_, Postgres>,
+    ) -> Result<Vec<VisibleWorkspace>> {
+        let token = self.token.expose();
+        let organization_id = self.organization_id;
+        if self.is_agent {
+            let Some(&workspace_id) = self.workspaces.keys().next() else {
+                return Ok(Vec::new());
+            };
+            let scope = WorkspaceScope {
+                organization_id,
+                workspace_id,
+            };
+            return match auth.agent_discovery(tx, token, scope).await {
+                Ok((agent, admission)) => Ok(vec![VisibleWorkspace {
+                    scope,
+                    account: agent.identity.owner_account_id,
+                    admission,
+                    agent: Some(agent),
+                    human_write: false,
+                }]),
+                Err(
+                    AuthError::Unauthorized
+                    | AuthError::NotFound
+                    | AuthError::Authority(AuthorityError::Denied),
+                ) => Ok(Vec::new()),
+                Err(error) => Err(error),
+            };
+        }
+        let candidates: Vec<_> = self.workspaces.keys().copied().collect();
+        let rows = match auth
+            .delegated_admissions(tx, token, BearerSurface::Mcp, organization_id, &candidates)
+            .await
+        {
+            Ok(rows) => rows,
+            Err(AuthError::Unauthorized) => return Ok(Vec::new()),
+            Err(error) => return Err(error),
+        };
+        Ok(rows
+            .into_iter()
+            .filter_map(|row| {
+                let grant = row.scope.as_deref()?;
+                let admission = row.workspace().ok()?;
+                Some(VisibleWorkspace {
+                    scope: WorkspaceScope {
+                        organization_id,
+                        workspace_id: row.workspace_id,
+                    },
+                    account: row.account_id,
+                    admission,
+                    agent: None,
+                    human_write: grant == "write",
+                })
+            })
+            .collect())
+    }
+
     pub async fn read_workspace(
         &self,
         auth: &AuthService,

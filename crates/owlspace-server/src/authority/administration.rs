@@ -122,7 +122,7 @@ impl Authority {
     ) -> Result<PresenceChanges> {
         let new_name = name(new_name)?;
         lock_accounts(tx, &[caller.account_id]).await?;
-        self.lock_org(tx, org).await?;
+        self.lock_org_exclusive(tx, org).await?;
         let actor = self
             .authorizer()
             .organization(tx, caller, org, OrgAction::ManageWorkspaces)

@@ -43,7 +43,7 @@ impl Dispatch {
             accounts.dedup();
             lock_accounts(&mut tx, &accounts).await?;
             let admission = authority
-                .check_write_access(&mut tx, scope.organization_id)
+                .ensure_org_active(&mut tx, scope.organization_id)
                 .await;
             lock_workspace(&mut tx, scope).await?;
             if store::account_ids(&mut tx, key)

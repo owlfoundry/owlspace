@@ -11,8 +11,8 @@ use super::{
     read::{database, failure, hidden},
 };
 use crate::{
-    auth::{AuthError, BearerSurface, McpCaller, McpPrincipal},
-    authority::{AuthorityError, OrgRole, WorkspaceAction, WorkspaceScope, records::AuditActor},
+    auth::{AuthError, McpCaller, McpPrincipal},
+    authority::{AuthorityError, WorkspaceAction, WorkspaceScope, records::AuditActor},
     context_observations::{Claim, Kind, Observation, Refresh},
     dispatch::{DeliveryError, context},
     memory::{self, Change, Memory, Owner, Writer},
@@ -350,9 +350,15 @@ impl Server {
         let (mut tx, principal, claim) = if caller.is_agent
             && let Some(id) = selection.delivery_id
         {
-            let run = context::claimed(&self.auth, scope, bearer, id, action)
-                .await
-                .map_err(claimed_error)?;
+            let run = context::claimed(
+                &self.auth,
+                scope,
+                bearer,
+                id,
+                (!read).then_some(selection.scope),
+            )
+            .await
+            .map_err(claimed_error)?;
             let claim = run.observation_claim().map_err(claimed_error)?;
             let allowed = if matches!(kind, Kind::Instruction) && read {
                 run.access.personal_instructions
@@ -380,26 +386,16 @@ impl Server {
             let principal = if caller.is_agent {
                 McpPrincipal::Agent(
                     self.auth
-                        .authorize_agent(&mut tx, bearer, scope, action)
+                        .authorize_workspace_context_agent(&mut tx, bearer, scope, action)
                         .await
                         .map_err(super::write::failure)?,
                 )
             } else {
                 let human = self
                     .auth
-                    .authorize_bearer(&mut tx, bearer, BearerSurface::Mcp, scope, action)
+                    .authorize_context_bearer(&mut tx, bearer, scope, action, selection.scope)
                     .await
                     .map_err(super::write::failure)?;
-                if !read
-                    && ((selection.scope == MemoryScope::Organization
-                        && human.organization_role < OrgRole::Admin)
-                        || (selection.scope == MemoryScope::Personal
-                            && human.organization_role < OrgRole::Member))
-                {
-                    return Err(super::write::failure(AuthError::from(
-                        AuthorityError::Denied,
-                    )));
-                }
                 McpPrincipal::Human(human)
             };
             (tx, principal, None)

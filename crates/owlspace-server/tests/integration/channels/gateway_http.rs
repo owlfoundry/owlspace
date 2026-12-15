@@ -94,10 +94,15 @@ async fn appear_offline_toggles_publish_hints_to_an_archived_workspace() {
 }
 
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one transport scenario with live ACL changes and tab fan-out"
+)]
 async fn http_private_and_dm_mutations_target_only_current_rust_gateway_carriers() {
     let Some((_db, url, pool)) = common::postgres_migrated().await else {
         return;
     };
+    common::trace_core_queries(&pool).await;
     let f = fixture(url, pool, None).await;
     let owner = f.owner_browser().await;
     let who = Credential::Browser(&owner);
@@ -140,18 +145,41 @@ async fn http_private_and_dm_mutations_target_only_current_rust_gateway_carriers
         .bind(f.scope.workspace_id).bind(admin_id).fetch_one(&f.pool).await.unwrap();
     assert_eq!(admin_carrier, format!("account:{admin_id}"));
     let body = |text| json!({"expected_thread_epoch":1,"body":text});
-    f.send(
-        who,
-        Method::POST,
-        &format!("{}/channels/{private}/messages", f.root(BROWSER)),
-        body("Private body"),
-        StatusCode::CREATED,
-    )
-    .await;
+    let private_message = format!("{}/channels/{private}/messages", f.root(BROWSER));
+    let send = |text| {
+        f.send(
+            who,
+            Method::POST,
+            &private_message,
+            body(text),
+            StatusCode::CREATED,
+        )
+    };
+    let (_, small_queries) = common::query_count(send("Private body")).await;
     for socket in [&mut owner_ws, &mut admin_ws, &mut removed_ws] {
         hint(socket, "channels").await;
     }
     assert_local_pong(&mut outsider_ws).await;
+    let mut tabs = Vec::new();
+    for _ in 0..4 {
+        let mut tab = connect_browser(&url, &removed).await;
+        assert_local_pong(&mut tab).await;
+        tabs.push(tab);
+    }
+    let (_, many_queries) = common::query_count(send("Private body with extra tabs")).await;
+    assert!(small_queries > 0);
+    assert_eq!(
+        many_queries, small_queries,
+        "fan-out must not query each carrier"
+    );
+    for socket in [&mut owner_ws, &mut admin_ws, &mut removed_ws]
+        .into_iter()
+        .chain(tabs.iter_mut())
+    {
+        hint(socket, "channels").await;
+    }
+    assert_local_pong(&mut outsider_ws).await;
+    drop(tabs);
     f.send(
         who,
         Method::DELETE,

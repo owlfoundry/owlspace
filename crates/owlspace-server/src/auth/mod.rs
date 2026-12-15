@@ -48,7 +48,7 @@ use crate::{
 
 pub(crate) use channels::read::{channel_dto, message_dto};
 pub use delegated::BearerSurface;
-pub(crate) use delegated::{McpCaller, McpPrincipal};
+pub(crate) use delegated::{McpCaller, McpPrincipal, VisibleWorkspace};
 pub(crate) use feed::CursorCodec;
 pub(crate) use fleet::http::bearer as parse_bearer;
 pub use fleet::{
@@ -208,6 +208,8 @@ pub struct AuthService {
     pub(crate) web_push_enabled: bool,
     pub(crate) webhook_key: Option<Arc<crate::notifications::webhooks::EncryptionKey>>,
     pub(crate) connectors: crate::connectors::Connectors,
+    // Short background claims for the same Workspace should not race their own replica.
+    worker_lanes: Arc<[tokio::sync::Mutex<()>; 128]>,
     password_workers: Arc<Semaphore>,
     limiter: Arc<rate_limit::Limiter>,
     owlauth: Option<Arc<owlauth::OwlAuth>>,
@@ -220,6 +222,14 @@ pub struct AuthService {
 }
 
 impl AuthService {
+    pub(crate) async fn admit_workspace_worker(
+        &self,
+        scope: crate::authority::WorkspaceScope,
+    ) -> tokio::sync::MutexGuard<'_, ()> {
+        let lane = usize::from(scope.workspace_id.as_bytes()[15]) % self.worker_lanes.len();
+        self.worker_lanes[lane].lock().await
+    }
+
     pub(crate) fn executor_for(
         &self,
         scope: crate::authority::WorkspaceScope,
@@ -311,6 +321,7 @@ impl AuthService {
                 config.connector_allow_private_http,
                 outbound_key,
             )?,
+            worker_lanes: Arc::new(std::array::from_fn(|_| tokio::sync::Mutex::new(()))),
             password_workers: Arc::new(Semaphore::new(4)),
             limiter: Arc::default(),
             managed_executor: None,
@@ -339,7 +350,7 @@ impl AuthService {
     ) -> Result<()> {
         if let Some(gateway) = &self.carrier_gateway {
             let carriers = self
-                .authorized_browser_carriers(scope, None)
+                .authorized_browser_carriers(scope, None, &[])
                 .await?
                 .into_iter()
                 .map(|row| (row.gateway_url, row.principal_id, row.connection_epoch))
@@ -355,21 +366,20 @@ impl AuthService {
         recipients: impl IntoIterator<Item = uuid::Uuid>,
     ) {
         if let Some(gateway) = &self.carrier_gateway {
-            for recipient in recipients {
-                if let Err(error) = gateway
-                    .invalidate_account(
-                        &self.pool,
-                        scope,
-                        recipient,
-                        owlspace_types::BrowserWsHint {
-                            scope: "inbox".into(),
-                            seq: None,
-                        },
-                    )
-                    .await
-                {
-                    tracing::warn!(%error, "could not publish Inbox invalidation");
-                }
+            let recipients: Vec<_> = recipients.into_iter().collect();
+            if let Err(error) = gateway
+                .invalidate_accounts(
+                    &self.pool,
+                    scope,
+                    &recipients,
+                    owlspace_types::BrowserWsHint {
+                        scope: "inbox".into(),
+                        seq: None,
+                    },
+                )
+                .await
+            {
+                tracing::warn!(%error, "could not publish Inbox invalidation");
             }
         }
     }
@@ -378,17 +388,18 @@ impl AuthService {
     /// # Errors
     /// Returns a redacted database failure.
     pub async fn begin(&self) -> Result<Transaction<'_, Postgres>> {
-        Ok(self.pool.begin_with(ISOLATION).await?)
+        Ok(crate::migrations::begin_measured(&self.pool, ISOLATION).await?)
     }
 
     /// Read authority and response data from one snapshot without taking row locks.
     /// # Errors
     /// Returns a redacted database failure.
     pub async fn begin_read(&self) -> Result<Transaction<'_, Postgres>> {
-        Ok(self
-            .pool
-            .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
-            .await?)
+        Ok(crate::migrations::begin_measured(
+            &self.pool,
+            "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY",
+        )
+        .await?)
     }
 
     /// The same Core authority used by built-in authentication routes.

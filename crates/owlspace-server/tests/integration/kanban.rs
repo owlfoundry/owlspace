@@ -1106,7 +1106,7 @@ impl WorkflowObserver for RejectingObserver {
 }
 
 #[tokio::test]
-async fn eligibility_hook_shares_transaction_and_ordinary_writes_skip_organization_lock() {
+async fn eligibility_hook_shares_the_organization_fenced_write_transaction() {
     let Some((_db, url, pool)) = common::postgres_migrated().await else {
         return;
     };
@@ -1134,12 +1134,10 @@ async fn eligibility_hook_shares_transaction_and_ordinary_writes_skip_organizati
         )
     };
     let service = f.kanban().with_observer(&RejectingObserver);
-    let error = tokio::time::timeout(
-        std::time::Duration::from_secs(5),
-        service.apply(f.scope, owner, op()),
-    )
-    .await
-    .unwrap();
+    let (error, ()) = tokio::join!(service.apply(f.scope, owner, op()), async {
+        crate::feeds::wait_for_lock(&f.pool, "SELECT id FROM organizations WHERE id = $1").await;
+        org.rollback().await.unwrap();
+    });
     assert!(matches!(
         error,
         Err(KanbanError::Invalid("observer declined"))
@@ -1161,11 +1159,7 @@ async fn eligibility_hook_shares_transaction_and_ordinary_writes_skip_organizati
     .await
     .unwrap();
     assert_eq!(moves, 0);
-    tokio::time::timeout(std::time::Duration::from_secs(5), f.apply(owner, op()))
-        .await
-        .unwrap()
-        .unwrap();
-    org.rollback().await.unwrap();
+    f.apply(owner, op()).await.unwrap();
 }
 
 #[tokio::test]

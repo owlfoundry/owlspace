@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use futures_util::future::BoxFuture;
-use owlspace_types::skills::{SkillFilter, SkillScope, SkillSummary};
+use owlspace_types::skills::{SkillScope, SkillSummary};
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
 use rmcp::model::{
     CacheScope, CallToolRequestParams, CallToolResult, ErrorData, GetSkillResult, ListSkillsResult,
@@ -319,16 +319,32 @@ impl Server {
         result.next_cursor = page.next_cursor;
         Ok(result)
     }
+    #[expect(
+        clippy::too_many_lines,
+        reason = "build and fingerprint the complete discovery catalog"
+    )]
     async fn visible_tools(&self, caller: &McpCaller) -> Result<(Vec<Tool>, [u8; 32]), ErrorData> {
         let mut tx = self.auth.begin_read().await.map_err(read::failure)?;
-        let mut admissions = Vec::new();
-        for action in [
+        let snapshot = caller
+            .discovery_snapshot(&self.auth, &mut tx)
+            .await
+            .map_err(read::failure)?;
+        let mut admissions = [
             WorkspaceAction::Read,
             WorkspaceAction::Write,
             WorkspaceAction::AutomationWrite,
-        ] {
-            admissions.push((action, self.live_workspaces(&mut tx, caller, action).await?));
-        }
+        ]
+        .into_iter()
+        .map(|action| {
+            (
+                action,
+                snapshot
+                    .iter()
+                    .filter_map(|row| row.admitted(action).map(|principal| (row.scope, principal)))
+                    .collect::<Vec<_>>(),
+            )
+        })
+        .collect::<Vec<_>>();
         let check_writes = admissions.iter().any(|(action, scopes)| {
             !scopes.is_empty() && (*action != WorkspaceAction::Read || caller.is_agent)
         });
@@ -355,17 +371,12 @@ impl Server {
                 .find(|(candidate, _)| *candidate == action)
                 .map_or(&[][..], |(_, scopes)| scopes.as_slice())
         };
-        let can_notify = if !caller.is_agent || !writes_allowed {
-            false
-        } else if !scopes_for(WorkspaceAction::Write).is_empty() {
-            true
-        } else if let Some((scope, McpPrincipal::Agent(agent))) =
-            scopes_for(WorkspaceAction::Read).first()
-        {
-            self.run_notice_eligible(&mut tx, *scope, agent).await?
-        } else {
-            false
-        };
+        let can_notify = caller.is_agent
+            && writes_allowed
+            && (!scopes_for(WorkspaceAction::Write).is_empty()
+                || snapshot
+                    .iter()
+                    .any(crate::auth::VisibleWorkspace::claim_notice_eligible));
         let mut tools = builtin_tools();
         tools.retain(|tool| {
             let name = tool.name.as_ref();
@@ -404,44 +415,26 @@ impl Server {
             }
         }
         tools.sort_unstable_by(|left, right| left.name.cmp(&right.name));
-        let mut live = Vec::new();
-        for (_, scopes) in &admissions {
-            let mut authority = Vec::with_capacity(scopes.len());
-            for (scope, principal) in scopes {
-                authority.push(self.workspace_authority(&mut tx, *scope, principal).await?);
-            }
-            // The action order above is stable; empty action scopes also affect the binding.
-            live.push(authority);
-        }
+        let authority = snapshot
+            .iter()
+            .map(|row| Ok((row.scope.workspace_id, read::discovery_digest(row)?)))
+            .collect::<Result<BTreeMap<_, _>, ErrorData>>()?;
+        // Preserve stable action order, including empty action scopes, in the cursor.
+        let live: Vec<_> = admissions
+            .iter()
+            .map(|(_, scopes)| {
+                scopes
+                    .iter()
+                    .map(|(scope, _)| authority[&scope.workspace_id])
+                    .collect::<Vec<_>>()
+            })
+            .collect();
         let live = read::digest((
             live,
             tools.iter().map(|tool| &tool.name).collect::<Vec<_>>(),
         ))?;
         tx.commit().await.map_err(read::database)?;
         Ok((tools, live))
-    }
-
-    // Claim-bound automation notices use Read admission, plus the target owner's
-    // Workspace Write eligibility. The actual notice still validates the held claim.
-    async fn run_notice_eligible(
-        &self,
-        tx: &mut Transaction<'_, Postgres>,
-        scope: WorkspaceScope,
-        agent: &crate::auth::AgentAuthority,
-    ) -> Result<bool, ErrorData> {
-        match self
-            .auth
-            .authority()
-            .authorizer()
-            .agent_owner(tx, scope, agent.owner_account_id, WorkspaceAction::Write)
-            .await
-        {
-            Ok(_) => (),
-            Err(AuthorityError::Denied) => return Ok(false),
-            Err(error) => return Err(read::failure(AuthError::from(error))),
-        }
-        sqlx::query_scalar("SELECT 'automation' = ANY(delivery_purposes) FROM agents WHERE (organization_id,workspace_id,id) = ($1,$2,$3)")
-            .bind(scope.organization_id).bind(scope.workspace_id).bind(agent.agent_id).fetch_one(&mut **tx).await.map_err(read::database)
     }
 
     pub(super) async fn extension_call(
@@ -511,27 +504,31 @@ impl Server {
     ) -> Result<ListSkillsResult, ErrorData> {
         const PAGE_SIZE: usize = 50;
         let mut tx = self.auth.begin_read().await.map_err(read::failure)?;
-        let scopes = self
-            .live_workspaces(&mut tx, caller, WorkspaceAction::Read)
-            .await?;
-        let mut live = Vec::with_capacity(scopes.len());
+        let snapshot = caller
+            .discovery_snapshot(&self.auth, &mut tx)
+            .await
+            .map_err(read::failure)?;
+        let mut scopes = Vec::new();
+        let mut live = Vec::new();
+        for row in &snapshot {
+            if let Some(principal) = row.admitted(WorkspaceAction::Read) {
+                live.push(read::discovery_digest(row)?);
+                scopes.push((row.scope, principal));
+            }
+        }
+        let workspaces: Vec<_> = scopes.iter().map(|(scope, _)| scope.workspace_id).collect();
+        let personal = scopes.iter().find_map(|(_, principal)| match principal {
+            McpPrincipal::Human(human) => Some(human.account_id),
+            McpPrincipal::Agent(_) => None,
+        });
         let mut entries = BTreeMap::new();
-        for (scope, principal) in &scopes {
-            live.push(self.workspace_authority(&mut tx, *scope, principal).await?);
-            let skills = super::skills::visible(*scope, principal);
-            for summary in skills
-                .list(&mut tx, SkillFilter::All)
+        for (location, summary) in
+            Skills::discovery(&mut tx, caller.organization_id, &workspaces, personal)
                 .await
                 .map_err(read::database)?
-            {
-                let location = if summary.scope == SkillScope::Workspace {
-                    scope.workspace_id
-                } else {
-                    scope.organization_id
-                };
-                let uri = skill_uri(summary.scope, location, &summary.slug, "SKILL.md");
-                entries.insert(uri, NativeEntry::Stored(location, summary));
-            }
+        {
+            let uri = skill_uri(summary.scope, location, &summary.slug, "SKILL.md");
+            entries.insert(uri, NativeEntry::Stored(location, summary));
         }
         for (uri, embedded) in &self.catalog.skills {
             if self.embedded_visible(&mut tx, &scopes, embedded).await? {

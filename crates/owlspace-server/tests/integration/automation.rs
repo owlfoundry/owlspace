@@ -1044,13 +1044,201 @@ async fn maintenance_prunes_oldest_terminal_runs_across_workspaces_and_types() {
     tx.commit().await.unwrap();
     let (schedule_a, trigger_a) = seed_expired_history(&f, f.scope, 33, 31).await;
     let (schedule_b, trigger_b) = seed_expired_history(&f, other, 32, 34).await;
-    let order = [trigger_b, schedule_a, schedule_b, trigger_a];
-    for index in 0..order.len() {
+    sqlx::raw_sql(
+        "CREATE TABLE retention_delete_order (seq bigint GENERATED ALWAYS AS IDENTITY, id uuid);
+         CREATE FUNCTION record_retention_delete() RETURNS trigger LANGUAGE plpgsql AS $$
+         BEGIN INSERT INTO retention_delete_order (id) VALUES (OLD.id); RETURN OLD; END $$;
+         CREATE TRIGGER record_retention_delete AFTER DELETE ON schedule_runs FOR EACH ROW
+             EXECUTE FUNCTION record_retention_delete();
+         CREATE TRIGGER record_retention_delete AFTER DELETE ON trigger_runs FOR EACH ROW
+             EXECUTE FUNCTION record_retention_delete();",
+    )
+    .execute(&f.pool)
+    .await
+    .unwrap();
+    let first = f.jobs.run_maintenance(Some(1)).await.unwrap();
+    let order: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM retention_delete_order ORDER BY seq")
+        .fetch_all(&f.pool)
+        .await
+        .unwrap();
+    assert_eq!(order, [trigger_b, schedule_a, schedule_b, trigger_a]);
+    assert_eq!(first.processed, order.len() as u64);
+    let remaining: i64 = sqlx::query_scalar(
+        "SELECT (SELECT count(*) FROM schedule_runs)+(SELECT count(*) FROM trigger_runs)",
+    )
+    .fetch_one(&f.pool)
+    .await
+    .unwrap();
+    assert_eq!(remaining, 0);
+}
+
+#[tokio::test]
+async fn automation_retention_rotates_past_busy_prefix_into_another_workspace() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let f = fixture(url, pool).await;
+    let mut tx = f.auth.begin().await.unwrap();
+    let healthy = f
+        .auth
+        .authority()
+        .create_workspace(
+            &mut tx,
+            owlspace_server::authority::HumanCaller {
+                account_id: f.owner,
+            },
+            f.scope.organization_id,
+            "Healthy retention tail",
+            owlspace_server::authority::DefaultAccess::Write,
+        )
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let (busy, _) = seed_expired_history(&f, f.scope, 45, 45).await;
+    let (tail, _) = seed_expired_history(&f, healthy, 35, 35).await;
+    sqlx::query(
+        "INSERT INTO schedule_runs (organization_id,workspace_id,id,schedule_id,schedule_revision,
+         scheduled_for,state,prompt,authorizer_account_id,correlation_id,terminal_at)
+         SELECT organization_id,workspace_id,gen_random_uuid(),schedule_id,schedule_revision,
+                scheduled_for+n*interval '1 second',state,prompt,authorizer_account_id,
+                gen_random_uuid(),terminal_at
+         FROM schedule_runs CROSS JOIN generate_series(1,64) AS s(n) WHERE id=$1",
+    )
+    .bind(busy)
+    .execute(&f.pool)
+    .await
+    .unwrap();
+    let mut locked = f.pool.begin().await.unwrap();
+    sqlx::query("SELECT id FROM workspaces WHERE (organization_id,id)=($1,$2) FOR UPDATE")
+        .bind(f.scope.organization_id)
+        .bind(f.scope.workspace_id)
+        .execute(&mut *locked)
+        .await
+        .unwrap();
+    let present = |id| {
+        sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM schedule_runs WHERE id=$1)")
+            .bind(id)
+            .fetch_one(&f.pool)
+    };
+    for _ in 0..12 {
+        crate::scheduler::ready_maintenance_retry(&f.pool).await;
         f.jobs.run_maintenance(Some(1)).await.unwrap();
-        let remaining: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM (
-            SELECT id, terminal_at FROM schedule_runs UNION ALL SELECT id, terminal_at FROM trigger_runs
-            ) runs ORDER BY terminal_at")
-            .fetch_all(&f.pool).await.unwrap();
-        assert_eq!(remaining, order[index + 1..]);
+        if !present(tail).await.unwrap() {
+            break;
+        }
     }
+    assert!(
+        !present(tail).await.unwrap(),
+        "busy prefix starved the healthy tail"
+    );
+    assert!(present(busy).await.unwrap(), "locked Workspace was pruned");
+    locked.commit().await.unwrap();
+    for _ in 0..12 {
+        crate::scheduler::ready_maintenance_retry(&f.pool).await;
+        f.jobs.run_maintenance(Some(10)).await.unwrap();
+        if !present(busy).await.unwrap() {
+            break;
+        }
+    }
+    assert!(
+        !present(busy).await.unwrap(),
+        "scan never revisited the skipped prefix"
+    );
+}
+
+struct SlowRetentionPolicy;
+
+impl QuotaPolicy for SlowRetentionPolicy {
+    fn limits<'a>(
+        &'a self,
+        _: &'a mut PgConnection,
+        _: Uuid,
+    ) -> AuthorityFuture<'a, AuthorityLimits> {
+        Box::pin(async { Ok(AuthorityLimits::default()) })
+    }
+
+    fn automation_limits<'a>(
+        &'a self,
+        db: &'a mut PgConnection,
+        _: WorkspaceScope,
+    ) -> AuthorityFuture<'a, AutomationLimits> {
+        Box::pin(async move {
+            sqlx::query("SELECT pg_sleep(0.3)").execute(db).await?;
+            Ok(AutomationLimits::default())
+        })
+    }
+}
+
+#[tokio::test]
+async fn retention_finishes_with_slow_postgres_policy_reads() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let (f, _) = server_fixture_with_quota(url, pool, None, SlowRetentionPolicy).await;
+    seed_expired_history(&f, f.scope, 45, 46).await;
+    let result = f.jobs.run_maintenance(Some(10)).await.unwrap();
+    assert_eq!(result.processed, 2);
+    assert_eq!(result.next_wake_at, None, "the fixed-cutoff pass closed");
+}
+
+#[tokio::test]
+async fn scheduled_maintenance_rolls_the_window_past_an_unavailable_run() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let f = fixture(url, pool).await;
+    let (blocked, _) = seed_expired_history(&f, f.scope, 45, 0).await;
+    let mut lock = f.pool.begin().await.unwrap();
+    sqlx::query("SELECT id FROM schedule_runs WHERE id=$1 FOR UPDATE")
+        .bind(blocked)
+        .execute(&mut *lock)
+        .await
+        .unwrap();
+    let first = f.jobs.run_maintenance(Some(10)).await.unwrap();
+    assert!(first.next_wake_at.is_some());
+    let cutoff: OffsetDateTime = sqlx::query_scalar("SELECT cutoff_at FROM maintenance_pass")
+        .fetch_one(&f.pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO idempotency_records (organization_id,actor_account_id,operation,key,request_hash,result_id,expires_at)
+         VALUES ($1,$2,'rollover','later',sha256('fixture'),gen_random_uuid(),$3+interval '1 microsecond')",
+    )
+    .bind(f.scope.organization_id)
+    .bind(f.owner)
+    .bind(cutoff)
+    .execute(&f.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE maintenance_pass SET next_start_at=statement_timestamp(),
+         ready_at=statement_timestamp()+interval '10 seconds',
+         lease_token=gen_random_uuid(),lease_until=statement_timestamp()+interval '20 seconds'",
+    )
+    .execute(&f.pool)
+    .await
+    .unwrap();
+    let missed = f.jobs.run_maintenance(Some(10)).await.unwrap();
+    assert_eq!(
+        missed.processed, 0,
+        "the scheduled trigger must respect the old lease"
+    );
+    sqlx::query("UPDATE maintenance_pass SET lease_until=statement_timestamp()")
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    f.jobs.run_due_jobs(Some(10)).await.unwrap();
+    let (new_cutoff, live, expired): (OffsetDateTime, bool, bool) = sqlx::query_as(
+        "SELECT cutoff_at, EXISTS(SELECT 1 FROM schedule_runs WHERE id=$1),
+                EXISTS(SELECT 1 FROM idempotency_records WHERE operation='rollover')
+         FROM maintenance_pass",
+    )
+    .bind(blocked)
+    .fetch_one(&f.pool)
+    .await
+    .unwrap();
+    assert!(new_cutoff > cutoff);
+    assert!(live, "the preceding run is still locked");
+    assert!(!expired, "the next window pruned an independent kind");
+    lock.rollback().await.unwrap();
 }

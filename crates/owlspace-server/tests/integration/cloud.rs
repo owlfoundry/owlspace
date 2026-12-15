@@ -1374,7 +1374,7 @@ async fn cloud_webhooks_are_signed_deduplicated_and_project_only_configured_stat
         expect(response, want).await;
     }
     let received: Vec<String> =
-        sqlx::query_scalar("SELECT event_type FROM cloud_webhook_deliveries WHERE machine_id=$1")
+        sqlx::query_scalar("SELECT event_type FROM cloud_webhook_receipts WHERE machine_id=$1")
             .bind(machine)
             .fetch_all(&pool)
             .await

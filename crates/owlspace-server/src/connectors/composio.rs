@@ -2,13 +2,21 @@
 
 mod state;
 
-use std::{collections::HashSet, net::SocketAddr};
+use std::{
+    collections::HashSet,
+    net::SocketAddr,
+    sync::atomic::{AtomicBool, Ordering},
+    time::Duration,
+};
+
+use axum::body::Bytes;
 
 use owlspace_types::connectors::{ComposioToolkit, ComposioToolkitPage, ComposioToolkitQuery};
 use reqwest::{Client, Method, StatusCode, header::HeaderValue};
 use rmcp::model::{CallToolResult, JsonObject};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
+use tokio::time::{Instant, timeout_at};
 use url::Url;
 
 use crate::config::ConfigError;
@@ -22,6 +30,8 @@ use super::{
 };
 
 pub(crate) const BASE: &str = "https://backend.composio.dev/api/v3.1";
+// Reserve time for Core admission, settlement and the 60-second client deadline.
+const EXECUTION_BUDGET: Duration = Duration::from_secs(50);
 const CONNECT: &str = "https://connect.composio.dev";
 
 #[derive(Clone)]
@@ -151,6 +161,21 @@ struct Http<'a> {
 }
 
 impl Http<'_> {
+    fn request_builder(
+        &self,
+        method: Method,
+        path: &[&str],
+        query: &[(&str, &str)],
+    ) -> Result<reqwest::RequestBuilder, Failure> {
+        let mut key = HeaderValue::from_str(self.key).map_err(|_| Failure::Invalid)?;
+        key.set_sensitive(true);
+        Ok(self
+            .client
+            .request(method, self.endpoints.route(path))
+            .header("x-api-key", key)
+            .query(query))
+    }
+
     async fn request(
         &self,
         method: Method,
@@ -159,28 +184,24 @@ impl Http<'_> {
         body: Option<Value>,
         budget: Option<&mut usize>,
     ) -> Result<Value, Failure> {
-        let mut key = HeaderValue::from_str(self.key).map_err(|_| Failure::Invalid)?;
-        key.set_sensitive(true);
         let mut request = self
-            .client
-            .request(method, self.endpoints.route(path))
-            .header("x-api-key", key)
-            .query(query)
-            .timeout(if path.starts_with(&["tools", "execute"]) {
-                CALL_TIMEOUT
-            } else {
-                REFRESH_TIMEOUT
-            });
+            .request_builder(method, path, query)?
+            .timeout(REFRESH_TIMEOUT);
         if let Some(body) = body {
             request = request.json(&body);
         }
-        let mut response = request.send().await.map_err(|_| Failure::Transport)?;
-        let status = response.status();
-        if !status.is_success()
-            || (path.starts_with(&["tools", "execute"]) && status != StatusCode::OK)
-        {
-            return Err(Failure::Http(status));
+        let response = request.send().await.map_err(|_| Failure::Transport)?;
+        if !response.status().is_success() {
+            return Err(Failure::Http(response.status()));
         }
+        self.read_response(response, budget).await
+    }
+
+    async fn read_response(
+        &self,
+        mut response: reqwest::Response,
+        budget: Option<&mut usize>,
+    ) -> Result<Value, Failure> {
         // Key validation and revocation depend only on status; discard the response body.
         let Some(budget) = budget else {
             return Ok(Value::Null);
@@ -437,19 +458,42 @@ impl Http<'_> {
         version: &str,
         binding: &Binding,
         arguments: JsonObject,
+        deadline: Instant,
     ) -> Execution {
-        let response = self
-            .request(
-                Method::POST,
-                &["tools", "execute", tool],
-                &[],
-                Some(json!({
-                    "arguments": arguments, "connected_account_id": binding.connected_account_id,
-                    "user_id": binding.user_id, "version": version,
-                })),
-                Some(&mut response_budget()),
-            )
-            .await;
+        let deadline = deadline.min(Instant::now() + CALL_TIMEOUT);
+        let dispatched = std::sync::Arc::new(AtomicBool::new(false));
+        let response = timeout_at(deadline, async {
+            let bytes = serde_json::to_vec(&json!({
+                "arguments": arguments, "connected_account_id": binding.connected_account_id,
+                "user_id": binding.user_id, "version": version,
+            }))
+            .map_err(|_| Failure::Invalid)?;
+            let request = self
+                .request_builder(Method::POST, &["tools", "execute", tool], &[])?
+                .header(reqwest::header::CONTENT_TYPE, "application/json")
+                .header(reqwest::header::CONTENT_LENGTH, bytes.len());
+            if Instant::now() >= deadline {
+                return Err(Failure::Transport);
+            }
+            // The HTTP transport takes the JSON body only after admitting the request to a connection.
+            let sent = dispatched.clone();
+            let body = reqwest::Body::wrap_stream(futures_util::stream::once(async move {
+                sent.store(true, Ordering::Relaxed);
+                Ok::<_, std::io::Error>(Bytes::from(bytes))
+            }));
+            let response = request
+                .body(body)
+                .send()
+                .await
+                .map_err(|_| Failure::Transport)?;
+            if response.status() != StatusCode::OK {
+                return Err(Failure::Http(response.status()));
+            }
+            self.read_response(response, Some(&mut response_budget()))
+                .await
+        })
+        .await
+        .unwrap_or(Err(Failure::Transport));
         match response {
             Ok(value) => match decode::<ToolResponse>(value) {
                 Ok(ToolResponse {
@@ -462,6 +506,9 @@ impl Http<'_> {
             Err(failure) if failure.unauthorized() => Execution::NeedsAuth,
             Err(Failure::TooLarge) => Execution::TooLarge,
             Err(Failure::Http(status)) if status.is_client_error() => Execution::Rejected,
+            Err(Failure::Transport) if !dispatched.load(Ordering::Relaxed) => {
+                Execution::NotDispatched
+            }
             Err(_) => Execution::Unknown,
         }
     }
@@ -672,6 +719,7 @@ pub(super) enum Execution {
     NeedsAuth,
     TooLarge,
     Rejected,
+    NotDispatched,
     Unknown,
 }
 
@@ -680,9 +728,9 @@ impl Execution {
         match self {
             Self::Success(_) => "success",
             Self::ToolError => "tool_error",
-            Self::NeedsAuth => "not_executed",
-            Self::TooLarge | Self::Rejected => "upstream_error",
-            Self::Unknown => "outcome_unknown",
+            Self::NeedsAuth | Self::NotDispatched => "not_executed",
+            Self::Rejected => "upstream_error",
+            Self::Unknown | Self::TooLarge => "outcome_unknown",
         }
     }
 
@@ -701,13 +749,18 @@ impl Execution {
             Self::NeedsAuth => return Err(Error::NeedsAuth),
             Self::TooLarge => (
                 "response_too_large",
-                json!(true),
-                "The upstream tool executed, but its result exceeds the response limit.",
+                json!("unknown"),
+                "The upstream response exceeds the size limit. Inspect external state before retrying.",
             ),
             Self::Rejected => (
                 "connector_call_failed",
                 json!(false),
                 "Composio rejected the tool request.",
+            ),
+            Self::NotDispatched => (
+                "connector_call_failed",
+                json!(false),
+                "Composio tool execution could not be dispatched.",
             ),
             Self::Unknown => (
                 "outcome_unknown",

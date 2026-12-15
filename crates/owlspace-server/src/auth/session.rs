@@ -222,8 +222,12 @@ impl AuthService {
         organization_id: Uuid,
         minimum: OrgRole,
     ) -> Result<HumanCaller> {
+        // This entry point admits Organization-wide mutations. Context writers choose
+        // their tier's fence after fencing the session, before any Workspace write.
         lock_accounts(tx, &[session.account_id]).await?;
-        self.authority.lock_org(tx, organization_id).await?;
+        self.authority
+            .lock_org_exclusive(tx, organization_id)
+            .await?;
         let caller = self.recheck_caller(tx, session).await?;
         let authority = self
             .authority

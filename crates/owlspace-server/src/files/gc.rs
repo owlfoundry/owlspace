@@ -5,8 +5,10 @@ use time::{Duration, OffsetDateTime};
 use tokio::time::{Instant, timeout_at};
 use uuid::Uuid;
 
+use crate::authority::{AuthorityError, lock_busy};
+
 use super::{
-    Result, SpaceFiles, SpaceVersion, VersionRef, WorkspaceScope,
+    FileError, Result, SpaceFiles, SpaceVersion, VersionRef, WorkspaceScope,
     intents::{self, Outcome, UploadRow},
     store::{COPY_TIMEOUT, StoreError},
 };
@@ -20,6 +22,28 @@ pub(crate) async fn enqueue(
     not_before: OffsetDateTime,
 ) -> Result<()> {
     mark(db, scope, key, not_before, None).await
+}
+
+pub(super) async fn enqueue_batch(
+    db: &mut PgConnection,
+    scope: WorkspaceScope,
+    keys: &[String],
+    not_before: OffsetDateTime,
+) -> Result<()> {
+    if !keys.is_empty() {
+        sqlx::query(
+            "INSERT INTO blob_gc_jobs (storage_key,organization_id,workspace_id,not_before)
+            SELECT key,$1,$2,$4 FROM unnest($3::text[]) AS blobs(key)
+            ORDER BY key ON CONFLICT (storage_key) DO NOTHING",
+        )
+        .bind(scope.organization_id)
+        .bind(scope.workspace_id)
+        .bind(keys)
+        .bind(not_before)
+        .execute(db)
+        .await?;
+    }
+    Ok(())
 }
 
 pub(super) async fn enqueue_uncertain_copy(
@@ -158,7 +182,7 @@ impl SpaceFiles {
         let mut processed = self.expire_intents(limit).await?;
         let deadline = Instant::now() + BLOB_PASS_BUDGET;
         let candidates: Vec<GcJob> = sqlx::query_as("SELECT storage_key, organization_id, workspace_id FROM blob_gc_jobs
-            WHERE not_before <= clock_timestamp() AND (lease_until IS NULL OR lease_until <= clock_timestamp())
+            WHERE not_before <= statement_timestamp() AND (lease_until IS NULL OR lease_until <= statement_timestamp())
             ORDER BY not_before, storage_key LIMIT $1")
             .bind(limit).fetch_all(&self.pool).await?;
         for job in candidates {
@@ -214,7 +238,7 @@ impl SpaceFiles {
 
     async fn expire_intents(&self, limit: i64) -> Result<u64> {
         let scopes: Vec<(Uuid, Uuid)> = sqlx::query_as("SELECT organization_id, workspace_id FROM upload_intents
-            WHERE expires_at <= clock_timestamp() AND status IN ('pending', 'publishing')
+            WHERE expires_at <= statement_timestamp() AND status IN ('pending', 'publishing')
             GROUP BY organization_id, workspace_id ORDER BY min(expires_at), organization_id, workspace_id LIMIT $1")
             .bind(limit).fetch_all(&self.pool).await?;
         let mut remaining = limit;
@@ -300,38 +324,54 @@ impl SpaceFiles {
 
     /// Reconcile under the same Organization and Workspace fences as file admission.
     pub async fn reconcile_usage(&self, scope: WorkspaceScope) -> Result<()> {
-        self.reconcile_usage_batch(scope, 1000).await
+        self.reconcile_usage_batch(scope, 1000, None)
+            .await
+            .map(|_| ())
     }
 
-    async fn reconcile_usage_batch(&self, scope: WorkspaceScope, batch: u32) -> Result<()> {
+    async fn reconcile_usage_batch(
+        &self,
+        scope: WorkspaceScope,
+        batch: u32,
+        pass_cutoff: Option<OffsetDateTime>,
+    ) -> Result<bool> {
         let limit = i64::from(batch);
         let mut tx = self.begin().await?;
+        let maintenance = pass_cutoff.is_some();
+        if maintenance {
+            sqlx::query("SET LOCAL lock_timeout = '35ms'")
+                .execute(&mut *tx)
+                .await?;
+        }
         self.authority
-            .lock_org(&mut tx, scope.organization_id)
+            .lock_org_exclusive(&mut tx, scope.organization_id)
             .await?;
         let limits = self
             .authority
             .file_limits(&mut tx, scope.organization_id)
             .await?;
         let Some(deleted) = locked_workspace_deleted(&mut tx, scope).await? else {
-            return Ok(());
+            return Ok(false);
         };
         let now = intents::now(&mut tx).await?;
+        let pass_cutoff = pass_cutoff.unwrap_or(now);
         // Operation outcomes are retained at least through the configured churn window.
-        let cutoff = now - limits.chat_churn_window.max(Duration::days(1));
+        let cutoff = pass_cutoff - limits.chat_churn_window.max(Duration::days(1));
         if deleted {
             tx.commit().await?;
-            return self.prune_intents(scope, cutoff, limit).await;
+            return self.prune_intents(scope, cutoff, limit, maintenance).await;
         }
         intents::usage(&mut tx, scope).await?;
         let changes = super::StorageChanges::capture(&mut tx, &self.authority, [scope]).await?;
-        let versions: Vec<SpaceVersion> = sqlx::query_as("SELECT * FROM space_file_versions
-            WHERE (organization_id, workspace_id) = ($1,$2) AND retirement_requested_at IS NOT NULL AND deleted_at IS NULL
-            ORDER BY path_id, version_id LIMIT $3 FOR UPDATE")
-            .bind(scope.organization_id).bind(scope.workspace_id).bind(limit).fetch_all(&mut *tx).await?;
-        let mut expired_chat = if let Some(retention) = limits.chat_retention {
+        let versions: Vec<SpaceVersion> = sqlx::query_as("SELECT v.* FROM space_file_versions v
+            WHERE (v.organization_id,v.workspace_id)=($1,$2) AND v.retirement_requested_at <= $4 AND v.deleted_at IS NULL
+              AND NOT EXISTS (SELECT 1 FROM card_artifacts a WHERE a.version_id IS NOT NULL
+                 AND (a.organization_id,a.workspace_id,a.path_id,a.version_id)=(v.organization_id,v.workspace_id,v.path_id,v.version_id))
+            ORDER BY v.path_id,v.version_id LIMIT $3 FOR UPDATE OF v")
+            .bind(scope.organization_id).bind(scope.workspace_id).bind(limit).bind(pass_cutoff).fetch_all(&mut *tx).await?;
+        let expired_chat = if let Some(retention) = limits.chat_retention {
             self.references
-                .expire_chat(&mut tx, scope, now - retention, batch)
+                .expire_chat(&mut tx, scope, pass_cutoff - retention, batch)
                 .await?
         } else {
             Vec::new()
@@ -347,14 +387,18 @@ impl SpaceFiles {
                 WHERE (organization_id, workspace_id) = ($1,$2) AND pool = 'chat_files' AND status IN ('pending','publishing')),
             chat_files_bytes = $3 WHERE (organization_id, workspace_id) = ($1,$2)")
             .bind(scope.organization_id).bind(scope.workspace_id).bind(chat_bytes).execute(&mut *tx).await?;
+        let cleanup = !versions.is_empty() || !expired_chat.is_empty();
+        let full = versions.len() == batch as usize || expired_chat.len() == batch as usize;
         self.retire_versions(&mut tx, scope, versions, now).await?;
-        expired_chat.sort_unstable();
-        for key in expired_chat {
-            enqueue(&mut tx, scope, &key, now).await?;
-        }
+        enqueue_batch(&mut tx, scope, &expired_chat, now).await?;
         changes.commit(tx, &self.authority).await?;
-        self.prune_intents(scope, cutoff, limit).await?;
-        Ok(())
+        if cleanup {
+            crate::jobs::record_committed_wake(now);
+        }
+        Ok(self
+            .prune_intents(scope, cutoff, limit, maintenance)
+            .await?
+            || full)
     }
 
     async fn prune_intents(
@@ -362,32 +406,35 @@ impl SpaceFiles {
         scope: WorkspaceScope,
         cutoff: OffsetDateTime,
         limit: i64,
-    ) -> Result<()> {
+        maintenance: bool,
+    ) -> Result<bool> {
         let mut tx = self.begin().await?;
-        if locked_workspace_deleted(&mut tx, scope).await?.is_none() {
-            return Ok(());
+        if maintenance {
+            sqlx::query("SET LOCAL lock_timeout = '35ms'")
+                .execute(&mut *tx)
+                .await?;
         }
-        sqlx::query("DELETE FROM upload_intents WHERE (organization_id, workspace_id) = ($1,$2)
+        if locked_workspace_deleted(&mut tx, scope).await?.is_none() {
+            return Ok(false);
+        }
+        let removed = sqlx::query("DELETE FROM upload_intents WHERE (organization_id, workspace_id) = ($1,$2)
             AND intent_id IN (SELECT intent_id FROM upload_intents WHERE (organization_id, workspace_id) = ($1,$2)
                 AND status NOT IN ('pending','publishing') AND GREATEST(created_at, expires_at, admitted_at) < $3
                 ORDER BY intent_id LIMIT $4 FOR UPDATE)")
-            .bind(scope.organization_id).bind(scope.workspace_id).bind(cutoff).bind(limit).execute(&mut *tx).await?;
+            .bind(scope.organization_id).bind(scope.workspace_id).bind(cutoff).bind(limit).execute(&mut *tx).await?.rows_affected();
         tx.commit().await?;
-        Ok(())
+        Ok(removed == limit.cast_unsigned())
     }
 
-    pub(crate) async fn maintain_files(&self, batch: u32) -> sqlx::Result<(u64, u64)> {
+    pub(crate) async fn maintain_files(
+        &self,
+        cutoff: OffsetDateTime,
+        batch: u32,
+    ) -> sqlx::Result<(u64, u64, bool, bool)> {
         let limit = i64::from(batch);
-        let mut tx = self.pool.begin().await?;
-        let Some((organization_id, workspace_id)) = sqlx::query_as::<_, (Uuid, Uuid)>(
-            "SELECT organization_id, workspace_id FROM file_maintenance_cursor
-             WHERE singleton FOR UPDATE SKIP LOCKED",
-        )
-        .fetch_optional(&mut *tx)
-        .await?
-        else {
-            return Ok((0, 0));
-        };
+        let (organization_id, workspace_id, mut revisit, mut retry): (Uuid, Uuid, bool, bool) = sqlx::query_as(
+            "SELECT organization_id, workspace_id, needs_revisit, needs_retry FROM file_maintenance_cursor WHERE singleton",
+        ).fetch_one(&self.pool).await?;
         let mut scopes: Vec<(Uuid, Uuid)> = sqlx::query_as(
             "SELECT organization_id, id FROM workspaces WHERE (organization_id, id) > ($1,$2)
              ORDER BY organization_id, id LIMIT $3",
@@ -395,36 +442,58 @@ impl SpaceFiles {
         .bind(organization_id)
         .bind(workspace_id)
         .bind(limit + 1)
-        .fetch_all(&mut *tx)
+        .fetch_all(&self.pool)
         .await?;
-        // Reserve the range before reconciliation so replicas do not hold the
-        // cursor lock through workspace transactions. Wrap after the last range.
-        let next = if scopes.len() > batch as usize {
+        let mut more_scopes = scopes.len() > batch as usize;
+        if more_scopes {
             scopes.pop();
-            *scopes.last().expect("positive maintenance batch")
-        } else {
-            (Uuid::nil(), Uuid::nil())
-        };
-        sqlx::query("UPDATE file_maintenance_cursor SET organization_id=$1, workspace_id=$2 WHERE singleton")
-            .bind(next.0).bind(next.1).execute(&mut *tx).await?;
-        tx.commit().await?;
-
+        }
+        let mut next = (organization_id, workspace_id);
+        let deadline = Instant::now() + std::time::Duration::from_millis(1200);
         let mut processed = 0;
         let mut failed = 0;
-        for (organization_id, workspace_id) in scopes {
+        for (index, (organization_id, workspace_id)) in scopes.into_iter().enumerate() {
+            if index != 0 && Instant::now() >= deadline {
+                more_scopes = true;
+                break;
+            }
+            next = (organization_id, workspace_id);
             let scope = WorkspaceScope {
                 organization_id,
                 workspace_id,
             };
-            match self.reconcile_usage_batch(scope, batch).await {
-                Ok(()) => processed += 1,
+            match self.reconcile_usage_batch(scope, 50, Some(cutoff)).await {
+                Ok(full) => {
+                    processed += 1;
+                    revisit |= full;
+                }
+                Err(
+                    FileError::Database(error)
+                    | FileError::Authority(AuthorityError::Database(error)),
+                ) if lock_busy(&error) => {
+                    retry = true;
+                    tracing::debug!(%organization_id, %workspace_id, skipped_busy = 1, "file accounting authority busy");
+                }
                 Err(error) => {
                     failed += 1;
+                    retry = true;
                     tracing::warn!(%organization_id, %workspace_id, ?error, "file accounting maintenance failed");
                 }
             }
         }
-        Ok((processed, failed))
+        // The maintenance lease owns a slice. Save only after the selected range
+        // was visited; a crash before this save repeats an idempotent batch.
+        if !more_scopes {
+            next = (Uuid::nil(), Uuid::nil());
+        }
+        sqlx::query("UPDATE file_maintenance_cursor SET organization_id=$1,workspace_id=$2,needs_revisit=$3,needs_retry=$4 WHERE singleton")
+            .bind(next.0).bind(next.1).bind(more_scopes && revisit).bind(more_scopes && retry).execute(&self.pool).await?;
+        Ok((
+            processed,
+            failed,
+            more_scopes || revisit,
+            !more_scopes && retry,
+        ))
     }
 }
 

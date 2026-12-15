@@ -25,25 +25,48 @@ use crate::{
 type Tx<'a> = Transaction<'a, Postgres>;
 
 #[derive(sqlx::FromRow)]
-pub(super) struct ConnectionRecord {
+pub(super) struct ConnectionCredentialRow {
     organization_id: Uuid,
-    pub machine_id: Uuid,
-    pub provider_kind: String,
-    pub base_url: String,
+    machine_id: Uuid,
+    provider_kind: String,
+    base_url: String,
     external_scope_id: Option<String>,
-    pub encrypted_api_key: Vec<u8>,
-    pub encrypted_webhook_secret: Option<Vec<u8>>,
+    encrypted_api_key: Vec<u8>,
     key_version: i16,
-    pub catalog_json: Option<Json<CloudProviderCatalog>>,
-    pub catalog_refreshed_at: Option<OffsetDateTime>,
+    catalog_refreshed_at: Option<OffsetDateTime>,
     pub configuration_revision: i64,
+    workspace_scope: String,
+}
+
+#[derive(sqlx::FromRow)]
+pub(super) struct ConnectionRecord {
+    #[sqlx(flatten)]
+    pub credentials: ConnectionCredentialRow,
+    pub catalog_json: Option<Json<CloudProviderCatalog>>,
+}
+
+#[derive(sqlx::FromRow)]
+struct ConnectionPublicRow {
+    machine_id: Uuid,
+    provider_kind: String,
+    base_url: String,
+    external_scope_id: Option<String>,
+    catalog_refreshed_at: Option<OffsetDateTime>,
     workspace_scope: String,
     workspace_ids: Vec<Uuid>,
     owner_account_id: Uuid,
     name: String,
+    webhook_secret_configured: bool,
 }
 
-const CONNECTIONS: &str = "SELECT c.*, m.owner_account_id, m.name,
+const CREDENTIAL_COLUMNS: &str = "c.organization_id,c.machine_id,c.provider_kind,c.base_url,
+    c.external_scope_id,c.encrypted_api_key,c.key_version,c.catalog_refreshed_at,
+    c.configuration_revision,c.workspace_scope";
+const LIVE_CONNECTION: &str = "FROM cloud_service_connections c
+    WHERE (c.organization_id,c.machine_id)=($1,$2) AND c.disconnected_at IS NULL";
+const PUBLIC_CONNECTIONS: &str = "SELECT c.machine_id,c.provider_kind,c.base_url,c.external_scope_id,
+    c.catalog_refreshed_at,c.workspace_scope,m.owner_account_id,m.name,
+    c.encrypted_webhook_secret IS NOT NULL AS webhook_secret_configured,
     ARRAY(SELECT b.workspace_id FROM workspace_machines b JOIN workspaces w
       ON (w.organization_id,w.id)=(b.organization_id,b.workspace_id)
       WHERE (b.organization_id,b.machine_id)=(c.organization_id,c.machine_id)
@@ -69,7 +92,7 @@ pub(super) fn workspace_scope(value: &str) -> Result<CloudWorkspaceScope> {
     }
 }
 
-impl ConnectionRecord {
+impl ConnectionCredentialRow {
     pub(super) fn kind(&self) -> Result<CloudProviderKind> {
         provider_kind(&self.provider_kind)
     }
@@ -99,27 +122,35 @@ impl ConnectionRecord {
             api_key: SecretValue::new(String::from_utf8(api_key).map_err(|_| AuthError::Internal)?),
         })
     }
+}
 
+impl ConnectionPublicRow {
     fn public(self) -> Result<CloudConnection> {
         Ok(CloudConnection {
             workspace_scope: workspace_scope(&self.workspace_scope)?,
-            workspace_ids: self.workspace_ids.clone(),
-            provider_kind: self.kind()?,
+            workspace_ids: self.workspace_ids,
+            provider_kind: provider_kind(&self.provider_kind)?,
             machine_id: self.machine_id,
             owner_account_id: self.owner_account_id,
             name: self.name,
             base_url: self.base_url,
             external_scope_id: self.external_scope_id,
             api_key_configured: true,
-            webhook_secret_configured: self.encrypted_webhook_secret.is_some(),
+            webhook_secret_configured: self.webhook_secret_configured,
             catalog_refreshed_at: timestamp(self.catalog_refreshed_at)?,
         })
+    }
+}
+
+impl ConnectionRecord {
+    pub(super) fn kind(&self) -> Result<CloudProviderKind> {
+        self.credentials.kind()
     }
 
     fn catalog(self) -> Result<CloudCatalog> {
         Ok(CloudCatalog {
-            machine_id: self.machine_id,
-            refreshed_at: timestamp(self.catalog_refreshed_at)?,
+            machine_id: self.credentials.machine_id,
+            refreshed_at: timestamp(self.credentials.catalog_refreshed_at)?,
             catalog: self.catalog_json.map(|data| data.0),
         })
     }
@@ -135,15 +166,43 @@ pub(super) async fn connection(
     key: Machine,
     lock: bool,
 ) -> Result<ConnectionRecord> {
-    let suffix = if lock { " FOR UPDATE OF c" } else { "" };
+    let suffix = if lock { " FOR NO KEY UPDATE OF c" } else { "" };
     sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "{CONNECTIONS} AND (c.organization_id,c.machine_id)=($1,$2){suffix}"
+        "SELECT {CREDENTIAL_COLUMNS}, c.catalog_json {LIVE_CONNECTION}{suffix}"
     )))
     .bind(key.organization_id)
     .bind(key.id)
     .fetch_optional(db)
     .await?
     .ok_or(AuthError::NotFound)
+}
+
+pub(super) async fn connection_credentials(
+    db: &mut PgConnection,
+    key: Machine,
+    lock: bool,
+) -> Result<ConnectionCredentialRow> {
+    let suffix = if lock { " FOR NO KEY UPDATE OF c" } else { "" };
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT {CREDENTIAL_COLUMNS} {LIVE_CONNECTION}{suffix}"
+    )))
+    .bind(key.organization_id)
+    .bind(key.id)
+    .fetch_optional(db)
+    .await?
+    .ok_or(AuthError::NotFound)
+}
+
+async fn public_connection(db: &mut PgConnection, key: Machine) -> Result<CloudConnection> {
+    sqlx::query_as::<_, ConnectionPublicRow>(sqlx::AssertSqlSafe(format!(
+        "{PUBLIC_CONNECTIONS} AND (c.organization_id,c.machine_id)=($1,$2)"
+    )))
+    .bind(key.organization_id)
+    .bind(key.id)
+    .fetch_optional(db)
+    .await?
+    .ok_or(AuthError::NotFound)?
+    .public()
 }
 
 pub(super) async fn connection_state(db: &mut PgConnection, key: Machine) -> Result<Option<bool>> {
@@ -180,11 +239,10 @@ impl AuthService {
         machine: Uuid,
         allow_disconnected: bool,
     ) -> Result<(DecryptedCloudConnection, i64)> {
-        let row: ConnectionRecord = sqlx::query_as(
-            "SELECT c.*, m.owner_account_id, m.name, ARRAY[]::uuid[] AS workspace_ids FROM cloud_service_connections c
-             JOIN machines m ON (m.organization_id,m.id)=(c.organization_id,c.machine_id)
-             WHERE (c.organization_id,c.machine_id)=($1,$2) AND ($3 OR c.disconnected_at IS NULL)",
-        )
+        let row: ConnectionCredentialRow = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "SELECT {CREDENTIAL_COLUMNS} FROM cloud_service_connections c
+             WHERE (c.organization_id,c.machine_id)=($1,$2) AND ($3 OR c.disconnected_at IS NULL)"
+        )))
         .bind(org)
         .bind(machine)
         .bind(allow_disconnected)
@@ -221,14 +279,14 @@ impl AuthService {
     ) -> Result<Vec<CloudConnection>> {
         let mut tx = self.begin_read().await?;
         self.read_cloud_admin(&mut tx, session, org).await?;
-        let rows: Vec<ConnectionRecord> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-            "{CONNECTIONS} AND c.organization_id=$1 ORDER BY c.created_at,c.machine_id"
+        let rows: Vec<ConnectionPublicRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "{PUBLIC_CONNECTIONS} AND c.organization_id=$1 ORDER BY c.created_at,c.machine_id"
         )))
         .bind(org)
         .fetch_all(&mut *tx)
         .await?;
         tx.commit().await?;
-        rows.into_iter().map(ConnectionRecord::public).collect()
+        rows.into_iter().map(ConnectionPublicRow::public).collect()
     }
 
     pub(super) async fn create_cloud_connection(
@@ -291,7 +349,7 @@ impl AuthService {
         let wake = attach_workspaces(&mut tx, machine, inherited)
             .await?
             .or(effects.next_wake_at);
-        let row = connection(&mut tx, machine, false).await?.public()?;
+        let row = public_connection(&mut tx, machine).await?;
         self.recheck_caller(&mut tx, session).await?;
         tx.commit().await?;
         effects.publish(self).await;
@@ -332,7 +390,7 @@ impl AuthService {
             Vec::new()
         };
         lock_machine(&mut tx, machine).await?;
-        let row = connection(&mut tx, machine, true).await?;
+        let row = connection_credentials(&mut tx, machine, true).await?;
         let base_url = input.base_url.as_deref().map_or_else(
             || Ok(row.base_url.clone()),
             |url| cloud_agents::base_url(row.kind()?, Some(url)),
@@ -414,7 +472,7 @@ impl AuthService {
             AuditOutcome::Fleet("machine.cloud.update"),
         )
         .await?;
-        let response = connection(&mut tx, machine, false).await?.public()?;
+        let response = public_connection(&mut tx, machine).await?;
         self.recheck_caller(&mut tx, session).await?;
         tx.commit().await?;
         Ok((response, wake))
@@ -535,7 +593,7 @@ impl AuthService {
         self.authority
             .check_write_access(&mut snapshot, machine.organization_id)
             .await?;
-        let row = connection(&mut snapshot, machine, false).await?;
+        let row = connection_credentials(&mut snapshot, machine, false).await?;
         snapshot.commit().await?;
         let provider = row.provider(self.cloud_key()?)?;
         let fetcher = self
@@ -576,7 +634,7 @@ impl AuthService {
 
 fn encrypt_replacement_key(
     service: &AuthService,
-    row: &ConnectionRecord,
+    row: &ConnectionCredentialRow,
     base_url: &str,
     supplied: Option<&str>,
     changed_address: bool,

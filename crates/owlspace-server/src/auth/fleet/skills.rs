@@ -171,7 +171,7 @@ async fn machine_reader<'a>(
     if token.starts_with(AGENT_PREFIX)
         && let Some(id) = delivery
     {
-        let claim = context::claimed(auth, scope, token, id, WorkspaceAction::Read)
+        let claim = context::claimed(auth, scope, token, id, None)
             .await
             .map_err(|error| match error {
                 DeliveryError::Credential(error) => error,
@@ -293,7 +293,7 @@ async fn create(
 ) -> Result<(StatusCode, Json<SkillDetail>)> {
     let package = Package::parse(input.files)?;
     let mut tx = auth.begin().await?;
-    let caller = target.fence(&auth, &mut tx, &session).await?;
+    let caller = auth.fence_session(&mut tx, &session).await?;
     let (scope, actor) = target
         .write_as(&auth, &mut tx, caller, level(input.scope))
         .await?;
@@ -327,7 +327,7 @@ async fn update(
     let package = Package::parse(input.files)?;
     let mut tx = auth.begin().await?;
     let location = target.context();
-    let caller = location.fence(&auth, &mut tx, &session).await?;
+    let caller = auth.fence_session(&mut tx, &session).await?;
     location.read_as(&auth, &mut tx, caller).await?;
     let skills = Skills {
         organization_id: target.org,
@@ -368,7 +368,7 @@ async fn delete(
 ) -> Result<StatusCode> {
     let mut tx = auth.begin().await?;
     let location = target.context();
-    let caller = location.fence(&auth, &mut tx, &session).await?;
+    let caller = auth.fence_session(&mut tx, &session).await?;
     location.read_as(&auth, &mut tx, caller).await?;
     let skills = Skills {
         organization_id: target.org,

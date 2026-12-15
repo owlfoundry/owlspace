@@ -571,12 +571,18 @@ impl Operation<'_, '_> {
     }
 
     pub(super) async fn next_position(&mut self, target: Column) -> Result<i64> {
+        self.reserve_positions(target, 1).await
+    }
+
+    pub(super) async fn reserve_positions(&mut self, target: Column, count: usize) -> Result<i64> {
+        let count =
+            i64::try_from(count).map_err(|_| KanbanError::Invalid("too many Cards to position"))?;
         let max: i64 = sqlx::query_scalar("SELECT COALESCE(max(position),0) FROM cards
             WHERE (organization_id,workspace_id,board_id,column_id)=($1,$2,$3,$4) AND archived_at IS NULL")
             .bind(self.scope.organization_id).bind(self.scope.workspace_id).bind(target.board_id).bind(target.id)
             .fetch_one(&mut **self.tx).await?;
-        if let Some(next) = max.checked_add(1) {
-            return Ok(next);
+        if max.checked_add(count).is_some() {
+            return Ok(max + 1);
         }
         // The Workspace lock serializes the relabeling with other moves and appends.
         let relabeled: Vec<RelabeledCard> = sqlx::query_as(concat!("WITH ranked AS (
@@ -636,11 +642,13 @@ impl Operation<'_, '_> {
     }
 }
 
-pub(crate) fn auto_archive_predicate() -> String {
-    format!("w.status='active' AND {LIVE_CARD} AND k.category IN ('done','cancelled')
+pub(crate) fn auto_archive_predicate(cutoff: &str) -> String {
+    format!(
+        "w.status='active' AND {LIVE_CARD} AND k.category IN ('done','cancelled')
         AND c.completed_at IS NOT NULL AND {ARCHIVE_THRESHOLD}>0
-        AND (SELECT clock_timestamp()) - c.completed_at >= make_interval(days => {ARCHIVE_THRESHOLD})
-        AND NOT {LIVE_DEPENDENTS}")
+        AND c.completed_at <= {cutoff}::timestamptz - make_interval(days => {ARCHIVE_THRESHOLD})
+        AND NOT {LIVE_DEPENDENTS}"
+    )
 }
 
 pub(crate) const ARCHIVE_THRESHOLD: &str =
@@ -655,15 +663,16 @@ pub(crate) async fn auto_archive_card(
     id: Uuid,
     authorizer: Authorizer,
     replay_ttl: time::Duration,
+    cutoff: time::OffsetDateTime,
 ) -> Result<Option<crate::events::ReplayEffects>> {
     let mut op = Operation::new(tx, scope, Actor::SYSTEM, authorizer).with_replay_ttl(replay_ttl);
     op.lock_resources(&[], &[id]).await?;
-    let eligible = auto_archive_predicate();
+    let eligible = auto_archive_predicate("$4");
     let Some((completed_at, threshold_days)) = sqlx::query_as(AssertSqlSafe(format!(
         "SELECT c.completed_at,{ARCHIVE_THRESHOLD} FROM cards c {CARD_JOINS} {ARCHIVE_WORKSPACE_JOIN}
          WHERE (c.organization_id,c.workspace_id,c.id)=($1,$2,$3) AND {eligible}"
     )))
-        .bind(scope.organization_id).bind(scope.workspace_id).bind(id).fetch_optional(&mut **op.tx).await?
+        .bind(scope.organization_id).bind(scope.workspace_id).bind(id).bind(cutoff).fetch_optional(&mut **op.tx).await?
     else { return Ok(None) };
     let mut card = op.card(id).await?;
     op.archive_card(

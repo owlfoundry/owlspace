@@ -27,7 +27,7 @@ use ring::hmac;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use time::OffsetDateTime;
-use tokio::{net::TcpListener, task::JoinHandle};
+use tokio::{net::TcpListener, sync::Notify, task::JoinHandle};
 use tower::ServiceExt;
 use url::{Url, form_urlencoded};
 use uuid::Uuid;
@@ -118,6 +118,7 @@ struct Provider {
     delay_turn: bool,
     include_history: bool,
     skill_uploads: Vec<String>,
+    skill_upload_gate: Option<(Arc<Notify>, Arc<Notify>)>,
     fail_skill_upload: bool,
     distinct_sessions: bool,
 }
@@ -188,6 +189,11 @@ async fn serve_provider(State(state): State<Arc<Mutex<Provider>>>, request: Requ
         assert!(body.contains(&format!("name: {slug}")));
         if slug == "shared" {
             assert!(body.contains("Scope fixture: workspace"), "{body}");
+        }
+        let gate = state.lock().unwrap().skill_upload_gate.take();
+        if let Some((arrived, resume)) = gate {
+            arrived.notify_one();
+            resume.notified().await;
         }
         let mut remote = state.lock().unwrap();
         remote.skill_uploads.push(slug.into());
@@ -1396,5 +1402,75 @@ async fn cloud_openai_native_skills_are_cached_and_personal_stays_out_of_shared_
     assert!(
         fallback["result"].to_string().contains("name: fallback"),
         "{fallback}"
+    );
+}
+
+#[tokio::test]
+async fn cloud_skill_upload_fences_machine_before_connection_and_discards_stale_mapping() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let mock = Mock::start().await;
+    let (f, owner) = fixture(&url, &pool, |b| b.with_cloud_agent_driver(mock.driver())).await;
+    let (machine, agent, _) =
+        verified_agent(&f, &owner, "openai_agents", binding(&template())).await;
+    cloud_skill(&f, &owner, "workspace", "shared").await;
+    let (arrived, resume) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+    mock.state().skill_upload_gate = Some((arrived.clone(), resume.clone()));
+    let (_, delivery) = work(&f, agent).await;
+    tokio::join!(
+        async {
+            for _ in 0..12 {
+                due(&pool, delivery).await;
+                f.jobs.run_due_jobs(None).await.unwrap();
+                if !mock.state().skill_uploads.is_empty() {
+                    return;
+                }
+            }
+            panic!("provider upload was not attempted");
+        },
+        async {
+            tokio::time::timeout(std::time::Duration::from_secs(3), arrived.notified())
+                .await
+                .expect("provider upload began");
+            let mut replace = pool.begin().await.unwrap();
+            sqlx::query("SET LOCAL lock_timeout = '1s'")
+                .execute(&mut *replace)
+                .await
+                .unwrap();
+            sqlx::query("SELECT id FROM machines WHERE (organization_id,id)=($1,$2) FOR UPDATE")
+                .bind(f.scope.organization_id)
+                .bind(machine)
+                .execute(&mut *replace)
+                .await
+                .unwrap();
+            resume.notify_one();
+            crate::feeds::wait_for_lock(
+                &pool,
+                "SELECT id FROM machines WHERE (organization_id,id)=($1,$2) FOR KEY SHARE",
+            )
+            .await;
+            sqlx::query(
+            "UPDATE cloud_service_connections SET configuration_revision=configuration_revision+1
+             WHERE (organization_id,machine_id)=($1,$2)",
+        )
+        .bind(f.scope.organization_id)
+        .bind(machine)
+        .execute(&mut *replace)
+        .await
+        .expect("the waiting upload holds no conflicting connection lock");
+            replace.commit().await.unwrap();
+        }
+    );
+    assert_eq!(mock.state().skill_uploads, ["shared"]);
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM cloud_skill_mappings WHERE machine_id=$1"
+        )
+        .bind(machine)
+        .fetch_one(&pool)
+        .await
+        .unwrap(),
+        0,
     );
 }

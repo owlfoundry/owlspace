@@ -11,19 +11,34 @@ pub(crate) async fn attach_binding(
     scope: WorkspaceScope,
     id: Uuid,
 ) -> Result<bool> {
-    let changed = sqlx::query("INSERT INTO workspace_machines (organization_id, workspace_id, machine_id) VALUES ($1, $2, $3)
-        ON CONFLICT (organization_id, workspace_id, machine_id) DO UPDATE SET detached_at = NULL, instructions = ''
-        WHERE workspace_machines.detached_at IS NOT NULL")
-        .bind(scope.organization_id).bind(scope.workspace_id).bind(id).execute(&mut *db).await?.rows_affected() != 0;
-    if changed {
-        // An automatic grant follows the live Workspace policy. Admins can remove it or replace it
-        // with an explicit grant that survives a change to `read` or `none`.
-        sqlx::query("INSERT INTO group_machines (organization_id, workspace_id, group_id, machine_id, automatic)
-            SELECT organization_id, workspace_id, id, $3, true FROM groups
-            WHERE (organization_id, workspace_id) = ($1, $2) AND name = 'default'")
-            .bind(scope.organization_id).bind(scope.workspace_id).bind(id).execute(db).await?;
-    }
-    Ok(changed)
+    Ok(
+        !attach_bindings(db, scope.organization_id, &[scope.workspace_id], &[id])
+            .await?
+            .is_empty(),
+    )
+}
+
+/// Call with the relevant Organization and sorted Workspace fences already held.
+pub(crate) async fn attach_bindings(
+    db: &mut PgConnection,
+    org: Uuid,
+    workspaces: &[Uuid],
+    machines: &[Uuid],
+) -> Result<Vec<Uuid>> {
+    Ok(sqlx::query_scalar("WITH attached AS MATERIALIZED (
+            INSERT INTO workspace_machines (organization_id,workspace_id,machine_id)
+            SELECT $1,b.workspace_id,b.machine_id FROM unnest($2::uuid[],$3::uuid[]) b(workspace_id,machine_id)
+            ORDER BY b.workspace_id,b.machine_id
+            ON CONFLICT (organization_id,workspace_id,machine_id) DO UPDATE SET detached_at=NULL,instructions=''
+                WHERE workspace_machines.detached_at IS NOT NULL
+            RETURNING organization_id,workspace_id,machine_id
+         ), grants AS (
+            INSERT INTO group_machines (organization_id,workspace_id,group_id,machine_id,automatic)
+            SELECT b.organization_id,b.workspace_id,g.id,b.machine_id,true FROM attached b
+            JOIN groups g ON (g.organization_id,g.workspace_id)=(b.organization_id,b.workspace_id) AND g.name='default'
+            ORDER BY b.workspace_id,b.machine_id
+         ) SELECT DISTINCT machine_id FROM attached ORDER BY machine_id")
+        .bind(org).bind(workspaces).bind(machines).fetch_all(db).await?)
 }
 
 // Cloud Machines are carrierless. The connection’s disconnected_at is their retirement fence.
@@ -41,10 +56,18 @@ pub(super) async fn inherit_cloud_machines(
     .bind(scope.organization_id)
     .fetch_all(&mut *db)
     .await?;
-    for machine in machines {
-        if attach_binding(db, scope, machine).await? {
-            bump_machine_bindings(db, scope.organization_id, machine).await?;
-        }
+    if !machines.is_empty() {
+        let workspaces = vec![scope.workspace_id; machines.len()];
+        let changed = attach_bindings(db, scope.organization_id, &workspaces, &machines).await?;
+        sqlx::query(
+            "UPDATE machines SET binding_version=binding_version+1,
+            binding_retry_at=COALESCE(binding_retry_at,statement_timestamp())
+            WHERE organization_id=$1 AND id=ANY($2)",
+        )
+        .bind(scope.organization_id)
+        .bind(changed)
+        .execute(db)
+        .await?;
     }
     Ok(())
 }

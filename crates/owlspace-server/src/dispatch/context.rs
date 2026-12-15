@@ -224,12 +224,12 @@ pub(crate) async fn claimed<'a>(
     scope: WorkspaceScope,
     bearer: &str,
     id: Uuid,
-    action: WorkspaceAction,
+    write_scope: Option<owlspace_types::memory::MemoryScope>,
 ) -> Result<ClaimedContext<'a>> {
     let key = Key { scope, id };
-    let (mut tx, delivery, write_admission) = if action == WorkspaceAction::Write {
+    let (mut tx, delivery, write_admission) = if let Some(level) = write_scope {
         let (tx, delivery, admission) =
-            store::lock_with_policy(auth, key, false, Policy::ContextWrite)
+            store::lock_with_policy(auth, key, false, Policy::ContextWrite(level))
                 .await?
                 .ok_or(DeliveryError::NotFound)?;
         (tx, delivery, admission.write)
@@ -239,6 +239,11 @@ pub(crate) async fn claimed<'a>(
             .await?
             .ok_or(DeliveryError::NotFound)?;
         (tx, delivery, Ok(()))
+    };
+    let action = if write_scope.is_some() {
+        WorkspaceAction::Write
+    } else {
+        WorkspaceAction::Read
     };
     let agent = auth.agent_identity(&mut tx, bearer, scope, action).await?;
     if !matches_claim(auth, &mut tx, key, agent, &delivery).await? {

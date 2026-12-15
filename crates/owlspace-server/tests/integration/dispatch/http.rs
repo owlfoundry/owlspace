@@ -1441,6 +1441,10 @@ async fn channel_and_dm_claims_recover_fixed_paginated_input_with_live_visibilit
 }
 
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one authority fence and error precedence scenario"
+)]
 async fn suspended_organization_masks_unauthorized_delivery_writes_and_allows_reads() {
     let Some((_db, url, pool)) = common::postgres_migrated().await else {
         return;
@@ -1458,7 +1462,9 @@ async fn suspended_organization_masks_unauthorized_delivery_writes_and_allows_re
     .await;
     let jobs = built.jobs.unwrap();
     let (_, settled) = reserved(&f, target.agent_id).await;
+    jobs.run_due_jobs(None).await.unwrap();
     let (held_card, held) = reserved(&f, target.agent_id).await;
+    jobs.run_due_jobs(None).await.unwrap();
     let (pending_card, pending) = reserved(&f, target.agent_id).await;
     jobs.run_due_jobs(None).await.unwrap();
     let mut offers = Vec::new();
@@ -1491,15 +1497,26 @@ async fn suspended_organization_masks_unauthorized_delivery_writes_and_allows_re
         "terminal_operation_conflict"
     );
 
-    sqlx::query("UPDATE organizations SET name='Suspended' WHERE id=$1")
+    let mut pause = f.pool.begin().await.unwrap();
+    sqlx::query("SELECT id FROM organizations WHERE id=$1 FOR UPDATE")
         .bind(f.scope.organization_id)
-        .execute(&f.pool)
+        .execute(&mut *pause)
         .await
         .unwrap();
-    assert_eq!(
-        pending.claim(FIXTURE_BINDING_VERSION, S::FORBIDDEN).await["code"],
-        "organization_suspended"
+    sqlx::query("UPDATE organizations SET name='Suspended' WHERE id=$1")
+        .bind(f.scope.organization_id)
+        .execute(&mut *pause)
+        .await
+        .unwrap();
+    let (claim, ()) = tokio::join!(
+        pending.claim(FIXTURE_BINDING_VERSION, S::FORBIDDEN),
+        async {
+            crate::feeds::wait_for_lock(&f.pool, "SELECT id FROM organizations WHERE id = $1")
+                .await;
+            pause.commit().await.unwrap();
+        }
     );
+    assert_eq!(claim["code"], "organization_suspended");
     complete["terminal_operation_id"] = json!(Uuid::new_v4());
     assert_eq!(
         held.post("complete", complete.clone(), S::FORBIDDEN).await["code"],

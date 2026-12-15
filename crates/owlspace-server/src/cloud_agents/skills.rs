@@ -284,6 +284,17 @@ pub(super) async fn save_mappings(
         return Ok(());
     }
     let mut tx = auth.begin().await?;
+    // Take the mapping's FK lock before the connection, in management's order.
+    let machine: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM machines WHERE (organization_id,id)=($1,$2) FOR KEY SHARE",
+    )
+    .bind(conn.organization_id)
+    .bind(conn.machine_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if machine.is_none() {
+        return Ok(());
+    }
     // Serialize with connection replacement; an old in-flight upload cannot
     // repopulate a different credential's cache after invalidation.
     let current: Option<i64> = sqlx::query_scalar(

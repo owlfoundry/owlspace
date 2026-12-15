@@ -276,7 +276,7 @@ impl AuthService {
             return Err(AuthError::Unauthorized);
         }
         lock_accounts(&mut tx, &[account]).await?;
-        self.authority.lock_org(&mut tx, org).await?;
+        self.authority.lock_org_exclusive(&mut tx, org).await?;
         let row: StoredGrant = sqlx::query_as(CODES)
             .bind(account)
             .bind(org)

@@ -43,7 +43,7 @@ impl Selector {
             workspace: self.workspace,
         };
         let caller = if write {
-            let caller = target.fence(service, tx, session).await?;
+            let caller = service.fence_session(tx, session).await?;
             target.write_as(service, tx, caller, self.scope).await?;
             caller
         } else {

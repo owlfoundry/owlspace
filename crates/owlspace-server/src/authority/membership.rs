@@ -163,7 +163,7 @@ impl Authority {
         role: Option<OrgRole>,
     ) -> Result<AuthorityEffects> {
         lock_accounts(tx, &[caller.account_id, account]).await?;
-        self.lock_org(tx, org).await?;
+        self.lock_org_exclusive(tx, org).await?;
         let actor = self
             .authorizer()
             .organization(tx, caller, org, OrgAction::ChangeMembership)
@@ -294,7 +294,7 @@ impl Authority {
         role: Option<WorkspaceRole>,
     ) -> Result<AuthorityEffects> {
         lock_accounts(tx, &[caller.account_id, account]).await?;
-        self.lock_org(tx, scope.organization_id).await?;
+        self.lock_org_exclusive(tx, scope.organization_id).await?;
         // The Organization lock fences membership changes while comparing roles.
         let current = workspace_member(tx, scope, account).await?;
         let current_role = current.map(|(role, _)| role);
@@ -403,7 +403,7 @@ impl Authority {
                 .await?
         } else {
             lock_accounts(tx, &[caller.account_id]).await?;
-            self.lock_org(tx, scope.organization_id).await?;
+            self.lock_org_exclusive(tx, scope.organization_id).await?;
             Vec::new()
         };
         let (action, state, outcome) = match change {
@@ -573,7 +573,7 @@ impl Authority {
             (keys, actor)
         } else {
             lock_accounts(tx, &[caller.account_id]).await?;
-            self.lock_org(tx, scope.organization_id).await?;
+            self.lock_org_exclusive(tx, scope.organization_id).await?;
             let actor = self
                 .lock_workspace_actor(tx, caller, scope, WorkspaceAction::ManagePolicy, true)
                 .await?;
@@ -661,7 +661,8 @@ impl Authority {
             }
             accounts.sort_unstable();
             lock_accounts(&mut locks, &accounts).await?;
-            self.lock_org(&mut locks, scope.organization_id).await?;
+            self.lock_org_exclusive(&mut locks, scope.organization_id)
+                .await?;
             if !revoke_oauth {
                 self.authorizer()
                     .workspace(&mut locks, caller, scope, WorkspaceAction::ManagePolicy)
@@ -716,7 +717,7 @@ impl Authority {
         change: GroupChange<'_>,
     ) -> Result<(Uuid, Changes)> {
         lock_accounts(tx, &[caller.account_id]).await?;
-        self.lock_org(tx, scope.organization_id).await?;
+        self.lock_org_exclusive(tx, scope.organization_id).await?;
         let broadens = change.broadens(tx, scope).await?;
         let actor = self
             .lock_workspace_actor(tx, caller, scope, WorkspaceAction::ManagePolicy, broadens)

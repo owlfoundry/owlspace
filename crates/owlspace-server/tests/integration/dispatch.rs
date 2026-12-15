@@ -995,7 +995,7 @@ async fn rate_limits_and_cooldowns_bound_fanout_across_anchors_without_double_no
 }
 
 #[tokio::test]
-async fn reservations_do_not_wait_for_a_locked_organization_row() {
+async fn work_and_attention_reservations_wait_for_the_organization_fence() {
     let Some((_db, url, pool)) = common::postgres_migrated().await else {
         return;
     };
@@ -1013,26 +1013,26 @@ async fn reservations_do_not_wait_for_a_locked_organization_row() {
         .execute(&mut *locked)
         .await
         .unwrap();
-    tokio::time::timeout(Duration::from_secs(3), async {
-        let channels = Channels::new(&f.auth);
-        let (moved, message) = tokio::join!(
-            f.move_default(&card, Category::Ready),
-            send(
-                &f,
-                &channels,
-                channels::Caller::Agent(&narrator.credential),
-                &ch,
-                "Wake under Organization lock",
-                Some(listener.agent_id)
-            )
-        );
-        assert_eq!(count(&f, moved.id).await, 1);
-        assert!(message.next_wake_at.is_some());
-        assert_eq!(counter(&f, ch.id).await, Some((1, false, false)));
-    })
-    .await
-    .expect("work and attention do not acquire an Organization row lock");
-    locked.rollback().await.unwrap();
+    let channels = Channels::new(&f.auth);
+    let (moved, message, ()) = tokio::join!(
+        f.move_default(&card, Category::Ready),
+        send(
+            &f,
+            &channels,
+            channels::Caller::Agent(&narrator.credential),
+            &ch,
+            "Wake under Organization lock",
+            Some(listener.agent_id)
+        ),
+        async {
+            crate::feeds::wait_for_lock(&f.pool, "SELECT id FROM organizations WHERE id = $1")
+                .await;
+            locked.rollback().await.unwrap();
+        }
+    );
+    assert_eq!(count(&f, moved.id).await, 1);
+    assert!(message.next_wake_at.is_some());
+    assert_eq!(counter(&f, ch.id).await, Some((1, false, false)));
 }
 
 #[tokio::test]

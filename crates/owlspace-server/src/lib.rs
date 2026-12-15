@@ -579,7 +579,7 @@ async fn core_pool(config: &ServerConfig) -> Result<PgPool, MigrationError> {
             .ok_or(ConfigError::Missing("OWLSPACE_MIGRATION_DATABASE_URL"))?;
         migrations::apply(direct).await?;
     }
-    let pool = migrations::runtime_pool(runtime).await?;
+    let pool = migrations::runtime_pool(runtime, config.db_max_connections).await?;
     migrations::verify(&pool).await?;
     Ok(pool)
 }

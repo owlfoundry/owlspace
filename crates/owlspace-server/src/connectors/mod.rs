@@ -31,7 +31,7 @@ use crate::{
 };
 
 use store::Remote;
-pub(crate) use store::{Configuration, Directory, ToolRow};
+pub(crate) use store::{Configuration, Directory, ToolFilter};
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum Error {
@@ -86,7 +86,7 @@ impl Connectors {
         })
     }
 
-    fn try_io_permit(&self) -> Result<OwnedSemaphorePermit, Error> {
+    pub(crate) fn try_io_permit(&self) -> Result<OwnedSemaphorePermit, Error> {
         self.permits
             .clone()
             .try_acquire_owned()

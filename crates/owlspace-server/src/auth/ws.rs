@@ -468,93 +468,57 @@ async fn browser_recipient(
 }
 
 #[derive(sqlx::FromRow)]
-pub(crate) struct BrowserChannelCarrier {
-    pub account_id: Uuid,
+pub(crate) struct BrowserCarrier {
     pub principal_id: String,
     pub gateway_url: String,
     pub connection_epoch: i64,
-    bff_session_id: Uuid,
+    pub inbox: bool,
 }
 
 impl AuthService {
-    /// Re-admit current Browser sessions and Channel visibility in one post-commit snapshot.
-    pub(crate) async fn channel_carriers(
-        &self,
-        scope: WorkspaceScope,
-        channel: Uuid,
-    ) -> Result<Vec<BrowserChannelCarrier>> {
-        self.authorized_browser_carriers(scope, Some(channel)).await
-    }
-
+    /// Re-admit current Browser sessions and resource visibility in one post-commit snapshot.
     pub(crate) async fn authorized_browser_carriers(
         &self,
         scope: WorkspaceScope,
         channel: Option<Uuid>,
-    ) -> Result<Vec<BrowserChannelCarrier>> {
-        let mut tx = self.begin_read().await?;
-        let candidates: Vec<BrowserChannelCarrier> = sqlx::query_as(
-            "SELECT account_id, principal_id, gateway_url,
-            connection_epoch, bff_session_id FROM ws_connections
-            WHERE (organization_id, workspace_id) = ($1, $2) AND kind = 'browser' AND state = 'open'
-            AND kick_requested_at IS NULL AND authority_expires_at > statement_timestamp()",
-        )
-        .bind(scope.organization_id)
-        .bind(scope.workspace_id)
-        .fetch_all(&mut *tx)
-        .await?;
-        let accounts: std::collections::BTreeSet<_> =
-            candidates.iter().map(|row| row.account_id).collect();
-        let authz = self.authority.authorizer();
-        let visible: std::collections::HashSet<_> = if let Some(channel) = channel {
-            crate::channels::visible_humans(
-                &mut tx,
-                authz,
-                scope,
-                channel,
-                &accounts.into_iter().collect::<Vec<_>>(),
-            )
-            .await?
-            .into_iter()
-            .collect()
-        } else {
-            let mut visible = std::collections::HashSet::new();
-            for account_id in accounts {
-                match authz
-                    .workspace(
-                        &mut tx,
-                        HumanCaller { account_id },
-                        scope,
-                        WorkspaceAction::Read,
-                    )
-                    .await
-                {
-                    Ok(_) => {
-                        visible.insert(account_id);
-                    }
-                    Err(AuthorityError::Denied) => (),
-                    Err(error) => return Err(error.into()),
-                }
-            }
-            visible
-        };
-        let mut carriers = Vec::new();
-        for candidate in candidates {
-            if !visible.contains(&candidate.account_id)
-                || browser_recipient(&mut tx, scope, candidate.account_id).await?
-                    != candidate.principal_id
-            {
-                continue;
-            }
-            match self
-                .check_carrier_session(&mut tx, candidate.bff_session_id, candidate.account_id)
-                .await
-            {
-                Ok(_) => carriers.push(candidate),
-                Err(AuthError::Unauthorized) => {}
-                Err(error) => return Err(error),
-            }
-        }
-        tx.commit().await?;
+        inbox: &[Uuid],
+    ) -> Result<Vec<BrowserCarrier>> {
+        const FACTS: &str = crate::authority::workspace_authority_sql!(@select
+            "ANY(ARRAY(SELECT DISTINCT account_id FROM live))", "$4", ", a.id AS account_id, m.id AS member_id",
+            " AND (w.organization_id,w.id)=($1,$2)"
+        );
+        let visible = crate::channels::read_sql("c", "reader.account_id", "reader.kind");
+        let reader = crate::authority::human_reader_sql("facts");
+        let provider = self
+            .owlauth
+            .as_ref()
+            .map(|provider| provider.session_issuer());
+        // The route carries only exact epochs; session tokens and per-account authority
+        // facts stay in the database. Archived Workspaces remain readable.
+        let carriers = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "WITH live AS MATERIALIZED (
+                SELECT c.account_id,c.principal_id,c.gateway_url,c.connection_epoch
+                FROM ws_connections c
+                JOIN bff_sessions s ON (s.id,s.account_id)=(c.bff_session_id,c.account_id)
+                LEFT JOIN local_credentials l ON l.account_id=s.account_id
+                WHERE (c.organization_id,c.workspace_id)=($1,$2) AND c.kind='browser' AND c.state='open'
+                  AND c.kick_requested_at IS NULL AND c.authority_expires_at>statement_timestamp()
+                  AND s.revoked_at IS NULL AND s.expires_at>statement_timestamp()
+                  AND (s.refresh_deadline IS NULL OR s.refresh_deadline>statement_timestamp())
+                  AND CASE WHEN s.password_version IS NULL THEN (s.owlauth_project_id,s.owlauth_app_id)=($6,$7)
+                      ELSE $5 AND s.password_version=l.password_version AND NOT l.must_change_password END
+             ), readers AS (
+                SELECT facts.account_id,facts.member_id,{reader} AS kind FROM ({FACTS}) facts
+             ) SELECT c.gateway_url,c.principal_id,c.connection_epoch,c.account_id=ANY($8) AS inbox
+               FROM live c JOIN readers reader USING (account_id)
+               WHERE c.principal_id=COALESCE(reader.member_id::text,'account:'||reader.account_id::text)
+                 AND reader.kind IS NOT NULL AND ($3::uuid IS NULL OR EXISTS (
+                     SELECT 1 FROM channels c WHERE (c.organization_id,c.workspace_id,c.id)=($1,$2,$3) AND {visible}))"
+        )))
+        .bind(scope.organization_id).bind(scope.workspace_id).bind(channel)
+        .bind(self.authority.authorizer().single_organization()).bind(self.local_enabled)
+        .bind(provider.map(|(project, _)| project)).bind(provider.map(|(_, app)| app))
+        .bind(inbox).fetch_all(&self.pool).await?;
         Ok(carriers)
     }
 }

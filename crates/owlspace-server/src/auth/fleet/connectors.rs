@@ -28,10 +28,10 @@ use super::{AuthError, AuthService, VerifiedSession, context::ContextTarget};
 use crate::{
     auth::BrowserMutation,
     authority::{
-        AuthorizedHuman, InviteScope,
+        AuthorizedHuman, HumanCaller, InviteScope,
         records::{AuditOutcome, audit},
     },
-    connectors::{Directory, Error, composio::Flow, presets::PRESETS, search},
+    connectors::{Configuration, Directory, Error, composio::Flow, presets::PRESETS, search},
 };
 
 type Result<T> = std::result::Result<T, Error>;
@@ -157,6 +157,24 @@ async fn reader<'a>(
     Ok((tx, directory(target, caller.account_id)))
 }
 
+async fn preflight(
+    auth: &AuthService,
+    target: &Target,
+    session: &VerifiedSession,
+) -> Result<(Directory, Configuration)> {
+    let location = target.context();
+    let (mut tx, directory) = reader(auth, location, session).await?;
+    let configuration = directory.configuration(&mut tx, target.connector).await?;
+    let caller = HumanCaller {
+        account_id: session.account_id(),
+    };
+    location
+        .check_write_as(auth, &mut tx, caller, namespace(configuration.scope))
+        .await?;
+    tx.commit().await?;
+    Ok((directory, configuration))
+}
+
 async fn writer<'a>(
     auth: &'a AuthService,
     target: &Target,
@@ -170,14 +188,14 @@ async fn writer<'a>(
 )> {
     let location = target.context();
     let mut tx = auth.begin().await?;
-    let caller = location.fence(auth, &mut tx, session).await?;
+    let caller = auth.fence_session(&mut tx, session).await?;
     location.read_as(auth, &mut tx, caller).await?;
     let directory = directory(location, caller.account_id);
     let connector = directory
         .summary(&mut tx, target.connector, &auth.connectors)
         .await?;
     let (scope, actor) = location
-        .write_as(auth, &mut tx, caller, namespace(connector.scope))
+        .write_connector_as(auth, &mut tx, caller, namespace(connector.scope))
         .await?;
     Ok((tx, directory, connector, scope, actor))
 }
@@ -193,7 +211,7 @@ async fn list(
         return Err(Error::NotFound);
     }
     let connectors = directory
-        .list(&mut tx, input.scope.scope(), false, &auth.connectors)
+        .list(&mut tx, input.scope.scope(), &auth.connectors)
         .await?;
     tx.commit().await?;
     Ok(Json(ConnectorList { connectors }))
@@ -228,9 +246,9 @@ async fn create(
     Json(input): Json<CreateConnector>,
 ) -> Result<(StatusCode, Json<ConnectorSummary>)> {
     let mut tx = auth.begin().await?;
-    let caller = location.fence(&auth, &mut tx, &session).await?;
+    let caller = auth.fence_session(&mut tx, &session).await?;
     let (scope, actor) = location
-        .write_as(&auth, &mut tx, caller, namespace(input.scope))
+        .write_connector_as(&auth, &mut tx, caller, namespace(input.scope))
         .await?;
     let directory = directory(location, caller.account_id);
     let refresh = input.refresh;
@@ -322,14 +340,12 @@ async fn refresh(
     BrowserMutation(session): BrowserMutation,
     Path(target): Path<Target>,
 ) -> Result<Json<ConnectorSummary>> {
-    let (mut tx, directory, connector, _, _) = writer(&auth, &target, &session).await?;
-    if !connector.enabled {
+    let (directory, configuration) = preflight(&auth, &target, &session).await?;
+    if !configuration.enabled {
         return Err(Error::Invalid(
             "enable the connector before refreshing its catalog",
         ));
     }
-    let configuration = directory.configuration(&mut tx, connector.id).await?;
-    tx.commit().await?;
     Ok(Json(
         auth.connectors
             .refresh(&auth, directory, configuration)
@@ -342,9 +358,7 @@ async fn oauth_start(
     BrowserMutation(session): BrowserMutation,
     Path(target): Path<Target>,
 ) -> Result<impl IntoResponse> {
-    let (mut tx, directory, _, _, _) = writer(&auth, &target, &session).await?;
-    let configuration = directory.configuration(&mut tx, target.connector).await?;
-    tx.commit().await?;
+    let (_, configuration) = preflight(&auth, &target, &session).await?;
     let (authorization_url, expires_at) =
         if configuration.driver_kind == ConnectorDriverKind::Composio {
             let start = auth
@@ -430,9 +444,10 @@ async fn complete_oauth(
     issuer_hash: &str,
     query: Callback,
 ) -> Result<()> {
+    let permit = auth.connectors.try_io_permit()?;
     let (org, connector, revision, pending) = auth
         .connectors
-        .take_oauth_flow(auth, session.session_id(), &query.state)
+        .read_oauth_flow(auth, session.session_id(), &query.state)
         .await?;
     pending.verify_issuer(issuer_hash, query.iss.as_deref())?;
     let code = query
@@ -444,25 +459,23 @@ async fn complete_oauth(
         workspace: pending.return_workspace_id,
         connector,
     };
-    let mut tx = auth.begin_read().await?;
-    let caller = auth.recheck_caller(&mut tx, session).await?;
-    let context = target.context();
-    context.read_as(auth, &mut tx, caller).await?;
-    let summary = directory(context, caller.account_id)
-        .summary(&mut tx, connector, &auth.connectors)
+    let (mut tx, directory, _, _, _) = writer(auth, &target, session).await?;
+    let configuration = directory.configuration(&mut tx, connector).await?;
+    let revision = auth
+        .connectors
+        .claim_oauth_flow(
+            &mut tx,
+            &configuration,
+            revision,
+            session.session_id(),
+            &query.state,
+        )
         .await?;
-    context
-        .check_write_as(auth, &mut tx, caller, namespace(summary.scope))
-        .await?;
-    if summary.configuration_revision != revision
-        || !summary.enabled
-        || summary.auth_kind != ConnectorAuthKind::OAuth2
-    {
-        return Err(Error::Revision);
-    }
     tx.commit().await?;
 
-    let tokens = auth.connectors.oauth_exchange(pending, &code).await?;
+    let tokens = auth.connectors.oauth_exchange(pending, &code).await;
+    drop(permit);
+    let tokens = tokens?;
     let (mut tx, directory, _, scope, actor) = writer(auth, &target, session).await?;
     let configuration = directory.configuration(&mut tx, connector).await?;
     auth.connectors
@@ -496,21 +509,16 @@ async fn oauth_disconnect(
 ) -> Result<Json<ConnectorSummary>> {
     let (mut tx, directory, connector, scope, actor) = writer(&auth, &target, &session).await?;
     let configuration = directory.configuration(&mut tx, connector.id).await?;
-    let (directory, scope, actor) = if configuration.driver_kind == ConnectorDriverKind::Composio {
-        tx.commit().await?;
-        auth.connectors.revoke_composio(&auth, &configuration).await;
-        let (fresh_tx, directory, _, scope, actor) = writer(&auth, &target, &session).await?;
-        tx = fresh_tx;
+    let composio = configuration.driver_kind == ConnectorDriverKind::Composio;
+    if composio {
         auth.connectors
             .clear_composio_binding(&mut tx, &configuration)
             .await?;
-        (directory, scope, actor)
     } else {
         auth.connectors
             .oauth_disconnect(&mut tx, &configuration)
             .await?;
-        (directory, scope, actor)
-    };
+    }
     audit(
         &mut tx,
         scope,
@@ -524,6 +532,9 @@ async fn oauth_disconnect(
         .summary(&mut tx, connector.id, &auth.connectors)
         .await?;
     tx.commit().await?;
+    if composio {
+        auth.connectors.revoke_composio(&auth, &configuration).await;
+    }
     Ok(Json(summary))
 }
 
@@ -571,9 +582,7 @@ async fn verify_composio(
     target: &Target,
     flow: Option<Flow>,
 ) -> Result<ConnectorSummary> {
-    let (mut tx, directory, _, _, _) = writer(auth, target, session).await?;
-    let configuration = directory.configuration(&mut tx, target.connector).await?;
-    tx.commit().await?;
+    let (_, configuration) = preflight(auth, target, session).await?;
     let verified = auth
         .connectors
         .verify_composio_pending(auth, &configuration, flow)
@@ -617,9 +626,9 @@ async fn composio_admin<'a>(
         workspace: None,
     };
     let mut tx = auth.begin().await?;
-    let caller = location.fence(auth, &mut tx, session).await?;
+    let caller = auth.fence_session(&mut tx, session).await?;
     location
-        .write_as(auth, &mut tx, caller, MemoryScope::Organization)
+        .write_connector_as(auth, &mut tx, caller, MemoryScope::Organization)
         .await?;
     Ok(tx)
 }
@@ -644,7 +653,13 @@ async fn put_composio_config(
     Path(location): Path<ContextTarget>,
     Json(input): Json<PutComposioConfig>,
 ) -> Result<Json<ComposioConfigStatus>> {
-    let mut tx = composio_admin(&auth, location.org, &session).await?;
+    let (mut tx, _) = reader(&auth, location, &session).await?;
+    let caller = HumanCaller {
+        account_id: session.account_id(),
+    };
+    location
+        .check_write_as(&auth, &mut tx, caller, MemoryScope::Organization)
+        .await?;
     let status = auth
         .connectors
         .composio_status(&mut tx, location.org)

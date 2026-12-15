@@ -14,8 +14,9 @@ use crate::{
     auth::{AuthError, AuthService, Result, Secret, VerifiedSession, matches_digest},
     authority::{
         AuthorizedHuman, FleetAddition, HumanCaller, InviteScope, OrgAction, OrgRole,
-        WorkspaceScope, lock_accounts, lock_workspace,
+        WorkspaceAction, WorkspaceAdmission, lock_accounts, lock_workspace_set,
         records::{AuditOutcome, audit},
+        workspace_authority_sql,
     },
 };
 
@@ -83,13 +84,24 @@ impl AuthService {
         org: Uuid,
         workspace_ids: &[Uuid],
     ) -> Result<()> {
-        for &workspace_id in workspace_ids {
-            let scope = WorkspaceScope {
-                organization_id: org,
-                workspace_id,
-            };
-            lock_workspace(tx, scope).await?;
-            self.authorize_attachment(tx, caller, scope).await?;
+        if workspace_ids.is_empty() {
+            return Ok(());
+        }
+        lock_workspace_set(tx, org, workspace_ids).await?;
+        let admissions: Vec<WorkspaceAdmission> = sqlx::query_as(workspace_authority_sql!(@select
+            "$3", "$4", "", " AND w.organization_id=$1 AND w.id=ANY($2)"
+        ))
+        .bind(org)
+        .bind(workspace_ids)
+        .bind(caller.account_id)
+        .bind(self.authority.authorizer().single_organization())
+        .fetch_all(&mut **tx)
+        .await?;
+        if admissions.len() != workspace_ids.len() {
+            return Err(denied());
+        }
+        for admission in admissions {
+            admission.authorize(caller.account_id, WorkspaceAction::Write)?;
         }
         Ok(())
     }
@@ -135,7 +147,7 @@ impl AuthService {
         workspace_ids.sort_unstable();
         workspace_ids.dedup();
         lock_accounts(tx, &[caller.account_id]).await?;
-        self.authority.lock_org(tx, org).await?;
+        self.authority.lock_org_exclusive(tx, org).await?;
         let actor = self
             .authority
             .authorizer()
@@ -317,7 +329,9 @@ impl AuthService {
             account_id: initial.account_id,
         };
         lock_accounts(&mut tx, &[caller.account_id]).await?;
-        self.authority.lock_org(&mut tx, organization_id).await?;
+        self.authority
+            .lock_org_exclusive(&mut tx, organization_id)
+            .await?;
         let role = self
             .fleet_role(
                 &mut tx,
@@ -480,7 +494,7 @@ impl AuthService {
         machine_id: Uuid,
     ) -> Result<FleetEffects> {
         lock_accounts(tx, &[caller.account_id]).await?;
-        self.authority.lock_org(tx, org).await?;
+        self.authority.lock_org_exclusive(tx, org).await?;
         let role = self
             .fleet_role(tx, caller, org, OrgAction::Discover)
             .await?;
@@ -577,20 +591,18 @@ async fn issue_credential(
 pub(super) async fn attach_workspaces(
     db: &mut PgConnection,
     machine: Machine,
-    workspace_ids: Vec<Uuid>,
+    mut workspace_ids: Vec<Uuid>,
 ) -> Result<Option<OffsetDateTime>> {
-    let mut changed = false;
-    for workspace_id in workspace_ids {
-        changed |= crate::authority::attach_binding(
-            db,
-            WorkspaceScope {
-                organization_id: machine.organization_id,
-                workspace_id,
-            },
-            machine.id,
-        )
-        .await?;
+    if workspace_ids.is_empty() {
+        return Ok(None);
     }
+    workspace_ids.sort_unstable();
+    workspace_ids.dedup();
+    let machines = vec![machine.id; workspace_ids.len()];
+    let changed =
+        !crate::authority::attach_bindings(db, machine.organization_id, &workspace_ids, &machines)
+            .await?
+            .is_empty();
     Ok(if changed {
         Some(bump_bindings(db, machine).await?)
     } else {

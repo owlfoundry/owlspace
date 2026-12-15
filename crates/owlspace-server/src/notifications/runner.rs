@@ -15,7 +15,10 @@ use uuid::Uuid;
 
 use crate::{
     auth::{AuthError, AuthService, ISOLATION},
-    authority::{AuthorityError, WorkspaceScope, lock_accounts, lock_workspace},
+    authority::{
+        AuthorityError, WorkspaceScope, lock_accounts, lock_busy, lock_workspace,
+        try_lock_accounts, try_lock_workspace,
+    },
     inbox::{self, NotificationCategory},
     jobs::{DueJobOutcome, JobError},
     outbound::{OutboundHttpClient, OutboundUrl},
@@ -98,12 +101,16 @@ impl PushRunner {
         candidate: Candidate,
         can_launch: &(impl Fn() -> bool + Sync),
     ) -> Result<u64, JobError> {
-        match claim(pool, auth, &candidate, can_launch).await? {
+        let claim = {
+            let _lane = auth.admit_workspace_worker(candidate.scope()).await;
+            claim(pool, auth, &candidate, can_launch).await?
+        };
+        match claim {
             Claim::Unchanged => Ok(0),
             Claim::Updated => Ok(1),
             Claim::Send(attempt) => {
                 let outcome = self.send(&candidate, &attempt).await;
-                let settled = settle(pool, &candidate, &attempt, outcome).await;
+                let settled = settle(pool, auth, &candidate, &attempt, outcome).await;
                 auth.publish_usage(crate::UsageEvent::Delivery {
                     scope: WorkspaceScope {
                         organization_id: candidate.organization_id,
@@ -169,23 +176,60 @@ fn notification_tag(key: &Candidate, attempt: &Attempt) -> String {
     hex::encode(tag.sign())
 }
 
+fn authority_acquired(result: Result<bool, AuthorityError>) -> Result<bool, JobError> {
+    match result {
+        Ok(acquired) => Ok(acquired),
+        Err(AuthorityError::Denied) => Ok(false),
+        Err(AuthorityError::Database(error)) => Err(error.into()),
+        Err(_) => Err(JobError::HookFailed),
+    }
+}
+
 async fn lock_binding(
     tx: &mut Transaction<'_, Postgres>,
+    auth: &AuthService,
     key: &Candidate,
+    no_wait: bool,
 ) -> Result<Option<Binding>, JobError> {
-    lock_accounts(tx, &[key.account_id]).await?;
-    sqlx::query("SELECT id FROM organizations WHERE id = $1 FOR SHARE")
-        .bind(key.organization_id)
-        .execute(&mut **tx)
-        .await?;
-    match lock_workspace(tx, key.scope()).await {
-        Ok(()) => (),
-        Err(AuthorityError::Denied) => return Ok(None),
-        Err(AuthorityError::Database(error)) => return Err(error.into()),
-        Err(_) => return Err(JobError::HookFailed),
+    let authority = auth.authority();
+    if no_wait {
+        if !try_lock_accounts(tx, &[key.account_id]).await?
+            || !authority_acquired(authority.try_lock_org_shared(tx, key.organization_id).await)?
+            || !authority_acquired(try_lock_workspace(tx, key.scope()).await)?
+        {
+            tracing::debug!(queue = "push", skipped_busy = 1, "authority unavailable");
+            return Ok(None);
+        }
+    } else {
+        lock_accounts(tx, &[key.account_id]).await?;
+        if !authority_acquired(
+            authority
+                .lock_org_shared(tx, key.organization_id)
+                .await
+                .map(|()| true),
+        )? || !authority_acquired(lock_workspace(tx, key.scope()).await.map(|()| true))?
+        {
+            return Ok(None);
+        }
     }
-    Ok(sqlx::query_as("SELECT session_id, endpoint, p256dh, auth_secret FROM push_subscriptions WHERE account_id = $1 AND id = $2 FOR UPDATE")
-        .bind(key.account_id).bind(key.subscription_id).fetch_optional(&mut **tx).await?)
+    let sql = if no_wait {
+        "SELECT session_id, endpoint, p256dh, auth_secret FROM push_subscriptions WHERE account_id = $1 AND id = $2 FOR UPDATE NOWAIT"
+    } else {
+        "SELECT session_id, endpoint, p256dh, auth_secret FROM push_subscriptions WHERE account_id = $1 AND id = $2 FOR UPDATE"
+    };
+    match sqlx::query_as(sql)
+        .bind(key.account_id)
+        .bind(key.subscription_id)
+        .fetch_optional(&mut **tx)
+        .await
+    {
+        Ok(binding) => Ok(binding),
+        Err(error) if no_wait && lock_busy(&error) => {
+            tracing::debug!(queue = "push", skipped_busy = 1, "subscription busy");
+            Ok(None)
+        }
+        Err(error) => Err(error.into()),
+    }
 }
 
 async fn claim(
@@ -195,7 +239,8 @@ async fn claim(
     can_launch: &(impl Fn() -> bool + Sync),
 ) -> Result<Claim, JobError> {
     let mut tx = pool.begin_with(ISOLATION).await?;
-    let Some(binding) = lock_binding(&mut tx, key).await? else {
+    let Some(binding) = lock_binding(&mut tx, auth, key, true).await? else {
+        tx.rollback().await?;
         return Ok(Claim::Unchanged);
     };
     let delivery: Option<Delivery> = sqlx::query_as("SELECT category, anchor_kind, anchor_id, state, attempt_count, wanted_generation, claimed_generation
@@ -490,6 +535,7 @@ enum Outcome {
 
 async fn settle(
     pool: &PgPool,
+    auth: &AuthService,
     key: &Candidate,
     attempt: &Attempt,
     outcome: Outcome,
@@ -497,7 +543,7 @@ async fn settle(
     let (state, code, status, retry) = match outcome {
         Outcome::Http(Some(StatusCode::NOT_FOUND | StatusCode::GONE)) => {
             let mut tx = pool.begin_with(ISOLATION).await?;
-            if lock_binding(&mut tx, key).await?.is_some() {
+            if lock_binding(&mut tx, auth, key, false).await?.is_some() {
                 sqlx::query("DELETE FROM push_subscriptions p WHERE (p.account_id, p.id) = ($6,$5) AND EXISTS (
                     SELECT 1 FROM notification_deliveries d WHERE (organization_id, workspace_id, id, attempt_token, subscription_id) = ($1,$2,$3,$4,p.id)
                     AND state = 'sending')")

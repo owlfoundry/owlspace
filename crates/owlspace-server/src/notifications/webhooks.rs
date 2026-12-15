@@ -180,36 +180,50 @@ fn project(scope: WorkspaceScope, event: &WorkspaceEventInput) -> Option<Envelop
     })
 }
 
-pub(crate) async fn enqueue(
+pub(crate) async fn enqueue_batch<'a>(
     db: &mut PgConnection,
     scope: WorkspaceScope,
-    event: &WorkspaceEventInput,
+    events: impl IntoIterator<Item = &'a WorkspaceEventInput>,
 ) -> Result<Option<OffsetDateTime>, AuthorityError> {
-    if event.resource_kind != "card" || !EVENT_TYPES.contains(&event.event_type.as_str()) {
+    let mut ids = Vec::new();
+    let mut kinds = Vec::new();
+    let mut bodies = Vec::new();
+    for event in events {
+        if event.resource_kind != "card" || !EVENT_TYPES.contains(&event.event_type.as_str()) {
+            continue;
+        }
+        let envelope = project(scope, event).ok_or(AuthorityError::Invalid(
+            "webhook event lacks its public projection",
+        ))?;
+        ids.push(event.event_id);
+        kinds.push(event.event_type.as_str());
+        bodies.push(
+            serde_json::to_vec(&envelope)
+                .map_err(|_| AuthorityError::Invalid("cannot serialize webhook event"))?,
+        );
+    }
+    if ids.is_empty() {
         return Ok(None);
     }
-    let envelope = project(scope, event).ok_or(AuthorityError::Invalid(
-        "webhook event lacks its public projection",
-    ))?;
-    let raw_body = serde_json::to_vec(&envelope)
-        .map_err(|_| AuthorityError::Invalid("cannot serialize webhook event"))?;
-    // Lock the referenced registrations before inserting so a concurrent hard delete
-    // cannot turn a source mutation into a foreign-key error.
-    Ok(sqlx::query_scalar("WITH matching AS (
-        SELECT h.id, h.scope_key FROM outbound_webhooks h JOIN workspaces w
-          ON w.organization_id = h.organization_id AND w.id = $2
-        WHERE h.organization_id = $1 AND h.enabled AND $4 = ANY(h.event_types)
-          AND (h.workspace_id = w.id OR (h.workspace_id IS NULL AND w.inherit_org_webhooks))
-        FOR KEY SHARE OF h
+    // Lock the referenced registrations in order before inserting, against a
+    // concurrent hard delete or another producer targeting overlapping hooks.
+    Ok(sqlx::query_scalar("WITH events AS MATERIALIZED (
+        SELECT * FROM unnest($3::uuid[],$4::text[],$5::bytea[]) e(id,kind,body)
+    ), matching AS MATERIALIZED (
+        SELECT h.id,h.scope_key,h.event_types FROM outbound_webhooks h JOIN workspaces w
+          ON w.organization_id=h.organization_id AND w.id=$2
+        WHERE h.organization_id=$1 AND h.enabled AND h.event_types && $4
+          AND (h.workspace_id=w.id OR (h.workspace_id IS NULL AND w.inherit_org_webhooks))
+        ORDER BY h.id FOR KEY SHARE OF h
     ), inserted AS (
-        INSERT INTO notification_deliveries (id, organization_id, workspace_id, kind, state,
-            retry_at, webhook_id, webhook_scope_key, event_id, live_event_id, event_type, raw_body)
-        SELECT gen_random_uuid(), $1, $2, 'webhook', 'pending', clock_timestamp(), id, scope_key, $3, $3, $4, $5
-        FROM matching ON CONFLICT (webhook_id, event_id) WHERE kind = 'webhook' DO NOTHING
-        RETURNING retry_at
+        INSERT INTO notification_deliveries (id,organization_id,workspace_id,kind,state,
+            retry_at,webhook_id,webhook_scope_key,event_id,live_event_id,event_type,raw_body)
+        SELECT gen_random_uuid(),$1,$2,'webhook','pending',statement_timestamp(),h.id,h.scope_key,e.id,e.id,e.kind,e.body
+        FROM matching h JOIN events e ON e.kind=ANY(h.event_types) ORDER BY h.id,e.id
+        ON CONFLICT (webhook_id,event_id) WHERE kind='webhook' DO NOTHING RETURNING retry_at
     ) SELECT min(retry_at) FROM inserted")
-        .bind(scope.organization_id).bind(scope.workspace_id).bind(event.event_id)
-        .bind(&event.event_type).bind(raw_body).fetch_one(db).await?)
+        .bind(scope.organization_id).bind(scope.workspace_id).bind(ids).bind(kinds)
+        .bind(bodies.iter().map(Vec::as_slice).collect::<Vec<_>>()).fetch_one(db).await?)
 }
 
 pub(crate) fn headers(key: &hmac::Key, event_id: Uuid, timestamp: i64, body: &[u8]) -> HeaderMap {

@@ -360,6 +360,19 @@ pub(crate) struct WorkspaceAdmission {
     pub default_access: DefaultAccess,
 }
 
+/// Set-based equivalent of `WorkspaceAdmission::authorize(Read)` and `Reader::human`.
+/// The input uses `workspace_authority_sql!` and has already excluded inactive accounts,
+/// absent Organization membership and deleted Workspaces. NULL denotes no read grant.
+pub(crate) fn human_reader_sql(facts: &str) -> String {
+    format!(
+        "CASE WHEN {facts}.org_role IN ('owner','admin')
+              OR ({facts}.org_role<>'viewer' AND {facts}.workspace_role='admin') THEN 'admin'
+         WHEN {facts}.workspace_role IS NULL AND {facts}.default_access='none' THEN NULL
+         WHEN {facts}.org_role='viewer' OR {facts}.workspace_role='viewer' THEN 'viewer'
+         ELSE 'human' END"
+    )
+}
+
 impl WorkspaceAdmission {
     pub(crate) fn rostered(self) -> bool {
         self.active && (self.org_role >= OrgRole::Admin || self.workspace_role.is_some())

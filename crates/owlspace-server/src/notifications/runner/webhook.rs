@@ -7,7 +7,7 @@ use uuid::Uuid;
 use super::{MAX_ATTEMPTS, retry_seconds};
 use crate::{
     auth::{AuthService, ISOLATION},
-    authority::{AuthorityError, WorkspaceScope, lock_workspace},
+    authority::{WorkspaceScope, lock_busy, try_lock_workspace},
     jobs::JobError,
     notifications::webhooks::{self, EncryptionKey},
     outbound::{OutboundHttpClient, OutboundUrl},
@@ -79,7 +79,16 @@ impl WebhookRunner {
         candidate: Candidate,
         can_launch: &(impl Fn() -> bool + Sync),
     ) -> Result<u64, JobError> {
-        match self.claim(pool, auth, &candidate, can_launch).await? {
+        let claim = {
+            let _lane = auth
+                .admit_workspace_worker(WorkspaceScope {
+                    organization_id: candidate.organization_id,
+                    workspace_id: candidate.workspace_id,
+                })
+                .await;
+            self.claim(pool, auth, &candidate, can_launch).await?
+        };
+        match claim {
             Claim::Unchanged => Ok(0),
             Claim::Updated => Ok(1),
             Claim::Send(attempt) => {
@@ -121,6 +130,10 @@ impl WebhookRunner {
         }
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one ordered and fenced Webhook claim transaction"
+    )]
     async fn claim(
         &self,
         pool: &PgPool,
@@ -133,17 +146,28 @@ impl WebhookRunner {
             organization_id: key.organization_id,
             workspace_id: key.workspace_id,
         };
-        if !locked(
+        if !super::authority_acquired(
             auth.authority()
-                .lock_org(&mut tx, scope.organization_id)
+                .try_lock_org_shared(&mut tx, scope.organization_id)
                 .await,
-        )? || !locked(lock_workspace(&mut tx, scope).await)?
+        )? || !super::authority_acquired(try_lock_workspace(&mut tx, scope).await)?
         {
+            tx.rollback().await?;
+            tracing::debug!(queue = "webhook", skipped_busy = 1, "authority unavailable");
             return Ok(Claim::Unchanged);
         }
-        let registration: Option<Registration> = sqlx::query_as("SELECT workspace_id, url, signing_secret_envelope, enabled, event_types
-            FROM outbound_webhooks WHERE organization_id = $1 AND id = $2 AND (workspace_id IS NULL OR workspace_id = $3) FOR NO KEY UPDATE")
-            .bind(key.organization_id).bind(key.webhook_id).bind(key.workspace_id).fetch_optional(&mut *tx).await?;
+        let registration: Option<Registration> = match sqlx::query_as("SELECT workspace_id, url, signing_secret_envelope, enabled, event_types
+            FROM outbound_webhooks WHERE organization_id = $1 AND id = $2 AND (workspace_id IS NULL OR workspace_id = $3) FOR NO KEY UPDATE NOWAIT")
+            .bind(key.organization_id).bind(key.webhook_id).bind(key.workspace_id).fetch_optional(&mut *tx).await
+        {
+            Ok(row) => row,
+            Err(error) if lock_busy(&error) => {
+                tx.rollback().await?;
+                tracing::debug!(queue = "webhook", skipped_busy = 1, "registration busy");
+                return Ok(Claim::Unchanged);
+            }
+            Err(error) => return Err(error.into()),
+        };
         // A registration deleted before claim cascades its deliveries.
         let Some(registration) = registration else {
             return Ok(Claim::Unchanged);
@@ -227,15 +251,6 @@ impl WebhookRunner {
             signing_key,
             raw_body: delivery.raw_body,
         })))
-    }
-}
-
-fn locked(result: Result<(), AuthorityError>) -> Result<bool, JobError> {
-    match result {
-        Ok(()) => Ok(true),
-        Err(AuthorityError::Denied) => Ok(false),
-        Err(AuthorityError::Database(error)) => Err(error.into()),
-        Err(_) => Err(JobError::HookFailed),
     }
 }
 

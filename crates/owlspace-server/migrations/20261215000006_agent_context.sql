@@ -46,6 +46,9 @@ CREATE TABLE delivery_context_observations (
     FOREIGN KEY (organization_id, workspace_id, delivery_id) REFERENCES deliveries (organization_id, workspace_id, id) ON DELETE CASCADE
 );
 
+CREATE INDEX delivery_context_observations_gc_idx ON delivery_context_observations
+    (updated_at, organization_id, workspace_id, delivery_id, claim_generation);
+
 CREATE TABLE memory_files (
     organization_id uuid NOT NULL REFERENCES organizations (id),
     workspace_id uuid,

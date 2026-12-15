@@ -457,8 +457,21 @@ async fn enrollment_is_single_use_and_recoverable_by_machine_id() {
         S::OK,
     )
     .await;
-    // Maintenance prunes the enrollment and parks the binding retry until a carrier opens.
-    assert_eq!(report["processed"], 2);
+    // Maintenance prunes the enrollment; the ordinary tick parks the binding retry.
+    assert_eq!(report["processed"], 1);
+    let report = expect(
+        transport(
+            &f.app,
+            Method::POST,
+            "/internal/jobs/tick",
+            Value::Null,
+            Some(MAINTENANCE_KEY),
+        )
+        .await,
+        S::OK,
+    )
+    .await;
+    assert_eq!(report["processed"], 1);
     let rows: i64 =
         sqlx::query_scalar("SELECT count(*) FROM enrollment_workspaces WHERE enrollment_id = $1")
             .bind(expired_id)
@@ -2042,7 +2055,7 @@ async fn org_admin_can_use_agent_authority_in_a_private_workspace_without_local_
 
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
-async fn fleet_reads_do_not_wait_for_row_locks_and_machine_writes_do_not_lock_the_org() {
+async fn fleet_reads_skip_row_locks_and_machine_directory_writes_fence_organization() {
     use std::time::Duration;
     use tokio::time::timeout;
 
@@ -2086,20 +2099,23 @@ async fn fleet_reads_do_not_wait_for_row_locks_and_machine_writes_do_not_lock_th
     .await
     .expect("carrier ACK does not wait for Organization lock");
     expect(acknowledged, S::NO_CONTENT).await;
-    let response = timeout(
-        window,
-        transport(
-            &f.app,
-            Method::PUT,
-            &format!("{M}/project-directories"),
-            json!({"directories":[{"name":"project","path":"/local/project"}]}),
-            Some(&token),
-        ),
-    )
-    .await
-    .expect("Machine directory update does not wait for Organization lock");
+    let (response, ()) = tokio::join!(
+        async {
+            transport(
+                &f.app,
+                Method::PUT,
+                &format!("{M}/project-directories"),
+                json!({"directories":[{"name":"project","path":"/local/project"}]}),
+                Some(&token),
+            )
+            .await
+        },
+        async {
+            crate::feeds::wait_for_lock(&pool, "SELECT id FROM organizations WHERE id = $1").await;
+            org_lock.rollback().await.unwrap();
+        }
+    );
     expect(response, S::NO_CONTENT).await;
-    org_lock.rollback().await.unwrap();
     // Keep every row a read might have locked fenced on a separate connection.
     let mut locks = pool.begin().await.unwrap();
     for (statement, id) in [
