@@ -1,33 +1,29 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import process from "node:process";
 import console from "node:console";
 import { readFileSync } from "node:fs";
-import { URL } from "node:url";
+import { fileURLToPath, URL } from "node:url";
 import { LOCALES, localeMeta, localeUrl } from "../src/i18n/schema.ts";
 
 const read = (path) =>
   readFileSync(new URL(`../dist/${path}`, import.meta.url), "utf8");
 
-// Read attributes from Astro's generated tags, independent of order and quoting.
-function attributes(text) {
-  return Object.fromEntries(
-    Array.from(
-      text.matchAll(/([^\s=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s]+)))?/g),
-      ([, key, double, single, bare]) => [
-        key.toLowerCase(),
-        double ?? single ?? bare ?? "",
-      ],
-    ),
-  );
-}
-
-function tags(markup, element) {
-  return Array.from(
-    markup.matchAll(/<([\w:-]+)((?:\s+(?:[^"'<>]|"[^"]*"|'[^']*')*)?)\/?\s*>/g),
-    ([, name, attrs]) => [name.toLowerCase(), attributes(attrs)],
-  ).filter(([name]) => !element || name === element);
-}
-
-const urls = read("sitemap-0.xml").match(/<url>.*?<\/url>/gs) ?? [];
+const cloudRuntimeIcons = ["/runtimes/anthropic.svg", "/runtimes/openai.svg"];
+const parsed = JSON.parse(
+  execFileSync(
+    process.env.PYTHON || "python3",
+    [
+      fileURLToPath(new URL("parse-output.py", import.meta.url)),
+      fileURLToPath(new URL("../dist/", import.meta.url)),
+      "sitemap-0.xml",
+      ...cloudRuntimeIcons.map((icon) => icon.slice(1)),
+      ...LOCALES.map((code) => `${localeMeta(code).prefix.slice(1)}index.html`),
+    ],
+    { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 },
+  ),
+);
+const urls = parsed["sitemap-0.xml"];
 assert.equal(urls.length, LOCALES.length, "one sitemap entry per locale");
 assert.ok(read("llms.txt").includes(localeUrl("en")), "llms.txt");
 
@@ -78,14 +74,12 @@ function assertCsp(elements, context) {
   }
 }
 
-const cloudRuntimeIcons = ["/runtimes/anthropic.svg", "/runtimes/openai.svg"];
-for (const icon of cloudRuntimeIcons)
-  assertCsp(tags(read(icon.slice(1))), icon);
+for (const icon of cloudRuntimeIcons) assertCsp(parsed[icon.slice(1)], icon);
 
 for (const code of LOCALES) {
   const { htmlLang, dir, ogLocale, prefix } = localeMeta(code);
-  const html = read(`${prefix.slice(1)}index.html`);
-  const elements = tags(html);
+  const { elements, scripts, footerLinks, languageLinks } =
+    parsed[`${prefix.slice(1)}index.html`];
   const inTag = (element) =>
     elements.filter(([name]) => name === element).map(([, attrs]) => attrs);
   const [document] = inTag("html");
@@ -124,9 +118,6 @@ for (const code of LOCALES) {
   }
 
   assertCsp(elements, code);
-  const scripts = [
-    ...html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi),
-  ].map(([, attrs, body]) => [attributes(attrs), body]);
   const structuredData = [];
   for (const [script, body] of scripts) {
     if (script.type === "application/ld+json" && !script.src) {
@@ -169,9 +160,7 @@ for (const code of LOCALES) {
       `${code}: ${icon}`,
     );
 
-  const footer = html.match(/<footer\b[^>]*>([\s\S]*?)<\/footer>/i)?.[1];
-  assert.ok(footer, `${code}: footer`);
-  const footerLinks = new Set(tags(footer, "a").map(([, { href }]) => href));
+  assert.ok(footerLinks, `${code}: footer`);
   for (const href of [
     prefix,
     "https://owlfoundry.org",
@@ -181,18 +170,12 @@ for (const code of LOCALES) {
     "https://github.com/owlfoundry/owlspace/tree/main/spec",
     "mailto:hello@owlspace.app",
   ])
-    assert.ok(footerLinks.has(href), `${code}: footer link ${href}`);
+    assert.ok(footerLinks.includes(href), `${code}: footer link ${href}`);
 
-  const languageList = [
-    ...html.matchAll(/<ul\b([^>]*)>([\s\S]*?)<\/ul>/gi),
-  ].find(([, attrs]) => attributes(attrs).id === "header-languages")?.[2];
-  assert.ok(languageList, `${code}: header language list`);
-  const languageLinks = new Set(
-    tags(languageList, "a").map(([, { href }]) => href),
-  );
+  assert.ok(languageLinks, `${code}: header language list`);
   for (const locale of LOCALES)
     assert.ok(
-      languageLinks.has(localeMeta(locale).prefix),
+      languageLinks.includes(localeMeta(locale).prefix),
       `${code}: header link for ${locale}`,
     );
   const ids = new Set(elements.map(([, { id }]) => id));
@@ -212,11 +195,9 @@ for (const code of LOCALES) {
       );
   }
 
-  const entries = urls.filter(
-    (url) => url.match(/<loc>([^<]+)<\/loc>/)?.[1] === localeUrl(code),
-  );
+  const entries = urls.filter(({ location }) => location === localeUrl(code));
   assert.equal(entries.length, 1, `${code}: sitemap entry`);
-  const sitemapLinks = tags(entries[0], "xhtml:link").map(([, attrs]) => attrs);
+  const sitemapLinks = entries[0].links;
   const alternates = [
     ...LOCALES.map((locale) => [
       localeMeta(locale).hreflang,

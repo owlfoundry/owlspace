@@ -5,7 +5,7 @@ use std::{
     io::{BufRead, BufReader, Write as _},
     net::{Ipv4Addr, SocketAddr},
     process::{Child, Command, Stdio},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use reqwest::{Client, Method, Response, StatusCode as S};
@@ -124,7 +124,19 @@ impl Verifier {
 impl Drop for Verifier {
     fn drop(&mut self) {
         let _ = self.child.kill();
-        let _ = self.child.wait();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            match self.child.try_wait() {
+                Ok(Some(_)) => break,
+                Ok(None) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                result => {
+                    eprintln!("could not reap Node verifier: {result:?}");
+                    break;
+                }
+            }
+        }
     }
 }
 
@@ -134,6 +146,24 @@ struct Database {
 }
 
 impl Database {
+    fn configured_url() -> Option<String> {
+        use std::env::{self, VarError};
+        match env::var("OWLSPACE_TEST_POSTGRES_URL") {
+            Ok(url) if !url.is_empty() => Some(url),
+            Ok(_) => panic!("OWLSPACE_TEST_POSTGRES_URL is empty"),
+            Err(VarError::NotPresent) => match env::var("OWLSPACE_REQUIRE_DOCKER").as_deref() {
+                Ok("0" | "false" | "FALSE") | Err(VarError::NotPresent) => {
+                    eprintln!("PostgreSQL/Node interop not enabled; use make test-pg");
+                    None
+                }
+                _ => panic!(
+                    "notification interop requires OWLSPACE_TEST_POSTGRES_URL; use make test-pg"
+                ),
+            },
+            Err(error) => panic!("invalid OWLSPACE_TEST_POSTGRES_URL: {error}"),
+        }
+    }
+
     async fn create(url: &str) -> (Self, PgConnectOptions) {
         let admin = url
             .parse::<PgConnectOptions>()
@@ -172,21 +202,37 @@ impl Drop for Database {
     fn drop(&mut self) {
         let admin = self.admin.clone();
         let name = self.name.clone();
-        std::thread::spawn(move || {
-            tokio::runtime::Builder::new_current_thread()
+        let (done, cleanup) = std::sync::mpsc::channel();
+        let worker = std::thread::Builder::new().spawn(move || {
+            let result = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
-                .unwrap()
-                .block_on(async move {
-                    let mut connection = admin.connect().await.unwrap();
-                    sqlx::raw_sql(AssertSqlSafe(format!("DROP DATABASE {name} WITH (FORCE)")))
-                        .execute(&mut connection)
+                .map(|runtime| {
+                    let result = runtime.block_on(async {
+                        tokio::time::timeout(Duration::from_secs(5), async {
+                            let mut connection = admin.connect().await?;
+                            sqlx::raw_sql(AssertSqlSafe(format!(
+                                "DROP DATABASE {name} WITH (FORCE)"
+                            )))
+                            .execute(&mut connection)
+                            .await?;
+                            Ok::<(), sqlx::Error>(())
+                        })
                         .await
-                        .unwrap();
+                    });
+                    runtime.shutdown_background();
+                    result
                 });
-        })
-        .join()
-        .unwrap();
+            let _ = done.send(result);
+        });
+        if let Err(error) = worker {
+            eprintln!("could not start notification DB cleanup: {error}");
+        } else {
+            match cleanup.recv_timeout(Duration::from_secs(6)) {
+                Ok(Ok(Ok(Ok(())))) => {}
+                result => eprintln!("notification DB cleanup did not complete: {result:?}"),
+            }
+        }
     }
 }
 
@@ -470,7 +516,7 @@ async fn expect(response: Response, status: S) -> Value {
 
 #[tokio::test]
 async fn postgres_17_and_node_24_web_push_interop() {
-    let Ok(url) = std::env::var("OWLSPACE_TEST_POSTGRES_URL") else {
+    let Some(url) = Database::configured_url() else {
         return;
     };
     let mut verifier = Verifier::start().await;

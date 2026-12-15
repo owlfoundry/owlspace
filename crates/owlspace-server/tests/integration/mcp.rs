@@ -1076,7 +1076,6 @@ async fn typescript_sdks_interoperate_with_core_and_gateway() {
     .await;
     let mut command = tokio::process::Command::new("node");
     command
-        .kill_on_drop(true)
         .arg(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/tests/interop/mcp/verify_mcp.mjs"
@@ -1088,9 +1087,8 @@ async fn typescript_sdks_interoperate_with_core_and_gateway() {
             &target.to_string(),
         ])
         .env("OWLSPACE_MCP_TEST_TOKEN", as_token(&tokens, "access_token"));
-    let output = tokio::time::timeout(Duration::from_secs(45), command.output())
+    let output = crate::process::collect(command, Duration::from_secs(45), None)
         .await
-        .expect("Node MCP interop timed out")
         .expect("start Node 24 (run make mcp-interop-install)");
     print!("{}", String::from_utf8_lossy(&output.stdout));
     assert!(

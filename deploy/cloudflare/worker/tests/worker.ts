@@ -11,7 +11,22 @@ class WorkspaceHubDO extends GatewayHub {
     message: string | ArrayBuffer,
   ) {
     const handling = super.webSocketMessage(socket, message);
-    if (message === '{"type":"binding_ack","binding_version":7}') {
+    let frame: unknown;
+    if (typeof message === "string") {
+      try {
+        frame = JSON.parse(message);
+      } catch {
+        // The real handler owns malformed frame behavior.
+      }
+    }
+    if (
+      frame !== null &&
+      typeof frame === "object" &&
+      "type" in frame &&
+      frame.type === "binding_ack" &&
+      "binding_version" in frame &&
+      frame.binding_version === 7
+    ) {
       // Workerd's automatic pong bypasses this handler. Report entry on the same
       // socket while the real handler is waiting for Core to confirm the open.
       socket.send("fixture:ack-7-entered");

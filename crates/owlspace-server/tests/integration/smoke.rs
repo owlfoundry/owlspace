@@ -3,7 +3,6 @@ use std::{
     future::Future,
     path::PathBuf,
     pin::Pin,
-    process::Command,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -348,23 +347,21 @@ async fn migrate_only_needs_only_the_direct_secret_and_exits() {
     std::fs::write(&secret_path, format!("{url}\n")).unwrap();
     let config_path = directory.path().join("migration.toml");
     std::fs::write(&config_path, "database_url = 'unused'\ndatabase_url_file = 'unused'\nmigration_database_url_file = 'unused'\n[server]\nbind = '192.0.2.1:8080'\n").unwrap();
-    let output = tokio::task::spawn_blocking(move || {
-        Command::new(env!("CARGO_BIN_EXE_owlspace-server"))
-            .env_clear()
-            .env("OWLSPACE_MIGRATION_DATABASE_URL_FILE", secret_path)
-            .env("OWLSPACE_AUTH_LOCAL_PASSWORD_ENABLED", "false")
-            .env("OWLSPACE_BIND", "invalid")
-            .env("OWLSPACE_MODE", "invalid")
-            .env("OWLSPACE_DATABASE_URL", "ignored")
-            .env("DATABASE_URL", "also ignored")
-            .env("OWLSPACE_CONFIG", "ignored-config.toml")
-            .args(["--migrate-only", "--config"])
-            .arg(config_path)
-            .output()
-            .unwrap()
-    })
-    .await
-    .unwrap();
+    let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_owlspace-server"));
+    command
+        .env_clear()
+        .env("OWLSPACE_MIGRATION_DATABASE_URL_FILE", secret_path)
+        .env("OWLSPACE_AUTH_LOCAL_PASSWORD_ENABLED", "false")
+        .env("OWLSPACE_BIND", "invalid")
+        .env("OWLSPACE_MODE", "invalid")
+        .env("OWLSPACE_DATABASE_URL", "ignored")
+        .env("DATABASE_URL", "also ignored")
+        .env("OWLSPACE_CONFIG", "ignored-config.toml")
+        .args(["--migrate-only", "--config"])
+        .arg(config_path);
+    let output = crate::process::collect(command, Duration::from_secs(20), None)
+        .await
+        .expect("run migrate-only");
     assert!(
         output.status.success(),
         "{}{}",

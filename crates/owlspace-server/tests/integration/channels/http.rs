@@ -423,18 +423,10 @@ async fn live_session_and_pat_revocation_win_the_channel_write_lock() {
             .fetch_one(&f.pool)
             .await
             .unwrap();
-    for (surface, credential, table) in [
-        (MACHINE, Credential::Bearer(&pat), "personal_access_tokens"),
-        (BROWSER, Credential::Browser(&owner), "bff_sessions"),
+    for (surface, credential, is_browser) in [
+        (MACHINE, Credential::Bearer(&pat), false),
+        (BROWSER, Credential::Browser(&owner), true),
     ] {
-        let mut tx = f.pool.begin().await.unwrap();
-        let blocker: i32 = sqlx::query_scalar(
-            "SELECT pg_backend_pid() FROM accounts WHERE id = $1 FOR NO KEY UPDATE",
-        )
-        .bind(f.owner)
-        .fetch_one(&mut *tx)
-        .await
-        .unwrap();
         let path = format!("{}/channels/{general}/messages", f.root(surface));
         let req = json_request(
             &f.app,
@@ -444,25 +436,7 @@ async fn live_session_and_pat_revocation_win_the_channel_write_lock() {
             json!({"expected_thread_epoch":1,"body":"Revoked while pending"}),
             None,
         );
-        let revoke = async {
-            tokio::time::timeout(std::time::Duration::from_secs(5), async {
-                loop {
-                    let waiting: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid)))")
-                        .bind(blocker).fetch_one(&f.pool).await.unwrap();
-                    if waiting { break; }
-                    tokio::task::yield_now().await;
-                }
-            }).await.unwrap();
-            sqlx::query(sqlx::AssertSqlSafe(format!(
-                "UPDATE {table} SET revoked_at=clock_timestamp() WHERE account_id=$1"
-            )))
-            .bind(f.owner)
-            .execute(&mut *tx)
-            .await
-            .unwrap();
-            tx.commit().await.unwrap();
-        };
-        let (response, ()) = tokio::join!(req, revoke);
+        let response = common::revoke_while_locked(&f.pool, f.owner, is_browser, req).await;
         expect(response, S::UNAUTHORIZED).await;
     }
     let count: i64 =

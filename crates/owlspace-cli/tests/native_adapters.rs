@@ -9,6 +9,9 @@ use std::{
 
 use serde_json::Value;
 
+#[path = "fixtures/process.rs"]
+mod test_process;
+
 #[path = "fixtures/build.rs"]
 mod fixture;
 

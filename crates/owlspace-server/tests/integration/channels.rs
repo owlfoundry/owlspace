@@ -591,7 +591,7 @@ async fn agent_channel_admission_requires_dispatch_and_live_read() {
 
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
-async fn dm_canonical_pair_and_retained_history_obey_current_authority() {
+async fn agent_dm_retained_history_obeys_current_authority() {
     let Some((_db, url, pool)) = common::postgres_migrated().await else {
         return;
     };
@@ -604,12 +604,13 @@ async fn dm_canonical_pair_and_retained_history_obey_current_authority() {
         .await;
     let user = Caller::Human(human(account));
     let agent_caller = Caller::Agent(&agent.credential);
-    let (first, concurrent) = tokio::join!(
-        service.open_dm(f.scope, user, agent.agent_id),
-        service.open_dm(f.scope, user, agent.agent_id)
-    );
-    let dm = first.unwrap().channel.unwrap();
-    assert_eq!(concurrent.unwrap().channel_id, dm.id);
+    // HTTP owns concurrent canonical creation; exercise retained-history policy here.
+    let dm = service
+        .open_dm(f.scope, user, agent.agent_id)
+        .await
+        .unwrap()
+        .channel
+        .unwrap();
     assert!(
         service
             .members(f.scope, user, dm.id)

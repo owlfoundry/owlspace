@@ -188,7 +188,7 @@ impl Scenario<'_> {
 
 #[tokio::test]
 async fn postgres_17_and_node_24_signed_webhook_interop() {
-    let Ok(url) = std::env::var("OWLSPACE_TEST_POSTGRES_URL") else {
+    let Some(url) = Database::configured_url() else {
         return;
     };
     let mut node = Verifier::start_for("hook-fixture.example.test", "webhook_verifier.mjs").await;
@@ -291,7 +291,7 @@ async fn postgres_17_and_node_24_signed_webhook_interop() {
 
 #[tokio::test]
 async fn postgres_17_webhook_key_guard_and_shared_claim_budget() {
-    let Ok(url) = std::env::var("OWLSPACE_TEST_POSTGRES_URL") else {
+    let Some(url) = Database::configured_url() else {
         return;
     };
     let mut node = Verifier::start_for("hook-fixture.example.test", "webhook_verifier.mjs").await;

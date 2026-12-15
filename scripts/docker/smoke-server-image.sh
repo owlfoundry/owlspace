@@ -134,13 +134,13 @@ for _ in {1..60}; do
     break
   fi
   if docker exec "$server_container" \
-    curl --max-time 2 --fail --silent --show-error http://127.0.0.1:8080/healthz | grep -q '"mode":"core"' \
+    curl --max-time 2 --fail --silent --show-error http://127.0.0.1:8080/healthz | jq -e '.mode == "core"' >/dev/null \
     && docker exec "$server_container" \
       curl --max-time 2 --fail --silent --show-error http://127.0.0.1:8080/readyz >/dev/null 2>&1 \
     && docker exec "$server_container" \
-      curl --max-time 2 --fail --silent --show-error http://127.0.0.1:8080/api/browser/capabilities | grep -q '"single_organization"' \
+      curl --max-time 2 --fail --silent --show-error http://127.0.0.1:8080/api/browser/capabilities | jq -e '.tenancy_mode == "single_organization"' >/dev/null \
     && docker exec "$server_container" \
-      curl --max-time 2 --fail --silent --show-error http://127.0.0.1:8080/api/machine/capabilities | grep -q '"single_organization"'; then
+      curl --max-time 2 --fail --silent --show-error http://127.0.0.1:8080/api/machine/capabilities | jq -e '.tenancy_mode == "single_organization"' >/dev/null; then
     ready=true
     break
   fi

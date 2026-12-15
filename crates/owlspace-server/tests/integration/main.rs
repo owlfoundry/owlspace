@@ -1,3 +1,6 @@
+#[path = "../../../owlspace-cli/tests/fixtures/process.rs"]
+mod process;
+
 mod auth;
 mod authority;
 mod automation;

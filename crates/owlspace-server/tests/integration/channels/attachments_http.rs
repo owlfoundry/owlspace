@@ -246,7 +246,7 @@ async fn local_message_attachment_download_promotion_and_suspension_preserve_dm_
 
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
-async fn versity_s3_message_attachment_upload_download_preview_and_promotion() {
+async fn versity_s3_message_attachment_wiring() {
     let Some((_db, url, pool)) = common::postgres_migrated().await else {
         return;
     };
@@ -309,50 +309,33 @@ async fn versity_s3_message_attachment_upload_download_preview_and_promotion() {
         )
         .await;
     let attachment = format!("{m}/attachments/{}", uid(&attached[0]["id"]));
-    for (action, disposition, ty) in [
-        ("download", "attachment;", "application/octet-stream"),
-        ("preview", "inline", media),
-    ] {
-        let result = f
-            .send(
-                agent,
-                Method::POST,
-                &format!("{attachment}/{action}"),
-                Value::Null,
-                S::OK,
-            )
-            .await;
-        let url = url::Url::parse(result["url"].as_str().unwrap()).unwrap();
-        assert_eq!(url.origin(), endpoint.origin());
-        assert_ne!(
-            url.host_str(),
-            url::Url::parse(crate::common::auth::ORIGIN)
-                .unwrap()
-                .host_str()
-        );
-        assert!(
-            url.query_pairs()
-                .any(|(k, v)| k == "response-content-disposition" && v.starts_with(disposition))
-        );
-        assert!(
-            url.query_pairs()
-                .any(|(k, v)| k == "response-content-type" && v == ty)
-        );
-        assert_eq!(
-            client
-                .get(url)
-                .send()
-                .await
-                .unwrap()
-                .error_for_status()
-                .unwrap()
-                .bytes()
-                .await
-                .unwrap()
-                .as_ref(),
-            bytes
-        );
-    }
+    // The Card-comment and Space File cases cover signed GET headers and response
+    // payloads. Here verify that the channel's preview route reaches the S3 store.
+    let result = f
+        .send(
+            agent,
+            Method::POST,
+            &format!("{attachment}/preview"),
+            Value::Null,
+            S::OK,
+        )
+        .await;
+    let url = url::Url::parse(result["url"].as_str().unwrap()).unwrap();
+    assert_eq!(url.origin(), endpoint.origin());
+    assert_eq!(
+        client
+            .get(url)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .bytes()
+            .await
+            .unwrap()
+            .as_ref(),
+        bytes
+    );
     f.send(
         agent,
         Method::POST,

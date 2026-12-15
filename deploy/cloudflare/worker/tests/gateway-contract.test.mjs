@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { fork, spawn } from "node:child_process";
 import { once } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
 import { createServer } from "node:http";
@@ -9,7 +9,6 @@ import { TextDecoderStream } from "node:stream/web";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { URLSearchParams } from "node:url";
-import { stripVTControlCharacters } from "node:util";
 import WebSocket from "ws";
 
 const secret = "gateway-contract-fixture-key";
@@ -189,20 +188,42 @@ async function coreFixture(t) {
   return { state, origin: `http://127.0.0.1:${port}` };
 }
 
-async function gateway(t, mode, core) {
+async function gateway(t, mode, core, retries = 2) {
   let child;
+  let address, privateAddress, ready;
   let output = "";
   if (mode === "rust") {
     assert.ok(
       process.env.OWLSPACE_GATEWAY_BIN,
       "run via make gateway-contract-test or set OWLSPACE_GATEWAY_BIN",
     );
+    // Reserve both addresses simultaneously, then hand the explicit binds to the binary.
+    // No production log format is part of this fixture's startup protocol.
+    const publicSocket = createServer();
+    const privateSocket = createServer();
+    let publicPort, privatePort;
+    try {
+      publicPort = await listen(publicSocket);
+      privatePort = await listen(privateSocket);
+    } finally {
+      await Promise.all(
+        [publicSocket, privateSocket].map(async (server) => {
+          if (server.listening) {
+            const closed = once(server, "close");
+            server.close();
+            await closed;
+          }
+        }),
+      );
+    }
+    address = `http://127.0.0.1:${publicPort}`;
+    privateAddress = `http://127.0.0.1:${privatePort}`;
     child = spawn(process.env.OWLSPACE_GATEWAY_BIN, ["--mode", "gateway"], {
       env: {
         ...process.env,
-        OWLSPACE_BIND: "127.0.0.1:0",
+        OWLSPACE_BIND: `127.0.0.1:${publicPort}`,
         OWLSPACE_CORE_URL: core.origin,
-        OWLSPACE_GATEWAY_INTERNAL_BIND: "127.0.0.1:0",
+        OWLSPACE_GATEWAY_INTERNAL_BIND: `127.0.0.1:${privatePort}`,
         RUST_LOG: "info",
         NO_COLOR: "1",
         OWLSPACE_INTERNAL_SHARED_SECRET: secret,
@@ -210,10 +231,9 @@ async function gateway(t, mode, core) {
     });
   } else {
     const state = await mkdtemp(join(tmpdir(), "owlspace-wrangler-"));
-    child = spawn(
-      process.execPath,
+    child = fork(
+      "node_modules/wrangler/bin/wrangler.js",
       [
-        "node_modules/wrangler/bin/wrangler.js",
         "dev",
         "--local",
         "--config",
@@ -230,7 +250,7 @@ async function gateway(t, mode, core) {
         "--var",
         `INTERNAL_SHARED_SECRET:${secret}`,
       ],
-      { env: { ...process.env, WRANGLER_SEND_METRICS: "false" } },
+      { silent: true, env: { ...process.env, WRANGLER_SEND_METRICS: "false" } },
     );
     t.after(async () => {
       await stop(child);
@@ -248,38 +268,56 @@ async function gateway(t, mode, core) {
   child.on("error", (error) => {
     spawnError = error;
   });
-  const { address, privateAddress } = await until(async () => {
-    assert.ifError(spawnError);
-    assert.equal(child.exitCode, null, output);
-    const visible = stripVTControlCharacters(output);
-    const publicBind =
-      mode === "rust"
-        ? visible.match(
-            /owlspace-server listening[^\n]*\bbind=(127\.0\.0\.1:\d+)/,
-          )?.[1]
-        : visible.match(/Ready on http:\/\/(127\.0\.0\.1:\d+)/)?.[1];
-    if (!publicBind) return false;
-    const address = `http://${publicBind}`;
-    const privateBind =
-      mode === "rust"
-        ? visible.match(
-            /owlspace-server private listener[^\n]*\bbind=(127\.0\.0\.1:\d+)/,
-          )?.[1]
-        : null;
-    if (mode === "rust" && !privateBind) return false;
-    const privateAddress = privateBind
-      ? `http://${privateBind}`
-      : `${address}/__fixture/private`;
-    const ready = await fetch(`${address}/healthz`, {
-      signal: AbortSignal.timeout(500),
-    })
-      .then(async (res) => {
-        await res.body?.cancel();
-        return res.ok;
-      })
-      .catch(() => false);
-    return ready && { address, privateAddress };
-  }, `Gateway (${mode}) TCP readiness`);
+  if (mode !== "rust") {
+    try {
+      const [message] = await once(child, "message", {
+        signal: AbortSignal.timeout(7_000),
+      });
+      ready = JSON.parse(message);
+      assert.equal(ready.event, "DEV_SERVER_READY");
+      assert.equal(ready.ip, "127.0.0.1");
+      assert.ok(
+        Number.isInteger(ready.port) && ready.port > 0 && ready.port <= 65535,
+      );
+      address = `http://${ready.ip}:${ready.port}`;
+      privateAddress = `${address}/__fixture/private`;
+    } catch (error) {
+      throw new Error(
+        `Wrangler did not send its IPC readiness message:\n${output}`,
+        { cause: error },
+      );
+    }
+  }
+  const probe = (url) =>
+    fetch(url, { signal: AbortSignal.timeout(500) }).catch(() => null);
+  try {
+    await until(async () => {
+      assert.ifError(spawnError);
+      assert.equal(child.exitCode, null, output);
+      const publicHealth = await probe(`${address}/healthz`);
+      if (!publicHealth) return false;
+      const healthy = publicHealth.ok;
+      await publicHealth.body?.cancel();
+      if (!healthy || mode !== "rust") return healthy;
+      // The private listener binds separately. Any HTTP response proves the bind.
+      const privateHealth = await probe(`${privateAddress}/healthz`);
+      await privateHealth?.body?.cancel();
+      return privateHealth !== null && child.exitCode === null;
+    }, `Gateway (${mode}) health at ${address}`);
+  } catch (error) {
+    // The binary cannot inherit the reserved sockets. Retry only an observed bind
+    // collision in the handoff window, never a configuration or protocol failure.
+    if (
+      mode === "rust" &&
+      retries > 0 &&
+      child.exitCode !== null &&
+      /address already in use/i.test(output)
+    ) {
+      return gateway(t, mode, core, retries - 1);
+    }
+    throw error;
+  }
+
   return { address, privateAddress };
 }
 

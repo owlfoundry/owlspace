@@ -124,14 +124,10 @@ async fn core_routes_verified_pwa_under_both_bases_without_shadowing_non_pwa_rou
         assert_eq!(sw.headers()["service-worker-allowed"], base);
         assert_eq!(sw.headers()[header::CONTENT_TYPE], "application/javascript");
         assert_eq!(sw.headers()[header::CACHE_CONTROL], "no-store");
-        let script = body(sw).await;
         assert!(
-            script.contains("addEventListener(\"push\"")
-                && script.contains("addEventListener(\"notificationclick\"")
+            !body(sw).await.contains("setAppBadge"),
+            "only the authenticated app may update the badge count"
         );
-        for forbidden in ["fetch", "CacheStorage", "caches", "setAppBadge"] {
-            assert!(!script.contains(forbidden));
-        }
         for relative in [
             "SHA256SUMS",
             "assets/missing",

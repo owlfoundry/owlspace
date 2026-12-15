@@ -855,7 +855,12 @@ async fn scheduler_carrier_round_leaves_due_kicks_and_runs_downstream_hook() {
     .await
     .unwrap();
     assert_eq!(unfinished, 0);
-    assert!(run.next_wake_at.unwrap() <= OffsetDateTime::now_utc());
+    let due: bool = sqlx::query_scalar("SELECT $1 <= statement_timestamp()")
+        .bind(run.next_wake_at.unwrap())
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert!(due, "the next wake is due on the database clock");
     assert_eq!(
         sqlx::query_scalar::<_, i64>("SELECT count(*) FROM test_jobs")
             .fetch_one(&pool)

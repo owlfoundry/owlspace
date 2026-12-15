@@ -4,6 +4,8 @@ use super::*;
 #[path = "../../../../../owlspace-cli/tests/fixtures/build.rs"]
 mod fixture;
 
+use crate::process as test_process;
+
 #[derive(Clone, Copy)]
 pub(super) struct Channel {
     harness: &'static str,

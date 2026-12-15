@@ -375,14 +375,12 @@ async fn grant_owner(p: &Provider, db: &str, selector: &[&str]) -> std::process:
     ];
     let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_owlspace-server"));
     command
-        .kill_on_drop(true)
         .env_clear()
         .envs(env)
         .args(["admin", "grant-owner"])
         .args(selector);
-    tokio::time::timeout(std::time::Duration::from_secs(15), command.output())
+    crate::process::collect(command, std::time::Duration::from_secs(15), None)
         .await
-        .expect("grant-owner command exceeded its deadline")
         .expect("run grant-owner command")
 }
 

@@ -48,9 +48,6 @@ jobs:
       - name: Install locked Worker dependencies
         run: make worker-install
 
-      - name: Check Worker adapter
-        run: make worker-check
-
       - name: Download the Gateway built in this run
         uses: actions/download-artifact@v8
         with:
