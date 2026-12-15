@@ -57,6 +57,8 @@ pub(super) fn client() -> Result<Client, reqwest::Error> {
 pub(super) enum Failure {
     #[error("upstream MCP transport failed")]
     Transport,
+    #[error("upstream MCP rejected the OAuth access token")]
+    Unauthorized,
     #[error("upstream MCP request timed out")]
     Timeout,
     #[error("upstream MCP response is invalid or exceeds its limit")]
@@ -71,6 +73,7 @@ impl Failure {
     pub(super) const fn message(self) -> &'static str {
         match self {
             Self::Transport => "upstream MCP transport failed",
+            Self::Unauthorized => "upstream MCP rejected the OAuth access token",
             Self::Timeout => "upstream MCP request timed out",
             Self::Response => "upstream MCP response is invalid or exceeds its limit",
             Self::Rejected => "upstream MCP rejected the request",
@@ -89,6 +92,7 @@ struct BoundedHttp {
     secrets: Arc<Headers>,
     catalog_bytes: Option<Arc<AtomicUsize>>,
     submitted: Arc<AtomicBool>,
+    unauthorized: Arc<AtomicBool>,
 }
 
 fn checked_json(bytes: &[u8], headers: &Headers) -> Result<Value, Failure> {
@@ -196,6 +200,9 @@ impl StreamableHttpClient for BoundedHttp {
             .await
             .map_err(|_| WireError::Client(Failure::Transport))?;
         let status = response.status();
+        if status == StatusCode::UNAUTHORIZED {
+            self.unauthorized.store(true, Ordering::Relaxed);
+        }
         if status == StatusCode::NOT_FOUND && session.is_some() {
             return Err(WireError::SessionExpired);
         }
@@ -309,14 +316,22 @@ async fn connect(
     config.reinit_on_expired_session = false;
     config.retry_config = Arc::new(NeverRetry::default());
     let transport = StreamableHttpClientTransport::with_client(http, config);
+    initialize_params()
+        .serve_with_ct(transport, cancel)
+        .await
+        .map_err(|_| Failure::Transport)
+}
+
+fn initialize_params() -> InitializeRequestParams {
     InitializeRequestParams::new(
         ClientCapabilities::default(),
         Implementation::new("owlspace-connectors", env!("CARGO_PKG_VERSION")),
     )
     .with_protocol_version(ProtocolVersion::V_2025_11_25)
-    .serve_with_ct(transport, cancel)
-    .await
-    .map_err(|_| Failure::Transport)
+}
+
+pub(super) fn initialize_message() -> Value {
+    json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": initialize_params()})
 }
 
 pub(super) struct CatalogTool {
@@ -354,11 +369,13 @@ pub(super) async fn refresh_catalog(
     let cancel = CancellationToken::new();
     let _guard = cancel.clone().drop_guard();
     let catalog_bytes = Arc::new(AtomicUsize::new(0));
+    let unauthorized = Arc::new(AtomicBool::new(false));
     let http = BoundedHttp {
         client: client.clone(),
         secrets: target.headers.clone(),
         catalog_bytes: Some(catalog_bytes.clone()),
         submitted: Arc::default(),
+        unauthorized: unauthorized.clone(),
     };
     let result = tokio::time::timeout(REFRESH_TIMEOUT, async {
         let service = connect(http, target, cancel).await?;
@@ -434,7 +451,10 @@ pub(super) async fn refresh_catalog(
     })
     .await
     .unwrap_or(Err(Failure::Timeout));
-    // rmcp can surface a body-limit error as a generic transport failure.
+    // rmcp can surface HTTP and body-limit errors as generic transport failures.
+    if target.oauth_token_version.is_some() && unauthorized.load(Ordering::Relaxed) {
+        return Err(Failure::Unauthorized);
+    }
     if catalog_bytes.load(Ordering::Relaxed) > MAX_CATALOG_BYTES {
         return Err(Failure::Catalog);
     }
@@ -451,6 +471,16 @@ pub(super) enum Execution {
 }
 
 impl Execution {
+    pub(super) const fn unauthorized(&self) -> bool {
+        matches!(
+            self,
+            Self::Failed {
+                failure: Failure::Unauthorized,
+                ..
+            }
+        )
+    }
+
     pub(super) fn outcome(&self) -> &'static str {
         match self {
             Self::Complete(result) if result.is_error == Some(true) => "tool_error",
@@ -497,11 +527,13 @@ pub(super) async fn call_tool(
     let cancel = CancellationToken::new();
     let _guard = cancel.clone().drop_guard();
     let submitted = Arc::new(AtomicBool::new(false));
+    let unauthorized = Arc::new(AtomicBool::new(false));
     let http = BoundedHttp {
         client: client.clone(),
         secrets: target.headers.clone(),
         catalog_bytes: None,
         submitted: submitted.clone(),
+        unauthorized: unauthorized.clone(),
     };
     let result = tokio::time::timeout(CALL_TIMEOUT, async {
         let service = connect(http, target, cancel).await?;
@@ -512,6 +544,13 @@ pub(super) async fn call_tool(
             Err(_) => Err(Failure::Transport),
         }
     }).await.unwrap_or(Err(Failure::Timeout));
+    if target.oauth_token_version.is_some() && unauthorized.load(Ordering::Relaxed) {
+        return Execution::Failed {
+            failure: Failure::Unauthorized,
+            submitted: false,
+            outcome_unknown: false,
+        };
+    }
     match result {
         Ok(result) => Execution::Complete(result),
         Err(failure) => {

@@ -58,6 +58,26 @@ impl ContextTarget {
                 .await?;
             return Ok((InviteScope::Workspace(scope), actor));
         }
+        self.check_write_as(auth, tx, caller, level).await
+    }
+
+    pub(super) async fn check_write_as(
+        self,
+        auth: &AuthService,
+        tx: &mut Transaction<'_, Postgres>,
+        caller: HumanCaller,
+        level: MemoryScope,
+    ) -> Result<(InviteScope, AuthorizedHuman)> {
+        if level == MemoryScope::Workspace {
+            let scope = self.workspace().ok_or(AuthError::NotFound)?;
+            let actor = auth
+                .authority()
+                .authorizer()
+                .workspace(tx, caller, scope, WorkspaceAction::Write)
+                .await?;
+            auth.authority().check_write_access(tx, self.org).await?;
+            return Ok((InviteScope::Workspace(scope), actor));
+        }
         self.read_as(auth, tx, caller).await?;
         let actor = auth
             .authority()

@@ -228,6 +228,38 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/browser/connectors/oauth/callback/{issuer_hash}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["connector_oauth_callback"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/browser/connectors/presets": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_connector_presets"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/browser/invites/{token}": {
         parameters: {
             query?: never;
@@ -434,6 +466,38 @@ export interface paths {
         options?: never;
         head?: never;
         patch: operations["update_browser_connector_at_organization"];
+        trace?: never;
+    };
+    "/api/browser/organizations/{org}/connectors/{connector}/oauth/disconnect": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["connector_oauth_disconnect_at_organization"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/browser/organizations/{org}/connectors/{connector}/oauth/start": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["connector_oauth_start_at_organization"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/api/browser/organizations/{org}/connectors/{connector}/refresh": {
@@ -1714,6 +1778,38 @@ export interface paths {
         options?: never;
         head?: never;
         patch: operations["update_browser_connector"];
+        trace?: never;
+    };
+    "/api/browser/organizations/{org}/workspaces/{workspace}/connectors/{connector}/oauth/disconnect": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["connector_oauth_disconnect"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/browser/organizations/{org}/workspaces/{workspace}/connectors/{connector}/oauth/start": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["connector_oauth_start"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/api/browser/organizations/{org}/workspaces/{workspace}/connectors/{connector}/refresh": {
@@ -3785,12 +3881,13 @@ export interface components {
             revision: number;
         };
         /** @enum {string} */
-        ConnectorAuthKind: "none" | "bearer" | "custom_headers";
+        ConnectorAuthKind: "none" | "bearer" | "custom_headers" | "oauth2";
         ConnectorCredentials: {
             bearer?: string | null;
             custom_headers?: {
                 [key: string]: string;
             } | null;
+            oauth_client?: components["schemas"]["StaticOAuthClient"] | null;
         };
         ConnectorDetail: {
             connector: components["schemas"]["ConnectorSummary"];
@@ -3803,10 +3900,21 @@ export interface components {
         ConnectorList: {
             connectors: components["schemas"]["ConnectorSummary"][];
         };
+        ConnectorOAuthStart: {
+            authorization_url: string;
+            expires_at: string;
+        };
+        ConnectorPreset: {
+            auth_kind: components["schemas"]["ConnectorAuthKind"];
+            description: string;
+            endpoint_url: string;
+            key: string;
+            title: string;
+        };
         /** @enum {string} */
         ConnectorScope: "organization" | "workspace" | "personal";
         /** @enum {string} */
-        ConnectorStatus: "ready" | "error" | "disabled";
+        ConnectorStatus: "ready" | "error" | "disabled" | "needs_auth";
         ConnectorSummary: {
             auth_kind: components["schemas"]["ConnectorAuthKind"];
             catalog_refreshed_at?: string | null;
@@ -3819,12 +3927,18 @@ export interface components {
             driver_kind: components["schemas"]["ConnectorDriverKind"];
             enabled: boolean;
             endpoint_url: string;
+            has_secret: boolean;
             header_names: string[];
             /** Format: uuid */
             id: string;
             last_error?: string | null;
+            oauth_connected: boolean;
+            oauth_expires_at?: string | null;
+            oauth_has_static_client: boolean;
+            oauth_scope?: string | null;
             /** Format: uuid */
             organization_id: string;
+            preset_key?: string | null;
             scope: components["schemas"]["ConnectorScope"];
             slug: string;
             status: components["schemas"]["ConnectorStatus"];
@@ -3889,6 +4003,7 @@ export interface components {
             description?: string;
             enabled?: boolean | null;
             endpoint_url: string;
+            preset_key?: string | null;
             refresh?: boolean;
             scope: components["schemas"]["ConnectorScope"];
             slug: string;
@@ -5195,6 +5310,13 @@ export interface components {
             /** Format: uuid */
             version_id: string;
         };
+        StaticOAuthClient: {
+            client_id: string;
+            client_secret?: string | null;
+            issuer: string;
+            scopes?: string[] | null;
+            token_endpoint_auth_method?: components["schemas"]["TokenEndpointAuthMethod"];
+        };
         StorageUsage: {
             /** Format: int64 */
             limit?: number | null;
@@ -5232,6 +5354,8 @@ export interface components {
             /** Format: int64 */
             current_thread_epoch: number;
         };
+        /** @enum {string} */
+        TokenEndpointAuthMethod: "none" | "client_secret_basic" | "client_secret_post";
         TriggerRun: {
             /** Format: uuid */
             authorizer_account_id?: string | null;
@@ -5329,6 +5453,7 @@ export interface components {
             endpoint_url?: string | null;
             /** Format: int64 */
             expected_revision: number;
+            preset_key?: string | null;
             slug?: string | null;
             title?: string | null;
         };
@@ -6052,6 +6177,65 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CapabilitiesResponse"];
+                };
+            };
+        };
+    };
+    connector_oauth_callback: {
+        parameters: {
+            query: {
+                code?: string;
+                error?: string;
+                iss?: string;
+                state: string;
+            };
+            header?: never;
+            path: {
+                issuer_hash: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Redirect to account settings with the authorization outcome */
+            303: {
+                headers: {
+                    "Cache-Control"?: string;
+                    Location?: string;
+                    "Referrer-Policy"?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    list_connector_presets: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Official connector presets */
+            200: {
+                headers: {
+                    /** @description no-store */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConnectorPreset"][];
+                };
+            };
+            /** @description Authentication or action failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
                 };
             };
         };
@@ -6819,6 +7003,104 @@ export interface operations {
             };
             /** @description Revision conflict or duplicate slug */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+            /** @description Retryable: OAuth refresh in progress */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    connector_oauth_disconnect_at_organization: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                connector: string;
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Disconnected connector */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConnectorSummary"];
+                };
+            };
+            /** @description Revision conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    connector_oauth_start_at_organization: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                connector: string;
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Authorization URL and expiration */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConnectorOAuthStart"];
+                };
+            };
+            /** @description Revision conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+            /** @description Connector concurrency limit or encryption unavailable */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -11651,6 +11933,106 @@ export interface operations {
             };
             /** @description Revision conflict or duplicate slug */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+            /** @description Retryable: OAuth refresh in progress */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    connector_oauth_disconnect: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                connector: string;
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Disconnected connector */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConnectorSummary"];
+                };
+            };
+            /** @description Revision conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    connector_oauth_start: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                connector: string;
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Authorization URL and expiration */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConnectorOAuthStart"];
+                };
+            };
+            /** @description Revision conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+            /** @description Connector concurrency limit or encryption unavailable */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };

@@ -36,6 +36,7 @@ use common::postgres_empty;
 
 const AGENT_CONTEXT_BASELINE_VERSION: i64 = 20_261_215_000_006;
 const CONNECTORS_VERSION: i64 = 20_261_215_000_007;
+const CONNECTOR_OAUTH_VERSION: i64 = 20_261_215_000_008;
 
 fn inline(url: &str) -> SecretSource {
     SecretSource::Inline(SecretValue::new(url.to_owned()))
@@ -165,6 +166,106 @@ async fn connectors_migration_upgrades_the_agent_context_baseline() {
             .await
             .unwrap(),
         baseline
+    );
+}
+
+#[tokio::test]
+async fn connector_oauth_migration_preserves_existing_connector_and_catalog() {
+    let Some((_db, url, admin)) = postgres_empty().await else {
+        return;
+    };
+    Migrator::with_migrations(
+        CORE_MIGRATOR
+            .iter()
+            .filter(|m| m.version <= CONNECTORS_VERSION)
+            .cloned()
+            .collect::<Vec<_>>(),
+    )
+    .run(&admin)
+    .await
+    .unwrap();
+    assert!(matches!(
+        migrations::verify(&admin).await,
+        Err(MigrationError::MissingVersion(CONNECTOR_OAUTH_VERSION))
+    ));
+    let old_checksum: Vec<u8> =
+        sqlx::query_scalar("SELECT checksum FROM _sqlx_migrations WHERE version = $1")
+            .bind(CONNECTORS_VERSION)
+            .fetch_one(&admin)
+            .await
+            .unwrap();
+    let (org, workspace, connector, account, session) = (
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+    );
+    let mut tx = admin.begin().await.unwrap();
+    sqlx::query("INSERT INTO organizations (id,kind,name,default_workspace_id) VALUES ($1,'team','Upgrade fixture',$2)")
+        .bind(org).bind(workspace).execute(&mut *tx).await.unwrap();
+    sqlx::query("INSERT INTO workspaces (organization_id,id,name) VALUES ($1,$2,'Workspace')")
+        .bind(org)
+        .bind(workspace)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO connectors (organization_id,id,scope,slug,title,endpoint_url,auth_kind,encrypted_secret)
+        VALUES ($1,$2,'organization','existing','Existing','https://example.test/mcp','bearer',decode('001122','hex'))")
+        .bind(org).bind(connector).execute(&mut *tx).await.unwrap();
+    sqlx::query("INSERT INTO connector_tools (organization_id,connector_id,tool_name,input_schema,schema_bytes) VALUES ($1,$2,'lookup','{}',2)")
+        .bind(org).bind(connector).execute(&mut *tx).await.unwrap();
+    sqlx::query("INSERT INTO accounts (id, display_name) VALUES ($1, 'Member')")
+        .bind(account)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO bff_sessions (id, account_id, verifier, password_version, expires_at)
+        VALUES ($1,$2,decode(repeat('ab',32),'hex'),1,statement_timestamp() + interval '1 hour')",
+    )
+    .bind(session)
+    .bind(account)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+
+    migrations::apply(&inline(&url)).await.unwrap();
+    migrations::verify(&admin).await.unwrap();
+    assert_eq!(
+        sqlx::query_scalar::<_, Vec<u8>>(
+            "SELECT checksum FROM _sqlx_migrations WHERE version = $1"
+        )
+        .bind(CONNECTORS_VERSION)
+        .fetch_one(&admin)
+        .await
+        .unwrap(),
+        old_checksum
+    );
+    let preserved: bool = sqlx::query_scalar("SELECT c.auth_kind = 'bearer' AND c.status = 'ready' AND c.token_version = 0
+        AND c.refresh_deadline IS NULL AND c.preset_key IS NULL AND c.encrypted_secret = decode('001122','hex')
+        FROM connectors c JOIN connector_tools t ON (t.organization_id,t.connector_id) = (c.organization_id,c.id)
+        WHERE (c.organization_id,c.id,t.tool_name) = ($1,$2,'lookup')")
+        .bind(org).bind(connector).fetch_one(&admin).await.unwrap();
+    assert!(preserved);
+    let oauth: Uuid = sqlx::query_scalar("INSERT INTO connectors (organization_id,scope,slug,title,endpoint_url,auth_kind,status)
+        VALUES ($1,'organization','new-oauth','OAuth','https://example.test/mcp','oauth2','needs_auth') RETURNING id")
+        .bind(org).fetch_one(&admin).await.unwrap();
+    sqlx::query("INSERT INTO connector_auth_flows (state_hash,organization_id,connector_id,bff_session_id,configuration_revision,expires_at,encrypted_pending)
+        VALUES (decode(repeat('00',32),'hex'),$1,$2,$3,1,statement_timestamp() + interval '10 minutes',decode('ab','hex'))")
+        .bind(org).bind(oauth).bind(session).execute(&admin).await.unwrap();
+    sqlx::query("DELETE FROM bff_sessions WHERE id = $1")
+        .bind(session)
+        .execute(&admin)
+        .await
+        .unwrap();
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM connector_auth_flows")
+            .fetch_one(&admin)
+            .await
+            .unwrap(),
+        0
     );
 }
 
@@ -403,6 +504,7 @@ async fn assert_baseline(pool: &PgPool) {
             20_261_215_000_005,
             AGENT_CONTEXT_BASELINE_VERSION,
             CONNECTORS_VERSION,
+            CONNECTOR_OAUTH_VERSION,
         ]
     );
     migrations::verify(pool).await.unwrap();
@@ -475,6 +577,7 @@ async fn assert_baseline_tables(pool: &PgPool) {
         "skill_files",
         "connectors",
         "connector_tools",
+        "connector_auth_flows",
     ] {
         assert!(tables.iter().any(|name| name == table), "missing {table}");
     }

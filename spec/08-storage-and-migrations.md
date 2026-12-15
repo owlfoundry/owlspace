@@ -73,11 +73,19 @@ Read eligible package metadata and existing mappings in one short read-only snap
 
 ## Connector storage
 
-The forward Connector migration adds `connectors` and `connector_tools`. Scope uses the same Organization, Workspace, and Personal namespace constraints and slug uniqueness as Skills. A configuration revision fences changes and deletion. A catalog revision tracks each successful snapshot; reconfiguration fences pending refreshes and an endpoint change discards the old endpoint’s snapshot.
+`connectors` and `connector_tools` use the Organization, Workspace, and Personal namespace constraints and slug uniqueness used by Skills. The configuration revision fences updates, deletion, and external results. The catalog revision counts successful snapshots. Endpoint or authentication changes discard any snapshot that belonged to the previous configuration.
 
-Refresh reads configuration in a short transaction, fetches the upstream catalog outside PostgreSQL, then atomically publishes the new catalog under the configuration revision. A failed refresh records a safe error and keeps the last successful snapshot. Tool calls recheck authority and read the catalog and credentials in a read-only snapshot, execute one upstream request outside PostgreSQL, and record a bounded `connector.call` audit outcome in a separate transaction.
+Catalog refresh reads configuration in a short transaction, fetches the upstream catalog outside PostgreSQL, then atomically publishes under the configuration and catalog revisions. A catalog failure records a safe error and retains the last successful snapshot. Tool calls recheck authority and read the catalog and credentials in a read-only snapshot, execute one upstream request outside PostgreSQL, and record a bounded `connector.call` audit outcome in a separate transaction.
 
-Core stores credentials encrypted with AES-256-GCM under a Connector-specific key derived from the deployment webhook encryption key. Associated data binds credentials to Organization, Connector, key version, authentication kind, and endpoint. Catalog entries and audit events carry no credentials.
+Core stores credentials encrypted with AES-256-GCM under a Connector-specific key derived from the deployment webhook encryption key. Associated data binds credentials to Organization, Connector, key version, authentication kind, and endpoint. The encrypted OAuth credential holds the client, resource, issuer, token endpoint, and current tokens; a disconnected Connector can retain its configured static client. Catalog entries and audit records carry no credentials. `preset_key` is an optional identifier for a static preset.
+
+### Outbound OAuth fences
+
+The expand migration preserves existing Connector rows. Upgrade all Core replicas before enabling OAuth Connector creation.
+
+`connector_auth_flows` holds a ten-minute authorization attempt scoped to one Connector, configuration revision, and BFF session. The primary key is the SHA-256 hash of a random state, and the encrypted payload holds the verifier and discovered authorization context. Callback atomically consumes a matching unexpired attempt before making a token request. The result commits only if the configuration revision still matches. Completing authorization advances that revision and removes any other pending attempts. Provisioning and token exchange run outside PostgreSQL transactions.
+
+A request that needs to refresh a token claims the current configuration revision and token version, increments the token version, and sets a deadline in one write. The winner refreshes outside the transaction and commits the rotated tokens only while that claim is active. Other callers wait briefly for the committed result. A failed or uncertain response, missing refresh token at expiry, or expired claim transitions the Connector to `needs_auth` and removes its tokens. An expired claim is never reclaimed for another token request. A configuration edit that preserves credentials returns a retryable conflict during an active refresh and retires expired claims in the same transaction as the edit. Endpoint, authentication, and static OAuth client changes clear the claim and pending authorization attempts; disconnect also clears the tokens and catalog. Refresh runs on demand.
 
 ## Channel storage
 
