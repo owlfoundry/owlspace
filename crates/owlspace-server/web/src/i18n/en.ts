@@ -1,6 +1,15 @@
 export const en = {
+  "discussionBody.refreshList": "Refresh list",
+  "discussionBody.unavailable": "This entry is no longer available.",
+  "discussionBody.changed":
+    "This entry changed. Review the updated entry and load its full content again if needed.",
+  "discussionBody.copy": "Copy full text",
+  "discussionBody.loading": "Loading full content…",
+  "discussionBody.load": "Load full content ({size})",
   "nav.forAgents": "For Agents",
   "settings.connectors": "Connectors",
+  "connectors.disconnectChanged":
+    "Connector settings changed. Review the refreshed connector and confirm disconnect again.",
   "connectors.subtitle": "Connect tools to your agents.",
   "connectors.scope": "Connector scope",
   "connectors.add": "Add connector",
@@ -152,7 +161,7 @@ export const en = {
   "context.instructionIssue.count":
     "This scope has reached its item limit. Delete an instruction before adding another.",
   "context.instructionIssue.total":
-    "This draft exceeds the scope’s total character limit. Shorten the body before saving.",
+    "This draft exceeds the scope limit of {limit} characters. Shorten the body before saving.",
   "context.instructionEnabled": "Enabled",
   "context.instructionDisabled": "Disabled",
   "context.instructionToggle": "Enable {title}",
@@ -457,6 +466,7 @@ export const en = {
   "auth.showPasswords": "Show passwords",
   "oauth.clientRequests": "{name} requests access",
   "common.moreActions": "More actions",
+  "card.titleLimit": "Use no more than 512 characters for the card title.",
   "card.resolveDecision": "Resolve decision",
   "card.unblockTo": "Unblock and move to {column}",
   "card.reviewDecision":
@@ -569,6 +579,8 @@ export const en = {
   "chat.topic": "Topic",
   "chat.unavailable": "Discussion unavailable",
   "chat.unavailableDetail": "The current account cannot read this discussion.",
+  "files.removeChanged":
+    "The file’s message or comment changed. Review the refreshed file and confirm removal again.",
   "files.upload": "Upload file",
   "files.type": "File type",
   "fleet.enroll": "Enroll a Machine",
@@ -653,6 +665,7 @@ export const en = {
   "common.download": "Download",
   "common.read": "Read",
   "nav.card": "Card",
+  "board.nameLimit": "Use no more than 128 characters for the name.",
   "board.workspace": "Board workspace",
   "board.settings": "Board settings",
   "board.newColumn": "New column",
@@ -722,7 +735,6 @@ export const en = {
   "cardInspector.projectOverride": "Card override",
   "cardInspector.dropComment": "Drop to add to comment",
   "cardInspector.dropCard": "Drop to attach to card",
-  "cardInspector.singleFile": "Drop one file at a time.",
   "cardInspector.attach": "Attach",
   "cardInspector.moveToColumn": "Move to {column}",
   "cardInspector.blockedMove": "This card cannot move to {column}.",
@@ -952,20 +964,6 @@ export const en = {
   "webhooks.noWebhooksRegistered": "No webhooks registered",
   "webhooks.chooseADestinationAndTheEventsIt":
     "Choose a destination and the events it should receive.",
-  "workspace.workspaceOverview": "Workspace overview",
-  "workspace.yourAccess": "Your access",
-  "workspace.defaultAccess": "Default access",
-  "workspace.workspaceType": "Workspace type",
-  "workspace.manageThisWorkspace": "Manage this Workspace",
-  "workspace.seeWhoHasAccessAndManageInvitations":
-    "See who has access and manage invitations.",
-  "workspace.workspaceSettings": "Workspace settings",
-  "workspace.viewAccessNamingAndLifecycleSettings":
-    "View access, naming, and lifecycle settings.",
-  "workspace.connectFromYourTerminal": "Connect from your terminal",
-  "workspace.enrollALocalMachineAndConnectThe":
-    "Enroll a local Machine and connect the Agents that will work in this Workspace.",
-  "workspace.openFleetSetup": "Open Fleet setup →",
   "workspace.createWorkspace": "Create Workspace",
   "workspace.createOrganization": "Create Organization",
   "workspace.organizationName": "Organization name",
@@ -1095,6 +1093,10 @@ export const en = {
   "cardInspector.noPrerequisites": "No prerequisites.",
   "cardInspector.title": "title",
   "cardInspector.description": "description",
+  "cardNotes.attachFiles": "Attach files",
+  "cardNotes.moreComments": "Load more comments",
+  "cardNotes.attachmentLimit": "Attach up to {count} files per comment.",
+  "cardNotes.bodyLimit": "Comments can be up to 1 MiB of UTF-8 text.",
   "cardNotes.currentServerVersion": "Current server version",
   "cardNotes.save": "Save",
   "cardNotes.cancelEdit": "Cancel edit",
@@ -1111,7 +1113,6 @@ export const en = {
   "cardNotes.pinnedSpaceFiles": "Pinned Space Files",
   "cardNotes.pinnedVersion": "Pinned version",
   "cardNotes.noAttachments": "No attachments.",
-  "cardNotes.attachAFile": "Attach a file",
   "cardNotes.uploadAttachment": "Upload attachment",
   "cardNotes.comments": "Comments",
   "cardNotes.noCommentsYet": "No comments yet.",
@@ -1395,9 +1396,6 @@ export const en = {
   "members.peopleWithAccessToThisWorkspace":
     "People with access to this Workspace.",
   "webhooks.organizationDefaults": "Organization defaults",
-  "workspace.suspended": "Suspended",
-  "workspace.defaultWorkspace": "Default Workspace",
-  "workspace.additionalWorkspace": "Additional Workspace",
   "workspace.thisOrganizationIsSuspendedSettingsAreRead":
     "This Organization is suspended. Settings are read-only.",
   "workspace.yourCurrentRoleHasReadOnlyAccess":
@@ -1751,7 +1749,6 @@ export const en = {
   "webhook.orgDetail":
     "Default subscriptions for {name}. Workspaces can opt out.",
   "webhook.workspaceDetail": "Additional subscriptions for {name}.",
-  "workspace.overviewDetail": "Coordinate people and agents in {name}.",
   "field.decrease": "Decrease {label}",
   "field.increase": "Increase {label}",
   "oauth.accessNamed": "Access for {name}",
@@ -1839,6 +1836,8 @@ export const en = {
   "board.archiveSummary": "Workspace: {workspace} · Board: {board}",
   "board.archiveDays": "{count} d",
   "fleet.namedAgent": "{name} (Agent)",
+  "labels.descriptionLimit":
+    "Use no more than 2,000 characters for the label description.",
   "labels.title": "Labels",
   "labels.name": "Label name",
   "labels.color": "Color",

@@ -1496,14 +1496,18 @@ fn channel_needs_input_read(input: &Value) -> bool {
     let reference = |message: &Value| message.is_object() && message.get("body").is_none();
     input["kind"] == "channel"
         && (input["omitted_after_seq"].is_i64()
-            || reference(&input["triggering_message"])
+            || input["trigger_ref"].is_object()
+                && !input["messages"].as_array().is_some_and(|rows| {
+                    rows.iter()
+                        .any(|row| row["id"] == input["trigger_ref"]["id"] && !reference(row))
+                })
             || input["messages"]
                 .as_array()
                 .is_some_and(|messages| messages.iter().any(reference)))
 }
 
 fn message_reference(message: &Value) -> Value {
-    json!({"id": message["id"], "seq": message["seq"]})
+    json!({"id": message["id"], "seq": message["seq"], "revision": message["revision"]})
 }
 
 fn fit_channel_messages(turn: &mut TurnInput, budget: usize) -> Option<()> {
@@ -1518,10 +1522,6 @@ fn fit_channel_messages(turn: &mut TurnInput, budget: usize) -> Option<()> {
     let size = |value: &Value| serde_json::to_vec(value).ok().map(|bytes| bytes.len());
     let first_bytes = messages.first().map_or(Some(0), size)?;
     let mut bytes = serde_json::to_vec(turn).ok()?.len();
-    if bytes + first_bytes > budget && turn.input["triggering_message"].is_object() {
-        turn.input["triggering_message"] = message_reference(&turn.input["triggering_message"]);
-        bytes = serde_json::to_vec(turn).ok()?.len();
-    }
     if bytes + first_bytes > budget
         && let Some(first) = messages.first_mut()
     {
@@ -1645,37 +1645,32 @@ mod tests {
 
     #[test]
     fn oversized_first_channel_page_keeps_trigger_and_resumes_after_last_retained_message() {
-        let message =
-            |seq| json!({"id": Uuid::new_v4(), "seq": seq, "body": "x".repeat(180 * 1024)});
+        let message = |seq| json!({"id": Uuid::new_v4(), "seq": seq, "revision": 1, "body": "x".repeat(180 * 1024)});
         let trigger = message(18);
         let payload = json!({
             "kind": "channel", "from_seq": 16, "to_seq": 23,
-            "triggering_message": trigger, "messages": [message(17), trigger, message(20)],
+            "trigger_ref": message_reference(&trigger), "messages": [message(17), trigger, message(20)],
             "omitted_after_seq": 20, "context": { "instructions": "<instructions>notes</instructions>" },
         });
         let mut turn = input_for_test(with_context(payload, None).unwrap());
         assert!(fit_turn_input(&mut turn, NATIVE_TURN_BYTES));
-        assert_eq!(turn.input["triggering_message"], trigger);
-        assert_eq!(turn.input["messages"].as_array().unwrap().len(), 1);
+        assert_eq!(turn.input["trigger_ref"], message_reference(&trigger));
+        assert_eq!(turn.input["messages"].as_array().unwrap().len(), 2);
         assert_eq!(turn.input["messages"][0]["seq"], 17);
-        assert_eq!(turn.input["omitted_after_seq"], 17);
+        assert_eq!(turn.input["omitted_after_seq"], 18);
         assert!(turn.input.get("context").is_none());
     }
 
     #[test]
     fn oversized_channel_message_can_be_represented_by_its_reference() {
-        let message =
-            json!({"id": Uuid::new_v4(), "seq": 19, "body": "x".repeat(NATIVE_TURN_BYTES)});
+        let message = json!({"id": Uuid::new_v4(), "seq": 19, "revision": 1, "body": "x".repeat(NATIVE_TURN_BYTES)});
         let payload = json!({
             "kind": "channel", "from_seq": 16, "to_seq": 19,
-            "triggering_message": message, "messages": [message],
+            "trigger_ref": message_reference(&message), "messages": [message],
         });
         let mut turn = input_for_test(with_context(payload, None).unwrap());
         assert!(fit_turn_input(&mut turn, NATIVE_TURN_BYTES));
-        assert_eq!(
-            turn.input["triggering_message"],
-            message_reference(&message)
-        );
+        assert_eq!(turn.input["trigger_ref"], message_reference(&message));
         assert_eq!(turn.input["messages"][0], message_reference(&message));
         assert!(turn.input.get("omitted_after_seq").is_none());
         assert!(channel_needs_input_read(&turn.input));

@@ -1419,7 +1419,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        get: operations["get_card_comment"];
         put?: never;
         post?: never;
         delete: operations["delete_card_comment"];
@@ -1691,7 +1691,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        get: operations["get_channel_message"];
         put?: never;
         post?: never;
         delete: operations["delete_channel_message"];
@@ -3375,6 +3375,7 @@ export interface components {
         AssigneeMode: "any" | "none" | "ids" | "me";
         Attachment: components["schemas"]["AttachmentOwner"] & {
             available: boolean;
+            can_delete: boolean;
             content_type: string;
             /** Format: date-time */
             created_at: string;
@@ -3482,6 +3483,13 @@ export interface components {
         };
         BoardMutation: components["schemas"]["ResourceRevision"] & {
             effective_loop_guard: components["schemas"]["EffectiveLoopGuard"];
+        };
+        BodyProjection: {
+            /** @description An exact UTF-8 prefix of at most 8,192 bytes. */
+            body: string;
+            /** @description Byte length of the full UTF-8 body. */
+            body_bytes: number;
+            body_truncated: boolean;
         };
         BrowserSession: {
             /** Format: uuid */
@@ -3695,7 +3703,9 @@ export interface components {
         };
         ChannelHistory: {
             channel: components["schemas"]["Channel"];
-            messages: components["schemas"]["Message"][];
+            messages: components["schemas"]["MessageSummary"][];
+            /** Format: int64 */
+            next_after_seq?: number | null;
         };
         /** @enum {string} */
         ChannelKind: "public" | "private" | "dm" | "human_dm";
@@ -3950,12 +3960,14 @@ export interface components {
             /** Format: int64 */
             expected_column_revision: number;
         };
-        Comment: {
+        Comment: components["schemas"]["CommentMetadata"] & {
+            body: string;
+        };
+        CommentMetadata: {
             /** Format: uuid */
             author_account_id?: string | null;
             /** Format: uuid */
             author_principal_id?: string | null;
-            body: string;
             /** Format: uuid */
             card_id: string;
             /** Format: date-time */
@@ -3975,6 +3987,14 @@ export interface components {
             mentioned_agent_ids: string[];
             /** Format: int64 */
             revision: number;
+        };
+        CommentPage: {
+            items: components["schemas"]["CommentSummary"][];
+            next_cursor?: string | null;
+        };
+        CommentSummary: components["schemas"]["CommentMetadata"] & components["schemas"]["BodyProjection"] & {
+            /** @description True when the summary omits relationship metadata; fetch the detail to read it. */
+            metadata_truncated?: boolean;
         };
         ComposioConfigStatus: {
             /** Format: int64 */
@@ -4648,37 +4668,8 @@ export interface components {
         };
         /** @enum {string} */
         MemoryScope: "organization" | "workspace" | "personal";
-        Message: {
-            /** Format: uuid */
-            author_account_id?: string | null;
-            /** Format: uuid */
-            author_principal_id?: string | null;
+        Message: components["schemas"]["MessageMetadata"] & {
             body: string;
-            /** Format: uuid */
-            channel_id: string;
-            /** Format: date-time */
-            created_at: string;
-            /** Format: date-time */
-            deleted_at?: string | null;
-            /** Format: date-time */
-            edited_at?: string | null;
-            /** Format: uuid */
-            edited_by_account_id?: string | null;
-            /** Format: uuid */
-            edited_by_principal_id?: string | null;
-            entry_kind: components["schemas"]["MessageEntryKind"];
-            /** Format: uuid */
-            id: string;
-            link_locations: components["schemas"]["MessageLinkLocation"][];
-            linked_cards: components["schemas"]["MessageLinkedCard"][];
-            mentioned_account_ids: string[];
-            mentioned_agent_ids: string[];
-            /** Format: int64 */
-            revision: number;
-            /** Format: int64 */
-            seq: number;
-            /** Format: int64 */
-            thread_epoch: number;
         };
         /** @enum {string} */
         MessageEntryKind: "message" | "context_divider";
@@ -4712,6 +4703,37 @@ export interface components {
         };
         /** @enum {string} */
         MessageLinkSource: "explicit" | "body_ref" | "created_from_message";
+        MessageMetadata: {
+            /** Format: uuid */
+            author_account_id?: string | null;
+            /** Format: uuid */
+            author_principal_id?: string | null;
+            /** Format: uuid */
+            channel_id: string;
+            /** Format: date-time */
+            created_at: string;
+            /** Format: date-time */
+            deleted_at?: string | null;
+            /** Format: date-time */
+            edited_at?: string | null;
+            /** Format: uuid */
+            edited_by_account_id?: string | null;
+            /** Format: uuid */
+            edited_by_principal_id?: string | null;
+            entry_kind: components["schemas"]["MessageEntryKind"];
+            /** Format: uuid */
+            id: string;
+            link_locations: components["schemas"]["MessageLinkLocation"][];
+            linked_cards: components["schemas"]["MessageLinkedCard"][];
+            mentioned_account_ids: string[];
+            mentioned_agent_ids: string[];
+            /** Format: int64 */
+            revision: number;
+            /** Format: int64 */
+            seq: number;
+            /** Format: int64 */
+            thread_epoch: number;
+        };
         MessageMutation: {
             /** Format: uuid */
             channel_id: string;
@@ -4720,6 +4742,10 @@ export interface components {
             message?: components["schemas"]["Message"] | null;
             /** Format: int64 */
             revision: number;
+        };
+        MessageSummary: components["schemas"]["MessageMetadata"] & components["schemas"]["BodyProjection"] & {
+            /** @description True when the summary omits relationship metadata; fetch the detail to read it. */
+            metadata_truncated?: boolean;
         };
         MessageUploadTarget: {
             /** Format: int64 */
@@ -5014,10 +5040,11 @@ export interface components {
         };
         ProjectDirectory: {
             name: string;
+            /** @description An exact OS-local path of at most 2,048 UTF-8 bytes. */
             path: string;
         };
         ProjectMapping: {
-            /** @description A reported path on this Machine. Null removes an explicit mapping. */
+            /** @description A reported path of at most 2,048 UTF-8 bytes. Null removes the mapping. */
             path?: string | null;
         };
         PromoteAttachment: {
@@ -7218,7 +7245,10 @@ export interface operations {
     };
     connector_oauth_disconnect_at_organization: {
         parameters: {
-            query?: never;
+            query: {
+                /** @description Current configuration revision */
+                expected_revision: number;
+            };
             header?: never;
             path: {
                 connector: string;
@@ -7235,6 +7265,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ConnectorSummary"];
+                };
+            };
+            /** @description Missing or non-positive expected revision */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
                 };
             };
             /** @description Revision conflict */
@@ -10479,7 +10518,10 @@ export interface operations {
     };
     list_card_comments: {
         parameters: {
-            query?: never;
+            query?: {
+                cursor?: string;
+                limit?: number;
+            };
             header?: never;
             path: {
                 card: string;
@@ -10497,7 +10539,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Comment"][];
+                    "application/json": components["schemas"]["CommentPage"];
                 };
             };
             default: {
@@ -10544,6 +10586,50 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["KanbanAttachmentConflict"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    get_card_comment: {
+        parameters: {
+            query?: {
+                expected_revision?: number;
+            };
+            header?: never;
+            path: {
+                card: string;
+                comment: string;
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    /** @description Unfiltered, same-snapshot Browser replay cursor */
+                    "x-owlspace-replay-cursor"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Comment"];
+                };
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KanbanConflict"];
                 };
             };
             default: {
@@ -11650,6 +11736,50 @@ export interface operations {
             };
         };
     };
+    get_channel_message: {
+        parameters: {
+            query?: {
+                expected_revision?: number;
+            };
+            header?: never;
+            path: {
+                channel: string;
+                message: string;
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    /** @description Unfiltered, same-snapshot Browser replay cursor */
+                    "x-owlspace-replay-cursor"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Message"];
+                };
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KanbanConflict"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
     delete_channel_message: {
         parameters: {
             query: {
@@ -12375,7 +12505,10 @@ export interface operations {
     };
     connector_oauth_disconnect: {
         parameters: {
-            query?: never;
+            query: {
+                /** @description Current configuration revision */
+                expected_revision: number;
+            };
             header?: never;
             path: {
                 connector: string;
@@ -12393,6 +12526,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ConnectorSummary"];
+                };
+            };
+            /** @description Missing or non-positive expected revision */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
                 };
             };
             /** @description Revision conflict */

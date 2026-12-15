@@ -4,6 +4,8 @@ import {
   type WorkspaceAuthority,
 } from "./capabilities.ts";
 import type { Schema } from "./session";
+import { scalarCount, utf8Size } from "./text-limits.ts";
+export { scalarCount, utf8Size };
 
 export type ContextLayer = Schema<"MemoryScope">;
 export type ContextTarget = {
@@ -116,7 +118,7 @@ type InstructionQuota = Pick<
   Schema<"InstructionItemList">,
   "total_chars" | "max_items" | "max_item_chars" | "max_total_chars"
 > & { items: readonly Pick<InstructionItem, "id" | "body">[] };
-export const instructionTitleLimit = 120;
+export const instructionTitleLimit = 200;
 
 // Match Rust str::trim (Unicode White_Space), rather than JS trim (which also strips BOM).
 const hasInstructionText = (text: string) =>
@@ -289,9 +291,6 @@ export const skillLimits = {
   slug: 64,
   description: 1_024,
 } as const;
-export const scalarCount = (value: string) => [...value].length;
-export const utf8Size = (value: string) =>
-  new TextEncoder().encode(value).length;
 
 export function relativePath(value: string, limit: number) {
   return (

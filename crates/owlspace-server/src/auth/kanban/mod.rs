@@ -107,7 +107,8 @@ pub(super) fn routes(
         )
         .route(
             "/cards/{card}/comments/{comment}",
-            patch(attachments::edit_comment)
+            get(read::comment)
+                .patch(attachments::edit_comment)
                 .delete(attachments::delete_comment)
                 .layer(crate::auth::http::CONTENT_JSON_LIMIT),
         )
@@ -304,10 +305,15 @@ impl IntoResponse for KanbanError {
                 Json(serde_json::json!({"code":"invalid_request", "message":message})),
             )
                 .into_response(),
-            Self::Revision { current } => (
+            Self::Revision { current } | Self::DetailRevision { current } => (
                 StatusCode::CONFLICT,
                 Json(dto::KanbanConflict {
-                    code: "stale_revision".into(),
+                    code: if matches!(self, Self::DetailRevision { .. }) {
+                        "revision_conflict"
+                    } else {
+                        "stale_revision"
+                    }
+                    .into(),
                     message: Some(self.to_string()),
                     current_revision: Some(current),
                 }),

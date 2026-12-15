@@ -71,7 +71,7 @@ For TOML file sources, append `_file` to the field name. Relative secret paths r
 
 Core requires an internal shared secret in `external` scheduler mode. In `internal` mode, omit it to disable both private job routes. Use a random Bearer token (for example, hex or base64url) and keep `/internal/` off public ingress. Use `0`, `off`, or `disabled` to turn off the internal maintenance timer. Set a wait cap such as `30s` only when an internal scheduler needs to discover deadlines committed on another replica.
 
-`DATABASE_URL` remains an alias for `OWLSPACE_DATABASE_URL`. Set only one source per field in each layer.
+Set only one source per field in each layer.
 
 ## Human authentication
 

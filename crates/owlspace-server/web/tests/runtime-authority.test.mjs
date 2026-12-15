@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { QueryClient, QueryObserver } from "@tanstack/react-query";
+import {
+  InfiniteQueryObserver,
+  QueryClient,
+  QueryObserver,
+} from "@tanstack/react-query";
 import { fileURLToPath, URL } from "node:url";
 import { createServer } from "vite";
 import {
@@ -995,5 +999,249 @@ test("Composio key deletion invalidates the current org without synthesizing a c
   for (const key of ownKeys)
     assert.equal(queryClient.getQueryState(key).isInvalidated, true);
   assert.equal(queryClient.getQueryState(otherKey).isInvalidated, false);
+  queryClient.clear();
+});
+
+test("hydrated message and comment bodies are purged on scoped downgrade, denial and identity change", async (t) => {
+  const vite = await applicationModules(t);
+  const { discussionDetailKey } = await vite.ssrLoadModule(
+    "/src/api/discussion-projection.ts",
+  );
+  const { ApiError, clearIdentity, queryClient } = await vite.ssrLoadModule(
+    "/src/api/session.ts",
+  );
+  const details = ["channels", "cards"].map((domain) =>
+    discussionDetailKey(
+      { org: "design", workspace: "studio" },
+      domain,
+      "owner",
+      { id: "entry", revision: 3 },
+      0,
+    ),
+  );
+  const unrelated = discussionDetailKey(
+    { org: "design", workspace: "other" },
+    "cards",
+    "owner",
+    { id: "entry", revision: 3 },
+    0,
+  );
+  const payload = { body: "hydrated" };
+  for (const key of [...details, unrelated])
+    queryClient.setQueryData(key, payload);
+  clearRuntimeAuthorityCache(queryClient, [
+    { org: "design", workspace: "studio" },
+  ]);
+  for (const key of details)
+    assert.equal(queryClient.getQueryData(key), undefined);
+  assert.deepEqual(queryClient.getQueryData(unrelated), payload);
+  for (const [index, queryKey] of details.entries()) {
+    queryClient.setQueryData(queryKey, payload);
+    const status = index === 0 ? 404 : 403;
+    await assert.rejects(
+      queryClient.fetchQuery({
+        queryKey,
+        staleTime: 0,
+        meta: { clearOnAccessLoss: true },
+        queryFn: () => {
+          throw new ApiError(status);
+        },
+      }),
+      { status },
+    );
+    assert.equal(queryClient.getQueryData(queryKey), undefined);
+  }
+  clearIdentity(false);
+  assert.equal(queryClient.getQueryData(unrelated), undefined);
+});
+
+for (const change of ["workspace downgrade", "organization suspension"]) {
+  test(`active comment attachment reads stop exposing the old delete grant upon ${change}`, async (t) => {
+    const local = {
+      org: "design",
+      workspace: "studio",
+      card: "card",
+      comment: "comment",
+    };
+    const other = { ...local, org: "independent" };
+    let session = { ...administrator, csrf_token: "original-proof" };
+    const pending = Promise.withResolvers();
+    let changed = false;
+    const old = {
+      id: "attachment",
+      filename: "file",
+      available: true,
+      can_delete: true,
+      owner_kind: "card_comment",
+      comment_revision: 5,
+    };
+    const fresh = { ...old, can_delete: false };
+    const vite = await applicationModules(t, {
+      fetch: async (request) => {
+        const path = new URL(request.url).pathname;
+        if (path.endsWith("/auth/session"))
+          return globalThis.Response.json(session);
+        if (path.includes("/organizations/design/") && changed) {
+          await pending.promise;
+          return globalThis.Response.json([fresh]);
+        }
+        return globalThis.Response.json([old]);
+      },
+    });
+    const { commentAttachmentsOptions } = await vite.ssrLoadModule(
+      "/src/api/discussion-queries.ts",
+    );
+    const { attachmentRemoval, attachmentConfirmationCurrent } =
+      await vite.ssrLoadModule("/src/api/attachment-model.ts");
+    const { queryClient, revalidateSession, authorityGeneration } =
+      await vite.ssrLoadModule("/src/api/session.ts");
+    await revalidateSession();
+    const previous = commentAttachmentsOptions(local, authorityGeneration());
+    const unrelated = commentAttachmentsOptions(other, authorityGeneration());
+    const cardSnapshot = ["workspace", "design", "studio", "cards", "card"];
+    queryClient.setQueryData(cardSnapshot, {
+      title: "keep the card and its editors",
+    });
+    const observer = new QueryObserver(queryClient, previous);
+    t.after(observer.subscribe(() => {}));
+    await observer.refetch();
+    await queryClient.fetchQuery(unrelated);
+    const confirmation = attachmentRemoval(observer.getCurrentResult().data[0]);
+    assert.equal(confirmation.revision, 5);
+    changed = true;
+    session = {
+      ...session,
+      organizations: [
+        change === "organization suspension"
+          ? { ...organization, suspended: true }
+          : {
+              ...organization,
+              workspaces: [{ ...space, effective_role: "viewer" }],
+            },
+      ],
+    };
+    await revalidateSession();
+    assert.equal(queryClient.getQueryData(previous.queryKey), undefined);
+    // The component updates the observer in place using useScopeGeneration(scope).
+    observer.setOptions(
+      commentAttachmentsOptions(local, authorityGeneration()),
+    );
+    assert.equal(observer.getCurrentResult().data, undefined);
+    assert.deepEqual(queryClient.getQueryData(unrelated.queryKey), [old]);
+    assert.equal(
+      queryClient.getQueryData(cardSnapshot).title,
+      "keep the card and its editors",
+    );
+    pending.resolve();
+    assert.deepEqual((await observer.refetch({ cancelRefetch: false })).data, [
+      fresh,
+    ]);
+    assert.equal(attachmentConfirmationCurrent(confirmation, fresh), false);
+    assert.equal(attachmentRemoval(fresh), undefined);
+    queryClient.clear();
+  });
+}
+
+test("production discussion queries erase denied bodies, attachments and child caches, even after a 503", async (t) => {
+  const vite = await applicationModules(t);
+  const {
+    channelHistoryOptions,
+    cardCommentsOptions,
+    messageAttachmentsOptions,
+    commentAttachmentsOptions,
+  } = await vite.ssrLoadModule("/src/api/discussion-queries.ts");
+  const { discussionDetailKey } = await vite.ssrLoadModule(
+    "/src/api/discussion-projection.ts",
+  );
+  const { cardOptions } = await vite.ssrLoadModule("/src/api/boards.ts");
+  const { channelOptions } = await vite.ssrLoadModule(
+    "/src/api/discussions.ts",
+  );
+  const { queryClient, api } = await vite.ssrLoadModule("/src/api/session.ts");
+  const scope = { org: "design", workspace: "studio" };
+  const channel = { ...scope, channel: "thread" };
+  const card = { ...scope, card: "card" };
+  const detail = { id: "entry", revision: 4, body: "previously hydrated" };
+  const attachment = [{ id: "attachment", can_delete: true }];
+  const unrelated = commentAttachmentsOptions(
+    { ...card, workspace: "another", comment: detail.id },
+    0,
+  ).queryKey;
+  const sibling = commentAttachmentsOptions(
+    { ...card, card: "different", comment: detail.id },
+    0,
+  ).queryKey;
+  for (const key of [unrelated, sibling])
+    queryClient.setQueryData(key, attachment);
+  let status = 200;
+  let data;
+  t.mock.method(api, "GET", async () => ({
+    data: status === 200 ? data : undefined,
+    response: new globalThis.Response(null, { status }),
+  }));
+  const messageFiles = messageAttachmentsOptions(
+    { ...channel, message: detail.id },
+    0,
+  );
+  const commentFiles = commentAttachmentsOptions(
+    { ...card, comment: detail.id },
+    0,
+  );
+  for (const [options, response, child, denial] of [
+    [
+      channelHistoryOptions(channel, 0),
+      { messages: [detail] },
+      [
+        discussionDetailKey(scope, "channels", channel.channel, detail, 0),
+        messageFiles.queryKey,
+      ],
+      403,
+    ],
+    [
+      cardCommentsOptions(card, 0),
+      { items: [detail] },
+      [
+        discussionDetailKey(scope, "cards", card.card, detail, 0),
+        commentFiles.queryKey,
+      ],
+      404,
+    ],
+    [
+      channelOptions(channel),
+      { id: channel.channel },
+      [channelHistoryOptions(channel, 0).queryKey, messageFiles.queryKey],
+      403,
+    ],
+    [
+      cardOptions(scope, "42"),
+      { id: card.card },
+      [cardCommentsOptions(card, 0).queryKey, commentFiles.queryKey],
+      404,
+    ],
+    [messageFiles, attachment, [], 404],
+    [commentFiles, attachment, [], 403],
+  ]) {
+    status = 200;
+    data = response;
+    const observer =
+      "initialPageParam" in options
+        ? new InfiniteQueryObserver(queryClient, options)
+        : new QueryObserver(queryClient, options);
+    const stop = observer.subscribe(() => {});
+    assert.ok((await observer.refetch()).data);
+    for (const key of child) queryClient.setQueryData(key, detail);
+    for (const hiddenStatus of [denial, 503]) {
+      status = hiddenStatus;
+      const current = await observer.refetch();
+      assert.equal(current.error.status, hiddenStatus);
+      assert.equal(current.data, undefined);
+      assert.equal(queryClient.getQueryData(options.queryKey), undefined);
+      for (const key of child)
+        assert.equal(queryClient.getQueryData(key), undefined);
+      for (const key of [unrelated, sibling])
+        assert.deepEqual(queryClient.getQueryData(key), attachment);
+    }
+    stop();
+  }
   queryClient.clear();
 });

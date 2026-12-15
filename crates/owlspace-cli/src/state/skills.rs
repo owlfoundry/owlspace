@@ -30,7 +30,6 @@ const SCOPES: [SkillScope; 3] = [
     SkillScope::Personal,
 ];
 const DOWNLOAD_CONCURRENCY: usize = 4;
-const LEGACY_DELIVERY_LIMIT: usize = 100;
 
 /// Roots available to a particular launch, as authorized by that delivery.
 #[derive(Clone, Debug, Default, Serialize)]
@@ -224,11 +223,6 @@ impl AgentIntegration<'_> {
         if skills.is_empty() {
             return Ok(MaterializedSkills::default());
         }
-        let represented = |scope| skills.iter().any(|skill| skill.scope == scope);
-        // Older deployments cap mixed catalogs at 100 entries, ordered Workspace first.
-        let partial_personal = skills.len() == LEGACY_DELIVERY_LIMIT
-            && represented(SkillScope::Workspace)
-            && represented(SkillScope::Personal);
         let mut effective = BTreeMap::<&str, &DeliverySkillEntry>::new();
         for skill in skills {
             let winner = effective.entry(&skill.slug).or_insert(skill);
@@ -247,10 +241,7 @@ impl AgentIntegration<'_> {
             .collect();
         let prune: Vec<_> = SCOPES
             .into_iter()
-            .filter(|&scope| {
-                wanted.iter().any(|skill| skill.scope == scope)
-                    && !(partial_personal && scope == SkillScope::Personal)
-            })
+            .filter(|&scope| wanted.iter().any(|skill| skill.scope == scope))
             .collect();
         let (_, dirs) = self
             .reconcile_skills(&prune, &wanted, true, None, source)

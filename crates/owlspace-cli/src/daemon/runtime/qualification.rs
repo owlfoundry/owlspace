@@ -219,8 +219,7 @@ pub async fn discover(home: &StateHome) -> StateResult<Value> {
             );
             json!({"channel": channel.canonical_id, "evidence": evidence, "qualified_at": record.map(|record| record.qualified_at)})
         }).collect();
-        let candidate_channels: Vec<_> = channels.iter().map(|channel| channel.canonical_id)
-            .chain(channels.iter().flat_map(|channel| channel.aliases.iter().copied())).collect();
+        let candidate_channels: Vec<_> = channels.iter().map(|channel| channel.canonical_id).collect();
         json!({"harness": item.harness.canonical_id, "installed": item.entry.is_some(), "entry_point": item.entry, "version": item.wire_version,
             "candidate_channels": candidate_channels, "qualifications": qualifications, "custom": item.harness.is_exec()})
     }).collect::<Vec<_>>();
@@ -318,7 +317,6 @@ pub async fn qualify(
     selection: IntegrationSelection,
     exercise: bool,
 ) -> StateResult<Value> {
-    let selection = selection.canonical();
     selection.validate()?;
     let harness =
         harnesses::find(&selection.harness).ok_or(crate::state::StateError::InvalidState)?;

@@ -32,8 +32,7 @@ pub use credentials::{
 };
 pub use enrollment::EnrollmentOptions;
 pub use ledger::{
-    Attempt, AttemptKey, DeliveryLedger, InvocationIntent, PendingOutcome, RoutePin, ThreadKey,
-    ThreadMap,
+    Attempt, AttemptKey, DeliveryLedger, InvocationIntent, PendingOutcome, RoutePin, ThreadMap,
 };
 pub(crate) use ledger::{
     AttemptPlan, CurrentThread, Evidence, InvocationRef, ScopeKey, ThreadScope,

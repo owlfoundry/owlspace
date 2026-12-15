@@ -134,7 +134,7 @@ A maintenance call starts or resumes one bounded PostgreSQL slice. The returned 
 
 Maintenance reports expiration lag from the applicable expiration threshold. File accounting counts Workspaces reconciled, separately from expired rows pruned and Cards archived.
 
-Core defaults to 128 MiB per Chat File and 20 attachments per message or comment. Object copy allows up to 180 seconds; Remote MCP request upload allows up to 30 seconds.
+Core defaults to 128 MiB per Chat File and 32 attachments per message or comment. Object copy allows up to 180 seconds; Remote MCP request upload allows up to 30 seconds.
 
 ## Implementation selections
 
@@ -158,7 +158,7 @@ The CLI release pipeline targets six standalone binaries where GitHub-hosted run
 | macOS               | `aarch64-apple-darwin`, `x86_64-apple-darwin`             |
 | Windows             | `x86_64-pc-windows-msvc`, `aarch64-pc-windows-msvc`       |
 
-Publish the standalone installers, `release-manifest.json`, `SHA256SUMS`, and GitHub Artifact Attestations for SLSA build provenance alongside the binaries. `release-manifest.json` binds each release `version` to its target archive filenames and SHA-256 digests and may include upgrade gates: `breaking` (boolean, defaults to `false`) and `min_auto_upgrade_from` (minimum installed version for automatic upgrade). Official CDN mirrors serve byte-identical GitHub Release artifacts and `SHA256SUMS`. [Standalone installation and upgrades](cli/installation-and-upgrades.md) verify the SHA-256 digest before activation.
+Publish the standalone installers, `release-manifest.json`, `SHA256SUMS`, and GitHub Artifact Attestations for SLSA build provenance alongside the binaries. `release-manifest.json` binds each release `version` to its `targets[]` archive filenames and SHA-256 digests and may include upgrade gates: `breaking` (boolean, defaults to `false`) and `min_auto_upgrade_from` (minimum installed version for automatic upgrade). Official CDN mirrors serve byte-identical GitHub Release artifacts and `SHA256SUMS`. [Standalone installation and upgrades](cli/installation-and-upgrades.md) verify the SHA-256 digest before activation.
 
 Pull request CI runs the full Linux PostgreSQL 17 suite and a lightweight native macOS and Windows matrix for `owlspace-types`, `owlspace-client`, and `owlspace-cli`. Cover traversal, symlinks and Windows reparse points, user-only Unix domain socket versus named pipe IPC, SHA-256 verified binary swap and forward-compatible local state migration, per-user service definition generation, and zero-residue Skill install, sync, and uninstall.
 

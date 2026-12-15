@@ -1,17 +1,12 @@
 import type { BlockerFunction } from "react-router";
 import type { ContextLayer, ContextTab } from "./api/agent-context-model";
-import {
-  isSettingPage,
-  legacyRuntimeRoute,
-  type SettingPage,
-} from "./shell/settings.ts";
+import { isSettingPage, type SettingPage } from "./shell/settings.ts";
 import type { Schema } from "./api/session";
 
 export type Org = Schema<"SessionOrganization">;
 export type Workspace = Schema<"SessionWorkspace">;
 export type Tenancy = Schema<"TenancyMode">;
 export const sections = [
-  "overview",
   "boards",
   "cards",
   "inbox",
@@ -19,13 +14,7 @@ export const sections = [
   "dms",
   "files",
   "for-agents",
-  "automation",
-  "webhooks",
-  "members",
-  "fleet",
   "settings",
-  "account",
-  "credentials",
 ] as const;
 export type Section = (typeof sections)[number];
 
@@ -39,13 +28,13 @@ function workspaceRoute(path: string, multi: boolean) {
     !parts.slice(0, count).every((id) => uuid.test(id))
   )
     return null;
-  const [section = "overview", ...tail] = parts.slice(count);
+  const [section = "boards", ...tail] = parts.slice(count);
   if (!(sections as readonly string[]).includes(section)) return null;
   let reference: string | undefined;
   if (
     section === "settings" &&
     tail.length === 1 &&
-    (isSettingPage(tail[0] ?? "") || legacyRuntimeRoute(section, tail[0]))
+    isSettingPage(tail[0] ?? "")
   )
     reference = tail[0];
   else if (
@@ -113,7 +102,7 @@ export function workspacePath(
 ) {
   const prefix =
     tenancy === "multi_organization" ? `/${org.organization_id}` : "";
-  return `${prefix}/${workspace.workspace_id}${section && section !== "overview" ? `/${section}` : ""}`;
+  return `${prefix}/${workspace.workspace_id}${section ? `/${section}` : ""}`;
 }
 
 export function settingsPath(

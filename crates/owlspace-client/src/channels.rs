@@ -1,5 +1,6 @@
 use owlspace_types::{
     channels as dto,
+    discussion::DetailQuery,
     kanban::{Attachment, CardMutation, CreateCard},
 };
 use reqwest::Method;
@@ -26,6 +27,14 @@ impl<C> WorkspaceClient<C> {
         json,
         GET,
         format!("/channels/{channel}")
+    );
+    endpoint!(
+        get_channel_message(channel: Uuid, message: Uuid, query: &DetailQuery) -> dto::Message,
+        General,
+        json,
+        GET,
+        format!("/channels/{channel}/messages/{message}"),
+        query(query)
     );
     endpoint!(
         channel_history(channel: Uuid, page: &ChannelHistoryQuery) -> dto::ChannelHistory,

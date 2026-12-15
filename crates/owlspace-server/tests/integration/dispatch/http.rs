@@ -1208,15 +1208,28 @@ async fn channel_and_dm_claims_recover_fixed_paginated_input_with_live_visibilit
         let pos: i64 = sqlx::query_scalar("SELECT position_seq FROM channel_read_cursors WHERE channel_id=$1 AND agent_id=$2 AND thread_epoch=1")
             .bind(anchor).bind(target.agent_id).fetch_one(&f.pool).await.unwrap();
         assert_eq!(pos, to);
-        let entry = if is_dm {
-            assert!(input["triggering_message"].is_null());
-            let message = &input["messages"][0];
-            assert_eq!(message["id"], page_ids[0]["id"]);
-            message
+        if is_dm {
+            assert!(input["trigger_ref"].is_null());
         } else {
-            let message = &input["triggering_message"];
-            assert_eq!(message["id"], trigger["id"]);
-            message
+            assert_eq!(
+                input["trigger_ref"],
+                json!({"id":trigger["id"], "seq":to, "revision":trigger["revision"]})
+            );
+            assert!(
+                input["messages"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|row| row["id"] != trigger["id"])
+            );
+        }
+        let cursor = input["omitted_after_seq"].as_i64().unwrap();
+        let next = api.input(&claim, Some(cursor), S::OK).await;
+        assert!(next["trigger_ref"].is_null());
+        let entry = if is_dm {
+            &input["messages"][0]
+        } else {
+            &next["messages"][1]
         };
         assert_eq!(entry["linked_cards"][0]["card_id"], json!(card.id));
         assert_eq!(entry["linked_cards"][0]["title"], "Hydrated linked Card");
@@ -1235,7 +1248,6 @@ async fn channel_and_dm_claims_recover_fixed_paginated_input_with_live_visibilit
                 .collect()
         );
         assert_eq!(api.input(&claim, None, S::OK).await, *input);
-        let cursor = input["omitted_after_seq"].as_i64().unwrap();
         assert_eq!(cursor, page_ids[23]["message"]["seq"].as_i64().unwrap());
         let after = expect(
             post(
@@ -1263,6 +1275,21 @@ async fn channel_and_dm_claims_recover_fixed_paginated_input_with_live_visibilit
             api.input(&claim, Some(to + 1), S::BAD_REQUEST).await["code"],
             "invalid_cursor"
         );
+
+        // A still-live, oversized first row stays addressable without duplicating its body.
+        let message_id = uid(&page_ids[0]["id"]);
+        sqlx::query("UPDATE channel_messages SET body=repeat('x',200000) WHERE id=$1")
+            .bind(message_id)
+            .execute(&f.pool)
+            .await
+            .unwrap();
+        let bounded = api.input(&claim, None, S::OK).await;
+        assert!(serde_json::to_vec(&bounded["messages"]).unwrap().len() <= 192 * 1024);
+        assert_eq!(
+            bounded["messages"][0],
+            json!({"id":message_id,"seq":from + 1,"revision":1})
+        );
+        assert_eq!(bounded["omitted_after_seq"], cursor);
 
         let delete = format!(
             "{messages}/{}?expected_revision={}",
@@ -1720,7 +1747,11 @@ async fn channel_input_defers_large_messages_and_keeps_the_trigger_once() {
     let input = &claim["input"];
     assert_eq!(input["messages"].as_array().unwrap().len(), 1);
     assert_eq!(input["messages"][0]["id"], json!(first.id));
-    assert!(input["triggering_message"].is_null());
+    assert_eq!(
+        input["trigger_ref"],
+        json!({"id":first.id,"seq":first.seq,"revision":first.revision})
+    );
+    assert_eq!(input["messages"][0]["body"], first.body);
     assert_eq!(input["omitted_after_seq"], first.seq);
     let tail = api.input(&claim, Some(first.seq), S::OK).await;
     assert_eq!(tail["messages"][0]["id"], json!(next.id));

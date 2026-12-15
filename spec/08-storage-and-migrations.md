@@ -3,9 +3,9 @@
 Install the seven baseline migrations from `crates/owlspace-server/migrations/` into an empty PostgreSQL 17 database in the following order:
 
 1. **Identity and authority:** accounts, credentials, sessions, OAuth, Organizations, Workspaces, members, principals, groups, audit, and idempotency.
-2. **Fleet and dispatch:** Machines and Workspace attachments, Agents and their credentials, enrollments, connect codes, WebSocket connections, and project directories and bindings.
+2. **Machines, Agents, project routing, and carriers:** Machines and Workspace attachments, Agents and their credentials, enrollments, connect codes, WebSocket connections, and project directories and bindings.
 3. **Kanban and discussion:** Boards, Columns, Cards and their workflow relations, saved views, Channels, and messages.
-4. **Files, automation, and notifications:** Space Files and Card artifacts, usage and maintenance, replay events, schedules, triggers, deliveries and Guard counters, notifications, Push, and webhooks.
+4. **Replay, files, automation, deliveries, and notifications:** Space Files and Card artifacts, usage and maintenance, replay events, schedules, triggers, deliveries and Guard counters, notifications, Push, and webhooks.
 5. **Cloud managed Agents:** provider connections, Agent and context bindings, delivery runs, webhook receipts, and Skill mappings.
 6. **Agent context:** Three-scope Instruction items, Memory files and Skill packages, Skill files, and delivery context observations.
 7. **Connectors:** Remote MCP and Composio configuration, cached tools, outbound OAuth authorization attempts, and Organization Composio keys.

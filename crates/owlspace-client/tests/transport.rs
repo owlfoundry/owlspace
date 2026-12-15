@@ -2,9 +2,9 @@ use std::{collections::BTreeMap, future::Future, io::ErrorKind, path::Path, time
 
 use futures_util::{SinkExt, StreamExt};
 use owlspace_client::{
-    AgentCredential, ChatFileUpload, ChatUploadTarget, ClientError, DeliveryInputQuery,
-    MachineCredential, MachineWsClientMessage, MachineWsEvent, MachineWsServerMessage,
-    OwlSpaceClient, SpaceFileList, SpaceFileUpload,
+    AgentCredential, ChatFileUpload, ChatUploadTarget, ClientError, ConnectorListOptions,
+    DeliveryInputQuery, MachineCredential, MachineWsClientMessage, MachineWsEvent,
+    MachineWsServerMessage, OwlSpaceClient, SpaceFileList, SpaceFileUpload,
 };
 use owlspace_types::{
     auth::PatExchange, channels::MessageUploadTarget, files::SpaceFileVersion,
@@ -831,6 +831,10 @@ async fn connector_mcp_accepts_json_and_sse_and_preserves_tool_failures() {
         assert_eq!(args["workspace_id"], json!(WS));
         assert_eq!(args["delivery_id"], json!(INTENT));
         assert_eq!(args["scope"], "personal");
+        if index == 0 {
+            assert_eq!(args["offset"], 7);
+            assert_eq!(args["limit"], 5);
+        }
         if index == 2 {
             assert_eq!(args["query"], "inspect");
         }
@@ -872,7 +876,14 @@ async fn connector_mcp_accepts_json_and_sse_and_preserves_tool_failures() {
         delivery_id: Some(INTENT),
     };
     for result in [
-        client.list_connectors(query.scope, query.delivery_id).await,
+        client
+            .list_connectors(ConnectorListOptions {
+                scope: query.scope,
+                delivery_id: query.delivery_id,
+                offset: 7,
+                limit: Some(5),
+            })
+            .await,
         client.list_connector_tools(query).await,
         client.discover_connector_tools("inspect", query).await,
         client.describe_connector_tool(selector).await,
@@ -894,7 +905,7 @@ async fn connector_mcp_accepts_json_and_sse_and_preserves_tool_failures() {
 #[tokio::test]
 async fn connector_mcp_does_not_follow_redirects_and_cannot_confirm_a_failed_call() {
     use owlspace_client::ConnectorToolSelector;
-    use owlspace_types::connectors::{ConnectorFilter, ConnectorScope};
+    use owlspace_types::connectors::ConnectorScope;
 
     let redirect_target = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let target = format!("http://{}", redirect_target.local_addr().unwrap());
@@ -919,7 +930,7 @@ async fn connector_mcp_does_not_follow_redirects_and_cannot_confirm_a_failed_cal
     };
     assert!(
         client
-            .list_connectors(ConnectorFilter::All, None)
+            .list_connectors(ConnectorListOptions::default())
             .await
             .is_err()
     );
@@ -930,9 +941,114 @@ async fn connector_mcp_does_not_follow_redirects_and_cannot_confirm_a_failed_cal
         Err(ClientError::UnknownCommit)
     ));
     assert!(matches!(
-        client.list_connectors(ConnectorFilter::All, None).await,
+        client
+            .list_connectors(ConnectorListOptions::default())
+            .await,
         Err(ClientError::Protocol)
     ));
     assert_no_connection(redirect_target);
     assert_no_connection(mock.await.unwrap());
+}
+
+#[tokio::test]
+async fn connector_mcp_trusts_only_the_exact_admission_response() {
+    use owlspace_client::ConnectorToolSelector;
+    use owlspace_types::{connectors::ConnectorScope, mcp::MCP_ADMISSION_HEADER};
+
+    let admission = r#"{"code":"mcp_admission_rejected","executed":false}"#;
+    let (origin, mock) = mock_http(8, move |index, _| {
+        let mut reply = Reply::bytes(503, admission);
+        if index != 1 {
+            reply
+                .headers
+                .push((MCP_ADMISSION_HEADER, "rejected".into()));
+        }
+        match index {
+            2 => reply.body = r#"{"code":"mcp_admission_rejected","executed":true}"#.into(),
+            3 => reply.body = admission[..admission.len() - 1].into(),
+            4 => reply.body.push_str(&" ".repeat(1024)),
+            5 => reply
+                .headers
+                .push((MCP_ADMISSION_HEADER, "rejected".into())),
+            6 => {
+                reply.body =
+                    r#"{"code":"mcp_admission_rejected","executed":false,"extra":null}"#.into();
+            }
+            7 => reply.status = 502,
+            _ => (),
+        }
+        Some(reply)
+    })
+    .await;
+    let client = agent(&origin);
+    let selector = ConnectorToolSelector {
+        scope: ConnectorScope::Workspace,
+        connector: "test",
+        tool: "inspect",
+        delivery_id: None,
+    };
+    for index in 0..8 {
+        let error = client
+            .call_connector_tool(selector, serde_json::Map::new())
+            .await
+            .unwrap_err();
+        if index == 0 {
+            assert!(matches!(error, ClientError::McpAdmissionRejected));
+        } else {
+            assert!(
+                matches!(error, ClientError::UnknownCommit),
+                "{index}: {error:?}"
+            );
+        }
+    }
+    assert_no_connection(mock.await.unwrap());
+}
+
+#[tokio::test]
+async fn connector_mcp_checks_final_serialized_bytes_before_network() {
+    use owlspace_client::ConnectorToolSelector;
+    use owlspace_types::{connectors::ConnectorScope, mcp::MAX_MCP_REQUEST_BYTES};
+
+    let (origin, mock) = mock_http(1, |_, request| {
+        assert_eq!(request.line, "POST /api/mcp HTTP/1.1");
+        assert_eq!(request.bytes.len(), MAX_MCP_REQUEST_BYTES);
+        Some(Reply::json(
+            200,
+            &json!({"jsonrpc":"2.0","id":1,"result":{"content":[]}}),
+        ))
+    })
+    .await;
+    let client = agent(&origin);
+    let selector = ConnectorToolSelector {
+        scope: ConnectorScope::Workspace,
+        connector: "test",
+        tool: "inspect",
+        delivery_id: None,
+    };
+    let base = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{
+        "name":"call_connector_tool","arguments":{
+            "scope":"workspace","connector":"test","tool":"inspect","delivery_id":null,
+            "workspace_id":WS,"arguments":{"text":""},
+        }
+    }})
+    .to_string()
+    .len();
+    let padding = MAX_MCP_REQUEST_BYTES - base;
+    let mut equal = "\u{1}".repeat(padding / 6);
+    equal.push_str(&"x".repeat(padding % 6));
+    let arguments = json!({"text": equal});
+    client
+        .call_connector_tool(selector, arguments.as_object().unwrap().clone())
+        .await
+        .unwrap();
+    let listener = mock.await.unwrap();
+    equal.push('x');
+    let arguments = json!({"text": equal});
+    assert!(matches!(
+        client
+            .call_connector_tool(selector, arguments.as_object().unwrap().clone())
+            .await,
+        Err(ClientError::McpRequestTooLarge)
+    ));
+    assert_no_connection(listener);
 }

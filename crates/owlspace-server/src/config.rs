@@ -261,21 +261,13 @@ impl SettingsPatch {
                 })
             })?,
             auth_local_password_enabled: cli_or_env(self.auth_local_password_enabled, || {
-                auth_env(
-                    env,
-                    "OWLSPACE_AUTH_LOCAL_PASSWORD_ENABLED",
-                    "AUTH_LOCAL_PASSWORD_ENABLED",
-                )
+                auth_env(env, "OWLSPACE_AUTH_LOCAL_PASSWORD_ENABLED")
             })?,
             auth_owlauth_enabled: cli_or_env(self.auth_owlauth_enabled, || {
-                auth_env(env, "OWLSPACE_AUTH_OWLAUTH_ENABLED", "AUTH_OWLAUTH_ENABLED")
+                auth_env(env, "OWLSPACE_AUTH_OWLAUTH_ENABLED")
             })?,
             auth_local_signup_enabled: cli_or_env(self.auth_local_signup_enabled, || {
-                auth_env(
-                    env,
-                    "OWLSPACE_AUTH_LOCAL_SIGNUP_ENABLED",
-                    "AUTH_LOCAL_SIGNUP_ENABLED",
-                )
+                auth_env(env, "OWLSPACE_AUTH_LOCAL_SIGNUP_ENABLED")
             })?,
         })
     }
@@ -736,7 +728,7 @@ impl ServerConfig {
         config.database_url = secret_env(
             &env,
             "OWLSPACE_DATABASE_URL",
-            &["OWLSPACE_DATABASE_URL", "DATABASE_URL"],
+            &["OWLSPACE_DATABASE_URL"],
             &["OWLSPACE_DATABASE_URL_FILE"],
         )?
         .or(SecretSource::from_pair(
@@ -925,17 +917,13 @@ fn parse_env<T, E>(
 fn auth_env(
     env: &impl Fn(&str) -> Option<OsString>,
     name: &'static str,
-    alias: &'static str,
 ) -> Result<Option<bool>, ConfigError> {
-    if env(name).is_some() && env(alias).is_some() {
-        return Err(ConfigError::ConflictingSources(name));
-    }
     let parse = |value: &str| match value {
         "true" | "1" => Ok(true),
         "false" | "0" => Ok(false),
         _ => Err(()),
     };
-    parse_env(env, if env(name).is_some() { name } else { alias }, parse)
+    parse_env(env, name, parse)
 }
 
 fn secret_env(
@@ -1281,11 +1269,10 @@ mod tests {
     }
 
     #[test]
-    fn cli_overrides_skip_invalid_or_conflicting_environment_values() {
+    fn cli_overrides_skip_invalid_environment_values() {
         let vars = [
             ("OWLSPACE_MODE", "typo"),
             ("OWLSPACE_AUTH_LOCAL_SIGNUP_ENABLED", "typo"),
-            ("AUTH_LOCAL_SIGNUP_ENABLED", "true"),
         ];
         let cli = ["--mode", "gateway", "--auth-local-signup-enabled=false"];
         let config = load(&cli, &vars).unwrap();
@@ -1297,7 +1284,7 @@ mod tests {
         ));
         assert!(matches!(
             load(&cli[..2], &vars),
-            Err(ConfigError::ConflictingSources(
+            Err(ConfigError::InvalidEnv(
                 "OWLSPACE_AUTH_LOCAL_SIGNUP_ENABLED"
             ))
         ));
@@ -1335,7 +1322,7 @@ mod tests {
         )
         .unwrap();
         let args = &["--config", config_path.to_str().unwrap()];
-        let inline = load(args, &[("DATABASE_URL", "winning-inline")]).unwrap();
+        let inline = load(args, &[("OWLSPACE_DATABASE_URL", "winning-inline")]).unwrap();
         assert_eq!(
             inline
                 .database_url
@@ -1362,7 +1349,7 @@ mod tests {
     }
 
     #[test]
-    fn rejects_same_layer_conflicts_including_legacy_aliases() {
+    fn rejects_same_layer_secret_conflicts() {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("config.toml");
         fs::write(
@@ -1373,7 +1360,7 @@ mod tests {
         assert!(matches!(
             load(
                 &["--config", path.to_str().unwrap()],
-                &[("DATABASE_URL", "higher-layer")]
+                &[("OWLSPACE_DATABASE_URL", "higher-layer")]
             ),
             Err(ConfigError::ConflictingSources("OWLSPACE_DATABASE_URL"))
         ));
@@ -1385,11 +1372,6 @@ mod tests {
             ),
             (
                 "OWLSPACE_DATABASE_URL",
-                "DATABASE_URL",
-                "OWLSPACE_DATABASE_URL",
-            ),
-            (
-                "DATABASE_URL",
                 "OWLSPACE_DATABASE_URL_FILE",
                 "OWLSPACE_DATABASE_URL",
             ),

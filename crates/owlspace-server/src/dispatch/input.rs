@@ -1,9 +1,9 @@
 use crate::context_observations::Observation;
-pub use owlspace_types::dispatch::AutomationInput;
 use owlspace_types::dispatch::{
-    AutomationAnchorSummary, AutomationSourceEvent, DeliveryContext, ScheduleDeliveryInput,
-    TriggerDeliveryInput,
+    AutomationAnchorSummary, AutomationSourceEvent, DeliveryChannelEntry, DeliveryContext,
+    DeliveryMessageRef, ScheduleDeliveryInput, TriggerDeliveryInput,
 };
+pub use owlspace_types::dispatch::{AutomationInput, DeliveryChannelInput as ChannelInput};
 use serde_json::Value;
 use sqlx::{AssertSqlSafe, Postgres, Transaction};
 use uuid::Uuid;
@@ -24,6 +24,7 @@ use super::{
 
 pub(super) const FIRST_PAGE: i64 = 24;
 const FIRST_PAGE_BYTES: usize = 192 * 1024;
+const CONTINUATION_BYTES: usize = 8 * 1024 * 1024;
 
 #[derive(Debug)]
 pub enum DeliveryInput {
@@ -60,23 +61,10 @@ pub struct CardInput {
     pub context: Option<DeliveryContext>,
 }
 
-#[derive(Clone, Debug)]
-pub struct ChannelMessage {
+#[derive(Debug)]
+pub(crate) struct ChannelMessage {
     pub message: Message,
     pub attachments: Vec<AttachmentInfo>,
-}
-
-#[derive(Debug)]
-pub struct ChannelInput {
-    pub channel_id: Uuid,
-    pub thread_epoch: i64,
-    pub from_seq: i64,
-    pub to_seq: i64,
-    pub triggering_message: Option<ChannelMessage>,
-    pub messages: Vec<ChannelMessage>,
-    /// If present, resume the fixed-range read after this sequence.
-    pub omitted_after_seq: Option<i64>,
-    pub context: Option<DeliveryContext>,
 }
 
 pub(super) async fn claim_projection(
@@ -298,59 +286,35 @@ pub(super) async fn channel(
     if !epoch_current {
         return Err(super::DeliveryError::Stale);
     }
-    let mut rows:Vec<Message> = sqlx::query_as("SELECT * FROM channel_messages
-        WHERE (organization_id,workspace_id,channel_id,thread_epoch)=($1,$2,$3,$4) AND seq>$5 AND seq<=$6
-        AND entry_kind='message' AND deleted_at IS NULL AND (NOT $7 OR author_account_id IS NOT NULL) ORDER BY seq LIMIT $8")
-        .bind(s.organization_id).bind(s.workspace_id).bind(channel_id).bind(thread_epoch).bind(page.after).bind(page.to)
-        .bind(d.input_kind=="dm").bind(page.limit+1).fetch_all(&mut **tx).await?;
-    let count_truncated = rows.len() > usize::try_from(page.limit).expect("bounded page limit");
-    if count_truncated {
-        rows.pop();
-    }
-    let mut triggering_index = None;
-    let mut appended_trigger = false;
-    if page.first
+    let trigger_ref = if page.first
         && d.input_kind != "dm"
         && let Some(source) = d.source_id
     {
-        triggering_index = rows.iter().position(|message| message.id == source);
-        if triggering_index.is_none() {
-            let trigger: Option<Message> = sqlx::query_as(
-                "SELECT * FROM channel_messages
+        sqlx::query_as::<_, (Uuid, i64, i64)>(
+            "SELECT id,seq,revision FROM channel_messages
             WHERE (organization_id,workspace_id,channel_id,thread_epoch,id)=($1,$2,$3,$4,$5)
             AND entry_kind='message' AND deleted_at IS NULL",
-            )
-            .bind(s.organization_id)
-            .bind(s.workspace_id)
-            .bind(channel_id)
-            .bind(thread_epoch)
-            .bind(source)
-            .fetch_optional(&mut **tx)
-            .await?;
-            if let Some(message) = trigger {
-                rows.push(message);
-                appended_trigger = true;
-            }
-        }
-    }
-    links::hydrate(tx, s, channel_id, &mut rows).await?;
-    let mut rows = attachments(auth, tx, key, d, rows).await?;
-    let mut triggering_message = if appended_trigger { rows.pop() } else { None };
-    let page_len = if page.first {
-        fit_first_page(&rows, triggering_index, &mut triggering_message)?
+        )
+        .bind(s.organization_id)
+        .bind(s.workspace_id)
+        .bind(channel_id)
+        .bind(thread_epoch)
+        .bind(source)
+        .fetch_optional(&mut **tx)
+        .await?
+        .map(|(id, seq, revision)| DeliveryMessageRef { id, seq, revision })
     } else {
-        rows.len()
+        None
     };
-    let deferred = count_truncated || page_len < rows.len();
-    rows.truncate(page_len);
-    let omitted_after_seq = rows.last().filter(|_| deferred).map(|row| row.message.seq);
+    let (messages, omitted_after_seq) =
+        channel_entries(auth, tx, key, d, channel_id, thread_epoch, &page).await?;
     Ok(ChannelInput {
         channel_id,
         thread_epoch,
         from_seq: page.from,
         to_seq: page.to,
-        triggering_message,
-        messages: rows,
+        trigger_ref,
+        messages,
         omitted_after_seq,
         context: if page.first {
             context::project(auth, tx, s, d, None, observed).await?
@@ -360,47 +324,122 @@ pub(super) async fn channel(
     })
 }
 
-fn fit_first_page(
-    rows: &[ChannelMessage],
-    triggering_index: Option<usize>,
-    triggering_message: &mut Option<ChannelMessage>,
-) -> Result<usize> {
-    let wire_size = |row: &ChannelMessage| -> Result<usize> {
-        let dto = crate::auth::dispatch::channel_message_dto(row.clone())?;
-        Ok(serde_json::to_vec(&dto)
-            .expect("delivery message serializes")
-            .len()
-            + 1)
-    };
-    let sizes = rows.iter().map(wire_size).collect::<Result<Vec<_>>>()?;
-    let prefix = |mut used| {
-        let count = sizes
-            .iter()
-            .enumerate()
-            .take_while(|&(index, &size)| {
-                used += size;
-                index == 0 || used <= FIRST_PAGE_BYTES
-            })
-            .count();
-        (count, sizes[..count].iter().sum::<usize>())
-    };
-    let reserved = triggering_message
-        .as_ref()
-        .map(wire_size)
-        .transpose()?
-        .unwrap_or(0);
-    let (mut page_len, used) = prefix(reserved);
-    if let Some(index) = triggering_index {
-        if index >= page_len {
-            // A deferred trigger is still visible separately on the first page.
-            (page_len, _) = prefix(sizes[index]);
-            *triggering_message = Some(rows[index].clone());
-        } else if used + sizes[index] <= FIRST_PAGE_BYTES {
-            // Preserve the historical separate field while it fits the budget.
-            *triggering_message = Some(rows[index].clone());
-        }
+#[derive(sqlx::FromRow)]
+struct MessageHead {
+    id: Uuid,
+    seq: i64,
+    revision: i64,
+    payload_bytes: i64,
+}
+
+impl MessageHead {
+    const fn reference(&self) -> DeliveryChannelEntry {
+        DeliveryChannelEntry::Reference(DeliveryMessageRef {
+            id: self.id,
+            seq: self.seq,
+            revision: self.revision,
+        })
     }
-    Ok(page_len)
+}
+
+async fn channel_entries(
+    auth: &AuthService,
+    tx: &mut Transaction<'_, Postgres>,
+    key: Key,
+    d: &Delivery,
+    channel: Uuid,
+    epoch: i64,
+    page: &Page,
+) -> Result<(Vec<DeliveryChannelEntry>, Option<i64>)> {
+    let scope = key.scope;
+    let heads: Vec<MessageHead> = sqlx::query_as("SELECT id,seq,revision,
+            octet_length(body)::bigint + 39 * (cardinality(mentioned_account_ids) + cardinality(mentioned_agent_ids)) AS payload_bytes
+        FROM channel_messages
+        WHERE (organization_id,workspace_id,channel_id,thread_epoch)=($1,$2,$3,$4) AND seq>$5 AND seq<=$6
+        AND entry_kind='message' AND deleted_at IS NULL AND (NOT $7 OR author_account_id IS NOT NULL) ORDER BY seq LIMIT $8")
+        .bind(scope.organization_id).bind(scope.workspace_id).bind(channel).bind(epoch)
+        .bind(page.after).bind(page.to).bind(d.input_kind=="dm").bind(page.limit+1)
+        .fetch_all(&mut **tx).await?;
+    let Some(first) = heads.first() else {
+        return Ok((Vec::new(), None));
+    };
+    let budget = if page.first {
+        FIRST_PAGE_BYTES
+    } else {
+        CONTINUATION_BYTES
+    };
+    let limit = usize::try_from(page.limit).expect("bounded Dispatch page limit");
+    let candidates = &heads[..limit.min(heads.len())];
+    let payload_bytes =
+        |head: &MessageHead| usize::try_from(head.payload_bytes).expect("nonnegative payload");
+    let ids: Vec<_> = candidates
+        .iter()
+        .filter(|head| payload_bytes(head) <= budget)
+        .map(|head| head.id)
+        .collect();
+    let sizes = links::card_bytes(tx, scope, channel, &ids).await?;
+    let floor =
+        |head: &MessageHead| payload_bytes(head) + sizes.get(&head.id).copied().unwrap_or_default();
+    let count = crate::discussion::byte_prefix(candidates.iter().map(floor), budget);
+    let mut entries = load_entries(auth, tx, key, d, &candidates[..count], budget).await?;
+    if entries.is_empty() {
+        let entry = first.reference();
+        let remaining = budget - entry_bytes(&entry);
+        entries.push(entry);
+        let tail = &candidates[1..];
+        let count = crate::discussion::byte_prefix(tail.iter().map(floor), remaining);
+        entries.extend(load_entries(auth, tx, key, d, &tail[..count], remaining).await?);
+    }
+    let next = (entries.len() < heads.len()).then(|| heads[entries.len() - 1].seq);
+    Ok((entries, next))
+}
+
+fn entry_bytes(entry: &DeliveryChannelEntry) -> usize {
+    serde_json::to_vec(entry)
+        .expect("delivery message serializes")
+        .len()
+        + 1
+}
+
+async fn load_entries(
+    auth: &AuthService,
+    tx: &mut Transaction<'_, Postgres>,
+    key: Key,
+    d: &Delivery,
+    heads: &[MessageHead],
+    budget: usize,
+) -> Result<Vec<DeliveryChannelEntry>> {
+    if heads.is_empty() {
+        return Ok(Vec::new());
+    }
+    let scope = key.scope;
+    let channel = d.channel_id.expect("channel input");
+    let ids: Vec<_> = heads.iter().map(|head| head.id).collect();
+    // Claim holds the Workspace write fence; continuation reads use a repeatable-read snapshot.
+    // Only the ordered prefix that can possibly fit is allowed to load full bodies and relationships.
+    let mut rows: Vec<Message> = sqlx::query_as(
+        "SELECT * FROM channel_messages
+        WHERE (organization_id,workspace_id,channel_id)=($1,$2,$3) AND id=ANY($4) ORDER BY seq",
+    )
+    .bind(scope.organization_id)
+    .bind(scope.workspace_id)
+    .bind(channel)
+    .bind(ids)
+    .fetch_all(&mut **tx)
+    .await?;
+    links::hydrate(tx, scope, channel, &mut rows).await?;
+    let rows = attachments(auth, tx, key, d, rows).await?;
+    let mut entries = Vec::new();
+    let mut used = 1; // Brackets minus one separator for a nonempty array.
+    for row in rows {
+        let entry = crate::auth::dispatch::channel_message_dto(row)?;
+        used += entry_bytes(&entry);
+        if used > budget {
+            break;
+        }
+        entries.push(entry);
+    }
+    Ok(entries)
 }
 
 async fn attachments(

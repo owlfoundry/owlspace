@@ -264,23 +264,21 @@ export class WorkspaceHubDO extends DurableObject<GatewayEnv> {
     } else if (
       input.kind === "browser" &&
       Array.isArray(input.member_ids) &&
-      (input.epochs == null || Array.isArray(input.epochs)) &&
+      Array.isArray(input.epochs) &&
+      input.epochs.length > 0 &&
+      input.epochs.every(Number.isInteger) &&
       input.hint
     ) {
-      if (
-        input.hint.scope === "inbox" &&
-        (input.hint.seq != null || !input.epochs?.length)
-      )
+      if (input.hint.scope === "inbox" && input.hint.seq != null)
         return new Response(null, { status: 400 });
       const frame = JSON.stringify(
         input.hint.scope === "inbox" ? { scope: "inbox" } : input.hint,
       );
-      const epochs = input.epochs == null ? null : new Set(input.epochs);
+      const epochs = new Set(input.epochs);
       for (const member of new Set(input.member_ids)) {
         for (const socket of this.ctx.getWebSockets(`browser:${member}`)) {
           const attached = metadata(socket);
-          if (!attached || (epochs && !epochs.has(attached.carrier.epoch)))
-            continue;
+          if (!attached || !epochs.has(attached.carrier.epoch)) continue;
           if (attached.state === "pending") pending = true;
           else if (attached.state === "open" && this.send(socket, frame))
             delivered++;

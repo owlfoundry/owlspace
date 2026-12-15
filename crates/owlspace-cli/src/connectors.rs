@@ -2,10 +2,13 @@ use std::io::{self, Read};
 
 use clap::{Args, Subcommand, ValueEnum};
 use owlspace_client::{
-    ClientError, ConnectorToolDetail, ConnectorToolQuery, ConnectorToolResult,
-    ConnectorToolSelector,
+    ClientError, ConnectorListOptions, ConnectorToolDetail, ConnectorToolQuery,
+    ConnectorToolResult, ConnectorToolSelector,
 };
-use owlspace_types::connectors::{ConnectorFilter, ConnectorScope};
+use owlspace_types::{
+    connectors::{ConnectorFilter, ConnectorScope},
+    mcp::MAX_MCP_REQUEST_BYTES,
+};
 use serde_json::{Map, Value};
 use uuid::Uuid;
 
@@ -22,6 +25,10 @@ pub(super) enum Command {
         scope: Filter,
         #[arg(long)]
         delivery: Option<Uuid>,
+        #[arg(long)]
+        limit: Option<usize>,
+        #[arg(long, default_value_t = 0)]
+        offset: usize,
     },
     /// Browse cached connector tools.
     Tools(Browse),
@@ -130,8 +137,8 @@ impl Select {
     }
 }
 
-// Leave room for selectors and the JSON-RPC envelope under Core's 1 MiB request cap.
-const MAX_STDIN_BYTES: u64 = 1024 * 1024 - 4096;
+// The client enforces the final JSON-RPC size after adding selectors and escaping.
+const MAX_STDIN_BYTES: u64 = MAX_MCP_REQUEST_BYTES as u64;
 
 fn read_arguments(stdin: impl Read) -> Result<Map<String, Value>> {
     let mut bytes = Vec::new();
@@ -162,15 +169,15 @@ fn finish(result: ConnectorToolResult) -> Result {
     if !result.is_error {
         return encode(result);
     }
-    let code = result
-        .structured_content
-        .as_ref()
-        .and_then(|data| data["code"].as_str());
+    let structured = result.structured_content.as_ref();
+    let code = structured.and_then(|data| data["code"].as_str());
+    let executed = structured.and_then(|data| data.get("executed"));
     let unknown = code == Some("outcome_unknown")
-        || result
-            .structured_content
-            .as_ref()
-            .is_some_and(|data| data["outcome_unknown"] == true);
+        || structured.is_some_and(|data| {
+            data["outcome_unknown"] == true
+                || data["executed"] == "unknown"
+                || (code == Some("response_too_large") && data["executed"] != true)
+        });
     let failure = if unknown {
         Failure::new(
             4,
@@ -180,7 +187,7 @@ fn finish(result: ConnectorToolResult) -> Result {
         .with_next("Inspect external state before retrying.")
     } else {
         match code {
-            Some("needs_auth") => {
+            Some("needs_auth") if executed == Some(&Value::Bool(false)) => {
                 Failure::new(3, "needs_auth", "Connector requires authorization.")
                     .with_next("Open Settings → Runtime → Connectors to authorize it.")
             }
@@ -220,8 +227,19 @@ pub(super) async fn run(context: &mut Context<'_>, command: Command) -> Result {
     };
     let workspace = context.workspace(call, Authority::Workspace).await?;
     let result = match command {
-        Command::List { scope, delivery } => {
-            with_workspace!(workspace, client => client.list_connectors(scope.into(), delivery).await)
+        Command::List {
+            scope,
+            delivery,
+            limit,
+            offset,
+        } => {
+            let options = ConnectorListOptions {
+                scope: scope.into(),
+                delivery_id: delivery,
+                limit,
+                offset,
+            };
+            with_workspace!(workspace, client => client.list_connectors(options).await)
         }
         Command::Tools(browse) => {
             with_workspace!(workspace, client => client.list_connector_tools(browse.query()).await)
@@ -269,12 +287,35 @@ mod tests {
 
     #[test]
     fn preserves_structured_tool_errors_in_the_cli_envelope() {
-        for (code, exit) in [
-            ("needs_auth", 3),
-            ("outcome_unknown", 4),
-            ("response_too_large", 1),
+        for (code, executed, exit, reason) in [
+            ("needs_auth", Value::Bool(false), 3, "needs_auth"),
+            ("needs_auth", Value::Bool(true), 1, "connector_tool_failed"),
+            ("needs_auth", Value::Null, 1, "connector_tool_failed"),
+            (
+                "needs_auth",
+                Value::String("unknown".into()),
+                4,
+                "outcome_unknown",
+            ),
+            ("outcome_unknown", Value::Null, 4, "outcome_unknown"),
+            (
+                "response_too_large",
+                Value::Bool(true),
+                1,
+                "response_too_large",
+            ),
+            (
+                "response_too_large",
+                Value::String("unknown".into()),
+                4,
+                "outcome_unknown",
+            ),
+            ("response_too_large", Value::Null, 4, "outcome_unknown"),
         ] {
-            let structured = serde_json::json!({"code":code,"fixture_detail":true});
+            let mut structured = serde_json::json!({"code":code,"fixture_detail":true});
+            if !executed.is_null() {
+                structured["executed"] = executed;
+            }
             let result = ConnectorToolResult {
                 content: vec![],
                 structured_content: Some(structured.clone()),
@@ -282,7 +323,7 @@ mod tests {
                 extensions: Map::new(),
             };
             let failure = finish(result).unwrap_err();
-            assert_eq!(failure.reason, code);
+            assert_eq!(failure.reason, reason);
             assert_eq!(failure.exit, exit);
             let data = failure.data.unwrap();
             assert_eq!(data["isError"], true);

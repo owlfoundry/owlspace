@@ -106,7 +106,14 @@ impl Kanban<'_> {
         };
         let check_org_write = !matches!(&change, ViewChange::Delete(_));
         let actor = self
-            .authorize_locked(&mut tx, scope, caller, initial, None, check_org_write)
+            .authorize_locked(
+                &mut tx,
+                scope,
+                caller,
+                initial,
+                None,
+                check_org_write.into(),
+            )
             .await?;
         let (row, event) = match change {
             ViewChange::Create(body) => {
@@ -243,7 +250,14 @@ impl Kanban<'_> {
             DefaultOwner::Workspace => WorkspaceAction::ManagePolicy,
         };
         let actor = self
-            .authorize_locked(&mut tx, scope, caller, action, None, target.is_some())
+            .authorize_locked(
+                &mut tx,
+                scope,
+                caller,
+                action,
+                None,
+                target.is_some().into(),
+            )
             .await?;
         let account = match owner {
             DefaultOwner::Personal => actor.human,

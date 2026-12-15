@@ -17,7 +17,8 @@ pub use auth::{AgentCredential, MachineCredential, ScopedPat};
 pub use automation::RunQuery;
 pub use channels::ChannelHistoryQuery;
 pub use connectors::{
-    ConnectorToolDetail, ConnectorToolQuery, ConnectorToolResult, ConnectorToolSelector,
+    ConnectorListOptions, ConnectorToolDetail, ConnectorToolQuery, ConnectorToolResult,
+    ConnectorToolSelector,
 };
 pub use dispatch::DeliveryInputQuery;
 pub use error::{ClientError, Conflict, QuotaExceeded};

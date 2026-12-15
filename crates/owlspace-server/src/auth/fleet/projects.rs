@@ -1,8 +1,8 @@
 use std::collections::HashSet;
 
 use owlspace_types::fleet::{
-    MachineProjectDirectories, MachineProjectMapping, ProjectDirectories, ProjectDirectory,
-    WorkspaceProject, WorkspaceProjects,
+    MAX_PROJECT_PATH_BYTES, MachineProjectDirectories, MachineProjectMapping, ProjectDirectories,
+    ProjectDirectory, WorkspaceProject, WorkspaceProjects,
 };
 use sqlx::{PgConnection, Postgres, Transaction};
 use time::OffsetDateTime;
@@ -17,6 +17,13 @@ use crate::{
     },
     events::{self, WorkspaceEventInput},
 };
+
+fn check_project_path(path: &str) -> Result<()> {
+    if path.len() > MAX_PROJECT_PATH_BYTES {
+        return Err(AuthError::Invalid);
+    }
+    check_text(path, MAX_PROJECT_PATH_BYTES, false)
+}
 
 impl AuthService {
     pub(super) async fn publish_directories(
@@ -34,7 +41,7 @@ impl AuthService {
         let mut distinct = HashSet::new();
         for directory in &input.directories {
             check_text(&directory.name, 128, false)?;
-            check_text(&directory.path, 2048, false)?;
+            check_project_path(&directory.path)?;
             if !distinct.insert(directory.path.as_str()) {
                 return Err(AuthError::Invalid);
             }
@@ -297,7 +304,7 @@ impl AuthService {
         check_project(&mut tx, scope, project).await?;
         lock_machine(&mut tx, machine).await?;
         let query = if let Some(path) = path {
-            check_text(path, 2048, false)?;
+            check_project_path(path)?;
             let reported: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM machine_project_directories WHERE (organization_id, machine_id, path) = ($1, $2, $3))")
                 .bind(scope.organization_id).bind(machine.id).bind(path).fetch_one(&mut *tx).await?;
             if !reported { return Err(AuthError::Invalid); }

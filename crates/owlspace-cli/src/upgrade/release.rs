@@ -30,21 +30,13 @@ struct Release {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Manifest {
     version: Version,
     #[serde(default)]
     breaking: bool,
-    #[serde(default, alias = "min_auto_upgrade_from")]
-    min_from: Option<Version>,
-    #[serde(flatten)]
-    archives: Archives,
-}
-
-#[derive(Deserialize)]
-#[serde(untagged)]
-enum Archives {
-    Multi { targets: Vec<Asset> },
-    Single(Asset),
+    min_auto_upgrade_from: Option<Version>,
+    targets: Vec<Asset>,
 }
 
 #[derive(Deserialize)]
@@ -71,11 +63,10 @@ fn parse_manifest(bytes: &[u8], target: &str) -> Result<Release, Error> {
     if !manifest.version.build.is_empty() {
         return Err(Error::Manifest);
     }
-    let assets = match manifest.archives {
-        Archives::Multi { targets } => targets,
-        Archives::Single(asset) => vec![asset],
-    };
-    let mut matching = assets.iter().filter(|asset| asset.target == target);
+    let mut matching = manifest
+        .targets
+        .iter()
+        .filter(|asset| asset.target == target);
     let asset = matching.next().ok_or(Error::Manifest)?;
     let extension = if target.ends_with("-windows-msvc") {
         "zip"
@@ -90,7 +81,7 @@ fn parse_manifest(bytes: &[u8], target: &str) -> Result<Release, Error> {
         update: Update {
             version: manifest.version,
             breaking: manifest.breaking,
-            min_from: manifest.min_from,
+            min_from: manifest.min_auto_upgrade_from,
         },
         archive,
         sha: digest(&asset.sha256).ok_or(Error::Manifest)?,

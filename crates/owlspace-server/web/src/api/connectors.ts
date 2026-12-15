@@ -202,10 +202,13 @@ function needsAuth({
 export async function disconnectConnector(
   location: ConnectorLocation,
   id: string,
+  expected_revision: number,
 ) {
   const { base, params } = target(location, id);
   return required(
-    await api.POST(`${base}/{connector}/oauth/disconnect` as const, { params }),
+    await api.POST(`${base}/{connector}/oauth/disconnect` as const, {
+      params: { ...params, query: { expected_revision } },
+    }),
   );
 }
 

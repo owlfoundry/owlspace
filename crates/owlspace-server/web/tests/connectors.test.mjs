@@ -282,8 +282,13 @@ test("connector Browser API scopes routes, fences writes, and distinguishes pend
           authorization_url: "https://provider.test/authorize",
           expires_at: "2026-02-01T12:00:00Z",
         });
-      if (path.endsWith("/oauth/disconnect"))
-        return reply({ oauth_connected: false });
+      if (path.endsWith("/oauth/disconnect")) {
+        return currentConnector &&
+          options.params.query.expected_revision !==
+            currentConnector.configuration_revision
+          ? reply(undefined, 409, { code: "revision_conflict" })
+          : reply({ oauth_connected: false });
+      }
       if (path.endsWith("/presets")) return reply([{ key: "github" }]);
       if (path.endsWith("/toolkits"))
         return reply({ items: [], next_cursor: null });
@@ -351,10 +356,60 @@ test("connector Browser API scopes routes, fences writes, and distinguishes pend
   await assert.rejects(connectors.checkConnectorOAuth(location, "id"), {
     status: 409,
   });
-  assert.deepEqual(await connectors.disconnectConnector(location, "id"), {
+  assert.deepEqual(await connectors.disconnectConnector(location, "id", 9), {
     oauth_connected: false,
   });
   assert.equal(requests.at(-1)[2].params.path.connector, "id");
+  assert.deepEqual(requests.at(-1)[2].params.query, { expected_revision: 9 });
+
+  await t.test(
+    "disconnect rejects the old confirmation and sends the new revision only after re-confirming",
+    async () => {
+      const original = {
+        id: "id",
+        title: "Original",
+        configuration_revision: 9,
+      };
+      const snapshot = snapshotConnectorConfirmation("disconnect", original);
+      currentConnector = {
+        ...original,
+        title: "Changed",
+        configuration_revision: 10,
+      };
+      await assert.rejects(
+        connectors.disconnectConnector(
+          location,
+          snapshot.id,
+          snapshot.revision,
+        ),
+        { status: 409 },
+      );
+      assert.deepEqual(requests.at(-1)[2].params.query, {
+        expected_revision: 9,
+      });
+      const {
+        connectors: [latest],
+      } = await connectors.listConnectors(location, signal);
+      assert.equal(
+        disconnectConfirmationCurrent(snapshot, latest, true),
+        false,
+      );
+      const confirmed = snapshotConnectorConfirmation("disconnect", latest);
+      assert.equal(
+        disconnectConfirmationCurrent(confirmed, latest, true),
+        true,
+      );
+      await connectors.disconnectConnector(
+        location,
+        confirmed.id,
+        confirmed.revision,
+      );
+      assert.deepEqual(requests.at(-1)[2].params.query, {
+        expected_revision: 10,
+      });
+      currentConnector = undefined;
+    },
+  );
 
   await t.test(
     "delete requires a new explicit confirmation after a stale revision",

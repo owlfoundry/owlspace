@@ -8,7 +8,7 @@ use owlspace_types::fleet::{
 use tokio::{sync::watch, time};
 
 use crate::{
-    harnesses::{self, canonical_harness},
+    harnesses,
     state::{
         AgentConfigs, AgentKey, EffectiveRuntimeConfig, integrations::IntegrationSelection,
         merge_runtime_config,
@@ -89,13 +89,12 @@ impl Settings {
         remote: Option<&AgentRuntimeConfig>,
         manifest: Option<IntegrationSelection>,
     ) -> (EffectiveRuntimeConfig, Selection) {
-        let manifest = manifest.map(IntegrationSelection::canonical);
         let mut local = self.overrides.get(key).cloned().unwrap_or_default();
         if let Some(manifest) = &manifest
             && local
                 .harness
                 .as_deref()
-                .is_none_or(|harness| canonical_harness(harness) == manifest.harness)
+                .is_none_or(|harness| harness == manifest.harness)
         {
             local
                 .harness
@@ -124,12 +123,6 @@ impl Settings {
             return None;
         }
         let harness = config.harness.as_deref().and_then(harnesses::find);
-        if let Some(harness) = harness {
-            config.harness = Some(harness.canonical_id.into());
-            if let Some(channel) = config.channel.as_deref().and_then(|id| harness.channel(id)) {
-                config.channel = Some(channel.canonical_id.into());
-            }
-        }
         let custom = harness.is_some_and(harnesses::HarnessSpec::is_exec);
         if !custom {
             let harnesses = self.inventory.report();

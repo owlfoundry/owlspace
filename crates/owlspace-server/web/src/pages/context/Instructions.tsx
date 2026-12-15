@@ -485,7 +485,9 @@ function InstructionEditor({ target, canWrite, lock }: ModuleProps) {
                     limit: format(
                       issue === "title"
                         ? instructionTitleLimit
-                        : list.max_item_chars,
+                        : issue === "total"
+                          ? list.max_total_chars
+                          : list.max_item_chars,
                     ),
                   })}
                 </p>

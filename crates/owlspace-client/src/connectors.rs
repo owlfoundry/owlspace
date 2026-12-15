@@ -1,6 +1,9 @@
 use std::time::Duration;
 
-use owlspace_types::connectors::{ConnectorFilter, ConnectorScope};
+use owlspace_types::{
+    connectors::{ConnectorFilter, ConnectorScope},
+    mcp::{MAX_MCP_REQUEST_BYTES, MCP_PATH},
+};
 use reqwest::{Method, StatusCode, header};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -19,6 +22,15 @@ pub enum ConnectorToolDetail {
     Auto,
     Summary,
     Full,
+}
+
+/// Selects and pages visible connectors.
+#[derive(Clone, Copy, Debug, Default, Serialize)]
+pub struct ConnectorListOptions {
+    pub scope: ConnectorFilter,
+    pub limit: Option<usize>,
+    pub offset: usize,
+    pub delivery_id: Option<Uuid>,
 }
 
 /// Selects and pages cached connector tools.
@@ -74,15 +86,10 @@ impl<C> WorkspaceClient<C> {
     /// Returns transport, authorization, or protocol errors.
     pub async fn list_connectors(
         &self,
-        scope: ConnectorFilter,
-        delivery_id: Option<Uuid>,
+        options: ConnectorListOptions,
     ) -> Result<ConnectorToolResult, ClientError> {
-        self.connector_tool(
-            "list_connectors",
-            json!({"scope": scope, "delivery_id": delivery_id}),
-            false,
-        )
-        .await
+        self.connector_tool("list_connectors", json!(options), false)
+            .await
     }
 
     /// Browse cached connector tools.
@@ -146,12 +153,19 @@ impl<C> WorkspaceClient<C> {
         execute: bool,
     ) -> Result<ConnectorToolResult, ClientError> {
         arguments["workspace_id"] = json!(self.workspace);
-        let request = self.authorize(self.base.request(Method::POST, "/api/mcp"))
+        let request = json!({"jsonrpc":"2.0", "id":REQUEST_ID, "method":"tools/call", "params":{"name":name,"arguments":arguments}});
+        let bytes = serde_json::to_vec(&request).expect("JSON-RPC request serializes");
+        if bytes.len() > MAX_MCP_REQUEST_BYTES {
+            return Err(ClientError::McpRequestTooLarge);
+        }
+        let request = self
+            .authorize(self.base.request(Method::POST, MCP_PATH))
             .timeout(Duration::from_secs(if execute { 60 } else { 30 }))
             .header(header::ACCEPT, "application/json, text/event-stream")
+            .header(header::CONTENT_TYPE, "application/json")
             .header("MCP-Protocol-Version", "2025-11-25")
-            .json(&json!({"jsonrpc":"2.0", "id":REQUEST_ID, "method":"tools/call", "params":{"name":name,"arguments":arguments}}));
-        let (mut response, _) = send_request(request, Surface::General, !execute)
+            .body(bytes);
+        let (mut response, _) = send_request(request, Surface::Mcp, !execute)
             .await
             .map_err(|error| match error {
                 ClientError::HttpStatus(status) if execute && status.is_server_error() => {

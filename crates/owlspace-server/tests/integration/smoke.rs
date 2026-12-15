@@ -330,7 +330,6 @@ async fn migrate_only_needs_only_the_direct_secret_and_exits() {
         .env("OWLSPACE_BIND", "invalid")
         .env("OWLSPACE_MODE", "invalid")
         .env("OWLSPACE_DATABASE_URL", "ignored")
-        .env("DATABASE_URL", "also ignored")
         .env("OWLSPACE_CONFIG", "ignored-config.toml")
         .args(["--migrate-only", "--config"])
         .arg(config_path);

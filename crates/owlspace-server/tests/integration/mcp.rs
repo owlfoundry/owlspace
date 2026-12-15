@@ -217,7 +217,7 @@ async fn real_stateless_clients_use_two_postgres_replicas_and_live_oauth() {
         .await
         .unwrap();
     let tools = sdk.list_tools(None).await.unwrap();
-    assert_eq!(tools.tools.len(), 18);
+    assert_eq!(tools.tools.len(), 20);
     assert_eq!(tools.ttl_ms, Some(0));
     assert!(
         tools
@@ -318,7 +318,11 @@ async fn real_stateless_clients_use_two_postgres_replicas_and_live_oauth() {
             panic!("expected legacy JSON without a session");
         };
         let body = serde_json::to_value(body).unwrap();
-        assert_eq!(body["result"]["tools"].as_array().unwrap().len(), 18);
+        let tools = body["result"]["tools"].as_array().unwrap();
+        assert_eq!(tools.len(), 20);
+        for name in ["get_channel_message", "get_card_comment"] {
+            assert!(tools.iter().any(|tool| tool["name"] == name), "{name}");
+        }
         assert!(body["result"].get("cacheScope").is_none());
     }
 
@@ -643,6 +647,12 @@ async fn remote_mcp_enforces_http_admission_and_bounded_progress_streams() {
     .await
     .unwrap();
     assert_eq!(capped.headers()[header::RETRY_AFTER], "1");
+    assert_eq!(capped.headers()[header::CACHE_CONTROL], "no-store");
+    assert_eq!(capped.headers()["x-owlspace-mcp-admission"], "rejected");
+    assert_eq!(
+        capped.json::<Value>().await.unwrap(),
+        json!({"code":"mcp_admission_rejected","executed":false})
+    );
     drop(pending);
 }
 
@@ -1609,7 +1619,7 @@ async fn tools_and_automation_lists_bound_pages_and_bind_current_visibility() {
     assert!(cursor.is_string());
     let second = rpc(list_tools(json!({"cursor":cursor}))).await;
     let second = &second["result"];
-    assert_eq!(second["tools"].as_array().unwrap().len(), 19);
+    assert_eq!(second["tools"].as_array().unwrap().len(), 21);
     assert_eq!(second["cacheScope"], "private");
     assert_eq!(second["ttlMs"], 0);
     assert!(second.get("nextCursor").is_none());

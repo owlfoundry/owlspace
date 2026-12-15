@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use futures_util::{TryStreamExt, stream::BoxStream};
 use owlspace_types::connectors::{
     ConnectorAuthKind, ConnectorDriverKind, ConnectorScope, ConnectorStatus, ConnectorSummary,
-    DeliveryConnector,
+    DeliveryConnector, McpConnectorPage, McpConnectorSummary,
 };
 use serde_json::Value;
 use sqlx::{
@@ -66,6 +66,16 @@ struct SummaryRow {
     preset_key: Option<String>,
     encrypted_secret: Option<Vec<u8>>,
     key_version: i16,
+}
+
+fn status_from_db(status: &str) -> ConnectorStatus {
+    match status {
+        "ready" => ConnectorStatus::Ready,
+        "error" => ConnectorStatus::Error,
+        "disabled" => ConnectorStatus::Disabled,
+        "needs_auth" => ConnectorStatus::NeedsAuth,
+        _ => unreachable!("connector status constraint"),
+    }
 }
 
 fn auth_kind(kind: &str) -> ConnectorAuthKind {
@@ -154,13 +164,7 @@ impl SummaryRow {
             oauth_expires_at,
             oauth_has_static_client,
             header_names: row.header_names,
-            status: match row.status.as_str() {
-                "ready" => ConnectorStatus::Ready,
-                "error" => ConnectorStatus::Error,
-                "disabled" => ConnectorStatus::Disabled,
-                "needs_auth" => ConnectorStatus::NeedsAuth,
-                _ => unreachable!("connector status constraint"),
-            },
+            status: status_from_db(&row.status),
             last_error: row.last_error,
             configuration_revision: row.configuration_revision,
             catalog_revision: row.catalog_revision,
@@ -230,6 +234,13 @@ impl<'r> sqlx::FromRow<'r, sqlx::postgres::PgRow> for Configuration {
 }
 
 impl Configuration {
+    pub(crate) fn require_revision(&self, expected: i64) -> Result<(), Error> {
+        if self.revision != expected {
+            return Err(Error::Revision);
+        }
+        Ok(())
+    }
+
     pub(crate) fn needs_auth(&self) -> bool {
         matches!(
             self.auth_kind,
@@ -626,18 +637,79 @@ impl Directory {
         self,
         tx: &mut Transaction<'_, Postgres>,
         scope: Option<ConnectorScope>,
-    ) -> Result<Vec<ListedConnector>, Error> {
-        let sql = format!("SELECT c.scope,c.slug,c.title,c.description,c.status,count(t.tool_name) AS tool_count
-            FROM connectors c {TOOL_COUNT_JOIN} WHERE {VISIBLE} AND c.enabled AND c.status <> 'disabled'
-            AND ($4::text IS NULL OR c.scope = $4) GROUP BY c.organization_id,c.id
-            ORDER BY {SCOPE_ORDER}, c.slug COLLATE \"C\"");
-        Ok(sqlx::query_as(AssertSqlSafe(sql))
+        offset: usize,
+        limit: usize,
+    ) -> Result<McpConnectorPage, Error> {
+        let filter = format!(
+            "{VISIBLE} AND c.enabled AND c.status <> 'disabled' AND ($4::text IS NULL OR c.scope = $4)"
+        );
+        let scope = scope.map(ConnectorScope::as_str);
+        let total: i64 = sqlx::query_scalar(AssertSqlSafe(format!(
+            "SELECT count(*) FROM connectors c WHERE {filter}"
+        )))
+        .bind(self.organization_id)
+        .bind(self.workspace_id)
+        .bind(self.personal)
+        .bind(scope)
+        .fetch_one(&mut **tx)
+        .await?;
+        let total = usize::try_from(total).expect("connector count fits usize");
+        let mut page = McpConnectorPage {
+            items: Vec::new(),
+            total,
+            next_offset: None,
+        };
+        if offset >= total {
+            return Ok(page);
+        }
+        let order = format!(r#"{SCOPE_ORDER}, c.slug COLLATE "C", c.id"#);
+        let sql = format!("WITH selected AS MATERIALIZED (
+            SELECT c.organization_id,c.id,c.scope,c.slug,c.title,c.description,c.status
+            FROM connectors c WHERE {filter} ORDER BY {order} LIMIT $5 OFFSET $6
+        ) SELECT c.scope,c.slug,c.title,c.description,c.status,
+          (SELECT count(*) FROM connector_tools t WHERE (t.organization_id,t.connector_id) = (c.organization_id,c.id)) AS tool_count
+          FROM selected c ORDER BY {order}");
+        let rows: Vec<ListedConnector> = sqlx::query_as(AssertSqlSafe(sql))
             .bind(self.organization_id)
             .bind(self.workspace_id)
             .bind(self.personal)
-            .bind(scope.map(ConnectorScope::as_str))
+            .bind(scope)
+            .bind(i64::try_from(limit).expect("bounded connector limit"))
+            .bind(i64::try_from(offset).expect("offset below connector count"))
             .fetch_all(&mut **tx)
-            .await?)
+            .await?;
+        let mut item_bytes = 0;
+        for row in rows {
+            let item = McpConnectorSummary {
+                scope: scope_from_db(&row.scope),
+                slug: row.slug,
+                title: row.title,
+                description: row.description,
+                status: status_from_db(&row.status),
+                tool_count: row.tool_count,
+            };
+            item_bytes += serde_json::to_vec(&item)
+                .expect("connector summary serializes")
+                .len()
+                + usize::from(!page.items.is_empty());
+            let next = search::next_offset(total, offset, page.items.len() + 1);
+            let envelope = McpConnectorPage {
+                items: Vec::new(),
+                total,
+                next_offset: next,
+            };
+            if item_bytes
+                + serde_json::to_vec(&envelope)
+                    .expect("connector page serializes")
+                    .len()
+                > search::PAGE_BYTES
+            {
+                break;
+            }
+            page.items.push(item);
+            page.next_offset = next;
+        }
+        Ok(page)
     }
 
     pub(crate) async fn browser_tools(

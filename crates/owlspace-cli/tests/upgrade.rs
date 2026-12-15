@@ -244,7 +244,7 @@ async fn manual_upgrade_replaces_executable_and_verifies_real_candidate_with_fix
     let file = format!("owlspace-{version}-{target}.{ext}");
     let hash = hex::encode(Sha256::digest(&archive));
     let manifest = serde_json::to_vec(
-        &json!({"version":version, "archive_name":file, "target":target, "sha256":hash}),
+        &json!({"version":version, "targets":[{"archive_name":file, "target":target, "sha256":hash}]}),
     )
     .unwrap();
     let exchange = [

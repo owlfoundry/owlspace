@@ -387,25 +387,29 @@ const instructionQuota = {
   items: [],
   total_chars: 0,
   max_items: 100,
-  max_item_chars: 8000,
-  max_total_chars: 32000,
+  max_item_chars: 16_000,
+  max_total_chars: 64_000,
 };
 const validInstruction = { title: "Title", body: "Body", enabled: true };
 
 test("instruction limits count Unicode scalars and all saved bodies, even disabled", () => {
   assert.equal(
     instructionIssue(
-      { ...validInstruction, title: "🦉".repeat(120), body: "𠮷".repeat(8000) },
+      {
+        ...validInstruction,
+        title: "🦉".repeat(200),
+        body: "𠮷".repeat(16_000),
+      },
       instructionQuota,
     ),
     undefined,
   );
-  for (const title of ["🌒".repeat(121), "\u0085\u00a0", "\0a"])
+  for (const title of ["🌒".repeat(201), "\u0085\u00a0", "\0a"])
     assert.equal(
       instructionIssue({ ...validInstruction, title }, instructionQuota),
       "title",
     );
-  for (const body of ["🌒".repeat(8001), "\n\t\u3000", "\0a"])
+  for (const body of ["🌒".repeat(16_001), "\n\t\u3000", "\0a"])
     assert.equal(
       instructionIssue({ ...validInstruction, body }, instructionQuota),
       "body",
@@ -448,12 +452,12 @@ test("instruction limits count Unicode scalars and all saved bodies, even disabl
   );
   const fullBody = {
     ...instructionQuota,
-    items: [{ id: "a", body: "🌒".repeat(8000), enabled: false }],
-    total_chars: 32000,
+    items: [{ id: "a", body: "🌒".repeat(16_000), enabled: false }],
+    total_chars: 64_000,
   };
   assert.equal(instructionIssue(validInstruction, fullBody), "total");
   assert.equal(
-    instructionIssue(validInstruction, { ...fullBody, total_chars: 31996 }),
+    instructionIssue(validInstruction, { ...fullBody, total_chars: 63_996 }),
     undefined,
   );
   assert.equal(instructionIssue(validInstruction, fullBody, "a"), undefined);

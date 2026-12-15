@@ -98,8 +98,17 @@ struct List {
 }
 
 #[derive(Deserialize)]
-struct Delete {
+struct ExpectedRevision {
     expected_revision: i64,
+}
+
+impl ExpectedRevision {
+    fn validate(self) -> Result<i64> {
+        if self.expected_revision <= 0 {
+            return Err(Error::Invalid("expected_revision must be positive"));
+        }
+        Ok(self.expected_revision)
+    }
 }
 
 fn directory(target: ContextTarget, account_id: Uuid) -> Directory {
@@ -316,11 +325,11 @@ async fn remove(
     State(auth): State<AuthService>,
     BrowserMutation(session): BrowserMutation,
     Path(target): Path<Target>,
-    Query(input): Query<Delete>,
+    Query(input): Query<ExpectedRevision>,
 ) -> Result<StatusCode> {
     let (mut tx, directory, connector, scope, actor) = writer(&auth, &target, &session).await?;
     directory
-        .remove(&mut tx, connector.id, input.expected_revision)
+        .remove(&mut tx, connector.id, input.validate()?)
         .await?;
     audit(
         &mut tx,
@@ -506,9 +515,13 @@ async fn oauth_disconnect(
     State(auth): State<AuthService>,
     BrowserMutation(session): BrowserMutation,
     Path(target): Path<Target>,
+    input: std::result::Result<Query<ExpectedRevision>, QueryRejection>,
 ) -> Result<Json<ConnectorSummary>> {
+    let Query(input) = input.map_err(|_| Error::Invalid("expected_revision must be positive"))?;
+    let expected_revision = input.validate()?;
     let (mut tx, directory, connector, scope, actor) = writer(&auth, &target, &session).await?;
     let configuration = directory.configuration(&mut tx, connector.id).await?;
+    configuration.require_revision(expected_revision)?;
     let composio = configuration.driver_kind == ConnectorDriverKind::Composio;
     if composio {
         auth.connectors
@@ -689,7 +702,7 @@ async fn delete_composio_config(
     State(auth): State<AuthService>,
     BrowserMutation(session): BrowserMutation,
     Path(location): Path<ContextTarget>,
-    Query(input): Query<Delete>,
+    Query(input): Query<ExpectedRevision>,
 ) -> Result<StatusCode> {
     let mut tx = composio_admin(&auth, location.org, &session).await?;
     auth.connectors

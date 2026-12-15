@@ -222,6 +222,23 @@ pub struct ConnectorList {
     pub connectors: Vec<ConnectorSummary>,
 }
 
+#[derive(Debug, Deserialize, Serialize)]
+pub struct McpConnectorPage {
+    pub items: Vec<McpConnectorSummary>,
+    pub total: usize,
+    pub next_offset: Option<usize>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+pub struct McpConnectorSummary {
+    pub scope: ConnectorScope,
+    pub slug: String,
+    pub title: String,
+    pub description: String,
+    pub status: ConnectorStatus,
+    pub tool_count: i64,
+}
+
 #[derive(Debug, Deserialize, Serialize, ToSchema)]
 pub struct ConnectorDetail {
     pub connector: ConnectorSummary,

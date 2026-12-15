@@ -1,6 +1,19 @@
+import { queryOptions } from "@tanstack/react-query";
 import { ValidationError } from "../i18n/validation-error.ts";
 import { api, ensureOk, required, type Schema } from "./session";
-import { workspaceApi, type Scope } from "./workspace";
+import { workspaceApi, workspaceKey, type Scope } from "./workspace";
+
+export const attachmentUsageOptions = (scope: Scope) =>
+  queryOptions({
+    queryKey: workspaceKey(scope, "files", "usage"),
+    queryFn: async ({ signal }) =>
+      required(
+        await api.GET(`${workspaceApi}/usage`, {
+          params: { path: scope },
+          signal,
+        }),
+      ),
+  });
 
 export async function checksum(file: File) {
   const bytes = await crypto.subtle.digest("SHA-256", await file.arrayBuffer());
@@ -13,7 +26,9 @@ export async function uploadAttachmentBytes(
   file: File,
   upload: Schema<"SpaceFileUploadTarget">,
   local: () => Promise<Response>,
+  signal?: AbortSignal,
 ) {
+  signal?.throwIfAborted();
   if (upload.kind === "local") {
     ensureOk(await local());
     return;
@@ -25,6 +40,7 @@ export async function uploadAttachmentBytes(
     await fetch(url, {
       method: "PUT",
       body: file,
+      ...(signal && { signal }),
       credentials: "omit",
       redirect: "error",
       headers: { "x-amz-checksum-sha256": upload.checksum_sha256 },

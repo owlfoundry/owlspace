@@ -1,4 +1,4 @@
-use owlspace_types::{files::SpaceFileVersion, kanban as dto};
+use owlspace_types::{discussion::DetailQuery, files::SpaceFileVersion, kanban as dto};
 use reqwest::StatusCode;
 use serde::{Serialize, Serializer};
 use uuid::Uuid;
@@ -378,11 +378,20 @@ impl<C> WorkspaceClient<C> {
         query(&[("expected_revision", expected_revision)])
     );
     endpoint!(
-        list_card_comments(card: &str) -> Vec<dto::Comment>,
+        list_card_comments(card: &str, page: &dto::CommentListQuery) -> dto::CommentPage,
         Kanban,
         json,
         GET,
-        format!("/cards/{}/comments", card_segment(card)?)
+        format!("/cards/{}/comments", card_segment(card)?),
+        query(page)
+    );
+    endpoint!(
+        get_card_comment(card: &str, comment: Uuid, query: &DetailQuery) -> dto::Comment,
+        Kanban,
+        json,
+        GET,
+        format!("/cards/{}/comments/{comment}", card_segment(card)?),
+        query(query)
     );
     endpoint!(
         create_card_comment(

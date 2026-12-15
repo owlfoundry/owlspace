@@ -282,9 +282,7 @@ pub(crate) fn input_dto(
                 context: c.context,
             }))
         }
-        dispatch::DeliveryInput::Channel(c) => {
-            dto::DeliveryInput::Channel(Box::new(channel_input_dto(*c)?))
-        }
+        dispatch::DeliveryInput::Channel(c) => dto::DeliveryInput::Channel(c),
     })
 }
 
@@ -295,43 +293,26 @@ fn decode<T: DeserializeOwned>(value: serde_json::Value) -> Result<T, DeliveryEr
     })
 }
 
-fn channel_input_dto(
-    c: dispatch::ChannelInput,
-) -> Result<dto::DeliveryChannelInput, DeliveryError> {
-    Ok(dto::DeliveryChannelInput {
-        channel_id: c.channel_id,
-        thread_epoch: c.thread_epoch,
-        from_seq: c.from_seq,
-        to_seq: c.to_seq,
-        triggering_message: c.triggering_message.map(channel_message_dto).transpose()?,
-        messages: c
-            .messages
-            .into_iter()
-            .map(channel_message_dto)
-            .collect::<Result<_, _>>()?,
-        omitted_after_seq: c.omitted_after_seq,
-        context: c.context,
-    })
-}
-
 pub(crate) fn channel_message_dto(
     row: dispatch::ChannelMessage,
-) -> Result<dto::DeliveryChannelMessage, DeliveryError> {
-    Ok(dto::DeliveryChannelMessage {
-        message: message_dto(row.message)?,
-        attachments: row
-            .attachments
-            .into_iter()
-            .filter(|file| file.available)
-            .map(|file| dto::DeliveryChatFile {
-                id: file.id,
-                filename: file.filename,
-                size_bytes: file.size_bytes,
-                content_type: file.content_type,
-                created_at: file.created_at,
-            })
-            .collect(),
-    })
+) -> Result<dto::DeliveryChannelEntry, DeliveryError> {
+    Ok(dto::DeliveryChannelEntry::Full(Box::new(
+        dto::DeliveryChannelMessage {
+            message: message_dto(row.message)?,
+            attachments: row
+                .attachments
+                .into_iter()
+                .filter(|file| file.available)
+                .map(|file| dto::DeliveryChatFile {
+                    id: file.id,
+                    filename: file.filename,
+                    size_bytes: file.size_bytes,
+                    content_type: file.content_type,
+                    created_at: file.created_at,
+                })
+                .collect(),
+        },
+    )))
 }
 
 impl IntoResponse for DeliveryError {

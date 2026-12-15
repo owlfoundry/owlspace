@@ -1243,12 +1243,19 @@ async fn card_commands(cli: &Cli, f: &Fixture, pat: &WorkspaceClient<ScopedPat>)
         )
         .await;
     }
-    let comments = pat.list_card_comments(&card.to_string()).await.unwrap();
+    let comments = pat
+        .list_card_comments(
+            &card.to_string(),
+            &owlspace_types::kanban::CommentListQuery::default(),
+        )
+        .await
+        .unwrap()
+        .items;
     assert_eq!(comments.len(), 2);
     assert!(
         comments
             .iter()
-            .any(|comment| comment.body.starts_with("Next:"))
+            .any(|comment| comment.projection.body.starts_with("Next:"))
     );
     assert_ne!(
         cli.scoped(&["card", "activity", &number], None, 0).await["data"],
@@ -1334,6 +1341,24 @@ async fn channel_commands(cli: &Cli, pat: &WorkspaceClient<ScopedPat>, board: Uu
         .scoped(&["channel", "history", "--channel", id], None, 0)
         .await;
     assert_eq!(history["data"]["messages"][0]["body"], "Edited message");
+    let revision = history["data"]["messages"][0]["revision"].to_string();
+    let detail = cli
+        .scoped(
+            &[
+                "channel",
+                "message",
+                "--channel",
+                id,
+                message,
+                "--expected-revision",
+                &revision,
+            ],
+            None,
+            0,
+        )
+        .await;
+    assert_eq!(detail["data"]["body"], "Edited message");
+    assert!(detail["data"].get("body_truncated").is_none());
     let board = pat.get_board(board).await.unwrap();
     let column = pat
         .list_columns(board.id)

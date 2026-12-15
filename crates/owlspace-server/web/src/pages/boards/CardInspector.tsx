@@ -1,3 +1,4 @@
+import { useCardCommentUploads } from "./useCardCommentUploads";
 import { LabelTag, PriorityBadge } from "../../components/ui/Signals";
 import { LabelManager } from "../../components/LabelManager";
 import { codeLabel, priorityLabels } from "../../i18n/labels";
@@ -915,6 +916,13 @@ export function CardInspector(model: Model) {
   const { scope, card, writable, account, refresh, cardLink, people, back } =
     model;
   const comments = useCardComments(scope, card.id);
+  const canPostComment = writable && !accessLost(comments.error);
+  const uploads = useCardCommentUploads(
+    scope,
+    card.id,
+    account,
+    canPostComment,
+  );
   const action = useAction();
   const title = useRef<HTMLElement>(null);
   const where = useLocation();
@@ -1042,9 +1050,12 @@ export function CardInspector(model: Model) {
             <CardAttachments
               scope={scope}
               card={card}
-              comments={readable(comments) ?? []}
+              comments={
+                readable(comments)?.pages.flatMap((page) => page.items) ?? []
+              }
               account={account}
-              writable={writable}
+              uploads={uploads}
+              writable={canPostComment}
               refresh={refresh}
             >
               <div className="inspector-top">
@@ -1134,11 +1145,13 @@ export function CardInspector(model: Model) {
               comments={comments}
             />
           </div>
-          {writable && !accessLost(comments.error) && (
+          {canPostComment && (
             <div className="inspector-comment-anchor">
               <CommentComposer
                 path={path}
                 card={card}
+                account={account}
+                uploads={uploads}
                 people={people}
                 refresh={refresh}
               />

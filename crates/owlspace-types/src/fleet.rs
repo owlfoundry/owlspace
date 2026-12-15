@@ -8,6 +8,9 @@ use uuid::Uuid;
 /// Maximum number of Unicode characters in an instruction layer.
 pub const MAX_INSTRUCTION_CHARS: usize = 32_000;
 
+/// Maximum UTF-8 byte length of a Machine project path.
+pub const MAX_PROJECT_PATH_BYTES: usize = 2048;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum MachineKind {
@@ -252,6 +255,7 @@ pub struct ReportAgentRuntimeState {
 pub struct ProjectDirectory {
     #[schema(min_length = 1, max_length = 128)]
     pub name: String,
+    /// An exact OS-local path of at most 2,048 UTF-8 bytes.
     #[schema(min_length = 1, max_length = 2048)]
     pub path: String,
 }
@@ -303,7 +307,7 @@ pub struct DefaultProjectSelection {
 #[derive(Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ProjectMapping {
-    /// A reported path on this Machine. Null removes an explicit mapping.
+    /// A reported path of at most 2,048 UTF-8 bytes. Null removes the mapping.
     #[schema(max_length = 2048)]
     pub path: Option<String>,
 }

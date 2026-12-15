@@ -44,11 +44,13 @@ Follow-up work after `done` normally uses a new linked Card. Reopening `done` or
 
 ## Card organization
 
+Card titles contain 1–512 Unicode scalar values after trimming whitespace.
+
 Priority is `none` (default), `low`, `medium`, `high`, or `urgent`. A Card may reference one parent (`parent_card_id`) across Boards within its Workspace. Attaching a parent requires a live Card. Under the Workspace lock, reject self-parenting and cycles by traversing the full ancestor chain, including archived ancestors. Archiving a parent preserves its children, their links, and their revisions. Hierarchy is organizational; only the dependency graph gates downstream work.
 
 `sub_cards_total` counts non-archived direct children across Boards, independent of query filters. `sub_cards_done` counts the subset in `done` or `cancelled`. Creating, reparenting, moving, or archiving a child can change these projections without writing the parent.
 
-A Card can reference one Workspace Milestone and any set of Workspace Labels. Milestones carry a name, description, optional target date, and status (`planned`, `active`, `completed`, or `cancelled`). Entering `completed` records completion time; remaining completed preserves it, and leaving clears it. Archival is independent of status. Labels carry a name, description, and six-digit hex color. Label names are case-insensitively unique per Workspace, including archived Labels.
+A Card can reference one Workspace Milestone and any set of Workspace Labels. Milestones carry a name, description, optional target date, and status (`planned`, `active`, `completed`, or `cancelled`). Entering `completed` records completion time; remaining completed preserves it, and leaving clears it. Archival is independent of status. Labels carry a name, a description of up to 2,000 Unicode characters, and a six-digit hex color. Label names are case-insensitively unique per Workspace, including archived Labels.
 
 Archiving a Milestone or Label preserves existing Card attachments and prevents new ones. Card writes can keep or explicitly remove archived attachments. Priority, parent, Milestone, and Label edits alone neither rotate work eligibility nor wake an Agent. An effective metadata edit advances the Card revision and records one activity entry and replay event; a no-op changes neither.
 
@@ -116,6 +118,8 @@ Each Card receives an immutable, monotonically allocated `card_number` in its Wo
 
 On a Channel message or Card comment create or edit, Core scans the parsed Markdown for `#<digits>` and same-origin [canonical Card URLs](10-pwa-ui-operations-and-tech-stack.md#canonical-paths). Skip fenced code and inline code. Resolve each reference within the owner's Workspace and under the author's current Card read authority. Unresolved or inaccessible body references remain plain content. Merge the matches with explicit Card references into structured links. Record provenance as `body_ref`, `explicit`, or `created_from_message`; the last source records a Card created directly from a Channel message, including a DM.
 
-Edits recompute body-derived links, with explicit links changed only when explicitly supplied. The link recorded by Card creation survives later edits. Both directions resolve under the caller's current access to the Card and to the originating message or comment. Soft-deleted comments no longer contribute visible links. See [storage](08-storage-and-migrations.md#channel-storage) and [API projections](09-http-ws-cli-and-mcp-contracts.md#channels-messages-and-card-links).
+Edits recompute body-derived links, with explicit links changed only when explicitly supplied. The link recorded by Card creation survives later edits. A message or comment can link up to 768 distinct target Cards across all sources; several sources for the same Card count once. Core rejects writes that would exceed the bound, including creation of a Card from a full message.
+
+Both directions resolve under the caller's current access to the Card and to the originating message or comment. Soft-deleted comments no longer contribute visible links. See [storage](08-storage-and-migrations.md#channel-storage) and [API projections](09-http-ws-cli-and-mcp-contracts.md#channels-messages-and-card-links).
 
 Next: [event bus, wakeup, and Loop Guard](05-event-bus-wakeup-and-loop-guard.md).

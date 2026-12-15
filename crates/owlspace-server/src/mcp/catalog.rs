@@ -639,12 +639,6 @@ impl Server {
                 .into_iter()
                 .next()
                 .ok_or_else(unknown_skill)?
-        } else if request.scope == SkillScope::Personal {
-            // A legacy Personal URI used a Workspace ID as its locator.
-            caller
-                .read_workspace(&self.auth, tx, request.location)
-                .await
-                .map_err(read::failure)?
         } else {
             return Err(unknown_skill());
         };

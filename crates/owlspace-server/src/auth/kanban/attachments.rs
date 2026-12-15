@@ -259,6 +259,7 @@ pub(super) struct AttachmentQuery {
 
 pub(super) async fn workspace_list(
     ctx: Context,
+    files: Option<Extension<SpaceFiles>>,
     ApiQuery(query): ApiQuery<AttachmentQuery>,
 ) -> Result<Json<dto::AttachmentPage>> {
     let super::Credential::Browser(session) = &ctx.credential else {
@@ -313,7 +314,13 @@ pub(super) async fn workspace_list(
     } else {
         None
     };
-    let items = rows.into_iter().map(Metadata::dto).collect::<Result<_>>()?;
+    let items = if files.is_some() {
+        attachment_dtos(&ctx, &mut tx, rows).await?
+    } else {
+        rows.into_iter()
+            .map(|row| row.dto(false))
+            .collect::<Result<_>>()?
+    };
     tx.commit().await?;
     Ok(Json(dto::AttachmentPage { items, next_cursor }))
 }
@@ -326,6 +333,10 @@ async fn list(ctx: Context) -> Result<Response> {
         .bind(ctx.scope.organization_id).bind(ctx.scope.workspace_id).bind(card).bind(comment)
         .fetch_optional(&mut *tx).await?.ok_or(KanbanError::NotFound)?;
     let cutoff = cutoff(&ctx.auth, &mut tx, ctx.scope).await?;
+    let owner_can_delete = Kanban::new(&ctx.auth)
+        .deletable_comments(&mut tx, ctx.scope, ctx.caller(), &[comment])
+        .await?
+        .contains(&comment);
     let files = kanban::attachment_rows(&mut tx, ctx.scope, card, comment, cutoff)
         .await?
         .into_iter()
@@ -337,6 +348,7 @@ async fn list(ctx: Context) -> Result<Response> {
                 content_type: file.content_type,
                 created_at: timestamp(file.created_at)?,
                 available: file.available,
+                can_delete: file.available && owner_can_delete,
                 owner: dto::AttachmentOwner::CardComment {
                     card_id: card,
                     comment_id: comment,
@@ -352,7 +364,8 @@ async fn details(ctx: Context) -> Result<Response> {
     let id = required_id(ctx.path.id)?;
     let (mut tx, cursor) = ctx.read(WorkspaceAction::FileRead).await?;
     let meta = readable_metadata(&ctx, &mut tx, id).await?;
-    snapshot(tx, cursor, meta.dto()?).await
+    let mut rows = attachment_dtos(&ctx, &mut tx, vec![meta]).await?;
+    snapshot(tx, cursor, rows.pop().ok_or(AuthError::Internal)?).await
 }
 
 async fn remove(ctx: Context, Query(body): Query<dto::ExpectedRevision>) -> Result<StatusCode> {
@@ -556,12 +569,44 @@ async fn cutoff(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     scope: WorkspaceScope,
 ) -> Result<Option<OffsetDateTime>> {
-    let retention = auth
-        .authority()
-        .file_limits(tx, scope.organization_id)
-        .await?
-        .chat_retention;
-    Ok(retention.map(|ttl| OffsetDateTime::now_utc() - ttl))
+    Ok(kanban::attachments::retention_cutoff(auth, tx, scope).await?)
+}
+
+async fn attachment_dtos(
+    ctx: &Context,
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    rows: Vec<Metadata>,
+) -> Result<Vec<dto::Attachment>> {
+    let comments: Vec<_> = rows
+        .iter()
+        .filter(|row| row.available)
+        .filter_map(|row| row.comment_id)
+        .collect();
+    let messages: Vec<_> = rows
+        .iter()
+        .filter(|row| row.available)
+        .filter_map(|row| row.message_id)
+        .collect();
+    let comment_ids = Kanban::new(&ctx.auth)
+        .deletable_comments(tx, ctx.scope, ctx.caller(), &comments)
+        .await?;
+    let message_ids = Channels::new(&ctx.auth)
+        .deletable_messages(
+            tx,
+            ctx.scope,
+            channel_http::caller(&ctx.credential),
+            &messages,
+        )
+        .await
+        .map_err(channel_error)?;
+    rows.into_iter()
+        .map(|row| {
+            let can_delete = row.available
+                && (row.comment_id.is_some_and(|id| comment_ids.contains(&id))
+                    || row.message_id.is_some_and(|id| message_ids.contains(&id)));
+            row.dto(can_delete)
+        })
+        .collect()
 }
 
 #[derive(sqlx::FromRow)]
@@ -605,7 +650,7 @@ impl Metadata {
         }
     }
 
-    fn dto(self) -> Result<dto::Attachment> {
+    fn dto(self, can_delete: bool) -> Result<dto::Attachment> {
         let owner = self.owner()?;
         Ok(dto::Attachment {
             id: self.id,
@@ -614,6 +659,7 @@ impl Metadata {
             content_type: self.content_type,
             created_at: timestamp(self.created_at)?,
             available: self.available,
+            can_delete,
             owner,
         })
     }
@@ -707,6 +753,7 @@ fn channel_error(error: ChannelError) -> KanbanError {
         ChannelError::Invalid(message) => KanbanError::Invalid(message),
         ChannelError::NotFound => KanbanError::NotFound,
         ChannelError::Revision { current } => KanbanError::Revision { current },
+        ChannelError::DetailRevision { current } => KanbanError::DetailRevision { current },
         ChannelError::ThreadEpoch { current } => {
             crate::files::FileError::ChatThreadEpoch { current }.into()
         }

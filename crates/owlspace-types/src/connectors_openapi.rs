@@ -125,9 +125,11 @@ fn connector_oauth_callback() {}
 fn connector_oauth_start() {}
 
 #[utoipa::path(post, path = "/api/browser/organizations/{org}/workspaces/{workspace}/connectors/{connector}/oauth/disconnect",
-    params(("org" = Uuid, Path), ("workspace" = Uuid, Path), ("connector" = Uuid, Path)),
+    params(("org" = Uuid, Path), ("workspace" = Uuid, Path), ("connector" = Uuid, Path),
+        ("expected_revision" = i64, Query, minimum = 1, description = "Current configuration revision")),
     security(("browser_session" = [], "origin" = [], "csrf" = [])),
     responses((status = 200, description = "Disconnected connector", body = ConnectorSummary),
+        (status = 400, description = "Missing or non-positive expected revision", body = AuthFailure),
         (status = 409, description = "Revision conflict", body = AuthFailure),
         (status = "default", body = AuthFailure)))]
 #[allow(dead_code)]
@@ -144,9 +146,11 @@ fn connector_oauth_disconnect() {}
 fn connector_oauth_start_at_organization() {}
 
 #[utoipa::path(post, path = "/api/browser/organizations/{org}/connectors/{connector}/oauth/disconnect",
-    params(("org" = Uuid, Path), ("connector" = Uuid, Path)),
+    params(("org" = Uuid, Path), ("connector" = Uuid, Path),
+        ("expected_revision" = i64, Query, minimum = 1, description = "Current configuration revision")),
     security(("browser_session" = [], "origin" = [], "csrf" = [])),
     responses((status = 200, description = "Disconnected connector", body = ConnectorSummary),
+        (status = 400, description = "Missing or non-positive expected revision", body = AuthFailure),
         (status = 409, description = "Revision conflict", body = AuthFailure),
         (status = "default", body = AuthFailure)))]
 #[allow(dead_code)]

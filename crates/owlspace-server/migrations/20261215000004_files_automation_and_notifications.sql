@@ -1,4 +1,4 @@
--- OwlSpace Core: files automation and notifications (PostgreSQL 17).
+-- OwlSpace Core: replay, files, automation, deliveries, and notifications (PostgreSQL 17).
 
 CREATE TABLE workspace_event_heads (
     organization_id uuid NOT NULL,
@@ -81,6 +81,10 @@ CREATE TABLE space_file_versions (
     FOREIGN KEY (organization_id, workspace_id, created_by_principal_id) REFERENCES principals,
     CHECK (created_by_account_id IS NOT NULL OR created_by_principal_id IS NOT NULL)
 );
+
+ALTER TABLE space_paths ADD CONSTRAINT space_paths_current_version_fk
+    FOREIGN KEY (organization_id, workspace_id, path_id, current_version_id)
+    REFERENCES space_file_versions (organization_id, workspace_id, path_id, version_id);
 
 CREATE TABLE card_artifacts (
     organization_id uuid NOT NULL,
@@ -471,9 +475,10 @@ CREATE TABLE deliveries (
     CONSTRAINT deliveries_replay_range_check CHECK (replay_from_seq IS NULL OR (
         channel_id IS NOT NULL AND retry_of_delivery_id IS NOT NULL AND replay_from_seq >= 0 AND replay_from_seq <= replay_to_seq
     )),
-    CONSTRAINT deliveries_failure_channel_seq_check CHECK (failure_channel_seq IS NULL OR (
-        channel_id IS NOT NULL AND state = 'failed' AND failure_channel_seq >= 0
-    )),
+    CONSTRAINT deliveries_failure_channel_seq_check CHECK (
+        (failure_channel_seq IS NOT NULL) = (channel_id IS NOT NULL AND state = 'failed')
+        AND (failure_channel_seq IS NULL OR failure_channel_seq >= 0)
+    ),
     FOREIGN KEY (organization_id, workspace_id, schedule_run_id) REFERENCES schedule_runs,
     FOREIGN KEY (organization_id, workspace_id, trigger_run_id) REFERENCES trigger_runs,
     CONSTRAINT deliveries_automation_input_check CHECK ((purpose = 'automation') = (input_kind = 'automation')),
@@ -701,11 +706,6 @@ CREATE INDEX notification_deliveries_live_event_idx
     ON notification_deliveries (organization_id, workspace_id, live_event_id) WHERE live_event_id IS NOT NULL;
 CREATE INDEX notification_deliveries_subscription_idx
     ON notification_deliveries (account_id, subscription_id) WHERE subscription_id IS NOT NULL;
-
--- Complete foreign-key cycles after creating both tables.
-ALTER TABLE space_paths ADD CONSTRAINT space_paths_current_version_fk
-    FOREIGN KEY (organization_id, workspace_id, path_id, current_version_id)
-    REFERENCES space_file_versions (organization_id, workspace_id, path_id, version_id);
 
 CREATE TABLE file_maintenance_cursor (
     singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),

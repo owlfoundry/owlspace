@@ -680,7 +680,9 @@ fn file_error(error: ChannelError) -> FileError {
         ChannelError::Credential(error) => error.into(),
         ChannelError::File(error) => error,
         ChannelError::Database(error) => error.into(),
-        ChannelError::Revision { current } => FileError::Revision { current },
+        ChannelError::Revision { current } | ChannelError::DetailRevision { current } => {
+            FileError::Revision { current }
+        }
         ChannelError::ThreadEpoch { current } => FileError::ChatThreadEpoch { current },
         ChannelError::NotFound => FileError::NotFound,
         ChannelError::Invalid(message) => FileError::Invalid(message),

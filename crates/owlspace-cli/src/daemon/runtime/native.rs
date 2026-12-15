@@ -259,10 +259,21 @@ impl TurnInput {
             );
         }
         format!(
-            "Handle this OwlSpace delivery. Use the scoped OwlSpace CLI for updates and never wait for interactive input. To read the full content of a compact Channel message reference, run this command. To read omitted messages, add --cursor with omitted_after_seq: {}\n{}\n\n{}",
+            "Handle this OwlSpace delivery. Use the scoped OwlSpace CLI for updates and never wait for interactive input. To reload delivery input or read omitted pages, run {} and add --cursor with omitted_after_seq for continuation.\n{}\n{}\n\n{}",
             self.input_locator(),
+            self.channel_read_hint(),
             self.context_access(),
             serde_json::to_string(self).expect("serializable turn input")
+        )
+    }
+
+    pub(super) fn channel_read_hint(&self) -> String {
+        if self.input["kind"] != "channel" {
+            return String::new();
+        }
+        let tool = self.tool.join(" ");
+        format!(
+            "Read the full body of a message reference or an off-page trigger with `{tool} --non-interactive --json --channel <channel_id> channel message <message-id> --expected-revision <revision>`. Use the reference's ID and revision."
         )
     }
 

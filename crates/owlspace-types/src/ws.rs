@@ -149,9 +149,10 @@ pub enum GatewayPushRequest {
     Browser {
         workspace_id: String,
         member_ids: Vec<String>,
-        /// Restrict delivery to the exact authorized carrier epochs. Required for Inbox hints.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        epochs: Option<Vec<i64>>,
+        /// Exact authorized carrier epochs for this Browser hint.
+        #[schema(min_items = 1)]
+        #[serde(deserialize_with = "nonempty_epochs")]
+        epochs: Vec<i64>,
         hint: BrowserWsHint,
     },
     Machine {
@@ -160,6 +161,14 @@ pub enum GatewayPushRequest {
         epoch: i64,
         frame: GatewayMachineFrame,
     },
+}
+
+fn nonempty_epochs<'de, D: serde::Deserializer<'de>>(decoder: D) -> Result<Vec<i64>, D::Error> {
+    let epochs = Vec::deserialize(decoder)?;
+    if epochs.is_empty() {
+        return Err(serde::de::Error::custom("epochs must be nonempty"));
+    }
+    Ok(epochs)
 }
 
 /// Number of matching sockets that accepted the frame or kick.

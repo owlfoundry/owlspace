@@ -9,6 +9,7 @@ pub mod cloud_agents;
 pub mod config;
 mod connectors;
 mod context_observations;
+mod discussion;
 pub mod dispatch;
 pub mod events;
 pub mod files;

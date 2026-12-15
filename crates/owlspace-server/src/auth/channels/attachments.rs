@@ -147,6 +147,11 @@ async fn list(ctx: Context) -> Result<Response> {
         .service()
         .snapshot_attachments(&mut tx, ctx.scope, ctx.caller(), channel_id, message_id)
         .await?;
+    let owner_can_delete = ctx
+        .service()
+        .deletable_messages(&mut tx, ctx.scope, ctx.caller(), &[message_id])
+        .await?
+        .contains(&message_id);
     let attachments = rows
         .into_iter()
         .map(|row| {
@@ -157,6 +162,7 @@ async fn list(ctx: Context) -> Result<Response> {
                 content_type: row.content_type,
                 created_at: feed::timestamp(row.created_at)?,
                 available: row.available,
+                can_delete: row.available && owner_can_delete,
                 owner: AttachmentOwner::ChannelMessage {
                     channel_id,
                     message_id,

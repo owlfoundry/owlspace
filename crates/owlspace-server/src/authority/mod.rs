@@ -333,6 +333,36 @@ pub struct Authority {
     created: Option<Arc<dyn OrganizationCreated>>,
 }
 
+/// Organization fences acquired after account locks and before Workspace locks.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OrganizationWrite {
+    Active,
+    /// Fence changes to policy while allowing cleanup in suspended Organizations.
+    Policy,
+    Unfenced,
+}
+
+impl From<bool> for OrganizationWrite {
+    fn from(active: bool) -> Self {
+        if active { Self::Active } else { Self::Unfenced }
+    }
+}
+
+impl OrganizationWrite {
+    pub(crate) async fn lock(
+        self,
+        authority: &Authority,
+        db: &mut PgConnection,
+        org: Uuid,
+    ) -> Result<()> {
+        match self {
+            Self::Active => authority.ensure_org_active(db, org).await,
+            Self::Policy => authority.lock_org_shared(db, org).await,
+            Self::Unfenced => Ok(()),
+        }
+    }
+}
+
 impl Authority {
     /// Build the Core authority with permissive OSS limits.
     #[must_use]

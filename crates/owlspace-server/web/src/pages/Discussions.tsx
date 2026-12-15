@@ -15,13 +15,8 @@ import {
   openDm,
   refreshDiscussions,
 } from "../api/discussions";
-import { api, queryClient, required, type Schema } from "../api/session";
-import {
-  accessLost,
-  readable,
-  workspaceKey,
-  type Scope,
-} from "../api/workspace";
+import { api, required, type Schema } from "../api/session";
+import { accessLost, readable, type Scope } from "../api/workspace";
 import {
   Button,
   Dialog,
@@ -278,16 +273,8 @@ function Selected({
   const channel =
     fresh || (authorized.current && !lost) ? detail.data : undefined;
   useEffect(() => {
-    if (lost) {
-      authorized.current = false;
-      queryClient.removeQueries({
-        queryKey: workspaceKey(scope, "channels", id),
-        predicate: (query) => query.queryKey.length > 5,
-      });
-    } else if (fresh) {
-      authorized.current = true;
-    }
-  }, [fresh, lost, id, scope.org, scope.workspace]);
+    if (lost || fresh) authorized.current = !lost;
+  }, [fresh, lost]);
   if (lost || (channel && isDm(channel.kind) !== direct))
     return (
       <EmptyState

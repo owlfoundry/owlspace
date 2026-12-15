@@ -250,6 +250,9 @@ impl Operation<'_, '_> {
                 crate::channels::LinkSource::CreatedFromMessage,
             )
             .await?;
+            if !crate::channels::links::within_limit(self.tx, self.scope, channel, message).await? {
+                return Err(KanbanError::Invalid("too many linked Cards"));
+            }
         }
         self.bump_column(column.board_id, column.id).await?;
         let card = self.card(id).await?;
@@ -687,8 +690,12 @@ pub(crate) async fn auto_archive_card(
 }
 
 fn check_title(title: &str) -> Result<()> {
-    if title.trim().is_empty() {
+    let title = title.trim();
+    if title.is_empty() {
         return Err(KanbanError::Invalid("Card title is empty"));
+    }
+    if title.chars().count() > 512 {
+        return Err(KanbanError::Invalid("Card title exceeds 512 characters"));
     }
     Ok(())
 }

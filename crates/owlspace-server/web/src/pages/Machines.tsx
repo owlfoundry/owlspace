@@ -922,34 +922,33 @@ export function MachinesPage(props: FleetProps) {
           </>
         ))
       )}
-      {canAdd &&
-        (adding || setup === "1" || setup === "cloud" || setup === "local") && (
-          <AddMachine
-            {...props}
-            initial={
-              authority.organizationWrite &&
-              (setup === "cloud" ||
-                (setup !== "local" && view === "org" && filter === "cloud"))
-                ? "cloud"
-                : "local"
-            }
-            close={close}
-            refresh={refresh}
-            machines={all.filter(
-              (row) =>
-                row.kind === "local" &&
-                row.own &&
-                row.registration?.credential_active,
-            )}
-            {...(authority.workspaceWrite && {
-              addAgent: navigateToAgent,
-              reviewAttachment: (id: string) => {
-                setAdding(false);
-                navigate(path("machines", { machine: id }));
-              },
-            })}
-          />
-        )}
+      {canAdd && (adding || setup === "cloud" || setup === "local") && (
+        <AddMachine
+          {...props}
+          initial={
+            authority.organizationWrite &&
+            (setup === "cloud" ||
+              (setup !== "local" && view === "org" && filter === "cloud"))
+              ? "cloud"
+              : "local"
+          }
+          close={close}
+          refresh={refresh}
+          machines={all.filter(
+            (row) =>
+              row.kind === "local" &&
+              row.own &&
+              row.registration?.credential_active,
+          )}
+          {...(authority.workspaceWrite && {
+            addAgent: navigateToAgent,
+            reviewAttachment: (id: string) => {
+              setAdding(false);
+              navigate(path("machines", { machine: id }));
+            },
+          })}
+        />
+      )}
     </div>
   );
 }

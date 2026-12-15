@@ -10,6 +10,7 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::{
+    auth::AuthError,
     authority::{AuthorityError, WorkspaceAction, WorkspaceScope},
     files::{
         FileActor, FileCaller, FileError, FileFuture, SpaceFiles, Upload, UploadIntent,
@@ -95,8 +96,6 @@ pub struct Comment {
 pub struct CommentLink {
     pub comment_id: Uuid,
     pub from_card_id: Uuid,
-    pub from_card_number: i64,
-    pub from_card_title: String,
     pub target_card_id: Uuid,
     pub target_card_number: i64,
     pub target_card_title: String,
@@ -181,6 +180,32 @@ impl Kanban<'_> {
         Ok(committed)
     }
 
+    pub(crate) async fn deletable_comments(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        scope: WorkspaceScope,
+        caller: Caller<'_>,
+        ids: &[Uuid],
+    ) -> Result<BTreeSet<Uuid>> {
+        if ids.is_empty() || !self.can_read(tx, scope, caller).await? {
+            return Ok(BTreeSet::new());
+        }
+        let actor = match self
+            .resolve_actor(tx, scope, caller, WorkspaceAction::Write)
+            .await
+        {
+            Ok(actor) => actor,
+            Err(
+                KanbanError::Authority(AuthorityError::Denied)
+                | KanbanError::Credential(AuthError::Authority(AuthorityError::Denied)),
+            ) => return Ok(BTreeSet::new()),
+            Err(error) => return Err(error),
+        };
+        self.operation(tx, scope, actor)
+            .comment_editor_ids(ids)
+            .await
+    }
+
     pub async fn list_comments(
         &self,
         scope: WorkspaceScope,
@@ -192,7 +217,15 @@ impl Kanban<'_> {
             .resolve_actor(&mut tx, scope, caller, WorkspaceAction::Read)
             .await?;
         self.operation(&mut tx, scope, actor).card(card).await?;
-        comment_rows(&mut tx, scope, card).await
+        Ok(comment_rows(&mut tx, scope, card, None, None)
+            .await?
+            .into_iter()
+            .map(|projected| {
+                let mut row = projected.row;
+                row.body = owlspace_types::discussion::BodyProjection::from(projected.body).body;
+                row
+            })
+            .collect())
     }
 
     pub async fn list_comment_attachments(
@@ -271,30 +304,46 @@ impl Kanban<'_> {
             .workspace_replay_ttl(&mut tx, scope)
             .await?;
         let actor = self
-            .authorize_write(
+            .authorize_locked(
                 &mut tx,
                 scope,
                 caller,
+                WorkspaceAction::Write,
                 Some(&super::DispatchAccounts::direct(
                     CardReference::Id(card_id),
                     [],
                 )),
-                false,
+                if attachment.is_some() {
+                    crate::authority::OrganizationWrite::Policy
+                } else {
+                    crate::authority::OrganizationWrite::Unfenced
+                },
             )
             .await?;
+        let cutoff = if attachment.is_some() {
+            self.resolve_actor(&mut tx, scope, caller, WorkspaceAction::Read)
+                .await?;
+            attachments::retention_cutoff(self.auth, &mut tx, scope).await?
+        } else {
+            None
+        };
         let mut op = self
             .operation(&mut tx, scope, actor)
             .with_replay_ttl(replay_ttl);
         let card = op.card(card_id).await?;
         let row = op.editable_comment(card_id, comment.id).await?;
         if row.deleted_at.is_some() {
-            return Ok(());
+            return if attachment.is_some() {
+                Err(KanbanError::NotFound)
+            } else {
+                Ok(())
+            };
         }
         let attachments = attachments::AttachmentOwner::Comment(comment.id)
-            .live_ids(op.tx, scope, attachment)
+            .live_ids(op.tx, scope, attachment, cutoff)
             .await?;
         if attachment.is_some() && attachments.is_empty() {
-            return Ok(());
+            return Err(KanbanError::NotFound);
         }
         comment.check(row.revision)?;
         let now = intents::now(op.tx).await?;
@@ -456,36 +505,132 @@ pub(crate) async fn comment_link_rows(
     scope: WorkspaceScope,
     card: Uuid,
 ) -> Result<Vec<CommentLink>> {
-    Ok(sqlx::query_as("WITH visible AS (
-            SELECT c.id,c.card_number,c.title,c.board_id,col.category,c.archived_at IS NOT NULL AS archived FROM cards c
-            JOIN boards b ON (b.organization_id,b.workspace_id,b.id) = (c.organization_id,c.workspace_id,c.board_id)
-            JOIN columns col ON (col.organization_id,col.workspace_id,col.board_id,col.id) = (c.organization_id,c.workspace_id,c.board_id,c.column_id)
-            WHERE (c.organization_id,c.workspace_id) = ($1,$2) AND b.archived_at IS NULL AND col.archived_at IS NULL
-        ) SELECT l.comment_id,src.id AS from_card_id,src.card_number AS from_card_number,src.title AS from_card_title,
+    comment_links(db, scope, card, None).await
+}
+
+pub(crate) async fn comment_links(
+    db: &mut PgConnection,
+    scope: WorkspaceScope,
+    card: Uuid,
+    comments: Option<&[Uuid]>,
+) -> Result<Vec<CommentLink>> {
+    Ok(sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT l.comment_id,src.id AS from_card_id,
             dst.id AS target_card_id,dst.card_number AS target_card_number,dst.title AS target_card_title,
-            dst.board_id AS target_board_id,dst.category AS target_category,dst.archived AS target_archived,l.source
-        FROM card_comment_card_links l
-        JOIN card_comments cc ON (cc.organization_id,cc.workspace_id,cc.id) = (l.organization_id,l.workspace_id,l.comment_id)
-        JOIN visible src ON src.id = l.card_id JOIN visible dst ON dst.id = l.target_card_id
-        WHERE (l.organization_id,l.workspace_id) = ($1,$2) AND (l.card_id = $3 OR l.target_card_id = $3)
-          AND cc.deleted_at IS NULL ORDER BY l.comment_id,l.target_card_id,l.source")
-            .bind(scope.organization_id).bind(scope.workspace_id).bind(card).fetch_all(db).await?)
+            dst.board_id AS target_board_id,dc.category AS target_category,dst.archived_at IS NOT NULL AS target_archived,l.source
+        {VISIBLE_COMMENT_LINKS}
+            AND (($4::uuid[] IS NULL AND (l.card_id = $3 OR l.target_card_id = $3))
+                OR (l.card_id = $3 AND l.comment_id = ANY($4)))
+        ORDER BY l.comment_id,l.target_card_id,l.source"
+    )))
+    .bind(scope.organization_id).bind(scope.workspace_id).bind(card).bind(comments).fetch_all(db).await?)
+}
+
+const VISIBLE_COMMENT_LINKS: &str = "FROM card_comment_card_links l
+    JOIN card_comments cc ON (cc.organization_id,cc.workspace_id,cc.card_id,cc.id)=(l.organization_id,l.workspace_id,l.card_id,l.comment_id)
+    JOIN cards src ON (src.organization_id,src.workspace_id,src.id)=(l.organization_id,l.workspace_id,l.card_id)
+    JOIN boards sb ON (sb.organization_id,sb.workspace_id,sb.id)=(src.organization_id,src.workspace_id,src.board_id)
+    JOIN columns sc ON (sc.organization_id,sc.workspace_id,sc.board_id,sc.id)=(src.organization_id,src.workspace_id,src.board_id,src.column_id)
+    JOIN cards dst ON (dst.organization_id,dst.workspace_id,dst.id)=(l.organization_id,l.workspace_id,l.target_card_id)
+    JOIN boards db ON (db.organization_id,db.workspace_id,db.id)=(dst.organization_id,dst.workspace_id,dst.board_id)
+    JOIN columns dc ON (dc.organization_id,dc.workspace_id,dc.board_id,dc.id)=(dst.organization_id,dst.workspace_id,dst.board_id,dst.column_id)
+    WHERE (l.organization_id,l.workspace_id)=($1,$2) AND cc.deleted_at IS NULL
+        AND sb.archived_at IS NULL AND sc.archived_at IS NULL AND db.archived_at IS NULL AND dc.archived_at IS NULL";
+
+pub(crate) async fn comment_card_bytes(
+    db: &mut PgConnection,
+    scope: WorkspaceScope,
+    card: Uuid,
+    ids: &[Uuid],
+) -> Result<std::collections::BTreeMap<Uuid, usize>> {
+    if ids.is_empty() {
+        return Ok(std::collections::BTreeMap::new());
+    }
+    let rows: Vec<(Uuid, i64)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT comment_id,SUM(bytes) FROM (
+            SELECT DISTINCT l.comment_id,dst.id,octet_length(to_json(dst.title)::text)+$5::integer AS bytes
+            {VISIBLE_COMMENT_LINKS} AND l.card_id=$3 AND l.comment_id=ANY($4)
+        ) AS cards GROUP BY comment_id"
+    )))
+    .bind(scope.organization_id).bind(scope.workspace_id).bind(card).bind(ids)
+    .bind(i32::try_from(crate::discussion::LINK_FIXED_BYTES).unwrap()).fetch_all(db).await?;
+    Ok(rows
+        .into_iter()
+        .map(|(id, size)| (id, usize::try_from(size).unwrap()))
+        .collect())
+}
+
+#[derive(sqlx::FromRow)]
+pub(crate) struct ProjectedComment {
+    #[sqlx(flatten)]
+    pub row: Comment,
+    #[sqlx(flatten)]
+    pub body: crate::discussion::ProjectedBody,
 }
 
 pub(crate) async fn comment_rows(
     db: &mut PgConnection,
     scope: WorkspaceScope,
     card: Uuid,
-) -> Result<Vec<Comment>> {
+    after: Option<(OffsetDateTime, Uuid)>,
+    limit: Option<i64>,
+) -> Result<Vec<ProjectedComment>> {
+    let mention_bytes = crate::discussion::MENTION_BYTES_FLOOR;
     Ok(sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "WITH heads AS MATERIALIZED (
+            SELECT id,created_at,{mention_bytes} AS mention_bytes FROM card_comments
+            WHERE (organization_id,workspace_id,card_id)=($1,$2,$3)
+                AND ($4::timestamptz IS NULL OR (created_at,id)>($4,$5))
+            ORDER BY created_at,id LIMIT $6
+        ), sized AS (
+            SELECT *,SUM(mention_bytes) OVER (ORDER BY created_at,id) AS mention_total FROM heads
+        ) SELECT cc.id,card_id,author_account_id,author_principal_id,
+            edited_by_account_id,edited_by_principal_id,revision,
+            CASE WHEN $7::bigint IS NULL OR p.mention_total <= $7 THEN mentioned_account_ids ELSE '{{}}'::uuid[] END AS mentioned_account_ids,
+            CASE WHEN $7::bigint IS NULL OR p.mention_total <= $7 THEN mentioned_agent_ids ELSE '{{}}'::uuid[] END AS mentioned_agent_ids,
+            cc.created_at,edited_at,deleted_at,''::text AS body,p.mention_bytes,
+            CASE WHEN deleted_at IS NULL
+                THEN substring(convert_to(substring(body for 8192), 'UTF8') for 8192) ELSE ''::bytea END AS body_prefix,
+            CASE WHEN deleted_at IS NULL THEN octet_length(body) ELSE 0 END AS body_bytes
+        FROM sized p JOIN card_comments cc ON (cc.organization_id,cc.workspace_id,cc.card_id,cc.id)=($1,$2,$3,p.id)
+        ORDER BY cc.created_at,cc.id"
+    )))
+    .bind(scope.organization_id).bind(scope.workspace_id).bind(card)
+    .bind(after.map(|(time, _)| time)).bind(after.map(|(_, id)| id)).bind(limit)
+    .bind(limit.map(|_| i64::try_from(crate::discussion::LIST_BYTES).unwrap()))
+    .fetch_all(db).await?)
+}
+
+/// The caller authorizes the Workspace and resolves the visible Card in this snapshot.
+pub(crate) async fn comment_detail(
+    db: &mut PgConnection,
+    scope: WorkspaceScope,
+    card: Uuid,
+    comment: Uuid,
+    expected: Option<i64>,
+) -> Result<Comment> {
+    let row: Comment = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT {COMMENT_COLUMNS} FROM card_comments
-            WHERE (organization_id,workspace_id,card_id) = ($1,$2,$3) ORDER BY created_at,id"
+        WHERE (organization_id,workspace_id,card_id,id) = ($1,$2,$3,$4) AND deleted_at IS NULL"
     )))
     .bind(scope.organization_id)
     .bind(scope.workspace_id)
     .bind(card)
-    .fetch_all(db)
-    .await?)
+    .bind(comment)
+    .fetch_optional(db)
+    .await?
+    .ok_or(KanbanError::NotFound)?;
+    if let Some(expected) = expected {
+        if expected <= 0 {
+            return Err(KanbanError::Invalid("expected_revision must be positive"));
+        }
+        if expected != row.revision {
+            return Err(KanbanError::DetailRevision {
+                current: row.revision,
+            });
+        }
+    }
+    Ok(row)
 }
 
 pub(crate) async fn attachment_rows(
@@ -523,7 +668,12 @@ fn owner_key(target: CommentTarget, key: &str) -> Result<String> {
 }
 
 fn validate_edit(edit: &CommentEdit<'_>) -> Result<()> {
-    if edit.content.body.len() > 256 * 1024
+    if edit.content.body.len() > 1024 * 1024
+        || !crate::discussion::payload_fits(
+            &edit.content.body,
+            edit.content.mentioned_account_ids.len(),
+            edit.content.mentioned_agent_ids.len(),
+        )
         || edit.content.body.contains('\0')
         || (edit.content.body.trim().is_empty()
             && edit.attachments.is_empty()
@@ -620,24 +770,29 @@ impl Operation<'_, '_> {
         .fetch_optional(&mut **self.tx)
         .await?
         .ok_or(KanbanError::NotFound)?;
-        let same_actor = match (self.actor.human, row.author_account_id, row.author_principal_id) {
-            (Some(human), Some(author), _) => human == author,
-            (None, _, principal) => self.actor.principal == principal,
-            (Some(human), _, Some(principal)) => sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM principals p
-                JOIN members m ON (m.organization_id,m.workspace_id,m.id) = (p.organization_id,p.workspace_id,p.member_id)
-                WHERE (p.organization_id,p.workspace_id,p.id,m.account_id) = ($1,$2,$3,$4))")
-                .bind(scope.organization_id).bind(scope.workspace_id).bind(principal).bind(human).fetch_one(&mut **self.tx).await?,
-            _ => false,
-        };
-        if !same_actor {
-            let Some(human) = self.actor.human else {
-                return Err(AuthorityError::Denied.into());
-            };
-            if !self.permits(human, WorkspaceAction::ManagePolicy).await? {
-                return Err(AuthorityError::Denied.into());
-            }
+        if !self.comment_editor_ids(&[id]).await?.contains(&id) {
+            return Err(AuthorityError::Denied.into());
         }
         Ok(row)
+    }
+
+    // This ownership predicate is shared between the editor and batch attachment affordance.
+    async fn comment_editor_ids(&mut self, ids: &[Uuid]) -> Result<BTreeSet<Uuid>> {
+        let manager = if let Some(human) = self.actor.human {
+            self.permits(human, WorkspaceAction::ManagePolicy).await?
+        } else {
+            false
+        };
+        let ids: Vec<_> = sqlx::query_scalar("SELECT cc.id FROM card_comments cc
+            LEFT JOIN principals p ON (p.organization_id,p.workspace_id,p.id) =
+                (cc.organization_id,cc.workspace_id,cc.author_principal_id)
+            LEFT JOIN members m ON (m.organization_id,m.workspace_id,m.id) = (p.organization_id,p.workspace_id,p.member_id)
+            WHERE (cc.organization_id,cc.workspace_id) = ($1,$2) AND cc.id = ANY($3)
+            AND ($6 OR ($4::uuid IS NOT NULL AND (cc.author_account_id = $4 OR m.account_id = $4))
+                    OR ($4 IS NULL AND cc.author_principal_id = $5))")
+            .bind(self.scope.organization_id).bind(self.scope.workspace_id).bind(ids)
+            .bind(self.actor.human).bind(self.actor.principal).bind(manager).fetch_all(&mut **self.tx).await?;
+        Ok(ids.into_iter().collect())
     }
 
     async fn check_comment_target(
@@ -734,6 +889,13 @@ impl Operation<'_, '_> {
             },
         )
         .await?;
+        let within_limit: bool = sqlx::query_scalar("SELECT COUNT(DISTINCT target_card_id) <= $5
+            FROM card_comment_card_links WHERE (organization_id,workspace_id,card_id,comment_id)=($1,$2,$3,$4)")
+            .bind(scope.organization_id).bind(scope.workspace_id).bind(card.id).bind(id)
+            .bind(crate::discussion::MAX_LINKED_CARDS).fetch_one(&mut **self.tx).await?;
+        if !within_limit {
+            return Err(KanbanError::Invalid("too many linked Cards"));
+        }
         let mut new_humans = content.mentioned_account_ids.clone();
         let mut new_agents = content.mentioned_agent_ids.clone();
         if let Some(prior) = &prior {
@@ -768,6 +930,9 @@ impl Operation<'_, '_> {
         let targets = super::resolve_discussion_cards(self.tx, scope, refs, source == "explicit")
             .await?
             .ok_or(KanbanError::NotFound)?;
+        if targets.len() > usize::try_from(crate::discussion::MAX_LINKED_CARDS).unwrap() {
+            return Err(KanbanError::Invalid("too many linked Cards"));
+        }
         sqlx::query("DELETE FROM card_comment_card_links WHERE (organization_id,workspace_id,card_id,comment_id,source) = ($1,$2,$3,$4,$5)")
             .bind(scope.organization_id).bind(scope.workspace_id).bind(card).bind(comment).bind(source).execute(&mut **self.tx).await?;
         sqlx::query("INSERT INTO card_comment_card_links (organization_id,workspace_id,card_id,comment_id,target_card_id,source)

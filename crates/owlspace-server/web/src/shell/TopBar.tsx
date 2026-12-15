@@ -13,13 +13,6 @@ export const sectionLabels = {
   files: "nav.files",
   "for-agents": "nav.forAgents",
   settings: "settings",
-  credentials: "settings.credentials",
-  overview: "workspace.workspaceOverview",
-  fleet: "settings.agents",
-  members: "settings.members",
-  automation: "settings.automation",
-  webhooks: "settings.webhooks",
-  account: "settings.account",
 } satisfies Record<Section, Key>;
 
 export function TopBar({
@@ -46,10 +39,7 @@ export function TopBar({
   const { t } = useLocale();
   const item =
     navigation.find((item) => item.section === section) ??
-    navigation.find(
-      (item) =>
-        item.section === (section === "credentials" ? "account" : "boards"),
-    );
+    navigation.find((item) => item.section === "boards");
   const sectionTitle = t(sectionLabels[section]);
   return (
     <header className="topbar ui-topbar">

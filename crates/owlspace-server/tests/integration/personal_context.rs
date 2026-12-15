@@ -1836,8 +1836,8 @@ async fn browser_instruction_limits_count_unicode_and_disabled_items() {
     let admin = owner(&f).await;
     let path = instruction_path(&f, "organization");
     for (title, body) in [
-        ("é".repeat(121), "Valid".into()),
-        ("Valid".into(), "é".repeat(8001)),
+        ("é".repeat(201), "Valid".into()),
+        ("Valid".into(), "é".repeat(16_001)),
         ("Valid".into(), " \t\n".into()),
     ] {
         instruction_http(
@@ -1856,7 +1856,7 @@ async fn browser_instruction_limits_count_unicode_and_disabled_items() {
             &admin,
             Method::POST,
             &path,
-            json!({"title":"é".repeat(120), "body":"é".repeat(8000), "enabled":false}),
+            json!({"title":"é".repeat(200), "body":"\u{0001}".repeat(16_000), "enabled":false}),
             S::CREATED,
         )
         .await;
@@ -1872,11 +1872,11 @@ async fn browser_instruction_limits_count_unicode_and_disabled_items() {
     .await;
     assert_eq!(full["code"], "instruction_full");
     let listed = instruction_http(&f, &admin, Method::GET, &path, Value::Null, S::OK).await;
-    assert_eq!(listed["total_chars"], 32_000);
+    assert_eq!(listed["total_chars"], 64_000);
     assert_eq!(listed["rendered"], "");
     assert_eq!(listed["max_items"], 100);
-    assert_eq!(listed["max_item_chars"], 8000);
-    assert_eq!(listed["max_total_chars"], 32_000);
+    assert_eq!(listed["max_item_chars"], 16_000);
+    assert_eq!(listed["max_total_chars"], 64_000);
     // Fill to one below the count limit; admission must serialize the last two writers.
     sqlx::query("INSERT INTO instruction_items (organization_id, owner_account_id, id, scope, title, body, enabled)
         SELECT $1,$2,gen_random_uuid(),'personal','Short','x',false FROM generate_series(1,99)")

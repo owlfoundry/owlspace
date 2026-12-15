@@ -3,7 +3,7 @@ import { formatDate } from "../../i18n/locale";
 import { useLocale } from "../../i18n/provider";
 import { AgentBadge, Avatar, Icon } from "../../components/ui";
 import { useQuery } from "@tanstack/react-query";
-import { useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { Link } from "react-router";
 import {
   boardsOptions,
@@ -12,13 +12,26 @@ import {
   nextPosition,
   type People,
 } from "../../api/boards";
+import { refreshDiscussions, type DiscussionPath } from "../../api/discussions";
 import {
-  channelApi,
-  refreshDiscussions,
-  type DiscussionPath,
-} from "../../api/discussions";
-import { api, required, type Schema } from "../../api/session";
-import { boardApi, readable, workspaceKey } from "../../api/workspace";
+  channelHistoryOptions,
+  channelMessageApi as route,
+  messageAttachmentsOptions,
+} from "../../api/discussion-queries";
+import { ValidationError } from "../../i18n/validation-error";
+import { cardTitleLimit, scalarCount } from "../../api/text-limits";
+import {
+  DiscussionBodyActions,
+  useDiscussionBody,
+} from "../../components/DiscussionBodyActions";
+import {
+  api,
+  queryClient,
+  required,
+  useScopeGeneration,
+  type Schema,
+} from "../../api/session";
+import { boardApi, readable } from "../../api/workspace";
 import { refreshWorkspace } from "../../api/ws";
 import { SafeMarkdown } from "../../components/SafeMarkdown";
 import {
@@ -34,16 +47,39 @@ import { field, useAction } from "../../components/ui/action";
 import { AttachmentRow } from "../files/ChatFilesTab";
 
 type Message = Schema<"Message">;
-const route = `${channelApi}/messages/{message}` as const;
+
+type MessageBodyCheck = Pick<
+  ReturnType<typeof useDiscussionBody<Message>>,
+  "complete" | "loading" | "load" | "error"
+>;
+
+function MessageReviewStatus({ check }: { check: MessageBodyCheck }) {
+  const { t } = useLocale();
+  if (check.complete) return null;
+  return (
+    <div role="status">
+      {check.loading ? (
+        <span>{t("common.refreshing")}</span>
+      ) : (
+        <ErrorState
+          error={check.error}
+          {...(check.load && { again: check.load })}
+        />
+      )}
+    </div>
+  );
+}
 
 function LinkCard({
   path,
   message,
+  bodyCheck,
   close,
   onError,
 }: {
   path: DiscussionPath;
   message: Message;
+  bodyCheck: MessageBodyCheck;
   close: () => void;
   onError: (_error: unknown) => void;
 }) {
@@ -62,6 +98,7 @@ function LinkCard({
         className="stack"
         onSubmit={(event) => {
           event.preventDefault();
+          if (!bodyCheck.complete) return;
           const id = field(new FormData(event.currentTarget), "card");
           if (!id) return;
           const key =
@@ -113,7 +150,12 @@ function LinkCard({
           </Combobox>
         </Field>
         <ErrorState error={cards.error ?? action.error} />
-        <Button type="submit" disabled={action.pending} variant="primary">
+        <MessageReviewStatus check={bodyCheck} />
+        <Button
+          type="submit"
+          disabled={action.pending || !bodyCheck.complete}
+          variant="primary"
+        >
           {t("message.linkCard")}
         </Button>
       </form>
@@ -124,11 +166,13 @@ function LinkCard({
 function CreateFromMessage({
   path,
   message,
+  bodyCheck,
   close,
   onError,
 }: {
   path: DiscussionPath;
   message: Message;
+  bodyCheck: MessageBodyCheck;
   close: () => void;
   onError: (_error: unknown) => void;
 }) {
@@ -144,6 +188,7 @@ function CreateFromMessage({
   const backlog =
     readable(columns)?.filter(({ category }) => category === "backlog") ?? [];
   const action = useAction();
+  const suggestedTitle = message.body.trim().split("\n", 1)[0] ?? "";
   return (
     <Dialog
       open
@@ -155,18 +200,22 @@ function CreateFromMessage({
         className="stack"
         onSubmit={(event) => {
           event.preventDefault();
+          if (!bodyCheck.complete) return;
           const data = new FormData(event.currentTarget);
           const column = backlog.find(
             (item) => item.id === field(data, "column"),
           );
           if (!column || !board || !readable(cards)) return;
           void action.run(async () => {
+            const title = field(data, "title");
+            if (scalarCount(title) > cardTitleLimit)
+              throw new ValidationError("card.titleLimit");
             try {
               required(
                 await api.POST(`${boardApi}/cards`, {
                   params: { path: { ...path, board: board.id } },
                   body: {
-                    title: field(data, "title"),
+                    title,
                     column_id: column.id,
                     position: nextPosition(readable(cards) ?? [], column.id),
                     expected_board_revision: board.revision,
@@ -188,10 +237,11 @@ function CreateFromMessage({
         <Field label={t("card.title")}>
           <Input
             name="title"
-            maxLength={256}
             required
             defaultValue={
-              message.body.trim().split("\n")[0]?.slice(0, 100) ?? ""
+              scalarCount(suggestedTitle) <= cardTitleLimit
+                ? suggestedTitle
+                : ""
             }
           />
         </Field>
@@ -223,10 +273,15 @@ function CreateFromMessage({
         <ErrorState
           error={action.error ?? boards.error ?? columns.error ?? cards.error}
         />
+        <MessageReviewStatus check={bodyCheck} />
         <Button
           type="submit"
           disabled={
-            action.pending || !board || !backlog.length || !readable(cards)
+            action.pending ||
+            !bodyCheck.complete ||
+            !board ||
+            !backlog.length ||
+            !readable(cards)
           }
           variant="primary"
         >
@@ -239,13 +294,12 @@ function CreateFromMessage({
 
 export function MessageRow({
   path,
-  entry,
+  entry: summary,
   continued,
   cardLink,
   people,
   account,
   workspace,
-  manager,
   canWrite,
   canSend,
   privateSource,
@@ -253,13 +307,12 @@ export function MessageRow({
   onError,
 }: {
   path: DiscussionPath;
-  entry: Message;
+  entry: Schema<"MessageSummary">;
   continued: boolean;
   cardLink: (_id: string) => string;
   people: People;
   account: string;
   workspace: string;
-  manager: boolean;
   canWrite: boolean;
   canSend: boolean;
   privateSource: boolean;
@@ -267,8 +320,61 @@ export function MessageRow({
   onError: (_error: unknown) => void;
 }) {
   const { locale, t } = useLocale();
-  const [dialog, setDialog] = useState<"link" | "create">();
+  const [dialog, setDialog] = useState<{
+    kind: "link" | "create";
+    id: string;
+    revision: number;
+    generation: number;
+  }>();
+  const generation = useScopeGeneration(path);
+  const historyKey = channelHistoryOptions(path, generation).queryKey;
+  const body = useDiscussionBody<Message>({
+    scope: path,
+    domain: "channels",
+    owner: path.channel,
+    summary,
+    deleted: !!summary.deleted_at,
+    fetchDetail: async (signal) =>
+      required(
+        await api.GET(route, {
+          params: {
+            path: { ...path, message: summary.id },
+            query: { expected_revision: summary.revision },
+          },
+          signal,
+          cache: "no-store",
+        }),
+      ),
+    refresh: () =>
+      queryClient.invalidateQueries(
+        { queryKey: historyKey, exact: true },
+        { throwOnError: true },
+      ),
+  });
+  const entry = body.value;
   const owns = entry.author_account_id === account;
+  const reviewed =
+    dialog &&
+    body.reviewed &&
+    canWrite &&
+    (dialog.kind === "create" || (owns && canSend)) &&
+    dialog.id === entry.id &&
+    dialog.revision === entry.revision &&
+    dialog.generation === body.generation
+      ? dialog.kind
+      : undefined;
+  useLayoutEffect(() => {
+    if (dialog && !reviewed) setDialog(undefined);
+  }, [dialog, reviewed]);
+  const open = (kind: "link" | "create") => {
+    if (body.complete)
+      setDialog({
+        kind,
+        id: body.complete.id,
+        revision: body.complete.revision,
+        generation: body.generation,
+      });
+  };
   const agent = entry.author_account_id
     ? undefined
     : people.agents.find((item) => item.agent_id === entry.author_principal_id);
@@ -278,21 +384,8 @@ export function MessageRow({
       )?.display_name ?? t("chat.authorMember"))
     : (agent?.name ?? t("discussions.agent"));
   const attachments = useQuery({
-    queryKey: workspaceKey(
-      path,
-      "channels",
-      path.channel,
-      "attachments",
-      entry.id,
-    ),
-    enabled: !entry.deleted_at,
-    queryFn: async ({ signal }) =>
-      required(
-        await api.GET(`${route}/attachments`, {
-          params: { path: { ...path, message: entry.id } },
-          signal,
-        }),
-      ),
+    ...messageAttachmentsOptions({ ...path, message: entry.id }, generation),
+    enabled: !entry.deleted_at && !body.unavailable,
   });
   const links = new Set(
     entry.link_locations
@@ -324,12 +417,18 @@ export function MessageRow({
       <div className="message-content">
         {entry.deleted_at ? (
           <span className="muted">{t("message.messageRemoved")}</span>
+        ) : body.unavailable ? (
+          <DiscussionBodyActions state={body} bodyBytes={summary.body_bytes} />
         ) : (
           <>
             <SafeMarkdown
               body={entry.body}
               linked={entry.linked_cards}
               cardLink={cardLink}
+            />
+            <DiscussionBodyActions
+              state={body}
+              bodyBytes={summary.body_bytes}
             />
             {!!links.size && (
               <ul
@@ -363,7 +462,6 @@ export function MessageRow({
                     account={account}
                     workspace={workspace}
                     canPromote={canWrite}
-                    canDelete={canWrite && (manager || (owns && canSend))}
                     refresh={() => refreshDiscussions(path)}
                     privateSource={privateSource}
                   />
@@ -380,7 +478,8 @@ export function MessageRow({
                       icon={<Icon name="link" />}
                       aria-label={t("message.linkCard")}
                       title={t("message.linkCard")}
-                      onClick={() => setDialog("link")}
+                      disabled={!body.complete}
+                      onClick={() => open("link")}
                     />
                   )}
                   <Button
@@ -389,17 +488,26 @@ export function MessageRow({
                     icon={<Icon name="plus" />}
                     aria-label={t("message.createCardFromMessage")}
                     title={t("message.createCardFromMessage")}
-                    onClick={() => setDialog("create")}
+                    disabled={!body.complete}
+                    onClick={() => open("create")}
                   />
                 </div>
                 <div className="message-actions-mobile">
                   <ActionMenu label={t("common.moreActions")}>
                     {owns && canSend && (
-                      <Button variant="quiet" onClick={() => setDialog("link")}>
+                      <Button
+                        variant="quiet"
+                        disabled={!body.complete}
+                        onClick={() => open("link")}
+                      >
                         {t("message.linkCard")}
                       </Button>
                     )}
-                    <Button variant="quiet" onClick={() => setDialog("create")}>
+                    <Button
+                      variant="quiet"
+                      disabled={!body.complete}
+                      onClick={() => open("create")}
+                    >
                       {t("message.createCardFromMessage")}
                     </Button>
                   </ActionMenu>
@@ -409,18 +517,20 @@ export function MessageRow({
           </>
         )}
       </div>
-      {dialog === "link" && (
+      {reviewed === "link" && body.reviewed && (
         <LinkCard
           path={path}
-          message={entry}
+          message={body.reviewed}
+          bodyCheck={body}
           close={() => setDialog(undefined)}
           onError={onError}
         />
       )}
-      {dialog === "create" && (
+      {reviewed === "create" && body.reviewed && (
         <CreateFromMessage
           path={path}
-          message={entry}
+          message={body.reviewed}
+          bodyCheck={body}
           close={() => setDialog(undefined)}
           onError={onError}
         />

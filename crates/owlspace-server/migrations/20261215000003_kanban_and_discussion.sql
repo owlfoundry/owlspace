@@ -63,7 +63,7 @@ CREATE TABLE labels (
     id uuid NOT NULL,
     name text NOT NULL CHECK (char_length(btrim(name)) BETWEEN 1 AND 64),
     color text NOT NULL CHECK (color ~ '^#[0-9a-fA-F]{6}$'),
-    description text NOT NULL DEFAULT '' CHECK (char_length(description) <= 500),
+    description text NOT NULL DEFAULT '' CHECK (char_length(description) <= 2000),
     revision bigint NOT NULL DEFAULT 1 CHECK (revision > 0),
     archived_at timestamptz,
     created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
@@ -81,7 +81,7 @@ CREATE TABLE cards (
     column_id uuid NOT NULL,
     project_id uuid,
     card_number bigint NOT NULL CHECK (card_number > 0),
-    title text NOT NULL CHECK (btrim(title) <> ''),
+    title text NOT NULL CHECK (btrim(title) <> '' AND char_length(title) <= 512),
     description text NOT NULL DEFAULT '',
     position bigint NOT NULL,
     revision bigint NOT NULL DEFAULT 1 CHECK (revision > 0),
@@ -163,9 +163,10 @@ CREATE TABLE card_comments (
     id uuid NOT NULL,
     author_account_id uuid REFERENCES accounts,
     author_principal_id uuid,
-    body text NOT NULL,
+    body text NOT NULL CHECK (octet_length(body) <= 1048576),
     mentioned_account_ids uuid[] NOT NULL DEFAULT '{}',
     mentioned_agent_ids uuid[] NOT NULL DEFAULT '{}',
+    CHECK (octet_length(body) + 39 * (cardinality(mentioned_account_ids) + cardinality(mentioned_agent_ids)) <= 2097152),
     edited_by_account_id uuid REFERENCES accounts,
     edited_by_principal_id uuid,
     revision bigint NOT NULL DEFAULT 1 CHECK (revision > 0),
@@ -180,6 +181,8 @@ CREATE TABLE card_comments (
     CHECK (num_nonnulls(author_account_id, author_principal_id) = 1),
     CHECK (num_nonnulls(edited_by_account_id, edited_by_principal_id) = (edited_at IS NOT NULL)::integer)
 );
+
+CREATE INDEX card_comments_history ON card_comments (organization_id, workspace_id, card_id, created_at, id);
 
 CREATE TABLE card_comment_card_links (
     organization_id uuid NOT NULL,
@@ -313,8 +316,8 @@ CREATE TABLE channels (
     workspace_id uuid NOT NULL,
     id uuid NOT NULL,
     kind text NOT NULL CHECK (kind IN ('public', 'private', 'dm', 'human_dm')),
-    name text CHECK (name <> ''),
-    topic text NOT NULL DEFAULT '',
+    name text CHECK (btrim(name) <> '' AND char_length(name) <= 128),
+    topic text NOT NULL DEFAULT '' CHECK (char_length(topic) <= 4096),
     instructions text NOT NULL DEFAULT '',
     project_id uuid,
     is_default boolean NOT NULL DEFAULT false,
@@ -392,6 +395,7 @@ CREATE TABLE channel_messages (
     body text NOT NULL,
     mentioned_account_ids uuid[] NOT NULL DEFAULT '{}',
     mentioned_agent_ids uuid[] NOT NULL DEFAULT '{}',
+    CHECK (octet_length(body) + 39 * (cardinality(mentioned_account_ids) + cardinality(mentioned_agent_ids)) <= 2097152),
     edited_by_account_id uuid REFERENCES accounts,
     edited_by_principal_id uuid,
     revision bigint NOT NULL DEFAULT 1 CHECK (revision > 0),

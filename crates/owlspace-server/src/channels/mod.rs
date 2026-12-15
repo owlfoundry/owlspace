@@ -40,6 +40,8 @@ pub enum ChannelError {
     NotFound,
     #[error("stale revision (current: {current})")]
     Revision { current: i64 },
+    #[error("revision conflict (current: {current})")]
+    DetailRevision { current: i64 },
     #[error("stale thread epoch (current: {current})")]
     ThreadEpoch { current: i64 },
     #[error("{0}")]
@@ -154,6 +156,8 @@ pub struct Message {
     pub link_locations: Vec<LinkLocation>,
 }
 
+pub(crate) type ProjectedMessage = (Message, owlspace_types::discussion::BodyProjection, bool);
+
 #[derive(Debug, Clone, Copy, sqlx::FromRow)]
 pub struct Membership {
     pub account_id: Option<Uuid>,
@@ -266,7 +270,10 @@ impl Command {
     }
 
     const fn allows_public_write_only(&self) -> bool {
-        self.is_delete() || matches!(self, Self::Append { .. } | Self::Edit { .. })
+        matches!(
+            self,
+            Self::Delete { .. } | Self::Append { .. } | Self::Edit { .. }
+        )
     }
 }
 
@@ -788,12 +795,10 @@ impl<'a> Channels<'a> {
         channel_id: Uuid,
         after_seq: i64,
         limit: i64,
-    ) -> Result<(Channel, Vec<Message>)> {
+    ) -> Result<(Channel, Vec<ProjectedMessage>, bool)> {
         let channel = self.mcp_channel(tx, scope, caller, channel_id).await?;
-        let rows = self
-            .history_rows(tx, scope, channel_id, after_seq, limit)
-            .await?;
-        Ok((channel, rows))
+        let (rows, more) = Self::history_rows(tx, scope, channel_id, after_seq, limit).await?;
+        Ok((channel, rows, more))
     }
 
     pub(crate) async fn readable_channel(
@@ -819,7 +824,7 @@ impl<'a> Channels<'a> {
         Ok((channel, management::members(tx, scope, channel_id).await?))
     }
 
-    /// Read a bounded timeline page and its Channel metadata in one authorized snapshot.
+    /// Read timeline body prefixes and Channel metadata in one authorized snapshot.
     ///
     /// # Errors
     /// Rejects unauthorized callers, invalid bounds, or database failures.
@@ -836,7 +841,16 @@ impl<'a> Channels<'a> {
             .snapshot_history(&mut tx, scope, caller, channel_id, after_seq, limit)
             .await?;
         tx.commit().await?;
-        Ok(page)
+        let (channel, rows, _) = page;
+        Ok((
+            channel,
+            rows.into_iter()
+                .map(|(mut row, body, _)| {
+                    row.body = body.body;
+                    row
+                })
+                .collect(),
+        ))
     }
 
     pub(crate) async fn snapshot_history(
@@ -847,7 +861,7 @@ impl<'a> Channels<'a> {
         channel_id: Uuid,
         after_seq: i64,
         limit: i64,
-    ) -> Result<(Channel, Vec<Message>)> {
+    ) -> Result<(Channel, Vec<ProjectedMessage>, bool)> {
         if after_seq < 0 || !(1..=100).contains(&limit) {
             return Err(ChannelError::Invalid("invalid timeline page"));
         }
@@ -855,23 +869,77 @@ impl<'a> Channels<'a> {
             .resolve(tx, scope, caller, WorkspaceAction::Read)
             .await?;
         let channel = visibility::load(tx, scope, channel_id, actor).await?;
-        let rows = self
-            .history_rows(tx, scope, channel_id, after_seq, limit)
-            .await?;
-        Ok((channel, rows))
+        let (rows, more) = Self::history_rows(tx, scope, channel_id, after_seq, limit).await?;
+        Ok((channel, rows, more))
     }
 
     async fn history_rows(
-        &self,
         tx: &mut Transaction<'_, Postgres>,
         scope: WorkspaceScope,
         channel_id: Uuid,
         after_seq: i64,
         limit: i64,
-    ) -> Result<Vec<Message>> {
-        let mut rows = timeline::history(tx, scope, channel_id, after_seq, limit).await?;
-        links::hydrate(tx, scope, channel_id, &mut rows).await?;
-        Ok(rows)
+    ) -> Result<(Vec<ProjectedMessage>, bool)> {
+        let (rows, projection) =
+            timeline::history(tx, scope, channel_id, after_seq, limit + 1).await?;
+        let limit = usize::try_from(limit).expect("bounded timeline page limit");
+        let ids: Vec<_> = rows
+            .iter()
+            .take(limit)
+            .filter(|row| row.deleted_at.is_none())
+            .map(|row| row.id)
+            .collect();
+        let bytes = links::card_bytes(tx, scope, channel_id, &ids).await?;
+        let count = crate::discussion::byte_prefix(
+            rows.iter().zip(&projection).take(limit).map(|(row, body)| {
+                body.mention_bytes() + bytes.get(&row.id).copied().unwrap_or_default()
+            }),
+            crate::discussion::LIST_BYTES,
+        );
+        // An oversized head is still a returned entry. Its full relationships are available via GET.
+        let truncated = count == 0 && !rows.is_empty();
+        let count = count + usize::from(truncated);
+        let has_more = count < rows.len();
+        let mut rows: Vec<_> = rows.into_iter().take(count).collect();
+        if truncated {
+            rows[0].mentioned_account_ids.clear();
+            rows[0].mentioned_agent_ids.clear();
+        } else {
+            links::hydrate(tx, scope, channel_id, &mut rows).await?;
+        }
+        Ok((
+            rows.into_iter()
+                .zip(projection)
+                .map(|(row, body)| (row, body.into(), truncated))
+                .collect(),
+            has_more,
+        ))
+    }
+
+    /// Load a live message after authorizing its Channel in this snapshot.
+    pub(crate) async fn message_detail(
+        tx: &mut Transaction<'_, Postgres>,
+        scope: WorkspaceScope,
+        channel: Uuid,
+        message: Uuid,
+        expected: Option<i64>,
+        include_links: bool,
+    ) -> Result<Message> {
+        let mut message = timeline::live_message(tx, scope, channel, message).await?;
+        if let Some(expected) = expected {
+            if expected <= 0 {
+                return Err(ChannelError::Invalid("expected_revision must be positive"));
+            }
+            if expected != message.revision {
+                return Err(ChannelError::DetailRevision {
+                    current: message.revision,
+                });
+            }
+        }
+        if include_links {
+            links::hydrate(tx, scope, channel, std::slice::from_mut(&mut message)).await?;
+        }
+        Ok(message)
     }
 
     /// List explicit memberships for a readable Channel. DMs have no explicit members.

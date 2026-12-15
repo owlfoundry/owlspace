@@ -2,8 +2,6 @@ import { workspaceCapabilities } from "./api/capabilities";
 import { useLocale } from "./i18n/provider";
 import {
   isSettingPage,
-  legacyRuntimeRoute,
-  legacyRuntimeSearch,
   visibleSettings,
   type SettingPage,
 } from "./shell/settings";
@@ -148,42 +146,16 @@ function AvailableWorkspaces({
       : resolveWorkspace(pathname, tenancy, session.organizations);
   if (scope) {
     const props = { org: scope.org, workspace: scope.workspace, tenancy };
-    const legacy = {
-      members: "members",
-      automation: "automation",
-      webhooks: "webhooks",
-      account: "account",
-      credentials: "credentials",
-    } as const;
     const authority = workspaceCapabilities(scope.org, scope.workspace);
-    const previousRuntime = legacyRuntimeRoute(scope.section, scope.reference);
-    if (previousRuntime) {
-      return (
-        <Navigate
-          replace
-          to={{
-            pathname: settingsPath(
-              tenancy,
-              scope.org,
-              scope.workspace,
-              previousRuntime,
-            ),
-            search: legacyRuntimeSearch(scope.section, scope.reference, search),
-          }}
-        />
-      );
-    }
-    const oldPage = legacy[scope.section as keyof typeof legacy];
-    if (scope.section === "overview")
+    if (pathname === workspacePath(tenancy, scope.org, scope.workspace))
       return (
         <Navigate
           replace
           to={workspacePath(tenancy, scope.org, scope.workspace, "boards")}
         />
       );
-    if (oldPage || (scope.section === "settings" && !scope.reference)) {
-      const page =
-        oldPage ?? (authority.workspaceAdmin ? "general" : "account");
+    if (scope.section === "settings" && !scope.reference) {
+      const page = authority.workspaceAdmin ? "general" : "account";
       return (
         <Navigate
           replace

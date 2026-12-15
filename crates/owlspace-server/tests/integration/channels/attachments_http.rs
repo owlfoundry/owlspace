@@ -104,6 +104,7 @@ async fn local_message_attachment_download_promotion_and_suspension_preserve_dm_
     assert_eq!(attached[0]["channel_id"], json!(dm));
     assert_eq!(attached[0]["message_id"], json!(message));
     assert_eq!(attached[0]["message_revision"], 1);
+    assert_eq!(attached[0]["can_delete"], true);
     assert!(attached[0].get("comment_id").is_none());
     assert_eq!(
         f.send(own, Method::GET, &attachment, Value::Null, S::OK)
@@ -368,7 +369,7 @@ async fn workspace_attachment_pages_filter_discussion_acl_before_the_page_bounda
     };
     let dir = tempfile::tempdir().unwrap();
     let f = server_fixture(
-        url,
+        url.clone(),
         pool,
         None,
         Some(PayloadStorage::Local(dir.path().into())),
@@ -475,5 +476,37 @@ async fn workspace_attachment_pages_filter_discussion_acl_before_the_page_bounda
     assert_eq!(filtered["items"].as_array().unwrap().len(), 2);
     assert!(filtered.get("next_cursor").is_none());
     let all = f.send(own, Method::GET, &path, Value::Null, S::OK).await;
-    assert_eq!(all["items"].as_array().unwrap().len(), 6);
+    let items = all["items"].as_array().unwrap();
+    assert_eq!(items.len(), 6);
+    let live = items
+        .iter()
+        .find(|item| item["id"] == json!(Uuid::from_u128(6)))
+        .unwrap();
+    assert_eq!(live["can_delete"], true);
+
+    let disabled = fixture(url, f.pool.clone(), None).await;
+    assert!(disabled.files.is_none());
+    let owner = disabled.owner_browser().await;
+    let caller = Credential::Browser(&owner);
+    let saved = disabled
+        .send(caller, Method::GET, &path, Value::Null, S::OK)
+        .await;
+    let items = saved["items"].as_array().unwrap();
+    assert_eq!(items.len(), 6);
+    assert!(items.iter().all(|item| item["can_delete"] == false));
+    let live = items
+        .iter()
+        .find(|item| item["id"] == json!(Uuid::from_u128(6)))
+        .unwrap();
+    assert_eq!(live["available"], true);
+    let response = json_request(
+        &disabled.app,
+        caller,
+        Method::DELETE,
+        &format!("{path}/{}?expected_revision=1", Uuid::from_u128(6)),
+        Value::Null,
+        None,
+    )
+    .await;
+    assert_eq!(response.status(), S::NOT_FOUND);
 }

@@ -1,3 +1,4 @@
+import { channelHistoryOptions } from "../../api/discussion-queries";
 import { WorkBar } from "../../shell/WorkBar";
 import { ActionMenu } from "../../components/ui/ActionMenu";
 import { discussionIdentity } from "../../shell/Sidebar";
@@ -20,9 +21,10 @@ import {
   api,
   ensureOk,
   required,
+  useScopeGeneration,
   type Schema,
 } from "../../api/session";
-import { accessLost, readable, workspaceKey } from "../../api/workspace";
+import { accessLost, readable } from "../../api/workspace";
 import { GuardPaused } from "../../components/LoopGuard";
 import { ProjectPicker } from "../../components/ProjectPicker";
 import { formatBytes } from "../../api/format";
@@ -50,7 +52,6 @@ type Mention = {
   kind: "agent" | "human";
   presence?: Schema<"AgentPresence">;
 };
-const pageSize = 50;
 
 function Compose({
   path,
@@ -404,19 +405,8 @@ export function Timeline({
       : channel.posting_policy === "all_members" ||
         (channel.posting_policy === "writers_only" && canWrite) ||
         (channel.posting_policy === "managers_only" && manager));
-  const history = useInfiniteQuery({
-    queryKey: workspaceKey(path, "channels", path.channel, "history"),
-    initialPageParam: 0,
-    queryFn: async ({ pageParam, signal }) =>
-      required(
-        await api.GET(`${channelApi}/messages`, {
-          params: { path, query: { after_seq: pageParam, limit: pageSize } },
-          signal,
-        }),
-      ),
-    getNextPageParam: (page) =>
-      page.messages.length === pageSize ? page.messages.at(-1)?.seq : undefined,
-  });
+  const generation = useScopeGeneration(path);
+  const history = useInfiniteQuery(channelHistoryOptions(path, generation));
   const entries =
     readable(history)?.pages.flatMap((page) => page.messages) ?? [];
   const lastRead = entries.at(-1)?.seq;
@@ -683,7 +673,6 @@ export function Timeline({
                       people={people}
                       account={account}
                       workspace={workspace}
-                      manager={manager}
                       canWrite={canWrite}
                       canSend={canSend}
                       privateSource={channel.kind !== "public"}

@@ -177,7 +177,7 @@ async fn http_local_comment_upload_edit_download_promote_delete_and_usage() {
         S::OK,
     )
     .await;
-    assert_eq!(comments, json!([]));
+    assert_eq!(comments, json!({"items":[],"next_cursor":null}));
     let comment = comment(
         &f,
         pat,
@@ -318,6 +318,7 @@ async fn http_local_comment_upload_edit_download_promote_delete_and_usage() {
     )
     .await;
     assert_eq!(tombstone["available"], false);
+    assert_eq!(tombstone["can_delete"], false);
     let rows = list(&f, browser_auth, &card_b, &edited["id"]).await;
     assert_eq!(rows.as_array().unwrap().len(), 2);
     assert!(rows.as_array().unwrap().contains(&tombstone));
@@ -327,7 +328,9 @@ async fn http_local_comment_upload_edit_download_promote_delete_and_usage() {
         .iter()
         .find(|file| file["available"] == true)
         .unwrap();
+    assert_eq!(available["can_delete"], true);
     let expired_id = uid(&available["id"]);
+    let expired_revision = available["comment_revision"].as_i64().unwrap();
     sqlx::query(
         "UPDATE attachments SET created_at=clock_timestamp()-interval '2 days' WHERE id=$1",
     )
@@ -341,8 +344,17 @@ async fn http_local_comment_upload_edit_download_promote_delete_and_usage() {
         rows.as_array()
             .unwrap()
             .iter()
-            .all(|file| file["available"] == false)
+            .all(|file| file["available"] == false && file["can_delete"] == false)
     );
+    send(
+        &f.app,
+        browser_auth,
+        Method::DELETE,
+        &format!("{b}/attachments/{expired_id}?expected_revision={expired_revision}"),
+        Value::Null,
+        S::NOT_FOUND,
+    )
+    .await;
     send(
         &f.app,
         browser_auth,

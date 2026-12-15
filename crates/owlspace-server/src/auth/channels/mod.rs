@@ -49,7 +49,8 @@ pub(super) fn routes(surface: Surface, files: Option<&SpaceFiles>) -> Router<Aut
         )
         .route(
             "/channels/{channel}/messages/{message}",
-            patch(write::edit)
+            get(read::message)
+                .patch(write::edit)
                 .delete(write::remove)
                 .layer(crate::auth::http::CONTENT_JSON_LIMIT),
         );
@@ -256,6 +257,9 @@ impl IntoResponse for ChannelError {
             Self::NotFound => AuthError::NotFound.into_response(),
             Self::Revision { current } => {
                 crate::kanban::KanbanError::Revision { current }.into_response()
+            }
+            Self::DetailRevision { current } => {
+                crate::kanban::KanbanError::DetailRevision { current }.into_response()
             }
             Self::ThreadEpoch { current } => epoch_conflict(current),
             Self::Invalid(message) => (

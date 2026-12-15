@@ -233,7 +233,7 @@ async fn check_parent(
         ORDER BY reserved_at DESC,id DESC LIMIT 1)=$6 AND NOT EXISTS (
             SELECT 1 FROM channel_messages
             WHERE (organization_id,workspace_id,channel_id,thread_epoch)=($1,$2,$3,$4)
-            AND entry_kind='message' AND seq>COALESCE($7,0))")
+            AND entry_kind='message' AND seq>$7)")
         .bind(scope.organization_id).bind(scope.workspace_id).bind(channel.id).bind(channel.thread_epoch)
         .bind(parent.target_agent_id).bind(key.id).bind(parent.failure_channel_seq).fetch_one(&mut **tx).await?;
     if !latest {

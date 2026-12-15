@@ -5,6 +5,7 @@ use uuid::Uuid;
 
 use crate::{
     authority::WorkspaceScope,
+    discussion::{LINK_FIXED_BYTES, MAX_LINKED_CARDS},
     kanban::{
         Category,
         links::{CardLinkScope, CardReference, scan_card_references},
@@ -99,6 +100,9 @@ pub(super) async fn store(
     )
     .await?
     .unwrap_or_default();
+    if explicit_targets.len().max(body_targets.len()) > usize::try_from(MAX_LINKED_CARDS).unwrap() {
+        return Err(ChannelError::Invalid("too many linked Cards"));
+    }
     insert(
         db,
         scope,
@@ -117,6 +121,9 @@ pub(super) async fn store(
         LinkSource::BodyRef,
     )
     .await?;
+    if !within_limit(db, scope, message.channel_id, message.id).await? {
+        return Err(ChannelError::Invalid("too many linked Cards"));
+    }
     Ok(())
 }
 
@@ -136,6 +143,54 @@ pub(crate) async fn insert(
         .bind(scope.organization_id).bind(scope.workspace_id).bind(channel).bind(message).bind(cards).bind(source)
         .execute(db).await?;
     Ok(())
+}
+
+/// Both discussion writes and Card creation hold the same Workspace write fence.
+pub(crate) async fn within_limit(
+    db: &mut PgConnection,
+    scope: WorkspaceScope,
+    channel: Uuid,
+    message: Uuid,
+) -> std::result::Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT COUNT(DISTINCT card_id) <= $5 FROM channel_message_card_links
+        WHERE (organization_id,workspace_id,channel_id,message_id)=($1,$2,$3,$4)",
+    )
+    .bind(scope.organization_id)
+    .bind(scope.workspace_id)
+    .bind(channel)
+    .bind(message)
+    .bind(MAX_LINKED_CARDS)
+    .fetch_one(db)
+    .await
+}
+
+/// Estimate the linked-card wire floor without returning any title payloads.
+pub(crate) async fn card_bytes(
+    db: &mut PgConnection,
+    scope: WorkspaceScope,
+    channel: Uuid,
+    ids: &[Uuid],
+) -> std::result::Result<BTreeMap<Uuid, usize>, sqlx::Error> {
+    if ids.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let rows: Vec<(Uuid, i64)> = sqlx::query_as(AssertSqlSafe(format!(
+        "SELECT message_id,SUM(bytes) FROM (
+            SELECT DISTINCT l.message_id,c.id,octet_length(to_json(c.title)::text)+$5::integer AS bytes
+            FROM channel_message_card_links l
+            JOIN cards c ON (c.organization_id,c.workspace_id,c.id)=(l.organization_id,l.workspace_id,l.card_id)
+            {} WHERE (l.organization_id,l.workspace_id,l.channel_id)=($1,$2,$3) AND l.message_id=ANY($4)
+            AND b.archived_at IS NULL AND k.archived_at IS NULL
+        ) AS cards GROUP BY message_id",
+        crate::kanban::CARD_JOINS
+    )))
+    .bind(scope.organization_id).bind(scope.workspace_id).bind(channel).bind(ids)
+    .bind(i32::try_from(LINK_FIXED_BYTES).unwrap()).fetch_all(db).await?;
+    Ok(rows
+        .into_iter()
+        .map(|(id, size)| (id, usize::try_from(size).unwrap()))
+        .collect())
 }
 
 pub(crate) async fn hydrate(

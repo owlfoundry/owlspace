@@ -260,14 +260,12 @@ fn report_result(report: &IntegrationReport, data: serde_json::Value, doctor: bo
 }
 
 fn required_selection(args: SelectionArgs, channel: Option<&str>) -> Result<IntegrationSelection> {
-    args.resolve(channel)?
-        .map(IntegrationSelection::canonical)
-        .ok_or_else(|| {
-            Failure::input(
-                "harness_required",
-                "Specify --harness from owlspace integrate discover.",
-            )
-        })
+    args.resolve(channel)?.ok_or_else(|| {
+        Failure::input(
+            "harness_required",
+            "Specify --harness from owlspace integrate discover.",
+        )
+    })
 }
 
 fn available_harnesses(discovery: &Value) -> Vec<String> {

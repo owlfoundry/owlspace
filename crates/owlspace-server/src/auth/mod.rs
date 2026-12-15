@@ -46,7 +46,7 @@ use crate::{
     jobs::WakeCoordinator,
 };
 
-pub(crate) use channels::read::{channel_dto, message_dto};
+pub(crate) use channels::read::{channel_dto, history_page};
 pub use delegated::BearerSurface;
 pub(crate) use delegated::{McpCaller, McpPrincipal, VisibleWorkspace};
 pub(crate) use feed::CursorCodec;

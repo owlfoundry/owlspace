@@ -14,6 +14,7 @@ use owlspace_server::{
         Refusal, TaskStatus, TransportDisposition, UnavailableReason,
     },
 };
+use owlspace_types::dispatch::DeliveryChannelEntry;
 use serde_json::{Value, json};
 use time::OffsetDateTime;
 use tokio::{net::TcpListener, sync::watch, task::JoinHandle};
@@ -631,7 +632,10 @@ async fn dm_claim_pages_its_fixed_range_and_failure_notifies_only_the_owner() {
     assert_eq!(
         page.messages
             .iter()
-            .map(|x| x.message.seq)
+            .map(|entry| match entry {
+                DeliveryChannelEntry::Full(row) => row.message.metadata.seq,
+                DeliveryChannelEntry::Reference(_) => panic!("small messages must be complete"),
+            })
             .collect::<Vec<_>>(),
         vec![25, 26, 27]
     );
@@ -659,6 +663,80 @@ async fn dm_claim_pages_its_fixed_range_and_failure_notifies_only_the_owner() {
     .await
     .unwrap();
     assert_eq!(recipients, vec![f.owner]);
+}
+
+#[tokio::test]
+async fn dispatch_large_candidates_preserve_the_ordered_bounded_prefix() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let f = fixture(url.clone(), pool).await;
+    let gateway = Gateway::start().await;
+    let target = agent(&f, DeliveryPurpose::Attention).await;
+    open_carrier(&f, target.agent_id, &gateway, false).await;
+    let jobs = core(url, std::convert::identity).await.jobs.unwrap();
+    let delivery = Channels::new(&f.auth)
+        .send_dm(
+            f.scope,
+            channels::Caller::Human(account(&f)),
+            target.agent_id,
+            1,
+            message("Start", None),
+        )
+        .await
+        .unwrap();
+    let dm = delivery.channel.unwrap();
+    let first_id = delivery.message_id.unwrap();
+    let id = channel_delivery(&f, first_id).await;
+    sqlx::query("UPDATE channel_messages SET body=repeat('x',2095104) WHERE id=$1")
+        .bind(first_id)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO channel_messages (organization_id,workspace_id,channel_id,id,seq,entry_kind,thread_epoch,author_account_id,body)
+        SELECT $1,$2,$3,gen_random_uuid(),n,'message',1,$4,CASE WHEN n=102 THEN 'End' ELSE repeat('x',2095104) END
+        FROM generate_series(2,102) AS n")
+        .bind(f.scope.organization_id).bind(f.scope.workspace_id).bind(dm.id).bind(f.owner)
+        .execute(&f.pool).await.unwrap();
+    jobs.run_due_jobs(None).await.unwrap();
+    let (claim, first) = claim_attention(&f, &jobs, id, &target).await;
+    let [DeliveryChannelEntry::Reference(head)] = first.messages.as_slice() else {
+        panic!("an oversize head must be returned by reference");
+    };
+    assert_eq!((head.id, head.seq, head.revision), (first_id, 1, 1));
+    assert_eq!(first.omitted_after_seq, Some(1));
+    assert_eq!(first.to_seq, 102);
+
+    let mut after = first.omitted_after_seq;
+    for first_seq in [2, 6] {
+        let page = jobs
+            .dispatch()
+            .read_delivery_input(&target.credential, claim, after, 100)
+            .await
+            .unwrap();
+        assert_eq!(page.messages.len(), 4);
+        for (seq, entry) in (first_seq..).zip(&page.messages) {
+            let DeliveryChannelEntry::Full(row) = entry else {
+                panic!("continuation must load the full message");
+            };
+            assert_eq!(row.message.metadata.seq, seq);
+            assert_eq!(row.message.body.len(), 2_095_104);
+        }
+        assert!(serde_json::to_vec(&page).unwrap().len() <= 8 * 1024 * 1024);
+        assert_eq!(page.omitted_after_seq, Some(first_seq + 3));
+        after = page.omitted_after_seq;
+    }
+    let tail = jobs
+        .dispatch()
+        .read_delivery_input(&target.credential, claim, Some(101), 100)
+        .await
+        .unwrap();
+    let [DeliveryChannelEntry::Full(last)] = tail.messages.as_slice() else {
+        panic!("expected the tail");
+    };
+    assert_eq!(last.message.metadata.seq, 102);
+    assert_eq!(last.message.body, "End");
+    assert_eq!(tail.omitted_after_seq, None);
 }
 
 #[tokio::test]
@@ -1340,8 +1418,10 @@ async fn a_lost_second_dm_claim_response_can_recover_its_fixed_input() {
         .await
         .unwrap();
     assert_eq!((page.from_seq, page.to_seq), (1, 2));
-    assert_eq!(page.messages[0].message.id, second.message_id.unwrap());
-    assert_eq!(page.messages.len(), 1);
+    let [DeliveryChannelEntry::Full(message)] = page.messages.as_slice() else {
+        panic!("expected the single full message from the claimed range");
+    };
+    assert_eq!(message.message.metadata.id, second.message_id.unwrap());
 }
 
 #[tokio::test]
