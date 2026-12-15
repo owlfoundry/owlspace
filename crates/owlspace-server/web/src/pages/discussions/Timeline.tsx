@@ -348,6 +348,14 @@ function AgentActivity({
   );
 }
 
+function timelineScroller(history: HTMLDivElement) {
+  // The history is its own viewport in the desktop shell. On smaller
+  // screens, the entire discussion participates in document scrolling.
+  return getComputedStyle(history).overflowY === "visible"
+    ? (document.scrollingElement ?? history)
+    : history;
+}
+
 export function Timeline({
   path,
   channel,
@@ -446,9 +454,23 @@ export function Timeline({
     history.error,
     history.fetchNextPage,
   ]);
+  useEffect(() => {
+    const update = () => {
+      const panel = viewport.current;
+      if (!panel) return;
+      const scroller = timelineScroller(panel);
+      if (scroller === panel) return;
+      stickToEnd.current =
+        scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 42;
+      if (stickToEnd.current) setJump(false);
+    };
+    window.addEventListener("scroll", update, { passive: true });
+    return () => window.removeEventListener("scroll", update);
+  }, []);
   useLayoutEffect(() => {
     const panel = viewport.current;
     if (!panel) return;
+    const scroller = timelineScroller(panel);
     const initial = tail.current === undefined;
     const appended = lastRead !== undefined && lastRead > (tail.current ?? 0);
     if (anchorFound && followedAnchor.current !== anchor) {
@@ -462,7 +484,7 @@ export function Timeline({
       (initial || appended)
     ) {
       if (!loadingPage.current && stickToEnd.current)
-        panel.scrollTop = panel.scrollHeight;
+        scroller.scrollTop = scroller.scrollHeight;
       else if (!loadingPage.current && appended) setJump(true);
     }
     if (!history.isFetchingNextPage) loadingPage.current = false;
@@ -708,7 +730,10 @@ export function Timeline({
             className="timeline-jump"
             onClick={() => {
               const panel = viewport.current;
-              if (panel) panel.scrollTop = panel.scrollHeight;
+              if (panel) {
+                const scroller = timelineScroller(panel);
+                scroller.scrollTop = scroller.scrollHeight;
+              }
               stickToEnd.current = true;
               setJump(false);
             }}

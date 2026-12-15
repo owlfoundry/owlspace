@@ -20,9 +20,38 @@ export const zh = {
   "context.inheritedInstructions": "生效中的上层指令",
   "context.instructionsEmpty": "还没有指令",
   "context.instructionsHint": "告诉 Agent 在此范围内要始终遵循什么。",
-  "context.writeInstructions": "编写指令",
-  "context.editInstructions": "编辑指令",
-  "context.instructionLimit": "最多 {limit} 个字符，不能包含空字符（NUL）。",
+  "context.newInstruction": "新建指令",
+  "context.instructionList": "指令列表",
+  "context.instructionDetails": "指令详情",
+  "context.instructionTitle": "标题",
+  "context.instructionBody": "指令正文",
+  "context.instructionCount": "{count} / {max}",
+  "context.instructionQuota": "{items} 条 · {chars} 字符",
+  "context.instructionQuotaFull":
+    "此范围的配额已满。删除一条指令或缩短现有正文后，即可新建。",
+  "context.instructionIssue.title":
+    "请输入 1–{limit} 个字符的标题，不能包含 NUL 字符。",
+  "context.instructionIssue.body":
+    "请输入 1–{limit} 个字符的正文，不能包含 NUL 字符。",
+  "context.instructionIssue.count":
+    "此范围的指令条数已达上限。请先删除一条指令。",
+  "context.instructionIssue.total":
+    "此草稿超出该范围的总字符配额。请缩短正文后再保存。",
+  "context.instructionEnabled": "已启用",
+  "context.instructionDisabled": "已停用",
+  "context.instructionToggle": "启用 {title}",
+  "context.instructionMoveUp": "上移{title}",
+  "context.instructionMoveDown": "下移{title}",
+  "context.instructionChoose": "选择一条指令",
+  "context.instructionConflict":
+    "操作完成前有指令发生了变化。请重新载入，或对最新版本执行此操作。",
+  "context.instructionRetry": "应用到最新版本",
+  "context.deleteInstruction": "删除指令",
+  "context.deleteInstructionDetail": "要从此范围删除「{title}」吗？",
+  "context.deleteLatestInstruction": "删除最新版本",
+  "context.instructionDeleteConflict":
+    "「{title}」在删除前发生了变化。你可以取消删除并继续编辑，或删除最新版本。",
+  "context.instructionNoneEnabled": "没有已启用的指令。",
   "context.editorMode": "编辑器模式",
   "context.edit": "编辑",
   "context.preview": "预览",

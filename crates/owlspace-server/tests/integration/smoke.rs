@@ -424,19 +424,21 @@ async fn assert_baseline_tables(pool: &PgPool) {
         "cloud_delivery_runs",
         "cloud_webhook_deliveries",
         "cloud_skill_mappings",
-        "organization_instructions",
-        "personal_instructions",
+        "instruction_items",
+        "delivery_context_observations",
         "memory_files",
         "skills",
         "skill_files",
     ] {
         assert!(tables.iter().any(|name| name == table), "missing {table}");
     }
-    assert!(
-        !tables
-            .iter()
-            .any(|name| name == "workspace_personal_instructions")
-    );
+    for legacy in [
+        "organization_instructions",
+        "personal_instructions",
+        "workspace_personal_instructions",
+    ] {
+        assert!(!tables.iter().any(|table| table == legacy));
+    }
 }
 
 async fn assert_baseline_columns(pool: &PgPool) {
@@ -503,13 +505,8 @@ async fn assert_baseline_constraints_and_seed(pool: &PgPool) {
     .unwrap()
     .into_iter()
     .collect();
-    for table in [
-        "workspaces",
-        "workspace_machines",
-        "agents",
-        "boards",
-        "columns",
-    ] {
+    assert!(!constraints.contains_key("workspaces_instructions_check"));
+    for table in ["workspace_machines", "agents", "boards", "columns"] {
         assert_eq!(
             constraints
                 .get(&format!("{table}_instructions_check"))

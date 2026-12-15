@@ -1,7 +1,4 @@
-use owlspace_types::{
-    dispatch::InstructionLayers,
-    memory::{MemoryFile, MemoryFileList, MemoryScope},
-};
+use owlspace_types::memory::{MemoryFile, MemoryFileList, MemoryScope};
 use rmcp::model::{CallToolRequestParams, CallToolResult, ErrorData, Tool, ToolAnnotations};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value, json};
@@ -10,22 +7,26 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 
 use super::{
-    Server,
-    read::{database, failure, hidden, load_board, workspace, workspace_caller},
+    Server, ToolResponseBudget,
+    read::{database, failure, hidden},
 };
 use crate::{
-    auth::{BearerSurface, McpCaller, McpPrincipal},
-    authority::{OrgRole, WorkspaceAction, WorkspaceScope},
-    channels::Channels,
-    dispatch::{
-        DeliveryError,
-        context::{self, InstructionTargets},
-    },
+    auth::{AuthError, BearerSurface, McpCaller, McpPrincipal},
+    authority::{AuthorityError, OrgRole, WorkspaceAction, WorkspaceScope, records::AuditActor},
+    context_observations::{Claim, Kind, Observation, Refresh},
+    dispatch::{DeliveryError, context},
     memory::{self, Change, Memory, Owner, Writer},
 };
 
+mod items;
+
 const TOOLS: &[&str] = &[
     "get_instructions",
+    "instruction_list",
+    "instruction_create",
+    "instruction_edit",
+    "instruction_update",
+    "instruction_delete",
     "memory_file_view",
     "memory_file_grep",
     "memory_file_create",
@@ -37,28 +38,52 @@ const TOOLS: &[&str] = &[
 
 pub(super) fn action(name: &str) -> Option<WorkspaceAction> {
     match name {
-        "get_instructions" | "memory_file_view" | "memory_file_grep" => Some(WorkspaceAction::Read),
+        "get_instructions" | "instruction_list" | "memory_file_view" | "memory_file_grep" => {
+            Some(WorkspaceAction::Read)
+        }
         "memory_file_create" | "memory_file_edit" | "memory_file_append" | "memory_file_move"
-        | "memory_file_delete" => Some(WorkspaceAction::Write),
+        | "memory_file_delete" | "instruction_create" | "instruction_edit"
+        | "instruction_update" | "instruction_delete" => Some(WorkspaceAction::Write),
         _ => None,
     }
 }
 
 pub(super) fn edit_requires_read(name: &str) -> bool {
-    name == "memory_file_edit"
+    matches!(name, "memory_file_edit" | "instruction_edit")
 }
 
 pub(super) fn tools() -> impl Iterator<Item = Tool> {
     TOOLS.iter().filter_map(|name| tool(name))
 }
 
-pub(super) fn tool(name: &str) -> Option<Tool> {
-    let (description, fields, read_only) = match name {
+fn tool_metadata(name: &str) -> Option<(&'static str, &'static str, bool)> {
+    Some(match name {
         "get_instructions" => (
             "Read the authorized instruction layers. Agents must supply their active claimed delivery_id.",
             "board_id:u? column_id:u? channel_id:u? machine_id:u? agent_id:u?",
             true,
         ),
+        "instruction_list" => (
+            "List Instruction items in a namespace, including disabled items.",
+            "",
+            true,
+        ),
+        "instruction_create" => (
+            "Create an Instruction item. Agents can write Workspace or owner-exclusive Personal Instructions.",
+            "title:s body:s enabled:b?",
+            false,
+        ),
+        "instruction_edit" => (
+            "Replace a unique literal in an Instruction body. Requires both read and write access.",
+            "id:u old_string:s new_string:s",
+            false,
+        ),
+        "instruction_update" => (
+            "Update one or more Instruction fields.",
+            "id:u title:s? body:s? enabled:b? position:p?",
+            false,
+        ),
+        "instruction_delete" => ("Delete an Instruction item by ID.", "id:u", false),
         "memory_file_view" => (
             "List Memory files or read a file and its revision. Line bounds are inclusive and 1-based.",
             "path:s? start_line:i? end_line:i?",
@@ -91,7 +116,11 @@ pub(super) fn tool(name: &str) -> Option<Tool> {
         ),
         "memory_file_delete" => ("Delete a Memory file by path.", "path:s", false),
         _ => return None,
-    };
+    })
+}
+
+pub(super) fn tool(name: &str) -> Option<Tool> {
+    let (description, fields, read_only) = tool_metadata(name)?;
     let mut properties = Map::from_iter([
         (
             "workspace_id".into(),
@@ -99,7 +128,7 @@ pub(super) fn tool(name: &str) -> Option<Tool> {
         ),
         (
             "delivery_id".into(),
-            json!({"type":"string","format":"uuid","description":"Required for an Agent's Personal Context; use the active claimed delivery."}),
+            json!({"type":"string","format":"uuid","description":"Supply the active claimed delivery for Personal Context and to keep version observations across related reads and writes."}),
         ),
     ]);
     let mut required = vec!["workspace_id"];
@@ -118,6 +147,8 @@ pub(super) fn tool(name: &str) -> Option<Tool> {
         let schema = match (field, kind.trim_end_matches('?')) {
             ("limit", _) => json!({"type":"integer","minimum":1,"maximum":100,"default":20}),
             (_, "i") => json!({"type":"integer","minimum":1}),
+            (_, "p") => json!({"type":"integer","minimum":i32::MIN,"maximum":i32::MAX}),
+            (_, "b") => json!({"type":"boolean"}),
             (_, "u") => json!({"type":"string","format":"uuid"}),
             _ => json!({"type":"string"}),
         };
@@ -133,7 +164,7 @@ pub(super) fn tool(name: &str) -> Option<Tool> {
         Tool::new(name.to_owned(), description, schema).with_annotations(
             ToolAnnotations::new()
                 .read_only(read_only)
-                .destructive(name == "memory_file_delete")
+                .destructive(matches!(name, "memory_file_delete" | "instruction_delete"))
                 .idempotent(read_only)
                 .open_world(false),
         ),
@@ -161,14 +192,6 @@ fn caller_scope(caller: &McpCaller, workspace_id: Uuid) -> Result<WorkspaceScope
         organization_id: caller.organization_id,
         workspace_id,
     })
-}
-
-#[derive(Deserialize)]
-struct Instructions {
-    workspace_id: Uuid,
-    delivery_id: Option<Uuid>,
-    #[serde(flatten)]
-    targets: InstructionTargets,
 }
 
 #[derive(Deserialize)]
@@ -226,295 +249,276 @@ fn parse<T: DeserializeOwned>(args: Value) -> Result<T, ErrorData> {
     serde_json::from_value(args).map_err(|_| invalid("Invalid tool arguments"))
 }
 
+struct Access<'a> {
+    tx: Transaction<'a, Postgres>,
+    scope: WorkspaceScope,
+    owner: Owner,
+    writer: Writer,
+    actor: AuditActor,
+    claim: Option<Claim>,
+    can_read: bool,
+}
+
 impl Server {
     pub(super) async fn call_context(
         &self,
         caller: &McpCaller,
         request: CallToolRequestParams,
+        budget: ToolResponseBudget,
     ) -> Result<CallToolResult, ErrorData> {
         let mut args = request.arguments.unwrap_or_default();
         let name = request.name.as_ref();
         if name == "get_instructions" {
-            let layers = self
-                .get_instructions(caller, parse(Value::Object(args))?)
-                .await?;
-            return Ok(CallToolResult::structured(json!(layers)));
+            return self
+                .get_instructions(caller, parse(Value::Object(args))?, budget)
+                .await;
         }
         let selector = ["workspace_id", "scope", "delivery_id"]
             .into_iter()
             .filter_map(|key| args.remove(key).map(|value| (key.into(), value)))
             .collect();
         let selection: Selection = parse(Value::Object(selector))?;
-        let workspace_id = selection.workspace_id;
         let action = action(name).ok_or_else(|| invalid("Unknown context tool"))?;
-        let (mut tx, memory, writer) = self.memory_transaction(caller, selection, action).await?;
-        // Match failures can disclose whether a literal exists in the file.
-        if edit_requires_read(name) {
-            caller
-                .read_workspace(&self.auth, &mut tx, workspace_id)
-                .await
-                .map_err(failure)?;
+        let kind = if name.starts_with("instruction_") {
+            Kind::Instruction
+        } else {
+            Kind::Memory
+        };
+        let access = self
+            .context_access(caller, selection, action, kind, edit_requires_read(name))
+            .await?;
+        let args = Value::Object(args);
+        match kind {
+            Kind::Instruction => self.instruction_operation(access, name, args, budget).await,
+            Kind::Memory if action == WorkspaceAction::Read => {
+                let Access {
+                    mut tx,
+                    scope,
+                    owner,
+                    claim,
+                    ..
+                } = access;
+                let memory = Memory {
+                    organization_id: scope.organization_id,
+                    owner,
+                };
+                let (result, observed) = read_memory(&mut tx, memory, name, args).await?;
+                self.finish_context_read(tx, claim, &observed, result, budget)
+                    .await
+            }
+            Kind::Memory => write_memory(access, name, args, budget).await,
         }
-        let result = memory_operation(&mut tx, memory, writer, name, Value::Object(args)).await?;
-        // Domain errors are returned from the tool; a failed change does not commit.
-        if !result.is_error.unwrap_or(false) {
-            tx.commit().await.map_err(database)?;
+    }
+
+    async fn finish_context_read(
+        &self,
+        tx: Transaction<'_, Postgres>,
+        claim: Option<Claim>,
+        observed: &[Observation],
+        result: CallToolResult,
+        budget: ToolResponseBudget,
+    ) -> Result<CallToolResult, ErrorData> {
+        let result = budget.fit(result)?;
+        tx.commit().await.map_err(database)?;
+        if let Some(claim) = claim {
+            match claim.refresh(&self.auth, observed).await.map_err(failure)? {
+                Refresh::Recorded => (),
+                Refresh::Stale => return Err(claimed_error(DeliveryError::Stale)),
+                Refresh::Limit => return Ok(observation_limit()),
+            }
         }
         Ok(result)
     }
 
-    async fn memory_transaction(
+    async fn context_access(
         &self,
         caller: &McpCaller,
         selection: Selection,
         action: WorkspaceAction,
-    ) -> Result<(Transaction<'_, Postgres>, Memory, Writer), ErrorData> {
+        kind: Kind,
+        requires_read: bool,
+    ) -> Result<Access<'_>, ErrorData> {
         let scope = caller_scope(caller, selection.workspace_id)?;
         let bearer = caller.token.expose();
-        if caller.is_agent
-            && selection.scope == MemoryScope::Organization
-            && action != WorkspaceAction::Read
-        {
-            return Err(invalid("Agents cannot modify Organization Memory"));
+        let read = action == WorkspaceAction::Read;
+        if caller.is_agent && selection.scope == MemoryScope::Organization && !read {
+            return Err(invalid(match kind {
+                Kind::Instruction => "Agents cannot modify Organization Instructions",
+                Kind::Memory => "Agents cannot modify Organization Memory",
+            }));
         }
-        if caller.is_agent && selection.scope == MemoryScope::Personal {
-            let id = selection.delivery_id.ok_or_else(|| {
-                invalid("Agent Personal Memory requires an active claimed delivery_id")
-            })?;
+        let (mut tx, principal, claim) = if caller.is_agent
+            && let Some(id) = selection.delivery_id
+        {
             let run = context::claimed(&self.auth, scope, bearer, id, action)
                 .await
                 .map_err(claimed_error)?;
-            if !run.access.personal_memory {
-                return Err(invalid(
-                    "This delivery does not grant Personal Memory access",
-                ));
-            }
-            return Ok((
-                run.tx,
-                Memory {
-                    organization_id: scope.organization_id,
-                    owner: Owner::Personal(run.agent.owner_account_id),
-                },
-                Writer::Agent(run.agent.agent_id),
-            ));
-        }
-        let read = action == WorkspaceAction::Read;
-        let mut tx = if read {
-            self.auth.begin_read().await
-        } else {
-            self.auth.begin().await
-        }
-        .map_err(failure)?;
-        let (owner, writer) = if caller.is_agent {
-            let agent = self
-                .auth
-                .authorize_agent(&mut tx, bearer, scope, action)
-                .await
-                .map_err(super::write::failure)?;
-            let owner = if selection.scope == MemoryScope::Organization {
-                Owner::Organization
+            let claim = run.observation_claim().map_err(claimed_error)?;
+            let allowed = if matches!(kind, Kind::Instruction) && read {
+                run.access.personal_instructions
             } else {
-                Owner::Workspace(scope.workspace_id)
+                run.access.personal_memory
             };
-            (owner, Writer::Agent(agent.agent_id))
-        } else {
-            let human = self
-                .auth
-                .authorize_bearer(&mut tx, bearer, BearerSurface::Mcp, scope, action)
-                .await
-                .map_err(super::write::failure)?;
-            if !read
-                && selection.scope == MemoryScope::Organization
-                && human.organization_role < OrgRole::Admin
-            {
-                return Err(super::write::failure(crate::auth::AuthError::from(
-                    crate::authority::AuthorityError::Denied,
-                )));
-            }
-            if !read
-                && selection.scope == MemoryScope::Personal
-                && human.organization_role < OrgRole::Member
-            {
-                return Err(super::write::failure(crate::auth::AuthError::from(
-                    crate::authority::AuthorityError::Denied,
-                )));
-            }
-            let owner = match selection.scope {
-                MemoryScope::Organization => Owner::Organization,
-                MemoryScope::Workspace => Owner::Workspace(scope.workspace_id),
-                MemoryScope::Personal => Owner::Personal(human.account_id),
-            };
-            (owner, Writer::Human(human.account_id))
-        };
-        Ok((
-            tx,
-            Memory {
-                organization_id: scope.organization_id,
-                owner,
-            },
-            writer,
-        ))
-    }
-
-    async fn get_instructions(
-        &self,
-        caller: &McpCaller,
-        args: Instructions,
-    ) -> Result<InstructionLayers, ErrorData> {
-        if caller.is_agent {
-            let scope = caller_scope(caller, args.workspace_id)?;
-            let id = args.delivery_id.ok_or_else(|| {
-                invalid("Agents must supply an active claimed delivery_id to get_instructions")
-            })?;
-            let mut run = context::claimed(
-                &self.auth,
-                scope,
-                caller.token.expose(),
-                id,
-                WorkspaceAction::Read,
-            )
-            .await
-            .map_err(claimed_error)?;
-            let targets = run.instruction_targets().await.map_err(database)?;
-            if !args.targets.within(targets) {
+            if selection.scope == MemoryScope::Personal && !allowed {
                 return Err(invalid(
-                    "Instruction selectors must match the claimed delivery",
+                    "This delivery does not grant the requested Personal Context access",
                 ));
             }
-            let layers = context::delivery_layers(
-                &mut run.tx,
-                scope,
-                targets,
-                run.access
-                    .personal_instructions
-                    .then_some(run.agent.owner_account_id),
-            )
-            .await
-            .map_err(database)?;
-            run.tx.commit().await.map_err(database)?;
-            return Ok(layers);
-        }
-        self.human_instructions(caller, args.workspace_id, args.targets)
-            .await
+            (run.tx, McpPrincipal::Agent(run.agent), Some(claim))
+        } else {
+            if caller.is_agent && selection.scope == MemoryScope::Personal {
+                return Err(invalid(
+                    "Agent Personal Context requires an active claimed delivery_id",
+                ));
+            }
+            let mut tx = if read {
+                self.auth.begin_read().await
+            } else {
+                self.auth.begin().await
+            }
+            .map_err(failure)?;
+            let principal = if caller.is_agent {
+                McpPrincipal::Agent(
+                    self.auth
+                        .authorize_agent(&mut tx, bearer, scope, action)
+                        .await
+                        .map_err(super::write::failure)?,
+                )
+            } else {
+                let human = self
+                    .auth
+                    .authorize_bearer(&mut tx, bearer, BearerSurface::Mcp, scope, action)
+                    .await
+                    .map_err(super::write::failure)?;
+                if !read
+                    && ((selection.scope == MemoryScope::Organization
+                        && human.organization_role < OrgRole::Admin)
+                        || (selection.scope == MemoryScope::Personal
+                            && human.organization_role < OrgRole::Member))
+                {
+                    return Err(super::write::failure(AuthError::from(
+                        AuthorityError::Denied,
+                    )));
+                }
+                McpPrincipal::Human(human)
+            };
+            (tx, principal, None)
+        };
+        let (account, writer, actor) = match principal {
+            McpPrincipal::Agent(agent) => (
+                agent.owner_account_id,
+                Writer::Agent(agent.agent_id),
+                AuditActor::Agent(agent.principal_id),
+            ),
+            McpPrincipal::Human(human) => (
+                human.account_id,
+                Writer::Human(human.account_id),
+                AuditActor::Human(human),
+            ),
+        };
+        let owner = match selection.scope {
+            MemoryScope::Organization => Owner::Organization,
+            MemoryScope::Workspace => Owner::Workspace(scope.workspace_id),
+            MemoryScope::Personal => Owner::Personal(account),
+        };
+        let can_read = self
+            .context_can_read(caller, &mut tx, scope, read, requires_read)
+            .await?;
+        Ok(Access {
+            tx,
+            scope,
+            owner,
+            writer,
+            actor,
+            claim,
+            can_read,
+        })
     }
 
-    async fn human_instructions(
+    async fn context_can_read(
         &self,
         caller: &McpCaller,
-        workspace_id: Uuid,
-        targets: InstructionTargets,
-    ) -> Result<InstructionLayers, ErrorData> {
-        let mut tx = self.auth.begin_read().await.map_err(failure)?;
-        let (scope, principal) = caller
-            .read_workspace(&self.auth, &mut tx, workspace_id)
+        tx: &mut Transaction<'_, Postgres>,
+        scope: WorkspaceScope,
+        read: bool,
+        requires_read: bool,
+    ) -> Result<bool, ErrorData> {
+        if read {
+            return Ok(true);
+        }
+        match caller
+            .read_workspace(&self.auth, tx, scope.workspace_id)
             .await
-            .map_err(failure)?;
-        let McpPrincipal::Human(human) = principal else {
-            return Err(hidden());
-        };
-        let mut layers = InstructionLayers {
-            organization: Some(
-                memory::organization_instructions(&mut tx, scope.organization_id)
-                    .await
-                    .map_err(database)?,
-            ),
-            workspace: Some(workspace(&mut tx, scope).await?.instructions),
-            personal: Some(
-                memory::personal_instructions(&mut tx, scope.organization_id, human.account_id)
-                    .await
-                    .map_err(database)?,
-            ),
-            ..Default::default()
-        };
-        if let Some(board) = targets.board_id {
-            layers.board = Some(load_board(&mut tx, scope, board).await?.fields.instructions);
+        {
+            Ok(_) => Ok(true),
+            Err(
+                AuthError::NotFound
+                | AuthError::Unauthorized
+                | AuthError::Authority(AuthorityError::Denied),
+            ) if !requires_read => Ok(false),
+            Err(error) => Err(failure(error)),
         }
-        if let Some(column) = targets.column_id {
-            layers.column = Some(sqlx::query_scalar("SELECT c.instructions FROM columns c JOIN boards b
-                ON (b.organization_id, b.workspace_id, b.id) = (c.organization_id, c.workspace_id, c.board_id)
-                WHERE (c.organization_id, c.workspace_id, c.id) = ($1, $2, $3)
-                AND ($4::uuid IS NULL OR c.board_id = $4) AND c.archived_at IS NULL AND b.archived_at IS NULL")
-                .bind(scope.organization_id).bind(scope.workspace_id).bind(column).bind(targets.board_id)
-                .fetch_optional(&mut *tx).await.map_err(database)?.ok_or_else(hidden)?);
-        }
-        if let Some(channel) = targets.channel_id {
-            layers.channel = Some(
-                Channels::new(&self.auth)
-                    .mcp_channel(&mut tx, scope, workspace_caller(caller), channel)
-                    .await
-                    .map_err(failure)?
-                    .instructions,
-            );
-        }
-        let machine = match (targets.machine_id, targets.agent_id) {
-            (Some(machine), _) => Some(machine),
-            (None, Some(agent)) => Some(
-                sqlx::query_scalar(
-                    "SELECT machine_id FROM agents
-                WHERE (organization_id, workspace_id, id) = ($1, $2, $3) AND removed_at IS NULL",
-                )
-                .bind(scope.organization_id)
-                .bind(scope.workspace_id)
-                .bind(agent)
-                .fetch_optional(&mut *tx)
-                .await
-                .map_err(database)?
-                .ok_or_else(hidden)?,
-            ),
-            (None, None) => None,
-        };
-        if let Some(machine) = machine {
-            layers.machine = Some(
-                self.auth
-                    .fleet_instructions_for(
-                        &mut tx,
-                        scope,
-                        McpPrincipal::Human(human),
-                        machine,
-                        None,
-                    )
-                    .await
-                    .map_err(failure)?,
-            );
-            if let Some(agent) = targets.agent_id {
-                layers.agent = Some(
-                    self.auth
-                        .fleet_instructions_for(
-                            &mut tx,
-                            scope,
-                            McpPrincipal::Human(human),
-                            machine,
-                            Some(agent),
-                        )
-                        .await
-                        .map_err(failure)?,
-                );
-            }
-        }
-        tx.commit().await.map_err(database)?;
-        Ok(layers)
     }
 }
 
-async fn memory_operation(
+fn tool_error(code: &str, message: &str, current: Option<Value>) -> CallToolResult {
+    let mut value = json!({"code": code, "message": message});
+    if let Some(current) = current {
+        value["current"] = current;
+    }
+    CallToolResult::structured_error(value)
+}
+
+fn read_conflict(reread: &str, current: Option<Value>) -> CallToolResult {
+    tool_error(
+        "read_conflict",
+        &format!(
+            "The content changed since you last saw it. Reread with {reread} before retrying."
+        ),
+        current,
+    )
+}
+
+fn observation_limit() -> CallToolResult {
+    tool_error(
+        "observation_limit",
+        "The claim has reached its context observation limit",
+        None,
+    )
+}
+
+async fn read_memory(
     tx: &mut Transaction<'_, Postgres>,
     memory: Memory,
-    writer: Writer,
     name: &str,
     args: Value,
-) -> Result<CallToolResult, ErrorData> {
-    let result = match name {
+) -> Result<(CallToolResult, Vec<Observation>), ErrorData> {
+    let mut observed = Vec::new();
+    let value = match name {
         "memory_file_view" => {
             let view: View = parse(args)?;
             if let Some(path) = view.path {
-                view_file(tx, memory, &path, view.start_line, view.end_line).await?
+                let first = view.start_line.unwrap_or(1);
+                if first == 0 || view.end_line.is_some_and(|end| end < first) {
+                    return Err(invalid("Line bounds must be positive and ordered"));
+                }
+                match memory.read_observed(tx, &path).await {
+                    Ok((file, observation)) => {
+                        observed.push(observation);
+                        file.map(|file| {
+                            file_lines(file, first, view.start_line.is_some(), view.end_line)
+                        })
+                        .ok_or(memory::Error::NotFound)
+                    }
+                    Err(error) => Err(error),
+                }
             } else {
                 if view.start_line.is_some() || view.end_line.is_some() {
                     return Err(invalid("Line bounds require a path"));
                 }
-                Ok(json!(MemoryFileList {
-                    items: memory.list(tx).await.map_err(database)?
-                }))
+                let (items, observations) = memory.list_observed(tx).await.map_err(database)?;
+                observed = observations;
+                Ok(json!(MemoryFileList { items }))
             }
         }
         "memory_file_grep" => {
@@ -533,54 +537,139 @@ async fn memory_operation(
                     limit,
                 )
                 .await
-                .map(|matches| json!({"matches":matches}))
+                .map(|matches| {
+                    let mut seen = std::collections::HashSet::new();
+                    for entry in &matches {
+                        if seen.insert(&entry.path) {
+                            observed.push(memory.observation(&entry.path, Some(entry.version)));
+                        }
+                    }
+                    json!({"matches": matches})
+                })
         }
-        "memory_file_create" | "memory_file_append" => {
-            let input: Content = parse(args)?;
-            let change = if name == "memory_file_create" {
-                Change::Create(&input.content)
-            } else {
-                Change::Append(&input.content)
-            };
-            memory
-                .change(tx, writer, &input.path, change)
-                .await
-                .map(write_receipt)
-        }
-        "memory_file_edit" => {
-            let input: Edit = parse(args)?;
-            memory
-                .change(
-                    tx,
-                    writer,
-                    &input.path,
-                    Change::Edit {
-                        old: &input.old_string,
-                        new: &input.new_string,
-                    },
-                )
-                .await
-                .map(write_receipt)
-        }
-        "memory_file_move" => {
-            let input: Move = parse(args)?;
-            memory
-                .change(tx, writer, &input.from_path, Change::Move(&input.to_path))
-                .await
-                .map(write_receipt)
-        }
-        "memory_file_delete" => {
-            let input: Delete = parse(args)?;
-            memory
-                .change(tx, writer, &input.path, Change::Delete(None))
-                .await
-                .map(|_| json!({"deleted":true}))
-        }
-        _ => return Err(invalid("Unknown context tool")),
+        _ => return Err(invalid("Unknown Memory read tool")),
     };
-    match result {
-        Ok(value) => Ok(CallToolResult::structured(value)),
-        Err(error) => memory_error(error).map(CallToolResult::structured_error),
+    Ok((memory_result(value, None)?, observed))
+}
+
+async fn write_memory(
+    access: Access<'_>,
+    name: &str,
+    args: Value,
+    budget: ToolResponseBudget,
+) -> Result<CallToolResult, ErrorData> {
+    let Access {
+        mut tx,
+        scope,
+        owner,
+        writer,
+        claim,
+        can_read,
+        ..
+    } = access;
+    let memory = Memory {
+        organization_id: scope.organization_id,
+        owner,
+    };
+    let input: MemoryChange = match name {
+        "memory_file_create" => MemoryChange::Create(parse(args)?),
+        "memory_file_append" => MemoryChange::Append(parse(args)?),
+        "memory_file_edit" => MemoryChange::Edit(parse(args)?),
+        "memory_file_move" => MemoryChange::Move(parse(args)?),
+        "memory_file_delete" => MemoryChange::Delete(parse(args)?),
+        _ => return Err(invalid("Unknown Memory write tool")),
+    };
+    let (path, change) = input.change();
+    let destination = match change {
+        Change::Move(dest) => Some(dest),
+        _ => None,
+    };
+    if let Some(claim) = claim {
+        for path in std::iter::once(path).chain(destination) {
+            let current = match memory.observe(&mut tx, path).await {
+                Ok(current) => current,
+                Err(error) => return budget.fit(memory_result(Err(error), None)?),
+            };
+            if !claim.agrees(&mut tx, &current).await.map_err(database)? {
+                let current = memory_current(&mut tx, memory, path, can_read).await?;
+                return budget.fit(read_conflict("memory_file_view", current));
+            }
+        }
+    }
+    let file = match memory.change(&mut tx, writer, path, change).await {
+        Ok(file) => file,
+        Err(error @ memory::Error::Database(_)) => return memory_result(Err(error), None),
+        Err(error) => {
+            let path = if matches!(error, memory::Error::Exists) {
+                destination.unwrap_or(path)
+            } else {
+                path
+            };
+            let current = memory_current(&mut tx, memory, path, can_read).await?;
+            return budget.fit(memory_result(Err(error), current)?);
+        }
+    };
+    let value = if file.is_some() {
+        write_receipt(file)
+    } else {
+        json!({"deleted": true})
+    };
+    let result = budget.fit(CallToolResult::structured(value))?;
+    if let Some(claim) = claim {
+        let mut observed = Vec::new();
+        for path in std::iter::once(path).chain(destination) {
+            match memory.observe(&mut tx, path).await {
+                Ok(observation) => observed.push(observation),
+                Err(error) => return budget.fit(memory_result(Err(error), None)?),
+            }
+        }
+        if !claim.record(&mut tx, &observed).await.map_err(database)? {
+            return Ok(observation_limit());
+        }
+    }
+    tx.commit().await.map_err(database)?;
+    Ok(result)
+}
+
+async fn memory_current(
+    tx: &mut Transaction<'_, Postgres>,
+    memory: Memory,
+    path: &str,
+    can_read: bool,
+) -> Result<Option<Value>, ErrorData> {
+    if !can_read {
+        return Ok(None);
+    }
+    match memory.read(tx, path).await {
+        Ok(file) => Ok(Some(json!(file))),
+        Err(memory::Error::Database(error)) => Err(database(error)),
+        Err(_) => Ok(None),
+    }
+}
+
+enum MemoryChange {
+    Create(Content),
+    Append(Content),
+    Edit(Edit),
+    Move(Move),
+    Delete(Delete),
+}
+
+impl MemoryChange {
+    fn change(&self) -> (&str, Change<'_>) {
+        match self {
+            Self::Create(input) => (&input.path, Change::Create(&input.content)),
+            Self::Append(input) => (&input.path, Change::Append(&input.content)),
+            Self::Edit(input) => (
+                &input.path,
+                Change::Edit {
+                    old: &input.old_string,
+                    new: &input.new_string,
+                },
+            ),
+            Self::Move(input) => (&input.from_path, Change::Move(&input.to_path)),
+            Self::Delete(input) => (&input.path, Change::Delete(None)),
+        }
     }
 }
 
@@ -605,33 +694,42 @@ fn write_receipt(file: Option<MemoryFile>) -> Value {
     })
 }
 
-async fn view_file(
-    tx: &mut Transaction<'_, Postgres>,
-    memory: Memory,
-    path: &str,
-    start: Option<usize>,
+fn file_lines(
+    mut file: MemoryFile,
+    first: usize,
+    bounded_start: bool,
     end: Option<usize>,
-) -> Result<Result<Value, memory::Error>, ErrorData> {
-    let first = start.unwrap_or(1);
-    if first == 0 || end.is_some_and(|end| end < first) {
-        return Err(invalid("Line bounds must be positive and ordered"));
+) -> Value {
+    let total = file.content.lines().count();
+    if bounded_start || end.is_some() {
+        let count = end.unwrap_or(total).saturating_sub(first - 1);
+        file.content = file
+            .content
+            .lines()
+            .skip(first - 1)
+            .take(count)
+            .collect::<Vec<_>>()
+            .join("\n");
     }
-    Ok(memory.read(tx, path).await.map(|mut file| {
-        let total = file.content.lines().count();
-        if start.is_some() || end.is_some() {
-            let count = end.unwrap_or(total).saturating_sub(first - 1);
-            file.content = file
-                .content
-                .lines()
-                .skip(first - 1)
-                .take(count)
-                .collect::<Vec<_>>()
-                .join("\n");
+    let mut value = json!(file);
+    value["total_lines"] = json!(total);
+    value
+}
+
+fn memory_result(
+    result: Result<Value, memory::Error>,
+    current: Option<Value>,
+) -> Result<CallToolResult, ErrorData> {
+    match result {
+        Ok(value) => Ok(CallToolResult::structured(value)),
+        Err(error) => {
+            let mut value = memory_error(error)?;
+            if let Some(current) = current {
+                value["current"] = current;
+            }
+            Ok(CallToolResult::structured_error(value))
         }
-        let mut value = json!(file);
-        value["total_lines"] = json!(total);
-        value
-    }))
+    }
 }
 
 fn memory_error(error: memory::Error) -> Result<Value, ErrorData> {

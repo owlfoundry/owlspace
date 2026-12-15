@@ -13,11 +13,13 @@ use uuid::Uuid;
 
 use crate::{
     authority::WorkspaceScope,
+    context_observations::{Kind, Observation},
     dispatch::{
-        Availability, Claim, CompletionOutcome, DeliveryError, DeliveryTransport, Dispatch,
+        Availability, CompletionOutcome, DeliveryError, DeliveryTransport, Dispatch,
         ExecutionTarget, ExecutorFuture, HeldClaim, ManagedAgentExecutor, ManagedClaim, Offer,
         Reconciliation, UnavailableReason,
     },
+    instructions::scope_name,
     jobs::{DueJobHook, DueJobOutcome, JobError, JobFuture, WakeCoordinator},
 };
 
@@ -25,7 +27,7 @@ use super::{
     CloudAgentDriver, CloudDriverError, CloudTurnSubmit, ContextCreateAttempt,
     ContextCreateRequest, DecryptedCloudConnection, PreparedSkills, RemoteContextRef,
     RemoteRunState, StopDisposition, SubmissionMode, TurnSubmitAttempt,
-    runtime_store::{self as store, Context, Run, ScopeKey},
+    runtime_store::{self as store, Context, InputStage, Run, ScopeKey},
     skills,
 };
 
@@ -131,8 +133,8 @@ impl CloudAgentRuntime {
             Ok(Reconciliation::HeldByCaller(lease)) => lease,
             Ok(Reconciliation::Claimable) => {
                 match claim.claim_cloud(run.worker_lease_token).await {
-                    Ok(Claim::Held { lease, .. }) => lease,
-                    Ok(Claim::Redundant) => return self.finish(run, "succeeded").await,
+                    Ok(Some(lease)) => lease,
+                    Ok(None) => return self.finish(run, "succeeded").await,
                     Err(error) if closed(&error) => {
                         // Stale can also be the successful, atomic deferral of an attention offer.
                         return self.finish(run, "superseded").await;
@@ -146,20 +148,34 @@ impl CloudAgentRuntime {
             Err(error) if closed(&error) => return self.finish(run, "superseded").await,
             Err(_) => return self.save(run, RETRY).await,
         };
-        match read_turn_input(claim, lease.claim_generation).await {
-            Ok(input) => {
-                run.claim_generation = Some(lease.claim_generation);
-                if let Some(payload) = turn_input(run, lease, &input) {
-                    run.submit_input = Some(Json(payload));
-                    run.state = "submitting".into();
-                } else {
-                    run.last_error = Some("delivery_input_too_large".into());
-                    run.state = "settling_failure".into();
-                }
+        let (input, mut observed) = match read_turn_input(claim, lease.claim_generation).await {
+            Ok(snapshot) => snapshot,
+            Err(error) if closed(&error) => return self.finish(run, "superseded").await,
+            Err(_) => return self.save(run, RETRY).await,
+        };
+        run.claim_generation = Some(lease.claim_generation);
+        let Some(payload) = turn_input(run, lease, &input) else {
+            run.last_error = Some("delivery_input_too_large".into());
+            run.state = "settling_failure".into();
+            return self.save(run, IMMEDIATE).await;
+        };
+        observed.retain(|candidate| retained_in_turn(&payload, candidate));
+        run.submit_input = Some(Json(payload));
+        run.state = "submitting".into();
+        match store::stage_input(&self.pool, run, lease.claim_generation, &observed).await? {
+            InputStage::Stored | InputStage::WorkerLost => Ok(()),
+            InputStage::ClaimStale => self.finish(run, "superseded").await,
+            InputStage::Invalidated => {
+                run.submit_input = None;
+                request_stop(run);
+                self.stop_unsubmitted(run).await
+            }
+            InputStage::ObservationLimit => {
+                run.submit_input = None;
+                run.last_error = Some("context_observation_limit".into());
+                run.state = "settling_failure".into();
                 self.save(run, IMMEDIATE).await
             }
-            Err(error) if closed(&error) => self.finish(run, "superseded").await,
-            Err(_) => self.save(run, RETRY).await,
         }
     }
 
@@ -763,17 +779,16 @@ fn scope_key(offer: &Offer) -> Option<ScopeKey> {
 async fn read_turn_input(
     claim: &ManagedClaim,
     generation: Uuid,
-) -> Result<DeliveryInput, DeliveryError> {
+) -> Result<(DeliveryInput, Vec<Observation>), DeliveryError> {
     let read = |cursor| async move {
-        crate::auth::dispatch::input_dto(
-            claim
-                .read_delivery_input(generation, cursor, INPUT_PAGE_SIZE)
-                .await?,
-        )
+        let (input, observed) = claim
+            .read_cloud_input(generation, cursor, INPUT_PAGE_SIZE)
+            .await?;
+        crate::auth::dispatch::input_dto(input).map(|input| (input, observed))
     };
-    let mut input = read(None).await?;
+    let (mut input, observed) = read(None).await?;
     let DeliveryInput::Channel(channel) = &mut input else {
-        return Ok(input);
+        return Ok((input, observed));
     };
     let context = channel.context.take();
     let mut used = json_size(channel.as_ref());
@@ -782,7 +797,7 @@ async fn read_turn_input(
         let Some(cursor) = channel.omitted_after_seq else {
             break;
         };
-        let DeliveryInput::Channel(mut page) = read(Some(cursor)).await? else {
+        let (DeliveryInput::Channel(mut page), _) = read(Some(cursor)).await? else {
             return Err(DeliveryError::Stale);
         };
         if (
@@ -818,7 +833,27 @@ async fn read_turn_input(
         channel.messages.append(&mut page.messages);
         channel.omitted_after_seq = page.omitted_after_seq;
     }
-    Ok(input)
+    Ok((input, observed))
+}
+
+fn retained_in_turn(payload: &Value, candidate: &Observation) -> bool {
+    let context = &payload["input"]["context"];
+    match candidate.kind {
+        // Fitting retains or drops the complete Instructions XML.
+        Kind::Instruction => context["instructions"].is_string(),
+        Kind::Memory => {
+            let layer = &context["memory"][scope_name(candidate.scope)];
+            if candidate.key == "MEMORY.md" {
+                layer["always_load"].is_object()
+            } else {
+                layer["index"].as_array().is_some_and(|index| {
+                    index
+                        .iter()
+                        .any(|entry| entry["path"].as_str() == Some(candidate.key.as_str()))
+                })
+            }
+        }
+    }
 }
 
 fn json_size(value: &impl serde::Serialize) -> usize {
@@ -956,7 +991,7 @@ mod tests {
             "messages": [{"content": "x".repeat(INPUT_BYTES - 1024)}],
             "context": {
                 "skills": [{"description": "y".repeat(1024)}],
-                "instructions": {"workspace": "keep this if it fits"},
+                "instructions": "<instructions>keep this if it fits</instructions>",
             },
         });
         let continuation = json!({"tool": "get_channel_messages", "through_seq": 17});

@@ -353,7 +353,7 @@ pub struct DeliveryChannelInput {
 #[derive(Debug, Default, Serialize, Deserialize, ToSchema)]
 pub struct DeliveryContext {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub instructions: Option<InstructionLayers>,
+    pub instructions: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub memory: Option<DeliveryMemory>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -366,26 +366,6 @@ pub struct DeliverySkillEntry {
     pub slug: String,
     pub description: String,
     pub digest: String,
-}
-
-#[derive(Debug, Default, Serialize, Deserialize, ToSchema)]
-pub struct InstructionLayers {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub organization: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub workspace: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub personal: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub board: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub column: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub channel: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub machine: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub agent: Option<String>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize, ToSchema)]

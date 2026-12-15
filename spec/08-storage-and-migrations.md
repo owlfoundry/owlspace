@@ -7,7 +7,7 @@ Install the six baseline migrations from `crates/owlspace-server/migrations/` in
 3. **Kanban and discussion:** Boards, Columns, Cards and their workflow relations, saved views, Channels, and messages.
 4. **Files, automation, and notifications:** Space Files and Card artifacts, usage and maintenance, replay events, schedules, triggers, deliveries and Guard counters, notifications, Push, and webhooks.
 5. **Cloud managed Agents:** provider connections, Agent and context bindings, delivery runs, webhook receipts, and Skill mappings.
-6. **Agent context:** Organization and Personal Instructions, three-scope Memory files, Skill packages, and Skill files.
+6. **Agent context:** Three-scope Instruction items, Memory files and Skill packages, Skill files, and delivery context observations.
 
 An `ALTER TABLE ... ADD CONSTRAINT` closes a foreign-key cycle after both relations exist. The baseline replaces pre-0.1 development migration histories; those databases are not an in-place upgrade source for this baseline. Use SQLx's 14-digit UTC format `YYYYMMDDHHMMSS_<snake_case>.sql` for forward-only migrations. Every new version must exceed the highest merged version so rolling verification can recognize a newer suffix. Preserve the applied baseline and append new migrations for supported persistent deployments.
 
@@ -47,9 +47,15 @@ A delivery pins its target, attempt generation, offer carrier epoch, and claim d
 
 ## Personal Context storage
 
-`organization_instructions` has one row per Organization; `personal_instructions` has one row per Organization and account. `memory_files` stores UTF-8 text, its derived description and byte length, revision, and last writer. A file’s identity is `(organization_id, id)`. Partial unique indexes enforce path uniqueness within the Organization, Workspace, or account’s Personal namespace. Every row references its Organization. Workspace rows also reference a Workspace within that Organization; only Personal rows carry `owner_account_id`.
+`instruction_items` stores independent items with UUID, title, body, enabled state, signed position, revision, timestamps, and last writer. Its order within a namespace is `(position, created_at, id)`. `memory_files` stores file UUID, path, UTF-8 content, derived description and byte length, revision, and last writer. Partial indexes enforce Memory path uniqueness in each namespace. Both tables reference their Organization; Workspace rows also reference that Workspace within the Organization. Only Personal rows carry `owner_account_id`.
 
-The Organization write fence serializes Organization and Personal Memory mutations and quota checks. Workspace Memory uses its Workspace and Organization fences. Claim-bound writes lock and revalidate the delivery before changing Memory rows. Revision checks, content changes, and renames share that transaction.
+Instruction mutations and quota checks share the owning namespace write fence. Organization and Personal use the Organization fence; Workspace mutation also holds its Workspace fence. Claim-scoped tool mutations acquire Organization, Workspace, and then delivery in that order and revalidate the claim before checking observed versions and writing content.
+
+`delivery_context_observations` stores up to 2,048 keys per claim generation. Each key includes the delivery, generation, resource kind, resolved scope, and item UUID or normalized file path. A present resource records both its UUID and revision; absence records neither. Comparing both detects deletion followed by recreation at the same path and revision. Observations contain no content and cascade when the delivery is deleted.
+
+A claim that returns delivery input records the projected versions in the claim transaction. First-page input recovery and claim-scoped tool reads use a read-only snapshot, then record the versions for a deliverable result in a short transaction under the live delivery row lock. The Cloud runtime records observations atomically with its fitted submission input under the delivery and worker fences. Continuation pages carry no context.
+
+Claim-scoped writes advance their observations in the mutation transaction. A rejected write does not change an observation or the resource; see the [tool conflict contract](09-http-ws-cli-and-mcp-contracts.md#claim-scoped-context-observations).
 
 ## Skill package storage
 

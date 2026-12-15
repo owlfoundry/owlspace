@@ -16,6 +16,9 @@ pub mod files;
 mod files_openapi;
 pub mod fleet;
 mod fleet_openapi;
+mod instruction_openapi;
+/// Itemized Instructions and mutation contracts.
+pub mod instructions;
 pub mod kanban;
 mod kanban_openapi;
 pub mod memory;
@@ -644,14 +647,18 @@ mod openapi_paths {
         fleet_openapi::set_machine_instructions,
         fleet_openapi::grant_group_machine,
         fleet_openapi::remove_group_machine,
-        fleet_openapi::get_workspace_instructions,
-        fleet_openapi::set_workspace_instructions,
-        fleet_openapi::get_personal_instructions,
-        fleet_openapi::set_personal_instructions,
-        fleet_openapi::get_organization_instructions,
-        fleet_openapi::set_organization_instructions,
-        fleet_openapi::get_organization_personal_instructions,
-        fleet_openapi::set_organization_personal_instructions,
+        instruction_openapi::list_organization_instructions,
+        instruction_openapi::create_organization_instruction,
+        instruction_openapi::update_organization_instruction,
+        instruction_openapi::delete_organization_instruction,
+        instruction_openapi::list_workspace_instructions,
+        instruction_openapi::create_workspace_instruction,
+        instruction_openapi::update_workspace_instruction,
+        instruction_openapi::delete_workspace_instruction,
+        instruction_openapi::list_personal_instructions,
+        instruction_openapi::create_personal_instruction,
+        instruction_openapi::update_personal_instruction,
+        instruction_openapi::delete_personal_instruction,
         memory_openapi::list_memory_files,
         memory_openapi::list_memory_files_at_organization,
         memory_openapi::get_memory_file,

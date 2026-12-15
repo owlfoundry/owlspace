@@ -5,7 +5,9 @@ import {
   contextBase,
   contextQueryKey,
   contextRoutes,
+  instructionItemRoutes,
   instructionRoutes,
+  instructionWriteFailure,
   isMemorySaveConflict,
   type ContextTarget,
   type MemoryWrite,
@@ -59,27 +61,77 @@ export const instructionsQuery = (target: ContextTarget) =>
       );
     },
   });
-export async function saveInstructions(
+export async function createInstruction(
   target: ContextTarget,
-  instructions: string,
+  body: Schema<"CreateInstructionItem">,
   proof: ContextProof,
 ) {
   const { org, layer } = target;
-  const body = { instructions };
-  check(
+  const headers = proof();
+  return result(
     layer === "workspace"
-      ? await api.PUT(instructionRoutes.workspace, {
-          headers: proof(),
+      ? await api.POST(instructionRoutes.workspace, {
+          headers,
           params: { path: spacePath(target) },
           body,
         })
-      : await api.PUT(instructionRoutes[layer], {
-          headers: proof(),
+      : await api.POST(instructionRoutes[layer], {
+          headers,
           params: { path: { org } },
           body,
         }),
   );
 }
+
+export async function updateInstruction(
+  target: ContextTarget,
+  item: string,
+  body: Schema<"UpdateInstructionItem">,
+  proof: ContextProof,
+) {
+  const { org, layer } = target;
+  const headers = proof();
+  return result(
+    layer === "workspace"
+      ? await api.PATCH(instructionItemRoutes.workspace, {
+          headers,
+          params: { path: { ...spacePath(target), item } },
+          body,
+        })
+      : await api.PATCH(instructionItemRoutes[layer], {
+          headers,
+          params: { path: { org, item } },
+          body,
+        }),
+  );
+}
+
+export async function deleteInstruction(
+  target: ContextTarget,
+  item: string,
+  expected_revision: number,
+  proof: ContextProof,
+) {
+  const { org, layer } = target;
+  const headers = proof();
+  const query = { expected_revision };
+  check(
+    layer === "workspace"
+      ? await api.DELETE(instructionItemRoutes.workspace, {
+          headers,
+          params: { path: { ...spacePath(target), item }, query },
+        })
+      : await api.DELETE(instructionItemRoutes[layer], {
+          headers,
+          params: { path: { org, item }, query },
+        }),
+  );
+}
+
+export const instructionFailure = (error: unknown) =>
+  error instanceof ContextError
+    ? instructionWriteFailure(error.status, error.code)
+    : undefined;
 
 export const memoriesQuery = (target: ContextTarget) =>
   queryOptions({

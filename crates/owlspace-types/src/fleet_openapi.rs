@@ -112,36 +112,6 @@ endpoint!(grant_group_machine, put "/api/browser/organizations/{org}/workspaces/
 endpoint!(remove_group_machine, delete "/api/browser/organizations/{org}/workspaces/{workspace}/groups/{group}/machines/{machine}", 204 "Workspace Machine dispatch grant removed",
     params(("org" = Uuid, Path), ("workspace" = Uuid, Path), ("group" = Uuid, Path), ("machine" = Uuid, Path)),
     security(("browser_session" = [], "origin" = [], "csrf" = [])));
-json_endpoint!(get_workspace_instructions, get "/api/browser/organizations/{org}/workspaces/{workspace}/instructions", 200 "Workspace instructions" => Instructions,
-    params(("org" = Uuid, Path), ("workspace" = Uuid, Path)),
-    security(("browser_session" = [])));
-endpoint!(set_workspace_instructions, put "/api/browser/organizations/{org}/workspaces/{workspace}/instructions", 204 "Workspace instructions saved",
-    request_body (content = Instructions),
-    params(("org" = Uuid, Path), ("workspace" = Uuid, Path)),
-    security(("browser_session" = [], "origin" = [], "csrf" = [])));
-json_endpoint!(get_personal_instructions, get "/api/browser/organizations/{org}/workspaces/{workspace}/instructions/personal", 200 "The caller's Personal Instructions" => Instructions,
-    params(("org" = Uuid, Path), ("workspace" = Uuid, Path)),
-    security(("browser_session" = [])));
-endpoint!(set_personal_instructions, put "/api/browser/organizations/{org}/workspaces/{workspace}/instructions/personal", 204 "Personal Instructions saved",
-    request_body (content = Instructions),
-    params(("org" = Uuid, Path), ("workspace" = Uuid, Path)),
-    security(("browser_session" = [], "origin" = [], "csrf" = [])));
-
-json_endpoint!(get_organization_instructions, get "/api/browser/organizations/{org}/instructions", 200 "Organization instructions" => Instructions,
-    params(("org" = Uuid, Path)),
-    security(("browser_session" = [])));
-endpoint!(set_organization_instructions, put "/api/browser/organizations/{org}/instructions", 204 "Organization instructions saved",
-    request_body (content = Instructions),
-    params(("org" = Uuid, Path)),
-    security(("browser_session" = [], "origin" = [], "csrf" = [])));
-
-json_endpoint!(get_organization_personal_instructions, get "/api/browser/organizations/{org}/personal/instructions", 200 "The caller's Personal Instructions" => Instructions,
-    params(("org" = Uuid, Path)),
-    security(("browser_session" = [])));
-endpoint!(set_organization_personal_instructions, put "/api/browser/organizations/{org}/personal/instructions", 204 "Personal Instructions saved",
-    request_body (content = Instructions),
-    params(("org" = Uuid, Path)),
-    security(("browser_session" = [], "origin" = [], "csrf" = [])));
 #[utoipa::path(get, path = "/api/browser/organizations/{org}/workspaces/{workspace}/machines/{machine}/project-directories",
     params(("org" = Uuid, Path), ("workspace" = Uuid, Path), ("machine" = Uuid, Path)),
     security(("browser_session" = [])),

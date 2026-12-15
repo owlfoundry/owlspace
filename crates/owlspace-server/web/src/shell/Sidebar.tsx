@@ -329,43 +329,77 @@ export function Sidebar({
           {discussionGroup(true)}
         </div>
       </nav>
-      <footer className="sidebar-bottom">
+      <SidebarAccount
+        {...{
+          session,
+          accountPath: to("account"),
+          close,
+          onSignOut,
+          signingOut,
+          signOutNotice,
+        }}
+      >
         {resource("settings", t("settings"))}
-        <div className="profile-row">
-          <NavLink
-            className="profile-link"
-            to={to("account")}
-            onClick={close}
-            aria-label={t("nav.account")}
-          >
-            <Avatar name={session.display_name} />
-            <span>
-              <strong>{session.display_name}</strong>
-              <small>{session.email}</small>
-            </span>
-          </NavLink>
-          <ActionMenu label={t("nav.account")}>
-            <div
-              className="theme-menu"
-              onClick={(event) => event.stopPropagation()}
-            >
-              <ThemePicker compact />
-            </div>
-            <Button
-              variant="quiet"
-              size="sm"
-              aria-label={t("nav.signOut")}
-              title={t("nav.signOut")}
-              pending={signingOut}
-              icon={<Icon name="logout" />}
-              onClick={onSignOut}
-            >
-              {t("nav.signOut")}
-            </Button>
-          </ActionMenu>
-        </div>
-        {signOutNotice}
-      </footer>
+      </SidebarAccount>
     </>
+  );
+}
+
+export function SidebarAccount({
+  session,
+  accountPath,
+  close,
+  onSignOut,
+  signingOut,
+  signOutNotice,
+  children,
+}: {
+  session: Schema<"SessionContext">;
+  accountPath: string;
+  close?: () => void;
+  onSignOut: () => void;
+  signingOut: boolean;
+  signOutNotice: ReactNode;
+  children?: ReactNode;
+}) {
+  const { t } = useLocale();
+  return (
+    <footer className="sidebar-bottom">
+      {children}
+      <div className="profile-row">
+        <NavLink
+          className="profile-link"
+          to={accountPath}
+          onClick={close}
+          aria-label={t("nav.account")}
+        >
+          <Avatar name={session.display_name} />
+          <span>
+            <strong>{session.display_name}</strong>
+            <small>{session.email}</small>
+          </span>
+        </NavLink>
+        <ActionMenu label={t("nav.account")}>
+          <div
+            className="theme-menu"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <ThemePicker compact />
+          </div>
+          <Button
+            variant="quiet"
+            size="sm"
+            aria-label={t("nav.signOut")}
+            title={t("nav.signOut")}
+            pending={signingOut}
+            icon={<Icon name="logout" />}
+            onClick={onSignOut}
+          >
+            {t("nav.signOut")}
+          </Button>
+        </ActionMenu>
+      </div>
+      {signOutNotice}
+    </footer>
   );
 }

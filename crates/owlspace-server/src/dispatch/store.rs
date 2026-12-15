@@ -117,6 +117,7 @@ pub(super) type Admission = std::result::Result<(), AuthorityError>;
 pub(super) enum Policy {
     Read,
     Write,
+    ContextWrite,
     Replay { check_write: bool },
 }
 
@@ -165,7 +166,15 @@ pub(super) async fn lock_with_policy(
             return Ok(None);
         }
         lock_accounts(&mut tx, &accounts).await?;
-        let write = if matches!(policy, Policy::Write | Policy::Replay { check_write: true }) {
+        if matches!(policy, Policy::ContextWrite) {
+            auth.authority()
+                .lock_org(&mut tx, s.organization_id)
+                .await?;
+        }
+        let write = if matches!(
+            policy,
+            Policy::Write | Policy::ContextWrite | Policy::Replay { check_write: true }
+        ) {
             auth.authority()
                 .check_write_access(&mut tx, s.organization_id)
                 .await

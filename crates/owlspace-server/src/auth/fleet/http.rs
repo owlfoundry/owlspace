@@ -15,7 +15,7 @@ use serde::Deserialize;
 use time::OffsetDateTime;
 use uuid::Uuid;
 
-use super::{Machine, bindings::InstructionTarget, context::ContextTarget};
+use super::{Machine, bindings::InstructionTarget};
 use crate::{
     auth::{
         AuthError, AuthService, BrowserMutation, Result, VerifiedSession, feed::Feed, http::Source,
@@ -77,31 +77,7 @@ impl Binding {
 }
 
 fn browser_context_routes() -> Router<AuthService> {
-    Router::new()
-        .route(
-            "/organizations/{org}/workspaces/{workspace}/instructions",
-            get(get_workspace_instructions)
-                .put(set_workspace_instructions)
-                .layer(crate::auth::http::CONTENT_JSON_LIMIT),
-        )
-        .route(
-            "/organizations/{org}/workspaces/{workspace}/instructions/personal",
-            get(get_personal_instructions)
-                .put(set_personal_instructions)
-                .layer(crate::auth::http::CONTENT_JSON_LIMIT),
-        )
-        .route(
-            "/organizations/{org}/instructions",
-            get(get_organization_instructions)
-                .put(set_organization_instructions)
-                .layer(crate::auth::http::CONTENT_JSON_LIMIT),
-        )
-        .route(
-            "/organizations/{org}/personal/instructions",
-            get(get_personal_instructions)
-                .put(set_personal_instructions)
-                .layer(crate::auth::http::CONTENT_JSON_LIMIT),
-        )
+    super::instructions::routes()
         .nest(
             "/organizations/{org}/memories/{scope}",
             super::memory::routes(),
@@ -563,64 +539,6 @@ async fn remove_group_machine(
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn get_workspace_instructions(
-    State(service): State<AuthService>,
-    session: VerifiedSession,
-    Path(path): Path<Workspace>,
-) -> Result<impl IntoResponse> {
-    Ok(Json(
-        service
-            .workspace_instructions(path.scope(), Some(&session), None)
-            .await?,
-    ))
-}
-
-async fn get_personal_instructions(
-    State(service): State<AuthService>,
-    session: VerifiedSession,
-    Path(target): Path<ContextTarget>,
-) -> Result<Json<Instructions>> {
-    Ok(Json(Instructions {
-        instructions: service.context_instructions(&session, target, true).await?,
-    }))
-}
-
-async fn set_personal_instructions(
-    State(service): State<AuthService>,
-    BrowserMutation(session): BrowserMutation,
-    Path(target): Path<ContextTarget>,
-    Json(input): Json<Instructions>,
-) -> Result<StatusCode> {
-    service
-        .set_context_instructions(&session, target, true, &input.instructions)
-        .await?;
-    Ok(StatusCode::NO_CONTENT)
-}
-
-async fn get_organization_instructions(
-    State(service): State<AuthService>,
-    session: VerifiedSession,
-    Path(target): Path<ContextTarget>,
-) -> Result<Json<Instructions>> {
-    Ok(Json(Instructions {
-        instructions: service
-            .context_instructions(&session, target, false)
-            .await?,
-    }))
-}
-
-async fn set_organization_instructions(
-    State(service): State<AuthService>,
-    BrowserMutation(session): BrowserMutation,
-    Path(target): Path<ContextTarget>,
-    Json(input): Json<Instructions>,
-) -> Result<StatusCode> {
-    service
-        .set_context_instructions(&session, target, false, &input.instructions)
-        .await?;
-    Ok(StatusCode::NO_CONTENT)
-}
-
 async fn agent_workspace_instructions(
     State(service): State<AuthService>,
     Path(path): Path<Workspace>,
@@ -628,7 +546,7 @@ async fn agent_workspace_instructions(
 ) -> Result<impl IntoResponse> {
     Ok(Json(
         service
-            .workspace_instructions(path.scope(), None, Some(bearer(&headers)?))
+            .workspace_instructions(path.scope(), bearer(&headers)?)
             .await?,
     ))
 }
@@ -689,23 +607,6 @@ async fn get_agent_instructions(
             )
             .await?,
     ))
-}
-
-async fn set_workspace_instructions(
-    State(service): State<AuthService>,
-    BrowserMutation(session): BrowserMutation,
-    Path(path): Path<Workspace>,
-    Json(input): Json<Instructions>,
-) -> Result<StatusCode> {
-    service
-        .set_instructions(
-            &session,
-            path.scope(),
-            InstructionTarget::Workspace,
-            &input.instructions,
-        )
-        .await?;
-    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn set_machine_instructions(

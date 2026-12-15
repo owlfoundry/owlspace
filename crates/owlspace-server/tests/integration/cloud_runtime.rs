@@ -788,8 +788,8 @@ async fn cloud_runtime_channel_defers_concurrent_attention_and_dm_has_its_own_co
 
 async fn seed_cloud_context(f: &Fixture) {
     sqlx::query(
-        "INSERT INTO personal_instructions (organization_id, account_id, instructions)
-        VALUES ($1,$2,'owner context')",
+        "INSERT INTO instruction_items (organization_id, owner_account_id, id, scope, title, body)
+        VALUES ($1,$2,gen_random_uuid(),'personal','Owner','owner context')",
     )
     .bind(f.scope.organization_id)
     .bind(f.owner)
@@ -845,11 +845,28 @@ async fn cloud_runtime_paginates_coalesced_dm_and_exposes_a_bounded_continuation
         fake.remote.lock().unwrap().observation = Observation::Done;
         to_state(&f, delivery, "succeeded").await;
         assert_eq!(state(&pool, delivery).await, "succeeded");
-        let remote = fake.remote.lock().unwrap();
-        assert_eq!(remote.turns.len(), batch + 1);
-        let payload = &remote.turns[batch].2;
+        let payload = {
+            let remote = fake.remote.lock().unwrap();
+            assert_eq!(remote.turns.len(), batch + 1);
+            remote.turns[batch].2.clone()
+        };
+        let observed: Vec<(String, i64)> = sqlx::query_as(
+            "SELECT kind, count(*) FROM delivery_context_observations WHERE delivery_id=$1 GROUP BY kind ORDER BY kind",
+        ).bind(delivery).fetch_all(&pool).await.unwrap();
+        assert_eq!(
+            observed,
+            [
+                ("instruction".into(), 1),
+                ("memory".into(), if batch == 0 { 101 } else { 1 })
+            ]
+        );
         let context = &payload["input"]["context"];
-        assert_eq!(context["instructions"]["personal"], "owner context");
+        assert!(
+            context["instructions"]
+                .as_str()
+                .unwrap()
+                .contains("\nowner context\n</instruction>")
+        );
         assert_eq!(
             context["memory"]["personal"]["always_load"]["content"],
             "# Owner facts"
@@ -885,9 +902,238 @@ async fn cloud_runtime_paginates_coalesced_dm_and_exposes_a_bounded_continuation
             assert_eq!(&continuation["arguments"]["after_seq"], last_seq);
             assert_eq!(continuation["through_seq"], payload["input"]["to_seq"]);
             assert!(last_seq.as_i64().unwrap() < continuation["through_seq"].as_i64().unwrap());
-            assert!(serde_json::to_vec(payload).unwrap().len() <= 240 * 1024);
+            assert!(serde_json::to_vec(&payload).unwrap().len() <= 240 * 1024);
         }
     }
+}
+
+async fn cloud_context_tool(
+    f: &Fixture,
+    token: &str,
+    delivery: Uuid,
+    name: &str,
+    mut args: Value,
+) -> Value {
+    args["workspace_id"] = json!(f.scope.workspace_id);
+    args["scope"] = json!("workspace");
+    args["delivery_id"] = json!(delivery);
+    let body = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":args}});
+    let response = f
+        .app
+        .clone()
+        .oneshot(
+            Request::post("/api/mcp")
+                .header("authorization", format!("Bearer {token}"))
+                .header("host", "localhost:8080")
+                .header("content-type", "application/json")
+                .header("accept", "application/json, text/event-stream")
+                .header("mcp-protocol-version", "2025-11-25")
+                .body(Body::from(body.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let body = expect(response, StatusCode::OK).await;
+    assert!(body["result"]["isError"] == false, "{body}");
+    body["result"]["structuredContent"].clone()
+}
+
+async fn queue_near_budget_dm(f: &Fixture, agent: Uuid) -> Uuid {
+    let channels = Channels::new(&f.auth);
+    let mut last = None;
+    for i in 0..10 {
+        // Quotes take two JSON bytes, leaving room for message metadata.
+        let quotes = if i == 9 { 8 * 1024 } else { 12 * 1024 };
+        let sent = channels
+            .send_dm(
+                f.scope,
+                channel_caller(f),
+                agent,
+                1,
+                Content {
+                    body: format!("{i}: {}", "\"".repeat(quotes)),
+                    ..Content::default()
+                },
+            )
+            .await
+            .unwrap();
+        last = sent.message_id;
+    }
+    delivery_for_message(&f.pool, last.unwrap()).await
+}
+
+#[tokio::test]
+async fn cloud_runtime_observes_only_fitted_channel_context() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let fake = Fake::default();
+    let (f, owner) = fixture(&url, &pool, |b| b.with_cloud_agent_driver(fake.clone())).await;
+    let (_, agent, token) = verified_agent(&f, &owner, "a13n_service", a13n_binding()).await;
+    let root = format!("{}/workspaces/{}", org(&f), f.scope.workspace_id);
+    let instructions = format!("{root}/instructions");
+    let memory = format!("{root}/memories/workspace/file");
+    let item = expect(
+        call(
+            &f.app,
+            Method::POST,
+            &instructions,
+            json!({"title":"Fitted out","body":"&".repeat(3100)}),
+            Some(&owner),
+        )
+        .await,
+        StatusCode::CREATED,
+    )
+    .await;
+    let path = "MEMORY.md";
+    let put_memory = |content| {
+        call(
+            &f.app,
+            Method::PUT,
+            &memory,
+            json!({"path":path,"content":content}),
+            Some(&owner),
+        )
+    };
+    expect(put_memory("facts ".repeat(1024)).await, StatusCode::OK).await;
+
+    let delivery = queue_near_budget_dm(&f, agent).await;
+    to_state(&f, delivery, "running").await;
+    let payload = fake.remote.lock().unwrap().turns[0].2.clone();
+    assert_eq!(payload["input"]["messages"].as_array().unwrap().len(), 10);
+    assert!(payload["input"].get("context").is_none());
+    assert!((234 * 1024..=240 * 1024).contains(&serde_json::to_vec(&payload).unwrap().len()));
+    let observations: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM delivery_context_observations WHERE delivery_id=$1",
+    )
+    .bind(delivery)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        observations, 0,
+        "the discarded claim snapshot must not leave observations"
+    );
+
+    expect(
+        call(
+            &f.app,
+            Method::PATCH,
+            &format!("{instructions}/{}", item["id"].as_str().unwrap()),
+            json!({"body":"Browser changed it","expected_revision":item["revision"]}),
+            Some(&owner),
+        )
+        .await,
+        StatusCode::OK,
+    )
+    .await;
+    expect(
+        put_memory("Browser changed it".into()).await,
+        StatusCode::OK,
+    )
+    .await;
+    let updated = cloud_context_tool(
+        &f,
+        &token,
+        delivery,
+        "instruction_update",
+        json!({"id":item["id"],"title":"Agent title"}),
+    )
+    .await;
+    assert_eq!(updated["body"], "Browser changed it");
+    let appended = cloud_context_tool(
+        &f,
+        &token,
+        delivery,
+        "memory_file_append",
+        json!({"path":path,"content":"Agent append"}),
+    )
+    .await;
+    assert_eq!(appended["revision"], 3);
+}
+
+#[tokio::test]
+async fn cloud_runtime_settles_when_binding_changes_before_staging_input() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let fake = Fake::default();
+    let (f, owner) = fixture(&url, &pool, |b| b.with_cloud_agent_driver(fake.clone())).await;
+    let (_, agent, _) = verified_agent(&f, &owner, "a13n_service", a13n_binding()).await;
+    seed_cloud_context(&f).await;
+    let sent = Channels::new(&f.auth)
+        .send_dm(
+            f.scope,
+            channel_caller(&f),
+            agent,
+            1,
+            Content {
+                body: "Rebind while Core prepares this turn".into(),
+                ..Content::default()
+            },
+        )
+        .await
+        .unwrap();
+    let delivery = delivery_for_message(&pool, sent.message_id.unwrap()).await;
+
+    // The Cloud claim commits without projecting context. Hold the first read until
+    // the binding has changed, when the current worker must settle without staging.
+    let mut blocker = pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE instruction_items IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *blocker)
+        .await
+        .unwrap();
+    let jobs = f.jobs.clone();
+    let worker_pool = pool.clone();
+    let worker = tokio::spawn(async move {
+        for _ in 0..12 {
+            due(&worker_pool, delivery).await;
+            tick(&jobs).await;
+            if cloud_state(&worker_pool, delivery).await.as_deref() == Some("settling_failure") {
+                break;
+            }
+        }
+    });
+    let timeout = std::time::Duration::from_secs(10);
+    tokio::time::timeout(timeout, async {
+        while state(&pool, delivery).await != "claimed" {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    let binding = format!(
+        "{}/workspaces/{}/cloud/binding/{agent}",
+        org(&f),
+        f.scope.workspace_id
+    );
+    let mut desired = a13n_binding();
+    desired["auto_approve"] = json!(false);
+    expect(
+        call(&f.app, Method::PUT, &binding, desired, Some(&owner)).await,
+        StatusCode::OK,
+    )
+    .await;
+    blocker.commit().await.unwrap();
+    tokio::time::timeout(timeout, worker)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        cloud_state(&pool, delivery).await.as_deref(),
+        Some("settling_failure")
+    );
+    let observed: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM delivery_context_observations WHERE delivery_id=$1",
+    )
+    .bind(delivery)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(observed, 0);
+    to_state(&f, delivery, "failed").await;
+    assert_eq!(state(&pool, delivery).await, "failed");
+    assert_eq!(fake.remote.lock().unwrap().turns, []);
 }
 
 #[tokio::test]

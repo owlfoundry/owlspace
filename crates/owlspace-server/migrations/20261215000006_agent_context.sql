@@ -1,17 +1,49 @@
 -- OwlSpace Core: Agent context (PostgreSQL 17).
 
-CREATE TABLE organization_instructions (
-    organization_id uuid PRIMARY KEY REFERENCES organizations (id),
-    instructions text NOT NULL DEFAULT '',
-    updated_at timestamptz NOT NULL DEFAULT clock_timestamp()
-);
-
-CREATE TABLE personal_instructions (
+CREATE TABLE instruction_items (
     organization_id uuid NOT NULL REFERENCES organizations (id),
-    account_id uuid NOT NULL REFERENCES accounts (id),
-    instructions text NOT NULL DEFAULT '',
+    id uuid NOT NULL,
+    scope text NOT NULL CHECK (scope IN ('organization', 'workspace', 'personal')),
+    workspace_id uuid,
+    owner_account_id uuid REFERENCES accounts (id),
+    title text NOT NULL CHECK (char_length(btrim(title)) > 0 AND char_length(title) <= 120),
+    body text NOT NULL CHECK (char_length(btrim(body)) > 0 AND char_length(body) <= 8000),
+    enabled boolean NOT NULL DEFAULT true,
+    position integer NOT NULL DEFAULT 0,
+    revision bigint NOT NULL DEFAULT 1 CHECK (revision > 0),
+    updated_by_account_id uuid REFERENCES accounts (id),
+    updated_by_agent_id uuid,
+    created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
     updated_at timestamptz NOT NULL DEFAULT clock_timestamp(),
-    PRIMARY KEY (organization_id, account_id)
+    PRIMARY KEY (organization_id, id),
+    FOREIGN KEY (organization_id, workspace_id) REFERENCES workspaces (organization_id, id),
+    CONSTRAINT instruction_items_namespace_check CHECK (
+        (scope = 'organization' AND workspace_id IS NULL AND owner_account_id IS NULL) OR
+        (scope = 'workspace' AND workspace_id IS NOT NULL AND owner_account_id IS NULL) OR
+        (scope = 'personal' AND workspace_id IS NULL AND owner_account_id IS NOT NULL)
+    )
+);
+CREATE INDEX instruction_items_organization_order
+    ON instruction_items (organization_id, position, created_at, id) WHERE scope = 'organization';
+CREATE INDEX instruction_items_workspace_order
+    ON instruction_items (organization_id, workspace_id, position, created_at, id) WHERE scope = 'workspace';
+CREATE INDEX instruction_items_personal_order
+    ON instruction_items (organization_id, owner_account_id, position, created_at, id) WHERE scope = 'personal';
+
+CREATE TABLE delivery_context_observations (
+    organization_id uuid NOT NULL,
+    workspace_id uuid NOT NULL,
+    delivery_id uuid NOT NULL,
+    claim_generation uuid NOT NULL,
+    kind text NOT NULL CHECK (kind IN ('instruction', 'memory')),
+    scope text NOT NULL CHECK (scope IN ('organization', 'workspace', 'personal')),
+    resource_key text NOT NULL CHECK (char_length(resource_key) BETWEEN 1 AND 512),
+    observed_resource_id uuid,
+    observed_revision bigint CHECK (observed_revision IS NULL OR observed_revision > 0),
+    updated_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    CHECK ((observed_resource_id IS NULL) = (observed_revision IS NULL)),
+    PRIMARY KEY (organization_id, workspace_id, delivery_id, claim_generation, kind, scope, resource_key),
+    FOREIGN KEY (organization_id, workspace_id, delivery_id) REFERENCES deliveries (organization_id, workspace_id, id) ON DELETE CASCADE
 );
 
 CREATE TABLE memory_files (

@@ -32,7 +32,6 @@ CREATE TABLE workspaces (
     name text NOT NULL CHECK (name <> ''),
     default_access text NOT NULL DEFAULT 'write' CHECK (default_access IN ('write', 'read', 'none')),
     status text NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'archived', 'deleted')),
-    instructions text NOT NULL DEFAULT '' CHECK (char_length(instructions) <= 32000),
     default_project_id uuid,
     last_card_number bigint NOT NULL DEFAULT 0 CHECK (last_card_number >= 0),
     public_channel_creation_policy text NOT NULL DEFAULT 'members_and_admins'

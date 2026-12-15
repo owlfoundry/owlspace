@@ -6,6 +6,7 @@ use uuid::Uuid;
 
 use crate::{
     authority::WorkspaceScope,
+    context_observations::{Claim as ObservationClaim, Observation},
     dispatch::{AttemptFence, ClaimFence, DeliveryError, ExecutionTarget, Offer},
     jobs::JobError,
 };
@@ -117,15 +118,22 @@ pub(crate) async fn fence_pending_claim(
     attempt: AttemptFence,
     worker: Uuid,
 ) -> sqlx::Result<bool> {
-    Ok(sqlx::query_scalar::<_, i32>(AssertSqlSafe(format!("SELECT 1 FROM cloud_delivery_runs
-        WHERE {OWNED} AND state='pending_claim' AND stop_requested_at IS NULL AND EXISTS (
+    Ok(pending_claim_allowed(db, attempt, worker).await? == Some(true))
+}
+
+async fn pending_claim_allowed(
+    db: &mut PgConnection,
+    attempt: AttemptFence,
+    worker: Uuid,
+) -> sqlx::Result<Option<bool>> {
+    sqlx::query_scalar(AssertSqlSafe(format!("SELECT stop_requested_at IS NULL AND EXISTS (
             SELECT 1 FROM cloud_agent_bindings b WHERE
               (b.organization_id,b.workspace_id,b.agent_id,b.machine_id,b.binding_revision)=
               (cloud_delivery_runs.organization_id,cloud_delivery_runs.workspace_id,cloud_delivery_runs.agent_id,
                cloud_delivery_runs.machine_id,cloud_delivery_runs.binding_revision) AND b.verified_at IS NOT NULL
-        ) FOR UPDATE")))
+        ) FROM cloud_delivery_runs WHERE {OWNED} AND state='pending_claim' FOR UPDATE")))
         .bind(attempt.workspace.organization_id).bind(attempt.workspace.workspace_id).bind(attempt.delivery_id)
-        .bind(attempt.attempt_generation).bind(worker).fetch_optional(db).await?.is_some())
+        .bind(attempt.attempt_generation).bind(worker).fetch_optional(db).await
 }
 
 /// Acquire the runtime row behind the Workspace and delivery fences. Keep it locked until
@@ -462,7 +470,60 @@ pub(super) async fn save(
         return Ok(false);
     }
 
-    let updated = sqlx::query(AssertSqlSafe(format!("UPDATE cloud_delivery_runs SET
+    let updated = update_run(&mut tx, run, delay).await?;
+    if updated && publish {
+        publish_context(&mut tx, run).await?;
+    }
+    if updated && isolate {
+        sqlx::query("UPDATE cloud_context_bindings SET isolated_at=statement_timestamp(),updated_at=statement_timestamp()
+            WHERE (organization_id,workspace_id,id)=($1,$2,$3) AND isolated_at IS NULL")
+            .bind(run.organization_id).bind(run.workspace_id).bind(run.context_binding_id).execute(&mut *tx).await?;
+    }
+    tx.commit().await?;
+    Ok(updated)
+}
+
+pub(super) enum InputStage {
+    Stored,
+    WorkerLost,
+    Invalidated,
+    ClaimStale,
+    ObservationLimit,
+}
+
+/// Publish fitted input and its observations together under the delivery and worker fences.
+pub(super) async fn stage_input(
+    pool: &PgPool,
+    run: &Run,
+    generation: Uuid,
+    observed: &[Observation],
+) -> sqlx::Result<InputStage> {
+    let mut tx = pool.begin().await?;
+    let claim = ObservationClaim {
+        scope: run.attempt().workspace,
+        delivery: run.delivery_id,
+        generation,
+    };
+    if !claim.lock_active(&mut tx).await? {
+        return Ok(InputStage::ClaimStale);
+    }
+    match pending_claim_allowed(&mut tx, run.attempt(), run.worker_lease_token).await? {
+        None => return Ok(InputStage::WorkerLost),
+        Some(false) => return Ok(InputStage::Invalidated),
+        Some(true) => (),
+    }
+    if !update_run(&mut tx, run, Duration::ZERO).await? {
+        return Ok(InputStage::WorkerLost);
+    }
+    if !claim.record(&mut tx, observed).await? {
+        return Ok(InputStage::ObservationLimit);
+    }
+    tx.commit().await?;
+    Ok(InputStage::Stored)
+}
+
+async fn update_run(db: &mut PgConnection, run: &Run, delay: Duration) -> sqlx::Result<bool> {
+    Ok(sqlx::query(AssertSqlSafe(format!("UPDATE cloud_delivery_runs SET
         state=$6, claim_generation=$7, submit_input=$8, remote_session_id=$9, remote_thread_id=$10,
         remote_run_id=$11,remote_entry_id=$12,stop_requested_at=COALESCE(stop_requested_at,$13),
         stop_confirmed_at=$14,last_observed_at=$15,last_error=$16,external_operation=$17,approval_ids=$18,
@@ -474,17 +535,7 @@ pub(super) async fn save(
         .bind(&run.remote_session_id).bind(&run.remote_thread_id).bind(&run.remote_run_id).bind(&run.remote_entry_id)
         .bind(run.stop_requested_at).bind(run.stop_confirmed_at).bind(run.last_observed_at).bind(&run.last_error)
         .bind(&run.external_operation).bind(&run.approval_ids).bind(run.stop_attempts).bind(delay.as_seconds_f64())
-        .execute(&mut *tx).await?.rows_affected() != 0;
-    if updated && publish {
-        publish_context(&mut tx, run).await?;
-    }
-    if updated && isolate {
-        sqlx::query("UPDATE cloud_context_bindings SET isolated_at=statement_timestamp(),updated_at=statement_timestamp()
-            WHERE (organization_id,workspace_id,id)=($1,$2,$3) AND isolated_at IS NULL")
-            .bind(run.organization_id).bind(run.workspace_id).bind(run.context_binding_id).execute(&mut *tx).await?;
-    }
-    tx.commit().await?;
-    Ok(updated)
+        .execute(db).await?.rows_affected() != 0)
 }
 
 pub(super) async fn core_terminal(pool: &PgPool, run: &Run) -> sqlx::Result<Option<String>> {

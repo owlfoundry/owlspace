@@ -35,7 +35,7 @@ import {
   workspacePath,
   type Section,
 } from "../routes";
-import { Sidebar, discussionIdentity } from "./Sidebar";
+import { Sidebar, SidebarAccount, discussionIdentity } from "./Sidebar";
 import { WorkspaceSwitcher } from "./WorkspaceSwitcher";
 import { commandPaletteShortcut } from "./keyboard";
 import { TopBar, sectionLabels } from "./TopBar";
@@ -141,6 +141,7 @@ export function AppShell({
     "channels",
     "dms",
     "files",
+    "for-agents",
     "inbox",
   ].includes(section);
   const [barTitle, setBarTitle] = useState<HTMLSpanElement | null>(null);
@@ -294,6 +295,16 @@ export function AppShell({
     setDrawer(false);
     setPalette(true);
   };
+  const accountMenu = {
+    session,
+    onSignOut: () => {
+      if (navigationLocked) return;
+      if (contextDirty) setConfirmSignOut(true);
+      else void logout.run(signOut);
+    },
+    signingOut: logout.pending,
+    signOutNotice: <ErrorState error={logout.error} />,
+  };
   const menu = (mobile = false) => (
     <Sidebar
       org={org}
@@ -301,7 +312,7 @@ export function AppShell({
       tenancy={tenancy}
       section={section}
       reference={reference}
-      session={session}
+      {...accountMenu}
       boards={boards}
       discussions={discussions}
       people={people}
@@ -313,13 +324,6 @@ export function AppShell({
       onSearch={() => {
         if (!navigationLocked) search();
       }}
-      onSignOut={() => {
-        if (navigationLocked) return;
-        if (contextDirty) setConfirmSignOut(true);
-        else void logout.run(signOut);
-      }}
-      signingOut={logout.pending}
-      signOutNotice={<ErrorState error={logout.error} />}
       switcher={
         <WorkspaceSwitcher
           org={org}
@@ -353,6 +357,30 @@ export function AppShell({
       }
     />
   );
+  const content = (
+    <main className="content" id="workspace-content" tabIndex={-1}>
+      <div className="shell-notices">
+        <Notices
+          key={capabilities.notices
+            ?.map(({ notice_id }) => notice_id)
+            .join(":")}
+          notices={capabilities.notices ?? []}
+        />
+        {isReadOnly(org, workspace) && (
+          <aside className="notice">
+            {org.suspended
+              ? t("appShell.organizationSuspendedWorkspaceDataIsReadOnly")
+              : t("appShell.workspaceArchivedDataIsReadOnly")}
+          </aside>
+        )}
+      </div>
+      <div className="shell-page">
+        <WorkBarSlots.Provider value={{ title: barTitle, actions: barActions }}>
+          {children}
+        </WorkBarSlots.Provider>
+      </div>
+    </main>
+  );
   return (
     <div
       className={`shell${collapsed ? " shell--collapsed" : ""}${work ? " shell--work" : settings ? " shell--settings" : ""}`}
@@ -373,13 +401,19 @@ export function AppShell({
       </a>
       <aside className="sidebar ui-sidebar" inert={navigationLocked}>
         {settings ? (
-          <SettingsNav
-            org={org}
-            workspace={workspace}
-            tenancy={tenancy}
-            page={reference}
-            close={() => setDrawer(false)}
-          />
+          <>
+            <SettingsNav
+              org={org}
+              workspace={workspace}
+              tenancy={tenancy}
+              page={reference}
+              close={() => setDrawer(false)}
+            />
+            <SidebarAccount
+              {...accountMenu}
+              accountPath={settingsPath(tenancy, org, workspace, "account")}
+            />
+          </>
         ) : (
           menu()
         )}
@@ -398,30 +432,7 @@ export function AppShell({
             ? { titleSlot: setBarTitle, actionsSlot: setBarActions }
             : {})}
         />
-        <main className="content" id="workspace-content" tabIndex={-1}>
-          <div className="shell-notices">
-            <Notices
-              key={capabilities.notices
-                ?.map(({ notice_id }) => notice_id)
-                .join(":")}
-              notices={capabilities.notices ?? []}
-            />
-            {isReadOnly(org, workspace) && (
-              <aside className="notice">
-                {org.suspended
-                  ? t("appShell.organizationSuspendedWorkspaceDataIsReadOnly")
-                  : t("appShell.workspaceArchivedDataIsReadOnly")}
-              </aside>
-            )}
-          </div>
-          <div className="shell-page">
-            <WorkBarSlots.Provider
-              value={{ title: barTitle, actions: barActions }}
-            >
-              {children}
-            </WorkBarSlots.Provider>
-          </div>
-        </main>
+        {settings ? <div className="settings-scroll">{content}</div> : content}
       </div>
       <Dialog
         open={drawer && !navigationLocked && !blocked && !confirmSignOut}

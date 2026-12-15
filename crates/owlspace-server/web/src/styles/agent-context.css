@@ -3,6 +3,10 @@
   margin-inline: auto;
   color: var(--owl-ink);
 }
+.shell--work .agent-context {
+  max-inline-size: 1024px;
+  padding: clamp(24px, 3vw, 33px) clamp(16px, 4vw, 44px) 56px;
+}
 .context-header,
 .context-title,
 .context-resource-head,
@@ -439,5 +443,205 @@
   .context-preview,
   .context-editor .context-source {
     min-height: 14rem;
+  }
+}
+
+.context-instruction-workbench {
+  display: grid;
+  gap: 0.7rem;
+  min-width: 0;
+}
+.context-instruction-status {
+  padding-block: 0.3rem 0.15rem;
+}
+.context-instruction-status h2 {
+  margin: 0 0 0.25rem;
+  font-size: 0.94rem;
+  font-weight: 650;
+}
+.context-instruction-status p {
+  margin: 0;
+}
+.context-instruction-split {
+  display: grid;
+  grid-template-columns: minmax(13.6rem, 0.72fr) minmax(0, 1.5fr);
+  border: 1px solid var(--owl-border);
+  border-radius: 0.65rem;
+  background: var(--owl-surface);
+  min-width: 0;
+}
+.context-instruction-list {
+  padding: 0;
+  margin: 0;
+  min-width: 0;
+  border-inline-end: 1px solid var(--owl-border);
+  list-style: none;
+  max-block-size: 35rem;
+  align-self: stretch;
+  overflow-y: auto;
+}
+.context-instruction-row,
+.context-instruction-new {
+  border-block-end: 1px solid var(--owl-border);
+  padding: 0.45rem 0.7rem;
+  min-width: 0;
+}
+.context-instruction-row[data-current],
+.context-instruction-new {
+  background: var(--owl-surface-hover);
+  box-shadow: inset 2px 0 var(--owl-accent);
+}
+:dir(rtl) .context-instruction-row[data-current],
+:dir(rtl) .context-instruction-new {
+  box-shadow: inset -2px 0 var(--owl-accent);
+}
+.context-instruction-new {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  min-block-size: 2.55rem;
+  font-size: 0.86rem;
+  font-weight: 600;
+}
+.context-instruction-item {
+  display: grid;
+  gap: 0.2rem;
+  width: 100%;
+  padding: 0.3rem 0.13rem;
+  border: 0;
+  border-radius: 0.25rem;
+  background: none;
+  color: var(--owl-ink);
+  font: inherit;
+  font-size: 0.87rem;
+  text-align: start;
+  cursor: pointer;
+  min-width: 0;
+}
+.context-instruction-item > *,
+.context-inherited-item summary > * {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.context-instruction-item > span,
+.context-inherited-item summary span {
+  color: var(--owl-muted);
+  font-size: 0.77rem;
+}
+.context-instruction-item:hover:not(:disabled) strong {
+  text-decoration: underline;
+  text-underline-offset: 0.18em;
+}
+.context-instruction-meta,
+.context-instruction-order {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.3rem;
+}
+.context-instruction-order {
+  margin-inline-start: auto;
+}
+.context-instruction-arrow {
+  padding-inline: 0.42rem;
+}
+.context-instruction-arrow[data-up] svg {
+  transform: rotate(180deg);
+}
+.context-instruction-switch {
+  cursor: pointer;
+  border: 1px solid var(--owl-border);
+  border-radius: 0.3rem;
+  padding: 0.11rem 0.36rem;
+  background: var(--owl-surface);
+  color: var(--owl-ink);
+  font: inherit;
+}
+.context-instruction-switch:hover:not(:disabled) {
+  border-color: var(--owl-accent);
+}
+.context-instruction-switch:disabled,
+.context-instruction-item:disabled {
+  cursor: default;
+}
+.context-instruction-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.29rem;
+  color: var(--owl-muted);
+  font-size: 0.74rem;
+  white-space: nowrap;
+}
+.context-instruction-state::before {
+  content: "";
+  inline-size: 0.42rem;
+  block-size: 0.42rem;
+  border: 1px solid currentColor;
+  border-radius: 50%;
+}
+.context-instruction-state[data-enabled]::before {
+  border-color: var(--owl-accent);
+  background: var(--owl-accent);
+}
+.context-instruction-detail {
+  padding: clamp(0.85rem, 2.2vw, 1.25rem);
+}
+.context-instruction-detail h3,
+.context-instruction-read-title {
+  margin: 0;
+  font-size: 0.92rem;
+  overflow-wrap: anywhere;
+}
+.context-instruction-read-title {
+  font-size: 1rem;
+}
+.context-instruction-detail .context-footer .context-actions {
+  margin-inline-start: auto;
+  justify-content: flex-end;
+}
+.context-instruction-inherited {
+  display: grid;
+  min-width: 0;
+  gap: 0.45rem;
+}
+.context-inherited-item {
+  min-width: 0;
+  border-block-start: 1px solid var(--owl-border);
+  padding-block: 0.28rem;
+}
+.context-inherited-item summary {
+  display: grid;
+  grid-template-columns: minmax(0, 0.65fr) minmax(0, 1fr);
+  gap: 0.2rem 0.8rem;
+  min-width: 0;
+  font-size: 0.86rem;
+}
+.context-inherited-item summary strong::before {
+  content: "›";
+  margin-inline-end: 0.45rem;
+  color: var(--owl-muted);
+}
+.context-inherited-item[open] summary strong::before {
+  content: "⌄";
+}
+.context-inherited-item[open] summary span {
+  visibility: hidden;
+}
+@media (max-width: 700px) {
+  .context-instruction-split {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .context-instruction-list {
+    max-block-size: 14.5rem;
+    border-inline-end: 0;
+    border-block-end: 1px solid var(--owl-border);
+  }
+  .context-instruction-list > li:last-child {
+    border-block-end: 0;
+  }
+  .context-inherited-item summary {
+    grid-template-columns: minmax(0, 1fr);
   }
 }

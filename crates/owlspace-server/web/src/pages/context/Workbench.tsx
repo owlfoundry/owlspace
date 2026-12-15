@@ -78,6 +78,8 @@ export function useWorkbenchAction(lock: Lock) {
 
 function feedback(error: unknown) {
   if (!(error instanceof ContextError)) return error;
+  if (error.status === 422 && error.code === "instruction_full")
+    return new ValidationError("context.instructionQuotaFull");
   if (error.code === "memory_exists")
     return new ValidationError("context.memoryExists");
   if (error.code === "memory_full")

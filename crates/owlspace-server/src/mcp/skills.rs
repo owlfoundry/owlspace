@@ -191,17 +191,14 @@ impl Server {
             "revision": skill.revision, "digest": skill.digest, "files": files,
             "content": file.content, "encoding": file.encoding,
         });
-        let response = CallToolResult::structured(data.clone());
+        let mut response = CallToolResult::structured(data);
         if serde_json::to_vec(&response)
             .map_err(|_| read::internal())?
             .len()
-            <= super::MAX_RESPONSE - 4096
+            > super::MAX_RESPONSE - 4096
         {
-            return Ok(response);
+            super::compact_tool_result(&mut response, "Skill file content");
         }
-        // Preserve a complete file without duplicating a large JSON payload as text.
-        let mut response = CallToolResult::success(vec![ContentBlock::text("Skill file content")]);
-        response.structured_content = Some(data);
         Ok(response)
     }
 

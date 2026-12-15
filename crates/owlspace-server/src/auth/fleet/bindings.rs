@@ -456,38 +456,27 @@ impl AuthService {
     pub(super) async fn workspace_instructions(
         &self,
         scope: WorkspaceScope,
-        session: Option<&VerifiedSession>,
-        bearer: Option<&str>,
+        bearer: &str,
     ) -> Result<Instructions> {
         let mut tx = self.begin_read().await?;
-        if let Some(session) = session {
-            let caller = self.recheck_caller(&mut tx, session).await?;
-            self.authority
-                .authorizer()
-                .workspace(&mut tx, caller, scope, WorkspaceAction::Read)
+        if bearer.starts_with(super::agents::AGENT_PREFIX) {
+            self.authorize_agent(&mut tx, bearer, scope, WorkspaceAction::Read)
                 .await?;
         } else {
-            let bearer = bearer.ok_or(AuthError::Unauthorized)?;
-            if bearer.starts_with(super::agents::AGENT_PREFIX) {
-                self.authorize_agent(&mut tx, bearer, scope, WorkspaceAction::Read)
-                    .await?;
-            } else {
-                self.authorize_bearer(
-                    &mut tx,
-                    bearer,
-                    crate::auth::BearerSurface::Machine,
-                    scope,
-                    WorkspaceAction::Read,
-                )
-                .await?;
-            }
+            self.authorize_bearer(
+                &mut tx,
+                bearer,
+                BearerSurface::Machine,
+                scope,
+                WorkspaceAction::Read,
+            )
+            .await?;
         }
-        let instructions = sqlx::query_scalar(
-            "SELECT instructions FROM workspaces WHERE (organization_id, id) = ($1, $2)",
+        let instructions = crate::instructions::render_layer(
+            &mut tx,
+            scope.organization_id,
+            crate::memory::Owner::Workspace(scope.workspace_id),
         )
-        .bind(scope.organization_id)
-        .bind(scope.workspace_id)
-        .fetch_one(&mut *tx)
         .await?;
         tx.commit().await?;
         Ok(Instructions { instructions })
@@ -580,11 +569,6 @@ impl AuthService {
             .lock_settings_workspace(&mut tx, session, scope)
             .await?;
         let (query, target_id, operation) = match target {
-            InstructionTarget::Workspace => (
-                "UPDATE workspaces SET instructions = $3 WHERE (organization_id, id) = ($1, $2)",
-                scope.workspace_id,
-                "workspace.instructions.set",
-            ),
             InstructionTarget::Machine(id) => (
                 "UPDATE workspace_machines SET instructions = $3 WHERE (organization_id, workspace_id, machine_id) = ($1, $2, $4) AND detached_at IS NULL",
                 id,
@@ -600,17 +584,15 @@ impl AuthService {
             .bind(scope.organization_id)
             .bind(scope.workspace_id)
             .bind(text);
+        let machine = match target {
+            InstructionTarget::Machine(machine) | InstructionTarget::Agent(machine, _) => machine,
+        };
+        self.lock_settings_machine(&mut tx, scope, machine, caller, actor.organization_role)
+            .await?;
+        let query = query.bind(machine);
         let query = match target {
-            InstructionTarget::Workspace => query,
-            InstructionTarget::Machine(id) | InstructionTarget::Agent(id, _) => {
-                self.lock_settings_machine(&mut tx, scope, id, caller, actor.organization_role)
-                    .await?;
-                if let InstructionTarget::Agent(_, agent) = target {
-                    query.bind(id).bind(agent)
-                } else {
-                    query.bind(id)
-                }
-            }
+            InstructionTarget::Machine(_) => query,
+            InstructionTarget::Agent(_, agent) => query.bind(agent),
         };
         if query.execute(&mut *tx).await?.rows_affected() == 0 {
             return Err(AuthError::NotFound);
@@ -671,7 +653,6 @@ struct AgentRegistrationRow {
 
 #[derive(Clone, Copy)]
 pub(super) enum InstructionTarget {
-    Workspace,
     Machine(Uuid),
     Agent(Uuid, Uuid),
 }
