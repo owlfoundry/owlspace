@@ -30,8 +30,8 @@ futures-util = "0.3.34"
 # Pin 0.8.1: 0.9.0 unconditionally passes PSUEDOCONSOLE_INHERIT_CURSOR to
 # CreatePseudoConsole, which waits for a terminal DSR cursor-position reply
 # and stalls headless Windows ConPTY consumers.
-portable-pty = "=0.8.1"
-tokio-tungstenite = { version = "0.29.0", default-features = false, features = ["connect", "rustls-tls-native-roots"] }
+portable-pty = "=0.9.0"
+tokio-tungstenite = { version = "0.30.0", default-features = false, features = ["connect", "rustls-tls-native-roots"] }
 rpassword = "7.5.5"
 serde = { version = "1.0.230", features = ["derive"] }
 sha2 = "0.11.3"
