@@ -3,6 +3,10 @@
   margin-inline: auto;
   color: var(--owl-ink);
 }
+.shell--work .agent-context {
+  max-inline-size: 1024px;
+  padding: clamp(24px, 3vw, 33px) clamp(16px, 4vw, 44px) 56px;
+}
 .context-header,
 .context-title,
 .context-resource-head,
@@ -624,21 +628,6 @@
 }
 .context-inherited-item[open] summary span {
   visibility: hidden;
-}
-.context-instruction-code {
-  min-width: 0;
-}
-.context-instruction-code pre {
-  max-block-size: 25rem;
-  min-width: 0;
-  overflow: auto;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-.context-instruction-xml .context-inherited-body {
-  display: grid;
-  min-width: 0;
-  gap: 0.65rem;
 }
 @media (max-width: 700px) {
   .context-instruction-split {

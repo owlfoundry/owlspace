@@ -51,11 +51,6 @@ export const en = {
   "context.instructionDeleteConflict":
     "“{title}” changed before it could be deleted. Cancel to keep editing, or delete the latest version.",
   "context.instructionNoneEnabled": "No enabled instructions.",
-  "context.instructionXml": "Injected XML preview",
-  "context.instructionXmlScope":
-    "Shows the saved instructions for the scopes on this page in injection order. A specific run may add board, column, channel, machine or agent instructions.",
-  "context.instructionXmlOmitted":
-    "Skipped entries: {count}. Each scope can inject up to 16 KiB of XML.",
   "context.editorMode": "Editor mode",
   "context.edit": "Edit",
   "context.preview": "Preview",

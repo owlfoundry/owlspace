@@ -438,6 +438,8 @@ a.nav-label:hover {
   gap: 18px;
   padding: 16px 10px;
   min-width: 0;
+  min-block-size: 0;
+  flex-shrink: 1;
   overflow: auto;
 }
 .settings-nav {
@@ -451,47 +453,68 @@ a.nav-label:hover {
   gap: 8px;
 }
 
-.shell--work {
-  block-size: 100dvh;
-  min-block-size: 0;
-  overflow: hidden;
+@media (min-width: 1024px) {
+  :is(.shell--work, .shell--settings) {
+    block-size: 100dvh;
+    min-block-size: 0;
+    overflow: hidden;
+  }
+  body:has(.shell--work, .shell--settings) {
+    overflow: hidden;
+  }
+  :is(.shell--work, .shell--settings) .shell-main {
+    block-size: 100%;
+    min-block-size: 0;
+    display: grid;
+    grid-template-rows: 48px minmax(0, 1fr);
+    align-items: stretch;
+  }
+  .settings-scroll {
+    min-block-size: 0;
+    overflow-y: auto;
+    overscroll-behavior-y: contain;
+  }
+  .shell--work .content {
+    display: grid;
+    grid-template-rows: auto minmax(0, 1fr);
+    max-inline-size: none;
+    min-inline-size: 0;
+    min-block-size: 0;
+    margin: 0;
+    padding: 0;
+  }
+  .shell--work .shell-page,
+  .shell--work .shell-page > div {
+    min-block-size: 0;
+    min-inline-size: 0;
+    block-size: 100%;
+  }
+  .shell--work .shell-page > div {
+    overflow: auto;
+    overscroll-behavior: contain;
+  }
+  .shell--work .shell-page > :has(.board-page, .discussion-page) {
+    overflow: hidden;
+  }
+  .shell--work .board-page {
+    display: grid;
+    grid-template-rows: minmax(0, 1fr);
+    block-size: 100%;
+  }
 }
-body:has(.shell--work) {
-  overflow: hidden;
-}
-.shell--work .shell-main {
-  block-size: 100%;
-  min-block-size: 0;
-  display: grid;
-  grid-template-rows: 48px minmax(0, 1fr);
-  align-items: stretch;
-}
-.shell--work .content {
-  display: grid;
-  grid-template-rows: auto minmax(0, 1fr);
-  max-inline-size: none;
-  min-inline-size: 0;
-  min-block-size: 0;
-  margin: 0;
-  padding: 0;
-}
-.shell--work .shell-page,
-.shell--work .shell-page > div {
-  min-block-size: 0;
-  min-inline-size: 0;
-  block-size: 100%;
-}
-.shell--work .shell-page > div {
-  overflow: auto;
-  overscroll-behavior: contain;
-}
-.shell--work .shell-page > :has(.board-page, .discussion-page) {
-  overflow: hidden;
-}
-.shell--work .board-page {
-  display: grid;
-  grid-template-rows: minmax(0, 1fr);
-  block-size: 100%;
+@media (width < 1024px) {
+  .shell--work .content {
+    max-inline-size: none;
+    padding: 0;
+  }
+  .shell--work .discussion-history {
+    overflow: visible;
+  }
+  .shell--work .timeline-jump {
+    position: fixed;
+    inset-block-end: max(10px, env(safe-area-inset-bottom));
+    z-index: 1;
+  }
 }
 .shell--work .board-tools {
   padding: 7px 14px;

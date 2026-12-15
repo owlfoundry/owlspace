@@ -52,11 +52,6 @@ export const zh = {
   "context.instructionDeleteConflict":
     "「{title}」在删除前发生了变化。你可以取消删除并继续编辑，或删除最新版本。",
   "context.instructionNoneEnabled": "没有已启用的指令。",
-  "context.instructionXml": "注入 XML 预览",
-  "context.instructionXmlScope":
-    "按注入顺序展示本页涉及的已保存指令。具体运行还可能附加看板、列、频道、机器或 Agent 的指令。",
-  "context.instructionXmlOmitted":
-    "已跳过 {count} 条指令。每个范围最多注入 16 KiB XML。",
   "context.editorMode": "编辑器模式",
   "context.edit": "编辑",
   "context.preview": "预览",

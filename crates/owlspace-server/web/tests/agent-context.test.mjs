@@ -16,7 +16,6 @@ import {
   instructionRoutes,
   instructionWriteFailure,
   nextInstructionPosition,
-  renderInstructionXml,
   isMemorySaveConflict,
   markDraftConflict,
   memoryIssue,
@@ -458,68 +457,6 @@ test("instruction limits count Unicode scalars and all saved bodies, even disabl
     undefined,
   );
   assert.equal(instructionIssue(validInstruction, fullBody, "a"), undefined);
-});
-
-test("instruction XML mirrors server whitespace, escapes closing tags, and keeps namespace/order", () => {
-  const org = {
-    id: "o",
-    scope: "organization",
-    enabled: true,
-    title: "A\"\t\r\n<&>'",
-    body: ' x\t"\r\n\u000b]]>\n</instruction>',
-  };
-  const room = {
-    ...org,
-    id: "w",
-    scope: "workspace",
-    title: "W",
-    body: "Workspace",
-  };
-  const user = {
-    ...org,
-    id: "p",
-    scope: "personal",
-    title: "P",
-    body: "Personal",
-  };
-  const disabled = { ...room, id: "missing", enabled: false };
-  const { xml, omitted } = renderInstructionXml([
-    [org],
-    [disabled, room],
-    [user],
-  ]);
-  assert.equal(omitted, 0);
-  assert.equal(
-    xml,
-    `<instructions>\n<instruction scope="organization" id="o" title="A&quot;&#9;&#13;&#10;&lt;&amp;&gt;'">\n x\t"&#13;\n�]]&gt;\n&lt;/instruction&gt;\n</instruction>\n<instruction scope="workspace" id="w" title="W">\nWorkspace\n</instruction>\n<instruction scope="personal" id="p" title="P">\nPersonal\n</instruction>\n</instructions>`,
-  );
-  assert.deepEqual(renderInstructionXml([[disabled], []]), {
-    xml: "",
-    omitted: 0,
-  });
-});
-
-test("XML budget accounts for escaped UTF-8, skips whole oversized items and resets per layer", () => {
-  const item = {
-    id: "o",
-    scope: "organization",
-    enabled: true,
-    title: "Safe",
-    body: "🌒".repeat(7000),
-  };
-  const small = { ...item, id: "small", body: "<&範囲" };
-  const room = { ...small, scope: "workspace", id: "room" };
-  const { xml, omitted } = renderInstructionXml([[item, small], [room]]);
-  assert.equal(omitted, 1);
-  assert.doesNotMatch(xml, /id="o"/);
-  assert.match(xml, /id="small"/);
-  assert.match(xml, /id="room"/);
-  assert.equal(renderInstructionXml([[item]], Infinity).omitted, 0);
-  const bytes =
-    Buffer.byteLength(renderInstructionXml([[small]]).xml) -
-    Buffer.byteLength("<instructions>\n</instructions>");
-  assert.equal(renderInstructionXml([[small]], bytes).omitted, 0);
-  assert.equal(renderInstructionXml([[small]], bytes - 1).xml, "");
 });
 
 test("instruction moves use observed revisions, favor one PATCH and support ties and int32 limits", () => {

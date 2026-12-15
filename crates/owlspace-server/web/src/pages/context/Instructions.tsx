@@ -16,7 +16,6 @@ import {
   instructionMovePlan,
   instructionTitleLimit,
   nextInstructionPosition,
-  renderInstructionXml,
   scalarCount,
   selectedInstruction,
   type InstructionEditorState,
@@ -26,7 +25,6 @@ import {
 } from "../../api/agent-context-model";
 import {
   Button,
-  CodeBlock,
   Dialog,
   ErrorState,
   Field,
@@ -66,7 +64,7 @@ export function Instructions(
         })}
       </p>
       <InstructionEditor {...props} />
-      <InstructionProjections {...props} />
+      <InheritedInstructions {...props} />
     </div>
   );
 }
@@ -614,129 +612,67 @@ function EnableSwitch({
   );
 }
 
-function InstructionProjections({ target, workspaceRead, lock }: ModuleProps) {
+function InheritedInstructions({ target, workspaceRead, lock }: ModuleProps) {
   const { t } = useLocale();
   const [inheritedOpen, setInheritedOpen] = useState(false);
-  const [xmlOpen, setXmlOpen] = useState(false);
   const inherited = visibleInherited(target.layer, workspaceRead);
-  const layers = [...inherited, target.layer];
   const queries = useQueries({
-    queries: layers.map((layer) => ({
+    queries: inherited.map((layer) => ({
       ...instructionsQuery({ ...target, layer }),
-      enabled: xmlOpen || (inheritedOpen && layer !== target.layer),
+      enabled: inheritedOpen,
     })),
   });
-  const sets = queries.map(({ data }) => data?.items);
-  const projection =
-    xmlOpen && sets.every((set) => set !== undefined)
-      ? renderInstructionXml(sets)
-      : undefined;
-  const pending = queries.find((query) => !query.data);
+  if (!inherited.length) return null;
   return (
-    <>
-      {inherited.length > 0 && (
-        <details
-          className="context-inherited"
-          onToggle={({ currentTarget }) => setInheritedOpen(currentTarget.open)}
-        >
-          <summary
-            onClick={(event) => {
-              if (lock.locked()) event.preventDefault();
-            }}
-          >
-            {t("context.inheritedInstructions")}
-          </summary>
-          {inheritedOpen && (
-            <div className="context-inherited-body">
-              {inherited.map((layer, index) => {
-                const query = queries[index]!;
-                const items = query.data?.items.filter((item) => item.enabled);
-                return (
-                  <section
-                    key={layer}
-                    className="context-inherited-layer context-instruction-inherited"
-                  >
-                    <h3>{t(layer)}</h3>
-                    {items ? (
-                      items.length ? (
-                        items.map((item) => (
-                          <details
-                            className="context-inherited-item"
-                            key={item.id}
-                          >
-                            <summary>
-                              <strong>{item.title}</strong>
-                              <span>{item.body}</span>
-                            </summary>
-                            <SafeMarkdown body={item.body} />
-                          </details>
-                        ))
-                      ) : (
-                        <p className="context-muted">
-                          {t("context.instructionNoneEnabled")}
-                        </p>
-                      )
-                    ) : (
-                      <QueryState
-                        error={query.error}
-                        retry={() => void query.refetch()}
-                      />
-                    )}
-                  </section>
-                );
-              })}
-            </div>
-          )}
-        </details>
-      )}
-      <details
-        className="context-inherited context-instruction-xml"
-        onToggle={({ currentTarget }) => setXmlOpen(currentTarget.open)}
+    <details
+      className="context-inherited"
+      onToggle={({ currentTarget }) => setInheritedOpen(currentTarget.open)}
+    >
+      <summary
+        onClick={(event) => {
+          if (lock.locked()) event.preventDefault();
+        }}
       >
-        <summary
-          onClick={(event) => {
-            if (lock.locked()) event.preventDefault();
-          }}
-        >
-          {t("context.instructionXml")}
-        </summary>
-        {xmlOpen && (
-          <div className="context-inherited-body">
-            <p className="context-muted">{t("context.instructionXmlScope")}</p>
-            {projection ? (
-              <>
-                {projection.omitted > 0 && (
-                  <p className="context-problem">
-                    {t("context.instructionXmlOmitted", {
-                      count: projection.omitted,
-                    })}
-                  </p>
-                )}
-                {projection.xml ? (
-                  <div
-                    inert={lock.pending}
-                    className="context-instruction-code"
-                    dir="ltr"
-                  >
-                    <CodeBlock key={projection.xml} code={projection.xml} />
-                  </div>
+        {t("context.inheritedInstructions")}
+      </summary>
+      {inheritedOpen && (
+        <div className="context-inherited-body">
+          {inherited.map((layer, index) => {
+            const query = queries[index]!;
+            const items = query.data?.items.filter((item) => item.enabled);
+            return (
+              <section
+                key={layer}
+                className="context-inherited-layer context-instruction-inherited"
+              >
+                <h3>{t(layer)}</h3>
+                {items ? (
+                  items.length ? (
+                    items.map((item) => (
+                      <details className="context-inherited-item" key={item.id}>
+                        <summary>
+                          <strong>{item.title}</strong>
+                          <span>{item.body}</span>
+                        </summary>
+                        <SafeMarkdown body={item.body} />
+                      </details>
+                    ))
+                  ) : (
+                    <p className="context-muted">
+                      {t("context.instructionNoneEnabled")}
+                    </p>
+                  )
                 ) : (
-                  <p className="context-muted">
-                    {t("context.instructionNoneEnabled")}
-                  </p>
+                  <QueryState
+                    error={query.error}
+                    retry={() => void query.refetch()}
+                  />
                 )}
-              </>
-            ) : (
-              pending && (
-                <QueryState
-                  error={pending.error}
-                  retry={() => void pending.refetch()}
-                />
-              )
-            )}
-          </div>
-        )}
-      </details>
-    </>
+              </section>
+            );
+          })}
+        </div>
+      )}
+    </details>
   );
 }

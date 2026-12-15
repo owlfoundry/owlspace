@@ -117,7 +117,6 @@ type InstructionQuota = Pick<
   "total_chars" | "max_items" | "max_item_chars" | "max_total_chars"
 > & { items: readonly Pick<InstructionItem, "id" | "body">[] };
 export const instructionTitleLimit = 120;
-export const instructionLayerBytes = 16 * 1024;
 
 // Match Rust str::trim (Unicode White_Space), rather than JS trim (which also strips BOM).
 const hasInstructionText = (text: string) =>
@@ -200,59 +199,6 @@ export function instructionWriteFailure(
   if (status === 409 && code === "revision_conflict") return "revision";
   if (status === 422 && code === "instruction_full") return "quota";
   return undefined;
-}
-
-function escapeInstructionXml(text: string, attr: boolean) {
-  return text.replace(
-    // eslint-disable-next-line no-control-regex -- XML 1.0 forbids these controls.
-    /[&<>"\n\r\t\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]/gu,
-    (ch) => {
-      switch (ch) {
-        case "&":
-          return "&amp;";
-        case "<":
-          return "&lt;";
-        case ">":
-          return "&gt;";
-        case '"':
-          return attr ? "&quot;" : ch;
-        case "\n":
-          return attr ? "&#10;" : ch;
-        case "\r":
-          return "&#13;";
-        case "\t":
-          return attr ? "&#9;" : ch;
-        default:
-          return "\uFFFD";
-      }
-    },
-  );
-}
-
-// Each input layer is already in the API's stable position/created_at/id order.
-export function renderInstructionXml(
-  layers: readonly (readonly Pick<
-    InstructionItem,
-    "id" | "scope" | "title" | "body" | "enabled"
-  >[])[],
-  layerBudget = instructionLayerBytes,
-) {
-  let xml = "";
-  let omitted = 0;
-  for (const items of layers) {
-    let used = 0;
-    for (const item of items) {
-      if (!item.enabled) continue;
-      const block = `<instruction scope="${item.scope}" id="${item.id}" title="${escapeInstructionXml(item.title, true)}">\n${escapeInstructionXml(item.body, false)}\n</instruction>\n`;
-      const bytes = utf8Size(block);
-      if (used + bytes > layerBudget) omitted++;
-      else {
-        used += bytes;
-        xml += block;
-      }
-    }
-  }
-  return { xml: xml ? `<instructions>\n${xml}</instructions>` : "", omitted };
 }
 
 const minPosition = -(2 ** 31);
