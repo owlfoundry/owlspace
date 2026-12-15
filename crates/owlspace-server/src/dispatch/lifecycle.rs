@@ -850,12 +850,12 @@ impl Dispatch {
             if after.is_some() {
                 return Err(DeliveryError::InvalidPage);
             }
-            input::automation(&mut tx, k, &d, &mut observed).await?
+            input::automation(&self.auth, &mut tx, k, &d, &mut observed).await?
         } else if let Some(card) = d.card_id {
             if after.is_some() {
                 return Err(DeliveryError::InvalidPage);
             }
-            input::card(&mut tx, k, &d, card, &mut observed).await?
+            input::card(&self.auth, &mut tx, k, &d, card, &mut observed).await?
         } else {
             let (Some(from), Some(to)) = (d.claimed_from_seq, d.claimed_to_seq) else {
                 return Err(DeliveryError::InvalidPage);

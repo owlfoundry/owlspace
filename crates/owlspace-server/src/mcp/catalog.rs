@@ -15,7 +15,7 @@ use rmcp::model::{
 use sqlx::{PgConnection, Postgres, Transaction};
 use uuid::Uuid;
 
-use super::{Server, builtin_tools, read, write};
+use super::{Server, builtin_tools, connectors, read, write};
 use crate::{
     auth::{AuthError, BearerSurface, McpCaller, McpPrincipal},
     authority::{AuthorityError, WorkspaceAction, WorkspaceScope},
@@ -372,6 +372,7 @@ impl Server {
             match name {
                 "list_workspaces" => true,
                 "agent_notify" => can_notify,
+                _ if connectors::recognizes(name) => !scopes_for(WorkspaceAction::Write).is_empty(),
                 _ => scopes_for(
                     write::action(name)
                         .or_else(|| super::context::action(name))

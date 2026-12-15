@@ -924,17 +924,26 @@ fn fit_turn_input(mut payload: Value) -> Option<Value> {
         .as_object_mut()
         .expect("delivery input object");
     let mut context = input.remove("context")?;
-    if context
-        .as_object_mut()
-        .expect("context object")
-        .remove("skills")
-        .is_some()
-        && context.as_object().is_some_and(|fields| !fields.is_empty())
-    {
-        payload["input"]["context"] = context.clone();
-        if json_size(&payload) <= INPUT_BYTES {
-            return Some(payload);
+    for field in ["connectors", "skills"] {
+        if context
+            .as_object_mut()
+            .expect("context object")
+            .remove(field)
+            .is_some()
+            && context.as_object().is_some_and(|fields| !fields.is_empty())
+        {
+            payload["input"]["context"] = context.clone();
+            if json_size(&payload) <= INPUT_BYTES {
+                return Some(payload);
+            }
         }
+    }
+    if context.as_object().is_some_and(serde_json::Map::is_empty) {
+        payload["input"]
+            .as_object_mut()
+            .expect("delivery input object")
+            .remove("context");
+        return (json_size(&payload) <= INPUT_BYTES).then_some(payload);
     }
     if let Some(memory) = context.get_mut("memory").and_then(Value::as_object_mut) {
         memory.retain(|_, summary| {

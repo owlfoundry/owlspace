@@ -102,6 +102,8 @@ OwlSpace Cloud uses one origin for the static public site, app, APIs, and privat
 
 Both deployments proxy [Remote MCP](09-http-ws-cli-and-mcp-contracts.md#transport) to the Core pool without replica affinity; bounded request streams end with their request and do not hold idle Core capacity.
 
+Set `OWLSPACE_CONNECTOR_ALLOW_PRIVATE_HTTP=false` to require HTTPS DNS endpoints under the [outbound URL policy](09-http-ws-cli-and-mcp-contracts.md#outbound-url-policy). The default `true` also permits HTTP endpoints and private or local hosts for self-hosted or LAN MCP servers. Both modes disable redirects and reject embedded credentials, fragments, malformed URLs, and port zero. Hosts running shared or hosted Core instances enforce private and metadata network restrictions at the egress layer. Configure the same `OWLSPACE_WEBHOOK_ENCRYPTION_KEY` across replicas before provisioning authenticated Connectors; `none` requires no key.
+
 The production target is zero-downtime Core-only rollouts without dropping Gateway sockets, in both topologies. Use compatible database and internal contract changes across rolling deployments; apply compatible expand migrations first and retire the prior Core before contract migrations. Readiness covers schema, required serving dependencies, and any registered `ReadinessCheck` extension hooks. Validate Core replacement under live sockets, failed pushes, worker recovery after scale-to-zero, and the shared contract against both gateways. Track event lag, delivery age, dead letters, Guard trips, socket failures, and notification outcomes without logging secrets or payloads.
 
 ## Demand-driven scheduling and hibernation

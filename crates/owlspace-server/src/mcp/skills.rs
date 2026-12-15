@@ -20,6 +20,10 @@ use crate::{
 // Bound serialized summaries independently of the JSON-RPC/SSE envelope.
 const SUMMARY_BYTES: usize = 128 * 1024;
 
+pub(super) fn tool(name: &str) -> Option<Tool> {
+    tools().find(|tool| tool.name == name)
+}
+
 pub(super) fn tools() -> impl Iterator<Item = Tool> {
     [
         ("list_skills", "List Organization, Workspace, and eligible Personal Skill packages. Continue with next_cursor."),

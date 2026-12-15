@@ -78,7 +78,7 @@ fn frontmatter_yaml(markdown: &str) -> Result<&str, &'static str> {
     Err("SKILL.md requires a closing YAML frontmatter delimiter")
 }
 
-fn valid_slug(slug: &str) -> bool {
+pub(crate) fn valid_slug(slug: &str) -> bool {
     (1..=64).contains(&slug.len())
         && !slug.starts_with('-')
         && !slug.ends_with('-')

@@ -207,6 +207,7 @@ pub struct AuthService {
     signup_enabled: bool,
     pub(crate) web_push_enabled: bool,
     pub(crate) webhook_key: Option<Arc<crate::notifications::webhooks::EncryptionKey>>,
+    pub(crate) connectors: crate::connectors::Connectors,
     password_workers: Arc<Semaphore>,
     limiter: Arc<rate_limit::Limiter>,
     owlauth: Option<Arc<owlauth::OwlAuth>>,
@@ -295,6 +296,7 @@ impl AuthService {
         config: &ServerConfig,
     ) -> Result<Self> {
         let origin = parse_origin(&config.public_origin, "OWLSPACE_PUBLIC_ORIGIN")?;
+        let outbound_key = config.outbound_webhook_key()?;
         Ok(Self {
             pool,
             authority,
@@ -305,13 +307,16 @@ impl AuthService {
             signup_enabled: config.auth_local_signup_enabled,
             web_push_enabled: false,
             webhook_key: None,
+            connectors: crate::connectors::Connectors::new(
+                config.connector_allow_private_http,
+                outbound_key,
+            )?,
             password_workers: Arc::new(Semaphore::new(4)),
             limiter: Arc::default(),
             managed_executor: None,
             cloud_executor: None,
             cloud_drivers: crate::cloud_agents::CloudDriverRegistry::default(),
-            cloud_key: config
-                .outbound_webhook_key()?
+            cloud_key: outbound_key
                 .map(crate::cloud_agents::EncryptionKey::derive)
                 .map(Arc::new),
             carrier_gateway: None,

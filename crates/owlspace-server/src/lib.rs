@@ -7,6 +7,7 @@ mod carriers;
 pub mod channels;
 pub mod cloud_agents;
 pub mod config;
+mod connectors;
 mod context_observations;
 pub mod dispatch;
 pub mod events;

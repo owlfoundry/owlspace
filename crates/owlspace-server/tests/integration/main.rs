@@ -9,6 +9,7 @@ mod cloud_anthropic;
 mod cloud_openai;
 mod cloud_runtime;
 mod common;
+mod connectors;
 mod dispatch;
 mod feeds;
 mod files;

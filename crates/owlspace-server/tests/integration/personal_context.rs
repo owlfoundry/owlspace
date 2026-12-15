@@ -663,6 +663,51 @@ async fn schedule(f: &Fixture, actor: Uuid, agent: Uuid, name: &str) -> Uuid {
     definition.id
 }
 
+async fn call_personal_connector(f: &Fixture, token: &str, delivery_id: Option<Uuid>) -> Value {
+    let mut args = json!({"scope":"personal","connector":"connector-personal",
+        "tool":"getHTTPServer","arguments":{}});
+    if let Some(id) = delivery_id {
+        args["delivery_id"] = json!(id);
+    }
+    crate::connectors::mcp(f, token, "call_connector_tool", args).await
+}
+
+async fn check_connectors(f: &Fixture, token: &str, id: Uuid, projected: &Value, personal: bool) {
+    let mut slugs = vec!["connector-org", "connector-workspace"];
+    if personal {
+        slugs.push("connector-personal");
+    }
+    let summary_slugs = projected["connectors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["slug"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(summary_slugs, slugs);
+    let response =
+        crate::connectors::mcp(f, token, "list_connectors", json!({"delivery_id":id})).await;
+    let live_slugs = response["result"]["structuredContent"]["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["slug"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(live_slugs, slugs);
+    let result = call_personal_connector(f, token, Some(id)).await;
+    if personal {
+        assert_eq!(
+            result["result"]["structuredContent"]["upstream"], "getHTTPServer",
+            "{result}"
+        );
+    } else {
+        assert_eq!(
+            result["result"]["structuredContent"]["field"], "connector",
+            "{result}"
+        );
+        assert_eq!(result["result"]["structuredContent"]["executed"], false);
+    }
+}
+
 async fn check_delivery(
     f: &Fixture,
     app: &Router,
@@ -684,6 +729,8 @@ async fn check_delivery(
     let projected = &claim["input"]["context"];
     assert_eq!(projected, &reread["context"], "{claim}, {reread}");
     super::skills::assert_claim_visibility(f, &target.credential, id, projected, expected.0).await;
+    check_connectors(f, &target.credential, id, projected, expected.0).await;
+
     let xml = projected["instructions"].as_str().unwrap();
     assert!(xml.contains("team rules"));
     assert_eq!(
@@ -887,6 +934,15 @@ async fn personal_context_and_skills_eligibility_follow_real_dm_schedule_card_an
     }
 
     super::skills::seed_claim_catalog(&f, &writer).await;
+    for (scope, slug, actor) in [
+        ("organization", "connector-org", &admin_browser),
+        ("workspace", "connector-workspace", &writer),
+        ("personal", "connector-other", &admin_browser),
+    ] {
+        crate::connectors::create_simple(&f, actor, scope, slug).await;
+    }
+    let _upstream = crate::connectors::personal_upstream(&f, &writer).await;
+
     let attention = agent(&f, DeliveryPurpose::Attention).await;
     let work = agent(&f, DeliveryPurpose::Work).await;
     let automation = agent(&f, DeliveryPurpose::Automation).await;
@@ -992,6 +1048,21 @@ async fn personal_context_and_skills_eligibility_follow_real_dm_schedule_card_an
     assert_eq!(human_actor.0, "member");
     assert_eq!(human_actor.1, None);
     assert!(human_actor.2.is_some());
+    let other_card = f.create(human(admin), board, "Other actor work").await;
+    let other_card = f.move_default(&other_card, Category::Ready).await;
+    let other_work = f
+        .kanban()
+        .dispatch_card(
+            f.scope,
+            human(admin),
+            rev(other_card.id, other_card.revision),
+            work.agent_id,
+            "other-context-work",
+        )
+        .await
+        .unwrap()
+        .delivery_id
+        .unwrap();
     let ambient_card = f.create(human(f.owner), board, "Owner ambient").await;
     let ambient_card = f.move_default(&ambient_card, Category::Ready).await;
     let (ambient_card, _) = f.claim(&ambient_card, &work).await;
@@ -1087,6 +1158,7 @@ async fn personal_context_and_skills_eligibility_follow_real_dm_schedule_card_an
         (&attention, other_mention, (false, false)),
         (&attention, agent_mention, (false, false)),
         (&work, owner_work, (true, false)),
+        (&work, other_work, (false, false)),
         (&work, ambient, (false, false)),
         (&automation, trigger_delivery, (false, false)),
     ];
@@ -1149,6 +1221,11 @@ async fn personal_context_and_skills_eligibility_follow_real_dm_schedule_card_an
         let owner = definition == schedule_owner;
         check_delivery(&f, &built.router, &automation, id, (owner, owner)).await;
     }
+    let denied = call_personal_connector(&f, &attention.credential, None).await;
+    assert_eq!(
+        denied["result"]["structuredContent"]["executed"], false,
+        "{denied}"
+    );
     exercise_tools(&f, &attention.credential, "personal", Some(dm_owner)).await;
     super::skills::expand_claim_catalog(&f).await;
     let (attempt, epoch): (i64, i64) =
@@ -1165,8 +1242,24 @@ async fn personal_context_and_skills_eligibility_follow_real_dm_schedule_card_an
         attempt,
         epoch,
     );
+    sqlx::query("INSERT INTO connectors (organization_id,scope,slug,title,description,endpoint_url,auth_kind)
+        SELECT $1,'organization','overflow-' || lpad(n::text, 2, '0'),'Overflow',repeat('界',512),
+               'https://mcp.example.test/mcp','none' FROM generate_series(1,64) n")
+        .bind(f.scope.organization_id).execute(&f.pool).await.unwrap();
     let reconciliation = api.reconcile(S::OK).await;
     let input = api.input(&reconciliation, None, S::OK).await;
+    let connectors = &input["context"]["connectors"];
+    let entries = connectors.as_array().unwrap();
+    assert_eq!(entries[0]["slug"], "connector-org");
+    for (i, entry) in entries.iter().enumerate().skip(1) {
+        assert_eq!(entry["slug"], format!("overflow-{i:02}"));
+        assert_eq!(entry["description"].as_str().unwrap().chars().count(), 512);
+    }
+    let projected_bytes = serde_json::to_vec(connectors).unwrap().len();
+    assert!(
+        (31 * 1024..=32 * 1024).contains(&projected_bytes),
+        "{projected_bytes}"
+    );
     let entries = input["context"]["skills"].as_array().unwrap();
     let (workspace, personal): (Vec<_>, Vec<_>) = entries
         .iter()
@@ -1188,6 +1281,11 @@ async fn personal_context_and_skills_eligibility_follow_real_dm_schedule_card_an
         )
         .await;
         assert!(denied["error"].is_object(), "{denied}");
+        let denied = call_personal_connector(&f, token, Some(dm_owner)).await;
+        assert_eq!(
+            denied["result"]["structuredContent"]["executed"], false,
+            "{denied}"
+        );
     }
 }
 
