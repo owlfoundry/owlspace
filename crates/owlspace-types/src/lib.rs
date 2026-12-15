@@ -10,6 +10,8 @@ pub mod channels;
 mod channels_openapi;
 pub mod cloud_agents;
 mod cloud_agents_openapi;
+pub mod connectors;
+mod connectors_openapi;
 pub mod dispatch;
 mod dispatch_openapi;
 pub mod files;
@@ -677,6 +679,18 @@ mod openapi_paths {
         skills_openapi::update_browser_skill_at_organization,
         skills_openapi::delete_browser_skill,
         skills_openapi::delete_browser_skill_at_organization,
+        connectors_openapi::list_browser_connectors,
+        connectors_openapi::detail_browser_connector,
+        connectors_openapi::create_browser_connector,
+        connectors_openapi::update_browser_connector,
+        connectors_openapi::delete_browser_connector,
+        connectors_openapi::refresh_browser_connector,
+        connectors_openapi::list_browser_connectors_at_organization,
+        connectors_openapi::detail_browser_connector_at_organization,
+        connectors_openapi::create_browser_connector_at_organization,
+        connectors_openapi::update_browser_connector_at_organization,
+        connectors_openapi::delete_browser_connector_at_organization,
+        connectors_openapi::refresh_browser_connector_at_organization,
         fleet_openapi::get_project_directories,
         fleet_openapi::list_workspace_projects,
         fleet_openapi::create_project,
@@ -703,6 +717,7 @@ mod openapi_paths {
     components(schemas(
         channels::ChannelMemberKind,
         kanban::AttachmentOwnerKind,
+        connectors::ConnectorFilter,
         memory::MemoryScope,
         skills::SkillFilter,
         TenancyMode,

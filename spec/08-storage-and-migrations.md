@@ -71,6 +71,14 @@ Use CLI and daemon versions that support the Organization scope when publishing 
 
 Read eligible package metadata and existing mappings in one short read-only snapshot. Batch-read file contents only for cache misses in that snapshot, upload outside PostgreSQL transactions, and insert successful mappings in a short write transaction. Freeze the A13N skill override and revision with the turn's write-ahead marker so a replay uses the same payload. Record whether an Anthropic context was created with materialized skills alongside its creation marker for later turns.
 
+## Connector storage
+
+The forward Connector migration adds `connectors` and `connector_tools`. Scope uses the same Organization, Workspace, and Personal namespace constraints and slug uniqueness as Skills. A configuration revision fences changes and deletion. A catalog revision tracks each successful snapshot; reconfiguration fences pending refreshes and an endpoint change discards the old endpoint’s snapshot.
+
+Refresh reads configuration in a short transaction, fetches the upstream catalog outside PostgreSQL, then atomically publishes the new catalog under the configuration revision. A failed refresh records a safe error and keeps the last successful snapshot. Tool calls recheck authority and read the catalog and credentials in a read-only snapshot, execute one upstream request outside PostgreSQL, and record a bounded `connector.call` audit outcome in a separate transaction.
+
+Core stores credentials encrypted with AES-256-GCM under a Connector-specific key derived from the deployment webhook encryption key. Associated data binds credentials to Organization, Connector, key version, authentication kind, and endpoint. Catalog entries and audit events carry no credentials.
+
 ## Channel storage
 
 `channels` stores one Workspace-scoped kind (`public`, `private`, `dm`, or `human_dm`), `is_default`, `thread_epoch`, and an optional `project_id` referencing `workspace_projects` in that Workspace. Enforce one built-in public `#general` per Workspace. A Human DM stores a strictly ordered pair of Organization account IDs, unique within its Workspace, at `thread_epoch = 1`. Public and private Channels store `posting_policy`; `workspaces` stores each kind's creation policy for public and private Channels. `channel_members` binds a public or private Channel and its Workspace to one human account in the owning Organization or one Agent in the same Workspace, with a `manager` or `member` role. A Channel membership grants no Workspace membership. Administrative authority is derived from current roles, not duplicated as membership rows.

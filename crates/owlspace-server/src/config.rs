@@ -439,6 +439,7 @@ impl SecretSource {
 }
 
 /// Effective typed settings; secret files remain unopened until runtime composition.
+#[allow(clippy::struct_excessive_bools)] // Independent deployment switches.
 #[derive(Clone, Debug)]
 pub struct ServerConfig {
     /// Browser Web Push application-server public key (unpadded base64url).
@@ -447,8 +448,10 @@ pub struct ServerConfig {
     pub web_push_vapid_private_key: Option<SecretSource>,
     /// Browser Web Push VAPID contact URI.
     pub web_push_vapid_subject: Option<String>,
-    /// Dedicated outbound webhook signing-secret encryption key.
+    /// Master key for outbound webhook signing secrets and domain-separated Connector credentials.
     pub webhook_encryption_key: Option<SecretSource>,
+    /// Allow HTTP and local Connector endpoints for self-hosted deployments.
+    pub connector_allow_private_http: bool,
     /// Server adapter mode.
     pub mode: ServerMode,
     /// Scheduler timer ownership mode.
@@ -504,6 +507,7 @@ impl Default for ServerConfig {
             web_push_vapid_private_key: None,
             web_push_vapid_subject: None,
             webhook_encryption_key: None,
+            connector_allow_private_http: true,
             internal_shared_secret: None,
             core_url: None,
             gateway_url: None,
@@ -741,21 +745,7 @@ impl ServerConfig {
         })?;
         if config.mode != ServerMode::Gateway {
             config.storage = PayloadStorage::load(&env)?;
-            config.web_push_vapid_public_key =
-                env_text(&env, "OWLSPACE_WEB_PUSH_VAPID_PUBLIC_KEY")?;
-            config.web_push_vapid_private_key = secret_env(
-                &env,
-                "OWLSPACE_WEB_PUSH_VAPID_PRIVATE_KEY",
-                &["OWLSPACE_WEB_PUSH_VAPID_PRIVATE_KEY"],
-                &["OWLSPACE_WEB_PUSH_VAPID_PRIVATE_KEY_FILE"],
-            )?;
-            config.web_push_vapid_subject = env_text(&env, "OWLSPACE_WEB_PUSH_VAPID_SUBJECT")?;
-            config.webhook_encryption_key = secret_env(
-                &env,
-                "OWLSPACE_WEBHOOK_ENCRYPTION_KEY",
-                &["OWLSPACE_WEBHOOK_ENCRYPTION_KEY"],
-                &["OWLSPACE_WEBHOOK_ENCRYPTION_KEY_FILE"],
-            )?;
+            config.load_outbound(&env)?;
         }
         if config.mode != ServerMode::Gateway && config.auth_local_password_enabled {
             config.bootstrap_admin_email = env_text(&env, "OWLSPACE_BOOTSTRAP_ADMIN_EMAIL")?;
@@ -797,6 +787,30 @@ impl ServerConfig {
             };
         }
         Ok(config)
+    }
+
+    fn load_outbound(
+        &mut self,
+        env: &impl Fn(&str) -> Option<OsString>,
+    ) -> Result<(), ConfigError> {
+        self.connector_allow_private_http =
+            parse_env(env, "OWLSPACE_CONNECTOR_ALLOW_PRIVATE_HTTP", bool::from_str)?
+                .unwrap_or(self.connector_allow_private_http);
+        self.web_push_vapid_public_key = env_text(env, "OWLSPACE_WEB_PUSH_VAPID_PUBLIC_KEY")?;
+        self.web_push_vapid_private_key = secret_env(
+            env,
+            "OWLSPACE_WEB_PUSH_VAPID_PRIVATE_KEY",
+            &["OWLSPACE_WEB_PUSH_VAPID_PRIVATE_KEY"],
+            &["OWLSPACE_WEB_PUSH_VAPID_PRIVATE_KEY_FILE"],
+        )?;
+        self.web_push_vapid_subject = env_text(env, "OWLSPACE_WEB_PUSH_VAPID_SUBJECT")?;
+        self.webhook_encryption_key = secret_env(
+            env,
+            "OWLSPACE_WEBHOOK_ENCRYPTION_KEY",
+            &["OWLSPACE_WEBHOOK_ENCRYPTION_KEY"],
+            &["OWLSPACE_WEBHOOK_ENCRYPTION_KEY_FILE"],
+        )?;
+        Ok(())
     }
 
     /// Load only the direct PostgreSQL source for `--migrate-only`, not serving settings.

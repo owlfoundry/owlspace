@@ -19,6 +19,13 @@ pub(crate) enum AuditOutcome<'a> {
         cause_run_id: Uuid,
     },
     Fleet(&'static str),
+    ConnectorCall {
+        scope: &'static str,
+        slug: &'a str,
+        tool: &'a str,
+        outcome: &'static str,
+        duration_ms: u64,
+    },
     OrganizationCreated,
     OrganizationRenamed,
     OrganizationMemberSet(OrgRole),
@@ -65,6 +72,18 @@ impl AuditOutcome<'_> {
                 })),
             ),
             Self::Fleet(operation) => (operation, None),
+            Self::ConnectorCall {
+                scope,
+                slug,
+                tool,
+                outcome,
+                duration_ms,
+            } => (
+                "connector.call",
+                Some(
+                    json!({"principal_kind": kind, "scope": scope, "slug": slug, "tool": tool, "outcome": outcome, "duration_ms": duration_ms}),
+                ),
+            ),
             Self::OrganizationCreated => ("organization.create", None),
             Self::OrganizationRenamed => ("organization.rename", None),
             Self::OrganizationMemberSet(role) => {

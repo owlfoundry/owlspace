@@ -6,7 +6,8 @@ use uuid::Uuid;
 
 use crate::{
     auth::{AgentAuthority, AuthService},
-    authority::{WorkspaceAction, WorkspaceScope},
+    authority::{AuthorityError, WorkspaceAction, WorkspaceScope},
+    connectors::Directory,
     context_observations::{Claim, Observation},
     instructions::{self, LAYER_BYTES},
     memory::{Memory, Owner},
@@ -234,23 +235,13 @@ pub(crate) async fn claimed<'a>(
         (tx, delivery, admission.write)
     } else {
         let mut tx = auth.begin_read().await?;
-        let delivery = sqlx::query_as(
-            "SELECT * FROM deliveries WHERE (organization_id, workspace_id, id) = ($1, $2, $3)",
-        )
-        .bind(scope.organization_id)
-        .bind(scope.workspace_id)
-        .bind(id)
-        .fetch_optional(&mut *tx)
-        .await?
-        .ok_or(DeliveryError::NotFound)?;
+        let delivery = load_claim(&mut tx, key)
+            .await?
+            .ok_or(DeliveryError::NotFound)?;
         (tx, delivery, Ok(()))
     };
     let agent = auth.agent_identity(&mut tx, bearer, scope, action).await?;
-    if (agent.agent_id, agent.machine_id) != (delivery.target_agent_id, delivery.machine_id)
-        || !delivery.claimed(store::now(&mut tx).await?)
-        || !store::authority(auth, &mut tx, key, &delivery).await?
-        || store::anchor(&mut tx, key, &delivery).await?.is_none()
-    {
+    if !matches_claim(auth, &mut tx, key, agent, &delivery).await? {
         return Err(DeliveryError::NotFound);
     }
     write_admission?;
@@ -263,6 +254,56 @@ pub(crate) async fn claimed<'a>(
         key,
         delivery,
     })
+}
+
+async fn load_claim(
+    tx: &mut Transaction<'_, Postgres>,
+    key: Key,
+) -> sqlx::Result<Option<Delivery>> {
+    sqlx::query_as(
+        "SELECT * FROM deliveries WHERE (organization_id, workspace_id, id) = ($1, $2, $3)",
+    )
+    .bind(key.scope.organization_id)
+    .bind(key.scope.workspace_id)
+    .bind(key.id)
+    .fetch_optional(&mut **tx)
+    .await
+}
+
+async fn matches_claim(
+    auth: &AuthService,
+    tx: &mut Transaction<'_, Postgres>,
+    key: Key,
+    agent: AgentAuthority,
+    delivery: &Delivery,
+) -> Result<bool> {
+    Ok(
+        (agent.agent_id, agent.machine_id) == (delivery.target_agent_id, delivery.machine_id)
+            && delivery.claimed(store::now(tx).await?)
+            && store::authority(auth, tx, key, delivery).await?
+            && store::anchor(tx, key, delivery).await?.is_some(),
+    )
+}
+
+pub(crate) async fn personal_connector_owner(
+    auth: &AuthService,
+    tx: &mut Transaction<'_, Postgres>,
+    scope: WorkspaceScope,
+    agent: AgentAuthority,
+    id: Uuid,
+) -> Result<Option<Uuid>> {
+    let key = Key { scope, id };
+    let Some(delivery) = load_claim(tx, key).await? else {
+        return Ok(None);
+    };
+    if !matches_claim(auth, tx, key, agent, &delivery).await? {
+        return Ok(None);
+    }
+    let owner = agent.owner_account_id;
+    Ok(resolve_personal_context_access(tx, scope, owner, &delivery)
+        .await?
+        .personal_instructions
+        .then_some(owner))
 }
 
 #[derive(Default, sqlx::FromRow)]
@@ -325,13 +366,22 @@ pub(crate) async fn delivery_instructions(
 }
 
 pub(super) async fn project(
+    auth: &AuthService,
     tx: &mut Transaction<'_, Postgres>,
     scope: WorkspaceScope,
     delivery: &Delivery,
     card: Option<(Uuid, Uuid)>,
     observed: &mut Vec<Observation>,
-) -> sqlx::Result<Option<DeliveryContext>> {
-    let owner = delivery_owner(tx, scope, delivery).await?;
+) -> Result<Option<DeliveryContext>> {
+    let (owner, can_write): (Uuid, bool) = sqlx::query_as(
+        "SELECT owner_account_id, 'write' = ANY(permissions) FROM agents
+        WHERE (organization_id, workspace_id, id) = ($1,$2,$3)",
+    )
+    .bind(scope.organization_id)
+    .bind(scope.workspace_id)
+    .bind(delivery.target_agent_id)
+    .fetch_one(&mut **tx)
+    .await?;
     let access = resolve_personal_context_access(tx, scope, owner, delivery).await?;
     let (instructions, mut observations) = delivery_instructions(
         tx,
@@ -370,13 +420,40 @@ pub(super) async fn project(
     let skills = Skills::workspace(scope, access.personal_instructions.then_some(owner))
         .project(tx)
         .await?;
+    let mut connectors = Vec::new();
+    if can_write {
+        let write = async {
+            let authority = auth.authority();
+            authority
+                .authorizer()
+                .agent_owner(tx, scope, owner, WorkspaceAction::Write)
+                .await?;
+            authority
+                .check_write_access(tx, scope.organization_id)
+                .await
+        }
+        .await;
+        match write {
+            Ok(()) => {
+                connectors = Directory {
+                    organization_id: scope.organization_id,
+                    workspace_id: Some(scope.workspace_id),
+                    personal: access.personal_instructions.then_some(owner),
+                }
+                .project(tx)
+                .await?;
+            }
+            Err(AuthorityError::Denied | AuthorityError::OrganizationSuspended) => (),
+            Err(error) => return Err(error.into()),
+        }
+    }
     Ok(
-        (instructions.is_some() || memory.is_some() || skills.is_some()).then_some(
-            DeliveryContext {
+        (instructions.is_some() || memory.is_some() || skills.is_some() || !connectors.is_empty())
+            .then_some(DeliveryContext {
                 instructions,
                 memory,
                 skills,
-            },
-        ),
+                connectors,
+            }),
     )
 }

@@ -1473,7 +1473,7 @@ fn json_fits(input: &impl serde::Serialize, budget: usize) -> bool {
 }
 
 fn fit_turn_input(turn: &mut TurnInput, budget: usize) -> bool {
-    for field in ["skills", "memory", "instructions"] {
+    for field in ["connectors", "skills", "memory", "instructions"] {
         if json_fits(turn, budget) {
             return true;
         }
@@ -1607,6 +1607,7 @@ mod tests {
                             })
                             .collect(),
                     ),
+                    connectors: Vec::new(),
                 }),
             )
             .unwrap(),
@@ -1623,6 +1624,23 @@ mod tests {
         assert!(turn.input["context"].get("skills").is_none());
         assert_eq!(turn.skill_catalog.len(), 200);
         assert!(turn.has_personal_skills());
+    }
+
+    #[test]
+    fn connector_only_overflow_keeps_other_context_and_primary_input() {
+        let payload = json!({"kind":"card", "card_id":"card", "context": {
+            "skills":[{"slug":"skill"}], "memory":{"workspace":{}}, "instructions":"Keep these",
+            "connectors":[{"slug":"warehouse", "description":"界".repeat(NATIVE_TURN_BYTES / 3)}]
+        }});
+        let mut turn = input_for_test(with_context(payload, None).unwrap());
+        assert!(!json_fits(&turn, NATIVE_TURN_BYTES));
+        assert!(fit_turn_input(&mut turn, NATIVE_TURN_BYTES));
+        assert_eq!(
+            turn.input,
+            json!({"kind":"card", "card_id":"card", "context": {
+                "skills":[{"slug":"skill"}], "memory":{"workspace":{}}, "instructions":"Keep these"
+            }})
+        );
     }
 
     #[test]

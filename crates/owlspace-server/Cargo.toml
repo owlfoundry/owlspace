@@ -26,11 +26,13 @@ ring = "0.17.14"
 owlauth-client = "0.8.0"
 reqwest = { version = "0.13.5", default-features = false, features = ["json", "multipart", "rustls", "stream"] }
 subtle = "2.6.1"
-rmcp = { version = "3.13.0", default-features = false, features = ["transport-streamable-http-server"] }
+rmcp = { version = "3.13.0", default-features = false, features = ["transport-streamable-http-server", "transport-streamable-http-client-reqwest"] }
 http-body = "1"
 url = "2"
 axum = { version = "0.8.9", features = ["ws"] }
 futures-util = "0.3.32"
+sse-stream = "0.2.6"
+unicase = "2.10.0"
 tower = { version = "0.5.3", features = ["util"] }
 clap = { version = "4.5.54", features = ["derive"] }
 croner = { version = "5.0.1", default-features = false, features = ["std", "jiff"] }
@@ -67,7 +69,6 @@ sha2 = "0.11.3"
 [dev-dependencies]
 tokio = { version = "1.53.1", features = ["test-util"] }
 owlspace-client = { version = "=0.0.0-dev", path = "../owlspace-client" }
-rmcp = { version = "3.13.0", default-features = false, features = ["transport-streamable-http-client-reqwest"] }
 tempfile = "3"
 testcontainers = "0.28.0"
 tokio-tungstenite = { version = "0.29.0", default-features = false, features = ["connect"] }

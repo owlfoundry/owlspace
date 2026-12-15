@@ -404,6 +404,54 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/browser/organizations/{org}/connectors": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_browser_connectors_at_organization"];
+        put?: never;
+        post: operations["create_browser_connector_at_organization"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/browser/organizations/{org}/connectors/{connector}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["detail_browser_connector_at_organization"];
+        put?: never;
+        post?: never;
+        delete: operations["delete_browser_connector_at_organization"];
+        options?: never;
+        head?: never;
+        patch: operations["update_browser_connector_at_organization"];
+        trace?: never;
+    };
+    "/api/browser/organizations/{org}/connectors/{connector}/refresh": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["refresh_browser_connector_at_organization"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/browser/organizations/{org}/instructions": {
         parameters: {
             query?: never;
@@ -1631,6 +1679,54 @@ export interface paths {
         put: operations["put_cloud_binding"];
         post?: never;
         delete: operations["delete_cloud_binding"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/browser/organizations/{org}/workspaces/{workspace}/connectors": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_browser_connectors"];
+        put?: never;
+        post: operations["create_browser_connector"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/browser/organizations/{org}/workspaces/{workspace}/connectors/{connector}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["detail_browser_connector"];
+        put?: never;
+        post?: never;
+        delete: operations["delete_browser_connector"];
+        options?: never;
+        head?: never;
+        patch: operations["update_browser_connector"];
+        trace?: never;
+    };
+    "/api/browser/organizations/{org}/workspaces/{workspace}/connectors/{connector}/refresh": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["refresh_browser_connector"];
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -3688,6 +3784,61 @@ export interface components {
             /** Format: int64 */
             revision: number;
         };
+        /** @enum {string} */
+        ConnectorAuthKind: "none" | "bearer" | "custom_headers";
+        ConnectorCredentials: {
+            bearer?: string | null;
+            custom_headers?: {
+                [key: string]: string;
+            } | null;
+        };
+        ConnectorDetail: {
+            connector: components["schemas"]["ConnectorSummary"];
+            tools: components["schemas"]["ConnectorToolSummary"][];
+        };
+        /** @enum {string} */
+        ConnectorDriverKind: "remote_mcp";
+        /** @enum {string} */
+        ConnectorFilter: "all" | "organization" | "workspace" | "personal";
+        ConnectorList: {
+            connectors: components["schemas"]["ConnectorSummary"][];
+        };
+        /** @enum {string} */
+        ConnectorScope: "organization" | "workspace" | "personal";
+        /** @enum {string} */
+        ConnectorStatus: "ready" | "error" | "disabled";
+        ConnectorSummary: {
+            auth_kind: components["schemas"]["ConnectorAuthKind"];
+            catalog_refreshed_at?: string | null;
+            /** Format: int64 */
+            catalog_revision: number;
+            /** Format: int64 */
+            configuration_revision: number;
+            created_at: string;
+            description: string;
+            driver_kind: components["schemas"]["ConnectorDriverKind"];
+            enabled: boolean;
+            endpoint_url: string;
+            header_names: string[];
+            /** Format: uuid */
+            id: string;
+            last_error?: string | null;
+            /** Format: uuid */
+            organization_id: string;
+            scope: components["schemas"]["ConnectorScope"];
+            slug: string;
+            status: components["schemas"]["ConnectorStatus"];
+            title: string;
+            /** Format: int64 */
+            tool_count: number;
+            updated_at: string;
+            /** Format: uuid */
+            workspace_id?: string | null;
+        };
+        ConnectorToolSummary: {
+            description: string;
+            tool: string;
+        };
         CreateArtifact: {
             /** Format: int64 */
             expected_revision: number;
@@ -3731,6 +3882,17 @@ export interface components {
             expected_revision: number;
             operation_id: string;
             sha256: string;
+        };
+        CreateConnector: {
+            auth_kind: components["schemas"]["ConnectorAuthKind"];
+            credentials?: components["schemas"]["ConnectorCredentials"] | null;
+            description?: string;
+            enabled?: boolean | null;
+            endpoint_url: string;
+            refresh?: boolean;
+            scope: components["schemas"]["ConnectorScope"];
+            slug: string;
+            title: string;
         };
         CreatedGroup: {
             /** Format: uuid */
@@ -5159,6 +5321,17 @@ export interface components {
             expected_revision: number;
         };
         UpdateColumn: components["schemas"]["ColumnRevisions"] & components["schemas"]["ColumnFields"];
+        UpdateConnector: {
+            auth_kind?: components["schemas"]["ConnectorAuthKind"] | null;
+            credentials?: components["schemas"]["ConnectorCredentials"] | null;
+            description?: string | null;
+            enabled?: boolean | null;
+            endpoint_url?: string | null;
+            /** Format: int64 */
+            expected_revision: number;
+            slug?: string | null;
+            title?: string | null;
+        };
         UpdateEventTrigger: components["schemas"]["EventTriggerFields"] & {
             /** Format: int64 */
             expected_revision: number;
@@ -6457,6 +6630,242 @@ export interface operations {
                 };
             };
             /** @description Authentication or action failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    list_browser_connectors_at_organization: {
+        parameters: {
+            query?: {
+                scope?: components["schemas"]["ConnectorFilter"];
+            };
+            header?: never;
+            path: {
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Visible connectors */
+            200: {
+                headers: {
+                    /** @description no-store */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConnectorList"];
+                };
+            };
+            /** @description Authentication or action failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    create_browser_connector_at_organization: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateConnector"];
+            };
+        };
+        responses: {
+            /** @description Created connector */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConnectorSummary"];
+                };
+            };
+            /** @description Revision conflict or duplicate slug */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    detail_browser_connector_at_organization: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                connector: string;
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Connector metadata and tool summaries */
+            200: {
+                headers: {
+                    /** @description no-store */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConnectorDetail"];
+                };
+            };
+            /** @description Authentication or action failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    delete_browser_connector_at_organization: {
+        parameters: {
+            query: {
+                expected_revision: number;
+            };
+            header?: never;
+            path: {
+                connector: string;
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Deleted connector */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Revision conflict or duplicate slug */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    update_browser_connector_at_organization: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                connector: string;
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateConnector"];
+            };
+        };
+        responses: {
+            /** @description Updated connector */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConnectorSummary"];
+                };
+            };
+            /** @description Revision conflict or duplicate slug */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    refresh_browser_connector_at_organization: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                connector: string;
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Connector catalog refresh result */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConnectorSummary"];
+                };
+            };
+            /** @description Revision conflict or duplicate slug */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
             default: {
                 headers: {
                     [name: string]: unknown;
@@ -11048,6 +11457,248 @@ export interface operations {
                 content?: never;
             };
             /** @description Authentication or action failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    list_browser_connectors: {
+        parameters: {
+            query?: {
+                scope?: components["schemas"]["ConnectorFilter"];
+            };
+            header?: never;
+            path: {
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Visible connectors */
+            200: {
+                headers: {
+                    /** @description no-store */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConnectorList"];
+                };
+            };
+            /** @description Authentication or action failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    create_browser_connector: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateConnector"];
+            };
+        };
+        responses: {
+            /** @description Created connector */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConnectorSummary"];
+                };
+            };
+            /** @description Revision conflict or duplicate slug */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    detail_browser_connector: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                connector: string;
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Connector metadata and tool summaries */
+            200: {
+                headers: {
+                    /** @description no-store */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConnectorDetail"];
+                };
+            };
+            /** @description Authentication or action failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    delete_browser_connector: {
+        parameters: {
+            query: {
+                expected_revision: number;
+            };
+            header?: never;
+            path: {
+                connector: string;
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Deleted connector */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Revision conflict or duplicate slug */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    update_browser_connector: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                connector: string;
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateConnector"];
+            };
+        };
+        responses: {
+            /** @description Updated connector */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConnectorSummary"];
+                };
+            };
+            /** @description Revision conflict or duplicate slug */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    refresh_browser_connector: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                connector: string;
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Connector catalog refresh result */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConnectorSummary"];
+                };
+            };
+            /** @description Revision conflict or duplicate slug */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
             default: {
                 headers: {
                     [name: string]: unknown;

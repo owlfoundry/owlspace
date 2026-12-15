@@ -467,7 +467,7 @@ Core serves MCP at `POST /api/mcp` using [`rmcp` 3.x](10-pwa-ui-operations-and-t
 - **[MCP `2026-07-28`](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http) (primary):** uses stateless, self-describing Streamable HTTP requests without sessions. Core implements `server/discover`; clients may skip discovery. The proxy preserves `MCP-Protocol-Version`, `Mcp-Method`, `Mcp-Name`, and `Mcp-Param-*` when present. Core validates required headers against the request and rejects mismatches with `400 HeaderMismatch`.
 - **[MCP `2025-11-25`](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports) (compatibility):** clients can use the stateless `initialize` exchange with no `Mcp-Session-Id` allocation. Both revisions share the same tool, resource, prompt, and Skill handlers and support JSON responses and optional bounded, single-request SSE for progress and the final response. Mutating tools use JSON so Core can set the scheduler deadline header after commit. `GET` and `DELETE` on `/api/mcp` return `405 Method Not Allowed` with `Allow: POST`. Core does not provide resumable streams or long-lived push via `subscriptions/listen`. Every POST except a `2025-11-25` `initialize` supplies `MCP-Protocol-Version`.
 - Core checks the HTTP authority and any supplied `Origin` against the configured public origin, returning `403` on mismatch. The Gateway strips client-supplied `X-OwlSpace-Internal-*`, `Forwarded`, and `X-Forwarded-Host` before forwarding. Core accepts `X-OwlSpace-Internal-Public-Host` only from the in-process Gateway or on a hop authenticated with the internal shared secret.
-- A replica admits at most 32 simultaneous requests across their response lifetimes; excess requests return `503` with `Retry-After`. POST bodies are limited to 1 MiB and 10 seconds of upload time (`413` for excess bytes, `408` for timeout). Serialized responses, including SSE, are limited to 2 MiB, and pages have at most 50 items.
+- A replica admits at most 32 simultaneous local MCP requests across their response lifetimes. `call_connector_tool` transfers to a separate 64-request pool after authentication and upload. Excess requests return `503` with `Retry-After`. POST bodies are limited to 1 MiB and 10 seconds of upload time (`413` for excess bytes, `408` for timeout). Serialized responses, including SSE, are limited to 2 MiB, and pages have at most 50 items.
 - Release authentication and transaction connections before streaming. A lost response can leave a mutation's outcome unknown; use the owning operation's idempotency and reconciliation contract before retrying.
 
 ### Bearer admission
@@ -565,6 +565,34 @@ Duplicate slugs, quota exhaustion, and stale revision preconditions return `409`
 
 Delivery claim and initial input reread include `context.skills` for the effective set of visible packages, each described by `scope`, `slug`, `description`, and `digest`. Resolve collisions per slug as Personal > Workspace > Organization. Empty catalogs are omitted. Cloud turns prioritize claimed messages and continuation over the optional catalog.
 
+## Connectors
+
+Core proxies remote MCP over Streamable HTTP using `none`, `bearer`, or `custom_headers` authentication. [Connector authority](03-identity-permissions-and-privacy.md#connector-authority) governs all access. An endpoint change requires re-entering credentials or setting authentication to `none`; credentials supplied to management writes are never returned.
+
+### HTTP Connector API
+
+Use `/api/browser/organizations/{org}/connectors` for Organization and Personal namespaces, or `/api/browser/organizations/{org}/workspaces/{workspace}/connectors` for all three namespaces. List with `GET` and `scope=all|organization|workspace|personal` (default `all`); create with `POST`. On `/{connector}`, `GET` returns metadata and tool summaries, `PATCH` updates configuration, and `DELETE` removes the Connector and its catalog. `PATCH` and `DELETE` require `expected_revision` and return `409` on conflict. Mutations require Browser Origin and CSRF proof.
+
+`POST /{connector}/refresh` initializes the upstream client and reads every `tools/list` page. Creation can request this same refresh with `refresh: true` after its write commits. The response reports the configuration and catalog revisions, status, and tool count. A failed refresh marks the Connector `error`, reports a safe diagnostic, and retains the last valid catalog. An enabled Connector with a retained catalog remains usable during a refresh error. Core accepts at most 4 MiB of response bodies across initialization and all catalog pages for one refresh. Each snapshot has at most 1,024 tools, 64 KiB per input schema, and 16 KiB of upstream instructions. Catalog text and JSON keys and strings must be free of U+0000.
+
+### Remote MCP Connector tools
+
+`tools/list` advertises the five static Connector meta-tools when the caller currently has Workspace `Write` in at least one bound Workspace. Each invocation takes `workspace_id` and an optional `delivery_id`, then rechecks authority in the selected Workspace.
+
+| Tool                       | Additional selectors                                                |
+| -------------------------- | ------------------------------------------------------------------- |
+| `list_connectors`          | Optional `scope`                                                    |
+| `list_connector_tools`     | Optional `scope`, `connector`, `detail`, `limit`, `offset`          |
+| `discover_connector_tools` | `query`, optional `scope`, `connector`, `detail`, `limit`, `offset` |
+| `describe_connector_tool`  | `scope`, `connector`, `tool`                                        |
+| `call_connector_tool`      | `scope`, `connector`, `tool`, `arguments`                           |
+
+Search ranks case-insensitive exact names first, then distinct keyword coverage. Whole words outrank substrings; within each tier the order is tool name, description, Connector slug, parameter name, parameter description. Parameters come from physical JSON Schema nodes without resolving references. Remaining ties use Organization, Workspace, Personal scope order, then Connector slug and tool name.
+
+Summary entries contain `scope`, `connector`, `tool`, and a whitespace-collapsed description of at most 256 characters. Full detail includes the unabridged description, complete schema, and any annotations and server instructions. `auto` returns full detail only for a single exact match at offset zero whose complete response fits 8,192 UTF-8 bytes. Pages fit 32,768 UTF-8 bytes by dropping whole entries and returning `next_offset`. A full entry that cannot fit by itself returns an error. Missing or invisible lookups return `status: unavailable`, `code: tool_unavailable`, and `field: connector` or `tool`. Discovery returns an empty page; invocation returns `executed: false`.
+
+A tool invocation makes one upstream attempt. If a transport failure or timeout leaves execution uncertain, the result sets `outcome_unknown: true` and asks the caller to inspect external state before retrying. If a completed result exceeds the inbound MCP response budget, Core returns `response_too_large` with `executed: true` and the same retry guidance. Core reports audit-write failures through server logs while preserving the execution outcome. Connect, refresh, and call time are bounded to 5, 20, and 45 seconds respectively; Core reads at most 2 MiB per upstream HTTP response.
+
 ## Outbound URL policy
 
 For CIMD fetches, [outbound webhooks](05-event-bus-wakeup-and-loop-guard.md#outbound-webhooks), and Web Push, parse the URL and require `https://` with a DNS hostname. For validation, normalize the parsed hostname for DNS case and a trailing dot. Reject literal IPv4 and IPv6 hosts, `localhost` (including its subdomains), and `.local` and `.internal` names. Disable redirects, set a short request deadline, and cap bytes read from the response. Do not resolve or pin IP addresses in application code. Deployments own DNS and network-level egress restrictions, including private and metadata network access.
@@ -629,10 +657,10 @@ A claim-scoped mutation can write an unobserved target. When the target was obse
 
 ### Delivery input
 
-Card, Channel, and automation input may include `context.instructions` as one XML string, plus the effective Skill catalog and Memory summaries. The XML projection caps each namespace or entity layer at 16 KiB, counting escaped bytes and tags. Item blocks are included whole; an oversized entity's text is shortened at a character boundary before escaping. The local executor and Cloud Driver pass the XML string through unchanged. Empty context fields are omitted.
+Card, Channel, and automation input may include `context.instructions` as one XML string, plus the effective Skill catalog, Memory summaries, and visible ready Connectors. Each `context.connectors` entry contains `scope`, `slug`, `title`, `description`, and `tool_count`. The projection retains a whole-entry prefix in scope and slug order up to 32 KiB of serialized JSON. Personal entries follow the live delivery source’s [Connector authority](03-identity-permissions-and-privacy.md#connector-authority). The XML projection caps each namespace or entity layer at 16 KiB, counting escaped bytes and tags. Item blocks are included whole; an oversized entity's text is shortened at a character boundary before escaping. The local executor and Cloud Driver pass the XML string through unchanged. Empty context fields are omitted.
 
 A Memory summary includes a UTF-8-safe prefix of `MEMORY.md` up to 16 KiB and a `truncated` flag when the file exists, plus up to 100 other files in path order with descriptions. Apply the same Personal Context rule on claim and when rereading the initial input page. Projection adds no authorization.
 
-For local daemons, the Core-to-daemon claim or first-page delivery input response is the observation boundary. Later Channel pages carry no context and leave observations unchanged. Cloud turns cap serialized input at 240 KiB and prioritize the delivery and continuation over optional context. The Cloud [submission input](07-daemon-and-agent-integrations.md#durable-delivery-and-reconciliation) records only context retained after this fit.
+For local daemons, the Core-to-daemon claim or first-page delivery input response is the observation boundary. Later Channel pages carry no context and leave observations unchanged. Both the local daemon and Cloud Driver drop the Connector catalog first when optional context exceeds the turn budget. Cloud turns cap serialized input at 240 KiB and prioritize the delivery and continuation over optional context. The Cloud [submission input](07-daemon-and-agent-integrations.md#durable-delivery-and-reconciliation) records only context retained after this fit.
 
 Next: [PWA, operations, and tech stack](10-pwa-ui-operations-and-tech-stack.md).

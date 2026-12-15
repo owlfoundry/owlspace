@@ -35,6 +35,7 @@ use uuid::Uuid;
 use common::postgres_empty;
 
 const AGENT_CONTEXT_BASELINE_VERSION: i64 = 20_261_215_000_006;
+const CONNECTORS_VERSION: i64 = 20_261_215_000_007;
 
 fn inline(url: &str) -> SecretSource {
     SecretSource::Inline(SecretValue::new(url.to_owned()))
@@ -123,6 +124,48 @@ async fn appended_migration_preserves_core_history_for_rolling_verification() {
         .unwrap();
     assert_eq!(rows, 0);
     migrations::verify(&admin).await.unwrap();
+}
+
+#[tokio::test]
+async fn connectors_migration_upgrades_the_agent_context_baseline() {
+    let Some((_db, url, admin)) = postgres_empty().await else {
+        return;
+    };
+    let previous = Migrator::with_migrations(
+        CORE_MIGRATOR
+            .iter()
+            .filter(|migration| migration.version < CONNECTORS_VERSION)
+            .cloned()
+            .collect::<Vec<_>>(),
+    );
+    previous.run(&admin).await.unwrap();
+    let history = "SELECT checksum FROM _sqlx_migrations WHERE version <= $1 ORDER BY version";
+    let baseline: Vec<Vec<u8>> = sqlx::query_scalar(history)
+        .bind(AGENT_CONTEXT_BASELINE_VERSION)
+        .fetch_all(&admin)
+        .await
+        .unwrap();
+    let no_connector_tables: bool = sqlx::query_scalar(
+        "SELECT to_regclass('connectors') IS NULL AND to_regclass('connector_tools') IS NULL",
+    )
+    .fetch_one(&admin)
+    .await
+    .unwrap();
+    assert!(no_connector_tables);
+    assert!(matches!(
+        migrations::verify(&admin).await,
+        Err(MigrationError::MissingVersion(CONNECTORS_VERSION))
+    ));
+    migrations::apply(&inline(&url)).await.unwrap();
+    assert_baseline(&admin).await;
+    assert_eq!(
+        sqlx::query_scalar::<_, Vec<u8>>(history)
+            .bind(AGENT_CONTEXT_BASELINE_VERSION)
+            .fetch_all(&admin)
+            .await
+            .unwrap(),
+        baseline
+    );
 }
 
 #[tokio::test]
@@ -359,6 +402,7 @@ async fn assert_baseline(pool: &PgPool) {
             20_261_215_000_004,
             20_261_215_000_005,
             AGENT_CONTEXT_BASELINE_VERSION,
+            CONNECTORS_VERSION,
         ]
     );
     migrations::verify(pool).await.unwrap();
@@ -429,6 +473,8 @@ async fn assert_baseline_tables(pool: &PgPool) {
         "memory_files",
         "skills",
         "skill_files",
+        "connectors",
+        "connector_tools",
     ] {
         assert!(tables.iter().any(|name| name == table), "missing {table}");
     }

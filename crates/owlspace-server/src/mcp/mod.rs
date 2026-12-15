@@ -1,6 +1,7 @@
 //! Stateless Remote MCP. The adapter owns HTTP admission; rmcp owns the wire protocol.
 
 pub(crate) mod catalog;
+mod connectors;
 mod context;
 mod read;
 mod skills;
@@ -71,6 +72,7 @@ const VERSION_HEADER: &str = "mcp-protocol-version";
 const MAX_REQUEST: usize = 1024 * 1024;
 const MAX_RESPONSE: usize = 2 * 1024 * 1024;
 const MAX_IN_FLIGHT: usize = 32;
+const MAX_CONNECTOR_REQUESTS: usize = 64;
 const UPLOAD_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Clone)]
@@ -93,6 +95,7 @@ struct Admission {
     authority: HeaderValue,
     proxy_verifier: Option<[u8; 32]>,
     permits: Arc<Semaphore>,
+    connector_requests: Arc<Semaphore>,
 }
 
 #[derive(Clone)]
@@ -148,6 +151,7 @@ pub(crate) fn routes(
             authority,
             proxy_verifier: secret.map(|secret| Sha256::digest(secret.expose()).into()),
             permits: Arc::new(Semaphore::new(MAX_IN_FLIGHT)),
+            connector_requests: Arc::new(Semaphore::new(MAX_CONNECTOR_REQUESTS)),
         }))
 }
 
@@ -297,14 +301,15 @@ async fn dispatch(
         Ok(Err(_)) => return StatusCode::PAYLOAD_TOO_LARGE.into_response(),
         Ok(Ok(bytes)) => bytes,
     };
-    if !has_version && let Ok(message) = serde_json::from_slice::<ClientJsonRpcMessage>(&bytes) {
+    let message = serde_json::from_slice::<ClientJsonRpcMessage>(&bytes).ok();
+    if !has_version && let Some(message) = &message {
         let id = match message {
             ClientJsonRpcMessage::Request(request) => {
                 if matches!(request.request, ClientRequest::InitializeRequest(ref init) if init.params.protocol_version == ProtocolVersion::V_2025_11_25)
                 {
                     None
                 } else {
-                    Some(Some(request.id))
+                    Some(Some(request.id.clone()))
                 }
             }
             _ => Some(None),
@@ -317,6 +322,23 @@ async fn dispatch(
             return (StatusCode::BAD_REQUEST, Json(error)).into_response();
         }
     }
+    // Connector calls can wait on an upstream after their short authorization snapshot.
+    // Transfer them out of the local MCP response pool before the handler starts.
+    let permit = if matches!(message, Some(ClientJsonRpcMessage::Request(r))
+        if matches!(r.request, ClientRequest::CallToolRequest(ref call) if call.params.name == connectors::CALL))
+    {
+        drop(permit);
+        let Ok(connector_permit) = admission.connector_requests.clone().try_acquire_owned() else {
+            return (
+                StatusCode::SERVICE_UNAVAILABLE,
+                [(header::RETRY_AFTER, "1")],
+            )
+                .into_response();
+        };
+        connector_permit
+    } else {
+        permit
+    };
     parts.uri = MCP_PATH.parse().expect("static MCP path");
     parts.headers.insert(header::HOST, admission.authority);
     parts.headers.remove(PUBLIC_HOST);
@@ -506,6 +528,7 @@ fn builtin_tools() -> Vec<Tool> {
     tools.extend(write::tools());
     tools.extend(context::tools());
     tools.extend(skills::tools());
+    tools.extend(connectors::tools());
     tools
 }
 
@@ -537,6 +560,8 @@ impl ServerHandler for Server {
         read::tool(name)
             .or_else(|| write::tool(name))
             .or_else(|| context::tool(name))
+            .or_else(|| skills::tool(name))
+            .or_else(|| connectors::tool(name))
             .or_else(|| {
                 self.catalog
                     .tools
@@ -564,6 +589,23 @@ impl ServerHandler for Server {
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
         let caller = &call(&context)?.caller;
+        if connectors::recognizes(&request.name) {
+            let budget = if request.name == connectors::CALL {
+                Some(ToolResponseBudget::for_request(&context)?)
+            } else {
+                None
+            };
+            let result = self.call_connector(caller, request).await?;
+            if let Some(budget) = budget
+                && !budget.fits(&result)?
+            {
+                return Ok(CallToolResult::structured_error(serde_json::json!({
+                    "status": "error", "code": "response_too_large", "executed": true,
+                    "message": "The upstream tool executed, but its result exceeds the MCP response limit. Inspect external state before retrying."
+                })).into());
+            }
+            return Ok(result.into());
+        }
         if matches!(request.name.as_ref(), "list_skills" | "read_skill") {
             return self
                 .run(&context, Box::pin(self.call_skill_tool(caller, request)))
