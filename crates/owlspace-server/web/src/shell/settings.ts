@@ -29,6 +29,12 @@ export const settingItems = [
       c.workspaceMember || c.organizationAdmin,
   },
   {
+    page: "connectors",
+    group: "settings.runtime",
+    key: "settings.connectors",
+    allow: () => true,
+  },
+  {
     page: "general",
     group: "workspace",
     key: "settings.general",

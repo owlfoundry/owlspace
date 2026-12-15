@@ -261,20 +261,36 @@ impl TurnInput {
         format!(
             "Handle this OwlSpace delivery. Use the scoped OwlSpace CLI for updates and never wait for interactive input. To read the full content of a compact Channel message reference, run this command. To read omitted messages, add --cursor with omitted_after_seq: {}\n{}\n\n{}",
             self.input_locator(),
-            self.skill_access(),
+            self.context_access(),
             serde_json::to_string(self).expect("serializable turn input")
         )
     }
 
-    pub(super) fn skill_access(&self) -> String {
+    pub(super) fn context_access(&self) -> String {
         let delivery = self.skill_delivery_id.unwrap_or(self.delivery_id);
         let tool = self.tool.join(" ");
-        format!(
+        let mut hint = format!(
             "Use Skills from the supplied local roots, with packages under `.claude/skills/`. \
              For remote access use MCP `list_skills` and `read_skill` with delivery ID {delivery}, \
              or run `{tool} --non-interactive --json skills list --delivery {delivery}` then \
              `{tool} --non-interactive --json skills read --delivery {delivery} --skill <skill-id>`."
-        )
+        );
+        if self.input["context"]["connectors"]
+            .as_array()
+            .is_some_and(|items| !items.is_empty())
+        {
+            use std::fmt::Write as _;
+            let workspace = self
+                .tool
+                .windows(2)
+                .find(|pair| pair[0] == "--workspace")
+                .map_or("<workspace_id>", |pair| pair[1].as_str());
+            let _ = write!(
+                hint,
+                "\nDiscover Connector tools with MCP `discover_connector_tools` (`workspace_id: {workspace}`, `delivery_id: {delivery}`) or `{tool} --non-interactive --json connectors discover <query> --delivery {delivery}`. Describe a tool before calling it; inspect external state if execution is uncertain."
+            );
+        }
+        hint
     }
 }
 

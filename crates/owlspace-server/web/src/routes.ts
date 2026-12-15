@@ -125,6 +125,16 @@ export function settingsPath(
   return `${workspacePath(tenancy, org, workspace, "settings")}/${page}`;
 }
 
+export function connectorsPath(
+  tenancy: Tenancy,
+  org: Org,
+  workspace: Workspace,
+  scope?: "personal" | "workspace" | "organization",
+) {
+  const path = settingsPath(tenancy, org, workspace, "connectors");
+  return scope ? `${path}?${new URLSearchParams({ scope })}` : path;
+}
+
 export function blockAgentContextNavigation(
   { currentLocation, nextLocation }: Parameters<BlockerFunction>[0],
   navigationLocked: boolean,

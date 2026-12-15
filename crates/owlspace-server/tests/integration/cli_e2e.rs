@@ -320,7 +320,23 @@ async fn pg17_cli_business_commands_and_gateway() {
         Some(PayloadStorage::Local(scratch.path().join("payloads"))),
     )
     .await;
-    let (origin, _server) = serve(fixture.app.clone()).await;
+    let canonical_origin: reqwest::Url = common::auth::ORIGIN.parse().unwrap();
+    let canonical_host: axum::http::HeaderValue = canonical_origin.authority().parse().unwrap();
+    // The test transport binds a random port; preserve the fixture's public MCP authority.
+    let (origin, _server) = serve(fixture.app.clone().layer(middleware::from_fn(
+        move |mut request: Request, next: Next| {
+            let canonical_host = canonical_host.clone();
+            async move {
+                if request.uri().path() == "/api/mcp" {
+                    request
+                        .headers_mut()
+                        .insert(axum::http::header::HOST, canonical_host);
+                }
+                next.run(request).await
+            }
+        },
+    )))
+    .await;
     let cli = Cli {
         binary,
         home: scratch.path().join("cli-home"),
@@ -342,6 +358,8 @@ async fn pg17_cli_business_commands_and_gateway() {
     let (agent, agent_token) = register_agent(&fixture, &owner, machine_id).await;
     integrate_commands(&cli, agent, &agent_token, &machine_token, &pat_token).await;
     runtime_config_commands(&cli, agent).await;
+    crate::connectors::create_simple(&fixture, &owner, "personal", "cli-personal").await;
+    connector_commands(&cli, agent, &machine_token).await;
     let agent_client = deployment.workspace_agent(
         fixture.scope.organization_id,
         cli.workspace,
@@ -1560,6 +1578,24 @@ async fn gateway_and_delivery(
     let DeliveryClaim::Held { lease, input, .. } = claim else {
         panic!("Agent should own the delivery")
     };
+    let args = [
+        "connectors",
+        "list",
+        "--scope",
+        "personal",
+        "--agent",
+        &agent_id,
+    ];
+    let without = cli.scoped(&args, None, 0).await;
+    assert_eq!(without["data"]["structuredContent"]["items"], json!([]));
+    let mut args = args.to_vec();
+    let delivery_arg = delivery.to_string();
+    args.extend(["--delivery", &delivery_arg]);
+    let held = cli.scoped(&args, None, 0).await;
+    assert_eq!(
+        held["data"]["structuredContent"]["items"][0]["slug"],
+        "cli-personal"
+    );
     let mut read = [
         "delivery",
         "input",
@@ -1668,6 +1704,59 @@ async fn gateway_and_delivery(
         )
         .await;
     assert_eq!(claimed["data"]["card"]["category"], "active");
+}
+
+async fn connector_commands(cli: &Cli, agent: Uuid, machine: &str) {
+    let personal = ["--scope", "personal", "--connector", "cli-personal"];
+    let list = cli
+        .scoped(&["connectors", "list", "--scope", "personal"], None, 0)
+        .await;
+    assert_eq!(
+        list["data"]["structuredContent"]["items"][0]["slug"],
+        "cli-personal"
+    );
+    let mut tools = vec!["connectors", "tools"];
+    tools.extend(personal);
+    assert_eq!(
+        cli.scoped(&tools, None, 0).await["data"]["structuredContent"]["items"],
+        json!([])
+    );
+    let mut discover = vec!["connectors", "discover", "inspect"];
+    discover.extend(personal);
+    assert_eq!(
+        cli.scoped(&discover, None, 0).await["data"]["structuredContent"]["items"],
+        json!([])
+    );
+    let mut selected = vec!["connectors", "describe"];
+    selected.extend(personal);
+    selected.extend(["--tool", "inspect"]);
+    let describe = cli.scoped(&selected, None, 0).await;
+    assert_eq!(
+        describe["data"]["structuredContent"]["code"],
+        "tool_unavailable"
+    );
+    selected[1] = "call";
+    let invalid = cli.scoped(&selected, Some("[null]"), 2).await;
+    assert_eq!(invalid["reason_codes"][0], "invalid_tool_arguments");
+    let call = cli
+        .scoped(&selected, Some(r#"{"request":"fixture"}"#), 1)
+        .await;
+    assert_eq!(call["reason_codes"][0], "tool_unavailable");
+    assert_eq!(call["data"]["structuredContent"]["executed"], false);
+    let rejected = cli
+        .scoped(
+            &[
+                "connectors",
+                "list",
+                "--agent",
+                &agent.to_string(),
+                "--agent-secret-stdin",
+            ],
+            Some(machine),
+            1,
+        )
+        .await;
+    assert_eq!(rejected["reason_codes"][0], "authorization_failed");
 }
 
 async fn integrate_commands(cli: &Cli, agent: Uuid, secret: &str, machine: &str, pat: &str) {

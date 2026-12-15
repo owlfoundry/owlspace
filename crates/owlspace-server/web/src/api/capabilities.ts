@@ -36,6 +36,18 @@ export function workspaceCapabilities(
 
 export type WorkspaceCapabilities = ReturnType<typeof workspaceCapabilities>;
 
+export function connectorCapabilities(
+  org: OrgAuthority,
+  workspace: WorkspaceAuthority,
+) {
+  const access = workspaceCapabilities(org, workspace);
+  return {
+    personal: access.organizationMember && !org.suspended,
+    workspace: access.organizationMember && access.workspaceWrite,
+    organization: access.organizationWrite,
+  };
+}
+
 export function cloudAgentCapabilities(
   org: OrgAuthority,
   workspace: WorkspaceAuthority,

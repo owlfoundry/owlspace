@@ -907,3 +907,33 @@ async fn claude_stream_still_runs_after_skill_service_failure() {
         "\n\n\n"
     );
 }
+
+#[test]
+fn native_and_pty_connector_hints_use_the_original_delivery_when_available() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut input = turn(&acp("opencode", "acp-http"), directory.path(), None).input;
+    let workspace = Uuid::new_v4();
+    input
+        .tool
+        .extend(["--workspace".into(), workspace.to_string()]);
+    let original = Uuid::new_v4();
+    for render in [TurnInput::prompt, super::pty::launch_prompt] {
+        input.input = json!({"context": {"connectors": []}});
+        input.skill_delivery_id = None;
+        assert!(!render(&input).contains("connectors discover"));
+        input.input["context"]["connectors"] = json!([{"slug":"fixture"}]);
+        assert!(render(&input).contains(&format!(
+            "connectors discover <query> --delivery {}",
+            input.delivery_id
+        )));
+        input.skill_delivery_id = Some(original);
+        let prompt = render(&input);
+        assert!(prompt.contains(&format!(
+            "`workspace_id: {workspace}`, `delivery_id: {original}`"
+        )));
+        assert!(prompt.contains(&format!(
+            "connectors discover <query> --delivery {original}"
+        )));
+        assert!(prompt.contains(&format!("skills list --delivery {original}")));
+    }
+}

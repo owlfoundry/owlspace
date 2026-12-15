@@ -76,6 +76,12 @@ Use the authorized Board and Card API reads for these indicators. Refetch on sco
 
 In Organization settings, authorized admins manage the list of default webhooks. Workspace admins manage inheritance and additional Workspace webhooks. For each webhook show its explicit subscribed event types and recent delivery results; signing secrets are write-only after provisioning. See [outbound webhook delivery](05-event-bus-wakeup-and-loop-guard.md#outbound-webhooks).
 
+### Connectors
+
+Settings → Runtime → Connectors provides one page with Personal, Workspace, and Organization scope tabs. Members can inspect visible Connectors and their cached tools. Management follows the scope permissions in the [HTTP Connector API](09-http-ws-cli-and-mcp-contracts.md#http-connector-api). Organization admins manage the Composio key in Organization scope. Credential fields are write-only.
+
+A Connector OAuth callback returns to Account, where a status notice links back to Connectors.
+
 ### Canonical paths
 
 OwlSpace Cloud uses one origin for the static public site, app, APIs, and private consoles. Self-host serves the embedded app at the origin root and does not embed the public site. The app entry anchors the manifest ID, start URL, and Service Worker scope in each deployment.

@@ -10,21 +10,25 @@ use tokio::{process::Command, time};
 use uuid::Uuid;
 
 use super::{
-    ActiveInvocation, FIRST_ACTIVITY_TIMEOUT, PinnedTurn, StopEvidence, TurnOutcome,
+    ActiveInvocation, FIRST_ACTIVITY_TIMEOUT, PinnedTurn, StopEvidence, TurnInput, TurnOutcome,
     fetch::FetchNotice,
     native::{Driver, intervention, owlspace_key, skill_paths, tool_search_path},
 };
+
+pub(super) fn launch_prompt(input: &TurnInput) -> String {
+    format!(
+        "Fetch and handle the claimed OwlSpace delivery by running: {}\n{}",
+        input.input_locator(),
+        input.context_access()
+    )
+}
 
 pub(super) fn start(
     mut command: Command,
     turn: PinnedTurn,
     session: Uuid,
 ) -> io::Result<ActiveInvocation> {
-    command.arg("--").arg(format!(
-        "Fetch and handle the claimed OwlSpace delivery by running: {}\n{}",
-        turn.input.input_locator(),
-        turn.input.skill_access()
-    ));
+    command.arg("--").arg(launch_prompt(&turn.input));
     let mut args = vec![command.as_std().get_program().to_owned()];
     args.extend(command.as_std().get_args().map(OsString::from));
     let (notice, fetched) = FetchNotice::register(&turn)?;

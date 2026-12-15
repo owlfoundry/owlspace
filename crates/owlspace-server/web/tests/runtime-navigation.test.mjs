@@ -28,7 +28,7 @@ test("Runtime navigation uses independent organization and workspace grants", ()
         visibleSettings(access)
           .filter((entry) => entry.group === "settings.runtime")
           .map((entry) => entry.page),
-        expected,
+        [...expected, "connectors"],
       );
     }
   }
