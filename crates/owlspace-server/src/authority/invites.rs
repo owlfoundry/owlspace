@@ -101,7 +101,7 @@ impl Authority {
     ) -> Result<MintedInvite> {
         let (org, workspace) = input.scope.ids();
         lock_accounts(tx, &[caller.account_id]).await?;
-        self.lock_org(tx, org).await?;
+        self.lock_org_exclusive(tx, org).await?;
         let actor = self
             .invite_actor(tx, caller, input.scope, input.role)
             .await?;
@@ -158,7 +158,7 @@ impl Authority {
     ) -> Result<()> {
         let (org, workspace) = scope.ids();
         lock_accounts(tx, &[caller.account_id]).await?;
-        self.lock_org(tx, org).await?;
+        self.lock_org_exclusive(tx, org).await?;
         if let InviteScope::Workspace(scope) = scope {
             lock_workspace(tx, scope).await?;
         }
@@ -276,7 +276,7 @@ impl Authority {
         let org = invite.organization_id;
         lock_accounts(tx, &[account]).await?;
         active_account(tx, account).await?;
-        self.lock_org(tx, org).await?;
+        self.lock_org_exclusive(tx, org).await?;
         let planned = org_role(tx, org, account).await?;
         let scope = invite.scope();
         // The Organization lock fences membership and lifecycle changes while planning admission.

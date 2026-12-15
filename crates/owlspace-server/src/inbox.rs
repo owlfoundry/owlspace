@@ -134,109 +134,120 @@ pub(crate) async fn record_batch_with_resolutions(
     if !winners.is_empty() || !resolved_gates.is_empty() {
         lock_workspace(tx, scope).await?;
     }
-    let mut before = Vec::new();
-    if !winners.is_empty() {
-        let accounts: Vec<_> = winners
+    let anchors: Vec<_> = winners
+        .iter()
+        .map(|input| Anchor {
+            account: input.recipient_account_id,
+            kind: &input.anchor_kind,
+            id: input.anchor_id,
+        })
+        .collect::<HashSet<_>>()
+        .into_iter()
+        .collect();
+    let mut before = HashMap::new();
+    for row in push::unread_batch(tx, scope, &anchors).await? {
+        let urgency = row
+            .category
+            .as_deref()
+            .map(push::parse_category)
+            .transpose()?
+            .map_or(0, urgency);
+        before.insert((row.account, row.kind, row.id), urgency);
+    }
+    resolve_gates_locked(tx, scope, resolved_gates).await?;
+    let mut ids = vec![Uuid::nil(); winners.len()];
+    for gate in [false, true] {
+        let rows: Vec<_> = winners
             .iter()
-            .map(|input| input.recipient_account_id)
-            .collect::<HashSet<_>>()
-            .into_iter()
+            .filter(|winner| winner.gate_id.is_some() == gate)
             .collect();
-        let subscribed: HashSet<_> = push::subscribed_accounts(tx, &accounts)
-            .await?
-            .into_iter()
-            .collect();
-        let anchors: HashSet<_> = winners
-            .iter()
-            .filter(|input| subscribed.contains(&input.recipient_account_id))
-            .map(|input| {
-                (
-                    input.recipient_account_id,
-                    input.anchor_kind.clone(),
-                    input.anchor_id,
-                )
-            })
-            .collect();
-        for (account, kind, id) in anchors {
-            let category = push::visible_unread_category(
-                tx,
-                scope,
-                &Anchor {
-                    account,
-                    kind: &kind,
-                    id,
-                },
-                None,
-                None,
-            )
-            .await?;
-            before.push((account, kind, id, category.map_or(0, urgency)));
+        for (id, account, kind, source_id, gate_id) in insert_batch(tx, scope, &rows, gate).await? {
+            let source = gate_id.map_or_else(
+                || NoticeSource::Automatic(kind, source_id),
+                NoticeSource::Gate,
+            );
+            ids[indices[&(source, account)]] = id;
         }
     }
-    for &gate in resolved_gates {
-        resolve_gate(tx, scope, gate).await?;
-    }
-    let mut ids = Vec::with_capacity(winners.len());
-    for winner in winners {
-        ids.push(insert(tx, winner).await?);
-    }
-    let mut next_wake_at = None;
-    for (account, kind, id, previous) in before {
-        let anchor = Anchor {
-            account,
-            kind: &kind,
-            id,
-        };
-        if let Some(category) =
-            push::visible_unread_category(tx, scope, &anchor, None, None).await?
-            && urgency(category) > previous
-            && push::allows(&preferences(tx, account).await?, category)
+    // A separate statement is required: an ordinary SELECT in the UPSERT's statement
+    // would still read the pre-mutation snapshot instead of the newly recorded notices.
+    let mut intents = Vec::new();
+    let after = if before.is_empty() {
+        Vec::new()
+    } else {
+        push::unread_batch(tx, scope, &anchors).await?
+    };
+    for row in &after {
+        if let Some(previous) = before.get(&(row.account, row.kind.clone(), row.id))
+            && let Some(category) = row
+                .category
+                .as_deref()
+                .map(push::parse_category)
+                .transpose()?
+            && urgency(category) > *previous
+            && row.push_allowed
         {
-            next_wake_at = next_wake_at
-                .into_iter()
-                .chain(push::enqueue(tx, scope, &anchor, category).await?)
-                .min();
+            intents.push((
+                Anchor {
+                    account: row.account,
+                    kind: &row.kind,
+                    id: row.id,
+                },
+                category,
+            ));
         }
     }
+    let next_wake_at = push::enqueue_batch(tx, scope, &intents).await?;
     Ok(RecordedBatch { ids, next_wake_at })
 }
 
-async fn insert(
-    tx: &mut Transaction<'_, Postgres>,
-    input: NotificationInput,
-) -> Result<Uuid, sqlx::Error> {
-    let conflict = if input.gate_id.is_some() {
-        "ON CONFLICT (organization_id, workspace_id, gate_id, recipient_account_id)
-             WHERE gate_id IS NOT NULL DO UPDATE SET id = notifications.id"
+type SourceNotice = (Uuid, Uuid, String, Uuid, Option<Uuid>);
+
+async fn insert_batch(
+    db: &mut PgConnection,
+    scope: WorkspaceScope,
+    rows: &[&NotificationInput],
+    gate: bool,
+) -> Result<Vec<SourceNotice>, sqlx::Error> {
+    if rows.is_empty() {
+        return Ok(Vec::new());
+    }
+    let key = if gate {
+        "gate_id"
     } else {
-        "ON CONFLICT (organization_id, workspace_id, source_kind, source_id, recipient_account_id)
-             WHERE gate_id IS NULL DO UPDATE SET id = notifications.id"
+        "source_kind,source_id"
     };
-    let sql = format!(
+    let predicate = if gate {
+        "gate_id IS NOT NULL"
+    } else {
+        "gate_id IS NULL"
+    };
+    sqlx::query_as(AssertSqlSafe(format!(
         "INSERT INTO notifications
-         (id, organization_id, workspace_id, recipient_account_id, category, reason,
-          anchor_kind, anchor_id, source_kind, source_id, gate_id, title, body, created_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, COALESCE($14, clock_timestamp()))
-         {conflict} RETURNING id"
-    );
-    let id = sqlx::query_scalar(AssertSqlSafe(sql))
-        .bind(input.id)
-        .bind(input.scope.organization_id)
-        .bind(input.scope.workspace_id)
-        .bind(input.recipient_account_id)
-        .bind(category_name(input.category))
-        .bind(input.reason)
-        .bind(input.anchor_kind)
-        .bind(input.anchor_id)
-        .bind(input.source_kind)
-        .bind(input.source_id)
-        .bind(input.gate_id)
-        .bind(input.title)
-        .bind(input.body)
-        .bind(input.created_at)
-        .fetch_one(&mut **tx)
-        .await?;
-    Ok(id)
+            (organization_id,workspace_id,id,recipient_account_id,category,reason,anchor_kind,anchor_id,
+             source_kind,source_id,gate_id,title,body,created_at)
+         SELECT $1,$2,i.id,i.account,i.category,i.reason,i.anchor_kind,i.anchor_id,
+             i.source_kind,i.source_id,i.gate_id,i.title,i.body,COALESCE(i.created_at,statement_timestamp())
+         FROM unnest($3::uuid[],$4::uuid[],$5::text[],$6::text[],$7::text[],$8::uuid[],
+                    $9::text[],$10::uuid[],$11::uuid[],$12::text[],$13::text[],$14::timestamptz[])
+             i(id,account,category,reason,anchor_kind,anchor_id,source_kind,source_id,gate_id,title,body,created_at)
+         ON CONFLICT (organization_id,workspace_id,{key},recipient_account_id) WHERE {predicate}
+         DO UPDATE SET id=notifications.id RETURNING id,recipient_account_id,source_kind,source_id,gate_id"
+    )))
+    .bind(scope.organization_id).bind(scope.workspace_id)
+    .bind(rows.iter().map(|r| r.id).collect::<Vec<_>>())
+    .bind(rows.iter().map(|r| r.recipient_account_id).collect::<Vec<_>>())
+    .bind(rows.iter().map(|r| category_name(r.category)).collect::<Vec<_>>())
+    .bind(rows.iter().map(|r| r.reason.as_str()).collect::<Vec<_>>())
+    .bind(rows.iter().map(|r| r.anchor_kind.as_str()).collect::<Vec<_>>())
+    .bind(rows.iter().map(|r| r.anchor_id).collect::<Vec<_>>())
+    .bind(rows.iter().map(|r| r.source_kind.as_str()).collect::<Vec<_>>())
+    .bind(rows.iter().map(|r| r.source_id).collect::<Vec<_>>())
+    .bind(rows.iter().map(|r| r.gate_id).collect::<Vec<_>>())
+    .bind(rows.iter().map(|r| r.title.as_deref()).collect::<Vec<_>>())
+    .bind(rows.iter().map(|r| r.body.as_deref()).collect::<Vec<_>>())
+    .bind(rows.iter().map(|r| r.created_at).collect::<Vec<_>>())
+    .fetch_all(db).await
 }
 
 /// Publish an account-scoped invalidation after its notification transaction commits.
@@ -257,17 +268,27 @@ pub async fn resolve_gate(
     gate_id: Uuid,
 ) -> Result<u64, AuthorityError> {
     lock_workspace(tx, scope).await?;
-    let result = sqlx::query(
-        "UPDATE notifications
-         SET resolved_at = COALESCE(resolved_at, clock_timestamp())
-         WHERE organization_id = $1 AND workspace_id = $2 AND gate_id = $3 AND resolved_at IS NULL",
+    Ok(resolve_gates_locked(tx, scope, &[gate_id]).await?)
+}
+
+async fn resolve_gates_locked(
+    db: &mut PgConnection,
+    scope: WorkspaceScope,
+    gates: &[Uuid],
+) -> sqlx::Result<u64> {
+    if gates.is_empty() {
+        return Ok(0);
+    }
+    Ok(sqlx::query(
+        "UPDATE notifications SET resolved_at=statement_timestamp()
+         WHERE (organization_id,workspace_id)=($1,$2) AND gate_id=ANY($3) AND resolved_at IS NULL",
     )
     .bind(scope.organization_id)
     .bind(scope.workspace_id)
-    .bind(gate_id)
-    .execute(&mut **tx)
-    .await?;
-    Ok(result.rows_affected())
+    .bind(gates)
+    .execute(db)
+    .await?
+    .rows_affected())
 }
 
 /// Mark only the concrete observed IDs belonging to the authenticated account and Workspace.
@@ -332,26 +353,6 @@ pub(crate) async fn reopen(
     .execute(&mut **tx)
     .await?
     .rows_affected())
-}
-
-/// Remove old notices in bounded batches while preserving unresolved action gates.
-pub(crate) async fn prune(pool: &sqlx::PgPool, batch_size: u32) -> Result<u64, sqlx::Error> {
-    let result = sqlx::query(
-        "WITH expired AS (
-             SELECT id FROM notifications
-             WHERE archived_at IS NOT NULL
-               AND archived_at <= clock_timestamp() - interval '30 days'
-               AND (gate_id IS NULL OR resolved_at IS NOT NULL)
-             ORDER BY archived_at ASC, id ASC
-             LIMIT $1
-             FOR UPDATE SKIP LOCKED
-         )
-         DELETE FROM notifications n USING expired WHERE n.id = expired.id",
-    )
-    .bind(i64::from(batch_size))
-    .execute(pool)
-    .await?;
-    Ok(result.rows_affected())
 }
 
 #[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]

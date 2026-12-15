@@ -156,6 +156,131 @@ async fn seed_instruction(f: &Fixture, actor: &Browser, scope: &str, body: &str)
 }
 
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "verify both lock scopes and the suspension fence on the same Organization"
+)]
+async fn context_writers_share_the_organization_fence_without_sharing_target_locks() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let f = fixture(url.clone(), pool).await;
+    let (writer, _) = member(&f, "concurrent-context-writer@example.test").await;
+    let org = f.scope.organization_id;
+    let second = Uuid::new_v4();
+    sqlx::query("INSERT INTO workspaces (organization_id,id,name) VALUES ($1,$2,'Other Context')")
+        .bind(org)
+        .bind(second)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+
+    let mut first = f.pool.begin().await.unwrap();
+    for (sql, id) in [
+        (
+            "SELECT id FROM accounts WHERE id=$1 FOR NO KEY UPDATE",
+            f.owner,
+        ),
+        ("SELECT id FROM organizations WHERE id=$1 FOR SHARE", org),
+    ] {
+        sqlx::query(sql)
+            .bind(id)
+            .execute(&mut *first)
+            .await
+            .unwrap();
+    }
+    sqlx::query("SELECT 1 FROM organization_members WHERE (organization_id,account_id)=($1,$2) FOR NO KEY UPDATE")
+        .bind(org).bind(f.owner).execute(&mut *first).await.unwrap();
+    let deadline = Duration::from_secs(5);
+    tokio::time::timeout(
+        deadline,
+        seed_instruction(&f, &writer, "personal", "Concurrent personal"),
+    )
+    .await
+    .expect("another user's Personal namespace must not queue behind the first");
+    first.commit().await.unwrap();
+
+    let mut first = f.pool.begin().await.unwrap();
+    sqlx::query("SELECT id FROM accounts WHERE id=$1 FOR NO KEY UPDATE")
+        .bind(f.owner)
+        .execute(&mut *first)
+        .await
+        .unwrap();
+    sqlx::query("SELECT id FROM organizations WHERE id=$1 FOR SHARE")
+        .bind(org)
+        .execute(&mut *first)
+        .await
+        .unwrap();
+    sqlx::query("SELECT id FROM workspaces WHERE (organization_id,id)=($1,$2) FOR UPDATE")
+        .bind(org)
+        .bind(f.scope.workspace_id)
+        .execute(&mut *first)
+        .await
+        .unwrap();
+    let other_path = format!("{BROWSER}/organizations/{org}/workspaces/{second}/instructions");
+    let body = json!({"title":"Concurrent","body":"Other Workspace"});
+    tokio::time::timeout(
+        deadline,
+        instruction_http(
+            &f,
+            &writer,
+            Method::POST,
+            &other_path,
+            body.clone(),
+            S::CREATED,
+        ),
+    )
+    .await
+    .expect("the second Workspace must not queue behind the first");
+    // Pause cannot pass the shared Organization row fence before the writer commits.
+    let busy = sqlx::query("SELECT id FROM organizations WHERE id=$1 FOR UPDATE NOWAIT")
+        .bind(org)
+        .execute(&f.pool)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        busy.as_database_error().unwrap().code().as_deref(),
+        Some("55P03")
+    );
+    first.commit().await.unwrap();
+
+    let mut pause = f.pool.begin().await.unwrap();
+    sqlx::query("UPDATE organizations SET name='Suspended' WHERE id=$1")
+        .bind(org)
+        .execute(&mut *pause)
+        .await
+        .unwrap();
+    // Updating a non-key column alone permits KEY SHARE; take the policy writer's required UPDATE fence.
+    sqlx::query("SELECT id FROM organizations WHERE id=$1 FOR UPDATE")
+        .bind(org)
+        .execute(&mut *pause)
+        .await
+        .unwrap();
+    let built = core(url, |builder| {
+        builder.with_quota_policy(crate::files::TestLimits(
+            owlspace_server::files::FileLimits::default(),
+        ))
+    })
+    .await;
+    let write = call(
+        &built.router,
+        Method::POST,
+        &other_path,
+        body,
+        Some(&writer),
+    );
+    let release = async {
+        crate::feeds::wait_for_lock(&f.pool, "SELECT id FROM organizations WHERE id = $1").await;
+        pause.commit().await.unwrap();
+    };
+    let (response, ()) = tokio::join!(write, release);
+    assert_eq!(
+        expect(response, S::FORBIDDEN).await["code"],
+        "organization_suspended"
+    );
+}
+
+#[tokio::test]
 async fn instructions_are_private_to_the_human_account_on_browser_and_mcp() {
     let Some((_db, url, pool)) = common::postgres_migrated().await else {
         return;

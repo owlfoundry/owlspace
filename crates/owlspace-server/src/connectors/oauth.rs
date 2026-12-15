@@ -56,33 +56,38 @@ pub(super) struct Bundle {
     access_token: String,
     refresh_token: Option<String>,
     pub(super) expires_at: Option<OffsetDateTime>,
-    pub(super) scope: Option<String>,
+    scope: Option<String>,
 }
 
 impl Bundle {
     fn apply(&mut self, response: TokenResponse) {
         let scope = response.scope.as_deref().or(self.scope.as_deref());
-        self.scope = scope
-            .filter(|scope| valid_scope(scope))
-            .filter(|scope| {
-                [
-                    Some(self.access_token.as_str()),
-                    Some(response.access_token.as_str()),
-                    self.refresh_token.as_deref(),
-                    response.refresh_token.as_deref(),
-                    self.client.client_secret.as_deref(),
-                ]
-                .into_iter()
-                .flatten()
-                .filter(|secret| secret.len() >= 12)
-                .all(|secret| !scope.contains(secret))
-            })
-            .map(str::to_owned);
+        self.scope = safe_scope(
+            scope,
+            [
+                Some(self.access_token.as_str()),
+                Some(response.access_token.as_str()),
+                self.refresh_token.as_deref(),
+                response.refresh_token.as_deref(),
+                self.client.client_secret.as_deref(),
+            ],
+        );
         self.access_token = response.access_token;
         self.refresh_token = response.refresh_token.or(self.refresh_token.take());
         self.expires_at = response
             .expires_in
             .map(|seconds| OffsetDateTime::now_utc() + time::Duration::seconds(i64::from(seconds)));
+    }
+
+    pub(super) fn public_scope(&self) -> Option<String> {
+        safe_scope(
+            self.scope.as_deref(),
+            [
+                Some(self.access_token.as_str()),
+                self.refresh_token.as_deref(),
+                self.client.client_secret.as_deref(),
+            ],
+        )
     }
 
     fn headers(self) -> Result<secrets::Headers, Error> {
@@ -94,6 +99,19 @@ impl Bundle {
                 .collect(),
         )
     }
+}
+
+fn safe_scope<'a>(
+    scope: Option<&str>,
+    secrets: impl IntoIterator<Item = Option<&'a str>>,
+) -> Option<String> {
+    let scope = scope.filter(|scope| valid_scope(scope))?;
+    secrets
+        .into_iter()
+        .flatten()
+        .filter(|secret| !secret.is_empty())
+        .all(|secret| !scope.contains(secret))
+        .then(|| scope.to_owned())
 }
 
 pub(super) fn stored(
@@ -598,7 +616,6 @@ impl Connectors {
         pending: Pending,
         code: &str,
     ) -> Result<Exchanged, Error> {
-        let permit = self.try_io_permit()?;
         let response = self
             .token_request(
                 &pending.client,
@@ -613,7 +630,6 @@ impl Connectors {
             )
             .await
             .ok_or(Error::Invalid("connector OAuth token exchange failed"))?;
-        drop(permit);
         let mut bundle = Bundle {
             issuer: pending.issuer,
             resource: pending.resource,

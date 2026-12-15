@@ -36,8 +36,6 @@ use common::postgres_empty;
 
 const AGENT_CONTEXT_BASELINE_VERSION: i64 = 20_261_215_000_006;
 const CONNECTORS_VERSION: i64 = 20_261_215_000_007;
-const CONNECTOR_OAUTH_VERSION: i64 = 20_261_215_000_008;
-const COMPOSIO_VERSION: i64 = 20_261_215_000_009;
 
 fn inline(url: &str) -> SecretSource {
     SecretSource::Inline(SecretValue::new(url.to_owned()))
@@ -171,30 +169,12 @@ async fn connectors_migration_upgrades_the_agent_context_baseline() {
 }
 
 #[tokio::test]
-async fn connector_oauth_migration_preserves_existing_connector_and_catalog() {
+async fn connectors_baseline_supports_bearer_catalog_and_cascades_oauth_sessions() {
     let Some((_db, url, admin)) = postgres_empty().await else {
         return;
     };
-    Migrator::with_migrations(
-        CORE_MIGRATOR
-            .iter()
-            .filter(|m| m.version <= CONNECTORS_VERSION)
-            .cloned()
-            .collect::<Vec<_>>(),
-    )
-    .run(&admin)
-    .await
-    .unwrap();
-    assert!(matches!(
-        migrations::verify(&admin).await,
-        Err(MigrationError::MissingVersion(CONNECTOR_OAUTH_VERSION))
-    ));
-    let old_checksum: Vec<u8> =
-        sqlx::query_scalar("SELECT checksum FROM _sqlx_migrations WHERE version = $1")
-            .bind(CONNECTORS_VERSION)
-            .fetch_one(&admin)
-            .await
-            .unwrap();
+    migrations::apply(&inline(&url)).await.unwrap();
+    assert_baseline(&admin).await;
     let (org, workspace, connector, account, session) = (
         Uuid::new_v4(),
         Uuid::new_v4(),
@@ -232,18 +212,6 @@ async fn connector_oauth_migration_preserves_existing_connector_and_catalog() {
     .unwrap();
     tx.commit().await.unwrap();
 
-    migrations::apply(&inline(&url)).await.unwrap();
-    migrations::verify(&admin).await.unwrap();
-    assert_eq!(
-        sqlx::query_scalar::<_, Vec<u8>>(
-            "SELECT checksum FROM _sqlx_migrations WHERE version = $1"
-        )
-        .bind(CONNECTORS_VERSION)
-        .fetch_one(&admin)
-        .await
-        .unwrap(),
-        old_checksum
-    );
     let preserved: bool = sqlx::query_scalar("SELECT c.auth_kind = 'bearer' AND c.status = 'ready' AND c.token_version = 0
         AND c.refresh_deadline IS NULL AND c.preset_key IS NULL AND c.encrypted_secret = decode('001122','hex')
         FROM connectors c JOIN connector_tools t ON (t.organization_id,t.connector_id) = (c.organization_id,c.id)
@@ -256,6 +224,13 @@ async fn connector_oauth_migration_preserves_existing_connector_and_catalog() {
     sqlx::query("INSERT INTO connector_auth_flows (state_hash,organization_id,connector_id,bff_session_id,configuration_revision,expires_at,encrypted_pending)
         VALUES (decode(repeat('00',32),'hex'),$1,$2,$3,1,statement_timestamp() + interval '10 minutes',decode('ab','hex'))")
         .bind(org).bind(oauth).bind(session).execute(&admin).await.unwrap();
+    let has_session_index: bool = sqlx::query_scalar(
+        "SELECT to_regclass('connector_auth_flows_bff_session_idx') IS NOT NULL",
+    )
+    .fetch_one(&admin)
+    .await
+    .unwrap();
+    assert!(has_session_index);
     sqlx::query("DELETE FROM bff_sessions WHERE id = $1")
         .bind(session)
         .execute(&admin)
@@ -505,8 +480,6 @@ async fn assert_baseline(pool: &PgPool) {
             20_261_215_000_005,
             AGENT_CONTEXT_BASELINE_VERSION,
             CONNECTORS_VERSION,
-            CONNECTOR_OAUTH_VERSION,
-            COMPOSIO_VERSION,
         ]
     );
     migrations::verify(pool).await.unwrap();
@@ -570,7 +543,7 @@ async fn assert_baseline_tables(pool: &PgPool) {
         "cloud_agent_bindings",
         "cloud_context_bindings",
         "cloud_delivery_runs",
-        "cloud_webhook_deliveries",
+        "cloud_webhook_receipts",
         "cloud_skill_mappings",
         "instruction_items",
         "delivery_context_observations",

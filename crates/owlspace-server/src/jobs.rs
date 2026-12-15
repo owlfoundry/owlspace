@@ -2,7 +2,9 @@
 
 mod carriers;
 mod maintenance;
+mod pass;
 mod routes;
+pub(crate) mod scan;
 mod wake;
 
 use std::{future::Future, pin::Pin, sync::Arc, time::Duration as WallDuration};
@@ -86,8 +88,17 @@ pub enum JobError {
         processed: u64,
         /// Workspaces that failed reconciliation.
         failed: u64,
-        /// Deadline established by the trailing due sweep.
+        /// Deadline for another maintenance slice or a due consumer.
         next_wake_at: Option<OffsetDateTime>,
+    },
+    /// A job operation failed after observing or committing a maintenance deadline.
+    #[error("job operation failed")]
+    MaintenanceSlice {
+        /// Original failure.
+        #[source]
+        source: Box<JobError>,
+        /// Earliest observed or committed deadline.
+        next_wake_at: OffsetDateTime,
     },
     /// No usable key is available for a webhook signing secret.
     #[error(
@@ -97,6 +108,32 @@ pub enum JobError {
     /// The hook could not complete work for a non-database reason.
     #[error("job hook failed")]
     HookFailed,
+}
+
+impl JobError {
+    fn maintenance_wake(&self) -> Option<OffsetDateTime> {
+        match self {
+            Self::FileMaintenance { next_wake_at, .. } => *next_wake_at,
+            Self::MaintenanceSlice { next_wake_at, .. } => Some(*next_wake_at),
+            _ => None,
+        }
+    }
+
+    fn with_maintenance_wake(mut self, wake: Option<OffsetDateTime>) -> Self {
+        let Some(wake) = wake else { return self };
+        let earliest = self.maintenance_wake().map_or(wake, |old| old.min(wake));
+        match &mut self {
+            Self::FileMaintenance { next_wake_at, .. } => *next_wake_at = Some(earliest),
+            Self::MaintenanceSlice { next_wake_at, .. } => *next_wake_at = earliest,
+            _ => {
+                return Self::MaintenanceSlice {
+                    source: Box::new(self),
+                    next_wake_at: earliest,
+                };
+            }
+        }
+        self
+    }
 }
 
 /// A bounded job hook result borrowing its hook and the existing runtime pool.
@@ -214,10 +251,10 @@ impl JobRunner {
     ) -> Result<usize, JobError> {
         match &self.carrier_gateway {
             Some(gateway) => Ok(gateway
-                .invalidate_account(
+                .invalidate_accounts(
                     &self.pool,
                     scope,
-                    account,
+                    &[account],
                     BrowserWsHint {
                         scope: topic.into(),
                         seq: None,
@@ -254,8 +291,39 @@ impl JobRunner {
     /// # Errors
     /// Rejects zero batch size or a failure in a Core due consumer.
     pub async fn run_due_jobs(&self, max_batch_size: Option<u32>) -> Result<DueJobRun, JobError> {
-        let deadline = Instant::now() + TICK_BUDGET;
         let batch = batch_size(max_batch_size)?;
+        let (due, maintenance) = tokio::join!(
+            self.run_due(batch),
+            crate::presence::with_request_jobs(
+                self.clone(),
+                pass::run(
+                    self,
+                    max_batch_size.unwrap_or(MAX_BATCH_SIZE).min(MAX_BATCH_SIZE),
+                    None
+                ),
+            ),
+        );
+        let maintenance = match maintenance {
+            Ok(result) => result,
+            Err(error) => {
+                let wake = error
+                    .maintenance_wake()
+                    .unwrap_or_else(|| OffsetDateTime::now_utc() + RETRY_DELAY);
+                tracing::warn!(%error, "Core maintenance slice failed during due tick");
+                DueJobOutcome {
+                    next_wake_at: Some(wake),
+                    ..DueJobOutcome::default()
+                }
+            }
+        };
+        let mut outcome =
+            due.map_err(|error| error.with_maintenance_wake(maintenance.next_wake_at))?;
+        outcome.merge(maintenance);
+        Ok(outcome)
+    }
+
+    async fn run_due(&self, batch: u32) -> Result<DueJobRun, JobError> {
+        let deadline = Instant::now() + TICK_BUDGET;
         let carrier_deadline = deadline - CARRIER_RESERVE;
         let mut carriers = Box::pin(async {
             if let Some(gateway) = &self.carrier_gateway {
@@ -335,7 +403,7 @@ impl JobRunner {
 
     pub(crate) async fn fire_and_drain(&self, batch: u32) -> Result<DueJobOutcome, JobError> {
         let deadline = Instant::now() + TICK_CLAIM_BUDGET;
-        let mut outcome = self.drain_core(batch, deadline).await?;
+        let mut outcome = Box::pin(self.drain_core(batch, deadline)).await?;
         outcome.merge(self.drain_notifications(batch, deadline).await?);
         Ok(outcome)
     }
@@ -389,8 +457,8 @@ impl JobRunner {
         .await
     }
 
-    /// Prune bounded batches per Core retention rule, run extension maintenance, then sweep due work.
-    /// Failing maintenance hooks wait for the next maintenance pass and do not stop the sweep.
+    /// Start or resume a bounded maintenance slice. Ordinary due ticks resume open passes.
+    /// A completed pass remains idle until the next maintenance window.
     ///
     /// # Errors
     /// Rejects zero batch size or a Core database failure. Earlier batches may have committed.
@@ -398,42 +466,16 @@ impl JobRunner {
         &self,
         max_batch_size: Option<u32>,
     ) -> Result<DueJobRun, JobError> {
-        let batch = batch_size(max_batch_size)?;
-        let mut processed = maintenance::prune_notification_deliveries(&self.pool, batch).await?;
-        processed = processed
-            .saturating_add(maintenance::prune(&self.pool, self, &self.authority, batch).await?);
-        processed = processed.saturating_add(
-            crate::presence::with_request_jobs(
-                self.clone(),
-                maintenance::archive_terminal(&self.pool, &self.authority, batch),
-            )
-            .await?,
-        );
-        let file_pass = if let Some(files) = &self.files {
-            maintenance::files(files, batch).await
-        } else {
-            Ok((0, 0))
-        };
-        for (hook_index, hook) in self.maintenance_hooks.iter().enumerate() {
-            match hook.run(&self.pool, batch).await {
-                Ok(count) => processed = processed.saturating_add(count),
-                Err(error) => tracing::warn!(hook_index, %error, "maintenance hook failed"),
-            }
-        }
-        let mut outcome = self.run_due_jobs(Some(batch)).await?;
-        let (file_processed, failed) = file_pass?;
-        if failed > 0 {
-            return Err(JobError::FileMaintenance {
-                processed: file_processed,
-                failed,
-                next_wake_at: outcome.next_wake_at,
-            });
-        }
-        outcome.processed = outcome
-            .processed
-            .saturating_add(processed)
-            .saturating_add(file_processed);
-        Ok(outcome)
+        let batch = batch_size(Some(max_batch_size.unwrap_or(MAX_BATCH_SIZE)))?;
+        self.maintenance_slice(batch, pass::WINDOW).await
+    }
+
+    async fn maintenance_slice(
+        &self,
+        batch: u32,
+        window: WallDuration,
+    ) -> Result<DueJobRun, JobError> {
+        crate::presence::with_request_jobs(self.clone(), pass::run(self, batch, Some(window))).await
     }
 }
 

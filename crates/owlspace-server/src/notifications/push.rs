@@ -8,7 +8,8 @@ use uuid::Uuid;
 use super::vapid;
 use crate::{
     authority::{
-        AuthorityError, Authorizer, WorkspaceAction, WorkspaceScope, visible_workspace_resource,
+        AuthorityError, Authorizer, WorkspaceAction, WorkspaceScope, human_reader_sql,
+        visible_workspace_resource, workspace_authority_sql,
     },
     channels::Reader,
     inbox::{self, NotificationCategory},
@@ -179,40 +180,106 @@ pub(crate) fn allows(
     }
 }
 
-pub(crate) async fn subscribed_accounts(
-    db: &mut PgConnection,
-    accounts: &[Uuid],
-) -> sqlx::Result<Vec<Uuid>> {
-    sqlx::query_scalar(
-        "SELECT DISTINCT account_id FROM push_subscriptions WHERE account_id = ANY($1)",
-    )
-    .bind(accounts)
-    .fetch_all(db)
-    .await
+#[derive(sqlx::FromRow)]
+pub(crate) struct Unread {
+    pub account: Uuid,
+    pub kind: String,
+    pub id: Uuid,
+    pub category: Option<String>,
+    pub push_allowed: bool,
 }
 
+pub(crate) async fn unread_batch(
+    db: &mut PgConnection,
+    scope: WorkspaceScope,
+    anchors: &[Anchor<'_>],
+) -> sqlx::Result<Vec<Unread>> {
+    const FACTS: &str = workspace_authority_sql!(@select
+        "ANY(ARRAY(SELECT DISTINCT account FROM candidates))", "(o.kind='fixed')",
+        ", a.id AS account_id", " AND (w.organization_id,w.id)=($1,$2)"
+    );
+    if anchors.is_empty() {
+        return Ok(Vec::new());
+    }
+    let reader = human_reader_sql("facts");
+    let visible =
+        visible_workspace_resource("n.anchor_kind", "n.anchor_id", "k.account", "reader.kind");
+    sqlx::query_as(AssertSqlSafe(format!(
+        "WITH candidates AS MATERIALIZED (
+            SELECT k.* FROM unnest($3::uuid[],$4::text[],$5::uuid[]) k(account,kind,id)
+            WHERE EXISTS (SELECT 1 FROM push_subscriptions s WHERE s.account_id=k.account)
+         ), readers AS (
+            SELECT facts.account_id,{reader} AS kind FROM ({FACTS}) facts
+         ) SELECT k.account,k.kind,k.id,unread.category,
+            CASE unread.category WHEN 'needs_action' THEN COALESCE(p.push_needs_action,true)
+              WHEN 'mention' THEN COALESCE(p.push_mention,true)
+              WHEN 'system' THEN COALESCE(p.push_system,false)
+              WHEN 'update' THEN COALESCE(p.push_update,false) ELSE false END AS push_allowed
+           FROM candidates k LEFT JOIN readers reader ON reader.account_id=k.account
+           LEFT JOIN notification_preferences p ON p.account_id=k.account
+           LEFT JOIN LATERAL (
+               SELECT n.category FROM notifications n
+               WHERE (n.organization_id,n.workspace_id,n.recipient_account_id,n.anchor_kind,n.anchor_id)=($1,$2,k.account,k.kind,k.id)
+                 AND n.read_at IS NULL AND n.archived_at IS NULL AND n.resolved_at IS NULL
+                 AND reader.kind IS NOT NULL AND {visible}
+               ORDER BY CASE n.category WHEN 'needs_action' THEN 4 WHEN 'mention' THEN 3 WHEN 'system' THEN 2 ELSE 1 END DESC
+               LIMIT 1
+           ) unread ON true"
+    )))
+    .bind(scope.organization_id).bind(scope.workspace_id)
+    .bind(anchors.iter().map(|a| a.account).collect::<Vec<_>>())
+    .bind(anchors.iter().map(|a| a.kind).collect::<Vec<_>>())
+    .bind(anchors.iter().map(|a| a.id).collect::<Vec<_>>())
+    .fetch_all(db).await
+}
+
+#[cfg(test)]
 pub(crate) async fn enqueue(
     db: &mut PgConnection,
     scope: WorkspaceScope,
     anchor: &Anchor<'_>,
     category: NotificationCategory,
 ) -> sqlx::Result<Option<OffsetDateTime>> {
-    // Lock each binding ahead of the delivery upsert so an unsubscribe or transfer can cascade safely.
-    // A sending attempt owns its claim token until settlement or lease recovery.
-    sqlx::query_scalar("WITH bindings AS MATERIALIZED (
-            SELECT id FROM push_subscriptions WHERE account_id = $1 ORDER BY id FOR KEY SHARE
+    let anchor = Anchor {
+        account: anchor.account,
+        kind: anchor.kind,
+        id: anchor.id,
+    };
+    enqueue_batch(db, scope, &[(anchor, category)]).await
+}
+
+pub(crate) async fn enqueue_batch(
+    db: &mut PgConnection,
+    scope: WorkspaceScope,
+    entries: &[(Anchor<'_>, NotificationCategory)],
+) -> sqlx::Result<Option<OffsetDateTime>> {
+    if entries.is_empty() {
+        return Ok(None);
+    }
+    // Match binding deletion order across the entire fan-out. Active attempts keep
+    // their token and lease; a pending attempt can be made due immediately.
+    sqlx::query_scalar("WITH entries AS MATERIALIZED (
+            SELECT * FROM unnest($3::uuid[],$4::text[],$5::uuid[],$6::text[]) k(account,kind,id,category)
+        ), bindings AS MATERIALIZED (
+            SELECT s.account_id,s.id FROM push_subscriptions s
+            WHERE s.account_id IN (SELECT e.account FROM entries e) ORDER BY s.id FOR KEY SHARE OF s
         ), queued AS (
             INSERT INTO notification_deliveries
                 (id, kind, state, organization_id, workspace_id, account_id, subscription_id,
                  anchor_kind, anchor_id, category, wanted_generation, retry_at)
-            SELECT gen_random_uuid(), 'push', 'pending', $2, $3, $1, id, $4, $5, $6, 1, clock_timestamp() FROM bindings
+            SELECT gen_random_uuid(),'push','pending',$1,$2,b.account_id,b.id,e.kind,e.id,e.category,1,statement_timestamp()
+            FROM bindings b JOIN entries e ON e.account=b.account_id ORDER BY b.id,e.kind,e.id
             ON CONFLICT (account_id, subscription_id, organization_id, workspace_id, anchor_kind, anchor_id)
                 WHERE kind = 'push' AND state IN ('pending', 'sending')
             DO UPDATE SET category = EXCLUDED.category,
                 wanted_generation = notification_deliveries.wanted_generation + 1,
                 retry_at = CASE WHEN notification_deliveries.state = 'pending' THEN EXCLUDED.retry_at END
             RETURNING id
-        ) SELECT CASE WHEN EXISTS (SELECT 1 FROM queued) THEN clock_timestamp() END")
-        .bind(anchor.account).bind(scope.organization_id).bind(scope.workspace_id).bind(anchor.kind).bind(anchor.id)
-        .bind(inbox::category_name(category)).fetch_one(db).await
+        ) SELECT CASE WHEN EXISTS (SELECT 1 FROM queued) THEN statement_timestamp() END")
+    .bind(scope.organization_id).bind(scope.workspace_id)
+    .bind(entries.iter().map(|(a, _)| a.account).collect::<Vec<_>>())
+    .bind(entries.iter().map(|(a, _)| a.kind).collect::<Vec<_>>())
+    .bind(entries.iter().map(|(a, _)| a.id).collect::<Vec<_>>())
+    .bind(entries.iter().map(|(_, category)| inbox::category_name(*category)).collect::<Vec<_>>())
+    .fetch_one(db).await
 }

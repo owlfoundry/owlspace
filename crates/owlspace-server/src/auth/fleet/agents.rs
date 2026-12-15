@@ -76,7 +76,7 @@ impl AuthService {
     ) -> Result<(AgentCredentialIssued, FleetEffects)> {
         lock_accounts(tx, &[caller.account_id]).await?;
         self.authority
-            .lock_org(tx, input.scope.organization_id)
+            .lock_org_exclusive(tx, input.scope.organization_id)
             .await?;
         let (credential, wake) = self
             .register_agent(tx, caller, input, MachineKind::ManagedService, false)
@@ -394,7 +394,7 @@ impl AuthService {
             return Err(AuthError::Unauthorized);
         }
         self.authority
-            .lock_org(&mut tx, scope.organization_id)
+            .lock_org_exclusive(&mut tx, scope.organization_id)
             .await?;
         self.authority
             .check_write_access(&mut tx, scope.organization_id)
@@ -483,7 +483,9 @@ impl AuthService {
         agent_id: Uuid,
     ) -> Result<FleetEffects> {
         lock_accounts(tx, &[caller.account_id]).await?;
-        self.authority.lock_org(tx, scope.organization_id).await?;
+        self.authority
+            .lock_org_exclusive(tx, scope.organization_id)
+            .await?;
         let role = self
             .fleet_role(
                 tx,
@@ -620,6 +622,68 @@ impl AuthService {
             .await
     }
 
+    pub(crate) async fn authorize_workspace_context_agent(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        token: &str,
+        scope: WorkspaceScope,
+        action: WorkspaceAction,
+    ) -> Result<AgentAuthority> {
+        if action == WorkspaceAction::Read {
+            return self.agent_identity(tx, token, scope, action).await;
+        }
+        let secret = Secret::parse(token, AGENT_PREFIX)?;
+        let owner = load_agent(tx, scope, &secret).await?.owner_account_id;
+        lock_accounts(tx, &[owner]).await?;
+        let quota = self
+            .authority
+            .ensure_org_active(tx, scope.organization_id)
+            .await;
+        lock_workspace(tx, scope).await?;
+        let row = load_agent(tx, scope, &secret).await?;
+        let agent = self
+            .check_agent_grant(tx, scope, row, action, AgentPermission::Write)
+            .await?;
+        quota?;
+        Ok(agent)
+    }
+
+    pub(crate) async fn agent_discovery(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        token: &str,
+        scope: WorkspaceScope,
+    ) -> Result<(
+        crate::auth::delegated::AgentDiscovery,
+        crate::authority::WorkspaceAdmission,
+    )> {
+        let row = load_agent(tx, scope, &Secret::parse(token, AGENT_PREFIX)?).await?;
+        let admission = self
+            .authority
+            .authorizer()
+            .workspace_admission(
+                tx,
+                HumanCaller {
+                    account_id: row.owner_account_id,
+                },
+                scope,
+            )
+            .await?;
+        Ok((
+            crate::auth::delegated::AgentDiscovery {
+                identity: AgentAuthority {
+                    agent_id: row.id,
+                    principal_id: row.id,
+                    machine_id: row.machine_id,
+                    owner_account_id: row.owner_account_id,
+                },
+                permissions: row.permissions,
+                automation_enabled: row.automation_enabled,
+            },
+            admission,
+        ))
+    }
+
     pub(crate) async fn agent_channel_reader(
         &self,
         tx: &mut Transaction<'_, Postgres>,
@@ -734,7 +798,9 @@ impl AuthService {
             } else {
                 lock_accounts(tx, &[row.owner_account_id]).await?;
             }
-            self.authority.lock_org(tx, scope.organization_id).await?;
+            self.authority
+                .lock_org_exclusive(tx, scope.organization_id)
+                .await?;
             let quota = self
                 .authority
                 .check_write_access(tx, scope.organization_id)
@@ -783,6 +849,7 @@ pub(super) fn agent_delta(scope: WorkspaceScope, delta: i64) -> crate::UsageEven
 
 #[derive(sqlx::FromRow)]
 struct AgentAdmission {
+    automation_enabled: bool,
     id: Uuid,
     machine_id: Uuid,
     permissions: Vec<String>,
@@ -809,7 +876,8 @@ async fn load_agent(
     scope: WorkspaceScope,
     secret: &Secret,
 ) -> Result<AgentAdmission> {
-    let row: AgentAdmission = sqlx::query_as("SELECT a.id, a.machine_id, a.permissions, c.verifier, a.owner_account_id
+    let row: AgentAdmission = sqlx::query_as("SELECT a.id, a.machine_id, a.permissions, c.verifier, a.owner_account_id,
+            'automation'=ANY(a.delivery_purposes) AS automation_enabled
         FROM agent_credentials c
         JOIN agents a ON (a.organization_id, a.workspace_id, a.id, a.credential_version) = (c.organization_id, c.workspace_id, c.agent_id, c.credential_version)
         JOIN workspace_machines b ON (b.organization_id, b.workspace_id, b.machine_id) = (a.organization_id, a.workspace_id, a.machine_id)

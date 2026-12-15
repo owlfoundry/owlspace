@@ -247,7 +247,7 @@ impl AuthService {
         let mut tx = self.begin().await?;
         let account = register(&mut tx, &email, &input.display_name, &password, true).await?;
         lock_accounts(&mut tx, &[session.account_id(), account]).await?;
-        self.authority.lock_org(&mut tx, org).await?;
+        self.authority.lock_org_exclusive(&mut tx, org).await?;
         let caller = self.recheck_caller(&mut tx, session).await?;
         self.require_owner(&mut tx, caller, org).await?;
         if let Err(error) = self
@@ -416,7 +416,7 @@ impl AuthService {
             .ok_or(AuthError::NotFound)?
             .organization_id;
         lock_accounts(tx, &[session.account_id(), target]).await?;
-        self.authority.lock_org(tx, org).await?;
+        self.authority.lock_org_exclusive(tx, org).await?;
         let caller = self.recheck_caller(tx, session).await?;
         self.require_owner(tx, caller, org).await?;
         Ok(org)

@@ -595,16 +595,10 @@ impl ServerHandler for Server {
             } else {
                 None
             };
-            let result = self.call_connector(caller, request).await?;
-            if let Some(budget) = budget
-                && !budget.fits(&result)?
-            {
-                return Ok(CallToolResult::structured_error(serde_json::json!({
-                    "status": "error", "code": "response_too_large", "executed": true,
-                    "message": "The upstream tool executed, but its result exceeds the MCP response limit. Inspect external state before retrying."
-                })).into());
-            }
-            return Ok(result.into());
+            return self
+                .call_connector(caller, request, budget)
+                .await
+                .map(Into::into);
         }
         if matches!(request.name.as_ref(), "list_skills" | "read_skill") {
             return self

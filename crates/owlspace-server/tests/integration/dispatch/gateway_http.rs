@@ -339,8 +339,7 @@ async fn rust_gateway_delivers_committed_public_replay_and_maintenance_sweeps_th
         .fetch_one(&f.pool)
     };
     cluster.jobs.run_maintenance(Some(2)).await.unwrap();
-    assert_eq!(backlog().await.unwrap(), (last - 1, 1));
-    cluster.jobs.run_maintenance(Some(2)).await.unwrap();
+    // Maintenance returns only after its bounded slice, not after one replay batch.
     assert_eq!(backlog().await.unwrap(), (last, 0));
 }
 
@@ -494,7 +493,17 @@ async fn rust_gateway_reconnect_rotates_machine_epoch_and_forwards_content_free_
         .await;
     assert_eq!(frame(&mut browser).await, json!({"scope":"workspace"}));
     ready(&f, clean, id).await;
-    assert_local_pong(&mut browser).await;
+    browser.send(Message::Text("ping".into())).await.unwrap();
+    let frame = next_frame(&mut browser).await;
+    let pong = Message::Text("pong".into());
+    if frame != pong {
+        // A concurrent sweep can publish the two report generations separately.
+        assert_eq!(
+            serde_json::from_str::<Value>(frame.to_text().unwrap()).unwrap(),
+            json!({"scope":"workspace"})
+        );
+        assert_eq!(next_frame(&mut browser).await, pong);
+    }
     let done = active
         .post("complete", completion(&active, &recovered), S::OK)
         .await;

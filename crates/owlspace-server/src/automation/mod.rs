@@ -743,7 +743,7 @@ async fn lock_mutation<C: Config>(
             Ok(())
         } else {
             auth.authority()
-                .lock_org(&mut locks, scope.organization_id)
+                .lock_org_exclusive(&mut locks, scope.organization_id)
                 .await?;
             auth.authority()
                 .check_write_access(&mut locks, scope.organization_id)

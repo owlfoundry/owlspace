@@ -1,6 +1,6 @@
 //! Fixed meta-tools for the caller's live connector directory.
 
-use owlspace_types::connectors::{ConnectorFilter, ConnectorScope};
+use owlspace_types::connectors::{ConnectorDriverKind, ConnectorFilter, ConnectorScope};
 use rmcp::model::{
     CallToolRequestParams, CallToolResult, ErrorData, JsonObject, Tool, ToolAnnotations,
 };
@@ -9,12 +9,12 @@ use serde_json::{Map, Value, json};
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
-use super::{Server, compact_tool_result, context::claimed_error, read};
+use super::{Server, ToolResponseBudget, compact_tool_result, context::claimed_error, read};
 use crate::{
     auth::{AuthError, McpCaller, McpPrincipal},
     authority::{WorkspaceAction, WorkspaceScope, records::AuditActor},
     connectors::{
-        Directory, Error,
+        Directory, Error, ToolFilter,
         search::{self, Detail, PageOptions},
     },
     dispatch::context,
@@ -234,6 +234,7 @@ impl Server {
         &self,
         caller: &McpCaller,
         request: CallToolRequestParams,
+        budget: Option<ToolResponseBudget>,
     ) -> Result<CallToolResult, ErrorData> {
         match request.name.as_ref() {
             LIST => {
@@ -245,7 +246,7 @@ impl Server {
                     .await
             }
             DESCRIBE | CALL => {
-                self.connector_selected(caller, parse(request.arguments)?, request.name == CALL)
+                self.connector_selected(caller, parse(request.arguments)?, budget)
                     .await
             }
             _ => unreachable!("connector tool routing"),
@@ -260,24 +261,12 @@ impl Server {
         let mut access = self
             .connector_access(caller, input.workspace_id, input.delivery_id)
             .await?;
-        let connectors = access
+        let items = access
             .directory
-            .list(
-                &mut access.tx,
-                input.scope.scope(),
-                true,
-                &self.auth.connectors,
-            )
+            .mcp_list(&mut access.tx, input.scope.scope())
             .await
             .map_err(store_error)?;
         access.tx.commit().await.map_err(read::database)?;
-        let items = connectors
-            .into_iter()
-            .map(|item| {
-                json!({"scope": item.scope, "slug": item.slug, "title": item.title,
-            "description": item.description, "status": item.status, "tool_count": item.tool_count})
-            })
-            .collect::<Vec<_>>();
         Ok(directory_result(json!({"items": items})))
     }
 
@@ -314,28 +303,35 @@ impl Server {
         } else {
             None
         };
-        let rows = access
+        let page = access
             .directory
-            .tools(&mut access.tx, scope, selector.as_deref(), None)
+            .tool_page(
+                &mut access.tx,
+                ToolFilter {
+                    scope,
+                    ids: selector.as_deref(),
+                    tool: None,
+                },
+                query,
+                PageOptions {
+                    detail: input.detail,
+                    limit: input.limit,
+                    offset: input.offset,
+                },
+            )
             .await
             .map_err(store_error)?;
         access.tx.commit().await.map_err(read::database)?;
-        let options = PageOptions {
-            detail: input.detail,
-            limit: input.limit,
-            offset: input.offset,
-        };
-        Ok(directory_result(
-            search::page(rows, query, options).map_err(store_error)?,
-        ))
+        Ok(directory_result(page))
     }
 
     async fn connector_selected(
         &self,
         caller: &McpCaller,
         input: Selected,
-        execute: bool,
+        budget: Option<ToolResponseBudget>,
     ) -> Result<CallToolResult, ErrorData> {
+        let execute = budget.is_some();
         if execute != input.arguments.is_some() {
             return Err(ErrorData::invalid_params(
                 "Only call_connector_tool requires an arguments object",
@@ -361,7 +357,7 @@ impl Server {
         let Some(&id) = ids.first() else {
             return Ok(unavailable("connector"));
         };
-        if let Some(arguments) = input.arguments {
+        if let (Some(arguments), Some(budget)) = (input.arguments, budget) {
             let config = access
                 .directory
                 .configuration(&mut access.tx, id)
@@ -379,7 +375,9 @@ impl Server {
                 return Ok(unavailable("tool"));
             };
             access.tx.commit().await.map_err(read::database)?;
-            self.auth
+            let composio = config.driver_kind == ConnectorDriverKind::Composio;
+            let mut result = self
+                .auth
                 .connectors
                 .call(
                     &self.auth,
@@ -393,33 +391,44 @@ impl Server {
                 .or_else(|error| match error {
                     Error::NeedsAuth => Ok(needs_auth()),
                     _ => Err(store_error(error)),
-                })
-        } else {
-            let rows = access
-                .directory
-                .tools(
-                    &mut access.tx,
-                    Some(input.scope),
-                    Some(&ids),
-                    Some(&input.tool),
-                )
-                .await
-                .map_err(store_error)?;
-            access.tx.commit().await.map_err(read::database)?;
-            if rows.is_empty() {
-                return Ok(unavailable("tool"));
+                })?;
+            if budget.fits(&result)? {
+                return Ok(result);
             }
-            Ok(directory_result(
-                search::page(
-                    rows,
+            if composio && result.is_error != Some(true) {
+                // Only Composio success text is a mirror built by Core. Remote MCP content belongs to the provider.
+                compact_tool_result(&mut result, "Tool result; see structuredContent.");
+                if budget.fits(&result)? {
+                    return Ok(result);
+                }
+            }
+            Ok(CallToolResult::structured_error(json!({
+                "status": "error", "code": "response_too_large", "executed": true,
+                "message": "The upstream tool executed, but its result exceeds the MCP response limit. Inspect external state before retrying."
+            })))
+        } else {
+            let page = access
+                .directory
+                .tool_page(
+                    &mut access.tx,
+                    ToolFilter {
+                        scope: Some(input.scope),
+                        ids: Some(&ids),
+                        tool: Some(&input.tool),
+                    },
                     "",
                     PageOptions {
                         detail: Detail::Full,
                         ..PageOptions::default()
                     },
                 )
-                .map_err(store_error)?,
-            ))
+                .await
+                .map_err(store_error)?;
+            access.tx.commit().await.map_err(read::database)?;
+            if page["total"] == 0 {
+                return Ok(unavailable("tool"));
+            }
+            Ok(directory_result(page))
         }
     }
 }

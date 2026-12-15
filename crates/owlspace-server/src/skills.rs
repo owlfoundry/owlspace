@@ -326,6 +326,38 @@ impl Skills {
         }
     }
 
+    pub(crate) async fn discovery(
+        db: &mut PgConnection,
+        organization: Uuid,
+        workspaces: &[Uuid],
+        personal: Option<Uuid>,
+    ) -> sqlx::Result<Vec<(Uuid, SkillSummary)>> {
+        #[derive(sqlx::FromRow)]
+        struct Located {
+            location: Uuid,
+            #[sqlx(flatten)]
+            summary: Row,
+        }
+        if workspaces.is_empty() {
+            return Ok(Vec::new());
+        }
+        let rows = sqlx::query_as::<_, Located>(sqlx::AssertSqlSafe(format!(
+            "SELECT COALESCE(workspace_id, organization_id) AS location, {COLUMNS}
+             FROM skills WHERE organization_id=$1 AND (
+               scope='organization' OR (scope='workspace' AND workspace_id=ANY($2))
+               OR (scope='personal' AND owner_account_id=$3))"
+        )))
+        .bind(organization)
+        .bind(workspaces)
+        .bind(personal)
+        .fetch_all(db)
+        .await?;
+        Ok(rows
+            .into_iter()
+            .map(|r| (r.location, r.summary.into()))
+            .collect())
+    }
+
     pub(crate) async fn list(
         self,
         db: &mut PgConnection,

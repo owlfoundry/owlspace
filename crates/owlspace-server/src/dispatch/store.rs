@@ -1,10 +1,15 @@
+use owlspace_types::memory::MemoryScope;
 use sqlx::{AssertSqlSafe, Postgres, Transaction};
 use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
 use crate::{
     auth::AuthService,
-    authority::{AuthorityError, WorkspaceAction, WorkspaceScope, lock_accounts, lock_workspace},
+    authority::{
+        AuthorityError, WorkspaceAction, WorkspaceScope, lock_accounts, lock_busy,
+        lock_personal_member, lock_workspace, share_workspace_admission, try_lock_accounts,
+        try_lock_workspace,
+    },
 };
 
 use super::{
@@ -47,7 +52,7 @@ pub(super) struct Delivery {
     pub attempt_generation: i64,
     pub offer_epoch: Option<i64>,
     pub attempt_lease_until: Option<OffsetDateTime>,
-    pub retry_at: Option<OffsetDateTime>,
+    pub dispatch_due_at: Option<OffsetDateTime>,
     pub claim_by: Option<OffsetDateTime>,
     pub claim_generation: Option<Uuid>,
     pub lease_until: Option<OffsetDateTime>,
@@ -117,7 +122,7 @@ pub(super) type Admission = std::result::Result<(), AuthorityError>;
 pub(super) enum Policy {
     Read,
     Write,
-    ContextWrite,
+    ContextWrite(MemoryScope),
     Replay { check_write: bool },
 }
 
@@ -152,29 +157,99 @@ pub(super) async fn lock(
         .map(|(tx, row, _)| (tx, row)))
 }
 
+type Locked<'a> = (Transaction<'a, Postgres>, Delivery, AdmissionPolicy);
+
+#[expect(
+    clippy::large_enum_variant,
+    reason = "avoid allocating each admitted delivery"
+)]
+pub(super) enum LockAttempt<'a> {
+    Admitted(Locked<'a>),
+    Stale,
+    Busy,
+}
+
 pub(super) async fn lock_with_policy(
     auth: &AuthService,
     key: Key,
     skip: bool,
     policy: Policy,
-) -> Result<Option<(Transaction<'_, Postgres>, Delivery, AdmissionPolicy)>> {
+) -> Result<Option<Locked<'_>>> {
+    match lock_attempt(auth, key, skip, policy).await? {
+        LockAttempt::Admitted(locked) => Ok(Some(locked)),
+        LockAttempt::Stale | LockAttempt::Busy => Ok(None),
+    }
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "keep the complete fenced lock sequence and retry together"
+)]
+pub(super) async fn lock_attempt(
+    auth: &AuthService,
+    key: Key,
+    skip: bool,
+    policy: Policy,
+) -> Result<LockAttempt<'_>> {
     loop {
         let mut tx = auth.begin().await?;
         let s = key.scope;
         let accounts = account_ids(&mut tx, key).await?;
         if accounts.is_empty() {
-            return Ok(None);
+            return Ok(LockAttempt::Stale);
         }
-        lock_accounts(&mut tx, &accounts).await?;
-        if matches!(policy, Policy::ContextWrite) {
-            auth.authority()
-                .lock_org(&mut tx, s.organization_id)
-                .await?;
+        if skip {
+            if !try_lock_accounts(&mut tx, &accounts).await? {
+                tx.rollback().await?;
+                tracing::debug!(queue = "dispatch", skipped_busy = 1, "authority busy");
+                return Ok(LockAttempt::Busy);
+            }
+        } else {
+            lock_accounts(&mut tx, &accounts).await?;
         }
-        let write = if matches!(
+        let checks_write = matches!(
             policy,
-            Policy::Write | Policy::ContextWrite | Policy::Replay { check_write: true }
-        ) {
+            Policy::Write | Policy::ContextWrite(_) | Policy::Replay { check_write: true }
+        );
+        if checks_write || matches!(policy, Policy::Replay { .. }) {
+            if matches!(policy, Policy::ContextWrite(MemoryScope::Organization)) {
+                auth.authority()
+                    .lock_org_exclusive(&mut tx, s.organization_id)
+                    .await?;
+            } else if skip {
+                if !auth
+                    .authority()
+                    .try_lock_org_shared(&mut tx, s.organization_id)
+                    .await?
+                {
+                    tx.rollback().await?;
+                    tracing::debug!(queue = "dispatch", skipped_busy = 1, "authority busy");
+                    return Ok(LockAttempt::Busy);
+                }
+            } else {
+                auth.authority()
+                    .lock_org_shared(&mut tx, s.organization_id)
+                    .await?;
+            }
+            if matches!(policy, Policy::ContextWrite(MemoryScope::Personal)) {
+                let owner = sqlx::query_scalar(
+                        "SELECT a.owner_account_id FROM deliveries d JOIN agents a
+                         ON (a.organization_id,a.workspace_id,a.id)=(d.organization_id,d.workspace_id,d.target_agent_id)
+                         WHERE (d.organization_id,d.workspace_id,d.id)=($1,$2,$3)",
+                    )
+                    .bind(s.organization_id).bind(s.workspace_id).bind(key.id)
+                    .fetch_optional(&mut *tx).await?;
+                let Some(owner) = owner else {
+                    return Ok(LockAttempt::Stale);
+                };
+                if accounts.binary_search(&owner).is_err() {
+                    tx.rollback().await?;
+                    continue;
+                }
+                lock_personal_member(&mut tx, s.organization_id, owner).await?;
+            }
+        }
+        let write = if checks_write {
             auth.authority()
                 .check_write_access(&mut tx, s.organization_id)
                 .await
@@ -186,7 +261,17 @@ pub(super) async fn lock_with_policy(
         } else {
             Ok(crate::events::DEFAULT_REPLAY_TTL)
         };
-        lock_workspace(&mut tx, s).await?;
+        if skip {
+            if !try_lock_workspace(&mut tx, s).await? {
+                tx.rollback().await?;
+                tracing::debug!(queue = "dispatch", skipped_busy = 1, "authority busy");
+                return Ok(LockAttempt::Busy);
+            }
+        } else if matches!(policy, Policy::ContextWrite(MemoryScope::Personal)) {
+            share_workspace_admission(&mut tx, s).await?;
+        } else {
+            lock_workspace(&mut tx, s).await?;
+        }
         // An unoffered mention or DM coalesce can replace the recorded actor. A
         // newly seen account must be locked before taking the Workspace again.
         if account_ids(&mut tx, key)
@@ -199,7 +284,7 @@ pub(super) async fn lock_with_policy(
         }
         // The Workspace is also the authority and resource fence for Card/Channel writes.
         let sql = if skip {
-            "SELECT * FROM deliveries WHERE (organization_id,workspace_id,id)=($1,$2,$3) FOR UPDATE SKIP LOCKED"
+            "SELECT * FROM deliveries WHERE (organization_id,workspace_id,id)=($1,$2,$3) FOR UPDATE NOWAIT"
         } else {
             "SELECT * FROM deliveries WHERE (organization_id,workspace_id,id)=($1,$2,$3) FOR UPDATE"
         };
@@ -208,8 +293,21 @@ pub(super) async fn lock_with_policy(
             .bind(s.workspace_id)
             .bind(key.id)
             .fetch_optional(&mut *tx)
-            .await?;
-        return Ok(row.map(|row| (tx, row, AdmissionPolicy { write, replay_ttl })));
+            .await;
+        return match row {
+            Ok(Some(row)) => Ok(LockAttempt::Admitted((
+                tx,
+                row,
+                AdmissionPolicy { write, replay_ttl },
+            ))),
+            Ok(None) => Ok(LockAttempt::Stale),
+            Err(error) if skip && lock_busy(&error) => {
+                tx.rollback().await?;
+                tracing::debug!(queue = "dispatch", skipped_busy = 1, "delivery busy");
+                Ok(LockAttempt::Busy)
+            }
+            Err(error) => Err(error.into()),
+        };
     }
 }
 

@@ -8,18 +8,22 @@ use uuid::Uuid;
 
 use crate::{
     authority::{
-        AuthorityError, Authorizer, WorkspaceAction, WorkspaceScope, lock_accounts, lock_workspace,
+        AuthorityError, Authorizer, WorkspaceAction, WorkspaceScope, try_lock_accounts,
+        try_lock_workspace,
     },
     dispatch::{
         Availability, Dispatch, ExecutionTarget, MANAGED_REQUEST_TIMEOUT, ObserverEffects,
         automation as admission, human,
     },
     inbox::{self, NotificationCategory, NotificationInput},
-    jobs::{DueJobOutcome, JobRunner},
+    jobs::{
+        DueJobOutcome, JobRunner,
+        scan::{Attempt, Queue, Sweep},
+    },
 };
 
 use super::{
-    Anchor, Config, Result, Revision, State, Tx, audit_circuit_pause,
+    Anchor, AutomationError, Config, Result, Revision, State, Tx, audit_circuit_pause,
     calendar::Calendar,
     schedules::{Schedule, Schedules},
     triggers::{EventTrigger, EventTriggers, TriggerRun},
@@ -63,10 +67,10 @@ impl Kind {
     async fn lock(self, tx: &mut Tx<'_>, key: Key) -> Result<bool> {
         let query = match self {
             Self::Schedule => "SELECT id FROM schedules WHERE (organization_id, workspace_id, id) = ($1, $2, $3)
-                FOR UPDATE SKIP LOCKED",
+                FOR UPDATE NOWAIT",
             Self::Trigger => "SELECT r.id FROM trigger_runs r JOIN event_triggers t
                 ON (t.organization_id, t.workspace_id, t.id) = (r.organization_id, r.workspace_id, r.trigger_id)
-                WHERE (r.organization_id, r.workspace_id, r.id) = ($1, $2, $3) FOR UPDATE OF r, t SKIP LOCKED",
+                WHERE (r.organization_id, r.workspace_id, r.id) = ($1, $2, $3) FOR UPDATE OF r, t NOWAIT",
         };
         Ok(sqlx::query_scalar::<_, Uuid>(query)
             .bind(key.organization_id)
@@ -616,16 +620,15 @@ fn notices(
         })
 }
 
-#[derive(Default)]
-struct Pass {
-    processed: bool,
-}
-
-async fn pass_one(jobs: &JobRunner, pool: &PgPool, kind: Kind, key: Key) -> Result<Pass> {
+#[expect(
+    clippy::too_many_lines,
+    reason = "one fenced automation admission with early rollback paths"
+)]
+async fn pass_one(jobs: &JobRunner, pool: &PgPool, kind: Kind, key: Key) -> Result<Attempt> {
     let scope = key.scope();
     let dispatch = jobs.dispatch();
     let Some(before) = preflight(pool, kind, key).await? else {
-        return Ok(Pass::default());
+        return Ok(Attempt::Stale);
     };
     let probes = stream::iter(before.targets.iter().copied())
         .map(|target| async move { (target, probe(dispatch, scope, target).await) })
@@ -633,10 +636,18 @@ async fn pass_one(jobs: &JobRunner, pool: &PgPool, kind: Kind, key: Key) -> Resu
         .collect::<Vec<_>>()
         .await;
 
+    let lane = dispatch.auth.admit_workspace_worker(scope).await;
     let authority = dispatch.auth.authority();
     let mut tx = pool.begin().await?;
-    lock_accounts(&mut tx, &before.accounts).await?;
-    authority.lock_org(&mut tx, scope.organization_id).await?;
+    if !try_lock_accounts(&mut tx, &before.accounts).await?
+        || !authority
+            .try_lock_org_shared(&mut tx, scope.organization_id)
+            .await?
+    {
+        tx.rollback().await?;
+        tracing::debug!(queue = "automation", skipped_busy = 1, "authority busy");
+        return Ok(Attempt::Busy);
+    }
     let suspended = match authority
         .check_write_access(&mut tx, scope.organization_id)
         .await
@@ -645,12 +656,27 @@ async fn pass_one(jobs: &JobRunner, pool: &PgPool, kind: Kind, key: Key) -> Resu
         Err(AuthorityError::OrganizationSuspended) => true,
         Err(error) => return Err(error.into()),
     };
-    lock_workspace(&mut tx, scope).await?;
-    if !kind.lock(&mut tx, key).await? {
-        return Ok(Pass::default());
+    if !try_lock_workspace(&mut tx, scope).await? {
+        tx.rollback().await?;
+        tracing::debug!(queue = "automation", skipped_busy = 1, "authority busy");
+        return Ok(Attempt::Busy);
+    }
+    match kind.lock(&mut tx, key).await {
+        Ok(true) => (),
+        Ok(false) => {
+            tx.rollback().await?;
+            return Ok(Attempt::Stale);
+        }
+        Err(AutomationError::Database(error)) if crate::authority::lock_busy(&error) => {
+            tx.rollback().await?;
+            tracing::debug!(queue = "automation", skipped_busy = 1, "occurrence busy");
+            return Ok(Attempt::Busy);
+        }
+        Err(error) => return Err(error),
     }
     let Some(item) = kind.load(&mut tx, key).await? else {
-        return Ok(Pass::default());
+        tx.rollback().await?;
+        return Ok(Attempt::Stale);
     };
     let now: OffsetDateTime = sqlx::query_scalar("SELECT clock_timestamp()")
         .fetch_one(&mut *tx)
@@ -659,7 +685,8 @@ async fn pass_one(jobs: &JobRunner, pool: &PgPool, kind: Kind, key: Key) -> Resu
         || item.deadline() != Some(before.deadline)
         || before.deadline > now
     {
-        return Ok(Pass::default());
+        tx.rollback().await?;
+        return Ok(Attempt::Stale);
     }
     if suspended {
         // This only parks already-durable work; suspension permits no reservation.
@@ -674,7 +701,7 @@ async fn pass_one(jobs: &JobRunner, pool: &PgPool, kind: Kind, key: Key) -> Resu
         )
         .await?;
         tx.commit().await?;
-        return Ok(Pass { processed: true });
+        return Ok(Attempt::Performed(1));
     }
     let live = targets(&mut tx, scope, item.targets()).await?;
     if accounts(&mut tx, scope, &item, &live)
@@ -682,12 +709,13 @@ async fn pass_one(jobs: &JobRunner, pool: &PgPool, kind: Kind, key: Key) -> Resu
         .iter()
         .any(|account| before.accounts.binary_search(account).is_err())
     {
-        return Ok(Pass::default());
+        tx.rollback().await?;
+        return Ok(Attempt::Stale);
     }
 
     if pause_hidden_trigger(&mut tx, scope, &item, now).await? {
         tx.commit().await?;
-        return Ok(Pass { processed: true });
+        return Ok(Attempt::Performed(1));
     }
     let anchor = item.anchor();
     let decision = if !anchor.visible(&mut tx, scope).await? {
@@ -710,6 +738,7 @@ async fn pass_one(jobs: &JobRunner, pool: &PgPool, kind: Kind, key: Key) -> Resu
             now,
         },
         decision,
+        lane,
     )
     .await
 }
@@ -748,7 +777,7 @@ async fn pause_hidden_trigger(
     Ok(true)
 }
 
-async fn defer(mut tx: Tx<'_>, kind: Kind, key: Key, now: OffsetDateTime) -> Result<Pass> {
+async fn defer(mut tx: Tx<'_>, kind: Kind, key: Key, now: OffsetDateTime) -> Result<Attempt> {
     let retry = now + RETRY_DELAY;
     let query = match kind {
         Kind::Schedule => {
@@ -768,7 +797,7 @@ async fn defer(mut tx: Tx<'_>, kind: Kind, key: Key, now: OffsetDateTime) -> Res
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
-    Ok(Pass::default())
+    Ok(Attempt::Performed(0))
 }
 
 struct Firing {
@@ -787,7 +816,8 @@ async fn commit_firing(
     mut tx: Tx<'_>,
     firing: Firing,
     mut decision: Decision,
-) -> Result<Pass> {
+    lane: tokio::sync::MutexGuard<'_, ()>,
+) -> Result<Attempt> {
     let Firing {
         kind,
         key,
@@ -888,7 +918,7 @@ async fn commit_firing(
         )
         .await?,
     );
-    commit_notices(jobs, tx, scope, effects.notices).await?;
+    commit_notices(jobs, tx, scope, effects.notices, lane).await?;
     dispatch
         .auth
         .publish_usage(match kind {
@@ -902,7 +932,7 @@ async fn commit_firing(
             },
         })
         .await;
-    Ok(Pass { processed: true })
+    Ok(Attempt::Performed(1))
 }
 
 async fn commit_notices(
@@ -910,6 +940,7 @@ async fn commit_notices(
     mut tx: Tx<'_>,
     scope: WorkspaceScope,
     notices: Vec<NotificationInput>,
+    lane: tokio::sync::MutexGuard<'_, ()>,
 ) -> Result<()> {
     let mut recipients: Vec<_> = notices
         .iter()
@@ -919,6 +950,7 @@ async fn commit_notices(
     recipients.dedup();
     let batch = inbox::record_batch(&mut tx, scope, notices).await?;
     tx.commit().await?;
+    drop(lane);
     crate::dispatch::ObserverEffects::committed(batch.next_wake_at);
     for recipient in recipients {
         inbox::hint(jobs, scope, recipient).await;
@@ -964,24 +996,22 @@ async fn failure_notices(
     Ok(output)
 }
 
-#[derive(Default)]
 pub(crate) struct AutomationPass {
-    processed: u64,
+    schedules: Sweep,
+    triggers: Sweep,
 }
 
 impl AutomationPass {
     // The dispatch pass can open a Card gate and commit additional matches.
     // Query deadlines after it finishes so those matches wake the next pass.
     pub(crate) async fn outcome(self, pool: &PgPool) -> Result<DueJobOutcome> {
-        let deadline: Option<OffsetDateTime> = sqlx::query_scalar("SELECT min(deadline) FROM (
-            SELECT min(COALESCE(retry_at, next_run_at)) AS deadline FROM schedules WHERE state = 'active'
-            UNION ALL SELECT min(COALESCE(retry_at, created_at)) FROM trigger_runs
-                WHERE state = 'pending_selection'
-            ) deadlines")
-            .fetch_one(pool).await?;
+        let (schedule, trigger) = tokio::try_join!(
+            Queue::Schedule.wake(pool, self.schedules.back_off()),
+            Queue::Trigger.wake(pool, self.triggers.back_off()),
+        )?;
         Ok(DueJobOutcome {
-            processed: self.processed,
-            next_wake_at: deadline,
+            processed: self.schedules.processed + self.triggers.processed,
+            next_wake_at: schedule.into_iter().chain(trigger).min(),
         })
     }
 }
@@ -992,29 +1022,22 @@ pub(crate) async fn run_due(
     max: u32,
     deadline: Instant,
 ) -> Result<AutomationPass> {
-    let (schedules, triggers): (Vec<Key>, Vec<Key>) = tokio::try_join!(
-        sqlx::query_as("SELECT organization_id, workspace_id, id FROM schedules
-            WHERE state = 'active' AND COALESCE(retry_at, next_run_at) <= statement_timestamp()
-            ORDER BY COALESCE(retry_at, next_run_at), organization_id, workspace_id, id LIMIT $1")
-            .bind(i64::from(max)).fetch_all(pool),
-        sqlx::query_as("SELECT organization_id, workspace_id, id FROM trigger_runs
-            WHERE state = 'pending_selection' AND COALESCE(retry_at, created_at) <= statement_timestamp()
-            ORDER BY COALESCE(retry_at, created_at), organization_id, workspace_id, id LIMIT $1")
-            .bind(i64::from(max)).fetch_all(pool),
+    let (schedules, triggers) = tokio::try_join!(
+        Queue::Schedule.scan(pool, "", max, PARALLEL / 2, deadline, |key| pass_one(
+            jobs,
+            pool,
+            Kind::Schedule,
+            key
+        )),
+        Queue::Trigger.scan(pool, "", max, PARALLEL / 2, deadline, |key| pass_one(
+            jobs,
+            pool,
+            Kind::Trigger,
+            key
+        )),
     )?;
-    let mut results = stream::iter(
-        schedules
-            .into_iter()
-            .map(|key| (Kind::Schedule, key))
-            .chain(triggers.into_iter().map(|key| (Kind::Trigger, key))),
-    )
-    .take_while(|_| std::future::ready(Instant::now() < deadline))
-    .map(|(kind, key)| pass_one(jobs, pool, kind, key))
-    .buffer_unordered(PARALLEL);
-    let mut pass = AutomationPass::default();
-    while let Some(result) = results.next().await {
-        let result = result?;
-        pass.processed += u64::from(result.processed);
-    }
-    Ok(pass)
+    Ok(AutomationPass {
+        schedules,
+        triggers,
+    })
 }

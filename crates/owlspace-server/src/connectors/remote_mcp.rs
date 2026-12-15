@@ -100,12 +100,7 @@ struct BoundedHttp {
 
 fn checked_json(bytes: &[u8], headers: &Headers) -> Result<Value, Failure> {
     let mut payload: Value = serde_json::from_slice(bytes).map_err(|_| Failure::Response)?;
-    let secrets: Vec<_> = headers.echo_candidates().collect();
-    if !secrets.is_empty()
-        && any_json_text(&payload, &|text| {
-            secrets.iter().any(|&secret| text.contains(secret))
-        })
-    {
+    if any_json_text(&payload, &|text| headers.echoes(text)) {
         return Err(Failure::Response);
     }
     if let Some(error) = payload.get_mut("error") {

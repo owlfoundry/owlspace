@@ -505,7 +505,7 @@ async fn organization_definitions_preserve_archived_links_and_guard_mutations() 
 
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
-async fn definitions_return_receipts_without_read_and_kanban_writes_skip_organization_lock() {
+async fn definitions_return_receipts_without_read_and_kanban_writes_fence_suspension() {
     let Some((_db, url, pool)) = common::postgres_migrated().await else {
         return;
     };
@@ -524,6 +524,34 @@ async fn definitions_return_receipts_without_read_and_kanban_writes_skip_organiz
     sqlx::query("SELECT id FROM organizations WHERE id=$1 FOR UPDATE")
         .bind(f.scope.organization_id)
         .fetch_one(&mut *org)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE organizations SET name='Suspended' WHERE id=$1")
+        .bind(f.scope.organization_id)
+        .execute(&mut *org)
+        .await
+        .unwrap();
+    let (attempt, ()) = tokio::join!(
+        k.change_label(
+            f.scope,
+            caller,
+            DefinitionChange::Create(label_fields("Fenced"))
+        ),
+        async {
+            crate::feeds::wait_for_lock(&f.pool, "SELECT id FROM organizations WHERE id = $1")
+                .await;
+            org.commit().await.unwrap();
+        },
+    );
+    assert!(matches!(
+        attempt,
+        Err(KanbanError::Authority(
+            owlspace_server::authority::AuthorityError::OrganizationSuspended
+        ))
+    ));
+    sqlx::query("UPDATE organizations SET name='Restored' WHERE id=$1")
+        .bind(f.scope.organization_id)
+        .execute(&f.pool)
         .await
         .unwrap();
     tokio::time::timeout(Duration::from_secs(5), async {
@@ -612,8 +640,7 @@ async fn definitions_return_receipts_without_read_and_kanban_writes_skip_organiz
         );
     })
     .await
-    .expect("ordinary Workspace writes must not wait for the Organization row");
-    org.rollback().await.unwrap();
+    .expect("Workspace writes should succeed after resuming the Organization");
 }
 
 #[tokio::test]
@@ -1035,10 +1062,8 @@ async fn maintenance_archives_oldest_eligible_terminal_cards_and_records_system_
     }
     let completed_at = archive_age(&f.pool, eligible.id, 12).await;
     let before = f.column(eligible.board_id, eligible.column_id).await;
-    assert_eq!(f.jobs.run_maintenance(Some(1)).await.unwrap().processed, 1);
+    assert_eq!(f.jobs.run_maintenance(Some(1)).await.unwrap().processed, 2);
     assert!(is_archived(&f.pool, eligible.id).await);
-    assert!(!is_archived(&f.pool, inherited.id).await);
-    assert_eq!(f.jobs.run_maintenance(Some(1)).await.unwrap().processed, 1);
     assert!(is_archived(&f.pool, inherited.id).await);
     assert_eq!(f.jobs.run_maintenance(Some(1)).await.unwrap().processed, 0);
     for card in [protected.id, backlog.id, off.id, young.id] {
@@ -1171,6 +1196,7 @@ async fn maintenance_skips_suspended_organizations_and_busy_workspaces_without_s
     assert!(!is_archived(&f.pool, cards[0]).await);
     assert!(!is_archived(&f.pool, cards[1]).await);
     workspace_lock.rollback().await.unwrap();
+    crate::scheduler::ready_maintenance_retry(&f.pool).await;
     assert_eq!(f.jobs.run_maintenance(Some(1)).await.unwrap().processed, 1);
     assert!(is_archived(&f.pool, cards[1]).await);
     assert!(!is_archived(&f.pool, cards[0]).await);

@@ -194,7 +194,7 @@ pub(super) async fn token(
     let mut tx = auth.begin().await?;
     lock_accounts(&mut tx, &[row.account_id]).await?;
     auth.authority
-        .lock_org(&mut tx, row.organization_id)
+        .lock_org_exclusive(&mut tx, row.organization_id)
         .await
         .map_err(|error| admission_error(&error))?;
     let workspaces = grant_workspaces(&mut tx, row.organization_id, row.grant_id).await?;

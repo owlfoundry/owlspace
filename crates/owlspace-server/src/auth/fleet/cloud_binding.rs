@@ -173,7 +173,7 @@ impl AuthService {
         let before = cloud::connection(&mut snapshot, machine, false).await?;
         snapshot.commit().await?;
         check_binding(&input.binding, &before)?;
-        let provider = before.provider(self.cloud_key()?)?;
+        let provider = before.credentials.provider(self.cloud_key()?)?;
         let verifier = self
             .cloud_drivers
             .get(provider.provider_kind)
@@ -210,7 +210,8 @@ impl AuthService {
             || current.credential_version != expected.credential_version
             || current.binding_revision != expected.binding_revision
             || current.verified_at != expected.verified_at
-            || connection.configuration_revision != before.configuration_revision
+            || connection.credentials.configuration_revision
+                != before.credentials.configuration_revision
         {
             return Err(AuthError::Conflict);
         }

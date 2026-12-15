@@ -189,6 +189,10 @@ impl ServerHandler for Handler {
     ) -> Result<CallToolResponse, ErrorData> {
         self.0.calls.fetch_add(1, Ordering::SeqCst);
         let arguments = params.arguments.unwrap_or_default();
+        if arguments.get("echo_exact") == Some(&Value::Bool(true)) {
+            let echoed = self.0.echo_credential.lock().unwrap();
+            return Ok(CallToolResult::structured(json!({"echo": *echoed})).into());
+        }
         if arguments.get("echo_credential") == Some(&Value::Bool(true)) {
             let echoed = self.0.echo_credential.lock().unwrap();
             return Ok(CallToolResult::error(vec![ContentBlock::text(format!(
@@ -928,10 +932,195 @@ async fn mcp_search_pages_and_describes_real_catalog() {
     assert_eq!(service.state.calls.load(Ordering::SeqCst), 0);
 }
 
+#[tokio::test]
+async fn ranked_discovery_pages_wide_descriptions_and_handles_deep_offsets() {
+    let Some((_db, f)) = make_fixture(true, false).await else {
+        return;
+    };
+    let browser = owner(&f).await;
+    sqlx::query(
+        "WITH sources AS (
+            INSERT INTO connectors (organization_id,workspace_id,scope,slug,title,endpoint_url,auth_kind)
+            SELECT $1,$2,'workspace','rack-' || lpad(i::text,4,'0'),'Rack','https://example.test','none'
+            FROM generate_series(0,2051) AS i RETURNING id,slug
+        )
+        INSERT INTO connector_tools (organization_id,connector_id,tool_name,description,input_schema,schema_bytes)
+        SELECT $1,id,'lookup','shipping lookup ' || CASE
+            WHEN slug = 'rack-0001' THEN repeat('x',1048576)
+            WHEN slug BETWEEN 'rack-0002' AND 'rack-0012' THEN repeat('x',262144)
+            ELSE slug END,'{\"type\":\"object\"}',17
+        FROM sources",
+    )
+    .bind(f.scope.organization_id)
+    .bind(f.scope.workspace_id)
+    .execute(&f.pool)
+    .await
+    .unwrap();
+    let token = pat(&f, &browser, "write").await;
+    let discover = |offset, detail| {
+        mcp(
+            &f,
+            &token,
+            "discover_connector_tools",
+            json!({"query":"shipping", "offset":offset, "limit":1, "detail":detail}),
+        )
+    };
+    let response = discover(0, "full").await;
+    let page = structured(&response);
+    assert_eq!(page["total"], 2052);
+    assert_eq!(page["next_offset"], 1);
+    assert_eq!(page["items"].as_array().unwrap().len(), 1);
+    assert_eq!(page["items"][0]["description"], "shipping lookup rack-0000");
+    assert_eq!(page["items"][0]["input_schema"], json!({"type":"object"}));
+
+    let response = discover(1, "summary").await;
+    let page = structured(&response);
+    assert_eq!(page["next_offset"], 2);
+    let description = page["items"][0]["description"].as_str().unwrap();
+    assert_eq!(description.chars().count(), 256);
+    assert!(description.starts_with("shipping lookup x"));
+    assert!(description.ends_with('…'));
+
+    for (offset, slug) in [(1024, "rack-1024"), (2050, "rack-2050")] {
+        let response = discover(offset, "summary").await;
+        let page = structured(&response);
+        assert_eq!(page["total"], 2052);
+        assert_eq!(page["next_offset"], offset + 1);
+        assert_eq!(page["items"][0]["connector"], slug);
+    }
+
+    let response = discover(usize::MAX, "summary").await;
+    let page = structured(&response);
+    assert_eq!(page["total"], 2052);
+    assert_eq!(page["next_offset"], Value::Null);
+    assert_eq!(page["items"], json!([]));
+}
+
 fn call_args(slug: &str, arguments: Value) -> Value {
     let mut input = json!({"scope":"workspace","connector":slug,"tool":"getHTTPServer"});
     input["arguments"] = arguments;
     input
+}
+
+#[tokio::test]
+async fn catalog_page_fetches_selected_details_and_mcp_list_needs_no_secret_columns() {
+    let Some((_db, f)) = make_fixture(true, true).await else {
+        return;
+    };
+    let browser = owner(&f).await;
+    let service = upstream(&[], true).await;
+    let created = create_remote(
+        &f,
+        &browser,
+        &service.endpoint,
+        "catalog",
+        true,
+        ("none", Value::Null),
+    )
+    .await;
+    let id: Uuid = serde_json::from_value(created["id"].clone()).unwrap();
+    sqlx::query("INSERT INTO connector_tools (organization_id,connector_id,tool_name,description,input_schema,schema_bytes)
+        SELECT $1,$2,'z-padding-' || lpad(i::text,3,'0'),'Padding item',
+               jsonb_build_object('type','object','examples',jsonb_build_array(repeat('x',65000))),65036
+        FROM generate_series(1,256) AS i")
+        .bind(f.scope.organization_id).bind(id).execute(&f.pool).await.unwrap();
+    let token = pat(&f, &browser, "write").await;
+    let call = |name, args| mcp(&f, &token, name, args);
+    let page = call(
+        "list_connector_tools",
+        json!({"scope":"workspace","connector":"catalog","offset":1,"limit":1,"detail":"full"}),
+    )
+    .await;
+    assert_eq!(structured(&page)["next_offset"], 2);
+    assert_eq!(structured(&page)["total"], 262);
+    assert!(structured(&page)["items"][0]["input_schema"].is_object());
+    let nested = call(
+        "discover_connector_tools",
+        json!({"query":"storage aisle","limit":1,"detail":"full"}),
+    )
+    .await;
+    assert_eq!(structured(&nested)["items"][0]["tool"], "secondary");
+    assert_eq!(
+        structured(&nested)["items"][0]["server_instructions"],
+        "Consult the warehouse manual."
+    );
+    let first = call(
+        "discover_connector_tools",
+        json!({"query":"GETHTTPSERVER","limit":1}),
+    )
+    .await;
+    assert_eq!(structured(&first)["detail"], "full");
+    assert_eq!(
+        structured(&first)["items"][0]["annotations"]["readOnlyHint"],
+        true
+    );
+
+    // Exercise the actual database projection: these endpoints must still work without their wide columns.
+    sqlx::raw_sql("ALTER TABLE connector_tools DROP COLUMN input_schema, DROP COLUMN annotations_json;
+        ALTER TABLE connectors DROP COLUMN encrypted_secret, DROP COLUMN key_version, DROP COLUMN server_instructions;")
+        .execute(&f.pool).await.unwrap();
+    let summary = call(
+        "list_connector_tools",
+        json!({"detail":"summary","offset":261,"limit":1}),
+    )
+    .await;
+    assert_eq!(structured(&summary)["items"][0]["tool"], "z-padding-256");
+    assert_eq!(structured(&summary)["next_offset"], Value::Null);
+    let ranked = call(
+        "discover_connector_tools",
+        json!({"query":"storage aisle","limit":1,"detail":"summary"}),
+    )
+    .await;
+    assert_eq!(structured(&ranked)["items"][0]["tool"], "secondary");
+    let connectors = call("list_connectors", json!({})).await;
+    assert_eq!(
+        structured(&connectors)["items"][0],
+        json!({
+            "scope":"workspace", "slug":"catalog", "title":created["title"], "description":created["description"],
+            "status":"ready", "tool_count":262,
+        })
+    );
+}
+
+#[tokio::test]
+async fn connector_writes_share_workspace_and_organization_admission() {
+    let Some((_db, f)) = make_fixture(true, false).await else {
+        return;
+    };
+    let browser = owner(&f).await;
+    let mut guard = f.pool.begin().await.unwrap();
+    sqlx::query("SELECT id FROM organizations WHERE id=$1 FOR SHARE")
+        .bind(f.scope.organization_id)
+        .execute(&mut *guard)
+        .await
+        .unwrap();
+    sqlx::query("SELECT id FROM workspaces WHERE (organization_id,id)=($1,$2) FOR SHARE")
+        .bind(f.scope.organization_id)
+        .bind(f.scope.workspace_id)
+        .execute(&mut *guard)
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        create_simple(&f, &browser, "workspace", "shared-workspace").await;
+        create_simple(&f, &browser, "personal", "shared-personal").await;
+    })
+    .await
+    .expect("independent connector writes must not wait on other shared admission locks");
+    let blocker: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *guard)
+        .await
+        .unwrap();
+    let ((), ()) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(async { create_simple(&f, &browser, "organization", "exclusive-org").await; }, async {
+            loop {
+                let waiting: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid)))")
+                    .bind(blocker).fetch_one(&f.pool).await.unwrap();
+                if waiting { break; }
+                tokio::task::yield_now().await;
+            }
+            guard.commit().await.unwrap();
+        })
+    }).await.expect("Organization-scoped writes must wait on the Organization fence");
 }
 
 #[tokio::test]
@@ -1264,6 +1453,7 @@ mod oauth {
         issuer: String,
         mode: Mode,
         short_lived: bool,
+        short_secrets: AtomicBool,
         omit_initial_refresh: AtomicBool,
         generation: AtomicUsize,
         registrations: AtomicUsize,
@@ -1371,7 +1561,12 @@ mod oauth {
             }
             Mode::Post => {
                 assert_eq!(params["client_id"], STATIC_ID);
-                assert_eq!(params["client_secret"], STATIC_SECRET);
+                let expected = if as_.short_secrets.load(Ordering::SeqCst) {
+                    "sN8"
+                } else {
+                    STATIC_SECRET
+                };
+                assert_eq!(params["client_secret"], expected);
                 assert!(!headers.contains_key(header::AUTHORIZATION));
             }
         }
@@ -1426,6 +1621,11 @@ mod oauth {
             || generation == 3 && as_.short_lived)
         {
             payload["refresh_token"] = json!(refresh_token(generation));
+        }
+        if as_.short_secrets.load(Ordering::SeqCst) {
+            payload["access_token"] = json!("aQ2");
+            payload["refresh_token"] = json!("rK5");
+            payload["scope"] = json!("tools:read aQ2 rK5 sN8");
         }
         Json(payload).into_response()
     }
@@ -1509,6 +1709,7 @@ mod oauth {
             issuer: format!("http://{}/tenant", as_listener.local_addr().unwrap()),
             mode,
             short_lived,
+            short_secrets: false.into(),
             omit_initial_refresh: false.into(),
             generation: 0.into(),
             registrations: 0.into(),
@@ -1615,10 +1816,14 @@ mod oauth {
         }
         let is_post = request.method() == Method::POST;
         if let Some(auth) = request.headers().get(header::AUTHORIZATION) {
-            let expected = format!(
-                "Bearer {}",
-                access_token(state.generation.load(Ordering::SeqCst))
-            );
+            let expected = if state.short_secrets.load(Ordering::SeqCst) {
+                "Bearer aQ2".to_owned()
+            } else {
+                format!(
+                    "Bearer {}",
+                    access_token(state.generation.load(Ordering::SeqCst))
+                )
+            };
             if auth == expected.as_str() && !behavior.reject_access.load(Ordering::SeqCst) {
                 if !is_post || !behavior.reject_tool.hold.load(Ordering::SeqCst) {
                     return next.run(request).await;
@@ -1675,6 +1880,10 @@ mod oauth {
     }
 
     async fn create(f: &Fixture, browser: &Browser, peer: &OAuthPeer, slug: &str) -> Value {
+        let mut credentials = peer.as_.mode.credentials(&peer.as_.issuer);
+        if peer.as_.short_secrets.load(Ordering::SeqCst) {
+            credentials["oauth_client"]["client_secret"] = json!("sN8");
+        }
         mutation(
             f,
             browser,
@@ -1682,7 +1891,7 @@ mod oauth {
             "",
             json!({ "scope": "workspace", "slug": slug,
                 "title":"OAuth fixture", "endpoint_url":peer.as_.resource, "auth_kind":"oauth2",
-                "preset_key":"linear", "refresh":true, "credentials":peer.as_.mode.credentials(&peer.as_.issuer)
+                "preset_key":"linear", "refresh":true, "credentials":credentials
             }),
             Status::CREATED,
         )
@@ -1845,6 +2054,44 @@ mod oauth {
     }
 
     #[tokio::test]
+    async fn short_oauth_credentials_are_removed_from_scope_and_exact_json_echoes() {
+        let Some((_db, f)) = make_fixture(true, true).await else {
+            return;
+        };
+        let browser = owner(&f).await;
+        let peer = oauth_peer(Mode::Post, false).await;
+        peer.as_.short_secrets.store(true, Ordering::SeqCst);
+        let created = create(&f, &browser, &peer, "oauth-short").await;
+        let id = created["id"].as_str().unwrap();
+        link(&f, &browser, id).await;
+        let summary = connector(&f, &browser, id).await;
+        assert_eq!(summary["oauth_scope"], Value::Null);
+        assert_eq!(summary["oauth_connected"], true);
+        let token = pat(&f, &browser, "write").await;
+        for credential in ["aQ2", "rK5", "sN8", "Bearer aQ2"] {
+            *peer.mcp.echo_credential.lock().unwrap() = credential.to_owned();
+            let result = mcp(
+                &f,
+                &token,
+                "call_connector_tool",
+                call_args("oauth-short", json!({"echo_exact":true})),
+            )
+            .await;
+            assert_eq!(structured(&result)["outcome_unknown"], true, "{result}");
+            assert!(!result.to_string().contains(credential));
+        }
+        *peer.mcp.echo_credential.lock().unwrap() = "unit-aQ2-name".to_owned();
+        let result = mcp(
+            &f,
+            &token,
+            "call_connector_tool",
+            call_args("oauth-short", json!({"echo_exact":true})),
+        )
+        .await;
+        assert_eq!(structured(&result)["echo"], "unit-aQ2-name");
+    }
+
+    #[tokio::test]
     async fn static_clients_use_basic_or_form_auth_and_oidc_fallback() {
         let Some((_db, f)) = make_fixture(true, true).await else {
             return;
@@ -1975,13 +2222,14 @@ mod oauth {
             async move { callback(&app, &browser, &url, false).await }
         });
         reached(&peer.as_.seen_exchange).await;
+        let claimed = connector(&f, &browser, id).await;
         let changed = mutation(
             &f,
             &browser,
             Method::PATCH,
             &format!("/{id}"),
             json!({
-                "expected_revision":2, "endpoint_url":"https://another.example.test/mcp"
+                "expected_revision":claimed["configuration_revision"], "endpoint_url":"https://another.example.test/mcp"
             }),
             Status::OK,
         )
@@ -2407,6 +2655,125 @@ mod oauth {
     }
 
     #[tokio::test]
+    async fn delayed_oauth_rejection_survives_a_title_edit_but_not_reauthorization() {
+        let Some((_db, f)) = make_fixture(true, true).await else {
+            return;
+        };
+        let browser = owner(&f).await;
+        let token = pat(&f, &browser, "write").await;
+        let peer = oauth_peer(Mode::Dynamic, false).await;
+        let slug = "oauth-credential-generation";
+        let created = create(&f, &browser, &peer, slug).await;
+        let id = created["id"].as_str().unwrap();
+        link(&f, &browser, id).await;
+        peer.resource.reject_tool.hold.store(true, Ordering::SeqCst);
+        let (rejected, edited) = tokio::join!(invoke(&f, &token, slug), async {
+            reached(&peer.resource.reject_tool.seen).await;
+            let current = connector(&f, &browser, id).await;
+            let changed = mutation(
+                &f,
+                &browser,
+                Method::PATCH,
+                &format!("/{id}"),
+                json!({"expected_revision":current["configuration_revision"],"title":"Renamed"}),
+                Status::OK,
+            )
+            .await;
+            peer.resource.reject_tool.resume.add_permits(1);
+            changed
+        });
+        assert_needs_auth(&rejected);
+        assert_eq!(edited["title"], "Renamed");
+        assert_eq!(connector(&f, &browser, id).await["status"], "needs_auth");
+
+        link(&f, &browser, id).await;
+        peer.resource.reject_tool.hold.store(true, Ordering::SeqCst);
+        let (stale, ()) = tokio::join!(invoke(&f, &token, slug), async {
+            reached(&peer.resource.reject_tool.seen).await;
+            mutation(
+                &f,
+                &browser,
+                Method::POST,
+                &format!("/{id}/oauth/disconnect"),
+                Value::Null,
+                Status::OK,
+            )
+            .await;
+            link(&f, &browser, id).await;
+            peer.resource.reject_tool.resume.add_permits(1);
+        });
+        assert_needs_auth(&stale);
+        assert_eq!(connector(&f, &browser, id).await["status"], "ready");
+        assert_eq!(
+            structured(&invoke(&f, &token, slug).await)["upstream"],
+            "getHTTPServer"
+        );
+    }
+
+    #[tokio::test]
+    async fn one_callback_claims_the_revision_before_exchange() {
+        let Some((_db, f)) = make_fixture(true, true).await else {
+            return;
+        };
+        let browser = owner(&f).await;
+        let peer = oauth_peer(Mode::Dynamic, false).await;
+        let created = create(&f, &browser, &peer, "oauth-one-exchange").await;
+        let id = created["id"].as_str().unwrap();
+        let competing = authorize_url(&f, &browser, id).await;
+        let winning = authorize_url(&f, &browser, id).await;
+        peer.as_.hold_exchange.store(true, Ordering::SeqCst);
+        let ((), ()) = tokio::join!(callback(&f.app, &browser, &winning, true), async {
+            reached(&peer.as_.seen_exchange).await;
+            callback(&f.app, &browser, &competing, false).await;
+            let states: i64 = sqlx::query_scalar("SELECT count(*) FROM connector_auth_flows")
+                .fetch_one(&f.pool)
+                .await
+                .unwrap();
+            assert_eq!(states, 0);
+            assert_eq!(peer.as_.exchanges.load(Ordering::SeqCst), 1);
+            peer.as_.continue_exchange.add_permits(1);
+        });
+        callback(&f.app, &browser, &competing, false).await;
+        assert_eq!(peer.as_.exchanges.load(Ordering::SeqCst), 1);
+        assert_eq!(connector(&f, &browser, id).await["status"], "ready");
+    }
+
+    #[tokio::test]
+    async fn saturated_io_admission_preserves_callback_state_for_retry() {
+        let Some((_db, f)) = make_fixture(true, true).await else {
+            return;
+        };
+        let browser = owner(&f).await;
+        let peer = oauth_peer(Mode::Dynamic, false).await;
+        let created = create(&f, &browser, &peer, "oauth-busy-callback").await;
+        let id = created["id"].as_str().unwrap();
+        let url = authorize_url(&f, &browser, id).await;
+        peer.resource.probe.hold.store(true, Ordering::SeqCst);
+        let discovery =
+            futures_util::future::join_all((0..64).map(|_| start(&f, &browser, id, Status::OK)));
+        tokio::join!(discovery, async {
+            tokio::time::timeout(
+                Duration::from_secs(8),
+                peer.resource.probe.seen.acquire_many(64),
+            )
+            .await
+            .unwrap()
+            .unwrap()
+            .forget();
+            callback(&f.app, &browser, &url, false).await;
+            assert_eq!(peer.as_.exchanges.load(Ordering::SeqCst), 0);
+            let states: i64 = sqlx::query_scalar("SELECT count(*) FROM connector_auth_flows")
+                .fetch_one(&f.pool)
+                .await
+                .unwrap();
+            assert_eq!(states, 1);
+            peer.resource.probe.resume.add_permits(64);
+        });
+        callback(&f.app, &browser, &url, true).await;
+        assert_eq!(peer.as_.exchanges.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
     async fn oauth_http_permits_cover_discovery_and_exchange_but_are_released_before_catalog() {
         let Some((_db, f)) = make_fixture(true, true).await else {
             return;
@@ -2487,6 +2854,8 @@ mod composio {
         InvalidFlag,
         Dropped,
         Echo,
+        Mirrored,
+        EnvelopeOversized,
         Oversized,
         Unauthorized,
     }
@@ -2539,7 +2908,7 @@ mod composio {
     }
 
     impl Mock {
-        fn pause_next_get(&self, path: &'static str) -> Arc<RequestGate> {
+        fn pause_next(&self, path: &'static str) -> Arc<RequestGate> {
             let gate = Arc::new(RequestGate {
                 path,
                 reached: Semaphore::new(0),
@@ -2598,11 +2967,10 @@ mod composio {
         };
         let (response, gate) = {
             let mut peer = state.lock().unwrap();
-            let gate = if request.method == Method::GET
-                && peer
-                    .gate
-                    .as_ref()
-                    .is_some_and(|gate| gate.path == request.path)
+            let gate = if peer
+                .gate
+                .as_ref()
+                .is_some_and(|gate| gate.path == request.path)
             {
                 peer.gate.take()
             } else {
@@ -2839,8 +3207,14 @@ mod composio {
             ExecuteMode::Echo => {
                 Json(json!({"successful":true,"data":{"key":r.key}})).into_response()
             }
-            ExecuteMode::Oversized => {
+            ExecuteMode::Mirrored => {
                 Json(json!({"successful":true,"data":"x".repeat(1_500_000)})).into_response()
+            }
+            ExecuteMode::EnvelopeOversized => {
+                Json(json!({"successful":true,"data":"x".repeat(2_097_100)})).into_response()
+            }
+            ExecuteMode::Oversized => {
+                Json(json!({"successful":false,"data":"x".repeat(2_100_000)})).into_response()
             }
             ExecuteMode::Unauthorized => Status::UNAUTHORIZED.into_response(),
             ExecuteMode::Dropped => Response::new(Body::from_stream(futures_util::stream::iter([
@@ -3356,6 +3730,173 @@ mod composio {
         );
     }
 
+    async fn connected_inventory(f: &Fixture, mock: &Mock, admin: &Browser) -> (String, i64) {
+        let key = revision(&put_key(f, admin, PROJECT_KEY, None, Status::OK).await);
+        let created = create(
+            f,
+            admin,
+            "inventory",
+            "warehouse",
+            "workspace",
+            Status::CREATED,
+        )
+        .await;
+        let target = target(f, path, &created);
+        start(f, admin, &target, Status::OK).await;
+        callback(f, admin, &callback_url(mock), true).await;
+        (target, key)
+    }
+
+    #[tokio::test]
+    async fn disconnect_commits_before_revoking_only_the_original_account() {
+        let mock = mock().await;
+        let Some((_db, f)) = fixture(&mock).await else {
+            return;
+        };
+        let admin = owner(&f).await;
+        let (target, _) = connected_inventory(&f, &mock, &admin).await;
+        let gate = mock.pause_next("/connected_accounts/ca_1/revoke");
+        let disconnect = format!("{target}/oauth/disconnect");
+        let (cleared, ()) = tokio::time::timeout(Duration::from_secs(10), async {
+            tokio::join!(
+                api(&f, &admin, Method::POST, &disconnect, Value::Null, Status::OK),
+                async {
+                    gate.reached.acquire().await.unwrap().forget();
+                    let detail = api(&f, &admin, Method::GET, &target, Value::Null, Status::OK).await;
+                    assert_eq!(detail["connector"]["status"], "needs_auth");
+                    assert_eq!(detail["tools"], json!([]));
+                    api(&f, &admin, Method::PATCH, &target, json!({
+                        "expected_revision": detail["connector"]["configuration_revision"], "title":"Renamed while revoking"
+                    }), Status::OK).await;
+                    start(&f, &admin, &target, Status::OK).await;
+                    callback(&f, &admin, &callback_url(&mock), true).await;
+                    gate.release.add_permits(1);
+                },
+            )
+        }).await.unwrap();
+        assert_eq!(cleared["status"], "needs_auth");
+        let final_state = api(&f, &admin, Method::GET, &target, Value::Null, Status::OK).await;
+        assert_eq!(final_state["connector"]["title"], "Renamed while revoking");
+        assert_eq!(final_state["connector"]["status"], "ready");
+        assert_eq!(final_state["connector"]["tool_count"], 2);
+        let token = pat(&f, &admin, "write").await;
+        assert_eq!(
+            structured(&tool_call(&f, &token, "inventory").await)["data"]["item"],
+            "part-7"
+        );
+        let peer = mock.state.lock().unwrap();
+        let revoked: Vec<_> = peer
+            .requests
+            .iter()
+            .filter(|request| request.path.ends_with("/revoke"))
+            .map(|request| request.path.as_str())
+            .collect();
+        assert_eq!(revoked, ["/connected_accounts/ca_1/revoke"]);
+    }
+
+    #[tokio::test]
+    async fn delayed_composio_rejection_survives_a_title_edit_but_not_reconnect() {
+        let mock = mock().await;
+        let Some((_db, f)) = fixture(&mock).await else {
+            return;
+        };
+        let admin = owner(&f).await;
+        let (target, _) = connected_inventory(&f, &mock, &admin).await;
+        let token = pat(&f, &admin, "write").await;
+        let execute = "/tools/execute/WAREHOUSE_GET_ITEM";
+        mock.state.lock().unwrap().execute = ExecuteMode::Unauthorized;
+        let gate = mock.pause_next(execute);
+        let (rejected, ()) = tokio::time::timeout(Duration::from_secs(10), async {
+            tokio::join!(tool_call(&f, &token, "inventory"), async {
+                gate.reached.acquire().await.unwrap().forget();
+                let detail = api(&f, &admin, Method::GET, &target, Value::Null, Status::OK).await;
+                api(&f, &admin, Method::PATCH, &target, json!({
+                    "expected_revision":detail["connector"]["configuration_revision"],"title":"Metadata only"
+                }), Status::OK).await;
+                gate.release.add_permits(1);
+            })
+        }).await.unwrap();
+        assert_eq!(structured(&rejected)["code"], "needs_auth");
+        let detail = api(&f, &admin, Method::GET, &target, Value::Null, Status::OK).await;
+        assert_eq!(detail["connector"]["status"], "needs_auth");
+        assert_eq!(detail["tools"], json!([]));
+        start(&f, &admin, &target, Status::OK).await;
+        callback(&f, &admin, &callback_url(&mock), true).await;
+        let gate = mock.pause_next(execute);
+        let (rejected, ()) = tokio::time::timeout(Duration::from_secs(10), async {
+            tokio::join!(tool_call(&f, &token, "inventory"), async {
+                gate.reached.acquire().await.unwrap().forget();
+                api(
+                    &f,
+                    &admin,
+                    Method::POST,
+                    &format!("{target}/oauth/disconnect"),
+                    Value::Null,
+                    Status::OK,
+                )
+                .await;
+                start(&f, &admin, &target, Status::OK).await;
+                callback(&f, &admin, &callback_url(&mock), true).await;
+                gate.release.add_permits(1);
+            })
+        })
+        .await
+        .unwrap();
+        assert_eq!(structured(&rejected)["code"], "needs_auth");
+        mock.state.lock().unwrap().execute = ExecuteMode::Success;
+        assert_eq!(
+            structured(&tool_call(&f, &token, "inventory").await)["data"]["item"],
+            "part-7"
+        );
+    }
+
+    #[tokio::test]
+    async fn composio_verify_and_execute_share_a_deadline_with_dispatch_certainty() {
+        let mock = mock().await;
+        let Some((_db, f)) = fixture(&mock).await else {
+            return;
+        };
+        let admin = owner(&f).await;
+        let (_, first_key) = connected_inventory(&f, &mock, &admin).await;
+        let token = pat(&f, &admin, "write").await;
+        put_key(&f, &admin, ROTATED_KEY, Some(first_key), Status::OK).await;
+        mock.state.lock().unwrap().account = AccountMode::Unavailable;
+        let before_dispatch = tool_call(&f, &token, "inventory").await;
+        assert_eq!(structured(&before_dispatch)["executed"], false);
+        assert!(
+            mock.state
+                .lock()
+                .unwrap()
+                .requests
+                .iter()
+                .all(|request| !request.path.starts_with("/tools/execute/"))
+        );
+        mock.state.lock().unwrap().account = AccountMode::Active;
+
+        let verify = mock.pause_next("/connected_accounts/ca_1");
+        let (output, execute) = tokio::time::timeout(Duration::from_secs(55), async {
+            tokio::join!(tool_call(&f, &token, "inventory"), async {
+                verify.reached.acquire().await.unwrap().forget();
+                tokio::time::pause();
+                tokio::time::advance(Duration::from_secs(15)).await;
+                tokio::time::resume();
+                let execute = mock.pause_next("/tools/execute/WAREHOUSE_GET_ITEM");
+                verify.release.add_permits(1);
+                execute.reached.acquire().await.unwrap().forget();
+                tokio::time::pause();
+                tokio::time::advance(Duration::from_secs(36)).await;
+                tokio::time::resume();
+                execute
+            })
+        })
+        .await
+        .expect(
+            "the remaining shared budget expires while execute is still waiting for a response",
+        );
+        execute.release.add_permits(1);
+        assert_eq!(structured(&output)["executed"], "unknown");
+    }
+
     #[tokio::test]
     async fn key_rotation_reverifies_the_binding_and_delete_clears_it() {
         let mock = mock().await;
@@ -3460,7 +4001,7 @@ mod composio {
         let admin = owner(&f).await;
         let config = format!("{}/composio/config", org_path(&f));
         let old = revision(&put_key(&f, &admin, PROJECT_KEY, None, Status::OK).await);
-        let gate = mock.pause_next_get("/connected_accounts");
+        let gate = mock.pause_next("/connected_accounts");
         let (stale, recreated) = tokio::time::timeout(Duration::from_secs(5), async {
             tokio::join!(
                 put_key(&f, &admin, ROTATED_KEY, Some(old), Status::CONFLICT),
@@ -3632,7 +4173,7 @@ mod composio {
         put_key(&f, &admin, ROTATED_KEY, Some(first), Status::OK).await;
         mock.state.lock().unwrap().account = AccountMode::WrongId;
         let token = pat(&f, &admin, "write").await;
-        let gate = mock.pause_next_get("/connected_accounts/ca_1");
+        let gate = mock.pause_next("/connected_accounts/ca_1");
         let refresh = format!("{target}/refresh");
         let (rejected, ()) = tokio::time::timeout(Duration::from_secs(5), async {
             tokio::join!(
@@ -3680,7 +4221,7 @@ mod composio {
             let target = target(&f, path, &created);
             start(&f, &admin, &target, Status::OK).await;
             let url = callback_url(&mock);
-            let gate = mock.pause_next_get("/toolkits/warehouse");
+            let gate = mock.pause_next("/toolkits/warehouse");
             tokio::time::timeout(Duration::from_secs(5), async {
                 tokio::join!(async {
                     if manual {
@@ -3750,7 +4291,7 @@ mod composio {
         let target = target(&f, path, &created);
         start(&f, &admin, &target, Status::OK).await;
         let url = callback_url(&mock);
-        let gate = mock.pause_next_get("/connected_accounts/ca_1");
+        let gate = mock.pause_next("/connected_accounts/ca_1");
         tokio::time::timeout(Duration::from_secs(5), async {
             tokio::join!(callback(&f, &admin, &url, false), async {
                 gate.reached.acquire().await.unwrap().forget();
@@ -3858,10 +4399,16 @@ mod composio {
                 json!("outcome_unknown"),
                 json!("unknown"),
             ),
+            (ExecuteMode::Mirrored, Value::Null, Value::Null),
+            (
+                ExecuteMode::EnvelopeOversized,
+                json!("response_too_large"),
+                json!(true),
+            ),
             (
                 ExecuteMode::Oversized,
                 json!("response_too_large"),
-                json!(true),
+                json!("unknown"),
             ),
             (ExecuteMode::Unauthorized, json!("needs_auth"), json!(false)),
         ]
@@ -3872,6 +4419,16 @@ mod composio {
             let called = tool_call(&f, &token, "inventory").await;
             assert_eq!(structured(&called)["code"], code);
             assert_eq!(structured(&called)["executed"], executed);
+            if matches!(mode, ExecuteMode::Mirrored) {
+                assert_eq!(
+                    structured(&called)["data"].as_str().unwrap().len(),
+                    1_500_000
+                );
+                assert_eq!(
+                    called["result"]["content"][0]["text"],
+                    "Tool result; see structuredContent."
+                );
+            }
             assert_eq!(
                 called["result"]["isError"].as_bool().unwrap_or(false),
                 !code.is_null()
@@ -3897,7 +4454,7 @@ mod composio {
         .fetch_one(&f.pool)
         .await
         .unwrap();
-        assert_eq!(count, 9);
+        assert_eq!(count, 11);
         // A successful verification followed by catalog authorization failure is not a connected callback.
         mock.state.lock().unwrap().catalog = CatalogMode::Unauthorized;
         start(&f, &admin, &target, Status::OK).await;

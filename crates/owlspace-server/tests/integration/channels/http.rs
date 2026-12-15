@@ -1131,30 +1131,8 @@ async fn machine_thread_reset_requires_human_write_and_live_dm_exchange() {
     .await;
 }
 
-/// Capture queries on this request future only; other tests and service tasks share the database.
 async fn channel_list_with_query_count(f: &Fixture, browser: &Browser) -> (Value, usize) {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use tracing::{Event, instrument::WithSubscriber};
-    use tracing_subscriber::{
-        Registry,
-        layer::{Context, SubscriberExt},
-    };
-
-    struct QueryCount(Arc<AtomicUsize>);
-    impl tracing_subscriber::Layer<Registry> for QueryCount {
-        fn on_event(&self, event: &Event<'_>, _: Context<'_, Registry>) {
-            if event.metadata().target().starts_with("sqlx::postgres") {
-                self.0.fetch_add(1, Ordering::Relaxed);
-            }
-        }
-    }
-
-    let count = Arc::new(AtomicUsize::new(0));
-    let body = f
-        .get(browser, "/channels")
-        .with_subscriber(Registry::default().with(QueryCount(count.clone())))
-        .await;
-    (body, count.load(Ordering::Relaxed))
+    common::query_count(f.get(browser, "/channels")).await
 }
 
 async fn assert_dm_posting(
@@ -1199,20 +1177,7 @@ async fn dm_posting_matches_detail_with_constant_list_queries() {
     let Some((_db, url, pool)) = common::postgres_migrated().await else {
         return;
     };
-    // Runtime connections deliberately disable SQLx statement logging. Have the
-    // isolated PostgreSQL test database send a notice for each statement instead.
-    let name: String = sqlx::query_scalar("SELECT quote_ident(current_database())")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
-        "ALTER DATABASE {name} SET log_parameter_max_length = 0;
-         ALTER DATABASE {name} SET client_min_messages = 'log';
-         ALTER DATABASE {name} SET log_statement = 'all'"
-    )))
-    .execute(&pool)
-    .await
-    .unwrap();
+    common::trace_core_queries(&pool).await;
     let f = fixture(url, pool, None).await;
     let owner = f.owner_browser().await;
     let (peer, peer_browser) = f.person("peer@example.test", "member").await;

@@ -82,7 +82,7 @@ impl<'a> DispatchPolicies<'a> {
         Self::lock_policy_caller(&mut tx, credential).await?;
         self.auth
             .authority()
-            .lock_org(&mut tx, organization)
+            .lock_org_exclusive(&mut tx, organization)
             .await?;
         let caller = self.policy_reader(&mut tx, credential).await?;
         self.auth
@@ -155,7 +155,9 @@ impl<'a> DispatchPolicies<'a> {
         let credential = caller.into();
         Self::lock_policy_caller(&mut tx, credential).await?;
         let authority = self.auth.authority();
-        authority.lock_org(&mut tx, scope.organization_id).await?;
+        authority
+            .lock_org_exclusive(&mut tx, scope.organization_id)
+            .await?;
         let admission = authority
             .check_write_access(&mut tx, scope.organization_id)
             .await;
@@ -306,7 +308,7 @@ impl<'a> DispatchPolicies<'a> {
             let admission = self
                 .auth
                 .authority()
-                .check_write_access(tx, scope.organization_id)
+                .ensure_org_active(tx, scope.organization_id)
                 .await;
             lock_workspace(tx, scope).await?;
             let live = self
@@ -319,7 +321,7 @@ impl<'a> DispatchPolicies<'a> {
         let admission = self
             .auth
             .authority()
-            .check_write_access(tx, scope.organization_id)
+            .ensure_org_active(tx, scope.organization_id)
             .await;
         lock_workspace(tx, scope).await?;
         Ok((self.policy_reader(tx, caller).await?, admission))

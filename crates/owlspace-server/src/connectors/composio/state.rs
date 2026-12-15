@@ -17,8 +17,8 @@ use uuid::Uuid;
 use crate::auth::AuthService;
 
 use super::{
-    Binding, Execution, Failure, Http, Link, REFRESH_TIMEOUT, decode, response_budget,
-    valid_segment, valid_toolkit_slug, valid_version,
+    Binding, EXECUTION_BUDGET, Execution, Failure, Http, Link, REFRESH_TIMEOUT, decode,
+    response_budget, valid_segment, valid_toolkit_slug, valid_version,
 };
 use crate::connectors::{
     Configuration, Connectors, Directory, Error,
@@ -207,7 +207,7 @@ impl Connectors {
         sqlx::query(
             "UPDATE connectors SET encrypted_secret = NULL,
             status = CASE WHEN enabled THEN 'needs_auth' ELSE 'disabled' END,
-            configuration_revision = configuration_revision + 1, last_error = NULL,
+            configuration_revision = configuration_revision + 1, token_version = token_version + 1, last_error = NULL,
             server_instructions = NULL, catalog_refreshed_at = NULL, updated_at = clock_timestamp()
             WHERE organization_id = $1 AND driver_kind = 'composio'",
         )
@@ -363,7 +363,7 @@ impl Connectors {
         }
         self.require_composio_disconnected(config)?;
         start.project.fence(tx, config.organization_id).await?;
-        self.write_composio_binding(tx, config, Some(&start.pending.binding))
+        self.write_composio_binding(tx, config, Some(&start.pending.binding), None)
             .await?;
         let encrypted = self.key.as_ref().ok_or(Error::Encryption)?.seal(
             &config.binding(),
@@ -459,7 +459,7 @@ impl Connectors {
         verified: VerifiedBinding,
     ) -> Result<(), Error> {
         verified.project.fence(tx, config.organization_id).await?;
-        self.write_composio_binding(tx, config, Some(&verified.binding))
+        self.write_composio_binding(tx, config, Some(&verified.binding), None)
             .await
     }
 
@@ -467,10 +467,7 @@ impl Connectors {
         let (Ok(slug), Ok(Some(binding))) = (toolkit(config), self.composio_binding(config)) else {
             return;
         };
-        let Ok(project) = self
-            .load_project(auth, config.organization_id, Some(config))
-            .await
-        else {
+        let Ok(project) = self.load_project(auth, config.organization_id, None).await else {
             return;
         };
         let Ok(_permit) = self.try_io_permit() else {
@@ -509,6 +506,7 @@ impl Connectors {
         tx: &mut Transaction<'_, Postgres>,
         config: &Configuration,
         binding: Option<&Binding>,
+        credential_generation: Option<i64>,
     ) -> Result<(), Error> {
         let encrypted = binding
             .map(|value| {
@@ -520,11 +518,13 @@ impl Connectors {
             .transpose()?;
         let changed = sqlx::query("UPDATE connectors SET encrypted_secret = $4,
              status = CASE WHEN NOT enabled THEN 'disabled' WHEN $5 THEN 'ready' ELSE 'needs_auth' END,
-             last_error = NULL, configuration_revision = configuration_revision + 1, updated_at = clock_timestamp(),
+             last_error = NULL, configuration_revision = configuration_revision + 1,
+             token_version = token_version + 1, updated_at = clock_timestamp(),
              server_instructions = NULL, catalog_refreshed_at = NULL
-             WHERE (organization_id,id,configuration_revision) = ($1,$2,$3) AND driver_kind = 'composio'")
+             WHERE (organization_id,id) = ($1,$2) AND driver_kind = 'composio'
+              AND CASE WHEN $6::bigint IS NULL THEN configuration_revision = $3 ELSE token_version = $6 END")
             .bind(config.organization_id).bind(config.id).bind(config.revision).bind(encrypted)
-            .bind(binding.is_some_and(|binding| binding.connected)).execute(&mut **tx).await?;
+            .bind(binding.is_some_and(|binding| binding.connected)).bind(credential_generation).execute(&mut **tx).await?;
         if changed.rows_affected() != 1 {
             return Err(Error::Revision);
         }
@@ -538,7 +538,7 @@ impl Connectors {
         tx: &mut Transaction<'_, Postgres>,
         config: &Configuration,
     ) -> Result<(), Error> {
-        self.write_composio_binding(tx, config, None).await
+        self.write_composio_binding(tx, config, None, None).await
     }
 
     pub(in crate::connectors) fn composio_connected(
@@ -563,7 +563,7 @@ impl Connectors {
         &self,
         auth: &AuthService,
         config: &Configuration,
-    ) -> Result<VerifiedBinding, Error> {
+    ) -> Result<(VerifiedBinding, i64), Error> {
         let slug = toolkit(config)?;
         let mut binding = self
             .composio_binding(config)?
@@ -572,28 +572,15 @@ impl Connectors {
         let project = self
             .load_project(auth, config.organization_id, Some(config))
             .await?;
+        let mut generation = config.token_version;
         if binding.org_key_revision != project.revision {
-            let active = {
-                let _permit = self.try_io_permit()?;
-                self.composio_http(&project.api_key)
-                    .verify(slug, &binding)
-                    .await?
-            };
-            let mut tx = auth.begin().await?;
-            project.fence(&mut tx, config.organization_id).await?;
+            let active = self
+                .composio_http(&project.api_key)
+                .verify(slug, &binding)
+                .await?;
             if !active {
-                // A successful concurrent verification updates the ciphertext without changing the
-                // connector revision. Retire only the credential we actually verified.
-                let unchanged: Option<Uuid> = sqlx::query_scalar(
-                    "SELECT id FROM connectors WHERE (organization_id,id,configuration_revision) = ($1,$2,$3)
-                       AND encrypted_secret IS NOT DISTINCT FROM $4 FOR UPDATE",
-                ).bind(config.organization_id).bind(config.id).bind(config.revision)
-                    .bind(&config.encrypted_secret).fetch_optional(&mut *tx).await?;
-                if unchanged.is_none() {
-                    return Err(Error::Revision);
-                }
-                self.write_composio_binding(&mut tx, config, None).await?;
-                tx.commit().await?;
+                self.invalidate_composio(auth, config, &project, generation)
+                    .await?;
                 return Err(Error::NeedsAuth);
             }
             binding.org_key_revision = project.revision;
@@ -602,16 +589,17 @@ impl Connectors {
                 None,
                 &binding,
             )?;
-            // Re-verification changes the key generation, not the binding or its catalog.
-            let changed = sqlx::query("UPDATE connectors SET encrypted_secret = $4
-                WHERE (organization_id,id,configuration_revision) = ($1,$2,$3) AND enabled AND status <> 'needs_auth'")
-                .bind(config.organization_id).bind(config.id).bind(config.revision).bind(encrypted).execute(&mut *tx).await?;
-            if changed.rows_affected() != 1 {
-                return Err(Error::Revision);
-            }
+            let mut tx = auth.begin().await?;
+            project.fence(&mut tx, config.organization_id).await?;
+            // A title edit preserves the credential. Replacing it or re-verifying under a new key does not.
+            generation = sqlx::query_scalar("UPDATE connectors SET encrypted_secret = $4, token_version = token_version + 1
+                WHERE (organization_id,id,token_version) = ($1,$2,$3) AND enabled AND status <> 'needs_auth'
+                RETURNING token_version")
+                .bind(config.organization_id).bind(config.id).bind(generation).bind(encrypted)
+                .fetch_optional(&mut *tx).await?.ok_or(Error::Revision)?;
             tx.commit().await?;
         }
-        Ok(VerifiedBinding { project, binding })
+        Ok((VerifiedBinding { project, binding }, generation))
     }
 
     async fn invalidate_composio(
@@ -619,10 +607,12 @@ impl Connectors {
         auth: &AuthService,
         config: &Configuration,
         project: &Project,
+        generation: i64,
     ) -> Result<(), Error> {
         let mut tx = auth.begin().await?;
         project.fence(&mut tx, config.organization_id).await?;
-        self.write_composio_binding(&mut tx, config, None).await?;
+        self.write_composio_binding(&mut tx, config, None, Some(generation))
+            .await?;
         tx.commit().await?;
         Ok(())
     }
@@ -633,9 +623,9 @@ impl Connectors {
         directory: Directory,
         config: Configuration,
     ) -> Result<ConnectorSummary, Error> {
-        let target = self.prepare_composio(auth, &config).await?;
+        let permit = self.try_io_permit()?;
+        let (target, generation) = self.prepare_composio(auth, &config).await?;
         let result = {
-            let _permit = self.try_io_permit()?;
             tokio::time::timeout(
                 REFRESH_TIMEOUT,
                 self.composio_http(&target.project.api_key)
@@ -644,8 +634,9 @@ impl Connectors {
             .await
             .unwrap_or(Err(Failure::Transport))
         };
+        drop(permit);
         if result.as_ref().is_err_and(|failure| failure.unauthorized()) {
-            self.invalidate_composio(auth, &config, &target.project)
+            self.invalidate_composio(auth, &config, &target.project, generation)
                 .await?;
             return Err(Error::NeedsAuth);
         }
@@ -674,16 +665,22 @@ impl Connectors {
         if !valid_segment(tool) || !valid_version(version) {
             return Err(Error::Invalid("invalid synced Composio tool or version"));
         }
-        let target = self.prepare_composio(auth, config).await?;
-        let result = {
-            let _permit = self.try_io_permit()?;
-            self.composio_http(&target.project.api_key)
-                .execute(tool, version, &target.binding, arguments)
-                .await
-        };
+        let deadline = tokio::time::Instant::now() + EXECUTION_BUDGET;
+        let permit = self.try_io_permit()?;
+        let (target, generation) =
+            match tokio::time::timeout_at(deadline, self.prepare_composio(auth, config)).await {
+                Ok(Ok(target)) => target,
+                Err(_) | Ok(Err(Error::Provider(_))) => return Ok(Execution::NotDispatched),
+                Ok(Err(error)) => return Err(error),
+            };
+        let result = self
+            .composio_http(&target.project.api_key)
+            .execute(tool, version, &target.binding, arguments, deadline)
+            .await;
+        drop(permit);
         if matches!(result, Execution::NeedsAuth)
             && let Err(error) = self
-                .invalidate_composio(auth, config, &target.project)
+                .invalidate_composio(auth, config, &target.project, generation)
                 .await
             && !matches!(error, Error::Revision)
         {

@@ -804,6 +804,7 @@ async fn scoped_credentials_exchange_once_and_revoke_under_live_authority() {
         .await
         .unwrap()
     );
+    crate::scheduler::next_maintenance_window(&pool).await;
     assert_eq!(jobs.run_maintenance(None).await.unwrap().processed, 1);
 
     sqlx::query("UPDATE organization_members SET role='viewer' WHERE account_id=$1")

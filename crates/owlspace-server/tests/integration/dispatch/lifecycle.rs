@@ -1630,3 +1630,68 @@ async fn dm_retry_inherits_claim_after_executor_failure_and_an_unclaimed_retry()
     ));
     assert_eq!(activities(&f.app, auth, &path).await, json!([]));
 }
+
+#[tokio::test]
+async fn dispatch_due_skips_busy_workspace_without_spending_attempts() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let mut f = fixture(url.clone(), pool).await;
+    let gateway = Gateway::start().await;
+    let scope_a = f.scope;
+    let target = agent(&f, DeliveryPurpose::Work).await;
+    open_carrier(&f, target.agent_id, &gateway, true).await;
+    let (_, a) = reserved(&f, target.agent_id).await;
+    let pending = || {
+        sqlx::query_as::<_, (String, i64, Option<OffsetDateTime>)>(
+            "SELECT state,attempt_generation,retry_at FROM deliveries WHERE id=$1",
+        )
+        .bind(a)
+        .fetch_one(&f.pool)
+    };
+    let baseline = pending().await.unwrap();
+    assert_eq!((baseline.0.as_str(), baseline.1), ("pending", 0));
+    let mut tx = f.auth.begin().await.unwrap();
+    f.scope = f
+        .auth
+        .authority()
+        .create_workspace(
+            &mut tx,
+            account(&f),
+            scope_a.organization_id,
+            "Healthy delivery queue",
+            owlspace_server::authority::DefaultAccess::Write,
+        )
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let target = agent(&f, DeliveryPurpose::Work).await;
+    open_carrier(&f, target.agent_id, &gateway, true).await;
+    let (_, b) = reserved(&f, target.agent_id).await;
+    let jobs = core(url.clone(), |builder| builder).await.jobs.unwrap();
+    let replica = core(url, |builder| builder).await.jobs.unwrap();
+    let mut locked = f.pool.begin().await.unwrap();
+    sqlx::query("SELECT id FROM workspaces WHERE (organization_id,id)=($1,$2) FOR UPDATE")
+        .bind(scope_a.organization_id)
+        .bind(scope_a.workspace_id)
+        .execute(&mut *locked)
+        .await
+        .unwrap();
+    jobs.run_due_jobs(Some(1)).await.unwrap();
+    from_offer(&f, b).await;
+    let before = OffsetDateTime::now_utc();
+    let deadline = replica
+        .run_due_jobs(Some(1))
+        .await
+        .unwrap()
+        .next_wake_at
+        .unwrap();
+    assert!(
+        deadline > before && deadline <= before + time::Duration::seconds(2),
+        "{deadline}"
+    );
+    assert_eq!(pending().await.unwrap(), baseline);
+    locked.commit().await.unwrap();
+    replica.run_due_jobs(Some(1)).await.unwrap();
+    assert_eq!(from_offer(&f, a).await.attempt.attempt_generation, 1);
+}

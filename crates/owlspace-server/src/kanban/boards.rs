@@ -289,22 +289,8 @@ impl Operation<'_, '_> {
                     "retirement requires revision fences for all live Cards in the Column",
                 ));
             }
-            for id in ids {
-                let mut card = self.card(*id).await?;
-                expected[id].check(card.revision)?;
-                card.position = self.next_position(target).await?;
-                card.column_id = target.id;
-                self.save_card(&mut card, false).await?;
-                self.activity(
-                    &card,
-                    "moved",
-                    json!({"location": {
-                        "from": {"column_id": column.id, "category": column.category.name()},
-                        "to": {"column_id": target.id, "category": target.category.name()}
-                    }}),
-                )
+            self.move_retired_cards(column, target, ids, &expected)
                 .await?;
-            }
             Some(target)
         } else {
             if column.is_default_for_category || !ids.is_empty() {
@@ -326,6 +312,43 @@ impl Operation<'_, '_> {
                 .bind(column.is_default_for_category).execute(&mut **self.tx).await?;
         }
         Ok(())
+    }
+
+    async fn move_retired_cards(
+        &mut self,
+        column: Column,
+        target: Column,
+        ids: &[Uuid],
+        expected: &std::collections::BTreeMap<Uuid, Revision>,
+    ) -> Result<()> {
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let current: std::collections::BTreeMap<Uuid, i64> = sqlx::query_as::<_, (Uuid, i64)>(
+            "SELECT id,revision FROM cards WHERE (organization_id,workspace_id)=($1,$2) AND id=ANY($3)",
+        ).bind(self.scope.organization_id).bind(self.scope.workspace_id).bind(ids)
+         .fetch_all(&mut **self.tx).await?.into_iter().collect();
+        for id in ids {
+            expected[id].check(*current.get(id).ok_or(KanbanError::NotFound)?)?;
+        }
+        let first = self.reserve_positions(target, ids.len()).await?;
+        let changed: Vec<super::activity::MovedCard> = sqlx::query_as(
+            "WITH moved AS (
+                UPDATE cards c SET column_id=$4,position=$5+(source.ordinality-1),
+                    revision=c.revision+1,updated_at=statement_timestamp()
+                FROM unnest($3::uuid[]) WITH ORDINALITY AS source(id,ordinality)
+                WHERE (c.organization_id,c.workspace_id,c.id)=($1,$2,source.id)
+                RETURNING c.id,c.revision,c.parent_card_id,c.position
+             ) SELECT id,revision,parent_card_id FROM moved ORDER BY position",
+        )
+        .bind(self.scope.organization_id)
+        .bind(self.scope.workspace_id)
+        .bind(ids)
+        .bind(target.id)
+        .bind(first)
+        .fetch_all(&mut **self.tx)
+        .await?;
+        self.retired_column_activity(column, target, &changed).await
     }
 
     async fn insert_column(

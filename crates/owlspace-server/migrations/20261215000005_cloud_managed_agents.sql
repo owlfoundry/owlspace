@@ -119,7 +119,7 @@ CREATE INDEX cloud_delivery_runs_active_context
     ON cloud_delivery_runs (organization_id, workspace_id, context_binding_id)
     WHERE context_binding_id IS NOT NULL AND state NOT IN ('succeeded', 'failed', 'superseded', 'stopped');
 
-CREATE TABLE cloud_webhook_deliveries (
+CREATE TABLE cloud_webhook_receipts (
     organization_id uuid NOT NULL,
     machine_id uuid NOT NULL,
     webhook_id text NOT NULL,
@@ -128,6 +128,8 @@ CREATE TABLE cloud_webhook_deliveries (
     PRIMARY KEY (organization_id, machine_id, webhook_id),
     FOREIGN KEY (organization_id, machine_id) REFERENCES cloud_service_connections (organization_id, machine_id)
 );
+
+CREATE INDEX cloud_webhook_receipts_received_at_idx ON cloud_webhook_receipts (received_at);
 
 CREATE TABLE cloud_skill_mappings (
     organization_id uuid NOT NULL,

@@ -446,7 +446,7 @@ impl<'a> Channels<'a> {
         let quota = if existing.is_none() {
             self.auth
                 .authority()
-                .check_write_access(&mut tx, scope.organization_id)
+                .ensure_org_active(&mut tx, scope.organization_id)
                 .await
         } else {
             Ok(())
@@ -537,11 +537,18 @@ impl<'a> Channels<'a> {
         self.extend_target_accounts(&mut tx, scope, &agents, &mut accounts)
             .await?;
         lock_accounts(&mut tx, &accounts).await?;
-        let quota = self
-            .auth
-            .authority()
-            .check_write_access(&mut tx, scope.organization_id)
-            .await;
+        let quota = if send.is_some()
+            || management::find_dm(&mut tx, scope, account, agent_id)
+                .await?
+                .is_none()
+        {
+            self.auth
+                .authority()
+                .ensure_org_active(&mut tx, scope.organization_id)
+                .await
+        } else {
+            Ok(())
+        };
         lock_workspace(&mut tx, scope).await?;
         let actor = self.resolve(&mut tx, scope, caller, action).await?;
         if actor.kind == "viewer" {

@@ -9,7 +9,10 @@ use uuid::Uuid;
 
 use crate::{
     authority::{HumanCaller, WorkspaceAction, WorkspaceScope},
-    jobs::GatewayClient,
+    jobs::{
+        GatewayClient,
+        scan::{Queue, Scan, Sweep},
+    },
     kanban::{self, links::CardReference},
 };
 
@@ -332,7 +335,7 @@ pub(super) async fn publish(
     pool: &PgPool,
     gateway: Option<&GatewayClient>,
     max: u32,
-) -> Result<u64> {
+) -> Result<Sweep> {
     #[derive(sqlx::FromRow)]
     struct DirtyStatus {
         organization_id: Uuid,
@@ -342,12 +345,16 @@ pub(super) async fn publish(
         status_dirty_generation: i64,
         refresh: bool,
     }
-    let rows: Vec<DirtyStatus> = sqlx::query_as("SELECT organization_id,workspace_id,id,channel_id,status_dirty_generation,
-        COALESCE(purpose='work' AND reason='project_route_changed' AND state='superseded',false) AS refresh FROM deliveries
-        WHERE status_dirty_generation>status_notified_generation ORDER BY status_dirty_at,organization_id,workspace_id,id LIMIT $1")
-        .bind(i64::from(max)).fetch_all(pool).await?;
+    let mut scan = Scan::open(pool, Queue::Status).await?;
+    let rows = scan.page::<DirtyStatus>(pool,
+        ",channel_id,status_dirty_generation,
+        COALESCE(purpose='work' AND reason='project_route_changed' AND state='superseded',false) AS refresh",
+        max,
+    ).await?;
     let mut scopes = std::collections::BTreeMap::<_, Vec<_>>::new();
-    for row in rows {
+    let mut sweep = Sweep::default();
+    for (position, row) in rows {
+        scan.advance(position);
         let (org, ws, id) = (row.organization_id, row.workspace_id, row.id);
         if row.refresh {
             let key = store::Key {
@@ -357,11 +364,17 @@ pub(super) async fn publish(
                 },
                 id,
             };
-            if let Some((mut tx, d)) = store::lock(&dispatch.auth, key, true).await? {
-                dispatch.refresh_route(&mut tx, key, &d).await?;
-                tx.commit().await?;
-            } else {
-                continue;
+            let _lane = dispatch.auth.admit_workspace_worker(key.scope).await;
+            match store::lock_attempt(&dispatch.auth, key, true, store::Policy::Read).await? {
+                store::LockAttempt::Admitted((mut tx, d, _)) => {
+                    dispatch.refresh_route(&mut tx, key, &d).await?;
+                    tx.commit().await?;
+                }
+                store::LockAttempt::Busy => {
+                    sweep.busy = true;
+                    continue;
+                }
+                store::LockAttempt::Stale => continue,
             }
         }
         scopes
@@ -369,7 +382,6 @@ pub(super) async fn publish(
             .or_default()
             .push((id, row.status_dirty_generation));
     }
-    let mut processed = 0;
     for ((org, ws, channel), rows) in scopes {
         if let Some(gateway) = gateway {
             let scope = WorkspaceScope {
@@ -378,7 +390,7 @@ pub(super) async fn publish(
             };
             let carriers = dispatch
                 .auth
-                .authorized_browser_carriers(scope, channel)
+                .authorized_browser_carriers(scope, channel, &[])
                 .await?;
             let routes = carriers
                 .into_iter()
@@ -398,10 +410,16 @@ pub(super) async fn publish(
         // Publish before the CAS. A crash can repeat a generic hint, but cannot
         // lose one or clear a generation that arrived during Gateway I/O.
         for (id, generation) in rows {
-            processed+=sqlx::query("UPDATE deliveries SET status_notified_generation=$4 WHERE (organization_id,workspace_id,id)=($1,$2,$3)
-                AND status_dirty_generation=$4 AND status_notified_generation<$4")
+            let changed = sqlx::query("WITH locked AS (
+                SELECT id FROM deliveries WHERE (organization_id,workspace_id,id)=($1,$2,$3)
+                  AND status_dirty_generation=$4 AND status_notified_generation<$4 FOR UPDATE SKIP LOCKED
+            ) UPDATE deliveries SET status_notified_generation=$4
+               WHERE (organization_id,workspace_id,id)=($1,$2,$3) AND id IN (SELECT id FROM locked)")
                 .bind(org).bind(ws).bind(id).bind(generation).execute(pool).await?.rows_affected();
+            sweep.processed += changed;
+            sweep.busy |= changed == 0;
         }
     }
-    Ok(processed)
+    scan.save(pool, sweep.busy).await?;
+    Ok(sweep)
 }

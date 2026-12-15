@@ -8,11 +8,11 @@ use std::{future::Future, pin::Pin, sync::Arc};
 pub use authorize::{AuthorizedHuman, Authorizer, DispatchAction, OrgAction, WorkspaceAction};
 pub(crate) use authorize::{
     DispatchTarget, WorkspaceAdmission, dispatch_target_owner, group_machine_grant,
-    group_machine_grants, workspace_authority_sql,
+    group_machine_grants, human_reader_sql, workspace_authority_sql,
 };
 pub(crate) use fleet::{
-    attach_binding, bump_machine_bindings, bump_workspace_bindings, detach_binding,
-    mark_agents_removed, revoke_agents,
+    attach_binding, attach_bindings, bump_machine_bindings, bump_workspace_bindings,
+    detach_binding, mark_agents_removed, revoke_agents,
 };
 pub use invites::{InviteBounds, InviteMint, InviteRedemption, MintedInvite};
 pub use membership::{GroupChange, WorkspaceLifecycle, WorkspaceLifecycleEffects};
@@ -491,7 +491,7 @@ impl Authority {
     ) -> Result<WorkspaceScope> {
         let workspace_name = name(workspace_name)?;
         lock_accounts(tx, &[caller.account_id]).await?;
-        self.lock_org(tx, org).await?;
+        self.lock_org_exclusive(tx, org).await?;
         let actor = self
             .authorizer()
             .organization(tx, caller, org, OrgAction::ManageWorkspaces)
@@ -521,15 +521,56 @@ impl Authority {
         Authorizer::new(self.tenancy)
     }
 
-    pub(crate) async fn lock_org(&self, db: &mut PgConnection, org: Uuid) -> Result<()> {
-        sqlx::query_scalar::<_, Uuid>(
+    /// Fence organization-wide mutations and quota counters. Never upgrade a shared fence.
+    pub(crate) async fn lock_org_exclusive(&self, db: &mut PgConnection, org: Uuid) -> Result<()> {
+        self.organization_fence(
+            db,
+            org,
             "SELECT id FROM organizations WHERE id = $1 AND (kind = 'fixed') = $2 FOR UPDATE",
         )
-        .bind(org)
-        .bind(self.tenancy == TenancyMode::SingleOrganization)
-        .fetch_optional(db)
-        .await?
-        .ok_or(AuthorityError::Denied)?;
+        .await
+    }
+
+    /// Share the suspension fence across different Workspace and Personal writers.
+    pub(crate) async fn ensure_org_active(&self, db: &mut PgConnection, org: Uuid) -> Result<()> {
+        self.lock_org_shared(db, org).await?;
+        self.check_write_access(db, org).await
+    }
+
+    pub(crate) async fn lock_org_shared(&self, db: &mut PgConnection, org: Uuid) -> Result<()> {
+        self.organization_fence(
+            db,
+            org,
+            "SELECT id FROM organizations WHERE id = $1 AND (kind = 'fixed') = $2 FOR SHARE",
+        )
+        .await
+    }
+
+    /// A busy result aborts the transaction; the caller rolls it back before continuing.
+    pub(crate) async fn try_lock_org_shared(
+        &self,
+        db: &mut PgConnection,
+        org: Uuid,
+    ) -> Result<bool> {
+        match self.organization_fence(db, org, "SELECT id FROM organizations WHERE id = $1 AND (kind = 'fixed') = $2 FOR SHARE NOWAIT").await {
+            Ok(()) => Ok(true),
+            Err(AuthorityError::Database(error)) if lock_busy(&error) => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
+    async fn organization_fence(
+        &self,
+        db: &mut PgConnection,
+        org: Uuid,
+        sql: &'static str,
+    ) -> Result<()> {
+        sqlx::query_scalar::<_, Uuid>(sql)
+            .bind(org)
+            .bind(self.tenancy == TenancyMode::SingleOrganization)
+            .fetch_optional(db)
+            .await?
+            .ok_or(AuthorityError::Denied)?;
         Ok(())
     }
 
@@ -540,7 +581,7 @@ impl Authority {
         account: Uuid,
     ) -> Result<()> {
         lock_accounts(tx, &[account]).await?;
-        self.lock_org(tx, org).await?;
+        self.lock_org_exclusive(tx, org).await?;
         let limits = self.write_limits(tx, org).await?;
         check_seat(tx, org, &limits).await?;
         put_org_member(tx, org, account, OrgRole::Member).await
@@ -652,24 +693,143 @@ pub(crate) async fn active_account(db: &mut PgConnection, account: Uuid) -> Resu
     Ok(())
 }
 
+pub(crate) fn lock_busy(error: &sqlx::Error) -> bool {
+    error
+        .as_database_error()
+        .and_then(sqlx::error::DatabaseError::code)
+        .as_deref()
+        == Some("55P03")
+}
+
 pub(crate) async fn lock_accounts(db: &mut PgConnection, accounts: &[Uuid]) -> sqlx::Result<()> {
-    // Serialize authority changes without blocking FK checks against the immutable account ID.
+    // Serialize authority changes without blocking FK checks against immutable account IDs.
     sqlx::query("SELECT id FROM accounts WHERE id = ANY($1) ORDER BY id FOR NO KEY UPDATE")
         .bind(accounts)
-        .fetch_all(db)
+        .execute(db)
         .await?;
     Ok(())
 }
 
-pub(crate) async fn lock_workspace(db: &mut PgConnection, scope: WorkspaceScope) -> Result<()> {
-    sqlx::query_scalar::<_, Uuid>(
-        "SELECT id FROM workspaces WHERE organization_id = $1 AND id = $2 FOR UPDATE",
+/// A busy result aborts the transaction; the caller rolls it back before continuing.
+pub(crate) async fn try_lock_accounts(
+    db: &mut PgConnection,
+    accounts: &[Uuid],
+) -> sqlx::Result<bool> {
+    match sqlx::query(
+        "SELECT id FROM accounts WHERE id = ANY($1) ORDER BY id FOR NO KEY UPDATE NOWAIT",
     )
-    .bind(scope.organization_id)
-    .bind(scope.workspace_id)
+    .bind(accounts)
+    .execute(db)
+    .await
+    {
+        Ok(_) => Ok(true),
+        Err(error) if lock_busy(&error) => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+pub(crate) async fn lock_personal_member(
+    db: &mut PgConnection,
+    org: Uuid,
+    account: Uuid,
+) -> Result<()> {
+    sqlx::query_scalar::<_, Uuid>(
+        "SELECT account_id FROM organization_members WHERE (organization_id, account_id) = ($1, $2) AND active FOR NO KEY UPDATE",
+    )
+    .bind(org)
+    .bind(account)
     .fetch_optional(db)
     .await?
     .ok_or(AuthorityError::Denied)?;
+    Ok(())
+}
+
+/// System maintenance follows all persisted scopes and has no caller tenancy to validate.
+pub(crate) async fn try_lock_maintenance_org(
+    db: &mut PgConnection,
+    org: Uuid,
+) -> sqlx::Result<bool> {
+    match sqlx::query_scalar::<_, Uuid>("SELECT id FROM organizations WHERE id=$1 FOR SHARE NOWAIT")
+        .bind(org)
+        .fetch_optional(db)
+        .await
+    {
+        Ok(row) => Ok(row.is_some()),
+        Err(error) if lock_busy(&error) => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+pub(crate) async fn lock_workspace(db: &mut PgConnection, scope: WorkspaceScope) -> Result<()> {
+    workspace_fence(
+        db,
+        scope,
+        "SELECT id FROM workspaces WHERE (organization_id, id) = ($1, $2) FOR UPDATE",
+    )
+    .await
+}
+
+pub(crate) async fn lock_workspace_set(
+    db: &mut PgConnection,
+    org: Uuid,
+    ids: &[Uuid],
+) -> Result<()> {
+    let locked: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM workspaces
+        WHERE organization_id=$1 AND id=ANY($2) ORDER BY id FOR UPDATE",
+    )
+    .bind(org)
+    .bind(ids)
+    .fetch_all(db)
+    .await?;
+    if locked.len() != ids.len() {
+        return Err(AuthorityError::Denied);
+    }
+    Ok(())
+}
+
+/// Stabilize Workspace admission for Personal Context without serializing its writers.
+pub(crate) async fn share_workspace_admission(
+    db: &mut PgConnection,
+    scope: WorkspaceScope,
+) -> Result<()> {
+    workspace_fence(
+        db,
+        scope,
+        "SELECT id FROM workspaces WHERE (organization_id, id) = ($1, $2) FOR SHARE",
+    )
+    .await
+}
+
+/// Do not wait on a busy Workspace. Roll the transaction back on a busy result.
+pub(crate) async fn try_lock_workspace(
+    db: &mut PgConnection,
+    scope: WorkspaceScope,
+) -> Result<bool> {
+    match workspace_fence(
+        db,
+        scope,
+        "SELECT id FROM workspaces WHERE (organization_id, id) = ($1, $2) FOR UPDATE NOWAIT",
+    )
+    .await
+    {
+        Ok(()) => Ok(true),
+        Err(AuthorityError::Database(error)) if lock_busy(&error) => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+async fn workspace_fence(
+    db: &mut PgConnection,
+    scope: WorkspaceScope,
+    sql: &'static str,
+) -> Result<()> {
+    sqlx::query_scalar::<_, Uuid>(sql)
+        .bind(scope.organization_id)
+        .bind(scope.workspace_id)
+        .fetch_optional(db)
+        .await?
+        .ok_or(AuthorityError::Denied)?;
     Ok(())
 }
 

@@ -138,9 +138,16 @@ impl WakeCoordinator {
             let now = OffsetDateTime::now_utc();
             let deadline = {
                 let mut pending = self.0.deadline.lock().expect("wake deadline lock");
-                if pending.is_some_and(|deadline| deadline <= now) {
+                if let Some(deadline) = *pending
+                    && deadline <= now
+                {
                     // Consume only the alarm that starts this tick, before entering the runner.
                     *pending = None;
+                    drop(pending);
+                    tracing::debug!(
+                        scheduler_wake_lag_seconds = (now - deadline).as_seconds_f64(),
+                        "Core due alarm consumed"
+                    );
                     return true;
                 }
                 *pending
@@ -236,19 +243,21 @@ impl Scheduler {
                 _ = shutdown.changed() => return,
                 () = sleep(interval) => {},
             }
-            match self.runner.run_maintenance(None).await {
+            match self
+                .runner
+                .maintenance_slice(super::MAX_BATCH_SIZE, interval)
+                .await
+            {
                 Ok(run) => {
                     if let Some(deadline) = run.next_wake_at {
                         self.wake.arm_earlier(deadline);
                     }
                 }
                 Err(error) => {
-                    if let super::JobError::FileMaintenance {
-                        next_wake_at: Some(deadline),
-                        ..
-                    } = &error
-                    {
-                        self.wake.arm_earlier(*deadline);
+                    self.wake
+                        .arm_earlier(OffsetDateTime::now_utc() + RETRY_DELAY);
+                    if let Some(deadline) = error.maintenance_wake() {
+                        self.wake.arm_earlier(deadline);
                     }
                     tracing::warn!(%error, "Core maintenance pass failed");
                 }

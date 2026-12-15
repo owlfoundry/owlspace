@@ -97,6 +97,83 @@ pub(super) async fn locked(
         .bind(scope.organization_id).bind(scope.workspace_id).bind(id).fetch_optional(db).await?.ok_or(FileError::NotFound)
 }
 
+/// Lock the complete set in canonical order before any claim or quota mutation.
+pub(super) async fn lock_batch(
+    db: &mut PgConnection,
+    scope: WorkspaceScope,
+    ids: &[Uuid],
+) -> Result<Vec<UploadRow>> {
+    let rows: Vec<UploadRow> = sqlx::query_as("SELECT * FROM upload_intents
+         WHERE (organization_id,workspace_id)=($1,$2) AND intent_id=ANY($3) ORDER BY intent_id FOR UPDATE")
+        .bind(scope.organization_id).bind(scope.workspace_id).bind(ids).fetch_all(db).await?;
+    if rows.len() != ids.len() {
+        return Err(FileError::NotFound);
+    }
+    Ok(rows)
+}
+
+pub(super) async fn claim_chat_batch(
+    db: &mut PgConnection,
+    scope: WorkspaceScope,
+    ids: &[Uuid],
+) -> Result<Vec<UploadRow>> {
+    let mut rows: Vec<UploadRow> = sqlx::query_as("UPDATE upload_intents
+        SET status='publishing',candidate_key=gen_random_uuid()::text,claim_generation=claim_generation+1
+        WHERE (organization_id,workspace_id)=($1,$2) AND intent_id=ANY($3)
+          AND status='pending' AND expires_at>clock_timestamp() RETURNING *")
+        .bind(scope.organization_id).bind(scope.workspace_id).bind(ids).fetch_all(db).await?;
+    if rows.len() != ids.len() {
+        return Err(FileError::IntentUnavailable);
+    }
+    rows.sort_unstable_by_key(|row| row.intent_id);
+    Ok(rows)
+}
+
+pub(super) async fn confirm_chat_batch(
+    db: &mut PgConnection,
+    scope: WorkspaceScope,
+    rows: &[UploadRow],
+) -> Result<()> {
+    let keys: Vec<_> = rows
+        .iter()
+        .filter_map(|row| row.candidate_key.as_deref())
+        .collect();
+    let marked: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM blob_gc_jobs
+        WHERE (organization_id,workspace_id)=($1,$2) AND storage_key=ANY($3))",
+    )
+    .bind(scope.organization_id)
+    .bind(scope.workspace_id)
+    .bind(keys)
+    .fetch_one(db)
+    .await?;
+    if marked {
+        return Err(FileError::IntentUnavailable);
+    }
+    Ok(())
+}
+
+pub(super) async fn complete_chat_batch(
+    db: &mut PgConnection,
+    scope: WorkspaceScope,
+    ids: &[Uuid],
+) -> Result<()> {
+    let (completed, bytes): (i64, i64) = sqlx::query_as("WITH completed AS MATERIALIZED (
+            UPDATE upload_intents SET status='completed',admitted_at=clock_timestamp(),result_version_id=NULL
+            WHERE (organization_id,workspace_id)=($1,$2) AND intent_id=ANY($3)
+                AND status='publishing' AND expires_at>clock_timestamp()
+            RETURNING stage_key,expires_at,declared_size_bytes
+        ), queued AS (
+            INSERT INTO blob_gc_jobs (storage_key,organization_id,workspace_id,not_before)
+            SELECT stage_key,$1,$2,expires_at FROM completed ORDER BY stage_key ON CONFLICT (storage_key) DO NOTHING
+        ) SELECT count(*),COALESCE(sum(declared_size_bytes),0)::bigint FROM completed")
+        .bind(scope.organization_id).bind(scope.workspace_id).bind(ids).fetch_one(&mut *db).await?;
+    if completed.cast_unsigned() != ids.len() as u64 {
+        return Err(FileError::IntentUnavailable);
+    }
+    adjust(db, scope, Pool::ChatFiles, bytes, -bytes).await
+}
+
 pub(super) async fn by_operation(
     db: &mut PgConnection,
     scope: WorkspaceScope,

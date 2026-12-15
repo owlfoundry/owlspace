@@ -560,6 +560,7 @@ async fn trigger_claim_redacts_deleted_comment_and_pins_contiguous_replay_until_
     .execute(&f.pool)
     .await
     .unwrap();
+    crate::scheduler::next_maintenance_window(&f.pool).await;
     jobs.run_maintenance(None).await.unwrap();
     let watermark: i64 = sqlx::query_scalar(
         "SELECT pruned_before_seq FROM workspace_event_heads WHERE workspace_id=$1",
@@ -576,6 +577,7 @@ async fn trigger_claim_redacts_deleted_comment_and_pins_contiguous_replay_until_
         .execute(&f.pool)
         .await
         .unwrap();
+    crate::scheduler::next_maintenance_window(&f.pool).await;
     jobs.run_maintenance(None).await.unwrap();
     assert!(!sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM trigger_runs WHERE id=$1) OR EXISTS(SELECT 1 FROM deliveries WHERE id=$2)")
         .bind(run).bind(offer.delivery_id).fetch_one(&f.pool).await.unwrap());
@@ -1011,7 +1013,8 @@ async fn archived_held_run_settles_without_invisible_notices_and_is_prunable() {
     .unwrap();
     assert_eq!(remaining, (true, false));
     lock.rollback().await.unwrap();
-    jobs.run_maintenance(None).await.unwrap();
+    crate::scheduler::ready_maintenance_retry(&f.pool).await;
+    jobs.run_due_jobs(None).await.unwrap();
     assert!(
         !sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM schedule_runs WHERE id=$1)")
             .bind(run)

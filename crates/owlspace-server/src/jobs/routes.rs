@@ -121,10 +121,10 @@ fn job_response(result: Result<DueJobRun, JobError>) -> Response {
         Err(JobError::InvalidBatchSize) => {
             (StatusCode::BAD_REQUEST, "max_batch_size must be positive").into_response()
         }
-        Err(error @ JobError::FileMaintenance { next_wake_at, .. }) => {
-            tracing::warn!(%error, "Core maintenance partially failed");
+        Err(error) if error.maintenance_wake().is_some() => {
+            tracing::warn!(%error, "Core job operation failed with a pending maintenance wake");
             let mut response = (StatusCode::SERVICE_UNAVAILABLE, error.to_string()).into_response();
-            if let Some(deadline) = next_wake_at {
+            if let Some(deadline) = error.maintenance_wake() {
                 record_next_wake_at(&mut response, deadline);
             }
             response

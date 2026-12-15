@@ -5,7 +5,7 @@ use std::{collections::BTreeMap, time::Duration};
 use clap::ValueEnum;
 use serde::Deserialize;
 use sqlx::{
-    ConnectOptions, PgConnection, PgPool, Row,
+    ConnectOptions, PgConnection, PgPool, Row, SqlSafeStr as _,
     migrate::{MigrateError, Migrator},
     postgres::{PgConnectOptions, PgPoolOptions},
 };
@@ -106,13 +106,35 @@ pub(crate) fn runtime_database_options(
     database_options(source, RUNTIME_URL)
 }
 
-pub(crate) async fn runtime_pool(options: PgConnectOptions) -> Result<PgPool, MigrationError> {
+pub(crate) async fn runtime_pool(
+    options: PgConnectOptions,
+    max_connections: u32,
+) -> Result<PgPool, MigrationError> {
+    if !(1..=32).contains(&max_connections) {
+        return Err(ConfigError::DatabasePoolSize.into());
+    }
     PgPoolOptions::new()
-        .max_connections(5)
+        .max_connections(max_connections)
+        .acquire_slow_threshold(std::time::Duration::from_millis(250))
         .acquire_timeout(DATABASE_TIMEOUT)
         .connect_with(options)
         .await
         .map_err(|_| MigrationError::Connection(RUNTIME_URL))
+}
+
+/// Measure admission separately from SQL execution on Core request transactions.
+pub(crate) async fn begin_measured(
+    pool: &PgPool,
+    isolation: &'static str,
+) -> sqlx::Result<sqlx::Transaction<'static, sqlx::Postgres>> {
+    let start = std::time::Instant::now();
+    let connection = pool.acquire().await;
+    tracing::trace!(
+        db_pool_acquire_seconds = start.elapsed().as_secs_f64(),
+        acquired = connection.is_ok(),
+        "Core database pool acquisition"
+    );
+    sqlx::Transaction::begin(connection?, Some(isolation.into_sql_str())).await
 }
 
 /// Apply embedded Core migrations under the exported lock on one direct PostgreSQL connection.

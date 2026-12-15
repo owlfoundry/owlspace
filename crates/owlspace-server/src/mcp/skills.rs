@@ -12,7 +12,7 @@ use uuid::Uuid;
 use super::{Server, context::claimed_error, read};
 use crate::{
     auth::{McpCaller, McpPrincipal},
-    authority::{WorkspaceAction, WorkspaceScope},
+    authority::WorkspaceScope,
     dispatch::context,
     skills::{Error, Skills, wire_file},
 };
@@ -121,15 +121,9 @@ impl Server {
                 organization_id: caller.organization_id,
                 workspace_id,
             };
-            let claim = context::claimed(
-                &self.auth,
-                scope,
-                caller.token.expose(),
-                id,
-                WorkspaceAction::Read,
-            )
-            .await
-            .map_err(claimed_error)?;
+            let claim = context::claimed(&self.auth, scope, caller.token.expose(), id, None)
+                .await
+                .map_err(claimed_error)?;
             let generation = claim.generation();
             return Ok(SkillReader {
                 tx: claim.tx,

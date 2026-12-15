@@ -521,7 +521,7 @@ impl SpaceFiles {
                 Access::Read => (Ok(()), Ok(FileLimits::default())),
                 Access::Write | Access::Reclaim => {
                     self.authority
-                        .lock_org(&mut tx, scope.organization_id)
+                        .lock_org_exclusive(&mut tx, scope.organization_id)
                         .await?;
                     if matches!(access, Access::Write) {
                         let admission = self

@@ -703,6 +703,7 @@ async fn refresh_concurrency_wrong_client_revocation_and_retention() {
     assert!(admits(&f, access, BearerSurface::Mcp, WorkspaceAction::Read).await);
     sqlx::query("UPDATE oauth_tokens SET expires_at = clock_timestamp() - interval '1 day' WHERE spent_at IS NOT NULL").execute(&f.pool).await.unwrap();
     sqlx::query("UPDATE oauth_clients SET created_at = clock_timestamp() - interval '31 days' WHERE client_id IN ($1,$2)").bind(&stale).bind(&client).execute(&f.pool).await.unwrap();
+    crate::scheduler::next_maintenance_window(&f.pool).await;
     f.jobs.run_maintenance(None).await.unwrap();
     let clients: Vec<String> =
         sqlx::query_scalar("SELECT client_id FROM oauth_clients ORDER BY client_id")
@@ -722,6 +723,7 @@ async fn refresh_concurrency_wrong_client_revocation_and_retention() {
         "invalid_grant"
     );
     assert!(!admits(&f, access, BearerSurface::Mcp, WorkspaceAction::Read).await);
+    crate::scheduler::next_maintenance_window(&f.pool).await;
     f.jobs.run_maintenance(None).await.unwrap();
     let remaining_refresh: i64 =
         sqlx::query_scalar("SELECT count(*) FROM oauth_tokens WHERE kind = 'refresh'")

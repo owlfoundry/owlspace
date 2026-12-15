@@ -192,7 +192,11 @@ async function sweepDeadline(
       fetchImpl: (input) => coreFetch(env, new Request(input), true),
     });
     const result = await client[operation]();
-    if (!result.response.ok || !result.data) return Date.now() + FALLBACK_MS;
+    if (!result.response.ok || !result.data) {
+      const fallback = Date.now() + FALLBACK_MS;
+      const hint = deadline(result.response.headers.get(NEXT_WAKE));
+      return hint === null ? fallback : Math.min(hint, fallback);
+    }
     const next = result.data.next_wake_at;
     if (next === null) return null;
     return deadline(next) ?? Date.now() + FALLBACK_MS;

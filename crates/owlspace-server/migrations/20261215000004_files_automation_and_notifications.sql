@@ -32,7 +32,9 @@ CREATE TABLE workspace_events (
     FOREIGN KEY (organization_id, workspace_id) REFERENCES workspaces (organization_id, id) ON DELETE CASCADE,
     UNIQUE (organization_id, workspace_id, event_id)
 );
-CREATE INDEX workspace_events_expiry_idx ON workspace_events (organization_id, workspace_id, seq);
+CREATE INDEX workspace_events_automation_resource_idx
+    ON workspace_events (organization_id, workspace_id, resource_kind, resource_id)
+    WHERE resource_kind IN ('schedule_run', 'trigger_run');
 
 CREATE TABLE workspace_usage (
     organization_id uuid NOT NULL,
@@ -129,6 +131,12 @@ CREATE TABLE upload_intents (
 CREATE INDEX upload_intents_expiry ON upload_intents (expires_at, intent_id)
     WHERE status IN ('pending', 'publishing');
 CREATE INDEX upload_intents_workspace ON upload_intents (organization_id, workspace_id, pool, created_at);
+CREATE INDEX upload_intents_chat_account_window_idx
+    ON upload_intents (organization_id, actor_account_id, created_at DESC)
+    WHERE pool = 'chat_files' AND actor_account_id IS NOT NULL;
+CREATE INDEX upload_intents_chat_principal_window_idx
+    ON upload_intents (organization_id, actor_principal_id, created_at DESC)
+    WHERE pool = 'chat_files' AND actor_principal_id IS NOT NULL;
 CREATE UNIQUE INDEX upload_intents_operation ON upload_intents
     (organization_id, workspace_id, pool, actor_account_id, actor_principal_id, operation_id) NULLS NOT DISTINCT;
 
@@ -167,6 +175,8 @@ CREATE TABLE attachments (
 );
 CREATE INDEX attachments_comment_idx ON attachments (organization_id, workspace_id, comment_id);
 CREATE INDEX attachments_message_idx ON attachments (organization_id, workspace_id, message_id) WHERE message_id IS NOT NULL;
+CREATE INDEX attachments_workspace_history_idx
+    ON attachments (organization_id, workspace_id, created_at DESC, id DESC);
 CREATE INDEX attachments_org_fifo_idx ON attachments (organization_id, created_at, id, workspace_id) WHERE deleted_at IS NULL;
 
 CREATE TABLE schedules (
@@ -395,6 +405,14 @@ CREATE TABLE deliveries (
     receipted_at timestamptz,
     claim_generation uuid,
     lease_until timestamptz,
+    dispatch_due_at timestamptz GENERATED ALWAYS AS (
+        CASE state
+            WHEN 'pending' THEN retry_at
+            WHEN 'offered' THEN LEAST(claim_by, COALESCE(attempt_lease_until, retry_at))
+            WHEN 'receipted' THEN claim_by
+            WHEN 'claimed' THEN lease_until
+        END
+    ) STORED,
     work_claim_id uuid,
     claimed_from_seq bigint,
     claimed_to_seq bigint,
@@ -486,9 +504,11 @@ CREATE INDEX deliveries_channel_live_idx ON deliveries (organization_id, workspa
     WHERE channel_id IS NOT NULL AND state IN ('pending', 'offered', 'receipted', 'claimed', 'parked');
 CREATE INDEX deliveries_reservations_idx ON deliveries (organization_id, workspace_id, reserved_at);
 CREATE INDEX deliveries_agent_reservations_idx ON deliveries (organization_id, workspace_id, target_agent_id, reserved_at);
-CREATE INDEX deliveries_pending_due_idx ON deliveries (retry_at, organization_id, workspace_id, id) WHERE state = 'pending';
-CREATE INDEX deliveries_claim_by_idx ON deliveries (claim_by, organization_id, workspace_id, id) WHERE state IN ('offered', 'receipted');
-CREATE INDEX deliveries_lease_due_idx ON deliveries (lease_until, organization_id, workspace_id, id) WHERE state = 'claimed';
+CREATE INDEX deliveries_dispatch_due_idx
+    ON deliveries (dispatch_due_at, organization_id, workspace_id, id) WHERE dispatch_due_at IS NOT NULL;
+CREATE INDEX deliveries_parked_blocker_idx
+    ON deliveries (organization_id, workspace_id, parked_blocker_delivery_id)
+    WHERE parked_blocker_delivery_id IS NOT NULL;
 CREATE INDEX deliveries_dirty_status_idx ON deliveries (status_dirty_at, organization_id, workspace_id, id)
     WHERE status_dirty_generation > status_notified_generation;
 CREATE UNIQUE INDEX deliveries_retry_parent_idx ON deliveries (organization_id, workspace_id, retry_of_delivery_id)
@@ -553,6 +573,14 @@ CREATE TABLE notifications (
 CREATE INDEX notifications_recipient_anchor_idx
     ON notifications (organization_id, workspace_id, recipient_account_id, anchor_kind, anchor_id, created_at DESC, id DESC);
 CREATE INDEX notifications_active_idx ON notifications (organization_id, workspace_id, recipient_account_id, archived_at, read_at);
+CREATE INDEX notifications_open_anchor_idx
+    ON notifications (organization_id, workspace_id, anchor_kind, anchor_id) WHERE archived_at IS NULL;
+CREATE INDEX notifications_open_source_idx
+    ON notifications (organization_id, workspace_id, source_kind, source_id)
+    WHERE archived_at IS NULL AND source_id IS NOT NULL;
+CREATE INDEX notifications_archive_gc_idx
+    ON notifications (archived_at, id)
+    WHERE archived_at IS NOT NULL AND (gate_id IS NULL OR resolved_at IS NOT NULL);
 CREATE UNIQUE INDEX notifications_automatic_dedup_idx
     ON notifications (organization_id, workspace_id, source_kind, source_id, recipient_account_id)
     WHERE gate_id IS NULL;
@@ -669,6 +697,11 @@ CREATE INDEX notification_deliveries_finished_idx
 CREATE INDEX notification_deliveries_webhook_history_idx
     ON notification_deliveries (webhook_id, created_at DESC, id DESC) WHERE kind = 'webhook';
 
+CREATE INDEX notification_deliveries_live_event_idx
+    ON notification_deliveries (organization_id, workspace_id, live_event_id) WHERE live_event_id IS NOT NULL;
+CREATE INDEX notification_deliveries_subscription_idx
+    ON notification_deliveries (account_id, subscription_id) WHERE subscription_id IS NOT NULL;
+
 -- Complete foreign-key cycles after creating both tables.
 ALTER TABLE space_paths ADD CONSTRAINT space_paths_current_version_fk
     FOREIGN KEY (organization_id, workspace_id, path_id, current_version_id)
@@ -677,8 +710,50 @@ ALTER TABLE space_paths ADD CONSTRAINT space_paths_current_version_fk
 CREATE TABLE file_maintenance_cursor (
     singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
     organization_id uuid NOT NULL,
-    workspace_id uuid NOT NULL
+    workspace_id uuid NOT NULL,
+    needs_revisit boolean NOT NULL DEFAULT false,
+    needs_retry boolean NOT NULL DEFAULT false
 );
 
 INSERT INTO file_maintenance_cursor (organization_id, workspace_id)
     VALUES ('00000000-0000-0000-0000-000000000000', '00000000-0000-0000-0000-000000000000');
+
+CREATE TABLE maintenance_pass (
+    singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
+    cutoff_at timestamptz,
+    next_kind smallint NOT NULL DEFAULT 0,
+    remaining_kinds integer NOT NULL DEFAULT 0,
+    next_extension integer NOT NULL DEFAULT 0 CHECK (next_extension >= 0),
+    ready_at timestamptz NOT NULL DEFAULT statement_timestamp(),
+    next_start_at timestamptz NOT NULL DEFAULT statement_timestamp(),
+    window_seconds double precision NOT NULL DEFAULT 21600 CHECK (window_seconds > 0),
+    lease_token uuid,
+    lease_until timestamptz,
+    replay_organization_id uuid,
+    replay_workspace_id uuid,
+    archive_completed_at timestamptz,
+    archive_organization_id uuid,
+    archive_workspace_id uuid,
+    archive_card_id uuid,
+    archive_revisit boolean NOT NULL DEFAULT false,
+    automation_cursor jsonb NOT NULL DEFAULT '{"after":null,"revisit":false}',
+    CHECK ((lease_token IS NULL) = (lease_until IS NULL)),
+    CHECK ((replay_organization_id IS NULL) = (replay_workspace_id IS NULL))
+);
+
+INSERT INTO maintenance_pass DEFAULT VALUES;
+
+-- A non-authoritative fairness hint. A deleted or rescheduled cursor item remains a valid key.
+CREATE TABLE due_scan_cursors (
+    queue text PRIMARY KEY CHECK (queue IN ('dispatch', 'status', 'schedule', 'trigger')),
+    generation bigint NOT NULL DEFAULT 0,
+    due_at timestamptz,
+    organization_id uuid,
+    workspace_id uuid,
+    id uuid,
+    pass_cutoff timestamptz,
+    CHECK (num_nonnulls(due_at, organization_id, workspace_id, id, pass_cutoff) IN (0, 5)),
+    CHECK (due_at <= pass_cutoff)
+);
+
+INSERT INTO due_scan_cursors (queue) VALUES ('dispatch'), ('status'), ('schedule'), ('trigger');

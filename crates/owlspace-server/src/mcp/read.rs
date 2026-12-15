@@ -13,10 +13,10 @@ use uuid::Uuid;
 use super::Server;
 use crate::{
     auth::{
-        AuthError, BearerSurface, McpCaller, McpPrincipal, board_rows, card_snapshot,
-        cards_with_tasks, channel_dto, column_rows, message_dto, parse_card_id,
+        AuthError, BearerSurface, McpCaller, McpPrincipal, VisibleWorkspace, board_rows,
+        card_snapshot, cards_with_tasks, channel_dto, column_rows, message_dto, parse_card_id,
     },
-    authority::{AuthorityError, HumanCaller, WorkspaceAction, WorkspaceScope},
+    authority::{HumanCaller, WorkspaceAction, WorkspaceScope},
     automation::{schedules::Schedules, triggers::EventTriggers},
     channels,
     files::{self, FileCaller, PathLookup, VersionRef},
@@ -325,6 +325,29 @@ pub(super) fn digest(data: impl Serialize) -> Result<[u8; 32], ErrorData> {
     Ok(Sha256::digest(serde_json::to_vec(&data).map_err(|_| internal())?).into())
 }
 
+pub(super) fn discovery_digest(row: &VisibleWorkspace) -> Result<[u8; 32], ErrorData> {
+    let live = row.admission;
+    let agent = row.agent.as_ref().map(|agent| {
+        let identity = agent.identity;
+        (
+            identity.agent_id,
+            identity.principal_id,
+            identity.machine_id,
+            &agent.permissions,
+        )
+    });
+    digest((
+        row.scope.workspace_id,
+        row.account,
+        live.principal_id,
+        live.org_role,
+        live.workspace_role,
+        live.default_access,
+        live.active,
+        agent,
+    ))
+}
+
 impl Server {
     pub(super) async fn workspace_binding(
         &self,
@@ -418,22 +441,45 @@ impl Server {
         caller: &McpCaller,
         action: WorkspaceAction,
     ) -> Result<Vec<(WorkspaceScope, McpPrincipal)>, ErrorData> {
-        let mut scopes = Vec::new();
-        for id in caller.workspaces.keys().copied() {
-            match caller
-                .workspace_in_snapshot(&self.auth, tx, id, action)
-                .await
-            {
-                Ok(scope) => scopes.push(scope),
-                Err(
-                    AuthError::Unauthorized
-                    | AuthError::NotFound
-                    | AuthError::Authority(AuthorityError::Denied),
-                ) => (),
-                Err(error) => return Err(failure(error)),
-            }
-        }
-        Ok(scopes)
+        let snapshot = caller
+            .discovery_snapshot(&self.auth, tx)
+            .await
+            .map_err(failure)?;
+        Ok(snapshot
+            .iter()
+            .filter_map(|row| row.admitted(action).map(|principal| (row.scope, principal)))
+            .collect())
+    }
+
+    async fn workspace_discovery_page(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        caller: &McpCaller,
+        surface: &str,
+        cursor: Option<&str>,
+        page_size: i64,
+    ) -> Result<(Vec<Uuid>, Vec<u8>), ErrorData> {
+        let rows = caller
+            .discovery_snapshot(&self.auth, tx)
+            .await
+            .map_err(failure)?;
+        let read: Vec<_> = rows
+            .iter()
+            .filter(|row| row.admitted(WorkspaceAction::Read).is_some())
+            .collect();
+        let live = read
+            .iter()
+            .map(|row| discovery_digest(row))
+            .collect::<Result<Vec<_>, _>>()?;
+        let binding = cursor_binding(caller, (surface, digest(live)?))?;
+        let after = self.position::<Uuid>(&binding, cursor)?;
+        let ids = read
+            .into_iter()
+            .map(|row| row.scope.workspace_id)
+            .filter(|id| after.is_none_or(|after| *id > after))
+            .take(usize::try_from(page_size + 1).expect("bounded page size"))
+            .collect();
+        Ok((ids, binding))
     }
 
     async fn workspaces_page(
@@ -444,24 +490,21 @@ impl Server {
         surface: &str,
     ) -> Result<Page<Workspace>, ErrorData> {
         let mut tx = self.auth.begin_read().await.map_err(failure)?;
-        let scopes = self
-            .live_workspaces(&mut tx, caller, WorkspaceAction::Read)
+        let (ids, binding) = self
+            .workspace_discovery_page(&mut tx, caller, surface, cursor, page_size)
             .await?;
-        let mut live = Vec::with_capacity(scopes.len());
-        for (scope, principal) in &scopes {
-            live.push(self.workspace_authority(&mut tx, *scope, principal).await?);
-        }
-        let binding = cursor_binding(caller, (surface, digest(live)?))?;
-        let after = self.position::<Uuid>(&binding, cursor)?;
-        let mut rows = Vec::new();
-        for (scope, _) in scopes
-            .into_iter()
-            .filter(|(scope, _)| after.is_none_or(|after| scope.workspace_id > after))
-        {
-            rows.push(workspace(&mut tx, scope).await?);
-            if i64::try_from(rows.len()).unwrap_or(i64::MAX) > page_size {
-                break;
-            }
+        let mut rows = Vec::with_capacity(ids.len());
+        for workspace_id in ids {
+            rows.push(
+                workspace(
+                    &mut tx,
+                    WorkspaceScope {
+                        organization_id: caller.organization_id,
+                        workspace_id,
+                    },
+                )
+                .await?,
+            );
         }
         tx.commit().await.map_err(database)?;
         self.page(&binding, rows, page_size, |row| row.id)
@@ -473,13 +516,24 @@ impl Server {
         params: Option<PaginatedRequestParams>,
     ) -> Result<ListResourcesResult, ErrorData> {
         let cursor = params.as_ref().and_then(|params| params.cursor.as_deref());
-        let page = self
-            .workspaces_page(caller, cursor, LIMIT, "resources/list")
+        let mut tx = self.auth.begin_read().await.map_err(failure)?;
+        let (ids, binding) = self
+            .workspace_discovery_page(&mut tx, caller, "resources/list", cursor, LIMIT)
             .await?;
+        let rows: Vec<(Uuid, String)> = sqlx::query_as(
+            "SELECT id,name FROM workspaces WHERE organization_id=$1 AND id=ANY($2) ORDER BY id",
+        )
+        .bind(caller.organization_id)
+        .bind(ids)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(database)?;
+        tx.commit().await.map_err(database)?;
+        let page = self.page(&binding, rows, LIMIT, |(id, _)| *id)?;
         let mut result = ListResourcesResult::with_all_items(
             page.items
                 .into_iter()
-                .map(|row| Resource::new(format!("owlspace://workspace/{}", row.id), row.name))
+                .map(|(id, name)| Resource::new(format!("owlspace://workspace/{id}"), name))
                 .collect(),
         )
         .with_cache_scope(CacheScope::Private)

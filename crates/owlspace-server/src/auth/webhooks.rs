@@ -144,7 +144,7 @@ async fn write_scope<'a>(
     let mut tx = auth.begin().await?;
     let caller = auth.fence_session(&mut tx, session).await?;
     let authority = auth.authority();
-    authority.lock_org(&mut tx, scope.org).await?;
+    authority.lock_org_exclusive(&mut tx, scope.org).await?;
     let admission = if check_admission {
         authority.check_write_access(&mut tx, scope.org).await
     } else {

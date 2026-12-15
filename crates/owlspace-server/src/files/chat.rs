@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use sqlx::{PgConnection, Postgres, Transaction};
+use sqlx::{AssertSqlSafe, PgConnection, Postgres, Transaction};
 use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
@@ -10,7 +10,7 @@ use super::{
     Access, FileActor, FileCaller, FileError, FileFuture, FileLimits, Result, SpaceFiles,
     SpaceVersion, StorageChanges, Upload, UploadIntent, VersionRef, WorkspaceScope, canonical_path,
     find_path, gc,
-    intents::{self, Outcome, Pool, Reservation, UploadRow},
+    intents::{self, Pool, Reservation, UploadRow},
     quota, version_by_ref,
 };
 
@@ -186,76 +186,88 @@ impl SpaceFiles {
             .await?;
         let changes = StorageChanges::capture(&mut tx, &self.authority, [scope]).await?;
         let result = async {
-        let existing = owner
-            .check_attach(&mut tx, scope, actor, owner_operation)
-            .await?;
-        check_count(limits, existing, 1)?;
-        intents::usage(&mut tx, scope).await?;
-        let now = intents::now(&mut tx).await?;
-        let intent = if let Some(prior) =
-            intents::by_operation(&mut tx, scope, actor, Pool::ChatFiles, upload.operation_id)
+            let existing = owner
+                .check_attach(&mut tx, scope, actor, owner_operation)
+                .await?;
+            check_count(limits, existing, 1)?;
+            intents::usage(&mut tx, scope).await?;
+            let now = intents::now(&mut tx).await?;
+            let intent = if let Some(prior) =
+                intents::by_operation(&mut tx, scope, actor, Pool::ChatFiles, upload.operation_id)
+                    .await?
+            {
+                upload.check_replay(&prior)?;
+                check_operation(&prior, owner_operation)?;
+                prior
+            } else {
+                validate_limits(limits)?;
+                quota(
+                    "max_chat_file_size_bytes",
+                    limits.max_chat_file_size_bytes,
+                    0,
+                    upload.size_bytes,
+                )?;
+                // Other actors' pending reservations are not visible to this caller.
+                let fits: bool = sqlx::query_scalar(
+                    "SELECT COALESCE(sum(chat_files_reserved_bytes), 0) <= $2
+                FROM workspace_usage WHERE organization_id = $1",
+                )
+                .bind(scope.organization_id)
+                .bind(limits.chat_files_pool_bytes - upload.size_bytes)
+                .fetch_one(&mut *tx)
+                .await?;
+                if !fits {
+                    return Err(FileError::Quota {
+                        manage_url: None,
+                        limit: "chat_files_reserved_bytes",
+                        max: limits.chat_files_pool_bytes,
+                        current: None,
+                    });
+                }
+                let (actor_column, actor_id) = chat_actor(actor);
+                let (pending, issued): (i64, i64) = sqlx::query_as(AssertSqlSafe(format!(
+                    "SELECT
+                (SELECT count(*) FROM upload_intents WHERE organization_id=$1 AND pool='chat_files'
+                 AND {actor_column}=$2 AND status IN ('pending','publishing') AND expires_at>$3),
+                (SELECT count(*) FROM upload_intents WHERE organization_id=$1 AND pool='chat_files'
+                 AND {actor_column}=$2 AND created_at>$4)"
+                )))
+                .bind(scope.organization_id)
+                .bind(actor_id)
+                .bind(now)
+                .bind(now - limits.chat_churn_window)
+                .fetch_one(&mut *tx)
+                .await?;
+                quota(
+                    "chat_pending_per_actor",
+                    limits.chat_pending_per_actor,
+                    pending,
+                    1,
+                )?;
+                quota(
+                    "chat_issuance_per_window",
+                    limits.chat_issuance_per_window,
+                    issued,
+                    1,
+                )?;
+                intents::insert(
+                    &mut tx,
+                    scope,
+                    Reservation {
+                        pool: Pool::ChatFiles,
+                        actor,
+                        upload,
+                        target: None,
+                        owner_operation_id: Some(owner_operation),
+                        expires_at: now + limits.chat_intent_ttl,
+                    },
+                )
                 .await?
-        {
-            upload.check_replay(&prior)?;
-            check_operation(&prior, owner_operation)?;
-            prior
-        } else {
-            validate_limits(limits)?;
-            quota(
-                "max_chat_file_size_bytes",
-                limits.max_chat_file_size_bytes,
-                0,
-                upload.size_bytes,
-            )?;
-            // Other actors' pending reservations are not visible to this caller.
-            let fits: bool = sqlx::query_scalar("SELECT COALESCE(sum(chat_files_reserved_bytes), 0) <= $2
-                FROM workspace_usage WHERE organization_id = $1")
-                .bind(scope.organization_id).bind(limits.chat_files_pool_bytes - upload.size_bytes)
-                .fetch_one(&mut *tx).await?;
-            if !fits {
-                return Err(FileError::Quota {
-                    manage_url: None, limit: "chat_files_reserved_bytes",
-                    max: limits.chat_files_pool_bytes,
-                    current: None,
-                });
-            }
-            let (account, principal) = actor.ids();
-            let (pending, issued): (i64, i64) = sqlx::query_as("SELECT
-                count(*) FILTER (WHERE status IN ('pending','publishing') AND expires_at > $4),
-                count(*) FILTER (WHERE created_at > $5)
-                FROM upload_intents WHERE organization_id = $1 AND pool = 'chat_files'
-                  AND actor_account_id IS NOT DISTINCT FROM $2 AND actor_principal_id IS NOT DISTINCT FROM $3")
-                .bind(scope.organization_id).bind(account).bind(principal).bind(now).bind(now - limits.chat_churn_window)
-                .fetch_one(&mut *tx).await?;
-            quota(
-                "chat_pending_per_actor",
-                limits.chat_pending_per_actor,
-                pending,
-                1,
-            )?;
-            quota(
-                "chat_issuance_per_window",
-                limits.chat_issuance_per_window,
-                issued,
-                1,
-            )?;
-            intents::insert(
-                &mut tx,
-                scope,
-                Reservation {
-                    pool: Pool::ChatFiles,
-                    actor,
-                    upload,
-                    target: None,
-                    owner_operation_id: Some(owner_operation),
-                    expires_at: now + limits.chat_intent_ttl,
-                },
-            )
-            .await?
-        };
-        intent.check_live(now, "pending")?;
-        Ok((intent, now))
-        }.await;
+            };
+            intent.check_live(now, "pending")?;
+            Ok((intent, now))
+        }
+        .await;
         let (intent, now) = match result {
             Ok(result) => result,
             Err(error) => return Err(self.rollback_file_error(tx, scope, error).await),
@@ -320,13 +332,12 @@ impl SpaceFiles {
         if sorted.windows(2).any(|pair| pair[0] == pair[1]) {
             return Err(FileError::Invalid("duplicate Chat File intent"));
         }
-        let mut claims = Vec::with_capacity(ids.len());
-        for id in sorted {
-            let intent = intents::locked(&mut tx, scope, id).await?;
+        let intents = intents::lock_batch(&mut tx, scope, &sorted).await?;
+        for intent in &intents {
             intent.check_owner(actor, Pool::ChatFiles)?;
-            check_operation(&intent, owner_operation)?;
-            claims.push(intents::claim(&mut tx, scope, intent).await?);
+            check_operation(intent, owner_operation)?;
         }
+        let claims = intents::claim_chat_batch(&mut tx, scope, &sorted).await?;
         tx.commit().await?;
         let publication = ChatPublication {
             owner,
@@ -402,14 +413,19 @@ impl SpaceFiles {
             let existing = owner.check_attach(&mut tx, scope, actor, operation).await?;
             intents::usage(&mut tx, scope).await?;
             check_count(limits, existing, claims.len())?;
+            let ids: Vec<_> = claims.iter().map(|claim| claim.intent_id).collect();
+            let currents = intents::lock_batch(&mut tx, scope, &ids).await?;
             let now = intents::now(&mut tx).await?;
-            let mut intents = Vec::with_capacity(claims.len());
             let mut files = Vec::with_capacity(claims.len());
-            for (claim, blob) in claims.iter().zip(blobs) {
-                let current = intents::locked(&mut tx, scope, claim.intent_id).await?;
+            for ((current, claim), blob) in currents.iter().zip(claims).zip(blobs) {
                 current.check_owner(actor, Pool::ChatFiles)?;
-                check_operation(&current, operation)?;
-                intents::confirm(&mut tx, scope, &current, claim).await?;
+                check_operation(current, operation)?;
+                current.check_live(now, "publishing")?;
+                if current.claim_generation != claim.claim_generation
+                    || current.candidate_key != claim.candidate_key
+                {
+                    return Err(FileError::IntentUnavailable);
+                }
                 quota(
                     "max_chat_file_size_bytes",
                     limits.max_chat_file_size_bytes,
@@ -425,8 +441,8 @@ impl SpaceFiles {
                     created_at: now,
                     visible: true,
                 });
-                intents.push(current);
             }
+            intents::confirm_chat_batch(&mut tx, scope, &currents).await?;
             if let Some(error) = evictions.rejection.take() {
                 return Err(error);
             }
@@ -444,9 +460,7 @@ impl SpaceFiles {
             owner
                 .attach(&mut tx, scope, actor, operation, &files)
                 .await?;
-            for intent in &intents {
-                intents::finish(&mut tx, scope, intent, Outcome::Admit(None), now).await?;
-            }
+            intents::complete_chat_batch(&mut tx, scope, &ids).await?;
             owner
                 .finish_with_replay(&mut tx, scope, actor, replay_ttl)
                 .await?;
@@ -738,17 +752,24 @@ async fn check_admitted(
     now: OffsetDateTime,
     new_bytes: i64,
 ) -> Result<()> {
-    let (account, principal) = actor.ids();
-    let admitted: i64 = sqlx::query_scalar("SELECT LEAST(COALESCE(sum(declared_size_bytes),0), 9223372036854775807)::bigint FROM upload_intents
-        WHERE organization_id = $1 AND pool = 'chat_files' AND admitted_at > $4
-          AND actor_account_id IS NOT DISTINCT FROM $2 AND actor_principal_id IS NOT DISTINCT FROM $3")
-        .bind(scope.organization_id).bind(account).bind(principal).bind(now - limits.chat_churn_window).fetch_one(db).await?;
+    let (actor_column, actor_id) = chat_actor(actor);
+    let admitted: i64 = sqlx::query_scalar(AssertSqlSafe(format!(
+        "SELECT LEAST(COALESCE(sum(declared_size_bytes),0), 9223372036854775807)::bigint FROM upload_intents
+         WHERE organization_id=$1 AND pool='chat_files' AND {actor_column}=$2 AND admitted_at>$3"
+    ))).bind(scope.organization_id).bind(actor_id).bind(now - limits.chat_churn_window).fetch_one(db).await?;
     quota(
         "chat_admitted_bytes_per_window",
         limits.chat_admitted_bytes_per_window,
         admitted,
         new_bytes,
     )
+}
+
+fn chat_actor(actor: FileActor) -> (&'static str, Uuid) {
+    match actor {
+        FileActor::Account(id) => ("actor_account_id", id),
+        FileActor::Agent(id) => ("actor_principal_id", id),
+    }
 }
 
 fn expired(file: &ChatFile, now: OffsetDateTime, ttl: Option<Duration>) -> bool {
@@ -863,13 +884,11 @@ impl ChatEvictions {
                     workspace_id,
                     ..scope
                 };
-                let mut rows = owner.tombstone(db, victim_scope, &ids, now).await?;
-                rows.sort_unstable_by(|a, b| a.storage_key.cmp(&b.storage_key));
+                let rows = owner.tombstone(db, victim_scope, &ids, now).await?;
                 let released = rows.iter().map(|row| row.size_bytes).sum::<i64>();
                 intents::adjust(db, victim_scope, Pool::ChatFiles, -released, 0).await?;
-                for row in rows {
-                    gc::enqueue(db, victim_scope, &row.storage_key, now).await?;
-                }
+                let keys: Vec<_> = rows.into_iter().map(|row| row.storage_key).collect();
+                gc::enqueue_batch(db, victim_scope, &keys, now).await?;
                 deficit -= i128::from(released);
             }
         }

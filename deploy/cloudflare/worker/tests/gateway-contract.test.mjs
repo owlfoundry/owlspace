@@ -132,7 +132,15 @@ async function coreFixture(t) {
       if (path.endsWith("/tick")) {
         state.ticks++;
         if (state.holdTick) await state.holdTick.waiting;
-      } else state.sweeps++;
+      } else {
+        state.sweeps++;
+        if (state.maintenanceUnavailable) {
+          res.writeHead(503, {
+            "x-owlspace-next-wake-at": state.nextMaintenance,
+          });
+          return res.end("maintenance partly failed");
+        }
+      }
       return respond(res, 200, {
         processed: 0,
         next_wake_at: path.endsWith("/maintenance")
@@ -1035,6 +1043,10 @@ async function schedulerContract(address, state) {
       earlier - 30_000,
       "maintenance can advance the current alarm",
     );
+    state.maintenanceUnavailable = true;
+    const committed = Date.now() + 12_000;
+    await maintain(committed, 3);
+    assert.equal(await alarm(), committed, "503 preserves committed wake");
   } finally {
     tick.release();
   }

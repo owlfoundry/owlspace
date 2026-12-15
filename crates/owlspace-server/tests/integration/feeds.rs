@@ -556,6 +556,71 @@ fn notice(scope: WorkspaceScope, recipient: Uuid, category: Category) -> Notific
 }
 
 #[tokio::test]
+async fn inbox_batch_keeps_recipient_and_urgency_isolated_at_constant_query_count() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let (app, _jobs, scope, owner) = fixture(url, &pool).await;
+    let viewer = signup(&app, "bulk-inbox-viewer@example.test").await;
+    let accounts = [owner.id, viewer.id];
+    // Two tabs/devices on the owner session; one for the viewer.
+    sqlx::query("INSERT INTO push_subscriptions (id,account_id,session_id,endpoint,p256dh,auth_secret)
+        SELECT gen_random_uuid(),account_id,id,'https://push.test/'||id::text||tab,
+               decode('04'||repeat('00',64),'hex'),decode(repeat('00',16),'hex')
+        FROM bff_sessions CROSS JOIN LATERAL generate_series(1,CASE WHEN account_id=$1 THEN 2 ELSE 1 END) tab
+        WHERE account_id=ANY($2)")
+        .bind(owner.id).bind(&accounts[..]).execute(&pool).await.unwrap();
+    let mut tx = pool.begin().await.unwrap();
+    let small = accounts.map(|id| notice(scope, id, Category::Mention));
+    let (recorded, small_queries) =
+        common::query_count(inbox::record_batch(&mut tx, scope, small)).await;
+    assert_eq!(recorded.unwrap().ids.len(), 2);
+    tx.commit().await.unwrap();
+    sqlx::query("UPDATE notification_preferences SET push_needs_action=false WHERE account_id=$1")
+        .bind(viewer.id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO notification_preferences(account_id,push_needs_action) VALUES ($1,false) ON CONFLICT DO NOTHING")
+        .bind(viewer.id).execute(&pool).await.unwrap();
+
+    let mut tx = pool.begin().await.unwrap();
+    let many: Vec<_> = (0..12)
+        .flat_map(|_| accounts.map(|id| notice(scope, id, Category::NeedsAction)))
+        .collect();
+    let ids: Vec<_> = many.iter().map(|row| row.id).collect();
+    let (recorded, many_queries) =
+        common::query_count(inbox::record_batch(&mut tx, scope, many.clone())).await;
+    assert_eq!(recorded.unwrap().ids, ids);
+    assert!(small_queries > 0);
+    assert_eq!(many_queries, small_queries);
+    let retry = many.into_iter().map(|row| NotificationInput {
+        id: Uuid::new_v4(),
+        ..row
+    });
+    assert_eq!(
+        inbox::record_batch(&mut tx, scope, retry)
+            .await
+            .unwrap()
+            .ids,
+        ids
+    );
+    tx.commit().await.unwrap();
+    let jobs: Vec<(Uuid, i64)> = sqlx::query_as(
+        "SELECT account_id,wanted_generation FROM notification_deliveries WHERE kind='push'",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(jobs.len(), 3);
+    assert_eq!(jobs.iter().filter(|row| **row == (owner.id, 2)).count(), 2);
+    assert!(
+        jobs.contains(&(viewer.id, 1)),
+        "preference blocks only the higher urgency for the viewer"
+    );
+}
+
+#[tokio::test]
 #[allow(clippy::too_many_lines)]
 async fn inbox_groups_visible_current_rows_and_fences_concrete_personal_changes() {
     let Some((_db, url, pool)) = common::postgres_migrated().await else {
@@ -703,7 +768,11 @@ async fn inbox_groups_visible_current_rows_and_fences_concrete_personal_changes(
     let finish = async {
         // The read action holds the account fence and is waiting on the Workspace fence.
         // The producer must still be able to validate its recipient foreign key.
-        wait_for_lock(&pool, "SELECT id FROM workspaces WHERE organization_id").await;
+        wait_for_lock(
+            &pool,
+            "SELECT id FROM workspaces WHERE (organization_id, id)",
+        )
+        .await;
         let newer = inbox::record(&mut producer, notice(scope, viewer.id, Category::Mention))
             .await
             .unwrap();

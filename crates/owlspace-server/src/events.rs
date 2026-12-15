@@ -138,52 +138,65 @@ pub(crate) async fn append_with_wake(
     event: WorkspaceEventInput,
     expires_at: OffsetDateTime,
 ) -> Result<(i64, Option<OffsetDateTime>), AuthorityError> {
-    if matches!(
-        event.resource_kind.as_str(),
-        "channel" | "dm" | "channel_message" | "message" | "inbox" | "notification"
-    ) {
+    append_batch_with_wake(tx, scope, &[(event, expires_at)]).await
+}
+
+/// Append one contiguous sequence range and enqueue matching outbound deliveries.
+pub(crate) async fn append_batch_with_wake(
+    tx: &mut Transaction<'_, Postgres>,
+    scope: WorkspaceScope,
+    batch: &[(WorkspaceEventInput, OffsetDateTime)],
+) -> Result<(i64, Option<OffsetDateTime>), AuthorityError> {
+    debug_assert!(!batch.is_empty());
+    if batch.iter().any(|(event, _)| {
+        matches!(
+            event.resource_kind.as_str(),
+            "channel" | "dm" | "channel_message" | "message" | "inbox" | "notification"
+        )
+    }) {
         return Err(AuthorityError::Invalid(
             "Private Inbox notices, Channel and DM messages do not enter Workspace replay",
         ));
     }
     lock_workspace(tx, scope).await?;
-    let seq: i64 = sqlx::query_scalar(
-        "UPDATE workspace_event_heads
-         SET last_seq = last_seq + 1
-         WHERE (organization_id, workspace_id) = ($1, $2)
-         RETURNING last_seq",
+    let size = i64::try_from(batch.len())
+        .map_err(|_| AuthorityError::Invalid("Workspace event batch is too large"))?;
+    let last: i64 = sqlx::query_scalar("WITH head AS (
+            UPDATE workspace_event_heads SET last_seq=last_seq+$3 WHERE (organization_id,workspace_id)=($1,$2)
+            RETURNING last_seq
+        ), inserted AS (
+            INSERT INTO workspace_events (organization_id,workspace_id,seq,event_id,event_type,resource_kind,resource_id,
+                resource_revision,actor_kind,actor_id,audit_event_id,correlation_id,causation_id,payload,occurred_at,expires_at)
+            SELECT $1,$2,head.last_seq-$3+e.ordinality,e.event_id,e.event_type,e.resource_kind,e.resource_id,
+                e.resource_revision,e.actor_kind,e.actor_id,e.audit_event_id,e.correlation_id,e.causation_id,e.payload,e.occurred_at,e.expires_at
+            FROM head CROSS JOIN unnest($4::uuid[],$5::text[],$6::text[],$7::uuid[],$8::bigint[],$9::text[],$10::uuid[],
+                   $11::uuid[],$12::uuid[],$13::uuid[],$14::jsonb[],$15::timestamptz[],$16::timestamptz[])
+                 WITH ORDINALITY AS e(event_id,event_type,resource_kind,resource_id,resource_revision,actor_kind,actor_id,
+                                     audit_event_id,correlation_id,causation_id,payload,occurred_at,expires_at,ordinality)
+            ORDER BY e.ordinality
+        ) SELECT last_seq FROM head")
+    .bind(scope.organization_id).bind(scope.workspace_id).bind(size)
+    .bind(batch.iter().map(|(e, _)| e.event_id).collect::<Vec<_>>())
+    .bind(batch.iter().map(|(e, _)| e.event_type.as_str()).collect::<Vec<_>>())
+    .bind(batch.iter().map(|(e, _)| e.resource_kind.as_str()).collect::<Vec<_>>())
+    .bind(batch.iter().map(|(e, _)| e.resource_id).collect::<Vec<_>>())
+    .bind(batch.iter().map(|(e, _)| e.resource_revision).collect::<Vec<_>>())
+    .bind(batch.iter().map(|(e, _)| e.actor_kind.as_str()).collect::<Vec<_>>())
+    .bind(batch.iter().map(|(e, _)| e.actor_id).collect::<Vec<_>>())
+    .bind(batch.iter().map(|(e, _)| e.audit_event_id).collect::<Vec<_>>())
+    .bind(batch.iter().map(|(e, _)| e.correlation_id).collect::<Vec<_>>())
+    .bind(batch.iter().map(|(e, _)| e.causation_id).collect::<Vec<_>>())
+    .bind(batch.iter().map(|(e, _)| sqlx::types::Json(&e.payload)).collect::<Vec<_>>())
+    .bind(batch.iter().map(|(e, _)| e.occurred_at).collect::<Vec<_>>())
+    .bind(batch.iter().map(|(_, expires)| *expires).collect::<Vec<_>>())
+    .fetch_one(&mut **tx).await?;
+    let wake = crate::notifications::webhooks::enqueue_batch(
+        tx,
+        scope,
+        batch.iter().map(|(event, _)| event),
     )
-    .bind(scope.organization_id)
-    .bind(scope.workspace_id)
-    .fetch_one(&mut **tx)
     .await?;
-    sqlx::query(
-        "INSERT INTO workspace_events
-         (organization_id, workspace_id, seq, event_id, event_type, resource_kind, resource_id,
-          resource_revision, actor_kind, actor_id, audit_event_id, correlation_id, causation_id,
-          payload, occurred_at, expires_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)",
-    )
-    .bind(scope.organization_id)
-    .bind(scope.workspace_id)
-    .bind(seq)
-    .bind(event.event_id)
-    .bind(&event.event_type)
-    .bind(&event.resource_kind)
-    .bind(event.resource_id)
-    .bind(event.resource_revision)
-    .bind(&event.actor_kind)
-    .bind(event.actor_id)
-    .bind(event.audit_event_id)
-    .bind(event.correlation_id)
-    .bind(event.causation_id)
-    .bind(&event.payload)
-    .bind(event.occurred_at)
-    .bind(expires_at)
-    .execute(&mut **tx)
-    .await?;
-    let wake = crate::notifications::webhooks::enqueue(tx, scope, &event).await?;
-    Ok((seq, wake))
+    Ok((last, wake))
 }
 
 #[derive(sqlx::FromRow)]
@@ -283,18 +296,22 @@ pub(crate) async fn scan(
 /// Returns a database error if the sweep could not commit.
 pub async fn prune(pool: &sqlx::PgPool, batch_size: u32) -> Result<u64, sqlx::Error> {
     let mut tx = pool.begin_with(crate::auth::ISOLATION).await?;
+    let cutoff: OffsetDateTime = sqlx::query_scalar("SELECT statement_timestamp()")
+        .fetch_one(&mut *tx)
+        .await?;
     let workspaces: Vec<(Uuid, Uuid)> = sqlx::query_as(
         "SELECT w.organization_id, w.id
          FROM workspaces w
          JOIN workspace_event_heads h ON (h.organization_id, h.workspace_id) = (w.organization_id, w.id)
          JOIN workspace_events e ON (e.organization_id, e.workspace_id, e.seq)
                                   = (h.organization_id, h.workspace_id, h.pruned_before_seq + 1)
-         WHERE e.expires_at <= statement_timestamp()
+         WHERE e.expires_at <= $2
          AND NOT EXISTS (SELECT 1 FROM trigger_runs r
             WHERE (r.organization_id,r.workspace_id,r.live_event_id)=(e.organization_id,e.workspace_id,e.event_id))
          ORDER BY w.organization_id, w.id LIMIT $1 FOR UPDATE OF w SKIP LOCKED",
     )
     .bind(i64::from(batch_size))
+    .bind(cutoff)
     .fetch_all(&mut *tx)
     .await?;
     let mut removed = 0;
@@ -307,62 +324,78 @@ pub async fn prune(pool: &sqlx::PgPool, batch_size: u32) -> Result<u64, sqlx::Er
         if budget == 0 {
             break;
         }
-        let (current, last) = head(&mut tx, scope).await?;
-        let pinned: Option<i64> = sqlx::query_scalar(
-            "SELECT min(e.seq) FROM trigger_runs r JOIN workspace_events e
-            ON (e.organization_id, e.workspace_id, e.event_id) = (r.organization_id, r.workspace_id, r.live_event_id)
-            WHERE (r.organization_id, r.workspace_id) = ($1, $2) AND r.live_event_id IS NOT NULL",
-        )
-        .bind(organization_id)
-        .bind(workspace_id)
-        .fetch_one(&mut *tx)
-        .await?;
-        let upper_bound = last
-            .min(current.saturating_add(budget))
-            .min(pinned.map_or(last, |seq| seq - 1));
-        let expired: Vec<i64> = sqlx::query_scalar(
-            "SELECT seq FROM workspace_events
-             WHERE (organization_id, workspace_id) = ($1, $2) AND seq > $3 AND seq <= $4
-               AND expires_at <= statement_timestamp()
-             ORDER BY seq FOR UPDATE SKIP LOCKED",
-        )
-        .bind(organization_id)
-        .bind(workspace_id)
-        .bind(current)
-        .bind(upper_bound)
-        .fetch_all(&mut *tx)
-        .await?;
-        let mut target = current;
-        for seq in expired {
-            if seq != target + 1 {
-                break;
-            }
-            target = seq;
-        }
-        if target == current {
-            continue;
-        }
-        budget -= target - current;
-        removed += sqlx::query(
-            "DELETE FROM workspace_events
-             WHERE (organization_id, workspace_id) = ($1, $2) AND seq <= $3",
-        )
-        .bind(organization_id)
-        .bind(workspace_id)
-        .bind(target)
-        .execute(&mut *tx)
-        .await?
-        .rows_affected();
-        sqlx::query(
-            "UPDATE workspace_event_heads SET pruned_before_seq = $3
-             WHERE (organization_id, workspace_id) = ($1, $2)",
-        )
-        .bind(organization_id)
-        .bind(workspace_id)
-        .bind(target)
-        .execute(&mut *tx)
-        .await?;
+        let count = prune_prefix(&mut tx, scope, cutoff, budget).await?;
+        budget = budget.saturating_sub(i64::try_from(count).unwrap_or(i64::MAX));
+        removed += count;
     }
     tx.commit().await?;
+    Ok(removed)
+}
+
+pub(crate) async fn prune_prefix(
+    db: &mut PgConnection,
+    scope: WorkspaceScope,
+    cutoff: OffsetDateTime,
+    budget: i64,
+) -> Result<u64, sqlx::Error> {
+    let (current, last) = head(db, scope).await?;
+    let WorkspaceScope {
+        organization_id,
+        workspace_id,
+    } = scope;
+    let pinned: Option<i64> = sqlx::query_scalar(
+        "SELECT min(e.seq) FROM trigger_runs r JOIN workspace_events e
+        ON (e.organization_id, e.workspace_id, e.event_id) = (r.organization_id, r.workspace_id, r.live_event_id)
+        WHERE (r.organization_id, r.workspace_id) = ($1, $2) AND r.live_event_id IS NOT NULL",
+    )
+    .bind(organization_id)
+    .bind(workspace_id)
+    .fetch_one(&mut *db)
+    .await?;
+    let upper_bound = last
+        .min(current.saturating_add(budget))
+        .min(pinned.map_or(last, |seq| seq - 1));
+    let expired: Vec<i64> = sqlx::query_scalar(
+        "SELECT seq FROM workspace_events
+         WHERE (organization_id, workspace_id) = ($1, $2) AND seq > $3 AND seq <= $4
+           AND expires_at <= $5
+         ORDER BY seq FOR UPDATE SKIP LOCKED",
+    )
+    .bind(organization_id)
+    .bind(workspace_id)
+    .bind(current)
+    .bind(upper_bound)
+    .bind(cutoff)
+    .fetch_all(&mut *db)
+    .await?;
+    let mut target = current;
+    for seq in expired {
+        if seq != target + 1 {
+            break;
+        }
+        target = seq;
+    }
+    if target == current {
+        return Ok(0);
+    }
+    let removed = sqlx::query(
+        "DELETE FROM workspace_events
+         WHERE (organization_id, workspace_id) = ($1, $2) AND seq <= $3",
+    )
+    .bind(organization_id)
+    .bind(workspace_id)
+    .bind(target)
+    .execute(&mut *db)
+    .await?
+    .rows_affected();
+    sqlx::query(
+        "UPDATE workspace_event_heads SET pruned_before_seq = $3
+         WHERE (organization_id, workspace_id) = ($1, $2)",
+    )
+    .bind(organization_id)
+    .bind(workspace_id)
+    .bind(target)
+    .execute(&mut *db)
+    .await?;
     Ok(removed)
 }

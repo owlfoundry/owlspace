@@ -13,6 +13,13 @@ use crate::{
 
 use super::{Card, Eligibility, KanbanError, Operation, Result, WorkflowChanges, WorkflowObserver};
 
+#[derive(sqlx::FromRow)]
+pub(super) struct MovedCard {
+    pub id: Uuid,
+    pub revision: i64,
+    pub parent_card_id: Option<Uuid>,
+}
+
 impl Operation<'_, '_> {
     pub(super) fn event(
         &mut self,
@@ -120,6 +127,55 @@ impl Operation<'_, '_> {
             self.event("card", card.id, card.revision, "card.moved", payload);
         }
         Ok(event)
+    }
+
+    /// Column retirement moves Cards within one Board and does not change eligibility.
+    pub(super) async fn retired_column_activity(
+        &mut self,
+        from: super::boards::Column,
+        to: super::boards::Column,
+        rows: &[MovedCard],
+    ) -> Result<()> {
+        let parents: Vec<_> = rows.iter().filter_map(|row| row.parent_card_id).collect();
+        if !self.cross_board && !parents.is_empty() {
+            self.cross_board = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM cards
+                WHERE (organization_id,workspace_id)=($1,$2) AND id=ANY($3) AND board_id<>$4)",
+            )
+            .bind(self.scope.organization_id)
+            .bind(self.scope.workspace_id)
+            .bind(parents)
+            .bind(to.board_id)
+            .fetch_one(&mut **self.tx)
+            .await?;
+        }
+        let summary = json!({"location": {
+            "from": {"column_id": from.id, "category": from.category.name()},
+            "to": {"column_id": to.id, "category": to.category.name()}
+        }});
+        let mut ids = Vec::with_capacity(rows.len());
+        let mut revisions = Vec::with_capacity(rows.len());
+        let mut events = Vec::with_capacity(rows.len());
+        for row in rows {
+            let mut payload = json!({"card_id": row.id, "board_id": to.board_id, "revision": row.revision,
+                "from_category": from.category.name(), "to_category": to.category.name(),
+                "from_column_id": from.id, "to_column_id": to.id});
+            if let Some(parent) = row.parent_card_id {
+                payload["parent_card_id"] = json!(parent);
+            }
+            ids.push(row.id);
+            revisions.push(row.revision);
+            events.push(self.event("card", row.id, row.revision, "card.moved", payload));
+        }
+        sqlx::query("INSERT INTO card_activity
+            (organization_id,workspace_id,card_id,id,actor_account_id,actor_principal_id,principal_kind,
+             card_revision,operation,summary,event_id)
+            SELECT $1,$2,m.id,$3,$4,$5,$6,m.revision,'moved',$7,m.event
+            FROM unnest($8::uuid[],$9::bigint[],$10::uuid[]) m(id,revision,event)")
+            .bind(self.scope.organization_id).bind(self.scope.workspace_id).bind(self.source)
+            .bind(self.actor.account).bind(self.actor.principal).bind(self.actor.kind()).bind(summary)
+            .bind(ids).bind(revisions).bind(events).execute(&mut **self.tx).await?;
+        Ok(())
     }
 
     pub(super) async fn activity(
@@ -410,6 +466,8 @@ impl Operation<'_, '_> {
         }
         let mut replay = events::ReplayEffects::default();
         replay.next_wake_at = effects.next_wake_at;
+        let mut boards = Vec::with_capacity(self.events.len());
+        let mut batch = Vec::with_capacity(self.events.len());
         for event in self.events {
             let board = if self.cross_board {
                 None
@@ -426,10 +484,14 @@ impl Operation<'_, '_> {
                     .and_then(|id| Uuid::parse_str(id).ok())
             };
             let expires_at = event.occurred_at + self.replay_ttl;
-            replay.record(
-                board,
-                events::append_with_wake(self.tx, self.scope, event, expires_at).await?,
-            );
+            boards.push(board);
+            batch.push((event, expires_at));
+        }
+        if !batch.is_empty() {
+            let (last, wake) = events::append_batch_with_wake(self.tx, self.scope, &batch).await?;
+            for (board, seq) in boards.into_iter().rev().zip((1..=last).rev()) {
+                replay.record(board, (seq, wake));
+            }
         }
         Ok((recipients, replay))
     }

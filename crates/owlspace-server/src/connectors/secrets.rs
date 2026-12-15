@@ -150,34 +150,33 @@ impl Headers {
         Ok(Self(headers, Vec::new()))
     }
 
-    pub(super) fn oauth(access_token: &str, extra_secrets: Vec<String>) -> Result<Self, Error> {
+    pub(super) fn oauth(access_token: &str, mut secrets: Vec<String>) -> Result<Self, Error> {
         let mut headers = Self::from_values(BTreeMap::from([(
             "authorization".to_owned(),
             format!("Bearer {access_token}"),
         )]))?;
-        headers.1 = extra_secrets;
+        secrets.push(access_token.to_owned());
+        headers.1 = secrets;
         Ok(headers)
     }
 
-    pub(super) fn echo_candidates(&self) -> impl Iterator<Item = &str> {
-        self.0
-            .iter()
-            .filter_map(|(name, value)| {
-                let value = value.to_str().ok()?;
-                let secret = if *name == AUTHORIZATION {
-                    value.strip_prefix("Bearer ").unwrap_or(value)
-                } else {
-                    value
-                };
-                // Short header settings commonly appear in unrelated JSON fields.
-                (secret.len() >= 12).then_some(secret)
-            })
-            .chain(
-                self.1
-                    .iter()
-                    .map(String::as_str)
-                    .filter(|secret| secret.len() >= 12),
-            )
+    pub(super) fn echoes(&self, text: &str) -> bool {
+        self.1.iter().any(|secret| {
+            // Short OAuth values can coincide with ordinary substrings, but an exact echo is secret.
+            text == secret || (secret.len() >= 12 && text.contains(secret))
+        }) || self.0.iter().any(|(name, value)| {
+            let Ok(value) = value.to_str() else {
+                return false;
+            };
+            let secret = if *name == AUTHORIZATION {
+                value.strip_prefix("Bearer ").unwrap_or(value)
+            } else {
+                value
+            };
+            // Short ordinary header settings commonly appear in unrelated JSON fields.
+            (secret.len() >= 12 && text.contains(secret))
+                || (!self.1.is_empty() && *name == AUTHORIZATION && text == value)
+        })
     }
 }
 

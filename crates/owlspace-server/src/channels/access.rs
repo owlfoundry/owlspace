@@ -104,7 +104,7 @@ impl Channels<'_> {
         let quota = if check_org_write {
             self.auth
                 .authority()
-                .check_write_access(tx, scope.organization_id)
+                .ensure_org_active(tx, scope.organization_id)
                 .await
         } else {
             Ok(())

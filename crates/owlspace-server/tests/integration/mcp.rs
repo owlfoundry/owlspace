@@ -1432,7 +1432,11 @@ async fn workspace_cursors_and_tool_discovery_follow_live_workspace_access() {
                 f.actor,
                 f.scope.organization_id,
                 &format!("Cursor Workspace {index}"),
-                DefaultAccess::Read,
+                if index == 0 {
+                    DefaultAccess::Write
+                } else {
+                    DefaultAccess::Read
+                },
             )
             .await
             .unwrap();
@@ -1440,6 +1444,13 @@ async fn workspace_cursors_and_tool_discovery_follow_live_workspace_access() {
     }
     tx.commit().await.unwrap();
     let many = pat_for(&f, &member, "mcp_only", &scopes).await;
+    let mixed = pat_for(
+        &f,
+        &member,
+        "mcp_only",
+        &[(scopes[1].0, "write"), (scopes[2].0, "read")],
+    )
+    .await;
     let single_read = scoped_for_member(&f, &member, "read").await;
     let single_write = scoped_for_member(&f, &member, "write").await;
     let replica = serve(f.app.clone()).await;
@@ -1466,6 +1477,20 @@ async fn workspace_cursors_and_tool_discovery_follow_live_workspace_access() {
         writes.contains(&json!("create_card"))
             && writes.contains(&json!("create_schedule"))
             && !writes.contains(&json!("agent_notify"))
+    );
+
+    let mixed_names = names(&rpc(list_tools(&mixed)).await);
+    assert!(
+        mixed_names.contains(&json!("create_schedule"))
+            && mixed_names.contains(&json!("list_columns"))
+    );
+    let mixed_workspaces = call_read(&http, &replica, &mixed, "list_workspaces", json!({})).await;
+    assert_eq!(
+        structured(&mixed_workspaces)["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
     );
 
     let resources = |params| {
@@ -1524,6 +1549,21 @@ async fn workspace_cursors_and_tool_discovery_follow_live_workspace_access() {
     )
     .await;
     assert!(hidden["error"].is_object());
+    let mut tx = f.auth.begin().await.unwrap();
+    let writable = owlspace_server::authority::WorkspaceScope {
+        workspace_id: scopes[1].0,
+        ..f.scope
+    };
+    f.auth
+        .authority()
+        .set_default_access(&mut tx, f.actor, writable, DefaultAccess::Read)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let narrowed = names(&rpc(list_tools(&mixed)).await);
+    assert!(
+        narrowed.contains(&json!("list_columns")) && !narrowed.contains(&json!("create_schedule"))
+    );
 }
 
 async fn scoped_for_member(f: &Fixture, browser: &Browser, scope: &str) -> String {

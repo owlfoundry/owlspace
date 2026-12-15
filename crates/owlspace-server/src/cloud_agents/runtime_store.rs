@@ -184,7 +184,14 @@ pub(super) async fn take(pool: &PgPool, batch: u32) -> sqlx::Result<Vec<Run>> {
     ) UPDATE cloud_delivery_runs r SET next_poll_at=NULL,
         worker_lease_until=statement_timestamp()+interval '90 seconds',worker_lease_token=gen_random_uuid()
         FROM due WHERE (r.organization_id,r.workspace_id,r.delivery_id,r.attempt_generation)=
-        (due.organization_id,due.workspace_id,due.delivery_id,due.attempt_generation) RETURNING r.*")))
+        (due.organization_id,due.workspace_id,due.delivery_id,due.attempt_generation)
+        RETURNING r.organization_id,r.workspace_id,r.delivery_id,r.attempt_generation,r.machine_id,r.agent_id,
+          r.binding_revision,r.claim_generation,r.terminal_operation_id,r.submission_key,r.worker_lease_token,
+          r.state,r.offer_json,r.binding_json,r.auto_approve,r.context_binding_id,r.a13n_skill_override,
+          r.remote_session_id,r.remote_thread_id,r.remote_run_id,r.remote_entry_id,r.stop_requested_at,
+          r.stop_confirmed_at,r.last_observed_at,r.last_error,r.external_operation,r.context_create_started_at,
+          r.turn_submit_started_at,r.approval_ids,r.stop_attempts,
+          CASE WHEN r.state='submitting' AND r.external_operation='submit' THEN r.submit_input END AS submit_input")))
         .bind(i64::from(batch)).fetch_all(pool).await
 }
 
@@ -470,7 +477,7 @@ pub(super) async fn save(
         return Ok(false);
     }
 
-    let updated = update_run(&mut tx, run, delay).await?;
+    let updated = update_run(&mut tx, run, delay, None).await?;
     if updated && publish {
         publish_context(&mut tx, run).await?;
     }
@@ -512,7 +519,13 @@ pub(super) async fn stage_input(
         Some(false) => return Ok(InputStage::Invalidated),
         Some(true) => (),
     }
-    if !update_run(&mut tx, run, Duration::ZERO).await? {
+    let input = run
+        .submit_input
+        .as_ref()
+        .ok_or(sqlx::Error::InvalidArgument(
+            "staging a cloud turn requires fitted input".into(),
+        ))?;
+    if !update_run(&mut tx, run, Duration::ZERO, Some(input)).await? {
         return Ok(InputStage::WorkerLost);
     }
     if !claim.record(&mut tx, observed).await? {
@@ -522,20 +535,41 @@ pub(super) async fn stage_input(
     Ok(InputStage::Stored)
 }
 
-async fn update_run(db: &mut PgConnection, run: &Run, delay: Duration) -> sqlx::Result<bool> {
-    Ok(sqlx::query(AssertSqlSafe(format!("UPDATE cloud_delivery_runs SET
-        state=$6, claim_generation=$7, submit_input=$8, remote_session_id=$9, remote_thread_id=$10,
-        remote_run_id=$11,remote_entry_id=$12,stop_requested_at=COALESCE(stop_requested_at,$13),
-        stop_confirmed_at=$14,last_observed_at=$15,last_error=$16,external_operation=$17,approval_ids=$18,
-        stop_attempts=$19, next_poll_at=CASE WHEN $6 IN ('succeeded','failed','superseded','stopped') THEN NULL
-          ELSE LEAST(next_poll_at,statement_timestamp()+$20*interval '1 second') END,worker_lease_until=NULL,worker_lease_token=NULL,updated_at=statement_timestamp()
+async fn update_run(
+    db: &mut PgConnection,
+    run: &Run,
+    delay: Duration,
+    input: Option<&Json<Value>>,
+) -> sqlx::Result<bool> {
+    // Omit the wide column entirely from ordinary saves. Only stage publishes it;
+    // only terminal transition can discard the exact retry input.
+    let input_update = if input.is_some() {
+        ", submit_input=$20"
+    } else if matches!(
+        run.state.as_str(),
+        "succeeded" | "failed" | "superseded" | "stopped"
+    ) {
+        ", submit_input=NULL"
+    } else {
+        ""
+    };
+    let mut query = sqlx::query(AssertSqlSafe(format!("UPDATE cloud_delivery_runs SET
+        state=$6, claim_generation=$7, remote_session_id=$8, remote_thread_id=$9,
+        remote_run_id=$10,remote_entry_id=$11,stop_requested_at=COALESCE(stop_requested_at,$12),
+        stop_confirmed_at=$13,last_observed_at=$14,last_error=$15,external_operation=$16,approval_ids=$17,
+        stop_attempts=$18, next_poll_at=CASE WHEN $6 IN ('succeeded','failed','superseded','stopped') THEN NULL
+          ELSE LEAST(next_poll_at,statement_timestamp()+$19*interval '1 second') END,
+        worker_lease_until=NULL,worker_lease_token=NULL,updated_at=statement_timestamp(){input_update}
         WHERE {OWNED}")))
         .bind(run.organization_id).bind(run.workspace_id).bind(run.delivery_id).bind(run.attempt_generation)
-        .bind(run.worker_lease_token).bind(&run.state).bind(run.claim_generation).bind(&run.submit_input)
+        .bind(run.worker_lease_token).bind(&run.state).bind(run.claim_generation)
         .bind(&run.remote_session_id).bind(&run.remote_thread_id).bind(&run.remote_run_id).bind(&run.remote_entry_id)
         .bind(run.stop_requested_at).bind(run.stop_confirmed_at).bind(run.last_observed_at).bind(&run.last_error)
-        .bind(&run.external_operation).bind(&run.approval_ids).bind(run.stop_attempts).bind(delay.as_seconds_f64())
-        .execute(db).await?.rows_affected() != 0)
+        .bind(&run.external_operation).bind(&run.approval_ids).bind(run.stop_attempts).bind(delay.as_seconds_f64());
+    if let Some(input) = input {
+        query = query.bind(input);
+    }
+    Ok(query.execute(db).await?.rows_affected() != 0)
 }
 
 pub(super) async fn core_terminal(pool: &PgPool, run: &Run) -> sqlx::Result<Option<String>> {

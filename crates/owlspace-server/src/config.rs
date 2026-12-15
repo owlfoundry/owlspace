@@ -184,6 +184,10 @@ struct SettingsPatch {
     #[arg(long, value_enum)]
     scheduler: Option<SchedulerMode>,
 
+    /// Maximum Core database pool connections (default: 5; supported: 1–32).
+    #[arg(long, value_parser = clap::value_parser!(u32).range(1..=32))]
+    db_max_connections: Option<u32>,
+
     /// Maintenance period (default: 6h; use off to disable).
     #[arg(long)]
     maintenance_interval: Option<SchedulerInterval>,
@@ -227,6 +231,9 @@ impl SettingsPatch {
                 parse_env(env, "OWLSPACE_SCHEDULER", |s| {
                     SchedulerMode::from_str(s, false)
                 })
+            })?,
+            db_max_connections: cli_or_env(self.db_max_connections, || {
+                parse_env(env, "OWLSPACE_DB_MAX_CONNECTIONS", str::parse::<u32>)
             })?,
             maintenance_interval: cli_or_env(self.maintenance_interval, || {
                 parse_env(
@@ -464,6 +471,8 @@ pub struct ServerConfig {
     pub gateway_url: Option<String>,
     /// Separate listener for Gateway control routes (or All-mode job routes).
     pub gateway_internal_bind: Option<SocketAddr>,
+    /// Maximum connections in each Core database pool.
+    pub db_max_connections: u32,
     /// Period between maintenance sweeps; `None` disables the internal maintenance loop.
     pub maintenance_interval: Option<Duration>,
     /// Optional self-host cross-replica wait cap. `None` means no idle due-work polling.
@@ -512,6 +521,7 @@ impl Default for ServerConfig {
             core_url: None,
             gateway_url: None,
             gateway_internal_bind: None,
+            db_max_connections: 5,
             maintenance_interval: Some(Duration::from_hours(6)),
             scheduler_max_wait: Some(Duration::from_secs(60)),
             max_active_event_triggers: None,
@@ -624,6 +634,9 @@ pub enum ConfigError {
     /// The selected file is malformed or contains an unknown setting.
     #[error("invalid TOML configuration (check syntax and field names/types)")]
     InvalidToml,
+    /// The pool size is outside the supported deployment range.
+    #[error("db_max_connections (OWLSPACE_DB_MAX_CONNECTIONS) must be in 1..=32")]
+    DatabasePoolSize,
     /// An environment value has the wrong type.
     #[error("invalid environment setting {0}")]
     InvalidEnv(&'static str),
@@ -705,6 +718,9 @@ impl ServerConfig {
         let mut config = Self::default();
         config.overlay(&file.server);
         config.overlay(&args.overrides.with_env(&env)?);
+        if !(1..=32).contains(&config.db_max_connections) {
+            return Err(ConfigError::DatabasePoolSize);
+        }
         config.migration_database_url = file.migration_database_url(&env)?;
         config.internal_shared_secret = secret_env(
             &env,
@@ -827,6 +843,7 @@ impl ServerConfig {
     fn overlay(&mut self, layer: &SettingsPatch) {
         self.mode = layer.mode.unwrap_or(self.mode);
         self.scheduler = layer.scheduler.unwrap_or(self.scheduler);
+        self.db_max_connections = layer.db_max_connections.unwrap_or(self.db_max_connections);
         if let Some(interval) = layer.maintenance_interval {
             self.maintenance_interval = interval.0;
         }
@@ -1113,6 +1130,38 @@ mod tests {
                 load(&["--pwa-base-path", invalid], &[]).is_err(),
                 "{invalid:?}"
             );
+        }
+    }
+
+    #[test]
+    fn core_database_pool_bounds_and_config_precedence() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        fs::write(file.path(), "[server]\ndb_max_connections = 12").unwrap();
+        let path = file.path().to_str().unwrap();
+        let env = [("OWLSPACE_DB_MAX_CONNECTIONS", "16")];
+        assert_eq!(load(&[], &[]).unwrap().db_max_connections, 5);
+        assert_eq!(
+            load(&["--config", path], &[]).unwrap().db_max_connections,
+            12
+        );
+        assert_eq!(
+            load(&["--config", path], &env).unwrap().db_max_connections,
+            16
+        );
+        for size in ["1", "32"] {
+            assert_eq!(
+                load(&["--db-max-connections", size], &env)
+                    .unwrap()
+                    .db_max_connections,
+                size.parse::<u32>().unwrap()
+            );
+        }
+        for size in ["0", "33"] {
+            assert!(
+                ConfigArgs::try_parse_from(["owlspace-server", "--db-max-connections", size])
+                    .is_err()
+            );
+            assert!(load(&[], &[("OWLSPACE_DB_MAX_CONNECTIONS", size)]).is_err());
         }
     }
 

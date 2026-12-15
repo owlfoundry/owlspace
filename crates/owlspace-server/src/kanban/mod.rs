@@ -42,8 +42,9 @@ pub use boards::{
     AssignedAgentAttention, BoardChange, BoardFields, ColumnChange, ColumnFields, Retirement,
 };
 pub(crate) use cards::{
-    ARCHIVE_WORKSPACE_JOIN, CARD_JOINS, LIVE_CARD, auto_archive_card, auto_archive_predicate,
-    card_page, find_card, find_card_with_archived, resolve_discussion_cards,
+    ARCHIVE_THRESHOLD, ARCHIVE_WORKSPACE_JOIN, CARD_JOINS, LIVE_CARD, auto_archive_card,
+    auto_archive_predicate, card_page, find_card, find_card_with_archived,
+    resolve_discussion_cards,
 };
 pub use cards::{
     Assignment, Card, CardAction, CardChange, CardFields, CardOrganization, CardUpdate, NewCard,
@@ -494,7 +495,7 @@ impl<'a> Kanban<'a> {
                     .await?;
                 self.auth
                     .authority()
-                    .check_write_access(&mut locks, scope.organization_id)
+                    .ensure_org_active(&mut locks, scope.organization_id)
                     .await
             } else {
                 Ok(())

@@ -77,9 +77,12 @@ def check_migrations(root: Path, base_ref: str | None = None) -> int:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--base-ref", help="Git ref whose highest migration must precede every new file")
+    parser.add_argument("--expect-count", type=int, help="require exactly this many migrations")
     args = parser.parse_args()
     try:
         count = check_migrations(Path(__file__).resolve().parents[1], args.base_ref)
+        if args.expect_count is not None and count != args.expect_count:
+            raise ValueError(f"expected {args.expect_count} migrations, found {count}")
     except (OSError, ValueError) as error:
         print(f"Core migrations: {error}", file=sys.stderr)
         return 1

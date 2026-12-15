@@ -15,7 +15,7 @@ use super::{Machine, cloud, lock_machine};
 use crate::{
     auth::{AuthError, AuthService, Result, VerifiedSession},
     authority::OrgRole,
-    cloud_agents::Purpose,
+    cloud_agents::{Purpose, SecretScope},
 };
 
 impl AuthService {
@@ -31,11 +31,19 @@ impl AuthService {
         let mut tx = self.begin_read().await?;
         self.read_cloud_admin(&mut tx, session, machine.organization_id)
             .await?;
-        let row = cloud::connection(&mut tx, machine, false).await?;
+        let secret_configured = sqlx::query_scalar(
+            "SELECT encrypted_webhook_secret IS NOT NULL FROM cloud_service_connections
+             WHERE (organization_id,machine_id)=($1,$2) AND disconnected_at IS NULL",
+        )
+        .bind(machine.organization_id)
+        .bind(machine.id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or(AuthError::NotFound)?;
         tx.commit().await?;
         Ok(CloudWebhookConfig {
             webhook_url: self.cloud_webhook_url(machine.id),
-            secret_configured: row.encrypted_webhook_secret.is_some(),
+            secret_configured,
         })
     }
 
@@ -52,7 +60,7 @@ impl AuthService {
             .check_write_access(&mut tx, machine.organization_id)
             .await?;
         lock_machine(&mut tx, machine).await?;
-        let row = cloud::connection(&mut tx, machine, true).await?;
+        let row = cloud::connection_credentials(&mut tx, machine, true).await?;
         let secret = if let Some(secret) = input.webhook_secret {
             secret
         } else {
@@ -84,42 +92,63 @@ impl AuthService {
         body: &[u8],
     ) -> Result<Option<OffsetDateTime>> {
         let mut tx = self.begin().await?;
-        // machine_id has one globally unique owner, including during disconnect and key rotation.
-        let org: Uuid = sqlx::query_scalar("SELECT organization_id FROM cloud_service_connections
-            WHERE machine_id=$1 AND disconnected_at IS NULL AND encrypted_webhook_secret IS NOT NULL")
-            .bind(machine).fetch_optional(&mut *tx).await?.ok_or(AuthError::NotFound)?;
-        let row = cloud::connection(
-            &mut tx,
-            Machine {
-                organization_id: org,
-                id: machine,
-            },
-            true,
+        // Serialize secret rotation and disconnect, without conflicting with a run's
+        // foreign-key check when that run reserves a context on this connection.
+        let row: WebhookCredentialRow = sqlx::query_as(
+            "SELECT organization_id, provider_kind, base_url, key_version, encrypted_webhook_secret
+             FROM cloud_service_connections
+             WHERE machine_id=$1 AND disconnected_at IS NULL AND encrypted_webhook_secret IS NOT NULL
+             FOR NO KEY UPDATE",
         )
-        .await?;
-        let envelope = row
-            .encrypted_webhook_secret
-            .as_ref()
-            .ok_or(AuthError::NotFound)?;
-        let key = self
-            .cloud_key()?
-            .open(&row.secret_scope()?, Purpose::Webhook, envelope)?;
+        .bind(machine)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or(AuthError::NotFound)?;
+        let org = row.organization_id;
+        let scope = SecretScope {
+            org,
+            machine,
+            kind: cloud::provider_kind(&row.provider_kind)?,
+            base_url: &row.base_url,
+            key_version: row.key_version,
+        };
+        let key =
+            self.cloud_key()?
+                .open(&scope, Purpose::Webhook, &row.encrypted_webhook_secret)?;
         let now = OffsetDateTime::now_utc();
         let webhook_id = verify(headers, body, &key, now.unix_timestamp())?;
         let event: Event = serde_json::from_slice(body).map_err(|_| AuthError::Invalid)?;
         if event.kind.is_empty() || event.kind.len() > 256 {
             return Err(AuthError::Invalid);
         }
-        let inserted = sqlx::query("INSERT INTO cloud_webhook_deliveries (organization_id,machine_id,webhook_id,event_type)
-            VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING")
-            .bind(org).bind(machine).bind(webhook_id).bind(event.kind).execute(&mut *tx).await?.rows_affected() != 0;
+        let inserted = sqlx::query(
+            "INSERT INTO cloud_webhook_receipts (organization_id,machine_id,webhook_id,event_type)
+            VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING",
+        )
+        .bind(org)
+        .bind(machine)
+        .bind(webhook_id)
+        .bind(event.kind)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected()
+            != 0;
         let nudged = if inserted {
-            // Provider-specific matching/observations belong to the reconciler. Waking this
-            // connection never treats the event as a receipt, heartbeat, or completion.
+            // A nudge is only a hint: busy runs retain their durable lease/poll deadlines.
+            // In particular, don't wait for Work to release a run while it isolates Attention.
             sqlx::query(
-                "UPDATE cloud_delivery_runs SET next_poll_at=statement_timestamp()
-                WHERE (organization_id,machine_id)=($1,$2) AND stop_confirmed_at IS NULL
-                AND state NOT IN ('succeeded','failed','superseded','stopped')",
+                "WITH ready AS MATERIALIZED (
+                   SELECT organization_id,workspace_id,delivery_id,attempt_generation
+                   FROM cloud_delivery_runs
+                   WHERE (organization_id,machine_id)=($1,$2) AND stop_confirmed_at IS NULL
+                     AND state NOT IN ('succeeded','failed','superseded','stopped')
+                     AND (next_poll_at IS NULL OR next_poll_at > statement_timestamp())
+                   ORDER BY organization_id,workspace_id,delivery_id,attempt_generation
+                   LIMIT 128 FOR UPDATE SKIP LOCKED
+                 )
+                 UPDATE cloud_delivery_runs r SET next_poll_at=statement_timestamp()
+                 FROM ready WHERE (r.organization_id,r.workspace_id,r.delivery_id,r.attempt_generation)
+                    = (ready.organization_id,ready.workspace_id,ready.delivery_id,ready.attempt_generation)",
             )
             .bind(org)
             .bind(machine)
@@ -133,6 +162,15 @@ impl AuthService {
         tx.commit().await?;
         Ok(nudged.then_some(now))
     }
+}
+
+#[derive(sqlx::FromRow)]
+struct WebhookCredentialRow {
+    organization_id: Uuid,
+    provider_kind: String,
+    base_url: String,
+    key_version: i16,
+    encrypted_webhook_secret: Vec<u8>,
 }
 
 #[derive(Deserialize)]

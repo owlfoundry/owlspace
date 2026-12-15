@@ -204,6 +204,10 @@ impl OwlAuth {
         })
     }
 
+    pub(super) fn session_issuer(&self) -> (&str, &str) {
+        (&self.project_public_id, &self.app_id)
+    }
+
     pub(super) fn matches_session(&self, row: &SessionLive) -> bool {
         row.owlauth_project_id.as_ref() == Some(&self.project_public_id)
             && row.owlauth_app_id.as_ref() == Some(&self.app_id)
@@ -887,7 +891,7 @@ impl AuthService {
                         && let Some(org) = self.authority.fixed_organization(&mut tx).await?
                     {
                         self.authority
-                            .lock_org(&mut tx, org.organization_id)
+                            .lock_org_exclusive(&mut tx, org.organization_id)
                             .await?;
                     }
                     // Newer profile events do not restore local admission. Revoke even
@@ -960,7 +964,7 @@ impl AuthService {
         }
         if let Some(org) = self.authority.fixed_organization(&mut tx).await? {
             self.authority
-                .lock_org(&mut tx, org.organization_id)
+                .lock_org_exclusive(&mut tx, org.organization_id)
                 .await?;
             put_org_member(&mut tx, org.organization_id, account, OrgRole::Owner).await?;
         } else {

@@ -13,7 +13,7 @@ use super::{
 use crate::connectors::store::{CONFIG, Configuration, Remote, clear_flows, clear_tools};
 
 #[derive(sqlx::FromRow)]
-struct Consumed {
+struct AuthorizationFlow {
     organization_id: Uuid,
     connector_id: Uuid,
     configuration_revision: i64,
@@ -66,22 +66,22 @@ impl Connectors {
             .bind(session).bind(configuration.revision).bind(encrypted).bind(key_version).fetch_one(&mut **tx).await?)
     }
 
-    pub(crate) async fn take_oauth_flow(
+    pub(crate) async fn read_oauth_flow(
         &self,
         auth: &AuthService,
         session: Uuid,
         state: &str,
     ) -> Result<(Uuid, Uuid, i64, Pending), Error> {
         let hash = hash_state(state)?;
-        let mut tx = auth.begin().await?;
-        let consumed: Option<Consumed> = sqlx::query_as("DELETE FROM connector_auth_flows f USING connectors c
+        let mut tx = auth.begin_read().await?;
+        let row: AuthorizationFlow = sqlx::query_as("SELECT f.organization_id,f.connector_id,
+                f.configuration_revision,f.encrypted_pending,f.key_version,c.endpoint_url
+            FROM connector_auth_flows f JOIN connectors c
+              ON (c.organization_id,c.id,c.configuration_revision) = (f.organization_id,f.connector_id,f.configuration_revision)
             WHERE f.state_hash = $1 AND f.bff_session_id = $2 AND f.expires_at > statement_timestamp()
-            AND (c.organization_id,c.id) = (f.organization_id,f.connector_id) AND c.auth_kind = 'oauth2'
-            RETURNING f.organization_id,f.connector_id,f.configuration_revision,f.encrypted_pending,
-                f.key_version,c.endpoint_url")
-            .bind(hash.as_slice()).bind(session).fetch_optional(&mut *tx).await?;
+              AND c.auth_kind = 'oauth2' AND c.enabled")
+            .bind(hash.as_slice()).bind(session).fetch_optional(&mut *tx).await?.ok_or(Error::NotFound)?;
         tx.commit().await?;
-        let row = consumed.ok_or(Error::NotFound)?;
         let binding = secrets::Binding {
             organization_id: row.organization_id,
             connector_id: row.connector_id,
@@ -100,6 +100,34 @@ impl Connectors {
             row.configuration_revision,
             pending,
         ))
+    }
+
+    pub(crate) async fn claim_oauth_flow(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        configuration: &Configuration,
+        revision: i64,
+        session: Uuid,
+        state: &str,
+    ) -> Result<i64, Error> {
+        if configuration.revision != revision {
+            return Err(Error::Revision);
+        }
+        let hash = hash_state(state)?;
+        // Serialize on the connector before consuming state, like flow creation and replacement.
+        lock_revision(tx, configuration).await?;
+        let claimed: Option<i64> = sqlx::query_scalar("UPDATE connectors c
+            SET configuration_revision = c.configuration_revision + 1, updated_at = clock_timestamp()
+            WHERE (c.organization_id,c.id,c.configuration_revision) = ($1,$2,$3) AND c.auth_kind = 'oauth2'
+              AND c.enabled AND (c.refresh_deadline IS NULL OR c.refresh_deadline <= clock_timestamp()) AND EXISTS (SELECT 1 FROM connector_auth_flows f WHERE f.state_hash = $4
+                AND f.bff_session_id = $5 AND f.expires_at > clock_timestamp()
+                AND (f.organization_id,f.connector_id,f.configuration_revision) = (c.organization_id,c.id,c.configuration_revision))
+            RETURNING c.configuration_revision")
+            .bind(configuration.organization_id).bind(configuration.id).bind(configuration.revision)
+            .bind(hash.as_slice()).bind(session).fetch_optional(&mut **tx).await?;
+        let revision = claimed.ok_or(Error::Revision)?;
+        clear_flows(tx, configuration.organization_id, configuration.id).await?;
+        Ok(revision)
     }
 
     pub(crate) async fn finish_oauth_flow(
@@ -123,8 +151,8 @@ impl Connectors {
             &Stored::Connected(tokens.0),
         )?;
         let changed = sqlx::query("UPDATE connectors SET encrypted_secret = $4, key_version = $5,
-             status = 'ready', last_error = NULL, configuration_revision = configuration_revision + 1,
-             token_version = 0, refresh_deadline = NULL, updated_at = clock_timestamp(),
+             status = 'ready', last_error = NULL,
+             token_version = token_version + 1, refresh_deadline = NULL, updated_at = clock_timestamp(),
              server_instructions = NULL, catalog_refreshed_at = NULL
              WHERE (organization_id,id,configuration_revision) = ($1,$2,$3) AND auth_kind = 'oauth2' AND enabled")
             .bind(configuration.organization_id).bind(configuration.id).bind(revision).bind(encrypted).bind(version)
@@ -158,7 +186,7 @@ impl Connectors {
         sqlx::query("UPDATE connectors SET encrypted_secret = $3,
             status = CASE WHEN enabled THEN 'needs_auth' ELSE 'disabled' END,
             last_error = NULL, server_instructions = NULL, catalog_refreshed_at = NULL,
-            configuration_revision = configuration_revision + 1, token_version = 0, refresh_deadline = NULL,
+            configuration_revision = configuration_revision + 1, token_version = token_version + 1, refresh_deadline = NULL,
             updated_at = clock_timestamp() WHERE (organization_id,id) = ($1,$2)")
             .bind(row.organization_id).bind(row.id).bind(encrypted).execute(&mut **tx).await?;
         clear_flows(tx, row.organization_id, row.id).await?;
@@ -224,20 +252,15 @@ impl Connectors {
         version: i64,
     ) -> Result<(), Error> {
         let mut tx = auth.begin().await?;
-        match load_oauth(
-            &mut tx,
-            remote.organization_id,
-            remote.id,
-            remote.configuration_revision,
-        )
-        .await
-        {
-            Ok(row) if row.token_version == version && row.refresh_deadline.is_none() => {
-                self.retire_refresh(&mut tx, &row, version, Claim::Idle)
-                    .await?;
-            }
-            Ok(_) | Err(Error::Revision) => {}
-            Err(error) => return Err(error),
+        let row: Option<Configuration> = sqlx::query_as(AssertSqlSafe(format!(
+            "SELECT {CONFIG} FROM connectors c WHERE (c.organization_id,c.id,c.token_version) = ($1,$2,$3)
+            AND c.auth_kind = 'oauth2' AND c.refresh_deadline IS NULL AND c.status IN ('ready','error','disabled') FOR UPDATE"
+        )))
+        .bind(remote.organization_id).bind(remote.id).bind(version)
+        .fetch_optional(&mut *tx).await?;
+        if let Some(row) = row {
+            self.retire_refresh(&mut tx, &row, version, Claim::Idle)
+                .await?;
         }
         tx.commit().await?;
         Ok(())
