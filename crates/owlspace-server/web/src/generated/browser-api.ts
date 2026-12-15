@@ -228,6 +228,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/browser/connectors/composio/callback": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["composio_callback"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/browser/connectors/oauth/callback/{issuer_hash}": {
         parameters: {
             query?: never;
@@ -468,6 +484,22 @@ export interface paths {
         patch: operations["update_browser_connector_at_organization"];
         trace?: never;
     };
+    "/api/browser/organizations/{org}/connectors/{connector}/oauth/check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["composio_check_at_organization"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/browser/organizations/{org}/connectors/{connector}/oauth/disconnect": {
         parameters: {
             query?: never;
@@ -510,6 +542,54 @@ export interface paths {
         get?: never;
         put?: never;
         post: operations["refresh_browser_connector_at_organization"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/browser/organizations/{org}/connectors/composio/config": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_composio_config"];
+        put: operations["put_composio_config"];
+        post?: never;
+        delete: operations["delete_composio_config"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/browser/organizations/{org}/connectors/composio/toolkits": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_composio_toolkits"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/browser/organizations/{org}/connectors/composio/toolkits/{slug}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_composio_toolkit"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -1778,6 +1858,22 @@ export interface paths {
         options?: never;
         head?: never;
         patch: operations["update_browser_connector"];
+        trace?: never;
+    };
+    "/api/browser/organizations/{org}/workspaces/{workspace}/connectors/{connector}/oauth/check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["composio_check"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/api/browser/organizations/{org}/workspaces/{workspace}/connectors/{connector}/oauth/disconnect": {
@@ -3880,8 +3976,26 @@ export interface components {
             /** Format: int64 */
             revision: number;
         };
+        ComposioConfigStatus: {
+            /** Format: int64 */
+            configuration_revision?: number | null;
+            configured: boolean;
+            updated_at?: string | null;
+        };
+        ComposioToolkit: {
+            auth_schemes: string[];
+            composio_managed_oauth_supported: boolean;
+            description?: string | null;
+            logo?: string | null;
+            name: string;
+            slug: string;
+        };
+        ComposioToolkitPage: {
+            items: components["schemas"]["ComposioToolkit"][];
+            next_cursor?: string | null;
+        };
         /** @enum {string} */
-        ConnectorAuthKind: "none" | "bearer" | "custom_headers" | "oauth2";
+        ConnectorAuthKind: "none" | "bearer" | "custom_headers" | "oauth2" | "composio_oauth";
         ConnectorCredentials: {
             bearer?: string | null;
             custom_headers?: {
@@ -3894,7 +4008,7 @@ export interface components {
             tools: components["schemas"]["ConnectorToolSummary"][];
         };
         /** @enum {string} */
-        ConnectorDriverKind: "remote_mcp";
+        ConnectorDriverKind: "remote_mcp" | "composio";
         /** @enum {string} */
         ConnectorFilter: "all" | "organization" | "workspace" | "personal";
         ConnectorList: {
@@ -3920,6 +4034,7 @@ export interface components {
             catalog_refreshed_at?: string | null;
             /** Format: int64 */
             catalog_revision: number;
+            composio_toolkit_slug?: string | null;
             /** Format: int64 */
             configuration_revision: number;
             created_at: string;
@@ -3999,10 +4114,12 @@ export interface components {
         };
         CreateConnector: {
             auth_kind: components["schemas"]["ConnectorAuthKind"];
+            composio_toolkit_slug?: string | null;
             credentials?: components["schemas"]["ConnectorCredentials"] | null;
             description?: string;
+            driver_kind?: components["schemas"]["ConnectorDriverKind"];
             enabled?: boolean | null;
-            endpoint_url: string;
+            endpoint_url?: string | null;
             preset_key?: string | null;
             refresh?: boolean;
             scope: components["schemas"]["ConnectorScope"];
@@ -4924,6 +5041,11 @@ export interface components {
         PushSubscriptionsResponse: {
             subscriptions: components["schemas"]["PushSubscriptionReceipt"][];
         };
+        PutComposioConfig: {
+            api_key: string;
+            /** Format: int64 */
+            expected_revision?: number | null;
+        };
         PutMemoryFile: {
             content: string;
             create_only?: boolean;
@@ -5447,8 +5569,10 @@ export interface components {
         UpdateColumn: components["schemas"]["ColumnRevisions"] & components["schemas"]["ColumnFields"];
         UpdateConnector: {
             auth_kind?: components["schemas"]["ConnectorAuthKind"] | null;
+            composio_toolkit_slug?: string | null;
             credentials?: components["schemas"]["ConnectorCredentials"] | null;
             description?: string | null;
+            driver_kind?: components["schemas"]["ConnectorDriverKind"] | null;
             enabled?: boolean | null;
             endpoint_url?: string | null;
             /** Format: int64 */
@@ -6178,6 +6302,29 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["CapabilitiesResponse"];
                 };
+            };
+        };
+    };
+    composio_callback: {
+        parameters: {
+            query: {
+                state: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Redirect to account settings with the authorization outcome */
+            303: {
+                headers: {
+                    "Cache-Control"?: string;
+                    Location?: string;
+                    "Referrer-Policy"?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };
@@ -7029,6 +7176,46 @@ export interface operations {
             };
         };
     };
+    composio_check_at_organization: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                connector: string;
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Verified Composio connector */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConnectorSummary"];
+                };
+            };
+            /** @description Needs authorization or revision conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
     connector_oauth_disconnect_at_organization: {
         parameters: {
             query?: never;
@@ -7148,6 +7335,192 @@ export interface operations {
                     "application/json": components["schemas"]["AuthFailure"];
                 };
             };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    get_composio_config: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Composio configuration status */
+            200: {
+                headers: {
+                    /** @description no-store */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ComposioConfigStatus"];
+                };
+            };
+            /** @description Authentication or action failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    put_composio_config: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PutComposioConfig"];
+            };
+        };
+        responses: {
+            /** @description Composio configuration status */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ComposioConfigStatus"];
+                };
+            };
+            /** @description Revision conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    delete_composio_config: {
+        parameters: {
+            query: {
+                expected_revision: number;
+            };
+            header?: never;
+            path: {
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Deleted the Organization's Composio key */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Revision conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    list_composio_toolkits: {
+        parameters: {
+            query?: {
+                cursor?: string;
+                limit?: number;
+                search?: string;
+            };
+            header?: never;
+            path: {
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Composio toolkit page */
+            200: {
+                headers: {
+                    /** @description no-store */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ComposioToolkitPage"];
+                };
+            };
+            /** @description Authentication or action failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    get_composio_toolkit: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                org: string;
+                slug: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Composio toolkit metadata */
+            200: {
+                headers: {
+                    /** @description no-store */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ComposioToolkit"];
+                };
+            };
+            /** @description Authentication or action failed */
             default: {
                 headers: {
                     [name: string]: unknown;
@@ -11942,6 +12315,47 @@ export interface operations {
             };
             /** @description Retryable: OAuth refresh in progress */
             503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    composio_check: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                connector: string;
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Verified Composio connector */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConnectorSummary"];
+                };
+            };
+            /** @description Needs authorization or revision conflict */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

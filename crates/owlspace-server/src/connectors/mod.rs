@@ -1,4 +1,6 @@
-//! Core-owned Remote MCP connector configuration, catalog, and execution.
+//! Core-owned connector configuration, catalog, and execution.
+
+pub(crate) mod composio;
 
 pub(crate) mod oauth;
 pub(crate) mod presets;
@@ -11,8 +13,8 @@ mod url;
 use std::{sync::Arc, time::Instant};
 
 use owlspace_types::connectors::{
-    ConnectorAuthKind, ConnectorCredentials, ConnectorScope, ConnectorSummary, CreateConnector,
-    UpdateConnector,
+    ConnectorAuthKind, ConnectorCredentials, ConnectorDriverKind, ConnectorScope, ConnectorSummary,
+    CreateConnector, UpdateConnector,
 };
 use rmcp::model::{CallToolResult, JsonObject};
 use sqlx::{Postgres, Transaction};
@@ -49,6 +51,8 @@ pub(crate) enum Error {
     Encryption,
     #[error("connector concurrency limit reached")]
     Busy,
+    #[error("{0}")]
+    Provider(&'static str),
     #[error("connector database operation failed")]
     Database(#[from] sqlx::Error),
 }
@@ -58,6 +62,7 @@ pub(crate) struct Connectors {
     pub(crate) allow_private_http: bool,
     key: Option<secrets::Key>,
     http: reqwest::Client,
+    pub(crate) composio: composio::Endpoints,
     permits: Arc<Semaphore>,
 }
 
@@ -76,6 +81,7 @@ impl Connectors {
             allow_private_http,
             key,
             http,
+            composio: composio::Endpoints::default(),
             permits: Arc::new(Semaphore::new(64)),
         })
     }
@@ -94,6 +100,36 @@ impl Connectors {
         input: CreateConnector,
     ) -> Result<Uuid, Error> {
         let (workspace_id, owner_account_id) = directory.namespace(input.scope)?;
+        let endpoint_url = match input.driver_kind {
+            ConnectorDriverKind::RemoteMcp => input
+                .endpoint_url
+                .ok_or(Error::Invalid("Remote MCP requires an endpoint URL"))?,
+            ConnectorDriverKind::Composio => {
+                let slug = input
+                    .composio_toolkit_slug
+                    .as_deref()
+                    .filter(|slug| composio::valid_toolkit_slug(slug))
+                    .ok_or(Error::Invalid("invalid Composio toolkit slug"))?;
+                let canonical = format!("{}/toolkits/{slug}", composio::BASE);
+                if input.credentials.is_some()
+                    || input
+                        .endpoint_url
+                        .is_some_and(|supplied| supplied != canonical)
+                {
+                    return Err(Error::Invalid(
+                        "Composio uses its canonical endpoint and Organization credentials",
+                    ));
+                }
+                if !self
+                    .composio_status(tx, directory.organization_id)
+                    .await?
+                    .configured
+                {
+                    return Err(Error::NeedsAuth);
+                }
+                canonical
+            }
+        };
         let configuration = Configuration {
             id: Uuid::new_v4(),
             organization_id: directory.organization_id,
@@ -104,7 +140,9 @@ impl Connectors {
             title: input.title,
             description: input.description,
             enabled: input.enabled.unwrap_or(true),
-            endpoint_url: input.endpoint_url,
+            endpoint_url,
+            driver_kind: input.driver_kind,
+            composio_toolkit_slug: input.composio_toolkit_slug,
             auth_kind: input.auth_kind,
             encrypted_secret: None,
             header_names: Vec::new(),
@@ -118,8 +156,10 @@ impl Connectors {
             claim_expired: false,
         };
         let mut configuration = self.validate(configuration)?;
-        (configuration.encrypted_secret, configuration.header_names) =
-            self.encrypt(&configuration.binding(), input.credentials)?;
+        if configuration.driver_kind == ConnectorDriverKind::RemoteMcp {
+            (configuration.encrypted_secret, configuration.header_names) =
+                self.encrypt(&configuration.binding(), input.credentials)?;
+        }
         configuration.insert(tx).await?;
         Ok(configuration.id)
     }
@@ -134,6 +174,29 @@ impl Connectors {
         let mut configuration = directory.configuration(tx, id).await?;
         if configuration.revision != input.expected_revision {
             return Err(Error::Revision);
+        }
+        if input
+            .driver_kind
+            .is_some_and(|driver| driver != configuration.driver_kind)
+            || input
+                .composio_toolkit_slug
+                .as_ref()
+                .is_some_and(|slug| Some(slug) != configuration.composio_toolkit_slug.as_ref())
+        {
+            return Err(Error::Invalid(
+                "connector driver and Composio toolkit are immutable",
+            ));
+        }
+        if configuration.driver_kind == ConnectorDriverKind::Composio
+            && (input
+                .endpoint_url
+                .as_ref()
+                .is_some_and(|url| url != &configuration.endpoint_url)
+                || input.credentials.is_some())
+        {
+            return Err(Error::Invalid(
+                "Composio uses its canonical endpoint and Organization credentials",
+            ));
         }
         let previous_url = configuration.endpoint_url.clone();
         let previous_auth = configuration.auth_kind;
@@ -152,8 +215,11 @@ impl Connectors {
         let replace_secret = endpoint_changed || auth_changed || input.credentials.is_some();
         let oauth = configuration.auth_kind == ConnectorAuthKind::OAuth2;
         let clear_catalog = endpoint_changed || auth_changed || (oauth && replace_secret);
-        let oauth_connected =
-            oauth && !replace_secret && self.prepare_oauth_edit(tx, &configuration).await?;
+        let oauth_connected = if configuration.driver_kind == ConnectorDriverKind::Composio {
+            self.composio_connected(&configuration)?
+        } else {
+            oauth && !replace_secret && self.prepare_oauth_edit(tx, &configuration).await?
+        };
         if replace_secret {
             configuration.key_version = secrets::KEY_VERSION;
             (configuration.encrypted_secret, configuration.header_names) =
@@ -190,14 +256,37 @@ impl Connectors {
                 "connector slug must be a 1–64 character lowercase slug",
             ));
         }
-        configuration.title = configuration.title.trim().to_owned();
-        if configuration.title.is_empty() || configuration.title.chars().count() > 128 {
+        let title = configuration.title.trim();
+        if title.is_empty() || title.chars().count() > 128 {
             return Err(Error::Invalid("connector title must be 1–128 characters"));
         }
+        let title = title.to_owned();
+        configuration.title = title;
         if configuration.description.chars().count() > 512 {
             return Err(Error::Invalid(
                 "connector description must be at most 512 characters",
             ));
+        }
+        match configuration.driver_kind {
+            ConnectorDriverKind::Composio => {
+                if configuration.auth_kind != ConnectorAuthKind::ComposioOAuth
+                    || configuration.preset_key.is_some()
+                {
+                    return Err(Error::Invalid(
+                        "Composio requires composio_oauth and does not use Remote MCP presets",
+                    ));
+                }
+                return Ok(configuration);
+            }
+            ConnectorDriverKind::RemoteMcp
+                if configuration.auth_kind == ConnectorAuthKind::ComposioOAuth
+                    || configuration.composio_toolkit_slug.is_some() =>
+            {
+                return Err(Error::Invalid(
+                    "Remote MCP does not use Composio authorization or toolkits",
+                ));
+            }
+            ConnectorDriverKind::RemoteMcp => {}
         }
         if configuration
             .preset_key
@@ -257,6 +346,9 @@ impl Connectors {
         directory: Directory,
         configuration: Configuration,
     ) -> Result<ConnectorSummary, Error> {
+        if configuration.driver_kind == ConnectorDriverKind::Composio {
+            return self.refresh_composio(auth, directory, configuration).await;
+        }
         let permit = self.try_io_permit()?;
         let prepared = self.prepare(auth, configuration).await?;
         let result = remote_mcp::refresh_catalog(&self.http, &prepared).await;
@@ -269,7 +361,10 @@ impl Connectors {
             return Err(Error::NeedsAuth);
         }
         let mut tx = auth.begin().await?;
-        prepared.remote.publish(&mut tx, result).await?;
+        prepared
+            .remote
+            .publish(&mut tx, result.map_err(remote_mcp::Failure::message))
+            .await?;
         let summary = directory.summary(&mut tx, prepared.remote.id, self).await?;
         tx.commit().await?;
         Ok(summary)
@@ -278,49 +373,47 @@ impl Connectors {
     pub(crate) async fn call(
         &self,
         auth: &AuthService,
-        scope: WorkspaceScope,
-        actor: AuditActor,
+        context: (WorkspaceScope, AuditActor),
         configuration: Configuration,
         tool: String,
+        provider_version: Option<String>,
         arguments: JsonObject,
     ) -> Result<CallToolResult, Error> {
+        let (scope, actor) = context;
+        if configuration.driver_kind == ConnectorDriverKind::Composio {
+            let version =
+                provider_version.ok_or(Error::Invalid("synced Composio tool has no version"))?;
+            let started = Instant::now();
+            let execution = self
+                .call_composio(auth, &configuration, &tool, &version, arguments)
+                .await?;
+            record_call(
+                auth,
+                scope,
+                actor,
+                &Remote::from(configuration),
+                &tool,
+                execution.outcome(),
+                started,
+            )
+            .await;
+            return execution.result();
+        }
         let permit = self.try_io_permit()?;
         let prepared = self.prepare(auth, configuration).await?;
         let started = Instant::now();
         let execution = remote_mcp::call_tool(&self.http, &prepared, &tool, arguments).await;
-        let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
         drop(permit);
-        let outcome = execution.outcome();
-        let recorded: Result<(), AuthError> = async {
-            let mut tx = auth.begin().await?;
-            audit(
-                &mut tx,
-                InviteScope::Workspace(scope),
-                actor,
-                prepared.remote.id,
-                AuditOutcome::ConnectorCall {
-                    scope: prepared.remote.scope.as_str(),
-                    slug: &prepared.remote.slug,
-                    tool: &tool,
-                    outcome,
-                    duration_ms,
-                },
-            )
-            .await?;
-            tx.commit().await?;
-            Ok(())
-        }
+        record_call(
+            auth,
+            scope,
+            actor,
+            &prepared.remote,
+            &tool,
+            execution.outcome(),
+            started,
+        )
         .await;
-        if let Err(error) = recorded {
-            tracing::error!(
-                organization_id = %scope.organization_id,
-                workspace_id = %scope.workspace_id,
-                connector_id = %prepared.remote.id,
-                outcome,
-                error = %error,
-                "Failed to record connector call audit event"
-            );
-        }
         if execution.unauthorized()
             && let Some(version) = prepared.oauth_token_version
         {
@@ -329,6 +422,48 @@ impl Connectors {
             return Err(Error::NeedsAuth);
         }
         Ok(execution.result())
+    }
+}
+
+async fn record_call(
+    auth: &AuthService,
+    scope: WorkspaceScope,
+    actor: AuditActor,
+    remote: &Remote,
+    tool: &str,
+    outcome: &'static str,
+    started: Instant,
+) {
+    let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+    let recorded: Result<(), AuthError> = async {
+        let mut tx = auth.begin().await?;
+        audit(
+            &mut tx,
+            InviteScope::Workspace(scope),
+            actor,
+            remote.id,
+            AuditOutcome::ConnectorCall {
+                scope: remote.scope.as_str(),
+                slug: &remote.slug,
+                tool,
+                outcome,
+                duration_ms,
+            },
+        )
+        .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+    .await;
+    if let Err(error) = recorded {
+        tracing::warn!(
+            organization_id = %scope.organization_id,
+            workspace_id = %scope.workspace_id,
+            connector_id = %remote.id,
+            outcome,
+            error = %error,
+            "Failed to record connector call audit event"
+        );
     }
 }
 

@@ -85,7 +85,7 @@ fn browser_context_routes() -> Router<AuthService> {
         )
         .nest(
             "/organizations/{org}/connectors",
-            super::connectors::routes(),
+            super::connectors::organization_routes(),
         )
         .nest(
             "/organizations/{org}/workspaces/{workspace}/connectors",

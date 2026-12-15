@@ -54,6 +54,8 @@ pub enum ConnectorAuthKind {
     CustomHeaders,
     #[serde(rename = "oauth2")]
     OAuth2,
+    #[serde(rename = "composio_oauth")]
+    ComposioOAuth,
 }
 
 impl ConnectorAuthKind {
@@ -64,14 +66,27 @@ impl ConnectorAuthKind {
             Self::Bearer => "bearer",
             Self::CustomHeaders => "custom_headers",
             Self::OAuth2 => "oauth2",
+            Self::ComposioOAuth => "composio_oauth",
         }
     }
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, ToSchema)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ConnectorDriverKind {
+    #[default]
     RemoteMcp,
+    Composio,
+}
+
+impl ConnectorDriverKind {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::RemoteMcp => "remote_mcp",
+            Self::Composio => "composio",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, ToSchema)]
@@ -123,8 +138,11 @@ pub struct CreateConnector {
     pub enabled: Option<bool>,
     #[serde(default)]
     pub refresh: bool,
-    pub endpoint_url: String,
+    #[serde(default)]
+    pub driver_kind: ConnectorDriverKind,
+    pub endpoint_url: Option<String>,
     pub auth_kind: ConnectorAuthKind,
+    pub composio_toolkit_slug: Option<String>,
     pub preset_key: Option<String>,
     #[schema(write_only)]
     pub credentials: Option<ConnectorCredentials>,
@@ -139,6 +157,8 @@ pub struct UpdateConnector {
     pub enabled: Option<bool>,
     pub endpoint_url: Option<String>,
     pub auth_kind: Option<ConnectorAuthKind>,
+    pub driver_kind: Option<ConnectorDriverKind>,
+    pub composio_toolkit_slug: Option<String>,
     #[serde(default, deserialize_with = "nullable_patch")]
     #[schema(value_type = Option<String>)]
     pub preset_key: Option<Option<String>>,
@@ -169,6 +189,7 @@ pub struct ConnectorSummary {
     pub description: String,
     pub enabled: bool,
     pub driver_kind: ConnectorDriverKind,
+    pub composio_toolkit_slug: Option<String>,
     pub endpoint_url: String,
     pub auth_kind: ConnectorAuthKind,
     pub header_names: Vec<String>,
@@ -237,4 +258,44 @@ pub struct ConnectorOAuthStart {
     #[serde(with = "time::serde::rfc3339")]
     #[schema(value_type = String)]
     pub expires_at: OffsetDateTime,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct ComposioConfigStatus {
+    pub configured: bool,
+    pub configuration_revision: Option<i64>,
+    #[serde(with = "time::serde::rfc3339::option")]
+    #[schema(value_type = Option<String>)]
+    pub updated_at: Option<OffsetDateTime>,
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct PutComposioConfig {
+    #[schema(write_only)]
+    pub api_key: String,
+    pub expected_revision: Option<i64>,
+}
+
+#[derive(Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct ComposioToolkitQuery {
+    pub search: Option<String>,
+    pub cursor: Option<String>,
+    pub limit: Option<u16>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct ComposioToolkitPage {
+    pub items: Vec<ComposioToolkit>,
+    pub next_cursor: Option<String>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct ComposioToolkit {
+    pub slug: String,
+    pub name: String,
+    pub description: Option<String>,
+    pub logo: Option<String>,
+    pub auth_schemes: Vec<String>,
+    pub composio_managed_oauth_supported: bool,
 }
