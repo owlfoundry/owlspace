@@ -2,7 +2,10 @@
 
 use std::{future::Future, pin::Pin};
 
-use sqlx::{PgConnection, Postgres, Transaction};
+use sqlx::{
+    PgConnection, Postgres, Transaction, Type,
+    postgres::{PgHasArrayType, PgTypeInfo},
+};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
@@ -125,11 +128,24 @@ pub struct ChannelSummary {
     pub has_unread_mention: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, sqlx::Type)]
-#[sqlx(type_name = "text", rename_all = "snake_case")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, sqlx::Encode, sqlx::Decode)]
+#[sqlx(rename_all = "snake_case")]
 pub enum EntryKind {
     Message,
     ContextDivider,
+}
+
+impl Type<Postgres> for EntryKind {
+    fn type_info() -> PgTypeInfo {
+        // Use the built-in OID rather than resolving `text` through the catalog on each new connection.
+        <str as Type<Postgres>>::type_info()
+    }
+}
+
+impl PgHasArrayType for EntryKind {
+    fn array_type_info() -> PgTypeInfo {
+        <&str as PgHasArrayType>::array_type_info()
+    }
 }
 
 #[derive(Clone, Debug, sqlx::FromRow)]
@@ -1207,4 +1223,21 @@ pub(crate) async fn provision_general(
         VALUES ($1, $2, $3, 'public', 'general', true, 'all_members')")
         .bind(scope.organization_id).bind(scope.workspace_id).bind(Uuid::new_v4()).execute(db).await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn entry_kind_uses_builtin_postgres_text_oids() {
+        assert_eq!(
+            EntryKind::type_info().oid(),
+            Some(sqlx::postgres::types::Oid(25))
+        );
+        assert_eq!(
+            EntryKind::array_type_info().oid(),
+            Some(sqlx::postgres::types::Oid(1009)),
+        );
+    }
 }
