@@ -1,18 +1,7 @@
 name: Embedded PWA
 
 on:
-  pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
-    paths:
-      - "crates/owlspace-server/web/**"
-      - "crates/owlspace-types/**"
-      - ".github/workflows/web.yml"
-  push:
-    branches: [main]
-    paths:
-      - "crates/owlspace-server/web/**"
-      - "crates/owlspace-types/**"
-      - ".github/workflows/web.yml"
+  workflow_call:
   workflow_dispatch:
 
 env:
@@ -21,14 +10,9 @@ env:
 permissions:
   contents: read
 
-concurrency:
-  group: web-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref_name }}
-  cancel-in-progress: true
-
 jobs:
   web:
     name: Check and build embedded PWA
-    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:

@@ -2,12 +2,16 @@
 """Plan exact libtest filters from the Linux artifact and verify observed results."""
 
 from collections import Counter, defaultdict
+from contextlib import nullcontext, suppress
 import json
 import os
 from pathlib import Path
 import re
+import shlex
+import signal
 import subprocess
 import sys
+import tempfile
 
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -24,6 +28,42 @@ SHARDS = ("server-pg-s3", "server-pg-interop", "server-pg")
 CLI = "cli-e2e"
 NATIVE = "native"
 RESULT = re.compile(r"^test (\S+) \.\.\. (ok|FAILED|ignored)(?:,.*)?$", re.MULTILINE)
+LIST_TIMEOUT_SECONDS = 30
+TEST_TIMEOUT_SECONDS = 300
+
+
+def run_libtest(command, cwd, timeout, *, merge_stderr=False):
+    posix = os.name == "posix"
+    # On Windows, closing a pipe can wait for communicate()'s reader thread.
+    with (nullcontext(None) if posix else tempfile.TemporaryFile()) as log:
+        proc = subprocess.Popen(command, cwd=cwd, text=True, errors="replace",
+                                stdout=subprocess.PIPE if log is None else log,
+                                stderr=subprocess.STDOUT if merge_stderr else None, start_new_session=posix)
+        timed_out = False
+        try:
+            stdout, _ = proc.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired as expired:
+            timed_out = True
+            if posix:
+                with suppress(ProcessLookupError):
+                    os.killpg(proc.pid, signal.SIGKILL)
+            else:
+                proc.kill()
+            # An escaped descendant may still hold the pipe; do not wait for EOF.
+            if proc.stdout is not None:
+                proc.stdout.close()
+            with suppress(subprocess.TimeoutExpired):
+                proc.wait(timeout=2)
+            stdout = (expired.output or b"").decode(errors="replace")
+        if log is not None:
+            size = os.fstat(log.fileno()).st_size
+            log.seek(0)
+            stdout = log.read(size).decode(errors="replace").replace("\r\n", "\n").replace("\r", "\n")
+        if timed_out:
+            if stdout:
+                print(stdout, end="", file=sys.stderr, flush=True)
+            sys.exit(f"Rust test executable timed out after {timeout}s in {cwd}: {shlex.join(map(str, command))}")
+        return subprocess.CompletedProcess(command, proc.returncode, stdout)
 
 
 def artifact_tests():
@@ -32,11 +72,13 @@ def artifact_tests():
     for row in manifest:
         directory, target, executable = row.split("\t")
         args = [ROOT / executable, "--list", "--format", "terse"]
-        discovered = subprocess.check_output(args, cwd=ROOT / directory, text=True)
-        ignored = subprocess.check_output([*args, "--ignored"], cwd=ROOT / directory, text=True)
-        if any(line.endswith(": test") for line in ignored.splitlines()):
+        discovered = run_libtest(args, ROOT / directory, LIST_TIMEOUT_SECONDS)
+        discovered.check_returncode()
+        ignored = run_libtest([*args, "--ignored"], ROOT / directory, LIST_TIMEOUT_SECONDS)
+        ignored.check_returncode()
+        if any(line.endswith(": test") for line in ignored.stdout.splitlines()):
             raise ValueError(f"Ignored tests need an explicit CI policy: {executable}")
-        for line in discovered.splitlines():
+        for line in discovered.stdout.splitlines():
             if line.endswith(": test"):
                 test = (directory, target, executable, line.removesuffix(": test"))
                 if test in inventory:
@@ -142,8 +184,7 @@ def run(suite):
     count = 0
     for (directory, executable), names in by_executable.items():
         command = [ROOT / executable, "--exact", "--format", "pretty", *sorted(names)]
-        result = subprocess.run(command, cwd=ROOT / directory, text=True, stdout=subprocess.PIPE,
-                                stderr=subprocess.STDOUT, check=False)
+        result = run_libtest(command, ROOT / directory, TEST_TIMEOUT_SECONDS, merge_stderr=True)
         print(result.stdout, end="", flush=True)
         result.check_returncode()
         count += verify(result.stdout, names)

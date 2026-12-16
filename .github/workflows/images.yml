@@ -5,15 +5,30 @@ on:
     branches:
       - main
     paths:
-      - "Cargo.toml"
-      - "Cargo.lock"
+      # Keep these production inputs in sync with scripts/ci-gate.py.
+      - "Cargo.*"
       - "rust-toolchain.toml"
-      - "Dockerfile"
+      - ".cargo/**"
+      - "Dockerfile*"
       - ".dockerignore"
       - "LICENSE"
-      - "crates/**"
+      - "crates/owlspace-types/**"
+      - "crates/owlspace-client/Cargo.toml"
+      - "crates/owlspace-client/src/**"
+      - "crates/owlspace-cli/Cargo.toml"
+      - "crates/owlspace-cli/src/**"
+      - "crates/owlspace-server/Cargo.toml"
+      - "crates/owlspace-server/build.rs"
+      - "crates/owlspace-server/migrations/**"
+      - "crates/owlspace-server/src/**"
+      - "crates/owlspace-server/web/**"
       - "scripts/docker/**"
+      - "deploy/self-host/**"
       - ".github/workflows/images.yml"
+      - "!crates/owlspace-server/web/tests/**"
+      - "!**/*.md"
+      # These deployed Markdown assets are embedded with include_bytes!.
+      - "crates/owlspace-server/skills/**"
   workflow_dispatch:
 
 env:

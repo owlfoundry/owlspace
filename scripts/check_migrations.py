@@ -1,17 +1,24 @@
 #!/usr/bin/env python3
-"""Validate SQLx Core migration filenames and optionally check append order against Git."""
+"""Validate SQLx Core migration names, append order, and published SHA-256 digests.
+
+The optional migrations/baseline-manifest.json maps each published SQL filename
+in the locked prefix to its lowercase SHA-256 digest. Absent or {} is unlocked.
+"""
 
 from __future__ import annotations
 
 import argparse
 from collections.abc import Iterable
 from datetime import datetime, timezone
+from hashlib import sha256
+import json
 from pathlib import Path
 import re
 import subprocess
 import sys
 
 MIGRATIONS = Path("crates/owlspace-server/migrations")
+BASELINE = "baseline-manifest.json"
 FILENAME = re.compile(r"([0-9]{14})_[a-z][a-z0-9_]*\.sql")
 
 
@@ -19,7 +26,7 @@ def migration_versions(names: Iterable[str]) -> dict[str, int]:
     versions: dict[str, int] = {}
     previous = 0
     for name in sorted(names):
-        if name == "README.md":
+        if name in {"README.md", BASELINE}:
             continue
         match = FILENAME.fullmatch(name)
         if not match:
@@ -48,16 +55,38 @@ def check_append_order(current: dict[str, int], base: dict[str, int]) -> None:
             raise ValueError(f"new migration {name!r} must be newer than base version {highest:014d}")
 
 
-def base_migrations(root: Path, ref: str) -> dict[str, int]:
+def baseline_hashes(data: bytes) -> dict[str, str]:
+    hashes = json.loads(data)
+    if not isinstance(hashes, dict) or any(
+        not FILENAME.fullmatch(name) or not isinstance(digest, str) or not re.fullmatch(r"[a-f0-9]{64}", digest)
+        for name, digest in hashes.items()
+    ):
+        raise ValueError(f"{BASELINE}: expected a map of migration filenames to lowercase SHA-256 digests")
+    return hashes
+
+
+def check_baseline(directory: Path, current: dict[str, int], hashes: dict[str, str]) -> None:
+    for name, expected in sorted(hashes.items()):
+        if name not in current:
+            raise ValueError(f"published migration {name!r} is missing")
+        actual = sha256((directory / name).read_bytes()).hexdigest()
+        if actual != expected:
+            raise ValueError(f"published migration {name!r} changed (SHA-256 {actual}, expected {expected})")
+    check_append_order(current, {name: current[name] for name in hashes})
+
+
+def base_migrations(root: Path, ref: str) -> tuple[dict[str, int], dict[str, str]]:
     def git(*args: str) -> bytes:
         return subprocess.check_output(["git", *args], cwd=root, stderr=subprocess.PIPE)
 
     try:
         tree = git("rev-parse", "--verify", "--end-of-options", f"{ref}^{{tree}}").decode().strip()
         paths = git("ls-tree", "-z", "--name-only", tree, "--", f"{MIGRATIONS.as_posix()}/")
+        names = {Path(path).name for path in paths.decode().split("\0") if path}
+        baseline = baseline_hashes(git("show", f"{tree}:{MIGRATIONS / BASELINE}")) if BASELINE in names else {}
     except subprocess.CalledProcessError as error:
         raise ValueError(f"could not read migration history at base ref {ref!r}") from error
-    return migration_versions(Path(path).name for path in paths.decode().split("\0") if path)
+    return migration_versions(names), baseline
 
 
 def check_migrations(root: Path, base_ref: str | None = None) -> int:
@@ -67,16 +96,23 @@ def check_migrations(root: Path, base_ref: str | None = None) -> int:
         if entry.is_symlink() or not entry.is_file():
             raise ValueError(f"{entry.name!r}: expected a regular migration file")
     current = migration_versions(entry.name for entry in entries)
+    manifest = directory / BASELINE
+    hashes = baseline_hashes(manifest.read_bytes()) if manifest.exists() else {}
+    if base_ref is not None:
+        base_versions, base_hashes = base_migrations(root, base_ref)
+        for name, digest in base_hashes.items():
+            if hashes.get(name) != digest:
+                raise ValueError(f"cannot change or remove the published digest for {name!r} in {BASELINE}")
+        check_append_order(current, base_versions)
+    check_baseline(directory, current, hashes)
     if not current:
         raise ValueError("Core must include its baseline migration")
-    if base_ref is not None:
-        check_append_order(current, base_migrations(root, base_ref))
     return len(current)
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--base-ref", help="Git ref whose highest migration must precede every new file")
+    parser.add_argument("--base-ref", help="Git ref whose migration order and published digests must be preserved")
     parser.add_argument("--expect-count", type=int, help="require exactly this many migrations")
     args = parser.parse_args()
     try:

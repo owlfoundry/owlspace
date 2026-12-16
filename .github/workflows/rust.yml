@@ -1,44 +1,14 @@
 name: Rust Workspace
 
 on:
-  pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
-    paths:
-      - "Cargo.toml"
-      - "Cargo.lock"
-      - "rust-toolchain.toml"
-      - "rustfmt.toml"
-      - "clippy.toml"
-      - "deny.toml"
-      - "Makefile"
-      - "scripts/test-postgres.sh"
-      - "scripts/ci-*"
-      - "scripts/test_ci_rust_tests.py"
-      - "scripts/*test-pwa.py"
-      - "scripts/test_snapshot_test_pwa.py"
-      - "crates/**"
-      - "deploy/cloudflare/worker/**"
-      - ".github/workflows/rust.yml"
-      - ".github/workflows/worker.yml"
-  push:
-    branches: [main]
-    paths:
-      - "Cargo.toml"
-      - "Cargo.lock"
-      - "rust-toolchain.toml"
-      - "rustfmt.toml"
-      - "clippy.toml"
-      - "deny.toml"
-      - "Makefile"
-      - "scripts/test-postgres.sh"
-      - "scripts/ci-*"
-      - "scripts/test_ci_rust_tests.py"
-      - "scripts/*test-pwa.py"
-      - "scripts/test_snapshot_test_pwa.py"
-      - "crates/**"
-      - "deploy/cloudflare/worker/**"
-      - ".github/workflows/rust.yml"
-      - ".github/workflows/worker.yml"
+  workflow_call:
+    inputs:
+      run-rust:
+        type: boolean
+        default: true
+      smoke-image:
+        type: boolean
+        default: false
   workflow_dispatch:
 
 env:
@@ -47,14 +17,10 @@ env:
 permissions:
   contents: read
 
-concurrency:
-  group: rust-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref_name }}
-  cancel-in-progress: true
-
 jobs:
   checks:
     name: Rust formatting, Clippy, and contract drift
-    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    if: github.event_name == 'workflow_dispatch' || inputs.run-rust
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -101,10 +67,31 @@ jobs:
           make worker-install
           make contracts-check worker-check
 
-  build-linux:
-    name: Build Linux Rust tests and Gateway
-    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+  package:
+    name: Check release crate packaging
+    if: github.event_name == 'workflow_dispatch' || inputs.run-rust
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install Rust toolchain
+        run: rustup show active-toolchain
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+
+      - name: Verify migrations and embedded assets in the unpacked crate
+        run: |
+          corepack enable pnpm
+          make web-install release-check
+
+  build-linux:
+    name: Build Linux server and Rust test artifacts
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     outputs:
       matrix: ${{ steps.build.outputs.matrix }}
@@ -144,10 +131,21 @@ jobs:
           key: pnpm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('crates/owlspace-server/web/pnpm-lock.yaml') }}
 
       - name: Build PWA, partition and archive test executables
+        if: github.event_name == 'workflow_dispatch' || inputs.run-rust
         id: build
         run: make web-install web-build ci-rust-build
 
+      - name: Build only the server for the image smoke test
+        if: github.event_name != 'workflow_dispatch' && !inputs.run-rust
+        env:
+          CARGO_PROFILE_DEV_DEBUG: "0"
+        run: |
+          make web-install web-build
+          cargo build --locked --package owlspace-server --bin owlspace-server
+          tar --zstd -cf target/ci-gateway.tar.zst target/debug/owlspace-server
+
       - name: Upload test executables from this run
+        if: github.event_name == 'workflow_dispatch' || inputs.run-rust
         uses: actions/upload-artifact@v7
         with:
           name: linux-rust-${{ github.sha }}
@@ -157,7 +155,7 @@ jobs:
           compression-level: 0
           overwrite: true
 
-      - name: Upload the Gateway executable for Worker tests
+      - name: Upload the server executable for Worker tests and image smoke
         uses: actions/upload-artifact@v7
         with:
           name: linux-gateway-${{ github.sha }}
@@ -169,6 +167,7 @@ jobs:
 
   rust:
     name: PostgreSQL 17 tests (${{ matrix.suite }})
+    if: github.event_name == 'workflow_dispatch' || inputs.run-rust
     needs: build-linux
     runs-on: ubuntu-latest
     timeout-minutes: 25
@@ -247,6 +246,7 @@ jobs:
 
   cli-linux:
     name: Native CLI tests (ubuntu-latest)
+    if: github.event_name == 'workflow_dispatch' || inputs.run-rust
     needs: build-linux
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -266,14 +266,23 @@ jobs:
         run: make ci-rust-restore ci-rust-test CI_RUST_SUITE=native
 
   worker:
+    if: github.event_name == 'workflow_dispatch' || inputs.run-rust
     needs: build-linux
     uses: ./.github/workflows/worker.yml
     with:
       rust-artifact: linux-gateway-${{ github.sha }}
 
+  image:
+    name: Smoke-test the prebuilt server image
+    if: github.event_name == 'pull_request' && inputs.smoke-image
+    needs: build-linux
+    uses: ./.github/workflows/image-smoke.yml
+    with:
+      rust-artifact: linux-gateway-${{ github.sha }}
+
   cli-platforms:
     name: Native CLI tests (${{ matrix.os }})
-    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    if: github.event_name == 'workflow_dispatch' || inputs.run-rust
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     strategy:
@@ -304,7 +313,7 @@ jobs:
 
   deny:
     name: Cargo deny (licenses and advisories)
-    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    if: github.event_name == 'workflow_dispatch' || inputs.run-rust
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -317,3 +326,23 @@ jobs:
         uses: EmbarkStudios/cargo-deny-action@v2
         with:
           command: check advisories licenses bans sources
+
+  verify:
+    name: Verify Rust, Worker, and prebuilt image checks
+    needs: [checks, package, build-linux, rust, cli-linux, worker, cli-platforms, deny, image]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify expected check results
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+          RUN_RUST: ${{ github.event_name == 'workflow_dispatch' || inputs.run-rust }}
+          SMOKE_IMAGE: ${{ github.event_name == 'pull_request' && inputs.smoke-image }}
+        run: |
+          jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<< "$RESULTS"
+          jq -e --argjson rust "$RUN_RUST" --argjson image "$SMOKE_IMAGE" '
+            all(to_entries[];
+              (if .key == "build-linux" then true elif .key == "image" then $image else $rust end) as $required
+              | .value.result == (if $required then "success" else "skipped" end))
+          ' <<< "$RESULTS"

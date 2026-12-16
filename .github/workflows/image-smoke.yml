@@ -1,0 +1,54 @@
+name: Server Image Smoke
+
+on:
+  workflow_call:
+    inputs:
+      rust-artifact:
+        type: string
+        default: ""
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    name: Build and run image (linux/amd64, PostgreSQL 17)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Download the server binary built in this run
+        if: inputs.rust-artifact != ''
+        uses: actions/download-artifact@v8
+        with:
+          name: ${{ inputs.rust-artifact }}
+          path: target
+
+      - name: Stage the prebuilt server binary
+        if: inputs.rust-artifact != ''
+        run: |
+          tar --zstd -xf target/ci-gateway.tar.zst
+          install -D -m 0755 target/debug/owlspace-server dist/docker-binaries/amd64/owlspace-server
+
+      - uses: docker/setup-buildx-action@v4
+
+      - name: Build local image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/amd64
+          load: true
+          push: false
+          tags: owlspace-server:pr-smoke
+          cache-from: type=gha,scope=owlspace-server-image
+          build-args: |
+            OWLSPACE_BINARY_SOURCE=${{ inputs.rust-artifact != '' && 'prebuilt' || 'source' }}
+
+      - name: Run container and apply migrations against PostgreSQL 17
+        run: scripts/docker/smoke-server-image.sh owlspace-server:pr-smoke 0.0.0-dev

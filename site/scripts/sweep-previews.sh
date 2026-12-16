@@ -12,13 +12,18 @@ PREVIEW_API="https://api.cloudflare.com/client/v4/accounts/${CLOUDFLARE_ACCOUNT_
 alias_script=$(dirname "$0")/preview-alias.sh
 
 cloudflare() {
-  curl -sS -H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}" "$@"
+  curl -q -sS --connect-timeout 5 --max-time 20 -H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}" "$@"
+}
+
+github_api() {
+  # Bound the entire gh invocation, including pagination.
+  timeout --kill-after=2s 20s gh api "$@"
 }
 
 branch_inventory() {
   local branches
   # GitHub can emit a partial list before failing on a later page.
-  if ! branches=$(gh api --paginate "repos/${GITHUB_REPOSITORY}/branches" --jq '.[].name') || [[ -z "$branches" ]]; then
+  if ! branches=$(github_api --paginate "repos/${GITHUB_REPOSITORY}/branches" --jq '.[].name') || [[ -z "$branches" ]]; then
     echo "Cannot clean previews without a complete GitHub branch inventory" >&2
     return 1
   fi
@@ -84,17 +89,27 @@ preview_revision() {
   jq -ce '[.id, .slug, .created_on, .updated_on, .deployed_on]'
 }
 
+delete_preview() {
+  local response
+  response=$(cloudflare -w $'\n%{http_code}' -X DELETE "$PREVIEW_API/$1") || return 1
+  case ${response##*$'\n'} in
+    200) jq -e '.success == true' <<< "${response%$'\n'*}" >/dev/null ;;
+    204) return 0 ;;
+    *) echo "Cloudflare DELETE returned HTTP ${response##*$'\n'}" >&2; return 1 ;;
+  esac
+}
+
 # GitHub's native preview environment has no slug in the deployment record.
 # Match its status's exact environment URL to a route of the deleted preview.
 deactivate_deployment() {
   local branch=$1 preview=$2 reason=$3 ids id statuses
   local -a matches=()
   [[ -n "$branch" ]] || return 0
-  ids=$(gh api --paginate -X GET "repos/${GITHUB_REPOSITORY}/deployments" \
+  ids=$(github_api --paginate -X GET "repos/${GITHUB_REPOSITORY}/deployments" \
     -f environment=site-preview -f ref="$branch" --jq '.[].id') || return 1
   for id in $ids; do
     [[ "$id" =~ ^[0-9]+$ ]] || return 1
-    statuses=$(gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/deployments/${id}/statuses") || return 1
+    statuses=$(github_api --paginate --slurp "repos/${GITHUB_REPOSITORY}/deployments/${id}/statuses") || return 1
     if jq -e --argjson preview "$preview" '
       flatten | sort_by(.created_at, .id) | last as $latest
       | $latest.state == "success"
@@ -108,12 +123,12 @@ deactivate_deployment() {
     fi
   done
   if (( ${#matches[@]} == 1 )); then
-    gh api -X POST "repos/${GITHUB_REPOSITORY}/deployments/${matches[0]}/statuses" \
+    github_api -X POST "repos/${GITHUB_REPOSITORY}/deployments/${matches[0]}/statuses" \
       -f state=inactive -f description="Cloudflare preview removed ($reason)." >/dev/null
   fi
 }
 
-TOTAL_CHECKED=0 TOTAL_DELETED=0 TOTAL_KEPT=0
+TOTAL_CHECKED=0 TOTAL_DELETED=0 TOTAL_KEPT=0 TOTAL_ABSENT=0
 SUMMARY_ROWS=()
 while IFS= read -r preview; do
   [[ -n "$preview" ]] || continue
@@ -143,8 +158,24 @@ while IFS= read -r preview; do
   if [[ -n "$reason" ]]; then
     # The jobs share a write queue. Re-read by immutable ID as well, so an older
     # snapshot cannot delete a replaced alias or a more recent revision.
-    current=$(cloudflare -f "$PREVIEW_API/$id" | jq -ce 'select(.success == true) | .result | select(type == "object")')
-    if [[ $(preview_revision <<< "$current") != "$(preview_revision <<< "$preview")" ]]; then
+    if ! response=$(cloudflare -w $'\n%{http_code}' "$PREVIEW_API/$id"); then
+      echo "Could not look up Cloudflare preview '$slug'; leaving it untouched" >&2
+      exit 1
+    fi
+    status=${response##*$'\n'}
+    if [[ "$status" == 404 ]]; then
+      action=absent reason='preview no longer exists'
+    elif [[ "$status" != 200 ]]; then
+      echo "Could not look up Cloudflare preview '$slug' (HTTP $status); leaving it untouched" >&2
+      exit 1
+    else
+      current=$(jq -ce 'select(.success == true) | .result | select(type == "object")' <<< "${response%$'\n'*}")
+      current_revision=$(preview_revision <<< "$current")
+      snapshot_revision=$(preview_revision <<< "$preview")
+    fi
+    if [[ "$action" == absent ]]; then
+      : # Nothing to delete or deactivate.
+    elif [[ "$current_revision" != "$snapshot_revision" ]]; then
       reason='preview changed since snapshot'
     else
       # Recheck branch ownership last; branch refs can change outside the write queue.
@@ -162,8 +193,10 @@ while IFS= read -r preview; do
         fi
       fi
       if [[ "$can_delete" == true ]]; then
-        deleted=$(cloudflare -f -X DELETE "$PREVIEW_API/$id")
-        if [[ -n "$deleted" ]]; then jq -e '.success == true' <<< "$deleted" >/dev/null; fi
+        if ! delete_preview "$id"; then
+          echo "Could not confirm deletion of Cloudflare preview '$slug'; not retrying or updating GitHub" >&2
+          exit 1
+        fi
         action=deleted
         if ! deactivate_deployment "$branch" "$current" "$reason"; then
           echo "Could not deactivate a matching GitHub deployment for '$slug'" >&2
@@ -172,11 +205,11 @@ while IFS= read -r preview; do
     fi
   fi
 
-  if [[ "$action" == deleted ]]; then
-    TOTAL_DELETED=$((TOTAL_DELETED + 1))
-  else
-    TOTAL_KEPT=$((TOTAL_KEPT + 1))
-  fi
+  case "$action" in
+    deleted) TOTAL_DELETED=$((TOTAL_DELETED + 1)) ;;
+    absent) TOTAL_ABSENT=$((TOTAL_ABSENT + 1)) ;;
+    kept) TOTAL_KEPT=$((TOTAL_KEPT + 1)) ;;
+  esac
   SUMMARY_ROWS+=("| \`$slug\` | $action | ${reason:-active or recently updated} | \`$last_ts\` |")
 done <<< "$ROWS"
 
@@ -185,6 +218,7 @@ done <<< "$ROWS"
   echo
   echo "- **Checked:** $TOTAL_CHECKED"
   echo "- **Deleted:** $TOTAL_DELETED"
+  echo "- **Already absent:** $TOTAL_ABSENT"
   echo "- **Kept:** $TOTAL_KEPT"
   if (( ${#SUMMARY_ROWS[@]} )); then
     echo
