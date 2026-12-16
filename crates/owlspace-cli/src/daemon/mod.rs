@@ -25,7 +25,7 @@ use tokio::{
 };
 use uuid::Uuid;
 
-use crate::state::{DaemonStartupGuard, ProfileAlias, StateError, StateHome};
+use crate::state::{ProfileAlias, StateError, StateHome};
 use ipc::{Request, Response};
 use profile::{Prepared, Running, load_failure};
 use runtime::qualification::{Inventory, InventoryState};
@@ -458,21 +458,7 @@ pub async fn run(home: StateHome) -> Result<(), DaemonError> {
 /// # Errors
 /// Returns an error if the daemon lock, signal handlers, or private IPC cannot be acquired.
 pub async fn run_with_mode(home: StateHome, service_managed: bool) -> Result<(), DaemonError> {
-    let guard = home.guard_daemon_startup()?;
-    run_locked(home, service_managed, guard).await
-}
-
-#[cfg(test)]
-async fn run_test(home: StateHome, service_managed: bool) -> Result<(), DaemonError> {
-    let guard = home.guard_daemon_startup_in(&home.run_dir())?;
-    run_locked(home, service_managed, guard).await
-}
-
-async fn run_locked(
-    home: StateHome,
-    service_managed: bool,
-    _guard: DaemonStartupGuard,
-) -> Result<(), DaemonError> {
+    let _guard = home.guard_daemon_startup()?;
     let endpoint = ipc::Endpoint::bind(&home)?;
     let _ = home.log_daemon("daemon_started");
     let mut supervisor = Supervisor {

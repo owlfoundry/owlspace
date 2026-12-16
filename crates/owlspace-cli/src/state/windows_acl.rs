@@ -239,14 +239,24 @@ fn system_root() -> super::StateResult<PathBuf> {
 
 #[cfg(windows)]
 pub(super) fn user_profile() -> super::StateResult<PathBuf> {
+    special_folder("UserProfile")
+}
+
+#[cfg(windows)]
+pub(super) fn local_app_data() -> super::StateResult<PathBuf> {
+    special_folder("LocalApplicationData")
+}
+
+#[cfg(windows)]
+fn special_folder(folder: &str) -> super::StateResult<PathBuf> {
     use std::os::windows::ffi::OsStringExt as _;
 
-    let mut child = command(
-        &system_root()?,
-        "[Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes([Environment]::GetFolderPath('UserProfile')))",
-    )
-    .stdin(Stdio::null())
-    .spawn()?;
+    let script = format!(
+        "[Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes([Environment]::GetFolderPath('{folder}', 'DoNotVerify')))"
+    );
+    let mut child = command(&system_root()?, &script)
+        .stdin(Stdio::null())
+        .spawn()?;
     let (reply, received) = mpsc::channel();
     let mut stdout = child.stdout.take().expect("piped profile path").take(4096);
     let reader = thread::Builder::new().spawn(move || {

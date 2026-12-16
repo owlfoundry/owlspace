@@ -24,6 +24,7 @@ use std::{
 use owlspace_client::{ClientError, deployment_origin};
 use owlspace_types::fleet::MachineKind;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest as _, Sha256};
 use thiserror::Error;
 use uuid::Uuid;
 
@@ -296,7 +297,29 @@ pub struct UpgradeLock<'a> {
     _lock: Lock,
 }
 
+/// Exclusive replacement and recovery for one installed executable in the OS account.
+pub struct UpgradeReplacementGuard {
+    _lock: Lock,
+}
+
 impl UpgradeLock<'_> {
+    /// Lock the canonical installation path across state roots, without waiting.
+    /// # Errors
+    /// Returns lock contention or storage errors.
+    pub fn lock_replacement(&self, executable: &Path) -> StateResult<UpgradeReplacementGuard> {
+        // The executable name is already canonical in the journal. Resolve the
+        // parent only: the executable may be temporarily absent during recovery.
+        let name = executable.file_name().ok_or(StateError::UnsafePath)?;
+        let parent = executable.parent().ok_or(StateError::UnsafePath)?;
+        let target = parent.canonicalize()?.join(name);
+        let digest = hex::encode(Sha256::digest(target.as_os_str().as_encoded_bytes()));
+        let user_dir = daemon_user_lock_dir()?;
+        storage::private_dir(&user_dir)?;
+        Ok(UpgradeReplacementGuard {
+            _lock: storage::lock(&user_dir.join(format!("upgrade-{digest}.lock")))?,
+        })
+    }
+
     /// Atomically persist state under the fixed upgrade lock.
     /// # Errors
     /// Rejects invalid state or a failed write.
@@ -313,13 +336,20 @@ impl UpgradeLock<'_> {
 /// Holds daemon startup admission closed while the installed executable is replaced.
 pub struct DaemonStartupGuard {
     _state: Lock,
-    _user: Lock,
+    _user: Option<Lock>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum HomeOrigin {
+    DefaultOrManaged,
+    Explicit,
 }
 
 /// One per-user state root, with global state separate from each profile.
 #[derive(Clone, Debug)]
 pub struct StateHome {
     root: PathBuf,
+    origin: HomeOrigin,
 }
 
 impl StateHome {
@@ -370,25 +400,37 @@ impl StateHome {
     /// # Errors
     /// Rejects unsafe paths, unavailable home directories and invalid permissions.
     pub fn discover() -> StateResult<Self> {
-        let root = Self::discover_path()?;
-        if std::env::var_os("OWLSPACE_HOME").is_none() {
-            storage::ensure_parents(root.parent().ok_or(StateError::UnsafePath)?)?;
+        if let Some(root) = std::env::var_os("OWLSPACE_HOME") {
+            return Self::open(root.into());
         }
-        Self::open(root)
+        let root = Self::default_path()?;
+        storage::ensure_parents(root.parent().ok_or(StateError::UnsafePath)?)?;
+        Self::open_with_origin(root, HomeOrigin::DefaultOrManaged)
     }
 
     /// Locate local state without creating directories or acquiring locks.
     /// # Errors
     /// Rejects an unavailable home or unsafe existing state.
     pub fn discover_read_only() -> StateResult<Self> {
-        Self::read_only(Self::discover_path()?)
+        if let Some(root) = std::env::var_os("OWLSPACE_HOME") {
+            return Self::read_only(root.into());
+        }
+        let home = Self {
+            root: Self::default_path()?,
+            origin: HomeOrigin::DefaultOrManaged,
+        };
+        home.exists()?;
+        Ok(home)
     }
 
     /// Validate an explicit state root without creating any files.
     /// # Errors
     /// Rejects an unsafe or inaccessible existing root.
     pub fn read_only(root: PathBuf) -> StateResult<Self> {
-        let home = Self { root };
+        let home = Self {
+            root,
+            origin: HomeOrigin::Explicit,
+        };
         home.exists()?;
         Ok(home)
     }
@@ -400,33 +442,76 @@ impl StateHome {
         }
     }
 
-    fn discover_path() -> StateResult<PathBuf> {
-        if let Some(root) = std::env::var_os("OWLSPACE_HOME") {
-            return Ok(root.into());
-        }
-        #[cfg(target_os = "windows")]
-        let root =
-            PathBuf::from(std::env::var_os("LOCALAPPDATA").ok_or(StateError::HomeUnavailable)?)
-                .join("OwlSpace");
-        #[cfg(target_os = "macos")]
-        let root = user_home()?.join("Library/Application Support/OwlSpace");
+    fn default_path() -> StateResult<PathBuf> {
         #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-        let root =
-            match std::env::var_os("XDG_STATE_HOME").filter(|path| Path::new(path).is_absolute()) {
-                Some(path) => PathBuf::from(path).join("owlspace"),
-                None => user_home()?.join(".local/state/owlspace"),
-            };
-        Ok(root)
+        if let Some(base) =
+            std::env::var_os("XDG_STATE_HOME").filter(|p| Path::new(p).is_absolute())
+        {
+            return Ok(PathBuf::from(base).join("owlspace"));
+        }
+        #[cfg(windows)]
+        let base =
+            PathBuf::from(std::env::var_os("LOCALAPPDATA").ok_or(StateError::HomeUnavailable)?);
+        #[cfg(unix)]
+        let base = user_home()?;
+        Ok(platform_state_root(&base))
+    }
+
+    fn needs_account_lock(
+        &self,
+        default_root: impl FnOnce() -> StateResult<PathBuf>,
+    ) -> StateResult<bool> {
+        Ok(self.origin == HomeOrigin::DefaultOrManaged
+            || self.has_service_registration()?
+            || self.matches_default_root(&default_root()?)?)
+    }
+
+    fn has_service_registration(&self) -> StateResult<bool> {
+        if !self.daemon_run_exists()? {
+            return Ok(false);
+        }
+        // Reserve the account scope even if a registration record is unreadable.
+        match fs::symlink_metadata(self.run_dir().join("service.json")) {
+            Ok(_) => Ok(true),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    fn matches_default_root(&self, default: &Path) -> StateResult<bool> {
+        if self.root == default {
+            return Ok(true);
+        }
+        match self.root.canonicalize() {
+            Ok(root) => match default.canonicalize() {
+                Ok(default) => Ok(root == default),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+                Err(error) => Err(error.into()),
+            },
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(error.into()),
+        }
     }
 
     /// Open an explicit state root. Its parent must exist and contain no symlinks/reparse points.
     /// # Errors
     /// Rejects unsafe paths and inaccessible or insufficiently private directories.
     pub fn open(root: PathBuf) -> StateResult<Self> {
+        Self::open_with_origin(root, HomeOrigin::Explicit)
+    }
+
+    /// Open the state root of a daemon launched by its user supervisor.
+    /// # Errors
+    /// Rejects unsafe paths and inaccessible or insufficiently private directories.
+    pub fn open_service_root(root: PathBuf) -> StateResult<Self> {
+        Self::open_with_origin(root, HomeOrigin::DefaultOrManaged)
+    }
+
+    fn open_with_origin(root: PathBuf, origin: HomeOrigin) -> StateResult<Self> {
         storage::private_dir(&root)?;
         storage::private_dir(&root.join("profiles"))?;
         storage::private_dir(&root.join("run"))?;
-        Ok(Self { root })
+        Ok(Self { root, origin })
     }
 
     #[must_use]
@@ -469,27 +554,32 @@ impl StateHome {
         }
         Ok(
             storage::load::<ServiceManifest>(&self.run_dir().join("service.json"), Format::Json)?
-                .map(|m| m.path),
+                .and_then(|m| m.path),
         )
     }
 
-    /// Record or clear the exact managed registration path, independent of the caller's environment.
+    /// Record a managed registration, with its manifest path on file-based supervisors.
     /// # Errors
     /// Rejects unsafe local registration paths or storage failures.
-    pub fn set_service_manifest(&self, path: Option<&Path>) -> StateResult<()> {
-        let file = self.run_dir().join("service.json");
-        if let Some(path) = path {
-            storage::save(
-                &file,
-                Format::Json,
-                &ServiceManifest {
-                    path: path.to_owned(),
-                },
-                true,
-            )
-        } else {
-            storage::remove(&file)
+    pub fn record_service_registration(&self, path: Option<&Path>) -> StateResult<()> {
+        storage::save(
+            &self.run_dir().join("service.json"),
+            Format::Json,
+            &ServiceManifest {
+                path: path.map(Path::to_owned),
+            },
+            true,
+        )
+    }
+
+    /// Clear the managed registration record after uninstall.
+    /// # Errors
+    /// Rejects unsafe local registration paths or storage failures.
+    pub fn clear_service_registration(&self) -> StateResult<()> {
+        if self.daemon_run_exists()? {
+            storage::remove(&self.run_dir().join("service.json"))?;
         }
+        Ok(())
     }
 
     pub(crate) fn daemon_log(&self) -> StateResult<Vec<String>> {
@@ -571,16 +661,15 @@ impl StateHome {
     /// # Errors
     /// Returns lock contention or storage errors.
     pub fn guard_daemon_startup(&self) -> StateResult<DaemonStartupGuard> {
-        self.guard_daemon_startup_in(&daemon_user_lock_dir()?)
-    }
-
-    pub(crate) fn guard_daemon_startup_in(
-        &self,
-        user_dir: &Path,
-    ) -> StateResult<DaemonStartupGuard> {
-        storage::private_dir(user_dir)?;
+        let user_lock = if self.needs_account_lock(account_default_state_root)? {
+            let dir = daemon_user_lock_dir()?;
+            storage::private_dir(&dir)?;
+            Some(storage::lock(&dir.join("instance.lock"))?)
+        } else {
+            None
+        };
         Ok(DaemonStartupGuard {
-            _user: storage::lock(&user_dir.join("instance.lock"))?,
+            _user: user_lock,
             _state: self.daemon_lock()?,
         })
     }
@@ -671,6 +760,26 @@ impl StateHome {
         }
         Ok(())
     }
+}
+
+fn platform_state_root(base: &Path) -> PathBuf {
+    #[cfg(windows)]
+    let suffix = "OwlSpace";
+    #[cfg(target_os = "macos")]
+    let suffix = "Library/Application Support/OwlSpace";
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let suffix = ".local/state/owlspace";
+    base.join(suffix)
+}
+
+fn account_default_state_root() -> StateResult<PathBuf> {
+    #[cfg(test)]
+    tests::ACCOUNT_DEFAULT_LOOKUPS.with(|lookups| lookups.set(lookups.get() + 1));
+    #[cfg(windows)]
+    let base = windows_acl::local_app_data()?;
+    #[cfg(unix)]
+    let base = account_home(rustix::process::geteuid().as_raw())?;
+    Ok(platform_state_root(&base))
 }
 
 #[cfg(unix)]
@@ -792,7 +901,7 @@ struct PipeEndpoint {
 
 #[derive(Deserialize, Serialize)]
 struct ServiceManifest {
-    path: PathBuf,
+    path: Option<PathBuf>,
 }
 
 #[derive(Default, Deserialize, Serialize)]

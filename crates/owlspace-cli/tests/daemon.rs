@@ -2,13 +2,79 @@
 
 #![cfg(unix)]
 
-use std::{process::Stdio, time::Duration};
+use std::{path::Path, process::Stdio, time::Duration};
 
 use owlspace_cli::{
-    daemon::ipc::{self, Request, Response},
+    daemon::{
+        DaemonStatus,
+        ipc::{self, Request, Response},
+    },
     state::StateHome,
 };
-use tokio::{net::TcpListener, process::Command, time};
+use tokio::{
+    io::AsyncReadExt as _,
+    net::TcpListener,
+    process::{Child, Command},
+    time,
+};
+
+fn daemon_command() -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_owlspace"));
+    command.arg("daemon").kill_on_drop(true);
+    command
+}
+
+fn isolated_daemon(root: &Path) -> Command {
+    let mut command = daemon_command();
+    command.env("OWLSPACE_HOME", root);
+    command
+}
+
+async fn daemon_status(home: &StateHome) -> DaemonStatus {
+    time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Some(Response::Status { daemon }) =
+                ipc::call(home, &Request::Status {}).await.unwrap()
+            {
+                return daemon;
+            }
+            time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap()
+}
+
+fn assert_locked(status: std::process::ExitStatus, stderr: &[u8]) {
+    let stderr = String::from_utf8_lossy(stderr);
+    assert!(!status.success(), "{stderr}");
+    assert!(
+        stderr.contains("local state is locked by another operation"),
+        "{stderr}"
+    );
+}
+
+async fn assert_startup_locked(mut command: Command) {
+    let refused = time::timeout(Duration::from_secs(5), command.output())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_locked(refused.status, &refused.stderr);
+}
+
+async fn stop_daemon(home: &StateHome, daemon: &mut Child) {
+    assert!(matches!(
+        ipc::call(home, &Request::Stop {}).await.unwrap(),
+        Some(Response::Stopped { .. })
+    ));
+    assert!(
+        time::timeout(Duration::from_secs(5), daemon.wait())
+            .await
+            .unwrap()
+            .unwrap()
+            .success()
+    );
+}
 
 #[tokio::test]
 async fn unconfigured_process_stays_offline_and_accepts_local_control() {
@@ -17,9 +83,7 @@ async fn unconfigured_process_stays_offline_and_accepts_local_control() {
     let home = StateHome::open(root.clone()).unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let proxy = format!("http://{}", listener.local_addr().unwrap());
-    let mut daemon = Command::new(env!("CARGO_BIN_EXE_owlspace"))
-        .arg("daemon")
-        .env("OWLSPACE_HOME", root)
+    let mut daemon = isolated_daemon(&root)
         .env("HTTP_PROXY", &proxy)
         .env("HTTPS_PROXY", &proxy)
         .env("ALL_PROXY", &proxy)
@@ -30,46 +94,9 @@ async fn unconfigured_process_stays_offline_and_accepts_local_control() {
         .env_remove("no_proxy")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .kill_on_drop(true)
         .spawn()
         .unwrap();
-    let status = time::timeout(Duration::from_secs(5), async {
-        loop {
-            if let Some(Response::Status { daemon }) =
-                ipc::call(&home, &Request::Status {}).await.unwrap()
-            {
-                break daemon;
-            }
-            time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .unwrap();
-    let other_root = home
-        .run_dir()
-        .parent()
-        .unwrap()
-        .with_file_name("other-state");
-    let other_home = StateHome::open(other_root.clone()).unwrap();
-    let other = Command::new(env!("CARGO_BIN_EXE_owlspace"))
-        .arg("daemon")
-        .env("OWLSPACE_HOME", &other_root)
-        .env("HOME", &other_root)
-        .env("XDG_RUNTIME_DIR", &other_root)
-        .kill_on_drop(true)
-        .output();
-    let refused = time::timeout(Duration::from_secs(5), other)
-        .await
-        .unwrap()
-        .unwrap();
-    assert!(!refused.status.success());
-    assert!(String::from_utf8_lossy(&refused.stderr).contains("locked"));
-    assert!(
-        ipc::call(&other_home, &Request::Status {})
-            .await
-            .unwrap()
-            .is_none()
-    );
+    let status = daemon_status(&home).await;
     assert_eq!(Some(status.pid), daemon.id());
     assert_eq!(status.profiles.len(), 0);
     let response = ipc::call(
@@ -86,17 +113,74 @@ async fn unconfigured_process_stays_offline_and_accepts_local_control() {
             .await
             .is_err()
     );
-    assert!(matches!(
-        ipc::call(&home, &Request::Stop {}).await.unwrap(),
-        Some(Response::Stopped { .. })
-    ));
-    assert!(
-        time::timeout(Duration::from_secs(5), daemon.wait())
-            .await
-            .unwrap()
-            .unwrap()
-            .success()
-    );
+    stop_daemon(&home, &mut daemon).await;
+}
+
+#[tokio::test]
+async fn explicit_daemons_coexist_only_with_distinct_state_homes() {
+    let temp = tempfile::tempdir().unwrap();
+    let base = temp.path().canonicalize().unwrap();
+    let first_root = base.join("first");
+    let second_root = base.join("second");
+    let first_home = StateHome::open(first_root.clone()).unwrap();
+    let second_home = StateHome::open(second_root.clone()).unwrap();
+    let mut first = isolated_daemon(&first_root).spawn().unwrap();
+    let mut second = isolated_daemon(&second_root).spawn().unwrap();
+    assert_eq!(Some(daemon_status(&first_home).await.pid), first.id());
+    assert_eq!(Some(daemon_status(&second_home).await.pid), second.id());
+    assert_startup_locked(isolated_daemon(&first_root)).await;
+    stop_daemon(&first_home, &mut first).await;
+    stop_daemon(&second_home, &mut second).await;
+}
+
+#[tokio::test]
+async fn default_daemons_share_the_account_lock_across_state_homes() {
+    // Keep the macOS Unix socket path short, including its default state suffix.
+    let temp = tempfile::tempdir_in(Path::new("/tmp").canonicalize().unwrap()).unwrap();
+    let default_daemon = |name: &str| {
+        let base = temp.path().join(name);
+        let home = base.join("home");
+        let xdg = base.join("state");
+        #[cfg(target_os = "macos")]
+        let root = home.join("Library/Application Support/OwlSpace");
+        #[cfg(not(target_os = "macos"))]
+        let root = xdg.join("owlspace");
+        let mut command = daemon_command();
+        command
+            .env_remove("OWLSPACE_HOME")
+            .env("HOME", home)
+            .env("XDG_STATE_HOME", xdg)
+            .env("XDG_RUNTIME_DIR", base.join("runtime"));
+        (command, root)
+    };
+    let (mut command, first_root) = default_daemon("a");
+    let first_home = StateHome::read_only(first_root.clone()).unwrap();
+    let mut first = command.stderr(Stdio::piped()).spawn().unwrap();
+    let started = tokio::select! {
+        status = daemon_status(&first_home) => {
+            assert_eq!(Some(status.pid), first.id());
+            true
+        }
+        exit = first.wait() => {
+            // A developer's running service can already hold the account lock.
+            let mut stderr = Vec::new();
+            first.stderr.take().unwrap().read_to_end(&mut stderr).await.unwrap();
+            assert_locked(exit.unwrap(), &stderr);
+            false
+        }
+    };
+    let (second, _) = default_daemon("b");
+    assert_startup_locked(second).await;
+    let mut managed = isolated_daemon(&temp.path().join("unrelated"));
+    managed
+        .arg("--service-root")
+        .arg(temp.path().join("service"));
+    assert_startup_locked(managed).await;
+    if started {
+        // An explicit override pointing at the default state still shares its state lock.
+        assert_startup_locked(isolated_daemon(&first_root)).await;
+        stop_daemon(&first_home, &mut first).await;
+    }
 }
 
 #[cfg(target_os = "linux")]

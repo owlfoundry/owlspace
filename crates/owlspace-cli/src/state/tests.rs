@@ -1,4 +1,5 @@
 use std::{
+    cell::Cell,
     fs,
     io::{Read, Write},
     net::{TcpListener, TcpStream},
@@ -27,6 +28,91 @@ fn home() -> (tempfile::TempDir, StateHome) {
     let root = temp.path().canonicalize().unwrap().join("state");
     let home = StateHome::open(root).unwrap();
     (temp, home)
+}
+
+thread_local! {
+    pub(super) static ACCOUNT_DEFAULT_LOOKUPS: Cell<usize> = const { Cell::new(0) };
+}
+
+#[test]
+fn explicit_state_reads_do_not_resolve_the_os_account_default() {
+    let before = ACCOUNT_DEFAULT_LOOKUPS.with(Cell::get);
+    let (_temp, opened) = home();
+    opened.config().unwrap();
+    let read_only = StateHome::read_only(opened.root().to_owned()).unwrap();
+    read_only.config().unwrap();
+    assert_eq!(ACCOUNT_DEFAULT_LOOKUPS.with(Cell::get), before);
+}
+
+#[test]
+fn explicit_state_root_classifies_against_the_account_default_not_discovery_environment() {
+    let (temp, explicit) = home();
+    assert_eq!(explicit.origin, HomeOrigin::Explicit);
+    #[cfg(unix)]
+    let default = {
+        let alias = temp.path().join("account-default");
+        std::os::unix::fs::symlink(explicit.root(), &alias).unwrap();
+        alias
+    };
+    #[cfg(windows)]
+    let default = temp.path().join("state");
+    assert!(explicit.needs_account_lock(|| Ok(default)).unwrap());
+    assert!(matches!(
+        explicit.needs_account_lock(|| Err(StateError::HomeUnavailable)),
+        Err(StateError::HomeUnavailable)
+    ));
+}
+
+#[test]
+fn service_roots_keep_the_account_scope_and_record_it_for_explicit_reopens() {
+    let (_temp, isolated) = home();
+    let root = isolated.root().to_owned();
+    let managed = StateHome::open_service_root(root.clone()).unwrap();
+    let unavailable = || Err(StateError::HomeUnavailable);
+    assert!(managed.needs_account_lock(unavailable).unwrap());
+    // Task Scheduler has no standalone service manifest path to store.
+    managed.record_service_registration(None).unwrap();
+    assert_eq!(managed.service_manifest().unwrap(), None);
+    for registered in [
+        &isolated,
+        &StateHome::open(root.clone()).unwrap(),
+        &StateHome::read_only(root).unwrap(),
+    ] {
+        assert!(registered.needs_account_lock(unavailable).unwrap());
+    }
+    managed.clear_service_registration().unwrap();
+    assert!(
+        !isolated
+            .needs_account_lock(|| Ok(managed.root().with_file_name("not-default")))
+            .unwrap()
+    );
+}
+
+#[test]
+fn upgrade_replacement_is_exclusive_for_the_target_across_explicit_state_roots() {
+    let (scratch, first_home) = home();
+    let (_second, second_home) = home();
+    let directory = scratch.path().canonicalize().unwrap();
+    let target = directory.join("owlspace");
+    let other = directory.join("other");
+    fs::write(&target, b"binary").unwrap();
+    fs::write(&other, b"binary").unwrap();
+    let first = first_home.lock_upgrade().unwrap();
+    let second = second_home.lock_upgrade().unwrap();
+    let replacement = first.lock_replacement(&target).unwrap();
+    assert!(matches!(
+        second.lock_replacement(&target),
+        Err(StateError::Locked)
+    ));
+    let _different_installation = second.lock_replacement(&other).unwrap();
+    // A Windows swap may have moved the old binary aside before recovery starts.
+    fs::rename(&target, directory.join("owlspace.old")).unwrap();
+    assert!(matches!(
+        second.lock_replacement(&target),
+        Err(StateError::Locked)
+    ));
+    drop(replacement);
+    assert!(second.lock_replacement(&target).is_ok());
 }
 
 fn profile_value(backend: CredentialBackend) -> Profile {
@@ -954,7 +1040,7 @@ async fn corrupt_profile_blocks_graceful_drain_and_force_preserves_its_claim() {
             .attempt(key)
             .is_some_and(|attempt| !attempt.is_settled())
     );
-    let _guard = home.guard_daemon_startup_in(&home.run_dir()).unwrap();
+    let _guard = home.guard_daemon_startup().unwrap();
     assert!(matches!(
         home.stopped_daemon_upgrade_idle(),
         Err(StateError::ProfileLedgerUnreadable)

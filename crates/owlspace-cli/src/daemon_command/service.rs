@@ -135,7 +135,7 @@ impl<'a> Service<'a> {
         let text = manifest(Platform::CURRENT, exe, &self.root, &self.owner, &sid)?;
         if let Some(path) = &self.path {
             write_manifest(path, &text)?;
-            self.home.set_service_manifest(Some(path))?;
+            self.home.record_service_registration(Some(path))?;
         }
         match Platform::CURRENT {
             Platform::Systemd => {
@@ -167,6 +167,7 @@ impl<'a> Service<'a> {
                     ],
                 )
                 .await?;
+                self.home.record_service_registration(None)?;
             }
         }
         self.start().await
@@ -286,6 +287,7 @@ impl<'a> Service<'a> {
         let registered = self.registered().await?;
         self.stop(false).await?;
         if !registered {
+            self.home.clear_service_registration()?;
             return Ok(());
         }
         match Platform::CURRENT {
@@ -308,11 +310,10 @@ impl<'a> Service<'a> {
         if matches!(Platform::CURRENT, Platform::Systemd) {
             checked("systemctl", &["--user", "daemon-reload"]).await?;
         }
-        if self.path.is_some() {
-            self.home.set_service_manifest(None)?;
-        } else if self.registered().await? {
+        if self.path.is_none() && self.registered().await? {
             return Err(failure("The user service is still registered."));
         }
+        self.home.clear_service_registration()?;
         Ok(())
     }
 

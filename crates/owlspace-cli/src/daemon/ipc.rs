@@ -412,7 +412,7 @@ pub(crate) async fn start_test_daemon(
     tokio::task::JoinHandle<Result<(), DaemonError>>,
     super::DaemonStatus,
 ) {
-    let mut startup = Box::pin(super::run_test(home.clone(), managed));
+    let mut startup = Box::pin(super::run_with_mode(home.clone(), managed));
     assert!(
         futures_util::poll!(&mut startup).is_pending(),
         "daemon exited before IPC startup"
@@ -454,7 +454,7 @@ mod tests {
         let mode = std::fs::metadata(&path).unwrap().permissions().mode();
         assert_eq!(mode & 0o7777, 0o600);
         assert!(matches!(
-            daemon::run_test(home.clone(), false).await,
+            daemon::run_with_mode(home.clone(), false).await,
             Err(DaemonError::State(StateError::Locked))
         ));
         assert!(path.exists());
