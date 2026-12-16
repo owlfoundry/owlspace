@@ -1,3 +1,4 @@
+import { labelDescriptionLimit, scalarCount } from "../api/text-limits";
 import { useQuery } from "@tanstack/react-query";
 import { useState, type FormEvent } from "react";
 import { checkRevision, labelsOptions } from "../api/boards";
@@ -54,13 +55,14 @@ function EditLabel({
     name.trim() !== original.name ||
     color !== original.color ||
     description !== (original.description ?? "");
+  const descriptionTooLong = scalarCount(description) > labelDescriptionLimit;
   const locked =
     action.pending ||
     draft.conflicted ||
     (editing && (!latest || Boolean(latest.archived_at)));
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (locked || !dirty || !name.trim()) return;
+    if (locked || descriptionTooLong || !dirty || !name.trim()) return;
     const body = { name: name.trim(), color, description };
     void action.run(async () => {
       try {
@@ -140,9 +142,12 @@ function EditLabel({
             label={{ color, name: name.trim() || t("labels.example") }}
           />
         </div>
-        <Field label={t("labels.description")}>
+        <Field
+          label={t("labels.description")}
+          hint={descriptionTooLong && t("labels.descriptionLimit")}
+        >
           <Textarea
-            maxLength={500}
+            aria-invalid={descriptionTooLong}
             value={description}
             disabled={action.pending}
             onChange={(event) => setDescription(event.currentTarget.value)}
@@ -170,7 +175,7 @@ function EditLabel({
           <Button
             variant="primary"
             type="submit"
-            disabled={locked || !dirty || !name.trim()}
+            disabled={locked || descriptionTooLong || !dirty || !name.trim()}
           >
             {t(editing ? "common.save" : "labels.create")}
           </Button>

@@ -1,12 +1,15 @@
 use std::collections::{HashMap, HashSet};
 
-use sqlx::{Postgres, Transaction};
+use sqlx::{AssertSqlSafe, Postgres, Transaction};
 use uuid::Uuid;
 
-use super::{Caller, Channel, Channels, Kind, Reader, Result};
+use super::{
+    Caller, Channel, ChannelError, Channels, Kind, PostingPolicy, Reader, Result, read_sql,
+};
 use crate::authority::{
     Authorizer, WorkspaceAction, WorkspaceAdmission, WorkspaceScope, group_machine_grants,
 };
+use crate::{auth::AuthError, authority::AuthorityError};
 
 pub(crate) struct PostingReader {
     pub reader: Reader,
@@ -126,13 +129,27 @@ impl Channels<'_> {
         caller: &PostingReader,
         channels: impl IntoIterator<Item = &'a Channel>,
     ) -> Result<DmPosting> {
+        if self
+            .auth
+            .authority()
+            .organization_suspended(tx, scope.organization_id)
+            .await?
+        {
+            return Ok(DmPosting::default());
+        }
+        self.dm_posting_facts(tx, scope, caller, channels).await
+    }
+
+    async fn dm_posting_facts<'a>(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        scope: WorkspaceScope,
+        caller: &PostingReader,
+        channels: impl IntoIterator<Item = &'a Channel>,
+    ) -> Result<DmPosting> {
         let mut accounts = HashSet::new();
         let mut exchanges = HashSet::new();
-        let mut has_live_dm = false;
         for channel in channels {
-            if channel.archived_at.is_none() && matches!(channel.kind, Kind::Dm | Kind::HumanDm) {
-                has_live_dm = true;
-            }
             if !caller.may_post(channel) {
                 continue;
             }
@@ -150,12 +167,7 @@ impl Channels<'_> {
             }
         }
         let authority = self.auth.authority();
-        if !has_live_dm
-            || authority
-                .organization_suspended(tx, scope.organization_id)
-                .await?
-            || (accounts.is_empty() && exchanges.is_empty())
-        {
+        if accounts.is_empty() && exchanges.is_empty() {
             return Ok(DmPosting::default());
         }
 
@@ -210,5 +222,65 @@ impl Channels<'_> {
             .filter_map(|(pair, key)| grants.contains(&key).then_some(pair))
             .collect();
         Ok(DmPosting { roster, exchanges })
+    }
+
+    pub(crate) async fn deletable_messages(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        scope: WorkspaceScope,
+        caller: Caller<'_>,
+        ids: &[Uuid],
+    ) -> Result<HashSet<Uuid>> {
+        #[derive(sqlx::FromRow)]
+        struct Row {
+            #[sqlx(flatten)]
+            channel: Channel,
+            message_id: Uuid,
+            author: bool,
+            member_manager: bool,
+        }
+        if ids.is_empty() {
+            return Ok(HashSet::new());
+        }
+        let posting = match self.posting_reader(tx, scope, caller, None).await {
+            Ok(posting) if posting.can_write => posting,
+            Ok(_)
+            | Err(
+                ChannelError::Authority(AuthorityError::Denied)
+                | ChannelError::Credential(AuthError::Authority(AuthorityError::Denied)),
+            ) => return Ok(HashSet::new()),
+            Err(error) => return Err(error),
+        };
+        let reader = posting.reader;
+        let predicate = read_sql("ch", "$4", "$5");
+        let rows: Vec<Row> = sqlx::query_as(AssertSqlSafe(format!("SELECT ch.*, m.id AS message_id,
+            (m.author_account_id IS NOT DISTINCT FROM $6 AND m.author_principal_id IS NOT DISTINCT FROM $7) AS author,
+            EXISTS(SELECT 1 FROM channel_members cm
+                WHERE (cm.organization_id, cm.workspace_id, cm.channel_id) = ($1,$2,ch.id)
+                AND (cm.account_id = $6 OR cm.agent_id = $7) AND cm.role = 'manager') AS member_manager
+            FROM channel_messages m JOIN channels ch ON (ch.organization_id,ch.workspace_id,ch.id) =
+                (m.organization_id,m.workspace_id,m.channel_id)
+            WHERE (m.organization_id,m.workspace_id) = ($1,$2) AND m.id = ANY($3)
+                AND m.entry_kind = 'message' AND m.deleted_at IS NULL AND {predicate}")))
+            .bind(scope.organization_id).bind(scope.workspace_id).bind(ids).bind(reader.id).bind(reader.kind)
+            .bind(reader.account()).bind(reader.agent_id()).fetch_all(&mut **tx).await?;
+        let dm = self
+            .dm_posting_facts(tx, scope, &posting, rows.iter().map(|row| &row.channel))
+            .await?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|row| {
+                let manager = matches!(row.channel.kind, Kind::Public | Kind::Private)
+                    && (reader.is_admin() || row.member_manager);
+                let can_post = dm.can_send(&posting, &row.channel).unwrap_or_else(|| {
+                    row.channel.archived_at.is_none()
+                        && matches!(
+                            row.channel.posting_policy,
+                            Some(PostingPolicy::AllMembers | PostingPolicy::WritersOnly)
+                        )
+                });
+                (manager || row.author && can_post).then_some(row.message_id)
+            })
+            .collect())
     }
 }

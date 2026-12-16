@@ -55,8 +55,8 @@ pub use comments::{
     CommentLink, CommentLinks, CommentTarget, CommentUpload,
 };
 pub(crate) use comments::{
-    attachment_rows, comment_link_rows, comment_rows, comment_upload_prefix,
-    file_error as comment_file_error,
+    attachment_rows, comment_card_bytes, comment_detail, comment_link_rows, comment_links,
+    comment_rows, comment_upload_prefix, file_error as comment_file_error,
 };
 pub use organization::{
     DefinitionChange, DefinitionMutation, Label, LabelFields, Milestone, MilestoneFields,
@@ -73,6 +73,8 @@ pub enum KanbanError {
     NotFound,
     #[error("stale revision (current: {current})")]
     Revision { current: i64 },
+    #[error("revision conflict (current: {current})")]
+    DetailRevision { current: i64 },
     #[error("auto-archive policy has changed")]
     PolicyConflict { current: Option<i32> },
     #[error("saved view default has changed")]
@@ -452,7 +454,7 @@ impl<'a> Kanban<'a> {
             caller,
             WorkspaceAction::Write,
             targets,
-            check_org_write,
+            check_org_write.into(),
         )
         .await
     }
@@ -464,7 +466,7 @@ impl<'a> Kanban<'a> {
         caller: Caller<'_>,
         action: WorkspaceAction,
         targets: Option<&DispatchAccounts>,
-        check_org_write: bool,
+        org_write: crate::authority::OrganizationWrite,
     ) -> Result<Actor> {
         let owner = match caller {
             Caller::Human(human) => human.account_id,
@@ -490,16 +492,13 @@ impl<'a> Kanban<'a> {
             };
             accounts.push(owner);
             lock_accounts(&mut locks, &accounts).await?;
-            let admission = if check_org_write {
+            if org_write == crate::authority::OrganizationWrite::Active {
                 self.resolve_actor(&mut locks, scope, caller, action)
                     .await?;
-                self.auth
-                    .authority()
-                    .ensure_org_active(&mut locks, scope.organization_id)
-                    .await
-            } else {
-                Ok(())
-            };
+            }
+            let admission = org_write
+                .lock(self.auth.authority(), &mut locks, scope.organization_id)
+                .await;
             lock_workspace(&mut locks, scope).await?;
             // Retry the lock phase if another Workspace writer changed the selected
             // target or the downstream set since preflight. A savepoint rollback

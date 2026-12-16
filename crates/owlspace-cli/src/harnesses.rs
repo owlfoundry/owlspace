@@ -24,7 +24,6 @@ pub(crate) enum AcpDialect {
 #[derive(Clone, Copy)]
 pub(crate) struct ChannelSpec {
     pub canonical_id: &'static str,
-    pub aliases: &'static [&'static str],
     pub protocol: Protocol,
     pub args: &'static [&'static str],
     pub env: &'static [(&'static str, &'static str)],
@@ -86,7 +85,6 @@ impl ChannelSpec {
 
 pub(crate) struct HarnessSpec {
     pub canonical_id: &'static str,
-    pub aliases: &'static [&'static str],
     pub candidates: &'static [&'static str],
     pub channels: &'static [ChannelSpec],
     pub version_args: &'static [&'static str],
@@ -97,9 +95,7 @@ pub(crate) struct HarnessSpec {
 
 impl HarnessSpec {
     pub(crate) fn channel(&self, id: &str) -> Option<&'static ChannelSpec> {
-        self.channels
-            .iter()
-            .find(|spec| spec.canonical_id == id || spec.aliases.contains(&id))
+        self.channels.iter().find(|spec| spec.canonical_id == id)
     }
 
     pub(crate) fn is_exec(&self) -> bool {
@@ -114,7 +110,6 @@ const fn harness(
 ) -> HarnessSpec {
     HarnessSpec {
         canonical_id,
-        aliases: &[],
         candidates,
         channels,
         version_args: &["--version"],
@@ -131,7 +126,6 @@ const fn channel(
 ) -> ChannelSpec {
     ChannelSpec {
         canonical_id,
-        aliases: &[],
         protocol,
         args,
         env: &[],
@@ -233,10 +227,7 @@ pub(crate) static HARNESSES: &[HarnessSpec] = &[
             }],
         )
     },
-    HarnessSpec {
-        aliases: &["agy"],
-        ..harness("antigravity", &["agy"], &[ACP_HTTP])
-    },
+    harness("antigravity", &["agy"], &[ACP_HTTP]),
     HarnessSpec {
         version_clear_env: &[
             "OPENCODE_CONFIG",
@@ -284,7 +275,6 @@ pub(crate) static HARNESSES: &[HarnessSpec] = &[
             &["openclaw"],
             &[
                 ChannelSpec {
-                    aliases: &["gateway"],
                     env: OPENCLAW_ENV,
                     ..channel(
                         "gateway-ws",
@@ -411,16 +401,10 @@ pub(crate) static HARNESSES: &[HarnessSpec] = &[
 ];
 
 pub(crate) fn find(id: &str) -> Option<&'static HarnessSpec> {
-    HARNESSES
-        .iter()
-        .find(|spec| spec.canonical_id == id || spec.aliases.contains(&id))
+    HARNESSES.iter().find(|spec| spec.canonical_id == id)
 }
 
-pub(crate) fn canonical_harness(id: &str) -> &str {
-    find(id).map_or(id, |spec| spec.canonical_id)
-}
-
-/// The first channel for a recognized harness ID or legacy alias.
+/// The first channel for a recognized harness ID.
 #[must_use]
 pub fn default_channel(harness: &str) -> Option<&'static str> {
     Some(find(harness)?.channels.first()?.canonical_id)
@@ -458,19 +442,17 @@ mod tests {
         for spec in HARNESSES {
             assert!(!spec.channels.is_empty());
             assert_eq!(spec.candidates.is_empty(), spec.is_exec());
-            for id in std::iter::once(&spec.canonical_id).chain(spec.aliases) {
-                assert!(harnesses.insert(id), "duplicate harness ID {id}");
-                assert!(std::ptr::eq(find(id).unwrap(), spec));
-            }
+            let id = spec.canonical_id;
+            assert!(harnesses.insert(id), "duplicate harness ID {id}");
+            assert!(std::ptr::eq(find(id).unwrap(), spec));
             for candidate in spec.candidates {
                 assert!(candidates.insert(candidate), "duplicate binary {candidate}");
             }
             let mut channels = HashSet::new();
             for channel in spec.channels {
-                for id in std::iter::once(&channel.canonical_id).chain(channel.aliases) {
-                    assert!(channels.insert(id), "duplicate channel ID {id}");
-                    assert!(std::ptr::eq(spec.channel(id).unwrap(), channel));
-                }
+                let id = channel.canonical_id;
+                assert!(channels.insert(id), "duplicate channel ID {id}");
+                assert!(std::ptr::eq(spec.channel(id).unwrap(), channel));
             }
         }
     }
@@ -531,16 +513,13 @@ mod tests {
     }
 
     #[test]
-    fn preserves_harness_and_channel_aliases() {
-        assert_eq!(canonical_harness("agy"), "antigravity");
-        assert_eq!(default_channel("agy"), Some("acp"));
-        assert_eq!(
-            find("openclaw")
-                .unwrap()
-                .channel("gateway")
-                .unwrap()
-                .canonical_id,
-            "gateway-ws"
-        );
+    fn configuration_requires_canonical_harness_and_channel_ids() {
+        assert!(find("agy").is_none());
+        let antigravity = find("antigravity").unwrap();
+        assert_eq!(antigravity.candidates, ["agy"]);
+        assert_eq!(default_channel("antigravity"), Some("acp"));
+        let openclaw = find("openclaw").unwrap();
+        assert!(openclaw.channel("gateway").is_none());
+        assert_eq!(openclaw.channel("gateway-ws").unwrap().args[0], "gateway");
     }
 }

@@ -11,9 +11,8 @@ mod status;
 mod store;
 pub use drain::DrainWorker;
 pub(crate) use drain::run;
-pub use input::{
-    AutomationInput, CardInput, ChannelInput, ChannelMessage, DeliveryInput, SourceInput,
-};
+pub(crate) use input::ChannelMessage;
+pub use input::{AutomationInput, CardInput, ChannelInput, DeliveryInput, SourceInput};
 pub use lifecycle::{
     AttemptFence, AttentionBlocker, CarrierFence, Claim, ClaimFence, Completion, CompletionOutcome,
     DeliveryError, Dispatch, HeldClaim, Reconciliation, Refusal, TransportDisposition,

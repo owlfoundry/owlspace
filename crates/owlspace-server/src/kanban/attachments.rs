@@ -163,6 +163,19 @@ pub(crate) async fn tombstone(
         .bind(scope.organization_id).bind(scope.workspace_id).bind(ids).bind(at).fetch_all(db).await?)
 }
 
+pub(crate) async fn retention_cutoff(
+    auth: &crate::auth::AuthService,
+    db: &mut PgConnection,
+    scope: WorkspaceScope,
+) -> Result<Option<OffsetDateTime>> {
+    let retention = auth
+        .authority()
+        .file_limits(db, scope.organization_id)
+        .await?
+        .chat_retention;
+    Ok(retention.map(|ttl| OffsetDateTime::now_utc() - ttl))
+}
+
 /// The database XOR requires each attachment to belong to exactly one discussion item.
 #[derive(Clone, Copy)]
 pub(crate) enum AttachmentOwner {
@@ -198,11 +211,12 @@ impl AttachmentOwner {
         db: &mut PgConnection,
         scope: WorkspaceScope,
         attachment: Option<Uuid>,
+        cutoff: Option<OffsetDateTime>,
     ) -> Result<Vec<Uuid>> {
         let (comment, message) = self.ids();
         Ok(sqlx::query_scalar("SELECT id FROM attachments WHERE (organization_id,workspace_id) = ($1,$2)
-            AND (comment_id = $3 OR message_id = $4) AND deleted_at IS NULL AND ($5::uuid IS NULL OR id = $5)")
-            .bind(scope.organization_id).bind(scope.workspace_id).bind(comment).bind(message).bind(attachment)
+            AND (comment_id = $3 OR message_id = $4) AND deleted_at IS NULL AND ($5::uuid IS NULL OR id = $5) AND ($6::timestamptz IS NULL OR created_at > $6)")
+            .bind(scope.organization_id).bind(scope.workspace_id).bind(comment).bind(message).bind(attachment).bind(cutoff)
             .fetch_all(db).await?)
     }
 

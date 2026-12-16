@@ -9,7 +9,7 @@ import type { Schema } from "../api/session";
 import { isDm } from "../api/discussions";
 import { Avatar, Button, Icon, Kbd } from "../components/ui";
 import type { WorkspaceProps } from "../pages/Workspace";
-import { workspacePath, type Section } from "../routes";
+import { settingsPath, workspacePath, type Section } from "../routes";
 import { ThemePicker } from "../theme";
 import { navigation, Icon as NavIcon } from "./navigation";
 
@@ -143,11 +143,7 @@ export function Sidebar({
           key={next}
           end
           className="nav-link"
-          data-current-section={
-            section === next ||
-            (section === "credentials" && next === "account") ||
-            undefined
-          }
+          data-current-section={section === next || undefined}
           title={label ?? t(sectionLabels[next])}
           to={to(next)}
           onClick={close}
@@ -332,7 +328,7 @@ export function Sidebar({
       <SidebarAccount
         {...{
           session,
-          accountPath: to("account"),
+          accountPath: settingsPath(tenancy, org, workspace, "account"),
           close,
           onSignOut,
           signingOut,

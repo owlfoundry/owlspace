@@ -1,5 +1,7 @@
+import { isDiscussionBodyQuery } from "./discussion-projection.ts";
 import type { QueryClient } from "@tanstack/react-query";
 import type { Schema } from "./session";
+import { keyStartsWith } from "./workspace-cache.ts";
 
 export type AuthorityScope = { org: string; workspace?: string };
 type AuthorityChange = AuthorityScope & { accessLost?: boolean };
@@ -179,6 +181,50 @@ const permissionDomains = new Set<unknown>([
   "loop-guard-policy",
 ]);
 
+export function clearDiscussionChildren(
+  client: QueryClient,
+  denied: readonly unknown[],
+  prior: unknown,
+) {
+  const [, , , domain, owner, part, entry] = denied;
+  if (
+    denied[0] !== "workspace" ||
+    (domain !== "cards" && domain !== "channels")
+  )
+    return;
+  const list = domain === "cards" ? "comments" : "history";
+  const ownerDenied = denied.length === 5;
+  const entryDenied = isDiscussionBodyQuery(denied);
+  if (!ownerDenied && !entryDenied && part !== list) return;
+  // A card opened by number still owns discussion caches keyed by its UUID.
+  const canonical =
+    ownerDenied && prior && typeof prior === "object" && "id" in prior
+      ? prior.id
+      : undefined;
+  const prefix = denied.slice(0, 4);
+  for (const query of client.getQueryCache().findAll({
+    predicate: ({ queryKey }) => {
+      if (
+        !keyStartsWith(queryKey, prefix) ||
+        (queryKey[4] !== owner &&
+          (canonical === undefined || queryKey[4] !== canonical))
+      )
+        return false;
+      if (entryDenied)
+        return queryKey[5] === "attachments" && queryKey[6] === entry;
+      return (
+        queryKey[5] === "attachments" ||
+        isDiscussionBodyQuery(queryKey) ||
+        (ownerDenied && queryKey[5] === list)
+      );
+    },
+  })) {
+    // Mounted observers must also lose their snapshot before the cache entry is removed.
+    query.reset();
+    client.getQueryCache().remove(query);
+  }
+}
+
 export function clearRuntimeAuthorityCache(
   client: QueryClient,
   changes: AuthorityChange[],
@@ -190,6 +236,10 @@ export function clearRuntimeAuthorityCache(
       const scope = queryAuthorityScope(queryKey);
       if (!scope) return false;
       const sensitive =
+        isDiscussionBodyQuery(queryKey) ||
+        (queryKey[0] === "workspace" &&
+          queryKey[3] === "cards" &&
+          (queryKey[5] === "comments" || queryKey[5] === "attachments")) ||
         authorityFamilies.has(queryKey[0]) ||
         (queryKey[0] === "workspace" && permissionDomains.has(queryKey[3]));
       return changes.some(

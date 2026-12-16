@@ -474,6 +474,7 @@ function ConnectorRow({
   const { t } = useLocale();
   const action = useAction();
   const [confirmation, setConfirmation] = useState<ConnectorConfirmation>();
+  const [rejectedDisconnect, setRejectedDisconnect] = useState<number>();
   const [notice, setNotice] = useState<
     "connectors.checkPending" | "connectors.refreshNeedsAuth"
   >();
@@ -517,8 +518,17 @@ function ConnectorRow({
         close();
         return;
       }
-      await disconnectConnector(location, snapshot.id);
+      try {
+        await disconnectConnector(location, snapshot.id, snapshot.revision);
+      } catch (error) {
+        if (!isRevisionConflict(error)) throw error;
+        close();
+        setRejectedDisconnect(snapshot.revision);
+        await changed();
+        return;
+      }
       close();
+      setRejectedDisconnect(undefined);
       await changed();
     });
   return (
@@ -618,7 +628,11 @@ function ConnectorRow({
               <Button
                 size="sm"
                 variant="quiet"
-                disabled={busy || action.pending}
+                disabled={
+                  busy ||
+                  action.pending ||
+                  rejectedDisconnect === item.configuration_revision
+                }
                 onClick={() =>
                   open(() =>
                     setConfirmation(
@@ -653,6 +667,11 @@ function ConnectorRow({
       {notice && (
         <div role="status" className="connector-notice">
           {t(notice)}
+        </div>
+      )}
+      {rejectedDisconnect !== undefined && (
+        <div role="status" className="connector-notice">
+          {t("connectors.disconnectChanged")}
         </div>
       )}
       {visibleConfirmation?.kind === "disconnect" && (

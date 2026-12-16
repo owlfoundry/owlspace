@@ -358,13 +358,31 @@ pub struct ExpectedRevision {
 
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
 pub struct Comment {
+    #[serde(flatten)]
+    pub metadata: CommentMetadata,
+    pub body: String,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct CommentSummary {
+    /// True when the summary omits relationship metadata; fetch the detail to read it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[schema(required = false)]
+    pub metadata_truncated: bool,
+    #[serde(flatten)]
+    pub metadata: CommentMetadata,
+    #[serde(flatten)]
+    pub projection: crate::discussion::BodyProjection,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct CommentMetadata {
     pub id: Uuid,
     pub card_id: Uuid,
     pub author_account_id: Option<Uuid>,
     pub author_principal_id: Option<Uuid>,
     pub edited_by_account_id: Option<Uuid>,
     pub edited_by_principal_id: Option<Uuid>,
-    pub body: String,
     pub revision: i64,
     pub mentioned_account_ids: Vec<Uuid>,
     pub mentioned_agent_ids: Vec<Uuid>,
@@ -375,6 +393,18 @@ pub struct Comment {
     pub edited_at: Option<String>,
     #[schema(format = DateTime)]
     pub deleted_at: Option<String>,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub struct CommentListQuery {
+    pub cursor: Option<String>,
+    pub limit: Option<i64>,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct CommentPage {
+    pub items: Vec<CommentSummary>,
+    pub next_cursor: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
@@ -440,6 +470,7 @@ pub struct Attachment {
     #[schema(format = DateTime)]
     pub created_at: String,
     pub available: bool,
+    pub can_delete: bool,
     #[serde(flatten)]
     pub owner: AttachmentOwner,
 }

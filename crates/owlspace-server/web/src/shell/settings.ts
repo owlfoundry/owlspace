@@ -95,33 +95,3 @@ export const visibleSettings = (capabilities: WorkspaceCapabilities) =>
 export type SettingPage = (typeof settingItems)[number]["page"];
 export const isSettingPage = (value: string): value is SettingPage =>
   settingItems.some(({ page }) => page === value);
-
-export function legacyRuntimeRoute(section: string, reference?: string) {
-  if (section === "fleet") return "agents";
-  if (
-    section === "settings" &&
-    (reference === "connections" ||
-      reference === "cloud" ||
-      reference === "my-machines")
-  )
-    return "machines";
-  return null;
-}
-
-export function legacyRuntimeSearch(
-  section: string,
-  reference: string | undefined,
-  search: string,
-) {
-  const params = new URLSearchParams(search);
-  if (section === "settings" && params.get("setup") === "1") {
-    params.set(
-      "setup",
-      reference === "my-machines" || params.get("type") === "local"
-        ? "local"
-        : "cloud",
-    );
-  }
-  if (section === "settings") params.delete("type");
-  return params.toString();
-}

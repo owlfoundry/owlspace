@@ -1,6 +1,9 @@
 use std::fmt;
 
-use owlspace_types::auth::AuthFailure;
+use owlspace_types::{
+    auth::AuthFailure,
+    mcp::{AdmissionRejection, MCP_ADMISSION_HEADER, MCP_ADMISSION_REJECTED, MCP_PATH},
+};
 use reqwest::{Response, StatusCode};
 use thiserror::Error;
 
@@ -71,6 +74,10 @@ pub enum ClientError {
     Protocol,
     #[error("request could have committed; reconcile before retrying")]
     UnknownCommit,
+    #[error("OwlSpace MCP rejected admission before executing the request")]
+    McpAdmissionRejected,
+    #[error("serialized MCP request exceeds 1 MiB")]
+    McpRequestTooLarge,
     #[error("credential does not authorize this client scope")]
     CredentialScope,
     #[error("invalid Bearer credential")]
@@ -97,6 +104,8 @@ impl From<std::io::Error> for ClientError {
 pub(crate) enum Surface {
     General,
     Kanban,
+    // Used only by requests to the configured Core or Gateway's MCP endpoint.
+    Mcp,
 }
 
 #[derive(serde::Deserialize)]
@@ -141,7 +150,7 @@ pub(crate) fn status_error(status: StatusCode, body: &[u8], surface: Surface) ->
                 code: parsed.and_then(|body| body.code),
             };
             match surface {
-                Surface::General => ClientError::Conflict(conflict),
+                Surface::General | Surface::Mcp => ClientError::Conflict(conflict),
                 Surface::Kanban => ClientError::KanbanConflict(conflict),
             }
         }
@@ -157,15 +166,50 @@ pub(crate) async fn check_status(
     if status.is_success() {
         return Ok(response);
     }
-    let mut body = Vec::new();
-    if status == StatusCode::CONFLICT {
-        while let Ok(Some(chunk)) = response.chunk().await {
-            if body.len() + chunk.len() > 64 * 1024 {
-                body.clear();
-                break;
-            }
-            body.extend_from_slice(&chunk);
+    let admission = matches!(surface, Surface::Mcp)
+        && status == StatusCode::SERVICE_UNAVAILABLE
+        && response.url().path() == MCP_PATH
+        && response.url().query().is_none()
+        && {
+            let mut values = response.headers().get_all(MCP_ADMISSION_HEADER).iter();
+            values
+                .next()
+                .is_some_and(|value| value == MCP_ADMISSION_REJECTED)
+                && values.next().is_none()
+        };
+    if admission {
+        if let Some(body) = bounded_body(&mut response, 1024).await
+            && let Ok(AdmissionRejection {
+                executed: false, ..
+            }) = serde_json::from_slice(&body)
+        {
+            return Err(ClientError::McpAdmissionRejected);
         }
+        return Err(ClientError::HttpStatus(status));
     }
+    let body = if status == StatusCode::CONFLICT {
+        bounded_body(&mut response, 64 * 1024)
+            .await
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
     Err(status_error(status, &body, surface))
+}
+
+async fn bounded_body(response: &mut Response, max: usize) -> Option<Vec<u8>> {
+    if response
+        .content_length()
+        .is_some_and(|length| length > max as u64)
+    {
+        return None;
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await.ok()? {
+        if chunk.len() > max - body.len() {
+            return None;
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Some(body)
 }

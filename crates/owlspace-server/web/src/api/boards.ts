@@ -73,6 +73,7 @@ export const cardListOptions = (
 export const cardOptions = (scope: Scope, card: string) =>
   queryOptions({
     queryKey: workspaceKey(scope, "cards", card),
+    meta: { clearOnAccessLoss: true },
     queryFn: async ({ signal }) =>
       required(
         await api.GET(cardApi, {

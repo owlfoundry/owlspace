@@ -15,16 +15,18 @@ use uuid::Uuid;
 use crate::memory::{Owner, Writer};
 
 pub(crate) const MAX_ITEMS: usize = 100;
-pub(crate) const MAX_BODY_CHARS: usize = 8_000;
-const MAX_TOTAL_CHARS: usize = 32_000;
+pub(crate) const MAX_BODY_CHARS: usize = 16_000;
+const MAX_TOTAL_CHARS: usize = 64_000;
 pub(crate) const LAYER_BYTES: usize = 16 * 1024;
 const COLUMNS: &str = "id, title, body, enabled, position, revision, updated_at";
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum Error {
-    #[error("Instruction title must contain between 1 and 120 Unicode characters and not be blank")]
+    #[error("Instruction title must contain between 1 and 200 Unicode characters and not be blank")]
     Title,
-    #[error("Instruction body must contain between 1 and 8000 Unicode characters and not be blank")]
+    #[error(
+        "Instruction body must contain between 1 and 16000 Unicode characters and not be blank"
+    )]
     Body,
     #[error("Supply at least one Instruction field to update")]
     EmptyPatch,
@@ -34,7 +36,7 @@ pub(crate) enum Error {
     NoMatch,
     #[error("old_string appears more than once; select a unique substring")]
     AmbiguousMatch,
-    #[error("Instruction namespace is limited to 100 items and 32000 body characters")]
+    #[error("Instruction namespace is limited to 100 items and 64000 body characters")]
     Full,
     #[error("Instruction not found")]
     NotFound,
@@ -292,7 +294,7 @@ impl Namespace {
 }
 
 fn validate(title: &str, body: &str) -> Result<usize, Error> {
-    if title.trim().is_empty() || title.contains('\0') || title.chars().count() > 120 {
+    if title.trim().is_empty() || title.contains('\0') || title.chars().count() > 200 {
         return Err(Error::Title);
     }
     let chars = body.chars().count();

@@ -7,6 +7,7 @@ import type { components } from "../generated/browser-api";
 
 import { createBrowserClient } from "./client";
 import {
+  clearDiscussionChildren,
   clearRuntimeAuthorityCache,
   createAuthorityEpochs,
   requestAuthorityScope,
@@ -26,8 +27,11 @@ export const queryClient = new QueryClient({
   defaultOptions: { queries: { retry: false, staleTime: 15_000 } },
   queryCache: new QueryCache({
     onError(error, query) {
-      if (query.meta?.clearOnAccessLoss && isReadDenied(error))
+      if (query.meta?.clearOnAccessLoss && isReadDenied(error)) {
+        const prior = query.state.data;
         query.setState({ data: undefined, dataUpdatedAt: 0 });
+        clearDiscussionChildren(queryClient, query.queryKey, prior);
+      }
     },
   }),
 });
@@ -46,8 +50,10 @@ const subscribe = (notify: () => void) => {
 };
 export const useIdentityEpoch = () =>
   useSyncExternalStore(subscribe, identityEpoch);
-export const useScopeGeneration = (scope: AuthorityScope) =>
-  useSyncExternalStore(subscribe, () => epochs.scopeGeneration(scope));
+export const useScopeGeneration = (scope: AuthorityScope) => {
+  const snapshot = () => epochs.scopeGeneration(scope);
+  return useSyncExternalStore(subscribe, snapshot, snapshot);
+};
 
 const channel =
   typeof BroadcastChannel === "undefined"

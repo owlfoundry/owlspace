@@ -202,7 +202,7 @@ impl GatewayClient {
                 let push = GatewayPushRequest::Browser {
                     workspace_id: scope.workspace_id.to_string(),
                     member_ids: members.into_iter().collect(),
-                    epochs: Some(epochs),
+                    epochs,
                     hint: hint.clone(),
                 };
                 async move { self.push(&url, push).await }

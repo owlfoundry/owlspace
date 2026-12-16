@@ -2238,10 +2238,12 @@ async fn comment_chat_publication_is_atomic_and_replayable_with_scoped_usage_and
         .delete_comment_attachment(f.scope, owner, card.id, rev(initial.id, 1), attachment)
         .await
         .unwrap();
-    kanban
-        .delete_comment_attachment(f.scope, owner, card.id, rev(initial.id, 1), attachment)
-        .await
-        .unwrap();
+    assert!(matches!(
+        kanban
+            .delete_comment_attachment(f.scope, owner, card.id, rev(initial.id, 1), attachment)
+            .await,
+        Err(KanbanError::NotFound)
+    ));
     assert_eq!(
         files
             .usage(file_caller, f.scope)

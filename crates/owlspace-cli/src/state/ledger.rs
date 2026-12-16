@@ -483,21 +483,6 @@ fn matches_fence(attempt: &Attempt, expected: &DeliveryClaimFence) -> bool {
     })
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
-pub struct ThreadKey {
-    pub workspace_id: Uuid,
-    pub channel_id: Uuid,
-    pub agent_id: Uuid,
-    pub thread_epoch: i64,
-}
-
-#[derive(Debug, Deserialize, Serialize)]
-struct ThreadBinding {
-    scope: ThreadKey,
-    attempt: AttemptKey,
-    native_thread: String,
-}
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub(crate) enum ScopeKey {
@@ -540,8 +525,6 @@ pub(crate) struct CurrentThread {
 #[derive(Debug, Default, Deserialize, Serialize)]
 pub struct ThreadMap {
     #[serde(default)]
-    entries: Vec<ThreadBinding>,
-    #[serde(default)]
     current: Vec<CurrentThread>,
 }
 
@@ -568,41 +551,6 @@ impl ThreadMap {
     pub(crate) fn bind(&mut self, thread: CurrentThread) {
         self.clear(thread.scope);
         self.current.push(thread);
-    }
-
-    #[must_use]
-    pub fn thread_for_attempt(&self, scope: ThreadKey, attempt: AttemptKey) -> Option<&str> {
-        self.entries
-            .iter()
-            .find(|entry| entry.scope == scope && entry.attempt == attempt)
-            .map(|entry| entry.native_thread.as_str())
-    }
-
-    /// Record a native thread under its Workspace/Channel/Agent/epoch and exact delivery attempt.
-    /// # Errors
-    /// Rejects mismatched scope or rebinding the same attempt to another native thread.
-    pub fn record(
-        &mut self,
-        scope: ThreadKey,
-        attempt: AttemptKey,
-        native_thread: String,
-    ) -> StateResult<()> {
-        if scope.workspace_id != attempt.workspace_id || attempt.attempt_generation <= 0 {
-            return Err(StateError::AttemptMismatch);
-        }
-        if let Some(existing) = self.thread_for_attempt(scope, attempt) {
-            return if existing == native_thread {
-                Ok(())
-            } else {
-                Err(StateError::AttemptMismatch)
-            };
-        }
-        self.entries.push(ThreadBinding {
-            scope,
-            attempt,
-            native_thread,
-        });
-        Ok(())
     }
 }
 
@@ -874,19 +822,10 @@ mod recovery_tests {
     }
 
     #[test]
-    fn current_card_binding_ignores_workflow_movement_and_preserves_legacy_entries() {
-        let (key, card, mut plan) = card_plan();
+    fn current_card_binding_ignores_workflow_movement() {
+        let (_, card, mut plan) = card_plan();
         let channel_id = Uuid::new_v4();
-        let legacy = ThreadKey {
-            workspace_id: card.workspace_id,
-            channel_id,
-            agent_id: card.agent_id,
-            thread_epoch: 4,
-        };
-        let mut map: ThreadMap = serde_json::from_value(serde_json::json!({
-            "entries": [{"scope": legacy, "attempt": key, "native_thread": "legacy"}]
-        }))
-        .unwrap();
+        let mut map = ThreadMap::default();
         let thread = CurrentThread {
             scope: card,
             adapter: plan.adapter.clone(),
@@ -943,6 +882,5 @@ mod recovery_tests {
         disk.clear(next);
         assert_eq!(disk.current(next, &plan), None);
         assert_eq!(disk.current(card, &plan), Some("card-thread"));
-        assert_eq!(disk.thread_for_attempt(legacy, key), Some("legacy"));
     }
 }

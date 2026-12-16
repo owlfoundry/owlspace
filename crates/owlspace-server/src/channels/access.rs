@@ -68,7 +68,7 @@ impl Channels<'_> {
         check_org_write: bool,
     ) -> Result<Reader> {
         let (reader, quota) = self
-            .lock_actor_with_admission(tx, scope, caller, action, targets, check_org_write)
+            .lock_actor_with_admission(tx, scope, caller, action, targets, check_org_write.into())
             .await?;
         quota?;
         Ok(reader)
@@ -81,7 +81,7 @@ impl Channels<'_> {
         caller: Caller<'_>,
         action: WorkspaceAction,
         targets: (&[Uuid], &[Uuid]),
-        check_org_write: bool,
+        org_write: crate::authority::OrganizationWrite,
     ) -> Result<(Reader, std::result::Result<(), AuthorityError>)> {
         let owner = match caller {
             Caller::Agent(bearer) => {
@@ -101,14 +101,9 @@ impl Channels<'_> {
         self.extend_target_accounts(tx, scope, agents, &mut accounts)
             .await?;
         lock_accounts(tx, &accounts).await?;
-        let quota = if check_org_write {
-            self.auth
-                .authority()
-                .ensure_org_active(tx, scope.organization_id)
-                .await
-        } else {
-            Ok(())
-        };
+        let quota = org_write
+            .lock(self.auth.authority(), tx, scope.organization_id)
+            .await;
         lock_workspace(tx, scope).await?;
         let actor = self.resolve(tx, scope, caller, action).await?;
         Ok((actor, quota))
@@ -171,9 +166,19 @@ impl Channels<'_> {
                 caller,
                 action,
                 (&accounts, &agents),
-                !delete || discussion,
+                if matches!(command, Command::DeleteAttachment { .. }) {
+                    crate::authority::OrganizationWrite::Policy
+                } else {
+                    (!delete || discussion).into()
+                },
             )
             .await?;
+        if matches!(command, Command::DeleteAttachment { .. }) {
+            quota?;
+            self.resolve(tx, scope, caller, WorkspaceAction::Read)
+                .await?;
+            return Ok((actor, Ok(())));
+        }
         if discussion && !actor.is_viewer() {
             self.resolve(tx, scope, caller, WorkspaceAction::Write)
                 .await?;

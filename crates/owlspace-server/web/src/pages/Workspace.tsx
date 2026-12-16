@@ -1,5 +1,5 @@
 import { LabelManager } from "../components/LabelManager";
-import { codeLabel, roleLabels } from "../i18n/labels";
+import { roleLabels } from "../i18n/labels";
 import { workspaceCapabilities } from "../api/capabilities";
 import { LanguagePicker } from "../i18n/LanguagePicker";
 import { useLocale } from "../i18n/provider";
@@ -22,14 +22,12 @@ import {
   Field,
   FormActions,
   Input,
-  Pill,
   SettingRow,
   SettingsCard,
   Select,
   Option,
   Toast,
   ToggleSwitch,
-  WorkspaceMark,
 } from "../components/ui";
 import { GuardPolicy } from "../components/LoopGuard";
 import { readable } from "../api/workspace";
@@ -38,7 +36,6 @@ import { ProjectPicker } from "../components/ProjectPicker";
 import { field, useAction } from "../components/ui/action";
 import {
   settingsPath,
-  workspacePath,
   type Org,
   type Tenancy,
   type Workspace,
@@ -75,102 +72,6 @@ export function WorkspaceHeading({
       </div>
       {children}
     </header>
-  );
-}
-
-export function Overview({ org, workspace, tenancy }: WorkspaceProps) {
-  const { t } = useLocale();
-  return (
-    <>
-      <WorkspaceHeading
-        title={t("workspace.workspaceOverview")}
-        detail={t("workspace.overviewDetail", { name: workspace.name })}
-      />
-      <section className="workspace-summary panel">
-        <div className="row spread">
-          <div className="row">
-            <WorkspaceMark name={workspace.name} />
-            <div>
-              <h2>{workspace.name}</h2>
-              <p>{org.name}</p>
-            </div>
-          </div>
-          <Pill
-            tone={
-              workspace.lifecycle === "active" && !org.suspended
-                ? "success"
-                : "warning"
-            }
-          >
-            {org.suspended
-              ? t("workspace.suspended")
-              : codeLabel(t, workspace.lifecycle)}
-          </Pill>
-        </div>
-        <dl className="metadata">
-          <div>
-            <dt>{t("workspace.yourAccess")}</dt>
-            <dd>
-              <Pill>{t(roleLabels[workspace.effective_role])}</Pill>
-            </dd>
-          </div>
-          <div>
-            <dt>{t("workspace.defaultAccess")}</dt>
-            <dd>
-              {t(
-                workspace.default_access === "write"
-                  ? "org.accessWrite"
-                  : workspace.default_access === "read"
-                    ? "org.accessRead"
-                    : "org.accessInvite",
-              )}
-            </dd>
-          </div>
-          <div>
-            <dt>{t("workspace.workspaceType")}</dt>
-            <dd>
-              {workspace.is_default
-                ? t("workspace.defaultWorkspace")
-                : t("workspace.additionalWorkspace")}
-            </dd>
-          </div>
-        </dl>
-      </section>
-      <section className="section">
-        <h2>{t("workspace.manageThisWorkspace")}</h2>
-        <div className="tiles">
-          <Link
-            className="tile panel"
-            to={workspacePath(tenancy, org, workspace, "members")}
-          >
-            <strong>
-              {t("settings.members")} <span aria-hidden="true">↗</span>
-            </strong>
-            <span>{t("workspace.seeWhoHasAccessAndManageInvitations")}</span>
-          </Link>
-          <Link
-            className="tile panel"
-            to={workspacePath(tenancy, org, workspace, "settings")}
-          >
-            <strong>
-              {t("workspace.workspaceSettings")}{" "}
-              <span aria-hidden="true">↗</span>
-            </strong>
-            <span>{t("workspace.viewAccessNamingAndLifecycleSettings")}</span>
-          </Link>
-        </div>
-      </section>
-      <section className="section">
-        <h2>{t("workspace.connectFromYourTerminal")}</h2>
-        <p>{t("workspace.enrollALocalMachineAndConnectThe")}</p>
-        <Link
-          className="button"
-          to={`${workspacePath(tenancy, org, workspace, "fleet")}${org.suspended || org.role === "viewer" ? "" : "?setup=1"}`}
-        >
-          {t("workspace.openFleetSetup")}
-        </Link>
-      </section>
-    </>
   );
 }
 

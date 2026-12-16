@@ -201,6 +201,25 @@ pub enum MessageEntryKind {
 
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
 pub struct Message {
+    #[serde(flatten)]
+    pub metadata: MessageMetadata,
+    pub body: String,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct MessageSummary {
+    /// True when the summary omits relationship metadata; fetch the detail to read it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[schema(required = false)]
+    pub metadata_truncated: bool,
+    #[serde(flatten)]
+    pub metadata: MessageMetadata,
+    #[serde(flatten)]
+    pub projection: crate::discussion::BodyProjection,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct MessageMetadata {
     pub id: Uuid,
     pub channel_id: Uuid,
     pub seq: i64,
@@ -208,7 +227,6 @@ pub struct Message {
     pub thread_epoch: i64,
     pub author_account_id: Option<Uuid>,
     pub author_principal_id: Option<Uuid>,
-    pub body: String,
     pub mentioned_account_ids: Vec<Uuid>,
     pub mentioned_agent_ids: Vec<Uuid>,
     pub edited_by_account_id: Option<Uuid>,
@@ -266,7 +284,8 @@ pub struct LinkedDiscussion {
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
 pub struct ChannelHistory {
     pub channel: Channel,
-    pub messages: Vec<Message>,
+    pub messages: Vec<MessageSummary>,
+    pub next_after_seq: Option<i64>,
 }
 
 #[derive(Debug, Serialize, Deserialize, ToSchema)]

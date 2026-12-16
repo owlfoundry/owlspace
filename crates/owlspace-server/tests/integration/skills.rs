@@ -469,7 +469,10 @@ async fn machine_and_mcp_reads_distribute_only_authorized_packages_without_row_l
                     .unwrap()
                     .starts_with("skill://personal/"))
         );
-        let uri = format!("skill://personal/{}/mine/SKILL.md", f.scope.workspace_id);
+        let old_uri = format!("skill://personal/{}/mine/SKILL.md", f.scope.workspace_id);
+        let wrong_locator = native(&f, &human, "resources/read", json!({"uri":old_uri})).await;
+        assert!(wrong_locator["error"].is_object());
+        let uri = format!("skill://personal/{}/mine/SKILL.md", f.scope.organization_id);
         let denied = native(&f, &agent.credential, "resources/read", json!({"uri":uri})).await;
         assert!(denied["error"].is_object());
     })

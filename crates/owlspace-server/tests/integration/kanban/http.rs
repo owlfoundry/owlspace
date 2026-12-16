@@ -468,10 +468,13 @@ async fn board_card_and_replay_http_round_trip() {
     .await;
     let comment = expect(json_request(&f.app, owner, Method::POST, &format!("{card_root}/comments"), json!({"expected_revision":card["card_revision"],"body":"Comment RFC","card_numbers":[other_card["card_number"]]}), Some("note")).await, S::CREATED).await;
     let (_, comments) = snapshot(&f, &browser, &format!("{card_root}/comments")).await;
-    assert_eq!(comments[0]["id"], comment["id"]);
-    assert_eq!(comments[0]["linked_cards"][0]["card_id"], other_card["id"]);
+    assert_eq!(comments["items"][0]["id"], comment["id"]);
     assert_eq!(
-        comments[0]["linked_cards"][0]["sources"],
+        comments["items"][0]["linked_cards"][0]["card_id"],
+        other_card["id"]
+    );
+    assert_eq!(
+        comments["items"][0]["linked_cards"][0]["sources"],
         json!(["explicit"])
     );
     let (_, linked) = snapshot(
@@ -1168,6 +1171,141 @@ async fn browser_kanban_writes_hide_suspension_from_an_outsider() {
             )
             .await;
             assert_eq!(error["code"], code);
+        }
+    }
+}
+
+#[tokio::test]
+async fn discussion_pages_budget_escaped_bodies_and_details_fence_fragments() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let f = fixture(url, pool).await;
+    let browser = f.owner_browser().await;
+    let auth = Credential::Browser(&browser);
+    let pat = f.write_pat(&browser).await;
+    let board = uid(&add_board(&f, auth, &f.root(BROWSER), "Projection").await["id"]);
+    let card = uid(&add_card(&f, auth, &f.root(BROWSER), board, "Discussion").await["id"]);
+    let path = format!("{}/cards/{card}/comments", f.root(BROWSER));
+    // Put a multibyte scalar across both cut points. Control bytes count six times on the wire.
+    let mut body = "\u{1}".repeat(8191);
+    body.push('界');
+    body.push_str(&"\u{1}".repeat(128 * 1024 - 1 - body.len()));
+    body.push('界');
+    body.push_str(" continuation");
+    let mut ids: Vec<Uuid> = sqlx::query_scalar("INSERT INTO card_comments (organization_id,workspace_id,card_id,id,author_account_id,body,created_at)
+        SELECT $1,$2,$3,gen_random_uuid(),$4,$5,'2026-01-01'::timestamptz FROM generate_series(1,52) RETURNING id")
+        .bind(f.scope.organization_id).bind(f.scope.workspace_id).bind(card).bind(f.owner)
+        .bind(&body).fetch_all(&f.pool).await.unwrap();
+    ids.sort_unstable();
+    seed_comment_relationships(&f, card, ids[0]).await;
+    let mut seen = Vec::<Uuid>::new();
+    let mut page_path = format!("{path}?limit=100");
+    loop {
+        let response = json_request(&f.app, auth, Method::GET, &page_path, Value::Null, None).await;
+        assert_eq!(response.status(), S::OK);
+        let bytes = axum::body::to_bytes(response.into_body(), 2 * 1024 * 1024)
+            .await
+            .unwrap();
+        let page: Value = serde_json::from_slice(&bytes).unwrap();
+        let rows = page["items"].as_array().unwrap();
+        assert_ne!(rows.as_slice(), &[] as &[Value]);
+        for row in rows {
+            assert_eq!(
+                row["metadata_truncated"].as_bool(),
+                seen.is_empty().then_some(true)
+            );
+            assert_eq!(row["linked_cards"], json!([]));
+            assert_eq!(row["body"], &body[..8191]);
+            assert_eq!(row["body_bytes"], body.len());
+            assert_eq!(row["body_truncated"], true);
+            seen.push(uid(&row["id"]));
+        }
+        let Some(cursor) = page["next_cursor"].as_str() else {
+            break;
+        };
+        assert!(seen.len() < ids.len());
+        page_path = format!("{path}?limit=100&cursor={cursor}");
+    }
+    assert_eq!(seen, ids);
+    let comment = seen[0];
+    let machine_path = format!("{}/cards/{card}/comments/{comment}", f.root(MACHINE));
+    for (path, caller) in [
+        (format!("{path}/{comment}"), auth),
+        (machine_path, Credential::Bearer(&pat)),
+    ] {
+        assert_comment_detail(&f, caller, &path, &body).await;
+    }
+    let fragment = |offset: usize, revision: Option<i64>| {
+        crate::connectors::rpc_request(
+            &f.app,
+            &pat,
+            json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_card_comment","arguments":{
+                "workspace_id": f.scope.workspace_id, "card_id":card.to_string(), "comment_id":comment, "byte_offset":offset, "revision":revision,
+            }}}),
+        )
+    };
+    let (status, first) = fragment(0, None).await;
+    assert_eq!(status, S::OK);
+    let first = &first["result"]["structuredContent"];
+    assert_eq!(first["next_byte_offset"], 128 * 1024 - 1);
+    assert_eq!(first["body"], &body[..128 * 1024 - 1]);
+    let offset = 128 * 1024 - 1;
+    assert_eq!(fragment(offset, None).await.1["error"]["code"], -32602);
+    let next = fragment(offset, Some(1)).await.1;
+    assert_eq!(next["result"]["structuredContent"]["body"], &body[offset..]);
+    sqlx::query("UPDATE card_comments SET revision=2 WHERE id=$1")
+        .bind(comment)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        fragment(offset, Some(1)).await.1["error"]["data"]["code"],
+        "revision_conflict"
+    );
+}
+
+async fn seed_comment_relationships(f: &Fixture, card: Uuid, comment: Uuid) {
+    sqlx::query("WITH related AS (
+        INSERT INTO cards (organization_id,workspace_id,id,board_id,column_id,card_number,title,position)
+        SELECT organization_id,workspace_id,gen_random_uuid(),board_id,column_id,n,repeat(chr(1),512),n
+        FROM cards CROSS JOIN generate_series(2,769) AS n WHERE id=$1
+        RETURNING organization_id,workspace_id,id
+    ) INSERT INTO card_comment_card_links (organization_id,workspace_id,card_id,comment_id,target_card_id,source)
+        SELECT organization_id,workspace_id,$1,$2,id,'explicit' FROM related")
+        .bind(card).bind(comment).execute(&f.pool).await.unwrap();
+}
+
+async fn assert_comment_detail(f: &Fixture, caller: Credential<'_>, path: &str, body: &str) {
+    let response = json_request(
+        &f.app,
+        caller,
+        Method::GET,
+        &format!("{path}?expected_revision=1"),
+        Value::Null,
+        None,
+    )
+    .await;
+    assert_eq!(response.status(), S::OK);
+    let bytes = axum::body::to_bytes(response.into_body(), 4 * 1024 * 1024)
+        .await
+        .unwrap();
+    let detail: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(detail["body"], body);
+    assert_eq!(detail["linked_cards"].as_array().unwrap().len(), 768);
+    assert!(detail.get("body_truncated").is_none());
+    for (revision, status) in [(0, S::BAD_REQUEST), (2, S::CONFLICT)] {
+        let result = send(
+            &f.app,
+            caller,
+            Method::GET,
+            &format!("{path}?expected_revision={revision}"),
+            Value::Null,
+            status,
+        )
+        .await;
+        if status == S::CONFLICT {
+            assert_eq!(result["code"], "revision_conflict");
         }
     }
 }

@@ -1,15 +1,23 @@
+import {
+  uploadCardComment,
+  writeComment,
+} from "../../api/card-comment-uploads";
+import type { useCardCommentUploads } from "./useCardCommentUploads";
+import {
+  cardCommentApi as commentApi,
+  cardCommentsOptions,
+  commentAttachmentsOptions,
+} from "../../api/discussion-queries";
 import { codeLabel } from "../../i18n/labels";
 import { InspectorCollection } from "./InspectorCollection";
 import { formatDate } from "../../i18n/locale";
 import { useLocale } from "../../i18n/provider";
-import { useQueries, useQuery } from "@tanstack/react-query";
+import { useInfiniteQuery, useQueries, useQuery } from "@tanstack/react-query";
 import { useRef, useState, type DragEvent, type ReactNode } from "react";
 import { Link } from "react-router";
 import {
-  checksum,
+  attachmentUsageOptions,
   downloadAttachment,
-  removeAttachment,
-  uploadAttachmentBytes,
 } from "../../api/attachments";
 import {
   checkRevision,
@@ -20,7 +28,27 @@ import {
 import { downloadVersion, spaceFilesApi } from "../../api/files";
 import { SpaceVersionFacts } from "../files/SpaceFilesTab";
 import { channelsOptions, isDm } from "../../api/discussions";
-import { api, required, type Schema } from "../../api/session";
+import {
+  appendCommentFiles,
+  commentAttachmentCap,
+} from "../../api/comment-attachments";
+import {
+  cardTitleLimit,
+  commentBodyLimit,
+  scalarCount,
+  utf8Size,
+} from "../../api/text-limits";
+import { useAttachmentRemoval } from "../../components/AttachmentRemoval";
+import {
+  DiscussionBodyActions,
+  useDiscussionBody,
+} from "../../components/DiscussionBodyActions";
+import {
+  api,
+  required,
+  useScopeGeneration,
+  type Schema,
+} from "../../api/session";
 import {
   accessLost,
   cardApi,
@@ -47,8 +75,8 @@ import { useAction } from "../../components/ui/action";
 export { SafeMarkdown } from "../../components/SafeMarkdown";
 
 type Comment = Schema<"Comment">;
-const commentsApi = `${cardApi}/comments` as const;
-const intentApi = `${commentsApi}/upload-intents` as const;
+type CommentUploads = ReturnType<typeof useCardCommentUploads>;
+type CommentSummary = Schema<"CommentSummary">;
 
 export function RevisionEditor({
   label,
@@ -61,6 +89,8 @@ export function RevisionEditor({
   actions,
   inline = false,
   surfaceEdit = false,
+  commentBody = false,
+  ready = true,
 }: {
   label: string;
   value: string;
@@ -72,6 +102,8 @@ export function RevisionEditor({
   actions?: ReactNode;
   inline?: boolean;
   surfaceEdit?: boolean;
+  commentBody?: boolean;
+  ready?: boolean;
 }) {
   const { t } = useLocale();
   const [draft, setDraft] = useState<{
@@ -82,8 +114,13 @@ export function RevisionEditor({
   const action = useAction();
   const conflict =
     action.error instanceof RevisionConflict ? action.error : null;
+  const invalid =
+    draft &&
+    (commentBody
+      ? utf8Size(draft.text) > commentBodyLimit
+      : !multiline && scalarCount(draft.text) > cardTitleLimit);
   function commit(expected: number) {
-    if (!draft) return;
+    if (!draft || invalid || !ready) return;
     void action.run(async () => {
       try {
         await save(draft.text, expected);
@@ -138,6 +175,7 @@ export function RevisionEditor({
       <Button
         variant={actions ? "secondary" : "quiet"}
         size={actions ? "sm" : "md"}
+        disabled={!ready}
         onClick={() =>
           setDraft({ text: value, base: revision, compare: false })
         }
@@ -185,11 +223,16 @@ export function RevisionEditor({
         commit(draft.base);
       }}
     >
-      <Field label={t("common.editNamed", { name: label })}>
+      <Field
+        label={t("common.editNamed", { name: label })}
+        hint={
+          invalid && t(commentBody ? "cardNotes.bodyLimit" : "card.titleLimit")
+        }
+      >
         {multiline ? (
-          <Textarea {...common} rows={5} />
+          <Textarea {...common} rows={5} aria-invalid={!!invalid} />
         ) : (
-          <Input {...common} required maxLength={256} />
+          <Input {...common} required aria-invalid={!!invalid} />
         )}
       </Field>
       {conflict ? (
@@ -202,7 +245,7 @@ export function RevisionEditor({
             })}
           </p>
           {conflict.detail && <p>{conflict.detail}</p>}
-          {draft.compare && (
+          {draft.compare && ready && (
             <div className="revision-current">
               <small>{t("cardNotes.currentServerVersion")}</small>
               {render(value)}
@@ -222,6 +265,8 @@ export function RevisionEditor({
               type="button"
               disabled={
                 action.pending ||
+                !!invalid ||
+                !ready ||
                 revision === draft.base ||
                 (conflict.current != null && revision < conflict.current)
               }
@@ -239,7 +284,9 @@ export function RevisionEditor({
           <Button
             variant="primary"
             type="submit"
-            disabled={action.pending || draft.text === value}
+            disabled={
+              action.pending || !!invalid || !ready || draft.text === value
+            }
           >
             {t("cardNotes.save")} {label}
           </Button>
@@ -262,86 +309,20 @@ function agentMentions(body: string, agents: People["agents"]) {
     .map(({ agent_id }) => agent_id);
 }
 
-async function writeComment(
-  path: Scope & { card: string },
-  body: Schema<"WriteComment">,
-  key: string,
-  comment?: string,
-) {
-  const header = { "Idempotency-Key": key };
-  const result = comment
-    ? await api.PATCH(`${commentsApi}/{comment}`, {
-        params: { path: { ...path, comment }, header },
-        body,
-      })
-    : await api.POST(commentsApi, { params: { path, header }, body });
-  checkRevision(result);
+function useCommentAttachmentCap(scope: Scope) {
+  const usage = useQuery(attachmentUsageOptions(scope));
+  return commentAttachmentCap(readable(usage)?.chat_files);
 }
 
-async function attachFile(
-  path: Scope & { card: string },
-  revision: number,
-  file: File,
-  comment?: Pick<Schema<"WriteComment">, "body" | "mentioned_agent_ids">,
+function useCommentFileDrop(
+  enabled: boolean,
+  accept: (_files: File[]) => void,
 ) {
-  const key = crypto.randomUUID();
-  const result = await api.POST(intentApi, {
-    params: { path, header: { "Idempotency-Key": key } },
-    body: {
-      expected_revision: revision,
-      content_type: file.type || "application/octet-stream",
-      declared_size_bytes: file.size,
-      sha256: await checksum(file),
-      operation_id: key,
-    },
-  });
-  checkRevision(result);
-  const intent = required(result);
-  try {
-    await uploadAttachmentBytes(
-      file,
-      intent.upload,
-      async () =>
-        (
-          await api.PUT(`${intentApi}/{intent}/content`, {
-            params: { path: { ...path, intent: intent.intent_id } },
-            headers: { "Content-Type": "application/octet-stream" },
-            body: "",
-            bodySerializer: () => file,
-          })
-        ).response,
-    );
-    await writeComment(
-      path,
-      {
-        expected_revision: revision,
-        body: comment?.body ?? "",
-        ...(comment?.mentioned_agent_ids
-          ? { mentioned_agent_ids: comment.mentioned_agent_ids }
-          : {}),
-        upload_intent_ids: [intent.intent_id],
-        filenames: { [intent.intent_id]: file.name },
-      },
-      key,
-    );
-  } catch (error) {
-    await api
-      .DELETE(`${intentApi}/{intent}`, {
-        params: { path: { ...path, intent: intent.intent_id } },
-      })
-      .catch(() => {});
-    throw error;
-  }
-}
-
-function useSingleFileDrop(enabled: boolean, accept: (_file: File) => void) {
   const [active, setActive] = useState(false);
-  const [tooMany, setTooMany] = useState(false);
   const isFile = (event: DragEvent) =>
     event.dataTransfer.types.includes("Files");
   return {
     active,
-    tooMany,
     handlers: {
       onDragOver(event: DragEvent) {
         if (!enabled || !isFile(event)) return;
@@ -363,8 +344,7 @@ function useSingleFileDrop(enabled: boolean, accept: (_file: File) => void) {
         event.stopPropagation();
         setActive(false);
         const files = Array.from(event.dataTransfer.files);
-        setTooMany(files.length > 1);
-        if (files.length === 1 && files[0]) accept(files[0]);
+        if (files.length) accept(files);
       },
     },
   };
@@ -373,44 +353,68 @@ function useSingleFileDrop(enabled: boolean, accept: (_file: File) => void) {
 export function CommentComposer({
   card,
   path,
+  account,
+  uploads,
   people,
   refresh,
 }: {
   card: CardSnapshot;
   path: Scope & { card: string };
+  account: string;
+  uploads: CommentUploads;
   people: People;
   refresh: () => Promise<unknown>;
 }) {
   const { locale, t } = useLocale();
   const [body, setBody] = useState("");
-  const [file, setFile] = useState<File>();
+  const [files, setFiles] = useState<File[]>([]);
+  const [tooManyFiles, setTooManyFiles] = useState(false);
+  const cap = useCommentAttachmentCap(path);
+  const bodyTooLong = utf8Size(body) > commentBodyLimit;
+  const canPost =
+    !bodyTooLong && files.length <= cap && (!!body.trim() || !!files.length);
   const [base, setBase] = useState(card.revision);
   const action = useAction();
+  const pending = action.pending || uploads.busy;
   const field = useRef<HTMLTextAreaElement>(null);
   function post(expected: number) {
-    if (!body.trim() && !file) return;
-    void action.run(async () => {
+    if (!canPost || pending) return;
+    const submit = async (signal?: AbortSignal) => {
       try {
         const content = {
           body,
           mentioned_agent_ids: agentMentions(body, people.agents),
         };
-        if (file) await attachFile(path, expected, file, content);
+        if (signal)
+          await uploadCardComment(
+            path,
+            account,
+            expected,
+            files,
+            signal,
+            content,
+          );
         else
           await writeComment(
             path,
             { expected_revision: expected, ...content },
             crypto.randomUUID(),
           );
+        if (signal?.aborted) return;
         setBody("");
-        setFile(undefined);
+        setFiles([]);
+        setTooManyFiles(false);
         await refresh();
       } catch (error) {
-        if (error instanceof RevisionConflict || accessLost(error))
+        if (
+          !signal?.aborted &&
+          (error instanceof RevisionConflict || accessLost(error))
+        )
           await refresh();
         throw error;
       }
-    });
+    };
+    void action.run(() => (files.length ? uploads.run(submit) : submit()));
   }
   const conflict = action.error instanceof RevisionConflict;
   const mentions = [
@@ -422,19 +426,23 @@ export function CommentComposer({
     })),
   ];
   function edit(next: string) {
-    if (!body && !file) setBase(card.revision);
+    if (!body && !files.length) setBase(card.revision);
     setBody(next);
   }
-  function stage(next: File) {
-    if (!body && !file) setBase(card.revision);
-    setFile(next);
+  function stage(next: File[]) {
+    if (pending || !next.length) return;
+    const staged = appendCommentFiles(files, next, cap);
+    setTooManyFiles(!staged);
+    if (!staged) return;
+    if (!body && !files.length) setBase(card.revision);
+    setFiles(staged);
   }
-  const drop = useSingleFileDrop(!action.pending, stage);
+  const drop = useCommentFileDrop(!pending, stage);
   return (
     <div
       className="comment-drop"
       data-active={drop.active || undefined}
-      data-draft={Boolean(body || file || action.error) || undefined}
+      data-draft={Boolean(body || files.length || action.error) || undefined}
       {...drop.handlers}
     >
       {drop.active && (
@@ -442,15 +450,18 @@ export function CommentComposer({
           {t("cardInspector.dropComment")}
         </span>
       )}
-      {drop.tooMany && (
-        <small role="status">{t("cardInspector.singleFile")}</small>
+      {(tooManyFiles || files.length > cap) && (
+        <small role="status">
+          {t("cardNotes.attachmentLimit", { count: cap })}
+        </small>
       )}
       <Composer
         label={t("cardNotes.writeAComment")}
         textarea={{
           ref: field,
           value: body,
-          disabled: action.pending,
+          disabled: pending,
+          "aria-invalid": bodyTooLong,
           placeholder: t("cardNotes.shareAnUpdateOrHandoff"),
           onChange: ({ currentTarget }) => edit(currentTarget.value),
           onKeyDown: (event) => {
@@ -462,39 +473,34 @@ export function CommentComposer({
             )
               return;
             event.preventDefault();
-            if (!conflict && !action.pending) post(base);
+            if (!conflict && !pending) post(base);
           },
         }}
         onSubmit={() => {
           if (!conflict) post(base);
         }}
         submit={action.pending ? t("card.posting") : t("card.postComment")}
-        submitDisabled={conflict || (!file && !body.trim())}
+        submitDisabled={pending || conflict || !canPost}
         busy={action.pending}
         tools={
           <>
             <InlineFileTrigger
-              multiple={false}
-              disabled={action.pending}
-              onFiles={([next]) => {
-                if (next) stage(next);
-              }}
-              attachments={
-                file
-                  ? [
-                      {
-                        key: file.name,
-                        name: file.name,
-                        detail: formatBytes(file.size, locale),
-                        remove: () => setFile(undefined),
-                      },
-                    ]
-                  : []
-              }
+              multiple
+              disabled={pending}
+              onFiles={stage}
+              attachments={files.map((file, index) => ({
+                key: `${index}:${file.name}`,
+                name: file.name,
+                detail: formatBytes(file.size, locale),
+                remove: () => {
+                  setFiles(files.filter((_, position) => position !== index));
+                  setTooManyFiles(false);
+                },
+              }))}
             />
             <MentionPicker
               options={mentions}
-              disabled={action.pending}
+              disabled={pending}
               choose={(id) => {
                 const next = mentions.find((item) => item.value === id);
                 if (!next) return;
@@ -507,6 +513,7 @@ export function CommentComposer({
           </>
         }
       >
+        {bodyTooLong && <small role="status">{t("cardNotes.bodyLimit")}</small>}
         {conflict ? (
           <div className="product-conflict" role="status">
             <p>{t("card.commentConflict", { revision: base })}</p>
@@ -514,7 +521,7 @@ export function CommentComposer({
               {t("settingsForm.reloadCompare")}
             </Button>
             <Button
-              disabled={action.pending || card.revision === base}
+              disabled={pending || !canPost || card.revision === base}
               onClick={() => post(card.revision)}
             >
               {t("card.retryComment", { revision: card.revision })}
@@ -529,22 +536,44 @@ export function CommentComposer({
 }
 
 function CommentItem({
-  comment,
+  comment: summary,
   own,
   path,
   people,
   cardLink,
   refresh,
+  refreshComments,
 }: {
-  comment: Comment;
+  comment: CommentSummary;
   own: boolean;
   path: Scope & { card: string };
   people: People;
   cardLink: (_id: string) => string;
   refresh: () => Promise<unknown>;
+  refreshComments: () => Promise<unknown>;
 }) {
   const { locale, t } = useLocale();
   const action = useAction();
+  const body = useDiscussionBody<Comment>({
+    scope: path,
+    domain: "cards",
+    owner: path.card,
+    summary,
+    deleted: !!summary.deleted_at,
+    fetchDetail: async (signal) =>
+      required(
+        await api.GET(commentApi, {
+          params: {
+            path: { ...path, comment: summary.id },
+            query: { expected_revision: summary.revision },
+          },
+          signal,
+          cache: "no-store",
+        }),
+      ),
+    refresh: refreshComments,
+  });
+  const comment = body.value;
   const author =
     people.roster.find(
       ({ account_id }) => account_id === comment.author_account_id,
@@ -571,71 +600,74 @@ function CommentItem({
       </header>
       {comment.deleted_at ? (
         <p className="muted">{t("cardNotes.commentDeleted")}</p>
-      ) : own ? (
+      ) : body.unavailable ? (
+        <DiscussionBodyActions state={body} bodyBytes={summary.body_bytes} />
+      ) : (
         <>
-          <RevisionEditor
-            label={t("cardNotes.comment")}
-            multiline
-            value={comment.body}
-            revision={comment.revision}
-            render={render}
-            reload={refresh}
-            save={async (body, expected_revision) => {
-              await writeComment(
-                path,
-                {
-                  body,
-                  expected_revision,
-                  mentioned_agent_ids: agentMentions(body, people.agents),
-                },
-                crypto.randomUUID(),
-                comment.id,
-              );
-              await refresh();
-            }}
-          />
-          <details className="comment-delete">
-            <summary>{t("cardNotes.deleteComment")}</summary>
-            <Button
-              variant="danger"
-              disabled={action.pending}
-              onClick={() =>
-                void action.run(async () => {
-                  checkRevision(
-                    await api.DELETE(`${commentsApi}/{comment}`, {
-                      params: {
-                        path: { ...path, comment: comment.id },
-                        query: { expected_revision: comment.revision },
-                      },
-                    }),
-                  );
-                  await refresh();
-                })
-              }
-            >
-              {t("cardNotes.confirmDelete")}
-            </Button>
-          </details>
+          {own ? (
+            <RevisionEditor
+              key={body.generation}
+              label={t("cardNotes.comment")}
+              multiline
+              commentBody
+              ready={!!body.complete}
+              value={comment.body}
+              revision={comment.revision}
+              render={render}
+              reload={refresh}
+              save={async (body, expected_revision) => {
+                await writeComment(
+                  path,
+                  {
+                    body,
+                    expected_revision,
+                    mentioned_agent_ids: agentMentions(body, people.agents),
+                  },
+                  crypto.randomUUID(),
+                  comment.id,
+                );
+                await refresh();
+              }}
+            />
+          ) : (
+            render(comment.body)
+          )}
+          <DiscussionBodyActions state={body} bodyBytes={summary.body_bytes} />
+          {own && (
+            <details className="comment-delete">
+              <summary>{t("cardNotes.deleteComment")}</summary>
+              <Button
+                variant="danger"
+                disabled={action.pending}
+                onClick={() =>
+                  void action.run(async () => {
+                    checkRevision(
+                      await api.DELETE(commentApi, {
+                        params: {
+                          path: { ...path, comment: comment.id },
+                          query: { expected_revision: comment.revision },
+                        },
+                      }),
+                    );
+                    await refresh();
+                  })
+                }
+              >
+                {t("cardNotes.confirmDelete")}
+              </Button>
+            </details>
+          )}
           <ErrorState error={action.error} />
         </>
-      ) : (
-        render(comment.body)
       )}
     </article>
   );
 }
 
 export function useCardComments(scope: Scope, id: string) {
-  return useQuery({
-    queryKey: workspaceKey(scope, "cards", id, "comments"),
-    queryFn: async ({ signal }) =>
-      required(
-        await api.GET(commentsApi, {
-          params: { path: { ...scope, card: id } },
-          signal,
-        }),
-      ),
-  });
+  return useInfiniteQuery(
+    cardCommentsOptions({ ...scope, card: id }, useScopeGeneration(scope)),
+  );
 }
 
 function PinnedVersion({
@@ -691,20 +723,24 @@ export function CardAttachments({
   comments,
   writable,
   account,
+  uploads,
   refresh,
   children,
 }: {
   scope: Scope;
   card: CardSnapshot;
-  comments: Comment[];
+  comments: CommentSummary[];
   writable: boolean;
   account: string;
+  uploads: CommentUploads;
   refresh: () => Promise<unknown>;
   children: ReactNode;
 }) {
   const { t } = useLocale();
   const path = { ...scope, card: card.id };
   const action = useAction();
+  const cap = useCommentAttachmentCap(scope);
+  const [tooManyFiles, setTooManyFiles] = useState(false);
   const artifacts = useQuery({
     queryKey: workspaceKey(scope, "cards", card.id, "artifacts"),
     queryFn: async ({ signal }) =>
@@ -719,34 +755,31 @@ export function CardAttachments({
   );
   const [pin, setPin] = useState<string>();
   const selected = pins.find(({ id }) => id === pin);
+  const generation = useScopeGeneration(scope);
   const attachments = useQueries({
     queries: comments
       .filter((entry) => !entry.deleted_at)
-      .map((comment) => ({
-        queryKey: workspaceKey(
-          scope,
-          "cards",
-          card.id,
-          "attachments",
-          comment.id,
-        ),
-        queryFn: async ({ signal }: { signal: AbortSignal }) =>
-          required(
-            await api.GET(`${commentsApi}/{comment}/attachments`, {
-              params: { path: { ...path, comment: comment.id } },
-              signal,
-            }),
-          ),
-      })),
+      .map((comment) =>
+        commentAttachmentsOptions({ ...path, comment: comment.id }, generation),
+      ),
   });
   const all = attachments.flatMap((query) => readable(query) ?? []);
-  function attach(file: File) {
-    void action.run(async () => {
-      await attachFile(path, card.revision, file);
-      await refresh();
-    });
+  function attach(files: File[]) {
+    if (!files.length) return;
+    setTooManyFiles(files.length > cap);
+    if (files.length > cap) return;
+    void action.run(() =>
+      uploads.run(async (signal) => {
+        try {
+          await uploadCardComment(path, account, card.revision, files, signal);
+        } finally {
+          if (!signal.aborted) await refresh();
+        }
+      }),
+    );
   }
-  const drop = useSingleFileDrop(writable && !action.pending, attach);
+  const pending = action.pending || uploads.busy;
+  const drop = useCommentFileDrop(writable && !pending, attach);
   return (
     <div
       className="inspector-body-drop"
@@ -790,65 +823,28 @@ export function CardAttachments({
         {!!all.length && (
           <ul className="inspector-list">
             {all.map((attachment) => (
-              <li key={attachment.id}>
-                <Button
-                  variant="quiet"
-                  disabled={!attachment.available || action.pending}
-                  onClick={() =>
-                    void action.run(() =>
-                      downloadAttachment(scope, attachment.id),
-                    )
-                  }
-                >
-                  {attachment.filename}
-                </Button>
-                {!attachment.available && (
-                  <span className="muted">{t("files.unavailable")}</span>
-                )}
-                {writable &&
-                  attachment.owner_kind === "card_comment" &&
-                  comments.some(
-                    (entry) =>
-                      entry.id === attachment.comment_id &&
-                      entry.author_account_id === account,
-                  ) && (
-                    <Button
-                      variant="quiet"
-                      disabled={action.pending}
-                      aria-label={t("common.removeNamed", {
-                        name: attachment.filename,
-                      })}
-                      onClick={() =>
-                        void action.run(async () => {
-                          await removeAttachment(
-                            scope,
-                            attachment.id,
-                            attachment.comment_revision,
-                          );
-                          await refresh();
-                        })
-                      }
-                    >
-                      {t("common.remove")}
-                    </Button>
-                  )}
-              </li>
+              <CardAttachmentItem
+                key={attachment.id}
+                attachment={attachment}
+                scope={scope}
+                refresh={refresh}
+              />
             ))}
           </ul>
         )}
         {writable && (
           <InlineFileTrigger
-            label={t("cardNotes.attachAFile")}
+            label={t("cardNotes.attachFiles")}
             text={t("cardInspector.attach")}
-            multiple={false}
-            disabled={action.pending}
-            onFiles={([file]) => {
-              if (file) attach(file);
-            }}
+            multiple
+            disabled={pending}
+            onFiles={attach}
           />
         )}
-        {drop.tooMany && (
-          <small role="status">{t("cardInspector.singleFile")}</small>
+        {tooManyFiles && (
+          <small role="status">
+            {t("cardNotes.attachmentLimit", { count: cap })}
+          </small>
         )}
         <ErrorState
           error={
@@ -857,6 +853,39 @@ export function CardAttachments({
         />
       </section>
     </div>
+  );
+}
+
+function CardAttachmentItem({
+  attachment,
+  scope,
+  refresh,
+}: {
+  attachment: Schema<"Attachment">;
+  scope: Scope;
+  refresh: () => Promise<unknown>;
+}) {
+  const { t } = useLocale();
+  const action = useAction();
+  const removal = useAttachmentRemoval(scope, attachment, refresh);
+  return (
+    <li>
+      <Button
+        variant="quiet"
+        disabled={!attachment.available || action.pending}
+        onClick={() =>
+          void action.run(() => downloadAttachment(scope, attachment.id))
+        }
+      >
+        {attachment.filename}
+      </Button>
+      {!attachment.available && (
+        <span className="muted">{t("files.unavailable")}</span>
+      )}
+      {removal.trigger}
+      <ErrorState error={action.error} />
+      {removal.dialog}
+    </li>
   );
 }
 
@@ -885,7 +914,7 @@ export function CardDiscussion({
     ...channelsOptions(scope),
     enabled: card.linked_discussions.length > 0,
   });
-  const entries = readable(comments) ?? [];
+  const entries = readable(comments)?.pages.flatMap((page) => page.items) ?? [];
   const [showActivity, setShowActivity] = useState(false);
   const activity = useQuery({
     queryKey: workspaceKey(scope, "cards", card.id, "activity"),
@@ -969,6 +998,9 @@ export function CardDiscussion({
                   people={people}
                   cardLink={cardLink}
                   refresh={refresh}
+                  refreshComments={() =>
+                    comments.refetch({ throwOnError: true })
+                  }
                 />
               ) : (
                 <ActivityEntry event={entry} people={people} />
@@ -976,6 +1008,16 @@ export function CardDiscussion({
             </li>
           ))}
         </ol>
+        {comments.hasNextPage && !accessLost(comments.error) && (
+          <Button
+            disabled={comments.isFetching}
+            onClick={() =>
+              void comments.fetchNextPage({ cancelRefetch: false })
+            }
+          >
+            {t("cardNotes.moreComments")}
+          </Button>
+        )}
       </section>
     </>
   );

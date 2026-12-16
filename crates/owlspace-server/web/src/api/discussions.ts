@@ -18,6 +18,7 @@ export const channelsOptions = (scope: Scope) =>
 export const channelOptions = (path: DiscussionPath) =>
   queryOptions({
     queryKey: workspaceKey(path, "channels", path.channel),
+    meta: { clearOnAccessLoss: true },
     queryFn: async ({ signal }) =>
       required(await api.GET(channelApi, { params: { path }, signal })),
   });

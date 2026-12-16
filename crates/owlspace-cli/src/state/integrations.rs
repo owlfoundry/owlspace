@@ -45,22 +45,6 @@ pub struct IntegrationExec {
 }
 
 impl IntegrationSelection {
-    /// Normalize aliases preserved for existing local manifests.
-    #[must_use]
-    pub fn canonical(mut self) -> Self {
-        if let Some(harness) = harnesses::find(&self.harness) {
-            if self.harness != harness.canonical_id {
-                self.harness = harness.canonical_id.into();
-            }
-            if let Some(channel) = harness.channel(&self.channel)
-                && self.channel != channel.canonical_id
-            {
-                self.channel = channel.canonical_id.into();
-            }
-        }
-        self
-    }
-
     /// Check that the local selection uses a known channel and a literal custom command.
     /// # Errors
     /// Rejects invalid harness selections and OwlSpace credentials in exec arguments.
@@ -230,11 +214,18 @@ impl AgentIntegration<'_> {
     }
 
     fn manifest(&self, root: &Path) -> StateResult<Option<Manifest>> {
-        let manifest: Option<Manifest> = storage::load(&root.join(MANIFEST), Format::Json)?;
-        if let Some(manifest) = &manifest {
+        let mut manifest: Option<Manifest> = storage::load(&root.join(MANIFEST), Format::Json)?;
+        if let Some(manifest) = &mut manifest {
             let owner: Option<Owner> = storage::load(&root.join(OWNER), Format::Json)?;
             if owner.is_none_or(|owner| owner.installation_id != self.installation_id) {
                 return Err(StateError::InvalidState);
+            }
+            // Normalize previously persisted selections at the disk boundary only.
+            if manifest.selection.harness == "agy" {
+                manifest.selection.harness = "antigravity".into();
+            }
+            if manifest.selection.harness == "openclaw" && manifest.selection.channel == "gateway" {
+                manifest.selection.channel = "gateway-ws".into();
             }
             manifest.selection.validate()?;
             if !manifest

@@ -629,13 +629,14 @@ pub(super) async fn project(context: &mut Context<'_>, command: Project) -> Resu
                     "Specify a nonempty project name up to 128 characters.",
                 )
             })?;
-            let directory = path
-                .to_str()
-                .filter(|path| path.chars().count() <= 2048 && !path.chars().any(char::is_control));
+            let directory = path.to_str().filter(|path| {
+                path.len() <= owlspace_types::fleet::MAX_PROJECT_PATH_BYTES
+                    && !path.chars().any(char::is_control)
+            });
             let directory = directory.filter(|_| path.is_dir()).ok_or_else(|| {
                 Failure::input(
                     "invalid_project_path",
-                    "Project path must be an existing Unicode directory path.",
+                    "Project path must be an existing directory with a UTF-8 path of at most 2,048 bytes.",
                 )
             })?;
             let project = LocalProject {

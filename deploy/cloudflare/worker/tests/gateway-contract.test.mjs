@@ -451,6 +451,7 @@ for (const mode of ["rust", "wrangler"]) {
           kind: "browser",
           workspace_id: "not-a-uuid",
           member_ids: [memberId],
+          epochs: [1],
           hint: { scope: "workspace" },
         }),
         400,
@@ -775,6 +776,7 @@ for (const mode of ["rust", "wrangler"]) {
           kind: "browser",
           workspace_id: workspace,
           member_ids: [taggedId],
+          epochs: [taggedCarrier.epoch],
           hint,
         },
         1,
@@ -844,6 +846,7 @@ for (const mode of ["rust", "wrangler"]) {
           kind: "browser",
           workspace_id: workspace.toUpperCase(),
           member_ids: [memberId],
+          epochs: [browserCarrier.epoch],
           hint,
         },
         1,
@@ -889,11 +892,12 @@ for (const mode of ["rust", "wrangler"]) {
         "excluded carrier still connected",
       );
       assert.deepEqual(browser.inbox, ["pong"]);
-      await result(
-        await command(privateAddress, "push", { ...targeted, epochs: [] }),
-        410,
-        { reason: "not_connected" },
-      );
+      for (const epochs of [undefined, null, [], ["1"]]) {
+        await result(
+          await command(privateAddress, "push", { ...targeted, epochs }),
+          400,
+        );
+      }
 
       for (const path of [
         "/api/oauth/token",

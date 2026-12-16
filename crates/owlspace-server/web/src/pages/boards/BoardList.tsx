@@ -1,3 +1,5 @@
+import { boardViewNameLimit, scalarCount } from "../../api/text-limits";
+import { ValidationError } from "../../i18n/validation-error";
 import { WorkBar } from "../../shell/WorkBar";
 import { useLocale } from "../../i18n/provider";
 import { SurfaceSkeleton } from "../../components/ui/Loading";
@@ -93,6 +95,8 @@ export function BoardList({
             event.preventDefault();
             const name = field(new FormData(event.currentTarget), "name");
             void action.run(async () => {
+              if (scalarCount(name) > boardViewNameLimit)
+                throw new ValidationError("board.nameLimit");
               const result = required(
                 await api.POST(`${workspaceApi}/boards`, {
                   params: { path: scope },
@@ -105,7 +109,7 @@ export function BoardList({
           }}
         >
           <Field label={t("board.name")}>
-            <Input name="name" autoFocus required maxLength={128} />
+            <Input name="name" autoFocus required />
           </Field>
           <ErrorState error={action.error} />
           <Button type="submit" variant="primary" disabled={action.pending}>

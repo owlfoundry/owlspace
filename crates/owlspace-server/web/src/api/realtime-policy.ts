@@ -1,3 +1,4 @@
+import { isDiscussionBodyQuery } from "./discussion-projection.ts";
 import {
   isFleetAuthorityQuery,
   queryAuthorityScope,
@@ -49,12 +50,14 @@ function refreshWorkspaceDomains(
   scope: Scope,
   topic?: string,
 ) {
-  if (topic === "workspace" || topic === "channels") {
-    client.removeQueries({
-      type: "inactive",
-      predicate: ({ queryKey }) => isDiscussionDetail(queryKey, scope),
-    });
-  }
+  client.removeQueries({
+    type: "inactive",
+    predicate: ({ queryKey }) =>
+      (isDiscussionBodyQuery(queryKey) &&
+        workspaceEventQuery(queryKey, scope, topic)) ||
+      ((topic === "workspace" || topic === "channels") &&
+        isDiscussionDetail(queryKey, scope)),
+  });
   return client.invalidateQueries({
     predicate: ({ queryKey }) =>
       !isChatFilesQuery(queryKey, scope) &&

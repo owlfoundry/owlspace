@@ -272,8 +272,7 @@ pub(crate) async fn channel_activities(
             'delivery_deadline_expired','executor_failed','executor_refused') THEN d.reason END AS reason,d.updated_at
     FROM selected d WHERE d.is_live OR (d.state='failed' AND NOT EXISTS (
         SELECT 1 FROM channel_messages m WHERE (m.organization_id,m.workspace_id,m.channel_id,m.thread_epoch)=($1,$2,$3,$4)
-            AND m.entry_kind='message' AND CASE WHEN d.failure_channel_seq IS NULL THEN m.created_at>d.updated_at
-                ELSE m.seq>d.failure_channel_seq END
+            AND m.entry_kind='message' AND m.seq>d.failure_channel_seq
     )) ORDER BY d.target_agent_id")
         .bind(scope.organization_id).bind(scope.workspace_id).bind(channel).bind(epoch)
         .bind(MAX_PENDING_AGE.whole_seconds()).fetch_all(db).await

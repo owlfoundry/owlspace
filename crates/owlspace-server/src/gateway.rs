@@ -13,6 +13,7 @@ use axum::{
     body::{Body, HttpBody as _},
     extract::{
         Query, Request, State, WebSocketUpgrade,
+        rejection::JsonRejection,
         ws::{Message, WebSocket},
     },
     http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header},
@@ -191,9 +192,7 @@ impl Sockets {
                     entry.carrier.kind == CarrierKind::Browser
                         && entry.carrier.workspace_id == *workspace_id
                         && member_ids.contains(&entry.carrier.principal_id)
-                        && epochs
-                            .as_ref()
-                            .is_none_or(|epochs| epochs.contains(&entry.carrier.epoch))
+                        && epochs.contains(&entry.carrier.epoch)
                 }) {
                     if entry.open {
                         targets.push(entry.send.clone());
@@ -211,8 +210,7 @@ impl Sockets {
         push: GatewayPushRequest,
     ) -> (StatusCode, Result<GatewayPushResponse, GatewayUnavailable>) {
         if let GatewayPushRequest::Browser { epochs, hint, .. } = &push
-            && hint.scope == "inbox"
-            && (hint.seq.is_some() || epochs.as_ref().is_none_or(Vec::is_empty))
+            && (epochs.is_empty() || (hint.scope == "inbox" && hint.seq.is_some()))
         {
             return (
                 StatusCode::BAD_REQUEST,
@@ -304,8 +302,13 @@ pub(crate) fn internal_routes(sockets: Sockets, secret: &SecretValue) -> Router 
 
 async fn push(
     State(sockets): State<Sockets>,
-    Json(mut body): Json<GatewayPushRequest>,
+    input: Result<Json<GatewayPushRequest>, JsonRejection>,
 ) -> Response {
+    let Json(mut body) = match input {
+        Ok(body) => body,
+        Err(JsonRejection::JsonDataError(_)) => return StatusCode::BAD_REQUEST.into_response(),
+        Err(error) => return error.into_response(),
+    };
     let workspace_id = match &mut body {
         GatewayPushRequest::Browser { workspace_id, .. }
         | GatewayPushRequest::Machine { workspace_id, .. } => workspace_id,

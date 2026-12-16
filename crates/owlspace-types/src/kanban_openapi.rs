@@ -146,7 +146,12 @@ macro_rules! workspace_paths {
         read!(list_card_artifacts, "/cards/{card}/artifacts", (("card" = String, Path)), [dto::Artifact]);
         write_route!(create_card_artifact, post "/cards/{card}/artifacts", (("card" = String, Path)), 201, dto::ArtifactMutation, request_body (content = dto::CreateArtifact));
         write_route!(remove_card_artifact, delete "/cards/{card}/artifacts/{artifact}", (("card" = String, Path), ("artifact" = Uuid, Path), ("expected_revision" = i64, Query)), 200, dto::ArtifactMutation);
-        read!(list_card_comments, "/cards/{card}/comments", (("card" = String, Path)), [dto::Comment]);
+        read!(list_card_comments, "/cards/{card}/comments", (("card" = String, Path),
+            ("cursor" = Option<String>, Query), ("limit" = Option<i64>, Query, minimum = 1, maximum = 100)), dto::CommentPage);
+        endpoint!(get_card_comment, get "/cards/{card}/comments/{comment}", ($($read)*),
+            (("card" = String, Path), ("comment" = Uuid, Path), ("expected_revision" = Option<i64>, Query, minimum = 1)),
+            ((status = 200, body = dto::Comment $(, headers($($cursor)*))?),
+             (status = 409, body = dto::KanbanConflict), (status = "default", body = AuthFailure)));
         write_route!(create_card_comment, post "/cards/{card}/comments", (("card" = String, Path), ("Idempotency-Key" = String, Header)), 201, dto::ResourceRevision, request_body (content = dto::WriteComment), conflict KanbanAttachmentConflict);
         write_route!(edit_card_comment, patch "/cards/{card}/comments/{comment}", (("card" = String, Path), ("comment" = Uuid, Path), ("Idempotency-Key" = String, Header)), 200, dto::ResourceRevision, request_body (content = dto::WriteComment), conflict KanbanAttachmentConflict);
         endpoint!(delete_card_comment, delete "/cards/{card}/comments/{comment}", ($($write)*), (("card" = String, Path), ("comment" = Uuid, Path), ("expected_revision" = i64, Query)),
@@ -179,7 +184,7 @@ macro_rules! workspace_paths {
             list_saved_views, get_saved_view, create_saved_view, update_saved_view, delete_saved_view,
             get_saved_view_default, get_auto_archive_policy,
             claim_card, replace_card_assignees, add_card_dependency, remove_card_dependency,
-            list_card_artifacts, create_card_artifact, remove_card_artifact, list_card_comments,
+            list_card_artifacts, create_card_artifact, remove_card_artifact, list_card_comments, get_card_comment,
             create_card_comment, edit_card_comment, delete_card_comment, list_card_activity,
             open_blocking_gate, resolve_blocking_gate, create_comment_upload, put_local_comment_upload,
             cancel_comment_upload, list_comment_attachments, get_attachment, remove_attachment,

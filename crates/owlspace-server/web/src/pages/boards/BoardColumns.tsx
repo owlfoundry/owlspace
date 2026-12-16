@@ -1,3 +1,5 @@
+import { cardTitleLimit, scalarCount } from "../../api/text-limits";
+import { ValidationError } from "../../i18n/validation-error";
 import { WorkBar } from "../../shell/WorkBar";
 import { ActionMenu } from "../../components/ui/ActionMenu";
 import { LabelTag, PriorityBadge } from "../../components/ui/Signals";
@@ -246,11 +248,14 @@ function CreateCard({
           (value) => value === field(data, "priority"),
         );
         void action.run(async () => {
+          const title = field(data, "title");
+          if (scalarCount(title) > cardTitleLimit)
+            throw new ValidationError("card.titleLimit");
           checkRevision(
             await api.POST(`${boardApi}/cards`, {
               params: { path: { ...scope, board: board.id } },
               body: {
-                title: field(data, "title"),
+                title,
                 column_id: column.id,
                 position: nextPosition(cards, column.id),
                 priority: priority ?? "none",
@@ -265,7 +270,7 @@ function CreateCard({
       }}
     >
       <Field label={t("card.title")}>
-        <Input autoFocus required name="title" maxLength={256} />
+        <Input autoFocus required name="title" />
       </Field>
       <Field label={t("board.column")}>
         <Select name="column" defaultValue={initial}>

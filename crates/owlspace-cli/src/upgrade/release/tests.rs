@@ -23,7 +23,7 @@ fn valid_metadata(archive: &[u8]) -> (String, Vec<u8>, Vec<u8>) {
     let target = release_target();
     let name = filename("1.2.3", &target);
     let hash = hex::encode(Sha256::digest(archive));
-    let manifest = serde_json::to_vec(&serde_json::json!({"version":"1.2.3", "target":target, "archive_name":name, "sha256":hash, "min_from":"0.1.0", "breaking":false})).unwrap();
+    let manifest = serde_json::to_vec(&serde_json::json!({"version":"1.2.3", "targets":[{"target":target, "archive_name":name, "sha256":hash}], "min_auto_upgrade_from":"0.1.0", "breaking":false})).unwrap();
     let sums = format!("{hash}  {name}\n").into_bytes();
     (name, manifest, sums)
 }
@@ -38,27 +38,23 @@ fn manifest_binds_target_name_digest_and_upgrade_gates() {
     assert!(parse_manifest(&bytes, "not-a-release-target").is_err());
     assert_eq!(checksum(&sums, &name).unwrap(), parsed.sha);
     assert!(checksum(&[sums.clone(), sums].concat(), &name).is_err());
-    let mut value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-    for (key, invalid) in [
-        ("archive_name", "../malicious"),
-        ("sha256", "not-sha256"),
-        ("version", "1.2.3+invalid-tag-suffix"),
-        ("min_from", "invalid-floor"),
+    let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    for (path, bad) in [
+        ("/version", "1.2.3+build"),
+        ("/targets/0/archive_name", "../malicious"),
+        ("/targets/0/sha256", "not-a-digest"),
+        ("/min_auto_upgrade_from", "invalid-floor"),
     ] {
-        let before = value[key].clone();
-        value[key] = invalid.into();
-        assert!(parse_manifest(&serde_json::to_vec(&value).unwrap(), &target).is_err());
-        value[key] = before;
+        let mut invalid = value.clone();
+        *invalid.pointer_mut(path).unwrap() = bad.into();
+        assert!(parse_manifest(&serde_json::to_vec(&invalid).unwrap(), &target).is_err());
     }
-    let multi = serde_json::json!({"version":"1.2.3", "breaking":true, "min_auto_upgrade_from":"0.1.0", "targets":[value.clone()]});
-    assert!(
-        parse_manifest(&serde_json::to_vec(&multi).unwrap(), &target)
-            .unwrap()
-            .update
-            .breaking
-    );
-    let duplicate = serde_json::json!({"version":"1.2.3", "targets":[value.clone(), value]});
+    let mut duplicate = value.clone();
+    duplicate["targets"] = serde_json::json!([&value["targets"][0], &value["targets"][0]]);
     assert!(parse_manifest(&serde_json::to_vec(&duplicate).unwrap(), &target).is_err());
+    let mut legacy = value;
+    legacy["min_from"] = serde_json::Value::Null;
+    assert!(parse_manifest(&serde_json::to_vec(&legacy).unwrap(), &target).is_err());
 }
 
 #[test]

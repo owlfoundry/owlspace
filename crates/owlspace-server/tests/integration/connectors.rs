@@ -158,7 +158,7 @@ impl ServerHandler for Handler {
         }
         if cursor.is_some() {
             let schema =
-                json!({"type":"object","properties":{"big":{"description":"界".repeat(4900)}}});
+                json!({"type":"object","properties":{"big":{"description":"界".repeat(15000)}}});
             return Ok(ListToolsResult::with_all_items(vec![
                 tool("large_one", "Large schema", schema.clone()),
                 tool("large_three", "Large schema", schema.clone()),
@@ -450,7 +450,7 @@ async fn rpc(app: &Router, token: &str, method: &str, params: Value) -> (Status,
     .await
 }
 
-async fn rpc_request(app: &Router, token: &str, request: Value) -> (Status, Value) {
+pub(crate) async fn rpc_request(app: &Router, token: &str, request: Value) -> (Status, Value) {
     let response = app
         .clone()
         .oneshot(
@@ -890,11 +890,11 @@ async fn mcp_search_pages_and_describes_real_catalog() {
     )
     .await;
     let page = structured(&response);
-    assert!(serde_json::to_vec(page).unwrap().len() <= 32_768);
+    assert!(serde_json::to_vec(page).unwrap().len() <= 128 * 1024);
     assert_eq!(page["next_offset"], 2);
     assert_eq!(
         page["items"][1]["input_schema"]["properties"]["big"]["description"],
-        "界".repeat(4900)
+        "界".repeat(15000)
     );
     let response = calls(
         "discover_connector_tools",
@@ -977,7 +977,7 @@ async fn ranked_discovery_pages_wide_descriptions_and_handles_deep_offsets() {
     let page = structured(&response);
     assert_eq!(page["next_offset"], 2);
     let description = page["items"][0]["description"].as_str().unwrap();
-    assert_eq!(description.chars().count(), 256);
+    assert_eq!(description.chars().count(), 512);
     assert!(description.starts_with("shipping lookup x"));
     assert!(description.ends_with('…'));
 
@@ -1026,6 +1026,25 @@ async fn catalog_page_fetches_selected_details_and_mcp_list_needs_no_secret_colu
         .bind(f.scope.organization_id).bind(id).execute(&f.pool).await.unwrap();
     let token = pat(&f, &browser, "write").await;
     let call = |name, args| mcp(&f, &token, name, args);
+    for (tool, query) in [
+        ("list_connector_tools", None),
+        ("discover_connector_tools", Some("storage")),
+    ] {
+        for (scope, slug) in [
+            ("workspace", "catalog"),
+            ("workspace", "missing"),
+            ("personal", "catalog"),
+        ] {
+            for limit in [0, 51] {
+                let mut args = json!({"scope":scope,"connector":slug,"limit":limit});
+                if let Some(query) = query {
+                    args["query"] = json!(query);
+                }
+                let invalid = call(tool, args).await;
+                assert_eq!(invalid["error"]["code"], -32602, "{invalid}");
+            }
+        }
+    }
     let page = call(
         "list_connector_tools",
         json!({"scope":"workspace","connector":"catalog","offset":1,"limit":1,"detail":"full"}),
@@ -2143,11 +2162,14 @@ mod oauth {
             assert_eq!(structured(&echoed)["outcome_unknown"], true);
             assert!(!echoed.to_string().contains(STATIC_SECRET));
             let pending = authorize_url(&f, &browser, id).await;
+            let revision = connector(&f, &browser, id).await["configuration_revision"]
+                .as_i64()
+                .unwrap();
             let disconnected = mutation(
                 &f,
                 &browser,
                 Method::POST,
-                &format!("/{id}/oauth/disconnect"),
+                &format!("/{id}/oauth/disconnect?expected_revision={revision}"),
                 Value::Null,
                 Status::OK,
             )
@@ -2469,11 +2491,14 @@ mod oauth {
         *registered.resource.issuers.lock().unwrap() = vec![b.clone()];
         for disconnected in [false, true] {
             if disconnected {
+                let revision = connector(&f, &browser, id).await["configuration_revision"]
+                    .as_i64()
+                    .unwrap();
                 let result = mutation(
                     &f,
                     &browser,
                     Method::POST,
-                    &format!("/{id}/oauth/disconnect"),
+                    &format!("/{id}/oauth/disconnect?expected_revision={revision}"),
                     Value::Null,
                     Status::OK,
                 )
@@ -2690,11 +2715,14 @@ mod oauth {
         peer.resource.reject_tool.hold.store(true, Ordering::SeqCst);
         let (stale, ()) = tokio::join!(invoke(&f, &token, slug), async {
             reached(&peer.resource.reject_tool.seen).await;
+            let revision = connector(&f, &browser, id).await["configuration_revision"]
+                .as_i64()
+                .unwrap();
             mutation(
                 &f,
                 &browser,
                 Method::POST,
-                &format!("/{id}/oauth/disconnect"),
+                &format!("/{id}/oauth/disconnect?expected_revision={revision}"),
                 Value::Null,
                 Status::OK,
             )
@@ -3703,11 +3731,12 @@ mod composio {
         assert_eq!(summary["tool_count"], 2);
         assert!(!summary.to_string().contains("ca_3"));
         assert!(!summary.to_string().contains("owlspace_conn_"));
+        let revision = summary["configuration_revision"].as_i64().unwrap();
         let cleared = api(
             &f,
             &admin,
             Method::POST,
-            &format!("{target}/oauth/disconnect"),
+            &format!("{target}/oauth/disconnect?expected_revision={revision}"),
             Value::Null,
             Status::OK,
         )
@@ -3755,8 +3784,48 @@ mod composio {
         };
         let admin = owner(&f).await;
         let (target, _) = connected_inventory(&f, &mock, &admin).await;
+        let disconnect_path = format!("{target}/oauth/disconnect");
+        let original = api(&f, &admin, Method::GET, &target, Value::Null, Status::OK).await;
+        let revision = original["connector"]["configuration_revision"]
+            .as_i64()
+            .unwrap();
+        assert_ne!(original["connector"]["catalog_revision"], revision);
+        for suffix in ["", "?expected_revision=0", "?expected_revision=-1"] {
+            api(
+                &f,
+                &admin,
+                Method::POST,
+                &format!("{disconnect_path}{suffix}"),
+                Value::Null,
+                Status::BAD_REQUEST,
+            )
+            .await;
+        }
+        let conflict = api(
+            &f,
+            &admin,
+            Method::POST,
+            &format!("{disconnect_path}?expected_revision={}", revision + 1),
+            Value::Null,
+            Status::CONFLICT,
+        )
+        .await;
+        assert_eq!(conflict["code"], "revision_conflict");
+        assert!(
+            !mock
+                .state
+                .lock()
+                .unwrap()
+                .requests
+                .iter()
+                .any(|r| r.path.ends_with("/revoke"))
+        );
+        assert_eq!(
+            api(&f, &admin, Method::GET, &target, Value::Null, Status::OK).await,
+            original
+        );
         let gate = mock.pause_next("/connected_accounts/ca_1/revoke");
-        let disconnect = format!("{target}/oauth/disconnect");
+        let disconnect = format!("{disconnect_path}?expected_revision={revision}");
         let (cleared, ()) = tokio::time::timeout(Duration::from_secs(10), async {
             tokio::join!(
                 api(&f, &admin, Method::POST, &disconnect, Value::Null, Status::OK),
@@ -3826,11 +3895,15 @@ mod composio {
         let (rejected, ()) = tokio::time::timeout(Duration::from_secs(10), async {
             tokio::join!(tool_call(&f, &token, "inventory"), async {
                 gate.reached.acquire().await.unwrap().forget();
+                let detail = api(&f, &admin, Method::GET, &target, Value::Null, Status::OK).await;
+                let revision = detail["connector"]["configuration_revision"]
+                    .as_i64()
+                    .unwrap();
                 api(
                     &f,
                     &admin,
                     Method::POST,
-                    &format!("{target}/oauth/disconnect"),
+                    &format!("{target}/oauth/disconnect?expected_revision={revision}"),
                     Value::Null,
                     Status::OK,
                 )
@@ -4464,4 +4537,59 @@ mod composio {
             "needs_auth"
         );
     }
+}
+
+#[tokio::test]
+async fn connector_directory_pages_scope_slug_and_wire_budget_without_skipping() {
+    let Some((_db, f)) = make_fixture(true, false).await else {
+        return;
+    };
+    let browser = owner(&f).await;
+    let personal = create_simple(&f, &browser, "personal", "only-personal").await;
+    let organization = create_simple(&f, &browser, "organization", "only-org").await;
+    assert_ne!(personal["id"], organization["id"]);
+    sqlx::query("WITH page_sources AS (
+        INSERT INTO connectors (organization_id,workspace_id,scope,slug,title,description,endpoint_url,auth_kind)
+        SELECT $1,$2,'workspace','source-'||lpad(i::text,3,'0'),repeat(chr(1),128),repeat(chr(1),512),'https://example.test','none'
+        FROM generate_series(1,52) i RETURNING id, slug)
+        INSERT INTO connector_tools (organization_id,connector_id,tool_name,description,input_schema,schema_bytes)
+        SELECT $1,id,'probe','','{\"type\":\"object\"}',17 FROM page_sources WHERE slug='source-025'")
+        .bind(f.scope.organization_id).bind(f.scope.workspace_id).execute(&f.pool).await.unwrap();
+    let token = pat(&f, &browser, "write").await;
+    let page = |offset: usize| mcp(&f, &token, "list_connectors", json!({"offset":offset}));
+    let mut offset = 0;
+    let mut found = Vec::new();
+    loop {
+        let result = page(offset).await;
+        let rows = structured(&result);
+        assert_eq!(rows["total"], 54);
+        assert!(serde_json::to_vec(rows).unwrap().len() <= 128 * 1024);
+        let items = rows["items"].as_array().unwrap();
+        if offset == 0 {
+            assert!(items.len() < 50, "first page must be byte-limited");
+        }
+        assert_ne!(items.as_slice(), &[] as &[Value]);
+        found.extend(items.iter().map(|item| {
+            (
+                item["slug"].as_str().unwrap().to_owned(),
+                item["tool_count"].as_i64().unwrap(),
+            )
+        }));
+        let Some(next) = rows["next_offset"].as_u64() else {
+            break;
+        };
+        offset += items.len();
+        assert_eq!(next, u64::try_from(offset).unwrap());
+    }
+    let expected: Vec<_> = std::iter::once(("only-org".to_owned(), 0))
+        .chain((1..=52).map(|i| (format!("source-{i:03}"), i64::from(i == 25))))
+        .chain(std::iter::once(("only-personal".to_owned(), 0)))
+        .collect();
+    assert_eq!(found, expected);
+    assert_eq!(
+        structured(&page(usize::MAX).await),
+        &json!({"items":[],"total":54,"next_offset":null})
+    );
+    let invalid = mcp(&f, &token, "list_connectors", json!({"limit":51})).await;
+    assert_eq!(invalid["error"]["code"], -32602);
 }

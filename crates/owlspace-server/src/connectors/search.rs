@@ -19,9 +19,10 @@ use super::{
     store::{ScoringRow, ToolFilter, ToolHead, ToolPayload},
 };
 
-const PAGE_BYTES: usize = 32_768;
-const AUTO_BYTES: usize = 8192;
-const DESCRIPTION_CHARS: usize = 256;
+pub(crate) const PAGE_BYTES: usize = 128 * 1024;
+const AUTO_BYTES: usize = 16 * 1024;
+const DESCRIPTION_CHARS: usize = 512;
+pub(crate) const PAGE_LIMIT: usize = 50;
 const SINGLE_PASS_RANKS: usize = 1024;
 
 #[derive(Clone, Copy, Default, Deserialize)]
@@ -33,11 +34,21 @@ pub(crate) enum Detail {
     Full,
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 pub(crate) struct PageOptions {
     pub detail: Detail,
     pub offset: usize,
-    pub limit: Option<usize>,
+    pub limit: usize,
+}
+
+impl Default for PageOptions {
+    fn default() -> Self {
+        Self {
+            detail: Detail::Auto,
+            offset: 0,
+            limit: PAGE_LIMIT,
+        }
+    }
 }
 
 fn fold(text: &str) -> String {
@@ -272,7 +283,7 @@ const OVERSIZED: Error = Error::Invalid(
     "the complete tool entry exceeds the discovery response budget; request summary detail or reduce the upstream definition",
 );
 
-fn next_offset(total: usize, offset: usize, count: usize) -> Option<usize> {
+pub(crate) fn next_offset(total: usize, offset: usize, count: usize) -> Option<usize> {
     let next = offset.saturating_add(count);
     (next < total).then_some(next)
 }
@@ -303,6 +314,14 @@ fn fitting_prefix(
     heads.len()
 }
 
+pub(crate) fn page_limit(limit: Option<usize>) -> Result<usize, Error> {
+    let limit = limit.unwrap_or(PAGE_LIMIT);
+    if !(1..=PAGE_LIMIT).contains(&limit) {
+        return Err(Error::Invalid("limit must be between 1 and 50"));
+    }
+    Ok(limit)
+}
+
 impl Directory {
     pub(crate) async fn tool_page(
         self,
@@ -311,10 +330,7 @@ impl Directory {
         query: &str,
         options: PageOptions,
     ) -> Result<Value, Error> {
-        let limit = options.limit.unwrap_or(50);
-        if !(1..=50).contains(&limit) {
-            return Err(Error::Invalid("limit must be between 1 and 50"));
-        }
+        let limit = options.limit;
         let query = query.trim();
         let (total, heads, auto_full) = if query.is_empty() {
             let (total, heads) = self.browse_heads(tx, filter, options.offset, limit).await?;
@@ -544,8 +560,8 @@ mod tests {
 
     #[test]
     fn discovery_budgets_are_utf8_bytes_and_entries_are_atomic() {
-        let schema = json!({"properties":{"text":{"description":"界".repeat(5000)}}});
-        let large = head("large", &"界".repeat(400), &schema);
+        let schema = json!({"properties":{"text":{"description":"界".repeat(6000)}}});
+        let large = head("large", &"界".repeat(600), &schema);
         let annotation = json!({"title": "Read \"界\""});
         let instruction = "Use \"界\"".to_owned();
         let instructions = HashMap::from([(
@@ -580,7 +596,7 @@ mod tests {
         );
         assert_eq!(
             fitting_prefix(&heads, true, 3, 0, &instructions, PAGE_BYTES),
-            2
+            3
         );
         assert_eq!(
             fitting_prefix(

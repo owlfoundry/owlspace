@@ -1,13 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { URLSearchParams } from "node:url";
+import { safeReturn } from "../src/routes.ts";
 import { workspaceCapabilities } from "../src/api/capabilities.ts";
-import {
-  isSettingPage,
-  legacyRuntimeRoute,
-  legacyRuntimeSearch,
-  visibleSettings,
-} from "../src/shell/settings.ts";
+import { isSettingPage, visibleSettings } from "../src/shell/settings.ts";
 
 test("Runtime navigation uses independent organization and workspace grants", () => {
   const cases = [
@@ -34,34 +29,36 @@ test("Runtime navigation uses independent organization and workspace grants", ()
   }
 });
 
-test("legacy settings aliases preserve machine, setup and return deep links", () => {
-  for (const ref of ["connections", "cloud", "my-machines"]) {
-    assert.equal(legacyRuntimeRoute("settings", ref), "machines");
-    assert.equal(isSettingPage(ref), false);
-    const params = new URLSearchParams(
-      legacyRuntimeSearch(
-        "settings",
-        ref,
-        "?connection=c&machine=m&setup=1&return=agents&other=value",
-      ),
-    );
-    assert.equal(params.get("connection"), "c");
-    assert.equal(params.get("machine"), "m");
-    assert.equal(
-      params.get("setup"),
-      ref === "my-machines" ? "local" : "cloud",
-    );
-    assert.equal(params.get("return"), "agents");
-    assert.equal(params.get("other"), "value");
+test("workspace return paths reject pre-0.1 aliases and retain canonical settings", () => {
+  const org = "0194f320-0001-7000-8000-000000000000";
+  const workspace = "0194f320-0002-7000-8000-000000000000";
+  for (const root of [`/${workspace}`, `/${org}/${workspace}`]) {
+    for (const suffix of [
+      "overview",
+      "fleet",
+      "settings/connections",
+      "settings/cloud",
+      "settings/my-machines",
+      "members",
+      "automation",
+      "webhooks",
+      "account",
+      "credentials",
+    ]) {
+      assert.equal(safeReturn(`${root}/${suffix}`), null);
+    }
+    for (const suffix of [
+      "",
+      "/boards",
+      "/settings",
+      "/settings/agents",
+      "/settings/machines?setup=local",
+      "/settings/account",
+      "/settings/credentials",
+    ]) {
+      assert.equal(safeReturn(`${root}${suffix}`), `${root}${suffix}`);
+    }
   }
-  assert.equal(
-    legacyRuntimeSearch("settings", "connections", "?type=local&setup=1"),
-    "setup=local",
-  );
-  assert.equal(
-    legacyRuntimeSearch("settings", "connections", "?setup=local"),
-    "setup=local",
-  );
-  assert.equal(legacyRuntimeRoute("fleet"), "agents");
-  assert.equal(legacyRuntimeRoute("settings", "machines"), null);
+  assert.equal(isSettingPage("members"), true);
+  assert.equal(safeReturn("/account/credentials"), "/account/credentials");
 });

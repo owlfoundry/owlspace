@@ -426,7 +426,7 @@ fn runtime_config_is_fieldwise_and_sync_never_touches_local_overrides() {
 }
 
 #[test]
-fn ledger_and_thread_map_preserve_attempt_generation_and_current_carrier() {
+fn ledger_preserves_attempt_generation_and_current_carrier() {
     let (_temp, home) = home();
     let state = write_profile(&home, CredentialBackend::File);
     let one = AttemptKey {
@@ -500,28 +500,6 @@ fn ledger_and_thread_map_preserve_attempt_generation_and_current_carrier() {
             Ok(())
         })
         .unwrap();
-    let key = ThreadKey {
-        workspace_id: WORKSPACE,
-        channel_id: ORG,
-        agent_id: AGENT,
-        thread_epoch: 1,
-    };
-    state
-        .update_threads(|map| map.record(key, one, "native-1".into()))
-        .unwrap();
-    let threads = state.threads().unwrap();
-    assert_eq!(threads.thread_for_attempt(key, one), Some("native-1"));
-    assert_eq!(threads.thread_for_attempt(key, two), None);
-    assert_eq!(
-        threads.thread_for_attempt(
-            ThreadKey {
-                thread_epoch: 2,
-                ..key
-            },
-            one
-        ),
-        None
-    );
 }
 
 fn read_mock_request(socket: &mut TcpStream) -> (String, serde_json::Value) {

@@ -5,7 +5,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use owlspace_types::fleet::ProjectDirectory;
+use owlspace_types::fleet::{MAX_PROJECT_PATH_BYTES, ProjectDirectory};
 use serde::Deserialize;
 
 use crate::state::{LocalProject, MAX_PROJECT_DIRECTORIES};
@@ -134,7 +134,7 @@ impl Scan {
         let Some(value) = path.to_str() else {
             return;
         };
-        if value.chars().count() > 2048 || value.chars().any(char::is_control) {
+        if value.len() > MAX_PROJECT_PATH_BYTES || value.chars().any(char::is_control) {
             return;
         }
         self.directories

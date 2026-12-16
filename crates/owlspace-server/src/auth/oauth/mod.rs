@@ -24,7 +24,7 @@ use url::form_urlencoded;
 use super::{AuthError, AuthService, B64};
 use crate::{config::SecretValue, outbound::OutboundHttpClient};
 
-pub(crate) const MCP_PATH: &str = "/api/mcp";
+pub(crate) use owlspace_types::mcp::MCP_PATH;
 const SPA_CONSENT: &str = "oauth/consent";
 const WIRE_SCOPE: &str = "mcp";
 const CODE_PREFIX: &str = "owls_oac_";

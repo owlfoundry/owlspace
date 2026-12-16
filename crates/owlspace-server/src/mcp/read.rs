@@ -14,11 +14,12 @@ use super::Server;
 use crate::{
     auth::{
         AuthError, BearerSurface, McpCaller, McpPrincipal, VisibleWorkspace, board_rows,
-        card_snapshot, cards_with_tasks, channel_dto, column_rows, message_dto, parse_card_id,
+        card_snapshot, cards_with_tasks, channel_dto, column_rows, history_page, parse_card_id,
     },
     authority::{HumanCaller, WorkspaceAction, WorkspaceScope},
     automation::{schedules::Schedules, triggers::EventTriggers},
     channels,
+    discussion::fragment,
     files::{self, FileCaller, PathLookup, VersionRef},
     kanban,
 };
@@ -35,6 +36,8 @@ const TOOLS: &[&str] = &[
     "get_card",
     "list_channels",
     "get_channel_messages",
+    "get_channel_message",
+    "get_card_comment",
     "list_space_files",
     "list_schedules",
     "list_event_triggers",
@@ -96,6 +99,32 @@ pub(super) fn tool(name: &str) -> Option<Tool> {
             );
             required.push("channel_id");
             "Read visible Channel or Agent DM messages in sequence order. Continue with next_after_seq."
+        }
+        "get_channel_message" | "get_card_comment" => {
+            let is_message = name == "get_channel_message";
+            let (parent, item) = if is_message {
+                ("channel_id", "message_id")
+            } else {
+                ("card_id", "comment_id")
+            };
+            properties.insert(parent.into(), if is_message { uuid_header("Channel-Id") } else {
+                json!({"type": "string", "description": "Card UUID or a Workspace reference such as #42.", "x-mcp-header": "Card-Id"})
+            });
+            properties.insert(
+                item.into(),
+                uuid_header(if is_message {
+                    "Message-Id"
+                } else {
+                    "Comment-Id"
+                }),
+            );
+            required.extend([parent, item]);
+            properties.insert(
+                "byte_offset".into(),
+                json!({"type": "integer", "minimum": 0, "default": 0}),
+            );
+            properties.insert("revision".into(), json!({"type": "integer", "minimum": 1}));
+            "Read a UTF-8 discussion body fragment. Continue with next_byte_offset and the returned revision."
         }
         "list_space_files" => {
             properties.insert(
@@ -292,11 +321,47 @@ struct FilePath {
     version_id: Option<Uuid>,
     revision: i64,
 }
-#[derive(Serialize)]
-struct HistoryPage {
-    channel: owlspace_types::channels::Channel,
-    messages: Vec<owlspace_types::channels::Message>,
-    next_after_seq: Option<i64>,
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MessageFragment {
+    workspace_id: Uuid,
+    channel_id: Uuid,
+    message_id: Uuid,
+    byte_offset: Option<usize>,
+    revision: Option<i64>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CommentFragment {
+    workspace_id: Uuid,
+    card_id: String,
+    comment_id: Uuid,
+    byte_offset: Option<usize>,
+    revision: Option<i64>,
+}
+
+fn fragment_start(offset: Option<usize>, revision: Option<i64>) -> Result<usize, ErrorData> {
+    let offset = offset.unwrap_or(0);
+    if offset > 0 && revision.is_none() {
+        return Err(invalid("revision is required for nonzero byte_offset"));
+    }
+    Ok(offset)
+}
+
+fn stale_fragment(current: i64) -> ErrorData {
+    ErrorData::invalid_params(
+        "Discussion revision conflict",
+        Some(json!({
+            "code": "revision_conflict", "current_revision": current,
+        })),
+    )
+}
+
+fn read_result(summary: &'static str, data: Value) -> CallToolResult {
+    let mut result = CallToolResult::structured(data);
+    result.content = vec![ContentBlock::text(summary)];
+    result
 }
 
 fn serialized(value: impl Serialize) -> Result<Value, ErrorData> {
@@ -572,6 +637,7 @@ impl Server {
         caller: &McpCaller,
         request: CallToolRequestParams,
         modern: bool,
+        budget: Option<super::ToolResponseBudget>,
     ) -> Result<CallToolResult, ErrorData> {
         let (summary, data) = match request.name.as_ref() {
             "list_workspaces" => {
@@ -740,36 +806,83 @@ impl Server {
                     .read_workspace(&self.auth, &mut tx, args.workspace_id)
                     .await
                     .map_err(failure)?;
-                let (channel, mut rows) = channels::Channels::new(&self.auth)
+                let (channel, rows, has_more) = channels::Channels::new(&self.auth)
                     .mcp_history(
                         &mut tx,
                         scope,
                         workspace_caller(caller),
                         args.channel_id,
                         after,
-                        limit + 1,
+                        limit,
                     )
                     .await
                     .map_err(failure)?;
                 tx.commit().await.map_err(database)?;
-                let next_after_seq = if i64::try_from(rows.len()).unwrap_or(i64::MAX) > limit {
-                    rows.pop();
-                    rows.last().map(|row| row.seq)
-                } else {
-                    None
-                };
+                let summary = "Visible conversation messages";
+                let header = serde_json::to_vec(&read_result(summary, json!({})))
+                    .map_err(|_| internal())?
+                    .len()
+                    - 2;
+                let max = budget.ok_or_else(internal)?.0.saturating_sub(header);
                 (
-                    "Visible conversation messages",
-                    serialized(HistoryPage {
-                        channel: channel_dto(channel).map_err(failure)?,
-                        messages: rows
-                            .into_iter()
-                            .map(message_dto)
-                            .collect::<Result<_, _>>()
-                            .map_err(failure)?,
-                        next_after_seq,
-                    })?,
+                    summary,
+                    serialized(history_page(channel, rows, has_more, max).map_err(failure)?)?,
                 )
+            }
+            "get_channel_message" => {
+                let args: MessageFragment = arguments(&request)?;
+                let start = fragment_start(args.byte_offset, args.revision)?;
+                let mut tx = self.auth.begin_read().await.map_err(failure)?;
+                let (scope, _) = caller
+                    .read_workspace(&self.auth, &mut tx, args.workspace_id)
+                    .await
+                    .map_err(failure)?;
+                channels::Channels::new(&self.auth)
+                    .mcp_channel(&mut tx, scope, workspace_caller(caller), args.channel_id)
+                    .await
+                    .map_err(failure)?;
+                let row = channels::Channels::message_detail(
+                    &mut tx,
+                    scope,
+                    args.channel_id,
+                    args.message_id,
+                    args.revision,
+                    false,
+                )
+                .await
+                .map_err(|error| match error {
+                    channels::ChannelError::DetailRevision { current } => stale_fragment(current),
+                    other => failure(other),
+                })?;
+                tx.commit().await.map_err(database)?;
+                let data = fragment(row.id, row.revision, &row.body, start)
+                    .ok_or_else(|| invalid("byte_offset must address a UTF-8 scalar boundary"))?;
+                ("Channel message body fragment", serialized(data)?)
+            }
+            "get_card_comment" => {
+                let args: CommentFragment = arguments(&request)?;
+                let start = fragment_start(args.byte_offset, args.revision)?;
+                let mut tx = self.auth.begin_read().await.map_err(failure)?;
+                let (scope, _) = caller
+                    .read_workspace(&self.auth, &mut tx, args.workspace_id)
+                    .await
+                    .map_err(failure)?;
+                let card = kanban::find_card(&mut tx, scope, card_ref(&args.card_id)?)
+                    .await
+                    .map_err(failure)?;
+                let row =
+                    kanban::comment_detail(&mut tx, scope, card.id, args.comment_id, args.revision)
+                        .await
+                        .map_err(|error| match error {
+                            kanban::KanbanError::DetailRevision { current } => {
+                                stale_fragment(current)
+                            }
+                            other => failure(other),
+                        })?;
+                tx.commit().await.map_err(database)?;
+                let data = fragment(row.id, row.revision, &row.body, start)
+                    .ok_or_else(|| invalid("byte_offset must address a UTF-8 scalar boundary"))?;
+                ("Card comment body fragment", serialized(data)?)
             }
             name @ ("list_schedules" | "list_event_triggers") => {
                 let args: WorkspacePage = arguments(&request)?;
@@ -825,9 +938,12 @@ impl Server {
             }
             _ => return Err(invalid("Unknown tool")),
         };
-        let mut result = CallToolResult::structured(data);
-        result.content = vec![ContentBlock::text(summary)];
-        Ok(result)
+        let result = read_result(summary, data);
+        if let Some(budget) = budget {
+            budget.fit(result)
+        } else {
+            Ok(result)
+        }
     }
 
     pub(super) async fn card(

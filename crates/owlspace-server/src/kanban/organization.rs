@@ -425,7 +425,7 @@ fn check_definition(
 }
 
 fn check_label(fields: &LabelFields) -> Result<()> {
-    check_definition(&fields.name, 64, &fields.description, 500)?;
+    check_definition(&fields.name, 64, &fields.description, 2000)?;
     if !fields
         .color
         .strip_prefix('#')

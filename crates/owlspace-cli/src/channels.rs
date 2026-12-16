@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use clap::{Args, Subcommand};
 use owlspace_client::{ChannelHistoryQuery, ClientError, WorkspaceClient};
-use owlspace_types::channels as dto;
+use owlspace_types::{channels as dto, discussion::DetailQuery};
 use uuid::Uuid;
 
 use crate::{
@@ -18,6 +18,12 @@ pub(super) enum Command {
         after_seq: Option<i64>,
         #[arg(long)]
         limit: Option<i64>,
+    },
+    /// Read a full Channel message, optionally at a specific revision.
+    Message {
+        message: Uuid,
+        #[arg(long, value_parser = clap::value_parser!(i64).range(1..))]
+        expected_revision: Option<i64>,
     },
     Send {
         #[arg(long)]
@@ -82,7 +88,10 @@ pub(super) async fn run(context: &mut Context<'_>, command: Command) -> Result {
     } else {
         Some(context.channel()?)
     };
-    let write = !matches!(command, Command::List | Command::History { .. });
+    let write = !matches!(
+        command,
+        Command::List | Command::History { .. } | Command::Message { .. }
+    );
     if let Command::ResetThread {
         expected_thread_epoch,
     } = command
@@ -119,6 +128,14 @@ async fn execute<C>(
         Command::History { after_seq, limit } => encode(
             client
                 .channel_history(channel, &ChannelHistoryQuery { after_seq, limit })
+                .await?,
+        ),
+        Command::Message {
+            message,
+            expected_revision,
+        } => encode(
+            client
+                .get_channel_message(channel, message, &DetailQuery { expected_revision })
                 .await?,
         ),
         Command::Send {

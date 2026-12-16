@@ -342,8 +342,8 @@ pub struct DeliveryChannelInput {
     pub thread_epoch: i64,
     pub from_seq: i64,
     pub to_seq: i64,
-    pub triggering_message: Option<DeliveryChannelMessage>,
-    pub messages: Vec<DeliveryChannelMessage>,
+    pub trigger_ref: Option<DeliveryMessageRef>,
+    pub messages: Vec<DeliveryChannelEntry>,
     /// Pass this value as `cursor` to read the next page.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub omitted_after_seq: Option<i64>,
@@ -398,6 +398,35 @@ pub struct MemoryAlwaysLoad {
 pub struct MemoryIndexEntry {
     pub path: String,
     pub description: String,
+}
+
+/// Identifies a message version for a revision-fenced discussion read.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, ToSchema, PartialEq, Eq)]
+pub struct DeliveryMessageRef {
+    pub id: Uuid,
+    pub seq: i64,
+    pub revision: i64,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+#[serde(untagged)]
+pub enum DeliveryChannelEntry {
+    Full(Box<DeliveryChannelMessage>),
+    Reference(DeliveryMessageRef),
+}
+
+impl DeliveryChannelEntry {
+    #[must_use]
+    pub fn reference(&self) -> DeliveryMessageRef {
+        match self {
+            Self::Full(row) => DeliveryMessageRef {
+                id: row.message.metadata.id,
+                seq: row.message.metadata.seq,
+                revision: row.message.metadata.revision,
+            },
+            Self::Reference(reference) => *reference,
+        }
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize, ToSchema)]

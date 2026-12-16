@@ -246,7 +246,7 @@ async fn traversal_detail_is_rejected_before_any_package_is_published() {
 }
 
 #[tokio::test]
-async fn legacy_partial_personal_catalog_upserts_and_full_sync_prunes() {
+async fn complete_mixed_delivery_catalog_prunes_each_represented_scope() {
     let (_temp, state, alias, installation) = profile();
     let target = state.integration(&alias, installation, WORKSPACE, AGENT);
     let workspace = package(SKILL, SkillScope::Workspace, "workspace", false);
@@ -291,22 +291,19 @@ async fn legacy_partial_personal_catalog_upserts_and_full_sync_prunes() {
         .chain(&personal[1..99])
         .collect();
     let projection: Vec<_> = full.iter().map(|skill| entry(skill)).collect();
-    let (origin, server) = mock(vec![listed(&full), detail(&updated), listed(&full)]);
+    let (origin, server) = mock(vec![listed(&full), detail(&updated)]);
     let mounted = target
         .delivery_skills(&projection, || Ok(source(&origin)))
         .await
         .unwrap();
     assert!(mounted.workspace_dir.is_some());
-    assert!(mounted.personal_dir.is_none());
-    assert!(unlisted_path.exists());
+    assert!(mounted.personal_dir.is_some());
+    assert!(!unlisted_path.exists());
     assert!(!removed_path.exists());
     let updated_path = personal_dir.join("personal-000/SKILL.md");
     assert_eq!(fs::read_to_string(updated_path).unwrap(), "updated");
     drop(mounted);
 
-    let reconciled = target.sync_skills(source(&origin), false).await.unwrap();
-    assert_eq!(reconciled.removed, 1);
-    assert!(!unlisted_path.exists());
     server.join().unwrap();
     let exact = target
         .delivery_skills(&projection, || panic!("unexpected download"))

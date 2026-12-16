@@ -1217,3 +1217,226 @@ async fn roster_presence_and_private_hints_follow_committed_carrier_edges() {
     expect_presence(&mut pushes, &[]).await;
     server.abort();
 }
+
+#[tokio::test]
+async fn summary_relationship_overflow_preserves_the_row_and_advances_history() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let f = fixture(url, pool, None).await;
+    let browser = f.owner_browser().await;
+    let own = Credential::Browser(&browser);
+    let channel = f.post_channel(own, "private", "Metadata overflow").await;
+    let board = f.board().await;
+    let title = "界".repeat(512);
+    assert!(matches!(
+        f.card(f.owner, board, &format!("{title}界"), (None, None))
+            .await,
+        Err(KanbanError::Invalid(_))
+    ));
+    let template = f.card(f.owner, board, &title, (None, None)).await.unwrap();
+    let cards = escaped_title_cards(&f, template.id).await;
+    let root = format!("{}/channels/{channel}/messages", f.root(BROWSER));
+    let body = format!("{}界 continues", "x".repeat(8191));
+    let first = write_linked_message(&f, own, &root, &body, &cards).await;
+    let second = f
+        .send(own, Method::POST, &root, text("second"), S::CREATED)
+        .await;
+    assert!(matches!(
+        f.card(
+            f.owner,
+            board,
+            "Over the link cap",
+            (Some(channel), Some(first))
+        )
+        .await,
+        Err(KanbanError::Invalid("too many linked Cards"))
+    ));
+    let page = f
+        .send(
+            own,
+            Method::GET,
+            &format!("{root}?limit=1"),
+            Value::Null,
+            S::OK,
+        )
+        .await;
+    assert_eq!(page["messages"][0]["id"], json!(first));
+    assert_eq!(page["messages"][0]["metadata_truncated"], true);
+    assert_eq!(page["messages"][0]["body"], &body[..8191]);
+    assert_eq!(page["messages"][0]["body_bytes"], body.len());
+    assert_eq!(page["messages"][0]["body_truncated"], true);
+    assert_eq!(page["messages"][0]["linked_cards"], json!([]));
+    let after = page["next_after_seq"].as_i64().unwrap();
+    let next = f
+        .send(
+            own,
+            Method::GET,
+            &format!("{root}?after_seq={after}"),
+            Value::Null,
+            S::OK,
+        )
+        .await;
+    assert_eq!(next["messages"][0]["id"], second["id"]);
+    assert!(next["messages"][0].get("metadata_truncated").is_none());
+    assert!(next["next_after_seq"].is_null());
+    let detail = format!("{root}/{first}");
+    let response = json_request(
+        &f.app,
+        own,
+        Method::GET,
+        &format!("{detail}?expected_revision=1"),
+        Value::Null,
+        None,
+    )
+    .await;
+    assert_eq!(response.status(), S::OK);
+    let bytes = axum::body::to_bytes(response.into_body(), 4 * 1024 * 1024)
+        .await
+        .unwrap();
+    let value: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(value["body"], body);
+    assert_eq!(value["linked_cards"].as_array().unwrap().len(), cards.len());
+    assert_eq!(value["linked_cards"][0]["title"], "\u{1}".repeat(512));
+    let stale = f
+        .send(
+            own,
+            Method::GET,
+            &format!("{detail}?expected_revision=2"),
+            Value::Null,
+            S::CONFLICT,
+        )
+        .await;
+    assert_eq!(stale["code"], "revision_conflict");
+    let (account, outsider) = f.person("hidden-detail@example.test", "member").await;
+    f.local_role(account, Some(WorkspaceRole::Member)).await;
+    f.send(
+        Credential::Browser(&outsider),
+        Method::GET,
+        &format!("{detail}?expected_revision=2"),
+        Value::Null,
+        S::NOT_FOUND,
+    )
+    .await;
+}
+
+async fn escaped_title_cards(f: &Fixture, template: Uuid) -> Vec<Uuid> {
+    let cards = sqlx::query_scalar("INSERT INTO cards (organization_id,workspace_id,id,board_id,column_id,card_number,title,position)
+        SELECT organization_id,workspace_id,gen_random_uuid(),board_id,column_id,n,repeat(chr(1),512),n
+        FROM cards CROSS JOIN generate_series(2,769) AS n WHERE id=$1 RETURNING id")
+        .bind(template).fetch_all(&f.pool).await.unwrap();
+    sqlx::query("UPDATE workspaces SET last_card_number=769 WHERE id=$1")
+        .bind(f.scope.workspace_id)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    cards
+}
+
+async fn write_linked_message(
+    f: &Fixture,
+    caller: Credential<'_>,
+    path: &str,
+    body: &str,
+    cards: &[Uuid],
+) -> Uuid {
+    let response = json_request(
+        &f.app,
+        caller,
+        Method::POST,
+        path,
+        json!({"body":body,"expected_thread_epoch":1,"card_ids":cards}),
+        None,
+    )
+    .await;
+    assert_eq!(response.status(), S::CREATED);
+    let bytes = axum::body::to_bytes(response.into_body(), 4 * 1024 * 1024)
+        .await
+        .unwrap();
+    let created: Value = serde_json::from_slice(&bytes).unwrap();
+    uid(&created["id"])
+}
+
+#[tokio::test]
+async fn channel_history_bounds_settings_and_defers_wide_mentions() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let f = fixture(url, pool, None).await;
+    let owner = f.owner_browser().await;
+    let own = Credential::Browser(&owner);
+    let channels = format!("{}/channels", f.root(BROWSER));
+    let name = "界".repeat(128);
+    let topic = "\u{1}".repeat(4096);
+    let created = f
+        .send(
+            own,
+            Method::POST,
+            &channels,
+            json!({"kind":"public","name":name,"topic":topic}),
+            S::CREATED,
+        )
+        .await;
+    let channel = uid(&created["id"]);
+    let path = format!("{channels}/{channel}");
+    let messages = format!("{path}/messages");
+    let empty = f
+        .send(own, Method::GET, &messages, Value::Null, S::OK)
+        .await;
+    assert_eq!(empty["channel"]["name"], name);
+    assert_eq!(empty["channel"]["topic"], topic);
+    assert_eq!(empty["messages"], json!([]));
+    for (name, topic) in [
+        ("界".repeat(129), String::new()),
+        (name.clone(), "界".repeat(4097)),
+    ] {
+        f.send(
+            own,
+            Method::POST,
+            &channels,
+            json!({"kind":"public","name":name,"topic":topic}),
+            S::BAD_REQUEST,
+        )
+        .await;
+        f.send(
+            own,
+            Method::PATCH,
+            &path,
+            json!({"action":"update","name":name,"topic":topic,"expected_revision":1}),
+            S::BAD_REQUEST,
+        )
+        .await;
+    }
+    for body in ["First", "Second"] {
+        f.send(own, Method::POST, &messages, text(body), S::CREATED)
+            .await;
+    }
+    sqlx::query("UPDATE channel_messages SET mentioned_agent_ids=ARRAY(SELECT gen_random_uuid() FROM generate_series(1,30000)) WHERE channel_id=$1")
+        .bind(channel).execute(&f.pool).await.unwrap();
+    let mut after = 0;
+    for (seq, body) in [(1, "First"), (2, "Second")] {
+        let response = json_request(
+            &f.app,
+            own,
+            Method::GET,
+            &format!("{messages}?limit=100&after_seq={after}"),
+            Value::Null,
+            None,
+        )
+        .await;
+        assert_eq!(response.status(), S::OK);
+        let bytes = axum::body::to_bytes(response.into_body(), 2 * 1024 * 1024)
+            .await
+            .unwrap();
+        let page: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(page["channel"]["topic"], topic);
+        assert_eq!(page["messages"].as_array().unwrap().len(), 1);
+        let row = &page["messages"][0];
+        assert_eq!(row["seq"], seq);
+        assert_eq!(row["body"], body);
+        assert_eq!(row["mentioned_agent_ids"].as_array().unwrap().len(), 30_000);
+        assert!(row.get("metadata_truncated").is_none());
+        assert_eq!(page["next_after_seq"].as_i64(), (seq == 1).then_some(seq));
+        after = seq;
+    }
+}

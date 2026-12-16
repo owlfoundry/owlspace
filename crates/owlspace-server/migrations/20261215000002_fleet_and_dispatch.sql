@@ -1,4 +1,4 @@
--- OwlSpace Core: fleet and dispatch (PostgreSQL 17).
+-- OwlSpace Core: Machines, Agents, project routing, and carriers (PostgreSQL 17).
 
 CREATE TABLE machines (
     organization_id uuid NOT NULL,
@@ -148,7 +148,7 @@ CREATE INDEX group_machines_binding ON group_machines (organization_id, workspac
 CREATE TABLE machine_project_directories (
     organization_id uuid NOT NULL,
     machine_id uuid NOT NULL,
-    path text NOT NULL CHECK (char_length(btrim(path)) BETWEEN 1 AND 2048),
+    path text NOT NULL CHECK (char_length(btrim(path)) > 0 AND octet_length(path) <= 2048),
     name text NOT NULL CHECK (char_length(btrim(name)) BETWEEN 1 AND 128),
     slot smallint NOT NULL CHECK (slot >= 1),
     PRIMARY KEY (organization_id, machine_id, path),
@@ -173,7 +173,7 @@ CREATE TABLE workspace_project_machines (
     workspace_id uuid NOT NULL,
     project_id uuid NOT NULL,
     machine_id uuid NOT NULL,
-    path text NOT NULL CHECK (char_length(btrim(path)) BETWEEN 1 AND 2048),
+    path text NOT NULL CHECK (char_length(btrim(path)) > 0 AND octet_length(path) <= 2048),
     PRIMARY KEY (organization_id, workspace_id, project_id, machine_id),
     FOREIGN KEY (organization_id, workspace_id, project_id) REFERENCES workspace_projects (organization_id, workspace_id, id),
     FOREIGN KEY (organization_id, workspace_id, machine_id) REFERENCES workspace_machines (organization_id, workspace_id, machine_id)

@@ -2,8 +2,13 @@ use axum::response::Response;
 
 use super::extract::ApiQuery;
 
-use super::{Context, Result, WorkspaceAction, dto, feed};
+use super::{Context, Result, WorkspaceAction, dto, feed, required};
 use crate::channels::{self, Channel, Channels, Membership, Message};
+use crate::{
+    auth::AuthError,
+    discussion::{LIST_BYTES, page_prefix},
+};
+use owlspace_types::discussion::DetailQuery;
 
 pub(super) async fn list(ctx: Context) -> Result<Response> {
     let (mut tx, cursor, caller) = ctx.read_posting().await?;
@@ -118,7 +123,8 @@ pub(super) async fn history(
     ApiQuery(query): ApiQuery<HistoryQuery>,
 ) -> Result<Response> {
     let (mut tx, cursor) = ctx.read(WorkspaceAction::Read).await?;
-    let (channel, messages) = ctx
+    let limit = query.limit.unwrap_or(50);
+    let (channel, messages, has_more) = ctx
         .service()
         .snapshot_history(
             &mut tx,
@@ -126,22 +132,84 @@ pub(super) async fn history(
             ctx.caller(),
             ctx.channel()?,
             query.after_seq,
-            query.limit.unwrap_or(50),
+            limit,
         )
         .await?;
-    let messages = messages
+    let page = history_page(channel, messages, has_more, LIST_BYTES)?;
+    Ok(feed::snapshot(tx, cursor, page).await?)
+}
+
+pub(crate) fn history_page(
+    channel: Channel,
+    messages: Vec<channels::ProjectedMessage>,
+    has_more: bool,
+    budget: usize,
+) -> Result<dto::ChannelHistory> {
+    let mut page = dto::ChannelHistory {
+        channel: channel_dto(channel)?,
+        messages: Vec::new(),
+        next_after_seq: None,
+    };
+    let base = serde_json::to_vec(&page)
+        .map_err(|_| AuthError::Internal)?
+        .len();
+    page.messages = messages
         .into_iter()
-        .map(message_dto)
-        .collect::<Result<Vec<_>>>()?;
-    Ok(feed::snapshot(
-        tx,
-        cursor,
-        dto::ChannelHistory {
-            channel: channel_dto(channel)?,
-            messages,
-        },
+        .map(|(mut row, projection, metadata_truncated)| {
+            let metadata = message_metadata(&mut row)?;
+            Ok(dto::MessageSummary {
+                metadata_truncated,
+                metadata,
+                projection,
+            })
+        })
+        .collect::<Result<_>>()?;
+    let envelope = |next: Option<&dto::MessageSummary>| {
+        next.map_or(base, |row| base - 4 + row.metadata.seq.to_string().len())
+    };
+    let mut count =
+        page_prefix(&page.messages, has_more, budget, envelope).map_err(|_| AuthError::Internal)?;
+    if count == 0
+        && let Some(row) = page.messages.first_mut()
+    {
+        // Preserve the row and its body projection if its relationships cannot fit even alone.
+        row.metadata_truncated = true;
+        row.metadata.mentioned_account_ids.clear();
+        row.metadata.mentioned_agent_ids.clear();
+        row.metadata.linked_cards.clear();
+        row.metadata.link_locations.clear();
+        count = page_prefix(&page.messages, has_more, budget, envelope)
+            .map_err(|_| AuthError::Internal)?;
+        if count == 0 {
+            return Err(AuthError::Internal.into());
+        }
+    }
+    if has_more || count < page.messages.len() {
+        page.next_after_seq = Some(page.messages[count - 1].metadata.seq);
+        page.messages.truncate(count);
+    }
+    Ok(page)
+}
+
+pub(super) async fn message(
+    ctx: Context,
+    ApiQuery(query): ApiQuery<DetailQuery>,
+) -> Result<Response> {
+    let (mut tx, cursor) = ctx.read(WorkspaceAction::Read).await?;
+    let channel = ctx.channel()?;
+    ctx.service()
+        .readable_channel(&mut tx, ctx.scope, ctx.caller(), channel)
+        .await?;
+    let row = Channels::message_detail(
+        &mut tx,
+        ctx.scope,
+        channel,
+        required(ctx.path.message)?,
+        query.expected_revision,
+        true,
     )
-    .await?)
+    .await?;
+    Ok(feed::snapshot(tx, cursor, message_dto(row)?).await?)
 }
 
 pub(super) async fn policies(ctx: Context) -> Result<Response> {
@@ -210,8 +278,16 @@ const fn policy_dto(policy: channels::CreationPolicy) -> dto::CreationPolicy {
     }
 }
 
-pub(crate) fn message_dto(message: Message) -> Result<dto::Message> {
+pub(crate) fn message_dto(mut message: Message) -> Result<dto::Message> {
+    let metadata = message_metadata(&mut message)?;
     Ok(dto::Message {
+        metadata,
+        body: message.body,
+    })
+}
+
+fn message_metadata(message: &mut Message) -> Result<dto::MessageMetadata> {
+    Ok(dto::MessageMetadata {
         id: message.id,
         channel_id: message.channel_id,
         seq: message.seq,
@@ -222,17 +298,15 @@ pub(crate) fn message_dto(message: Message) -> Result<dto::Message> {
         thread_epoch: message.thread_epoch,
         author_account_id: message.author_account_id,
         author_principal_id: message.author_principal_id,
-        body: message.body,
-        mentioned_account_ids: message.mentioned_account_ids,
-        mentioned_agent_ids: message.mentioned_agent_ids,
+        mentioned_account_ids: std::mem::take(&mut message.mentioned_account_ids),
+        mentioned_agent_ids: std::mem::take(&mut message.mentioned_agent_ids),
         edited_by_account_id: message.edited_by_account_id,
         edited_by_principal_id: message.edited_by_principal_id,
         revision: message.revision,
         deleted_at: message.deleted_at.map(feed::timestamp).transpose()?,
         created_at: feed::timestamp(message.created_at)?,
         edited_at: message.edited_at.map(feed::timestamp).transpose()?,
-        linked_cards: message
-            .linked_cards
+        linked_cards: std::mem::take(&mut message.linked_cards)
             .into_iter()
             .map(|card| dto::MessageLinkedCard {
                 card_id: card.card_id,
@@ -243,8 +317,7 @@ pub(crate) fn message_dto(message: Message) -> Result<dto::Message> {
                 archived: card.archived,
             })
             .collect(),
-        link_locations: message
-            .link_locations
+        link_locations: std::mem::take(&mut message.link_locations)
             .into_iter()
             .map(|link| dto::MessageLinkLocation {
                 card_id: link.card_id,

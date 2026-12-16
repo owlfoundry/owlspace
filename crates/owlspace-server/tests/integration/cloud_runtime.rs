@@ -7,6 +7,7 @@ use axum::{
     body::Body,
     http::{Method, Request, StatusCode},
 };
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use owlspace_server::{
     authority::HumanCaller,
     automation::{
@@ -30,6 +31,7 @@ use owlspace_server::{
     kanban::{Card, Category, CommentContent, CommentEdit, CommentTarget, links::CardLinkScope},
 };
 use owlspace_types::cloud_agents::{CloudAgentBinding, CloudProviderKind};
+use ring::hmac;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use time::{Duration, OffsetDateTime};

@@ -307,7 +307,7 @@ CREATE TABLE oauth_clients (
         AND 'authorization_code' = ANY(grant_types)
         AND grant_types <@ ARRAY['authorization_code', 'refresh_token']
     ),
-    created_at timestamptz NOT NULL DEFAULT now()
+    created_at timestamptz NOT NULL DEFAULT clock_timestamp()
 );
 CREATE INDEX oauth_unconsented_dcr_age ON oauth_clients (created_at) WHERE registration_method = 'dcr';
 
@@ -317,7 +317,7 @@ CREATE TABLE oauth_grants (
     account_id uuid NOT NULL,
     client_id text NOT NULL REFERENCES oauth_clients (client_id),
     resource text NOT NULL,
-    created_at timestamptz NOT NULL DEFAULT now(),
+    created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
     expires_at timestamptz NOT NULL,
     revoked_at timestamptz,
     UNIQUE (organization_id, id),

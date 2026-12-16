@@ -324,7 +324,10 @@ async fn validate_fields(
     {
         return Err(ChannelError::Invalid("invalid Channel instructions"));
     }
-    if fields.name.trim().is_empty()
+    let name = fields.name.trim();
+    if name.is_empty()
+        || name.chars().count() > 128
+        || fields.topic.chars().count() > 4096
         || fields.loop_guard_warning_override.is_some_and(|n| n < 0)
         || fields.loop_guard_hard_stop_override.is_some_and(|n| n < 0)
     {

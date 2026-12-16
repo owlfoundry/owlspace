@@ -358,8 +358,8 @@ async fn hosted_session(app: &Router, p: &Provider) -> (Browser, Uuid) {
 async fn grant_owner(p: &Provider, db: &str, selector: &[&str]) -> std::process::Output {
     let env = [
         ("OWLSPACE_DATABASE_URL", db.into()),
-        ("AUTH_LOCAL_PASSWORD_ENABLED", "false".into()),
-        ("AUTH_OWLAUTH_ENABLED", "true".into()),
+        ("OWLSPACE_AUTH_LOCAL_PASSWORD_ENABLED", "false".into()),
+        ("OWLSPACE_AUTH_OWLAUTH_ENABLED", "true".into()),
         ("OWLSPACE_OWLAUTH_ORIGIN", p.origin.clone()),
         ("OWLSPACE_OWLAUTH_PROJECT_PUBLIC_ID", PROJECT.into()),
         ("OWLSPACE_OWLAUTH_PROJECT_ID", p.project_id.to_string()),

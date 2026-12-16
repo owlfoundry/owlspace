@@ -1,3 +1,5 @@
+import { boardViewNameLimit, scalarCount } from "../../api/text-limits";
+import { ValidationError } from "../../i18n/validation-error";
 import { useLocale } from "../../i18n/provider";
 import { resolveCardView } from "../../api/card-views";
 import { useQuery } from "@tanstack/react-query";
@@ -239,6 +241,8 @@ export function SavedViewManager({
               ? "shared"
               : "personal";
           void action.run(async () => {
+            if (scalarCount(name) > boardViewNameLimit)
+              throw new ValidationError("board.nameLimit");
             const created = required(
               await api.POST(viewsApi, {
                 params: { path: scope },
@@ -256,7 +260,7 @@ export function SavedViewManager({
         }}
       >
         <Field label={t("savedViews.newViewName")}>
-          <Input name="name" required maxLength={128} />
+          <Input name="name" required />
         </Field>
         <Field label={t("chat.visibility")}>
           <Combobox name="visibility">
@@ -283,6 +287,8 @@ export function SavedViewManager({
                 event.preventDefault();
                 const name = field(new FormData(event.currentTarget), "name");
                 void action.run(async () => {
+                  if (scalarCount(name) > boardViewNameLimit)
+                    throw new ValidationError("board.nameLimit");
                   checkRevision(
                     await api.PATCH(`${viewsApi}/{id}`, {
                       params: { path: { ...scope, id: view.id } },
@@ -298,12 +304,7 @@ export function SavedViewManager({
               }}
             >
               <Field label={t("savedViews.viewName")}>
-                <Input
-                  name="name"
-                  defaultValue={view.name}
-                  required
-                  maxLength={128}
-                />
+                <Input name="name" defaultValue={view.name} required />
               </Field>
               <Button type="submit" disabled={action.pending}>
                 {t("savedViews.updateWithCurrentFilters")}

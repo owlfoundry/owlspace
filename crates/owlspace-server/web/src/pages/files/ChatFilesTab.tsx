@@ -7,8 +7,8 @@ import { useId, useState, useSyncExternalStore } from "react";
 import { Link } from "react-router";
 import {
   attachmentPreview,
+  attachmentUsageOptions,
   downloadAttachment,
-  removeAttachment,
 } from "../../api/attachments";
 import { channelsOptions, isDm } from "../../api/discussions";
 import {
@@ -17,21 +17,16 @@ import {
   visibleChatFiles,
 } from "../../api/workspace-cache";
 import { ApiError, api, queryClient, required } from "../../api/session";
-import {
-  readable,
-  workspaceApi,
-  workspaceKey,
-  type Scope,
-} from "../../api/workspace";
+import { readable, workspaceApi, type Scope } from "../../api/workspace";
 import {
   Button,
-  Dialog,
   EmptyState,
   ErrorState,
   Icon,
   Pill,
   Skeleton,
 } from "../../components/ui";
+import { useAttachmentRemoval } from "../../components/AttachmentRemoval";
 import { useAction } from "../../components/ui/action";
 import { type Attachment, refreshFiles } from "./model";
 import { Promotion } from "./PromoteDialog";
@@ -51,16 +46,7 @@ export function ChatFilesTab({
 }) {
   const { locale, t } = useLocale();
   const channels = readable(useQuery(channelsOptions(scope)));
-  const storage = useQuery({
-    queryKey: workspaceKey(scope, "files", "usage"),
-    queryFn: async ({ signal }) =>
-      required(
-        await api.GET(`${workspaceApi}/usage`, {
-          params: { path: scope },
-          signal,
-        }),
-      ),
-  });
+  const storage = useQuery(attachmentUsageOptions(scope));
   // A new tab visit starts without any attachment data from an older observer.
   const view = useId();
   const access = chatFilesAccess(queryClient, scope);
@@ -130,7 +116,6 @@ export function ChatFilesTab({
                 workspace={workspace}
                 account={account}
                 canPromote={writable}
-                canDelete={false}
                 sourceLink={source(file)}
                 refresh={() => refreshFiles(scope)}
               />
@@ -182,7 +167,6 @@ export function AttachmentRow({
   workspace,
   account,
   canPromote,
-  canDelete,
   refresh,
   privateSource,
   sourceLink,
@@ -193,7 +177,6 @@ export function AttachmentRow({
   workspace: string;
   account: string;
   canPromote: boolean;
-  canDelete: boolean;
   refresh: () => Promise<unknown>;
   privateSource?: boolean;
   sourceLink?: string | undefined;
@@ -202,7 +185,9 @@ export function AttachmentRow({
   const { t, locale } = useLocale();
   const [preview, setPreview] = useState<string>();
   const [promote, setPromote] = useState(false);
-  const [remove, setRemove] = useState(false);
+  const removal = useAttachmentRemoval(scope, file, refresh, () =>
+    setPreview(undefined),
+  );
   const action = useAction();
   const format = imageTypes.includes(file.content_type)
     ? "image"
@@ -242,7 +227,7 @@ export function AttachmentRow({
                   void action.run(() => downloadAttachment(scope, file.id))
                 }
               />
-              {(format || canPromote || canDelete) && (
+              {(format || canPromote || removal.canRemove) && (
                 <ActionMenu label={t("common.moreActions")}>
                   {format && (
                     <Button
@@ -281,14 +266,7 @@ export function AttachmentRow({
                       {t("files.promote")}
                     </Button>
                   )}
-                  {canDelete && (
-                    <Button
-                      variant="quiet-danger"
-                      onClick={() => setRemove(true)}
-                    >
-                      {t("common.remove")}
-                    </Button>
-                  )}
+                  {removal.trigger}
                 </ActionMenu>
               )}
             </>
@@ -310,34 +288,7 @@ export function AttachmentRow({
         <video className="collab-preview" src={preview} controls />
       )}
       <ErrorState error={action.error} />
-      <Dialog
-        open={remove}
-        title={t("files.removeChat")}
-        close={() => setRemove(false)}
-        dismissible={!action.pending}
-      >
-        <p>{t("files.removeBytes", { name: file.filename })}</p>
-        <ErrorState error={action.error} />
-        <Button
-          disabled={action.pending}
-          onClick={() =>
-            void action.run(async () => {
-              await removeAttachment(
-                scope,
-                file.id,
-                file.owner_kind === "channel_message"
-                  ? file.message_revision
-                  : file.comment_revision,
-              );
-              setRemove(false);
-              setPreview(undefined);
-              await refresh();
-            })
-          }
-        >
-          {t("files.remove")}
-        </Button>
-      </Dialog>
+      {removal.dialog}
     </>
   ) : null;
   return (

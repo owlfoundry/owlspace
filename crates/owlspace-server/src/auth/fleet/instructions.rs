@@ -2,7 +2,7 @@
 
 use axum::{
     Extension, Json, Router,
-    extract::{Path, Query, State},
+    extract::{DefaultBodyLimit, Path, Query, State},
     http::StatusCode,
     response::{IntoResponse, Response},
     routing::{get, patch},
@@ -47,7 +47,8 @@ pub(super) fn routes() -> Router<AuthService> {
             Router::new()
                 .route(path, get(list).post(create))
                 .route(&format!("{path}/{{item}}"), patch(update).delete(delete))
-                .layer(Extension(scope)),
+                .layer(Extension(scope))
+                .layer(DefaultBodyLimit::max(2 * 1024 * 1024)),
         )
     })
 }

@@ -24,6 +24,10 @@ use axum::{
 };
 use futures_util::{StreamExt, stream};
 use http_body::Body as _;
+use owlspace_types::mcp::{
+    AdmissionCode, AdmissionRejection, MAX_MCP_REQUEST_BYTES, MCP_ADMISSION_HEADER,
+    MCP_ADMISSION_REJECTED,
+};
 use rmcp::{
     ServerHandler,
     model::{
@@ -69,7 +73,7 @@ pub(crate) struct LocalProxy;
 const VERSIONS: &[ProtocolVersion] =
     &[ProtocolVersion::V_2026_07_28, ProtocolVersion::V_2025_11_25];
 const VERSION_HEADER: &str = "mcp-protocol-version";
-const MAX_REQUEST: usize = 1024 * 1024;
+
 const MAX_RESPONSE: usize = 2 * 1024 * 1024;
 const MAX_IN_FLIGHT: usize = 32;
 const MAX_CONNECTOR_REQUESTS: usize = 64;
@@ -122,7 +126,7 @@ pub(crate) fn routes(
         .with_stateless_protocol_metadata_required(false)
         .with_allowed_hosts([authority])
         .with_allowed_origins([origin.origin().ascii_serialization()])
-        .with_max_request_body_bytes(MAX_REQUEST)
+        .with_max_request_body_bytes(MAX_MCP_REQUEST_BYTES)
         .with_sse_keep_alive(None)
         .with_sse_retry(None);
     let service = Server {
@@ -247,18 +251,32 @@ fn challenge(admission: &Admission, invalid: bool) -> Response {
         .into_response()
 }
 
+fn admission_rejected() -> Response {
+    no_store(
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            [
+                (header::RETRY_AFTER, "1"),
+                (
+                    HeaderName::from_static(MCP_ADMISSION_HEADER),
+                    MCP_ADMISSION_REJECTED,
+                ),
+            ],
+            Json(AdmissionRejection {
+                code: AdmissionCode::McpAdmissionRejected,
+                executed: false,
+            }),
+        )
+            .into_response(),
+    )
+}
+
 async fn handle(State(admission): State<Admission>, request: Request) -> Response {
     if public_authority(&admission, &request).is_err() {
         return StatusCode::FORBIDDEN.into_response();
     }
     let Ok(permit) = admission.permits.clone().try_acquire_owned() else {
-        return no_store(
-            (
-                StatusCode::SERVICE_UNAVAILABLE,
-                [(header::RETRY_AFTER, "1")],
-            )
-                .into_response(),
-        );
+        return admission_rejected();
     };
     let Ok(token) = parse_bearer(request.headers()) else {
         let attempted = request
@@ -296,11 +314,12 @@ async fn dispatch(
         _ => return (StatusCode::BAD_REQUEST, "Unsupported MCP-Protocol-Version").into_response(),
     };
     // A stalled upload cannot hold one of the replica's admission permits indefinitely.
-    let bytes = match tokio::time::timeout(UPLOAD_TIMEOUT, to_bytes(body, MAX_REQUEST)).await {
-        Err(_) => return StatusCode::REQUEST_TIMEOUT.into_response(),
-        Ok(Err(_)) => return StatusCode::PAYLOAD_TOO_LARGE.into_response(),
-        Ok(Ok(bytes)) => bytes,
-    };
+    let bytes =
+        match tokio::time::timeout(UPLOAD_TIMEOUT, to_bytes(body, MAX_MCP_REQUEST_BYTES)).await {
+            Err(_) => return StatusCode::REQUEST_TIMEOUT.into_response(),
+            Ok(Err(_)) => return StatusCode::PAYLOAD_TOO_LARGE.into_response(),
+            Ok(Ok(bytes)) => bytes,
+        };
     let message = serde_json::from_slice::<ClientJsonRpcMessage>(&bytes).ok();
     if !has_version && let Some(message) = &message {
         let id = match message {
@@ -329,11 +348,7 @@ async fn dispatch(
     {
         drop(permit);
         let Ok(connector_permit) = admission.connector_requests.clone().try_acquire_owned() else {
-            return (
-                StatusCode::SERVICE_UNAVAILABLE,
-                [(header::RETRY_AFTER, "1")],
-            )
-                .into_response();
+            return admission_rejected();
         };
         connector_permit
     } else {
@@ -638,9 +653,18 @@ impl ServerHandler for Server {
                 .map(Into::into);
         }
         let modern = context.protocol_version().as_ref() == Some(&ProtocolVersion::V_2026_07_28);
-        self.run(&context, Box::pin(self.call_read(caller, request, modern)))
-            .await
-            .map(Into::into)
+        let budget = matches!(
+            request.name.as_ref(),
+            "get_channel_messages" | "get_channel_message" | "get_card_comment"
+        )
+        .then(|| ToolResponseBudget::for_request(&context))
+        .transpose()?;
+        self.run(
+            &context,
+            Box::pin(self.call_read(caller, request, modern, budget)),
+        )
+        .await
+        .map(Into::into)
     }
 
     async fn list_resources(

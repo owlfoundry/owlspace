@@ -440,8 +440,9 @@ async fn one_shot(
                     &session.to_string(),
                     "--message",
                     &format!(
-                        "Fetch and handle this claimed OwlSpace delivery: {}",
-                        turn.input.input_locator()
+                        "Fetch and handle this claimed OwlSpace delivery: {}\n{}",
+                        turn.input.input_locator(),
+                        turn.input.channel_read_hint()
                     ),
                 ]);
                 if let Some(effort) = effort {

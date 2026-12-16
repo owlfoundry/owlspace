@@ -17,8 +17,9 @@ use super::{
 
 pub(super) fn launch_prompt(input: &TurnInput) -> String {
     format!(
-        "Fetch and handle the claimed OwlSpace delivery by running: {}\n{}",
+        "Fetch and handle the claimed OwlSpace delivery by running: {}\n{}\n{}",
         input.input_locator(),
+        input.channel_read_hint(),
         input.context_access()
     )
 }

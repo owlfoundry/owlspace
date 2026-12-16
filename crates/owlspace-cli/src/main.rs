@@ -225,6 +225,8 @@ impl From<ClientError> for Failure {
                 .with_data(json!({ "limit": quota.limit, "current": quota.current })),
             E::NotFound => Self::new(1, "not_found", message),
             E::RateLimited => Self::new(3, "rate_limited", message),
+            E::McpAdmissionRejected => Self::new(3, "mcp_admission_rejected", message),
+            E::McpRequestTooLarge => Self::input("mcp_request_too_large", message),
             E::Transport => Self::new(1, "transport_failed", message),
             E::FileIntegrity => Self::new(1, "file_integrity_failed", message),
             E::TargetExists => Self::new(1, "target_exists", message).with_next("Choose another destination or repeat with --force."),

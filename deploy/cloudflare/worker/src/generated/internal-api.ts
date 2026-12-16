@@ -138,8 +138,8 @@ export interface components {
         });
         /** @description Targeted push to one Machine epoch or explicit Workspace Browser recipients. */
         GatewayPushRequest: {
-            /** @description Restrict delivery to the exact authorized carrier epochs. Required for Inbox hints. */
-            epochs?: number[] | null;
+            /** @description Exact authorized carrier epochs for this Browser hint. */
+            epochs: number[];
             hint: components["schemas"]["BrowserWsHint"];
             /** @enum {string} */
             kind: "browser";

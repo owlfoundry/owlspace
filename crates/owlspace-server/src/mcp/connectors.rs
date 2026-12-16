@@ -38,7 +38,7 @@ pub(super) fn tools() -> impl Iterator<Item = Tool> {
 pub(super) fn tool(name: &str) -> Option<Tool> {
     let description = match name {
         LIST => {
-            "List enabled connectors in the Workspace. Agent Personal connectors require a live, owner-authorized delivery."
+            "List enabled connectors in the Workspace. Use next_offset to continue. Agent Personal connectors require a live, owner-authorized delivery."
         }
         BROWSE => {
             "Browse cached connector tools. Use next_offset to continue; request full detail only when needed."
@@ -79,11 +79,16 @@ pub(super) fn tool(name: &str) -> Option<Tool> {
             "detail".into(),
             json!({"type":"string","enum":["auto","summary","full"],"default":"auto"}),
         );
+    }
+    if matches!(name, LIST | BROWSE | SEARCH) {
         properties.insert(
             "limit".into(),
-            json!({"type":"integer","minimum":1,"maximum":50}),
+            json!({"type":"integer","minimum":1,"maximum":search::PAGE_LIMIT,"default":search::PAGE_LIMIT}),
         );
-        properties.insert("offset".into(), json!({"type":"integer","minimum":0}));
+        properties.insert(
+            "offset".into(),
+            json!({"type":"integer","minimum":0,"default":0}),
+        );
     }
     if name == SEARCH {
         properties.insert("query".into(), json!({"type":"string"}));
@@ -123,6 +128,9 @@ struct List {
     delivery_id: Option<Uuid>,
     #[serde(default)]
     scope: ConnectorFilter,
+    limit: Option<usize>,
+    #[serde(default)]
+    offset: usize,
 }
 
 #[derive(Deserialize)]
@@ -261,13 +269,14 @@ impl Server {
         let mut access = self
             .connector_access(caller, input.workspace_id, input.delivery_id)
             .await?;
-        let items = access
+        let limit = search::page_limit(input.limit).map_err(store_error)?;
+        let page = access
             .directory
-            .mcp_list(&mut access.tx, input.scope.scope())
+            .mcp_list(&mut access.tx, input.scope.scope(), input.offset, limit)
             .await
             .map_err(store_error)?;
         access.tx.commit().await.map_err(read::database)?;
-        Ok(directory_result(json!({"items": items})))
+        Ok(directory_result(json!(page)))
     }
 
     async fn connectors_browse(
@@ -289,6 +298,7 @@ impl Server {
         let mut access = self
             .connector_access(caller, input.workspace_id, input.delivery_id)
             .await?;
+        let limit = search::page_limit(input.limit).map_err(store_error)?;
         let scope = input.scope.scope();
         let selector = if let Some(slug) = input.connector {
             let ids = access
@@ -315,7 +325,7 @@ impl Server {
                 query,
                 PageOptions {
                     detail: input.detail,
-                    limit: input.limit,
+                    limit,
                     offset: input.offset,
                 },
             )

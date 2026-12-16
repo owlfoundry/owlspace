@@ -115,13 +115,18 @@ impl Operation<'_, '_> {
             }
             self.require_post(tx, &channel).await?;
         }
-        management::check_revision(expected_revision, prior.revision)?;
+        let cutoff = if attachment.is_some() {
+            crate::kanban::attachments::retention_cutoff(self.auth.auth, tx, self.scope).await?
+        } else {
+            None
+        };
         let ids = crate::kanban::attachments::AttachmentOwner::Message(id)
-            .live_ids(tx, self.scope, attachment)
+            .live_ids(tx, self.scope, attachment, cutoff)
             .await?;
         if attachment.is_some() && ids.is_empty() {
             return Err(ChannelError::NotFound);
         }
+        management::check_revision(expected_revision, prior.revision)?;
         let now = crate::files::intents::now(tx).await?;
         let message = sqlx::query_as("UPDATE channel_messages SET body = CASE WHEN $8 THEN '' ELSE body END,
             mentioned_account_ids = CASE WHEN $8 THEN '{}' ELSE mentioned_account_ids END,
@@ -224,6 +229,13 @@ impl Operation<'_, '_> {
         content.mentioned_account_ids.dedup();
         content.mentioned_agent_ids.sort_unstable();
         content.mentioned_agent_ids.dedup();
+        if !crate::discussion::payload_fits(
+            &content.body,
+            content.mentioned_account_ids.len(),
+            content.mentioned_agent_ids.len(),
+        ) {
+            return Err(ChannelError::Invalid("discussion payload exceeds 2 MiB"));
+        }
         let visible = visible_humans(
             tx,
             self.auth.auth.authority().authorizer(),
@@ -258,10 +270,7 @@ impl Operation<'_, '_> {
         channel: Uuid,
         message: Uuid,
     ) -> Result<Message> {
-        sqlx::query_as("SELECT * FROM channel_messages WHERE (organization_id, workspace_id, channel_id, id) = ($1, $2, $3, $4)
-            AND entry_kind = 'message' AND deleted_at IS NULL")
-            .bind(self.scope.organization_id).bind(self.scope.workspace_id).bind(channel).bind(message)
-            .fetch_optional(db).await?.ok_or(ChannelError::NotFound)
+        live_message(db, self.scope, channel, message).await
     }
 
     pub(super) async fn authored_message(
@@ -364,10 +373,57 @@ pub(super) async fn history(
     channel: Uuid,
     after_seq: i64,
     limit: i64,
-) -> Result<Vec<Message>> {
-    Ok(sqlx::query_as("SELECT * FROM channel_messages
-        WHERE (organization_id, workspace_id, channel_id) = ($1, $2, $3) AND seq > $4 ORDER BY seq LIMIT $5")
-        .bind(scope.organization_id).bind(scope.workspace_id).bind(channel).bind(after_seq).bind(limit).fetch_all(db).await?)
+) -> Result<(Vec<Message>, Vec<crate::discussion::ProjectedBody>)> {
+    #[derive(sqlx::FromRow)]
+    struct Row {
+        #[sqlx(flatten)]
+        message: Message,
+        #[sqlx(flatten)]
+        body: crate::discussion::ProjectedBody,
+    }
+    // Only scalar heads participate in the running sum; the suffix returns no mention arrays.
+    let mention_bytes = crate::discussion::MENTION_BYTES_FLOOR;
+    let rows: Vec<Row> = sqlx::query_as(AssertSqlSafe(format!(
+        "WITH heads AS MATERIALIZED (
+            SELECT id,seq,{mention_bytes} AS mention_bytes FROM channel_messages
+            WHERE (organization_id,workspace_id,channel_id)=($1,$2,$3) AND seq>$4 ORDER BY seq LIMIT $5
+        ), sized AS (
+            SELECT *,SUM(mention_bytes) OVER (ORDER BY seq) AS mention_total FROM heads
+        ) SELECT m.id,channel_id,m.seq,entry_kind,thread_epoch,author_account_id,author_principal_id,
+            CASE WHEN p.mention_total <= $6 THEN mentioned_account_ids ELSE '{{}}'::uuid[] END AS mentioned_account_ids,
+            CASE WHEN p.mention_total <= $6 THEN mentioned_agent_ids ELSE '{{}}'::uuid[] END AS mentioned_agent_ids,
+            edited_by_account_id,edited_by_principal_id,revision,deleted_at,created_at,edited_at,
+            ''::text AS body,p.mention_bytes,
+            CASE WHEN deleted_at IS NULL AND entry_kind = 'message'
+                THEN substring(convert_to(substring(body for 8192), 'UTF8') for 8192) ELSE ''::bytea END AS body_prefix,
+            CASE WHEN deleted_at IS NULL AND entry_kind = 'message'
+                THEN octet_length(body) ELSE 0 END AS body_bytes
+        FROM sized p JOIN channel_messages m ON (m.organization_id,m.workspace_id,m.channel_id,m.id)=($1,$2,$3,p.id)
+        ORDER BY m.seq"
+    )))
+    .bind(scope.organization_id).bind(scope.workspace_id).bind(channel).bind(after_seq).bind(limit)
+    .bind(i64::try_from(crate::discussion::LIST_BYTES).unwrap()).fetch_all(db).await?;
+    Ok(rows.into_iter().map(|row| (row.message, row.body)).unzip())
+}
+
+pub(super) async fn live_message(
+    db: &mut PgConnection,
+    scope: WorkspaceScope,
+    channel: Uuid,
+    message: Uuid,
+) -> Result<Message> {
+    sqlx::query_as(
+        "SELECT * FROM channel_messages
+        WHERE (organization_id, workspace_id, channel_id, id) = ($1, $2, $3, $4)
+        AND entry_kind = 'message' AND deleted_at IS NULL",
+    )
+    .bind(scope.organization_id)
+    .bind(scope.workspace_id)
+    .bind(channel)
+    .bind(message)
+    .fetch_optional(db)
+    .await?
+    .ok_or(ChannelError::NotFound)
 }
 
 pub(super) enum ReadPosition {

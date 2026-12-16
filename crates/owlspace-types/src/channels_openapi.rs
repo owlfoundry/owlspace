@@ -80,6 +80,10 @@ macro_rules! routes {
              (status = "default", body = AuthFailure)));
         read!(list_channel_messages, "/channels/{channel}/messages", (("channel" = Uuid, Path),
             ("after_seq" = Option<i64>, Query, minimum = 0), ("limit" = Option<i64>, Query, minimum = 1, maximum = 100)), dto::ChannelHistory);
+        endpoint!(get_channel_message, get "/channels/{channel}/messages/{message}", ($($read)*),
+            (("channel" = Uuid, Path), ("message" = Uuid, Path), ("expected_revision" = Option<i64>, Query, minimum = 1)),
+            ((status = 200, body = dto::Message $(, headers($($cursor)*))?),
+             (status = 409, body = KanbanConflict), (status = "default", body = AuthFailure)));
         write!(create_channel_message, post "/channels/{channel}/messages", (("channel" = Uuid, Path),
             ("Idempotency-Key" = Option<String>, Header, description = "Deduplicates message writes; required when consuming upload intents")), 201, dto::MessageMutation, dto::CreateMessage, MessageWriteConflict);
         write!(edit_channel_message, patch "/channels/{channel}/messages/{message}", (("channel" = Uuid, Path), ("message" = Uuid, Path),
@@ -99,7 +103,7 @@ macro_rules! routes {
         read!(list_message_attachments, "/channels/{channel}/messages/{message}/attachments", (("channel" = Uuid, Path), ("message" = Uuid, Path)), [Attachment]);
 
         #[derive(OpenApi)]
-        #[openapi(paths(list_channels, get_channel, list_channel_messages, create_channel_message, edit_channel_message, delete_channel_message,
+        #[openapi(paths(list_channels, get_channel, list_channel_messages, get_channel_message, create_channel_message, edit_channel_message, delete_channel_message,
             create_message_upload, put_local_message_upload, cancel_message_upload, list_message_attachments $(, $($extra),+)?) )]
         pub(crate) struct WorkspaceChannels;
     };

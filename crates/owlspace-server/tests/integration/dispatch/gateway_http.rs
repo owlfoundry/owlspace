@@ -584,10 +584,7 @@ async fn rust_gateway_deferred_attention_parks_and_reoffers_after_completion() {
     let blocker = wakeup(&mut socket, machine, agent, "attention", channel.id).await;
     let active = delivery(&f, &gateway.app, &credential, &blocker, epoch);
     let held = active.claim(binding, S::OK).await;
-    assert_eq!(
-        held["input"]["triggering_message"]["id"],
-        first["message"]["id"]
-    );
+    assert_eq!(held["input"]["trigger_ref"]["id"], first["message"]["id"]);
 
     let (viewer, viewer_info) = session(
         crate::common::auth::call(
@@ -638,13 +635,16 @@ async fn rust_gateway_deferred_attention_parks_and_reoffers_after_completion() {
     ready(&f, clean, id).await;
     assert_local_pong(&mut unauthorized).await;
     assert_eq!(
-        turn["input"]["triggering_message"]["body"],
+        turn["input"]["messages"][0]["body"],
         "Private deferred contents"
     );
-    let trigger = &turn["input"]["triggering_message"];
+    let trigger = &turn["input"]["trigger_ref"];
     assert_eq!(trigger["id"], turn["input"]["messages"][0]["id"]);
-    assert_eq!(trigger["linked_cards"][0]["card_id"], json!(linked.id));
-    assert_eq!(trigger["link_locations"][0]["card_id"], json!(linked.id));
+    let message = &turn["input"]["messages"][0];
+    assert_eq!(trigger["revision"], message["revision"]);
+    assert!(trigger.get("body").is_none());
+    assert_eq!(message["linked_cards"][0]["card_id"], json!(linked.id));
+    assert_eq!(message["link_locations"][0]["card_id"], json!(linked.id));
     api.post("complete", completion(&api, &turn), S::OK).await;
     assert_eq!(frame(&mut authorized).await, json!({"scope":"workspace"}));
     ready(&f, clean, id).await;
