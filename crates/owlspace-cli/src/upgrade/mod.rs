@@ -203,7 +203,7 @@ pub(super) async fn run(args: Upgrade, context: &Context<'_>) -> Result {
         );
     }
     if let Some(job) = args.automatic {
-        let home = StateHome::open(args.state_root.ok_or(Error::Installation)?)?;
+        let home = StateHome::open_service_root(args.state_root.ok_or(Error::Installation)?)?;
         let result = attempt(&home, &Operation::Background { apply: true }).await;
         background::remove_job(job).await;
         return result;
@@ -338,6 +338,7 @@ async fn attempt(home: &StateHome, operation: &Operation<'_, '_>) -> Result {
         {
             validate_recovery_binary(&exe, &tx)?;
             context.confirm("Recover the interrupted OwlSpace upgrade?")?;
+            let _replacement = lock.lock_replacement(&tx.executable)?;
             return finish(home, &lock, &mut state, tx, false, true).await;
         }
         return Err(interrupted().with_data(status(home)?));
@@ -362,6 +363,11 @@ async fn attempt(home: &StateHome, operation: &Operation<'_, '_>) -> Result {
         && kind == Installation::Standalone
         && matches!(operation, Operation::Background { apply: true })
         && service_eligible(home, &exe).await;
+    // Acquire before selecting the candidate and hold through backup, drain,
+    // replacement and verification. Check-only operations cannot replace it.
+    let _replacement = (eligible || matches!(operation, Operation::Manual { check: false, .. }))
+        .then(|| lock.lock_replacement(&exe))
+        .transpose()?;
     let official = state.installed_source == Some(Source::Cdn)
         || profiles.iter().any(|alias| {
             home.profile(alias)
@@ -735,6 +741,16 @@ async fn drain(
     tx: &UpgradeTransaction,
     automatic: bool,
 ) -> Result<owlspace_cli::state::DaemonStartupGuard> {
+    // A previously managed daemon still uses the account lock if its older
+    // supervisor registration predates the local service record.
+    let managed_home = if tx.restart_service {
+        let run = home.run_dir();
+        let root = run.parent().ok_or(Error::Installation)?;
+        Some(StateHome::open_service_root(root.to_owned())?)
+    } else {
+        None
+    };
+    let home = managed_home.as_ref().unwrap_or(home);
     let live = live_daemon(home, &tx.executable).await?;
     if let Some(daemon) = &live {
         if Some(daemon.generation) != tx.daemon_generation {

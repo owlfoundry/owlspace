@@ -21,8 +21,8 @@ use tokio::{
 use uuid::Uuid;
 
 use crate::state::{
-    AgentKey, Attempt, AttemptKey, AttemptPlan, CredentialIdentity, DeliveryLedger, Profile,
-    ProfileAlias, ProfileState, RoutePin, ScopeKey, StateError, StateResult, ThreadMap,
+    AgentKey, Attempt, AttemptKey, AttemptPlan, CredentialIdentity, DeliveryLedger, Evidence,
+    Profile, ProfileAlias, ProfileState, RoutePin, ScopeKey, StateError, StateResult, ThreadMap,
     ThreadScope, integrations::IntegrationSelection,
 };
 
@@ -61,13 +61,27 @@ pub(super) struct Context {
     pub applied: watch::Receiver<Applied>,
     pub refresh: watch::Sender<Refresh>,
     pub epochs: watch::Receiver<Epochs>,
-    pub draining: Arc<AtomicBool>,
+    pub draining: Arc<Mutex<bool>>,
     pub stop: watch::Receiver<bool>,
 }
 
 type AgentClient = WorkspaceClient<AgentCredential>;
 
 impl Context {
+    fn inventory_ready(&self) -> bool {
+        self.settings.borrow().inventory.observed().is_some()
+    }
+
+    fn is_draining(&self) -> bool {
+        self.draining.lock().map_or(true, |draining| *draining)
+    }
+
+    // Linearize durable admission and synchronous runtime startup with drain.
+    fn admit<T>(&self, action: impl FnOnce() -> T) -> Option<T> {
+        let draining = self.draining.lock().ok()?;
+        (!*draining).then(action)
+    }
+
     fn update_ledger<T>(
         &self,
         update: impl FnOnce(&mut DeliveryLedger) -> StateResult<T>,
@@ -288,7 +302,7 @@ struct Engine {
     jobs: JoinSet<()>,
     task_ids: HashMap<tokio::task::Id, Uuid>,
     active: HashMap<Uuid, Registration>,
-    reserved: JoinSet<(Offer, Option<OwnedSemaphorePermit>)>,
+    reserved: JoinSet<(Offer, Reservation)>,
     waiting: HashSet<Uuid>,
 }
 
@@ -297,15 +311,9 @@ pub(super) async fn run(
     mut offers: mpsc::Receiver<Offer>,
     mut stop: watch::Receiver<bool>,
 ) {
-    let mut engine = Engine {
-        context: Arc::new(context),
-        limits: Limits::new(),
-        jobs: JoinSet::new(),
-        task_ids: HashMap::new(),
-        active: HashMap::new(),
-        reserved: JoinSet::new(),
-        waiting: HashSet::new(),
-    };
+    let mut engine = Engine::new(Arc::new(context));
+    let mut settings = engine.context.settings.clone();
+    let mut awaiting_inventory = !engine.context.inventory_ready();
     let mut tick = time::interval(RECOVERY_INTERVAL);
     tick.set_missed_tick_behavior(time::MissedTickBehavior::Delay);
     loop {
@@ -316,9 +324,13 @@ pub(super) async fn run(
                 let id = result.map_or_else(|error| error.id(), |(id, ())| id);
                 if let Some(delivery) = engine.task_ids.remove(&id) { engine.active.remove(&delivery); }
             },
-            Some(Ok((offer, permit))) = engine.reserved.join_next(), if !engine.reserved.is_empty() => {
+            Some(Ok((offer, reservation))) = engine.reserved.join_next(), if !engine.reserved.is_empty() => {
                 engine.waiting.remove(&offer.envelope.delivery_id);
-                engine.admit(offer, permit.map_or(Reservation::WaitExpired, Reservation::Reserved));
+                engine.admit(offer, reservation);
+            },
+            _ = settings.wait_for(|settings| settings.inventory.observed().is_some()), if awaiting_inventory => {
+                awaiting_inventory = false;
+                engine.recover();
             },
             offer = offers.recv() => match offer {
                 Some(offer) => engine.admit(offer, Reservation::New),
@@ -334,6 +346,18 @@ pub(super) async fn run(
 }
 
 impl Engine {
+    fn new(context: Arc<Context>) -> Self {
+        Self {
+            context,
+            limits: Limits::new(),
+            jobs: JoinSet::new(),
+            task_ids: HashMap::new(),
+            active: HashMap::new(),
+            reserved: JoinSet::new(),
+            waiting: HashSet::new(),
+        }
+    }
+
     #[expect(
         clippy::too_many_lines,
         reason = "serialize admission through durable receipt"
@@ -377,7 +401,7 @@ impl Engine {
         {
             return;
         }
-        if self.context.draining.load(Ordering::Acquire) {
+        if self.context.is_draining() {
             return refusal(WakeupRefusalReason::Draining, None);
         }
         if ledger.at_unresolved_capacity() || matches!(reservation, Reservation::WaitExpired) {
@@ -388,6 +412,31 @@ impl Engine {
             || (envelope.channel_id.is_some() && envelope.thread_epoch.is_none())
         {
             return refusal(WakeupRefusalReason::Incompatible, None);
+        }
+        if !self.context.inventory_ready() {
+            if self.waiting.len() >= WAITING_PER_PROFILE {
+                return refusal(WakeupRefusalReason::Capacity, None);
+            }
+            let mut settings = self.context.settings.clone();
+            self.reserve(
+                Offer {
+                    envelope,
+                    epoch,
+                    reply,
+                },
+                async move {
+                    if settings
+                        .wait_for(|settings| settings.inventory.observed().is_some())
+                        .await
+                        .is_ok()
+                    {
+                        Reservation::New
+                    } else {
+                        Reservation::WaitExpired
+                    }
+                },
+            );
+            return;
         }
         let Some((version, _, limit)) = self.context.binding(&envelope) else {
             return refusal(WakeupRefusalReason::Incompatible, None);
@@ -441,11 +490,20 @@ impl Engine {
                     if self.waiting.len() >= WAITING_PER_PROFILE {
                         return refusal(WakeupRefusalReason::Capacity, None);
                     }
-                    self.reserve(Offer {
-                        envelope: Box::new(plan.offer),
-                        epoch,
-                        reply,
-                    });
+                    self.reserve(
+                        Offer {
+                            envelope: Box::new(plan.offer),
+                            epoch,
+                            reply,
+                        },
+                        async {
+                            GLOBAL_EXECUTIONS
+                                .clone()
+                                .acquire_owned()
+                                .await
+                                .map_or(Reservation::WaitExpired, Reservation::Reserved)
+                        },
+                    );
                     return;
                 }
             }
@@ -467,18 +525,15 @@ impl Engine {
         );
     }
 
-    fn reserve(&mut self, offer: Offer) {
+    fn reserve(&mut self, offer: Offer, ready: impl Future<Output = Reservation> + Send + 'static) {
         self.waiting.insert(offer.envelope.delivery_id);
         self.reserved.spawn(async move {
-            let remaining = (offer.envelope.claim_by - OffsetDateTime::now_utc()).unsigned_abs();
-            let permit = time::timeout(
-                remaining.min(ADMISSION_WAIT),
-                GLOBAL_EXECUTIONS.clone().acquire_owned(),
-            )
-            .await
-            .ok()
-            .and_then(Result::ok);
-            (offer, permit)
+            let remaining = Duration::try_from(offer.envelope.claim_by - OffsetDateTime::now_utc())
+                .unwrap_or_default();
+            let reservation = time::timeout(remaining.min(ADMISSION_WAIT), ready)
+                .await
+                .unwrap_or(Reservation::WaitExpired);
+            (offer, reservation)
         });
     }
 
@@ -496,10 +551,18 @@ impl Engine {
             .ok()?;
         let mut attempt = Attempt::receipt(plan.offer.target_agent_id, pin, claim_by);
         attempt.plan = Some(plan.clone());
-        if self
-            .context
-            .update_ledger(|ledger| ledger.record_receipt(key, attempt))
-            .is_err()
+        let written = self.context.admit(|| {
+            self.context
+                .update_ledger(|ledger| ledger.record_receipt(key, attempt))
+        });
+        let Some(written) = written else {
+            let _ = reply.try_send(Reply {
+                frame: refuse(key, WakeupRefusalReason::Draining, None),
+                written: None,
+            });
+            return None;
+        };
+        if written.is_err()
             && self.context.state.ledger().ok().and_then(|ledger| {
                 ledger
                     .attempt(key)
@@ -617,7 +680,21 @@ impl Engine {
         if ledger.needs_maintenance(OffsetDateTime::now_utc()) {
             let _ = self.context.update_ledger(|_| Ok(()));
         }
+        let draining = self.context.is_draining();
+        let warmed = self.context.inventory_ready();
         for (key, attempt) in ledger.recoverable() {
+            if draining && !attempt.blocks_drain() {
+                continue;
+            }
+            let pending = attempt.pending_outcome().is_some();
+            if !warmed
+                && !draining
+                && attempt.plan.is_some()
+                && !pending
+                && attempt.evidence != Evidence::ClaimUnknown
+            {
+                continue;
+            }
             if self
                 .task_ids
                 .values()
@@ -638,6 +715,10 @@ impl Engine {
                 self.launch_legacy(key, client, receipt);
                 continue;
             };
+            if draining || !warmed || pending {
+                self.launch(key, plan, None, client, receipt, None, None, None, None);
+                continue;
+            }
             let limit = self
                 .context
                 .binding(&plan.offer)
@@ -651,32 +732,31 @@ impl Engine {
                         && adapter.probe().as_deref() == Some(&plan.runtime_identity))
                     .then_some(adapter)
                 });
-            let capacity =
-                if attempt.invocation_ref.is_some() || attempt.pending_outcome().is_some() {
-                    Some((None, None, None))
-                } else {
-                    match self.capacity(&plan, &ledger, limit) {
-                        Ok(Capacity::Control(control, blocker)) => {
-                            Some((None, Some(control), Some(blocker)))
-                        }
-                        Ok(Capacity::Execution(local, runtime)) => GLOBAL_EXECUTIONS
-                            .clone()
-                            .try_acquire_owned()
-                            .ok()
-                            .map(|global| {
-                                (
-                                    Some(Execution {
-                                        _profile: local,
-                                        _global: global,
-                                        _runtime: runtime,
-                                    }),
-                                    None,
-                                    None,
-                                )
-                            }),
-                        Err(_) => None,
+            let capacity = if attempt.invocation_ref.is_some() {
+                Some((None, None, None))
+            } else {
+                match self.capacity(&plan, &ledger, limit) {
+                    Ok(Capacity::Control(control, blocker)) => {
+                        Some((None, Some(control), Some(blocker)))
                     }
-                };
+                    Ok(Capacity::Execution(local, runtime)) => GLOBAL_EXECUTIONS
+                        .clone()
+                        .try_acquire_owned()
+                        .ok()
+                        .map(|global| {
+                            (
+                                Some(Execution {
+                                    _profile: local,
+                                    _global: global,
+                                    _runtime: runtime,
+                                }),
+                                None,
+                                None,
+                            )
+                        }),
+                    Err(_) => None,
+                }
+            };
             if let Some((execution, control, blocker)) = capacity {
                 self.launch(
                     key, plan, adapter, client, receipt, execution, control, blocker, None,
@@ -821,3 +901,6 @@ mod tests {
         assert!(limits.try_runtime(2).is_some());
     }
 }
+
+#[cfg(all(test, unix))]
+mod startup_tests;

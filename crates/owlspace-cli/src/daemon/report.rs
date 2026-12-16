@@ -17,7 +17,7 @@ use crate::{
 
 use super::{
     carrier::unauthorized,
-    runtime::{self, RuntimeAdapter, qualification::Inventory},
+    runtime::{self, RuntimeAdapter, qualification::InventoryState},
 };
 
 type Selection = Option<(IntegrationSelection, Box<dyn RuntimeAdapter>)>;
@@ -25,7 +25,7 @@ type Selection = Option<(IntegrationSelection, Box<dyn RuntimeAdapter>)>;
 #[derive(Clone)]
 pub(super) struct Settings {
     pub overrides: AgentConfigs,
-    pub inventory: Inventory,
+    pub inventory: InventoryState,
     pub directories: Vec<ProjectDirectory>,
 }
 
@@ -119,13 +119,14 @@ impl Settings {
         config: &mut AgentRuntimeConfig,
         manifest: Option<IntegrationSelection>,
     ) -> Selection {
+        let inventory = self.inventory.observed()?;
         if !sanitize(config) {
             return None;
         }
         let harness = config.harness.as_deref().and_then(harnesses::find);
         let custom = harness.is_some_and(harnesses::HarnessSpec::is_exec);
         if !custom {
-            let harnesses = self.inventory.report();
+            let harnesses = inventory.report();
             let (harness, channel) = harnesses
                 .iter()
                 .filter(|item| {
@@ -154,10 +155,7 @@ impl Settings {
         let record = if custom {
             None
         } else {
-            Some(
-                self.inventory
-                    .record(&selection.harness, &selection.channel)?,
-            )
+            Some(inventory.record(&selection.harness, &selection.channel)?)
         };
         let adapter = runtime::resolve(
             &selection,
@@ -177,6 +175,15 @@ impl Settings {
         snapshot: &MachineBindingSnapshot,
         mut manifest: impl FnMut(AgentKey) -> Option<IntegrationSelection>,
     ) -> Report {
+        let Some(inventory) = self.inventory.observed() else {
+            // Keep the last confirmed runtime observations in Core until we
+            // have a new snapshot. Directory reports don't depend on probing.
+            return Report {
+                runtime: Vec::new(),
+                directories: self.directories.clone(),
+                unavailable: 0,
+            };
+        };
         let mut agents = Vec::new();
         let mut unavailable = 0;
         for binding in &snapshot.bindings {
@@ -202,7 +209,7 @@ impl Settings {
         // An empty batch still replaces the Machine's harness list.
         loop {
             runtime.push(ReportRuntimeState {
-                harnesses: self.inventory.report(),
+                harnesses: inventory.report(),
                 agents: agents.by_ref().take(2048).collect(),
             });
             if agents.peek().is_none() {
@@ -321,7 +328,7 @@ fn runtime_report_preserves_field_precedence_and_bounds_each_batch() {
     };
     let settings = Settings {
         overrides,
-        inventory: Inventory::default(),
+        inventory: InventoryState::Probed(super::runtime::qualification::Inventory::default()),
         directories: vec![],
     };
     let remote = AgentRuntimeConfig {

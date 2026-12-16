@@ -29,17 +29,23 @@ pub(in crate::daemon) fn observed_fetch(fence: &DeliveryInputFetched) -> bool {
         .is_some_and(|(_, notice)| notice.send(()).is_ok())
 }
 
-pub(super) struct FetchNotice(Uuid);
+pub(in crate::daemon) struct FetchNotice(Uuid);
 
 impl FetchNotice {
     pub(super) fn register(turn: &PinnedTurn) -> io::Result<(Self, oneshot::Receiver<()>)> {
+        Self::register_fence(turn.invocation.id, &turn.fetched)
+    }
+
+    pub(in crate::daemon) fn register_fence(
+        id: Uuid,
+        expected: &DeliveryInputFetched,
+    ) -> io::Result<(Self, oneshot::Receiver<()>)> {
         let (tx, rx) = oneshot::channel();
-        let id = turn.invocation.id;
         let mut notices = NOTICES.lock().map_err(|_| io::ErrorKind::Other)?;
-        if notices.values().any(|(fence, _)| *fence == turn.fetched) {
+        if notices.values().any(|(fence, _)| fence == expected) {
             return Err(io::ErrorKind::AlreadyExists.into());
         }
-        notices.insert(id, (turn.fetched.clone(), tx));
+        notices.insert(id, (expected.clone(), tx));
         Ok((Self(id), rx))
     }
 }
@@ -54,7 +60,7 @@ impl Drop for FetchNotice {
 
 #[cfg(test)]
 mod tests {
-    use super::{DeliveryInputFetched, NOTICES, Uuid, observed_fetch, oneshot};
+    use super::{DeliveryInputFetched, FetchNotice, Uuid, observed_fetch};
 
     #[test]
     fn adoption_requires_exact_live_fence_and_is_consumed_once() {
@@ -68,11 +74,7 @@ mod tests {
             claim_generation: Uuid::new_v4(),
             carrier_epoch: 2,
         };
-        let (tx, mut rx) = oneshot::channel();
-        NOTICES
-            .lock()
-            .unwrap()
-            .insert(Uuid::new_v4(), (expected.clone(), tx));
+        let (_notice, mut rx) = FetchNotice::register_fence(Uuid::new_v4(), &expected).unwrap();
         let mut wrong = expected.clone();
         wrong.carrier_epoch += 1;
         assert!(!observed_fetch(&wrong));

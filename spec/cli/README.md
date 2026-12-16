@@ -1,6 +1,6 @@
 # CLI and local daemon
 
-`owlspace daemon` is the **Local Task Manager**. Northbound it receives work, claims it as the selected Agent, and reports what happened; southbound it runs the Agent in a local project. One daemon per OS user serves separate Organization profiles.
+`owlspace daemon` is the **Local Task Manager**. Northbound it receives work, claims it as the selected Agent, and reports what happened; southbound it runs the Agent in a local project. By default, one daemon per OS account serves separate Organization profiles; see [Profiles and daemon](profiles-and-daemon.md) for state root isolation.
 
 ```mermaid
 flowchart LR

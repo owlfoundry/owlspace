@@ -2,6 +2,8 @@
 use std::time::Duration;
 use std::{ffi::OsString, io, path::Path};
 
+#[cfg(unix)]
+use super::process::{Group, Witness, require_executable};
 use crate::state::skills::MaterializedSkills;
 use portable_pty::{CommandBuilder, PtySize, native_pty_system};
 #[cfg(unix)]
@@ -154,9 +156,8 @@ impl Terminal {
 
 #[cfg(unix)]
 struct OwnedPty {
+    group: Group,
     terminal: Terminal,
-    group: rustix::process::Pid,
-    reaped: bool,
     drained: Option<bool>,
 }
 
@@ -168,19 +169,14 @@ impl OwnedPty {
         state_root: Option<&Path>,
         skills: &MaterializedSkills,
     ) -> io::Result<Self> {
-        let terminal = Terminal::open(args, cwd, state_root, skills)?;
-        // portable-pty Unix spawn makes the direct child the session/process group leader.
-        let group = terminal
-            .child
-            .process_id()
-            .and_then(|id| i32::try_from(id).ok())
-            .filter(|&id| id > 1)
-            .and_then(rustix::process::Pid::from_raw)
-            .ok_or(io::ErrorKind::InvalidData)?;
+        require_executable(args.first().ok_or(io::ErrorKind::InvalidInput)?)?;
+        let witness = Witness::open()?;
+        let terminal = Terminal::open(witness.argv(args), cwd, state_root, skills)?;
+        // portable-pty makes this child the session and process group leader.
+        let group = Group::new(terminal.child.process_id(), witness)?;
         Ok(Self {
             terminal,
             group,
-            reaped: false,
             drained: None,
         })
     }
@@ -192,30 +188,17 @@ impl OwnedPty {
     }
 
     async fn stop(mut self) -> StopEvidence {
-        use rustix::{
-            io::Errno,
-            process::{Signal, kill_process_group, test_kill_process_group},
-        };
-        let _ = kill_process_group(self.group, Signal::TERM);
-        time::sleep(Duration::from_millis(150)).await;
-        let _ = kill_process_group(self.group, Signal::KILL);
-        let stopped = time::timeout(Duration::from_secs(5), async {
+        self.group.escalate().await;
+        let reaped = time::timeout(Duration::from_secs(2), async {
             loop {
-                if !self.reaped {
-                    self.reaped = self
-                        .terminal
-                        .child
-                        .try_wait()
-                        .is_ok_and(|event| event.is_some());
-                }
-                if self.reaped && test_kill_process_group(self.group) == Err(Errno::SRCH) {
-                    return;
+                if self.terminal.child.try_wait()?.is_some() {
+                    return Ok::<_, io::Error>(());
                 }
                 time::sleep(Duration::from_millis(20)).await;
             }
         })
-        .await
-        .is_ok();
+        .await;
+        let stopped = matches!(reaped, Ok(Ok(()))) && self.group.confirm().await;
         let drained = if let Some(drained) = self.drained {
             drained
         } else {
@@ -228,15 +211,6 @@ impl OwnedPty {
             StopEvidence::Quiescent
         } else {
             StopEvidence::Unknown
-        }
-    }
-}
-
-#[cfg(unix)]
-impl Drop for OwnedPty {
-    fn drop(&mut self) {
-        if !self.reaped {
-            let _ = rustix::process::kill_process_group(self.group, rustix::process::Signal::KILL);
         }
     }
 }
@@ -311,4 +285,21 @@ pub(in crate::daemon) fn helper(args: Vec<OsString>) -> io::Result<()> {
     )?;
     terminal.child.wait()?;
     Ok(())
+}
+
+#[cfg(all(test, unix))]
+#[tokio::test]
+async fn normal_unix_pty_exit_keeps_quiescence_evidence() {
+    let cwd = tempfile::tempdir().unwrap();
+    let mut pty = OwnedPty::open(
+        vec!["/bin/sh".into(), "-c".into(), "exit 0".into()],
+        cwd.path(),
+        None,
+        &MaterializedSkills::default(),
+    )
+    .unwrap();
+    time::timeout(Duration::from_secs(3), pty.exit())
+        .await
+        .unwrap();
+    assert_eq!(pty.stop().await, StopEvidence::Quiescent);
 }

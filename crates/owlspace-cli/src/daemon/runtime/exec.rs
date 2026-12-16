@@ -1,4 +1,4 @@
-use std::{io, path::Path, process::Stdio, time::Duration};
+use std::{io, path::Path, time::Duration};
 
 use owlspace_types::dispatch::DeliveryOutcome;
 use serde::{Deserialize, Serialize};
@@ -65,15 +65,10 @@ impl RuntimeAdapter for Exec {
             invocation: &turn.invocation,
         })?;
         let mut command = ProcessCommand::new(program);
-        command
-            .args(&self.0.args)
-            .current_dir(turn.cwd)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+        command.args(&self.0.args).current_dir(turn.cwd);
         scrub_with_home(&mut command, turn.state_root.as_deref());
         skill_env(&mut command, &turn.input.skills);
-        let tree = Tree::spawn(command)?;
+        let tree = Tree::spawn(command, true)?;
         let (commands, rx) = mpsc::channel(4);
         let (tx, events) = mpsc::channel(8);
         let personal_skills_mounted = turn.input.skills.personal_dir.is_some();
@@ -253,14 +248,10 @@ pub(super) async fn drain_tree(
         });
         out.is_ok() && err.is_ok()
     });
-    let exited = match time::timeout(GRACE, drain.as_mut()).await {
-        Ok(eof) => {
-            pipes_done = Some(eof);
-            eof && tree.exited()
-        }
-        Err(_) => false,
-    };
-    let (gone, eof) = tokio::join!(tree.finish(exited), async {
+    if let Ok(eof) = time::timeout(GRACE, drain.as_mut()).await {
+        pipes_done = Some(eof);
+    }
+    let (gone, eof) = tokio::join!(tree.finish(), async {
         match pipes_done {
             Some(eof) => eof,
             None => time::timeout(DRAIN, drain).await.unwrap_or(false),

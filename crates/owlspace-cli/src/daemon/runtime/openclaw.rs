@@ -3,7 +3,6 @@ use std::{
     io,
     net::{Ipv4Addr, TcpListener},
     path::Path,
-    process::Stdio as Redirect,
     time::Duration,
 };
 
@@ -66,11 +65,7 @@ impl RuntimeAdapter for OpenClaw {
                 .arg("--port")
                 .arg(port.to_string())
                 .env("OPENCLAW_GATEWAY_TOKEN", &token);
-            command
-                .stdin(Redirect::null())
-                .stdout(Redirect::null())
-                .stderr(Redirect::null());
-            let tree = Tree::spawn(command)?;
+            let tree = Tree::spawn(command, false)?;
             tokio::spawn(gateway(tree, turn, driver, port, token, model, effort));
         }
         Ok(active)
@@ -279,7 +274,7 @@ async fn gateway(
     };
     // Some gateway engines start runners outside the gateway's process group.
     // A killed gateway or an abort ACK cannot on its own fence those writers.
-    let stop = if tree.finish(false).await && no_active_run {
+    let stop = if tree.finish().await && no_active_run {
         super::StopEvidence::Quiescent
     } else {
         super::StopEvidence::Unknown
@@ -809,8 +804,8 @@ mod tests {
         let port = listener.local_addr().unwrap().port();
         let mut command =
             super::Command::new(crate::daemon::runtime::protocol_tests::fixture_bin());
-        command.arg("hold").stdout(std::process::Stdio::null());
-        let mut unrelated = super::Tree::spawn(command).unwrap();
+        command.arg("hold");
+        let mut unrelated = super::Tree::spawn(command, false).unwrap();
         let server = async {
             let (mut tcp, _) = listener.accept().await.unwrap();
             let mut byte = [0];
@@ -824,7 +819,7 @@ mod tests {
         })
         .await
         .unwrap();
-        assert!(unrelated.finish(false).await);
+        assert!(unrelated.finish().await);
         assert!(
             matches!(connected, Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied)
         );

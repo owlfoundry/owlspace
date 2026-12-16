@@ -1,4 +1,4 @@
-use std::{env, fs, path::Path, process::Stdio};
+use std::{env, fs, path::Path};
 
 #[cfg(unix)]
 use tokio::io::AsyncReadExt;
@@ -29,7 +29,7 @@ async fn process_tree_fixture() {
     };
     let dir = env::var_os(FIXTURE_DIR).unwrap();
     let dir = Path::new(&dir);
-    if mode == "leaf" {
+    if mode.ends_with("leaf") {
         // Keep stdout and stderr inherited and open. TERM alone must not
         // release them, so the test exercises forced tree escalation.
         #[cfg(unix)]
@@ -42,34 +42,84 @@ async fn process_tree_fixture() {
             }
         })
         .await;
+        if mode == "silent-leaf" {
+            fs::write(dir.join("wrote"), "writer remained active").unwrap();
+        }
     } else {
-        let mut grandchild = fixture("leaf", dir);
+        let silent = mode.ends_with("silent");
+        let mut grandchild = fixture(if silent { "silent-leaf" } else { "leaf" }, dir);
+        if silent {
+            use std::process::Stdio;
+            grandchild
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+        }
         #[cfg(unix)]
-        if mode == "detached" {
+        if mode.starts_with("detached") {
             use std::os::unix::process::CommandExt;
             grandchild.as_std_mut().process_group(0);
         }
         let mut child = grandchild.spawn().unwrap();
-        child.wait().await.unwrap();
+        if silent {
+            // Exit the leader once its child exists, without waiting for it.
+            wait_for(&dir.join("ready")).await;
+        } else {
+            child.wait().await.unwrap();
+        }
     }
 }
 
 async fn started(mode: &str, dir: &Path) -> (Tree, ChildStdout, ChildStderr) {
-    let mut command = fixture(mode, dir);
-    command
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let mut tree = Tree::spawn(command).unwrap();
+    let command = fixture(mode, dir);
+    let mut tree = Tree::spawn(command, true).unwrap();
     let (_, stdout, stderr) = tree.pipes();
+    wait_for(&dir.join("ready")).await;
+    (tree, stdout, stderr)
+}
+
+async fn wait_for(path: &Path) {
     time::timeout(Duration::from_secs(6), async {
-        while !dir.join("ready").exists() {
+        while !path.exists() {
             time::sleep(Duration::from_millis(10)).await;
         }
     })
     .await
     .unwrap();
-    (tree, stdout, stderr)
+}
+
+#[cfg(unix)]
+async fn silent_tree_stop(mode: &str, dir: &Path) -> StopEvidence {
+    let (mut tree, stdout, mut stderr) = started(mode, dir).await;
+    let mut stdout = BufReader::new(stdout);
+    // EOF means the leader has dropped its standard streams; the lingering
+    // child redirected its own at spawn and still has the writer witness.
+    let mut bytes = Vec::new();
+    time::timeout(Duration::from_secs(3), stdout.read_to_end(&mut bytes))
+        .await
+        .unwrap()
+        .unwrap();
+    drain_tree(&mut tree, &mut stdout, &mut stderr, None).await
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn exited_leader_still_owns_cleanup_of_its_silent_process_group() {
+    let dir = tempfile::tempdir().unwrap();
+    let stopped = silent_tree_stop("owned-silent", dir.path()).await;
+    fs::write(dir.path().join("release"), "release").unwrap();
+    assert_eq!(stopped, StopEvidence::Quiescent);
+    assert!(!dir.path().join("wrote").exists());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn detached_writer_with_redirected_standard_streams_keeps_the_stop_unknown() {
+    let dir = tempfile::tempdir().unwrap();
+    let stopped = silent_tree_stop("detached-silent", dir.path()).await;
+    fs::write(dir.path().join("release"), "release").unwrap();
+    wait_for(&dir.path().join("wrote")).await;
+    assert_eq!(stopped, StopEvidence::Unknown);
 }
 
 #[tokio::test]
@@ -100,4 +150,24 @@ async fn empty_group_does_not_prove_quiescence_when_a_detached_writer_remains() 
         .await
         .unwrap()
         .unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn owner_cannot_execute_a_file_with_only_other_execute_permission() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let dir = tempfile::tempdir().unwrap();
+    let program = dir.path().join("runtime");
+    fs::write(&program, "#!/bin/sh\nexit 0\n").unwrap();
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o641)).unwrap();
+    // Root can execute any regular file with at least one execute bit.
+    if !rustix::process::geteuid().is_root() {
+        assert_eq!(
+            require_executable(program.as_os_str()).unwrap_err().kind(),
+            io::ErrorKind::PermissionDenied
+        );
+    }
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o741)).unwrap();
+    require_executable(program.as_os_str()).unwrap();
 }

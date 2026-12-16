@@ -63,7 +63,7 @@ pub(super) async fn run(args: Daemon) -> Result {
     let Some(command) = args.command else {
         let managed = args.service_root.is_some();
         let home = if let Some(root) = args.service_root {
-            StateHome::open(root)?
+            StateHome::open_service_root(root)?
         } else {
             StateHome::discover()?
         };
