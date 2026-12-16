@@ -526,6 +526,51 @@ async fn local_http_streams_and_replays_browser_and_machine_publications() {
 }
 
 #[tokio::test]
+async fn usage_reports_deployment_audit_retention_and_organization_override() {
+    use owlspace_server::authority::AuthorityLimits;
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let root = tempfile::tempdir().unwrap();
+    let config = ServerConfig {
+        database_url: Some(secret(url)),
+        storage: Some(PayloadStorage::Local(root.path().into())),
+        auth_local_signup_enabled: true,
+        bootstrap_admin_email: Some("owner@example.test".into()),
+        bootstrap_admin_password: Some(secret(PASSWORD)),
+        audit_retention_days: Some(30),
+        ..ServerConfig::default()
+    };
+    for (policy, expected) in [(None, 30), (Some(7), 7)] {
+        let app = ServerBuilder::single_organization(config.clone())
+            .with_quota_policy(AuthorityLimits {
+                audit_retention_days: policy,
+                ..AuthorityLimits::default()
+            })
+            .build()
+            .await
+            .unwrap();
+        let (owner, _) = browser::login(&app, "owner@example.test", PASSWORD).await;
+        let (org, workspace): (Uuid, Uuid) =
+            sqlx::query_as("SELECT id,default_workspace_id FROM organizations")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        for path in [
+            format!("{BROWSER}/organizations/{org}/usage"),
+            format!("{BROWSER}/organizations/{org}/workspaces/{workspace}/usage"),
+        ] {
+            let value = expect(
+                call(&app, Who::Browser(&owner), Method::GET, &path, Value::Null).await,
+                S::OK,
+            )
+            .await;
+            assert_eq!(value["audit_retention_days"], json!(expected), "{path}");
+        }
+    }
+}
+
+#[tokio::test]
 #[allow(clippy::too_many_lines)]
 async fn file_http_authority_proof_quota_and_reclamation() {
     let Some((_db, url, pool)) = common::postgres_migrated().await else {

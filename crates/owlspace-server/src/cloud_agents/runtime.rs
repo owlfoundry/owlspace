@@ -387,15 +387,22 @@ impl CloudAgentRuntime {
         run: &mut Run,
         error: CloudDriverError,
     ) -> Result<(), JobError> {
-        if error == CloudDriverError::Unavailable {
-            return self.inconclusive(run).await;
+        match error {
+            CloudDriverError::Unavailable => return self.inconclusive(run).await,
+            CloudDriverError::Rejected | CloudDriverError::Absent => {
+                run.external_operation = None;
+            }
         }
-        run.external_operation = None;
-        if run.stop_requested_at.is_some() {
+        // An authoritative rejection/absence leaves no turn running in an empty context.
+        if run.remote_run_id.is_none() && run.remote_entry_id.is_none() {
+            run.stop_confirmed_at
+                .get_or_insert_with(OffsetDateTime::now_utc);
+        } else if run.stop_requested_at.is_some() {
             return self.stop_unsubmitted(run).await;
         }
-        run.last_error = Some("submission_rejected".into());
-        // A newly created context without a submitted turn is quiescent.
+        if run.stop_requested_at.is_none() {
+            run.last_error = Some("submission_rejected".into());
+        }
         run.state = "settling_failure".into();
         self.save(run, IMMEDIATE).await
     }
@@ -403,11 +410,11 @@ impl CloudAgentRuntime {
     async fn stop_unsubmitted(&self, run: &mut Run) -> Result<(), JobError> {
         if run.handle().is_some() {
             run.state = "stopping".into();
-            self.save(run, IMMEDIATE).await
         } else {
+            confirm_unstarted_stop(run);
             run.state = "settling_failure".into();
-            self.save(run, IMMEDIATE).await
         }
+        self.save(run, IMMEDIATE).await
     }
 
     async fn observe(
@@ -606,6 +613,7 @@ impl CloudAgentRuntime {
     }
 
     async fn finish(&self, run: &mut Run, state: &str) -> Result<(), JobError> {
+        confirm_unstarted_stop(run);
         run.state = state.into();
         run.submit_input = None;
         run.approval_ids = None;
@@ -711,6 +719,20 @@ fn request_stop(run: &mut Run) {
         .get_or_insert_with(OffsetDateTime::now_utc);
 }
 
+fn confirm_unstarted_stop(run: &mut Run) {
+    // A durable plan is not a send. The start fences precede all provider calls.
+    if run.context_create_started_at.is_none()
+        && run.turn_submit_started_at.is_none()
+        && run.handle().is_none()
+        && run.remote_run_id.is_none()
+        && run.remote_entry_id.is_none()
+    {
+        run.external_operation = None;
+        run.stop_confirmed_at
+            .get_or_insert_with(OffsetDateTime::now_utc);
+    }
+}
+
 fn submission_mode(run: &Run) -> SubmissionMode {
     if run.stop_requested_at.is_some() {
         SubmissionMode::RecoverOnly
@@ -740,8 +762,14 @@ fn apply_state(run: &mut Run, state: RemoteRunState) {
             request_stop(run);
             run.state = "stopping".into();
         }
-        RemoteRunState::Completed { .. } => run.state = "settling_success".into(),
+        RemoteRunState::Completed { .. } => {
+            run.stop_confirmed_at
+                .get_or_insert_with(OffsetDateTime::now_utc);
+            run.state = "settling_success".into();
+        }
         RemoteRunState::Failed { .. } | RemoteRunState::Cancelled => {
+            run.stop_confirmed_at
+                .get_or_insert_with(OffsetDateTime::now_utc);
             run.last_error = Some(
                 if matches!(state, RemoteRunState::Cancelled) {
                     "provider_cancelled"

@@ -2386,15 +2386,43 @@ async fn mixed_chat_fifo_and_workspace_retirement_collect_both_owner_types() {
         .await
         .unwrap();
     assert_eq!(f.chat_bytes().await, 0);
-    let mut keys = Vec::new();
-    for id in [oldest_comment, oldest_message, live_message, live_comment] {
+    for id in [live_message, live_comment] {
         let (key, deleted, queued) = f.file_state(id).await;
-        assert!(deleted && queued);
+        assert!(!deleted && !queued);
         assert!(root.path().join(&key).exists());
-        keys.push(key);
     }
     files.run_file_jobs(64).await.unwrap();
-    assert!(keys.iter().all(|key| !root.path().join(key).exists()));
+    for id in [oldest_comment, oldest_message, live_message, live_comment] {
+        let (key, deleted, queued) = f.file_state(id).await;
+        assert!(deleted && !queued);
+        assert!(!root.path().join(&key).exists());
+    }
+
+    // Advance the tombstone and any residual local stage deletions to the purge window.
+    sqlx::query("UPDATE blob_gc_jobs SET not_before=now() WHERE workspace_id=$1")
+        .bind(f.scope.workspace_id)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    files.run_file_jobs(64).await.unwrap();
+    sqlx::query("UPDATE workspaces SET deleted_at=now()-interval '25 hours' WHERE id=$1")
+        .bind(f.scope.workspace_id)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    f.jobs.run_maintenance(Some(32)).await.unwrap();
+    let purged: bool = sqlx::query_scalar(
+        "SELECT cleanup_completed_at IS NOT NULL
+        AND NOT EXISTS (SELECT FROM cards WHERE workspace_id=w.id)
+        AND NOT EXISTS (SELECT FROM channels WHERE workspace_id=w.id)
+        AND NOT EXISTS (SELECT FROM attachments WHERE workspace_id=w.id)
+        FROM workspaces w WHERE id=$1 AND status='deleted'",
+    )
+    .bind(f.scope.workspace_id)
+    .fetch_one(&f.pool)
+    .await
+    .unwrap();
+    assert!(purged);
 }
 
 #[tokio::test]

@@ -493,7 +493,7 @@ async fn workspace_usage(
         .await?;
     let mut usage = files::workspace_usage(&mut tx, scope).await?;
     let limits = auth.authority.file_limits(&mut tx, path.org).await?;
-    let authority = auth.authority.limits(&mut tx, path.org).await?;
+    let authority = auth.authority.usage_limits(&mut tx, path.org).await?;
     let automation = auth.authority.automation_limits(&mut tx, scope).await?;
     (usage.chat_files_bytes, usage.chat_files_reserved_bytes) =
         crate::kanban::attachments::visible_chat_usage(
@@ -548,7 +548,7 @@ async fn organization_usage(
         .organization(&mut tx, caller, org, OrgAction::ReadUsage)
         .await?;
     let limits = auth.authority.file_limits(&mut tx, org).await?;
-    let authority = auth.authority.limits(&mut tx, org).await?;
+    let authority = auth.authority.usage_limits(&mut tx, org).await?;
     let usage = files::organization_usage(
         &mut tx,
         auth.authority.authorizer(),

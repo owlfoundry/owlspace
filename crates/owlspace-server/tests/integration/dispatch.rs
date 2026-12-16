@@ -1225,3 +1225,73 @@ mod personal_context;
 mod retry;
 #[path = "skills.rs"]
 mod skills;
+
+#[tokio::test]
+async fn maintenance_keeps_latest_terminal_and_live_references_while_pruning_cloud_history() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let f = fixture(url, pool).await;
+    let target = f.agent(DeliveryPurpose::Attention).await.agent_id;
+    let machine: Uuid = sqlx::query_scalar("SELECT machine_id FROM agents WHERE id=$1")
+        .bind(target)
+        .fetch_one(&f.pool)
+        .await
+        .unwrap();
+    let anchor = channel(&f, Kind::Public, "retention").await;
+    let (org, workspace) = (f.scope.organization_id, f.scope.workspace_id);
+    let oldest = Uuid::new_v4();
+    let latest = Uuid::new_v4();
+    let retry_parent = Uuid::new_v4();
+    let running_parent = Uuid::new_v4();
+    for (id, age) in [
+        (oldest, 40),
+        (latest, 31),
+        (retry_parent, 39),
+        (running_parent, 38),
+    ] {
+        sqlx::query("INSERT INTO deliveries (organization_id,workspace_id,id,machine_id,target_agent_id,purpose,input_kind,actor_kind,
+            authorizer_account_id,correlation_id,channel_id,thread_epoch,route_mode,state,reserved_at,updated_at)
+            VALUES ($1,$2,$3,$4,$5,'attention','dm','system',$6,$3,$7,$8,'managed','succeeded',now()-$9*interval '24 hours',now()-$9*interval '24 hours')")
+            .bind(org).bind(workspace).bind(id).bind(machine).bind(target).bind(f.owner).bind(anchor.id).bind(anchor.thread_epoch).bind(f64::from(age))
+            .execute(&f.pool).await.unwrap();
+    }
+    sqlx::query("INSERT INTO deliveries (organization_id,workspace_id,id,machine_id,target_agent_id,purpose,input_kind,actor_kind,
+        authorizer_account_id,correlation_id,channel_id,thread_epoch,route_mode,state,retry_of_delivery_id)
+        VALUES ($1,$2,gen_random_uuid(),$3,$4,'attention','dm','system',$5,gen_random_uuid(),$6,$7,'managed','pending',$8)")
+        .bind(org).bind(workspace).bind(machine).bind(target).bind(f.owner).bind(anchor.id).bind(anchor.thread_epoch).bind(retry_parent)
+        .execute(&f.pool).await.unwrap();
+    sqlx::query("INSERT INTO cloud_service_connections (organization_id,machine_id,provider_kind,base_url,encrypted_api_key)
+        VALUES ($1,$2,'a13n_service','https://example.test','abc')").bind(org).bind(machine).execute(&f.pool).await.unwrap();
+    let isolated = Uuid::new_v4();
+    let referenced = Uuid::new_v4();
+    let active = Uuid::new_v4();
+    for id in [isolated, referenced, active] {
+        sqlx::query("INSERT INTO cloud_context_bindings (organization_id,workspace_id,id,scope_kind,scope_id,agent_id,thread_epoch,machine_id,binding_revision,isolated_at)
+            VALUES ($1,$2,$3,'channel',$4,$5,$6,$7,1,CASE WHEN $8 THEN NULL ELSE now()-interval '40 days' END)")
+            .bind(org).bind(workspace).bind(id).bind(anchor.id).bind(target).bind(anchor.thread_epoch).bind(machine).bind(id==active)
+            .execute(&f.pool).await.unwrap();
+    }
+    for (id, generation, state, confirmed, binding, age) in [
+        (oldest, 1_i64, "stopped", true, isolated, 40),
+        (running_parent, 1, "running", false, referenced, 40),
+        (latest, 1, "stopped", false, referenced, 40),
+        (latest, 2, "succeeded", true, active, 1),
+    ] {
+        sqlx::query("INSERT INTO cloud_delivery_runs (organization_id,workspace_id,delivery_id,attempt_generation,machine_id,agent_id,binding_revision,
+            submission_key,state,stop_confirmed_at,context_binding_id,updated_at)
+            VALUES ($1,$2,$3,$4,$5,$6,1,gen_random_uuid()::text,$7,CASE WHEN $8 THEN now()-$10*interval '24 hours' END,$9,now()-$10*interval '24 hours')")
+            .bind(org).bind(workspace).bind(id).bind(generation).bind(machine).bind(target).bind(state).bind(confirmed).bind(binding).bind(f64::from(age))
+            .execute(&f.pool).await.unwrap();
+    }
+    f.jobs.run_maintenance(Some(20)).await.unwrap();
+    let retained: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM deliveries WHERE (organization_id,workspace_id)=($1,$2) AND state='succeeded'")
+        .bind(org).bind(workspace).fetch_all(&f.pool).await.unwrap();
+    assert_eq!(retained.len(), 3);
+    for id in [latest, retry_parent, running_parent] {
+        assert!(retained.contains(&id));
+    }
+    let remaining: (i64,i64) = sqlx::query_as("SELECT (SELECT count(*) FROM cloud_delivery_runs),(SELECT count(*) FROM cloud_context_bindings)")
+        .fetch_one(&f.pool).await.unwrap();
+    assert_eq!(remaining, (3, 2));
+}

@@ -208,7 +208,7 @@ impl Connectors {
             "UPDATE connectors SET encrypted_secret = NULL,
             status = CASE WHEN enabled THEN 'needs_auth' ELSE 'disabled' END,
             configuration_revision = configuration_revision + 1, token_version = token_version + 1, last_error = NULL,
-            server_instructions = NULL, catalog_refreshed_at = NULL, updated_at = clock_timestamp()
+            server_instructions = NULL, catalog_refreshed_at = NULL, tool_count = 0, updated_at = clock_timestamp()
             WHERE organization_id = $1 AND driver_kind = 'composio'",
         )
         .bind(org)

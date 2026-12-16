@@ -111,6 +111,13 @@ CREATE TABLE cloud_delivery_runs (
     FOREIGN KEY (organization_id, workspace_id, context_binding_id)
         REFERENCES cloud_context_bindings (organization_id, workspace_id, id)
 );
+CREATE INDEX cloud_delivery_runs_retention ON cloud_delivery_runs
+    (GREATEST(updated_at,stop_confirmed_at), delivery_id)
+    WHERE stop_confirmed_at IS NOT NULL AND state IN ('succeeded','failed','superseded','stopped');
+CREATE INDEX cloud_delivery_runs_context ON cloud_delivery_runs (organization_id, workspace_id, context_binding_id)
+    WHERE context_binding_id IS NOT NULL;
+CREATE INDEX cloud_context_bindings_retention ON cloud_context_bindings (isolated_at, id)
+    WHERE isolated_at IS NOT NULL;
 CREATE INDEX cloud_delivery_runs_due ON cloud_delivery_runs (GREATEST(next_poll_at, worker_lease_until))
     WHERE offer_json IS NOT NULL AND state NOT IN ('succeeded', 'failed', 'superseded', 'stopped');
 CREATE INDEX cloud_delivery_runs_machine ON cloud_delivery_runs (organization_id, machine_id)

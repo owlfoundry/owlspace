@@ -444,7 +444,9 @@ impl Authority {
                 "the default Workspace must remain active",
             ));
         }
-        let updated = sqlx::query("UPDATE workspaces SET status = $3 WHERE organization_id = $1 AND id = $2
+        let updated = sqlx::query("UPDATE workspaces SET status = $3,
+            deleted_at = CASE WHEN $3 = 'deleted' THEN statement_timestamp() END
+            WHERE organization_id = $1 AND id = $2
             AND CASE WHEN $3 = 'active' THEN status = 'archived' ELSE status NOT IN ('deleted', $3) END")
             .bind(scope.organization_id).bind(scope.workspace_id).bind(state).execute(&mut **tx).await?;
         if change == WorkspaceLifecycle::Reopen && updated.rows_affected() == 0 {
@@ -514,7 +516,7 @@ impl Authority {
             .bind(scope.organization_id).bind(scope.workspace_id).execute(&mut **tx).await?;
         effects.presence = before.changes(tx).await?;
         super::bump_workspace_bindings(tx, scope).await?;
-        crate::files::gc::retire_deleted_workspace(tx, scope).await?;
+        crate::files::gc::release_deleted_workspace_usage(tx, scope).await?;
         effects.usage.extend(storage.deltas(tx).await?);
         Ok(effects)
     }

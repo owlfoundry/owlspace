@@ -1,7 +1,7 @@
 //! Thin Rust WebSocket carrier and streaming reverse proxy.
 
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{BTreeSet, HashMap, HashSet, VecDeque},
     future::Future,
     pin::Pin,
     sync::{Arc, Mutex},
@@ -89,7 +89,41 @@ pub(crate) fn http_client() -> Result<reqwest::Client, ConfigError> {
 }
 
 #[derive(Clone, Default)]
-pub(crate) struct Sockets(Arc<Mutex<HashMap<i64, SocketEntry>>>);
+pub(crate) struct Sockets(Arc<Mutex<SocketIndex>>);
+
+#[derive(Default)]
+struct SocketIndex {
+    by_epoch: HashMap<i64, SocketEntry>,
+    machines: HashMap<String, HashMap<String, MachineSockets>>,
+}
+
+#[derive(Default)]
+struct MachineSockets {
+    count: usize,
+    open: BTreeSet<i64>,
+}
+
+impl SocketIndex {
+    fn remove(&mut self, epoch: i64) -> Option<SocketEntry> {
+        let entry = self.by_epoch.remove(&epoch)?;
+        if let Some(machine) = &entry.carrier.machine_id {
+            let workspace = self
+                .machines
+                .get_mut(&entry.carrier.workspace_id)
+                .expect("indexed Workspace sockets");
+            let scope = workspace.get_mut(machine).expect("indexed machine socket");
+            scope.count -= 1;
+            scope.open.remove(&epoch);
+            if scope.count == 0 {
+                workspace.remove(machine);
+            }
+            if workspace.is_empty() {
+                self.machines.remove(&entry.carrier.workspace_id);
+            }
+        }
+        Some(entry)
+    }
+}
 
 struct SocketEntry {
     carrier: WsCarrier,
@@ -110,24 +144,48 @@ impl Sockets {
     ) -> Option<(mpsc::Receiver<Write>, oneshot::Receiver<()>)> {
         use std::collections::hash_map::Entry;
         let mut sockets = self.0.lock().expect("socket map");
-        let Entry::Vacant(entry) = sockets.entry(carrier.epoch) else {
+        let Entry::Vacant(entry) = sockets.by_epoch.entry(carrier.epoch) else {
             return None;
         };
         let (send, writes) = mpsc::channel(32);
         let (close, closed) = oneshot::channel();
+        let scope = carrier
+            .machine_id
+            .clone()
+            .map(|id| (carrier.workspace_id.clone(), id));
         entry.insert(SocketEntry {
             carrier,
             open: false,
             send,
             close,
         });
+        if let Some((workspace, machine)) = scope {
+            sockets
+                .machines
+                .entry(workspace)
+                .or_default()
+                .entry(machine)
+                .or_default()
+                .count += 1;
+        }
         Some((writes, closed))
     }
 
     fn opened(&self, epoch: i64) -> bool {
         let mut sockets = self.0.lock().expect("socket map");
-        if let Some(socket) = sockets.get_mut(&epoch) {
+        if let Some(socket) = sockets.by_epoch.get_mut(&epoch) {
             socket.open = true;
+            if let Some(machine) = &socket.carrier.machine_id {
+                let workspace = socket.carrier.workspace_id.clone();
+                let machine = machine.clone();
+                sockets
+                    .machines
+                    .get_mut(&workspace)
+                    .and_then(|entries| entries.get_mut(&machine))
+                    .expect("indexed machine socket")
+                    .open
+                    .insert(epoch);
+            }
             true
         } else {
             false
@@ -135,18 +193,19 @@ impl Sockets {
     }
 
     fn remove(&self, epoch: i64) {
-        self.0.lock().expect("socket map").remove(&epoch);
+        self.0.lock().expect("socket map").remove(epoch);
     }
 
     pub(crate) fn kick(&self, carrier: &WsCarrier) -> bool {
         let mut sockets = self.0.lock().expect("socket map");
         if !sockets
+            .by_epoch
             .get(&carrier.epoch)
             .is_some_and(|entry| entry.carrier == *carrier)
         {
             return false;
         }
-        if let Some(entry) = sockets.remove(&carrier.epoch) {
+        if let Some(entry) = sockets.remove(carrier.epoch) {
             let _ = entry.close.send(());
         }
         true
@@ -164,21 +223,25 @@ impl Sockets {
                 epoch,
                 ..
             } => {
-                for entry in sockets.values().filter(|entry| {
-                    entry.carrier.workspace_id == *workspace_id
-                        && entry.carrier.machine_id.as_ref() == Some(machine_id)
-                }) {
-                    if entry.carrier.epoch == *epoch {
+                if let Some(scope) = sockets
+                    .machines
+                    .get(workspace_id)
+                    .and_then(|entries| entries.get(machine_id))
+                {
+                    if scope.open.last().is_some_and(|open| open > epoch) {
+                        return (Vec::new(), false, true);
+                    }
+                    let exact = sockets.by_epoch.get(epoch).filter(|entry| {
+                        entry.carrier.workspace_id == *workspace_id
+                            && entry.carrier.machine_id.as_ref() == Some(machine_id)
+                    });
+                    stale = scope.count > usize::from(exact.is_some());
+                    if let Some(entry) = exact {
                         if entry.open {
                             targets.push(entry.send.clone());
                         } else {
                             pending = true;
                         }
-                    } else {
-                        stale = true;
-                    }
-                    if entry.open && entry.carrier.epoch > *epoch {
-                        return (Vec::new(), false, true);
                     }
                 }
             }
@@ -188,12 +251,17 @@ impl Sockets {
                 epochs,
                 ..
             } => {
-                for entry in sockets.values().filter(|entry| {
-                    entry.carrier.kind == CarrierKind::Browser
-                        && entry.carrier.workspace_id == *workspace_id
-                        && member_ids.contains(&entry.carrier.principal_id)
-                        && epochs.contains(&entry.carrier.epoch)
-                }) {
+                let member_ids: HashSet<_> = member_ids.iter().collect();
+                let epochs: HashSet<_> = epochs.iter().collect();
+                for entry in epochs
+                    .into_iter()
+                    .filter_map(|epoch| sockets.by_epoch.get(epoch))
+                    .filter(|entry| {
+                        entry.carrier.kind == CarrierKind::Browser
+                            && entry.carrier.workspace_id == *workspace_id
+                            && member_ids.contains(&entry.carrier.principal_id)
+                    })
+                {
                     if entry.open {
                         targets.push(entry.send.clone());
                     } else {

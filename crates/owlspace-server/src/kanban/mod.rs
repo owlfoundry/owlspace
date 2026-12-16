@@ -711,10 +711,25 @@ struct Operation<'a, 'tx> {
     card_route_changed: bool,
 }
 
+// The supplied destination is only a hint for lock planning. The command still checks
+// Card, Board and Column revisions under the Workspace fence before applying the move.
+macro_rules! terminal_crossing {
+    ($board:literal, $column:literal) => {
+        concat!("EXISTS (SELECT 1 FROM columns source JOIN columns target
+            ON (target.organization_id,target.workspace_id,target.board_id,target.id)=
+               (c.organization_id,c.workspace_id,", $board, ",", $column, ")
+            WHERE (source.organization_id,source.workspace_id,source.board_id,source.id)=
+               (c.organization_id,c.workspace_id,c.board_id,c.column_id)
+              AND (source.category IN ('done','cancelled')) <> (target.category IN ('done','cancelled')))")
+    };
+}
+use terminal_crossing;
+
 struct DispatchAccounts {
     card: links::CardReference,
     agents: Vec<Uuid>,
     downstream: bool,
+    move_to: Option<Location>,
 }
 
 impl DispatchAccounts {
@@ -723,6 +738,7 @@ impl DispatchAccounts {
             card,
             agents: agents.into_iter().collect(),
             downstream: false,
+            move_to: None,
         }
     }
 
@@ -745,8 +761,10 @@ impl DispatchAccounts {
                     result.agents.push(*agent);
                 }
             }
-            CardAction::Move { .. } | CardAction::Reopen | CardAction::ResolveGate { .. } => {
-                result.downstream = true;
+            CardAction::Move { to, .. } => result.move_to = Some(*to),
+            CardAction::Reopen => result.downstream = true,
+            CardAction::ResolveGate { destination, .. } => {
+                result.downstream = destination.terminal();
             }
             _ => (),
         }
@@ -759,10 +777,10 @@ impl DispatchAccounts {
         scope: WorkspaceScope,
     ) -> std::result::Result<Vec<Uuid>, sqlx::Error> {
         let (id, number) = self.card.lookup();
-        sqlx::query_scalar("WITH direct AS (SELECT id FROM cards WHERE (organization_id,workspace_id)=($1,$2)
-              AND (id=$3 OR card_number=$4)),
+        sqlx::query_scalar(concat!("WITH direct AS (SELECT c.id, ($6 OR (", terminal_crossing!("$7", "$8"), ")) AS downstream
+              FROM cards c WHERE (organization_id,workspace_id)=($1,$2) AND (id=$3 OR card_number=$4)),
             affected AS (SELECT id FROM direct UNION ALL SELECT d.card_id FROM card_dependencies d JOIN direct p ON p.id=d.prerequisite_id
-              WHERE (d.organization_id,d.workspace_id)=($1,$2) AND $6),
+              WHERE (d.organization_id,d.workspace_id)=($1,$2) AND p.downstream),
             selected AS (SELECT c.execution_agent_id AS target, c.execution_authorizer_account_id AS account,
               c.execution_authorizer_principal_id AS principal FROM cards c JOIN affected a ON a.id=c.id
               WHERE (c.organization_id,c.workspace_id)=($1,$2))
@@ -770,7 +788,8 @@ impl DispatchAccounts {
               AND (a.id=ANY($5) OR a.id IN (SELECT target FROM selected) OR a.id IN (SELECT principal FROM selected))
             UNION SELECT account FROM selected WHERE account IS NOT NULL
             UNION SELECT m.account_id FROM selected s JOIN principals p ON (p.organization_id,p.workspace_id,p.id)=($1,$2,s.principal)
-              JOIN members m ON (m.organization_id,m.workspace_id,m.id)=($1,$2,p.member_id)")
-            .bind(scope.organization_id).bind(scope.workspace_id).bind(id).bind(number).bind(&self.agents).bind(self.downstream).fetch_all(db).await
+              JOIN members m ON (m.organization_id,m.workspace_id,m.id)=($1,$2,p.member_id)"))
+            .bind(scope.organization_id).bind(scope.workspace_id).bind(id).bind(number).bind(&self.agents).bind(self.downstream)
+            .bind(self.move_to.map(|to| to.board.id)).bind(self.move_to.map(|to| to.column.id)).fetch_all(db).await
     }
 }

@@ -329,6 +329,7 @@ pub trait OrganizationCreated: Send + Sync + 'static {
 pub struct Authority {
     tenancy: TenancyMode,
     quota: Arc<dyn QuotaPolicy>,
+    audit_retention_days: Option<u32>,
     pub(crate) usage: crate::usage::UsageReporter,
     created: Option<Arc<dyn OrganizationCreated>>,
 }
@@ -370,6 +371,7 @@ impl Authority {
         Self {
             tenancy,
             quota: Arc::new(AuthorityLimits::default()),
+            audit_retention_days: None,
             usage: crate::usage::UsageReporter::default(),
             created: None,
         }
@@ -380,6 +382,29 @@ impl Authority {
     pub fn with_quota_policy(mut self, quota: impl QuotaPolicy) -> Self {
         self.quota = Arc::new(quota);
         self
+    }
+
+    pub(crate) fn with_audit_retention(mut self, days: Option<u32>) -> Self {
+        self.audit_retention_days = days;
+        self
+    }
+
+    pub(crate) async fn usage_limits(
+        &self,
+        db: &mut PgConnection,
+        org: Uuid,
+    ) -> Result<AuthorityLimits> {
+        let mut limits = self.limits(db, org).await?;
+        limits.audit_retention_days = limits.audit_retention_days.or(self.audit_retention_days);
+        if limits
+            .audit_retention_days
+            .is_some_and(|days| !crate::config::AUDIT_RETENTION_DAYS.contains(&days))
+        {
+            return Err(AuthorityError::Invalid(
+                "Audit retention must be in 1..=36500 days",
+            ));
+        }
+        Ok(limits)
     }
 
     /// Register the transactional lifecycle handoff.

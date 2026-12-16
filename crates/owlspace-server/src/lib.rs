@@ -177,8 +177,9 @@ impl ServerBuilder {
     }
 
     fn new(config: ServerConfig, tenancy_mode: TenancyMode) -> Self {
-        let authority =
-            Authority::new(tenancy_mode).with_quota_policy(authority::AutomationLimits {
+        let authority = Authority::new(tenancy_mode)
+            .with_audit_retention(config.audit_retention_days)
+            .with_quota_policy(authority::AutomationLimits {
                 max_active_event_triggers: config.max_active_event_triggers,
                 ..authority::AutomationLimits::default()
             });
@@ -334,6 +335,7 @@ impl ServerBuilder {
     pub async fn build_server(self) -> Result<BuiltServer, MigrationError> {
         let config = self.config;
         config.validate_scheduler()?;
+        config.validate_audit_retention()?;
         config.validate_auth(self.tenancy_mode)?;
         let sockets = Sockets::default();
         let secret = internal_secret(&config)?;

@@ -14,6 +14,8 @@ pub(crate) enum Queue {
     Status,
     Schedule,
     Trigger,
+    FileIntent,
+    FileBlob,
 }
 
 impl Queue {
@@ -39,6 +41,12 @@ impl Queue {
                 "COALESCE(retry_at, created_at)",
                 "state = 'pending_selection'",
             ),
+            Self::FileIntent => (
+                "(SELECT intent_id AS id,organization_id,workspace_id,expires_at,status FROM upload_intents) i",
+                "expires_at",
+                "status IN ('pending','publishing')",
+            ),
+            Self::FileBlob => ("blob_gc_jobs", "GREATEST(not_before,lease_until)", "true"),
         }
     }
 
@@ -48,6 +56,8 @@ impl Queue {
             Self::Status => "status",
             Self::Schedule => "schedule",
             Self::Trigger => "trigger",
+            Self::FileIntent => "file-intent",
+            Self::FileBlob => "file-blob",
         }
     }
 

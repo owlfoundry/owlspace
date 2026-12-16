@@ -366,23 +366,52 @@ pub(super) async fn list_grants(
         WHERE g.organization_id = $1 AND g.account_id = $2 AND g.revoked_at IS NULL AND g.expires_at > clock_timestamp()
         ORDER BY g.created_at DESC, g.id")
         .bind(org).bind(caller.account_id).fetch_all(&mut *tx).await?;
-    let mut list = Vec::with_capacity(grants.len());
-    for grant in grants {
-        let mut workspaces = Vec::new();
-        for workspace in grant_workspaces(&mut tx, org, grant.id).await? {
-            let scope = WorkspaceScope {
-                organization_id: org,
-                workspace_id: workspace.workspace_id,
-            };
-            match authz
-                .workspace(&mut tx, caller, scope, WorkspaceAction::Read)
-                .await
+    let mut by_grant = BTreeMap::<Uuid, Vec<PatWorkspace>>::new();
+    if !grants.is_empty() {
+        #[derive(sqlx::FromRow)]
+        struct GrantedWorkspace {
+            grant_id: Uuid,
+            workspace_id: Uuid,
+            scope: String,
+            #[sqlx(flatten)]
+            admission: WorkspaceAdmission,
+        }
+        let rows = sqlx::query_as::<_, GrantedWorkspace>(concat!(
+            "SELECT g.grant_id,g.workspace_id,g.scope,admission.* FROM oauth_grant_workspaces g
+            JOIN LATERAL (",
+            workspace_authority_sql!("$3", "$4", "g.workspace_id", "$1"),
+            ") admission ON true
+            WHERE g.organization_id=$1 AND g.grant_id=ANY($2) ORDER BY g.grant_id,g.workspace_id"
+        ))
+        .bind(org)
+        .bind(grants.iter().map(|grant| grant.id).collect::<Vec<_>>())
+        .bind(caller.account_id)
+        .bind(authz.single_organization())
+        .fetch_all(&mut *tx)
+        .await?;
+        for row in rows {
+            if row
+                .admission
+                .authorize(caller.account_id, WorkspaceAction::Read)
+                .is_ok()
             {
-                Ok(_) => workspaces.push(workspace),
-                Err(AuthorityError::Denied) => {}
-                Err(error) => return Err(error.into()),
+                by_grant
+                    .entry(row.grant_id)
+                    .or_default()
+                    .push(PatWorkspace {
+                        workspace_id: row.workspace_id,
+                        scope: if row.scope == "write" {
+                            PatScope::Write
+                        } else {
+                            PatScope::Read
+                        },
+                    });
             }
         }
+    }
+    let mut list = Vec::with_capacity(grants.len());
+    for grant in grants {
+        let workspaces = by_grant.remove(&grant.id).unwrap_or_default();
         list.push(OAuthGrantMetadata {
             id: grant.id,
             organization_id: org,

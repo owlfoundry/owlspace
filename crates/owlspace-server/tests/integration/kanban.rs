@@ -773,7 +773,19 @@ async fn cross_board_dag_rotates_only_eligible_ready_and_preserves_active_review
     ));
     let alternate = f.move_default(&alternate, Category::Cancelled).await;
     assert_eq!(f.state(ready.id).await.2, ready.eligibility_generation);
-    let prerequisite = f.move_default(&prerequisite, Category::Ready).await;
+    let mut held = f.pool.begin().await.unwrap();
+    sqlx::query("SELECT id FROM cards WHERE id=$1 FOR UPDATE")
+        .bind(ready.id)
+        .execute(&mut *held)
+        .await
+        .unwrap();
+    let prerequisite = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        f.move_default(&prerequisite, Category::Ready),
+    )
+    .await
+    .expect("nonterminal movement must not lock downstream cards");
+    held.rollback().await.unwrap();
     let (prerequisite, _) = f.claim(&prerequisite, &agent).await;
     let prerequisite = f.move_default(&prerequisite, Category::Done).await;
     let refresh = |mut dependent: Card, (_, revision, generation): (Category, i64, i64)| {
@@ -2327,6 +2339,7 @@ async fn comment_chat_publication_is_atomic_and_replayable_with_scoped_usage_and
         .commit(tx, f.auth.authority())
         .await
         .unwrap();
+    files.run_file_jobs(64).await.unwrap();
     let reclaimed: (i64, i64) = sqlx::query_as(
         "SELECT count(*) FILTER(WHERE a.deleted_at IS NOT NULL),count(g.storage_key)
         FROM attachments a LEFT JOIN blob_gc_jobs g USING(storage_key) WHERE a.workspace_id=$1",
@@ -2335,7 +2348,7 @@ async fn comment_chat_publication_is_atomic_and_replayable_with_scoped_usage_and
     .fetch_one(&f.pool)
     .await
     .unwrap();
-    assert_eq!(reclaimed, (3, 3));
+    assert_eq!(reclaimed, (3, 0));
 }
 
 #[test]

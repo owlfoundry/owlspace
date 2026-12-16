@@ -1,6 +1,6 @@
 use std::{
     collections::HashMap,
-    sync::Mutex,
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
@@ -13,6 +13,7 @@ use axum::{
 use owlspace_types::auth::OAuthRegistrationMethod;
 use serde::Deserialize;
 use serde_json::json;
+use tokio::sync::{Semaphore, watch};
 use url::{Host, Url};
 use uuid::Uuid;
 
@@ -34,8 +35,63 @@ pub(super) struct RegisteredClient {
     pub grant_types: Vec<String>,
 }
 
+const CONCURRENT_FETCHES: usize = 32;
+const MAX_FLIGHTS: usize = 128;
+type FlightResult = Result<RegisteredClient, &'static str>;
+
+pub(super) struct MetadataCache {
+    state: Arc<Mutex<MetadataState>>,
+    permits: Arc<Semaphore>,
+}
+
 #[derive(Default)]
-pub(super) struct MetadataCache(Mutex<HashMap<String, (Instant, RegisteredClient)>>);
+struct MetadataState {
+    cached: HashMap<String, (Instant, RegisteredClient)>,
+    flights: HashMap<String, watch::Receiver<Option<FlightResult>>>,
+}
+
+struct Flight {
+    id: String,
+    state: Arc<Mutex<MetadataState>>,
+    // Keep the sender live until Drop removes this flight from the index.
+    reply: watch::Sender<Option<FlightResult>>,
+    armed: bool,
+}
+
+impl Flight {
+    fn publish(mut self, result: Result<(Duration, RegisteredClient), &'static str>) {
+        if let Ok(mut state) = self.state.lock() {
+            let result = result.map(|(ttl, client)| {
+                if !ttl.is_zero() {
+                    state.cache(&self.id, ttl, client.clone());
+                }
+                client
+            });
+            state.flights.remove(&self.id);
+            self.armed = false;
+            self.reply.send_replace(Some(result));
+        }
+    }
+}
+
+impl Drop for Flight {
+    fn drop(&mut self) {
+        if self.armed
+            && let Ok(mut state) = self.state.lock()
+        {
+            state.flights.remove(&self.id);
+        }
+    }
+}
+
+impl Default for MetadataCache {
+    fn default() -> Self {
+        Self {
+            state: Arc::default(),
+            permits: Arc::new(Semaphore::new(CONCURRENT_FETCHES)),
+        }
+    }
+}
 
 #[derive(Deserialize)]
 pub(super) struct Metadata {
@@ -124,39 +180,95 @@ pub(super) async fn resolve(
 
 impl OAuth {
     async fn cimd(&self, id: &str, url: OutboundUrl) -> OAuthResult<RegisteredClient> {
-        if let Some((_, client)) = self
-            .cache
-            .0
-            .lock()
-            .map_err(|_| OAuthError::Internal)?
-            .get(id)
-            .filter(|(expires, _)| *expires > Instant::now())
-        {
-            return Ok(client.clone());
-        }
-        let (headers, body) = self
-            .outbound
-            .get(url, 64 * 1024)
+        let outbound = self.outbound.clone();
+        self.cache
+            .resolve(id, move |id| async move {
+                let (headers, body) = outbound.get(url, 64 * 1024).await.ok_or("invalid_client")?;
+                let client = cimd_metadata(&id, &body).map_err(|_| "invalid_client_metadata")?;
+                Ok((cache_ttl(&headers), client))
+            })
             .await
-            .ok_or(OAuthError::Bad("invalid_client"))?;
-        let client = cimd_metadata(id, &body)?;
-        let ttl = cache_ttl(&headers);
-        if !ttl.is_zero() {
-            let mut cache = self.cache.0.lock().map_err(|_| OAuthError::Internal)?;
-            let now = Instant::now();
-            cache.retain(|_, (expires, _)| *expires > now);
-            if cache.len() >= MAX_CACHE_ENTRIES
-                && !cache.contains_key(id)
-                && let Some(oldest) = cache
-                    .iter()
-                    .min_by_key(|(_, (expires, _))| *expires)
-                    .map(|(id, _)| id.clone())
+    }
+}
+
+impl MetadataCache {
+    async fn resolve<F, Fut>(&self, id: &str, fetch: F) -> OAuthResult<RegisteredClient>
+    where
+        F: FnOnce(String) -> Fut + Send + 'static,
+        Fut:
+            std::future::Future<Output = Result<(Duration, RegisteredClient), &'static str>> + Send,
+    {
+        let mut receiver = {
+            let mut state = self.state.lock().map_err(|_| OAuthError::Internal)?;
+            if let Some((_, client)) = state
+                .cached
+                .get(id)
+                .filter(|(expires, _)| *expires > Instant::now())
             {
-                cache.remove(&oldest);
+                return Ok(client.clone());
             }
-            cache.insert(id.to_owned(), (now + ttl, client.clone()));
+            if state
+                .flights
+                .get(id)
+                .is_some_and(|flight| flight.has_changed().is_err())
+            {
+                state.flights.remove(id);
+            }
+            if let Some(flight) = state.flights.get(id) {
+                flight.clone()
+            } else {
+                if state.flights.len() >= MAX_FLIGHTS {
+                    return Err(OAuthError::Internal);
+                }
+                let (reply, receiver) = watch::channel(None);
+                state.flights.insert(id.to_owned(), receiver.clone());
+                let flight = Flight {
+                    id: id.to_owned(),
+                    state: self.state.clone(),
+                    reply,
+                    armed: true,
+                };
+                let permits = self.permits.clone();
+                // The flight remains useful to other waiters if the initiating HTTP request closes.
+                tokio::spawn(async move {
+                    let result = {
+                        let _permit = permits
+                            .acquire()
+                            .await
+                            .expect("metadata semaphore stays open");
+                        fetch(flight.id.clone()).await
+                    };
+                    flight.publish(result);
+                });
+                receiver
+            }
+        };
+        let result = receiver
+            .wait_for(Option::is_some)
+            .await
+            .map_err(|_| OAuthError::Internal)?;
+        result
+            .clone()
+            .expect("flight published an outcome")
+            .map_err(OAuthError::Bad)
+    }
+}
+
+impl MetadataState {
+    fn cache(&mut self, id: &str, ttl: Duration, client: RegisteredClient) {
+        let now = Instant::now();
+        self.cached.retain(|_, (expires, _)| *expires > now);
+        if self.cached.len() >= MAX_CACHE_ENTRIES
+            && !self.cached.contains_key(id)
+            && let Some(oldest) = self
+                .cached
+                .iter()
+                .min_by_key(|(_, (expires, _))| *expires)
+                .map(|(id, _)| id.clone())
+        {
+            self.cached.remove(&oldest);
         }
-        Ok(client)
+        self.cached.insert(id.to_owned(), (now + ttl, client));
     }
 }
 
@@ -273,6 +385,73 @@ pub(super) fn identity_host(uri: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn panicked_metadata_fetch_does_not_poison_the_url() {
+        let cache = MetadataCache::default();
+        let url = "https://example.test/metadata";
+        let first = tokio::time::timeout(
+            Duration::from_secs(1),
+            cache.resolve(url, |_| async {
+                panic!("simulated metadata worker failure");
+            }),
+        )
+        .await
+        .unwrap();
+        assert!(matches!(first, Err(OAuthError::Internal)));
+        assert!(cache.state.lock().unwrap().flights.is_empty());
+        let recovered = cache
+            .resolve(url, |_| async {
+                Ok((
+                    Duration::ZERO,
+                    RegisteredClient {
+                        client_name: "Recovered".into(),
+                        redirect_uris: Vec::new(),
+                        grant_types: Vec::new(),
+                    },
+                ))
+            })
+            .await
+            .unwrap();
+        assert_eq!(recovered.client_name, "Recovered");
+    }
+
+    #[tokio::test]
+    async fn exact_url_flight_outlives_initiator_and_does_not_cache_no_store() {
+        let cache = MetadataCache::default();
+        let (begun, started) = tokio::sync::oneshot::channel();
+        let (send, unblock) = tokio::sync::oneshot::channel();
+        let url = "https://example.test/metadata";
+        let mut request = Box::pin(cache.resolve(url, move |_| async move {
+            begun.send(()).unwrap();
+            unblock.await.unwrap();
+            Ok((
+                Duration::ZERO,
+                RegisteredClient {
+                    client_name: "Single flight".into(),
+                    redirect_uris: Vec::new(),
+                    grant_types: Vec::new(),
+                },
+            ))
+        }));
+        assert!(futures_util::poll!(&mut request).is_pending());
+        started.await.unwrap();
+        let mut follower = Box::pin(cache.resolve(url, |_| async { Err("should_join") }));
+        assert!(futures_util::poll!(&mut follower).is_pending());
+        drop(request);
+        let different = cache
+            .resolve("https://example.test/metadata?other", |_| async {
+                Err("independent")
+            })
+            .await;
+        assert!(matches!(different, Err(OAuthError::Bad("independent"))));
+        send.send(()).unwrap();
+        assert_eq!(follower.await.unwrap().client_name, "Single flight");
+        let later = cache
+            .resolve(url, |_| async { Err("another_request") })
+            .await;
+        assert!(matches!(later, Err(OAuthError::Bad("another_request"))));
+    }
 
     #[test]
     fn metadata_and_redirect_policies() {

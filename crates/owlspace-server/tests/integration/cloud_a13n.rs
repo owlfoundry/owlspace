@@ -930,7 +930,7 @@ async fn cloud_a13n_card_approval_successor_webhook_and_later_entry() {
     }
     assert_eq!(
         terminal(&f, id).await,
-        ("succeeded".into(), Some(SUCCESSOR.into()), None, false)
+        ("succeeded".into(), Some(SUCCESSOR.into()), None, true)
     );
 
     assert_webhook_wake(&f, machine, id, secret, "after-settlement", &updated, false).await;

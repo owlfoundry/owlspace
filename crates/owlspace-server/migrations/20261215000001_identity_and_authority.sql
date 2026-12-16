@@ -35,6 +35,10 @@ CREATE TABLE workspaces (
     name text NOT NULL CHECK (name <> ''),
     default_access text NOT NULL DEFAULT 'write' CHECK (default_access IN ('write', 'read', 'none')),
     status text NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'archived', 'deleted')),
+    deleted_at timestamptz,
+    files_retired_at timestamptz,
+    cleanup_step smallint NOT NULL DEFAULT 0,
+    cleanup_completed_at timestamptz,
     default_project_id uuid,
     last_card_number bigint NOT NULL DEFAULT 0 CHECK (last_card_number >= 0),
     public_channel_creation_policy text NOT NULL DEFAULT 'members_and_admins'
@@ -165,6 +169,7 @@ CREATE TABLE audit_events (
         ))
     )
 );
+CREATE INDEX audit_events_retention_idx ON audit_events (organization_id, occurred_at, id);
 CREATE INDEX audit_events_scope_idx ON audit_events (organization_id, workspace_id, occurred_at, id);
 
 CREATE TABLE local_credentials (
@@ -250,6 +255,8 @@ CREATE TABLE personal_access_tokens (
     UNIQUE (organization_id, id),
     FOREIGN KEY (organization_id, account_id) REFERENCES organization_members (organization_id, account_id)
 );
+CREATE INDEX personal_access_tokens_retention ON personal_access_tokens (LEAST(revoked_at, expires_at), id)
+    WHERE LEAST(revoked_at, expires_at) IS NOT NULL;
 CREATE INDEX personal_access_tokens_account ON personal_access_tokens (account_id) WHERE revoked_at IS NULL;
 
 CREATE TABLE personal_access_token_workspaces (
@@ -328,7 +335,7 @@ CREATE TABLE oauth_grants (
 );
 CREATE INDEX oauth_live_account_grants ON oauth_grants (account_id, organization_id, id) WHERE revoked_at IS NULL;
 CREATE INDEX oauth_grants_client ON oauth_grants (client_id);
-CREATE INDEX oauth_grants_expiry ON oauth_grants (expires_at);
+CREATE INDEX oauth_grants_retention ON oauth_grants (LEAST(revoked_at, expires_at), id);
 
 CREATE TABLE oauth_grant_workspaces (
     organization_id uuid NOT NULL,

@@ -29,7 +29,7 @@ const SUMMARY: &str = "c.id, c.organization_id, c.workspace_id, c.scope, c.slug,
     c.enabled, c.driver_kind, c.endpoint_url, c.auth_kind, c.header_names, c.status, c.last_error,
     c.configuration_revision, c.catalog_revision, c.catalog_refreshed_at, c.created_at, c.updated_at,
     c.preset_key, c.composio_toolkit_slug, c.encrypted_secret, c.key_version,
-    count(t.tool_name) AS tool_count";
+    c.tool_count";
 const SCOPE_ORDER: &str =
     "CASE c.scope WHEN 'organization' THEN 0 WHEN 'workspace' THEN 1 ELSE 2 END";
 
@@ -323,8 +323,6 @@ fn mutation_error(error: sqlx::Error) -> Error {
 
 const TOOL_JOIN: &str =
     "JOIN connector_tools t ON (t.organization_id,t.connector_id) = (c.organization_id,c.id)";
-const TOOL_COUNT_JOIN: &str =
-    "LEFT JOIN connector_tools t ON (t.organization_id,t.connector_id) = (c.organization_id,c.id)";
 const TOOL_FILTER: &str = "c.enabled AND c.status NOT IN ('disabled','needs_auth')
     AND ($4::text IS NULL OR c.scope = $4) AND ($5::uuid[] IS NULL OR c.id = ANY($5))
     AND ($6::text IS NULL OR t.tool_name = $6)";
@@ -397,9 +395,9 @@ impl Directory {
         connectors: &Connectors,
     ) -> Result<Vec<ConnectorSummary>, Error> {
         let sql = format!(
-            "SELECT {SUMMARY} FROM connectors c {TOOL_COUNT_JOIN}
+            "SELECT {SUMMARY} FROM connectors c
             WHERE {VISIBLE} AND ($4::text IS NULL OR c.scope = $4)
-            GROUP BY c.organization_id,c.id ORDER BY {SCOPE_ORDER}, c.slug COLLATE \"C\""
+            ORDER BY {SCOPE_ORDER}, c.slug COLLATE \"C\""
         );
         Ok(sqlx::query_as::<_, SummaryRow>(AssertSqlSafe(sql))
             .bind(self.organization_id)
@@ -419,9 +417,7 @@ impl Directory {
         id: Uuid,
         connectors: &Connectors,
     ) -> Result<ConnectorSummary, Error> {
-        let sql = format!(
-            "SELECT {SUMMARY} FROM connectors c {TOOL_COUNT_JOIN} WHERE {VISIBLE} AND c.id = $4 GROUP BY c.organization_id,c.id"
-        );
+        let sql = format!("SELECT {SUMMARY} FROM connectors c WHERE {VISIBLE} AND c.id = $4");
         sqlx::query_as::<_, SummaryRow>(AssertSqlSafe(sql))
             .bind(self.organization_id)
             .bind(self.workspace_id)
@@ -726,9 +722,9 @@ impl Directory {
         tx: &mut Transaction<'_, Postgres>,
     ) -> sqlx::Result<Vec<DeliveryConnector>> {
         let sql = format!(
-            "SELECT c.scope,c.slug,c.title,c.description,c.status,count(t.tool_name) AS tool_count
-            FROM connectors c {TOOL_COUNT_JOIN} WHERE {VISIBLE} AND c.enabled AND c.status = 'ready'
-            GROUP BY c.organization_id,c.id ORDER BY {SCOPE_ORDER}, c.slug COLLATE \"C\""
+            "SELECT c.scope,c.slug,c.title,c.description,c.status,c.tool_count
+            FROM connectors c WHERE {VISIBLE} AND c.enabled AND c.status = 'ready'
+            ORDER BY {SCOPE_ORDER}, c.slug COLLATE \"C\""
         );
         let mut rows = sqlx::query_as::<_, ListedConnector>(AssertSqlSafe(sql))
             .bind(self.organization_id)
@@ -804,6 +800,13 @@ pub(super) async fn clear_tools(
         .bind(id)
         .execute(&mut **tx)
         .await?;
+    sqlx::query(
+        "UPDATE connectors SET tool_count=0 WHERE (organization_id,id)=($1,$2) AND tool_count<>0",
+    )
+    .bind(organization)
+    .bind(id)
+    .execute(&mut **tx)
+    .await?;
     Ok(())
 }
 
@@ -830,6 +833,15 @@ impl Remote {
         if let Ok(snapshot) = catalog {
             clear_tools(tx, self.organization_id, self.id).await?;
             if !snapshot.tools.is_empty() {
+                let tool_count = i64::try_from(snapshot.tools.len()).expect("bounded catalog");
+                sqlx::query(
+                    "UPDATE connectors SET tool_count=$3 WHERE (organization_id,id)=($1,$2)",
+                )
+                .bind(self.organization_id)
+                .bind(self.id)
+                .bind(tool_count)
+                .execute(&mut **tx)
+                .await?;
                 QueryBuilder::new("INSERT INTO connector_tools (organization_id,connector_id,tool_name,description,input_schema,annotations_json,schema_bytes,provider_version,parameter_names,parameter_descriptions,annotation_bytes) ")
                     .push_values(snapshot.tools, |mut row, tool| {
                         let (names, descriptions) = search::parameter_text(&tool.input_schema);
