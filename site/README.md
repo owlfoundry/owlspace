@@ -29,6 +29,30 @@ The [public site design system](DESIGN.md) owns marketing visual direction, edit
 
 Runtime logos in `public/runtimes/` are locally served. All runtime marks except Agent Foundation’s are from [Lobe Icons](https://github.com/lobehub/lobe-icons/tree/5034719d101444e1e5931831bdc1a858c9111f8a/packages/static-svg/icons) (MIT; inline presentation styles removed). The [a13n logo](https://github.com/converge-ai-labs/agent-foundation/blob/49c398ae52ec4394682ecc2fb1d393c6e8119138/frontend/packages/a13n-ui/src/brand/a13n-logo.svg) identifies Agent Foundation (Apache 2.0). Both license texts accompany the assets.
 
+## Brand assets
+
+Canonical OwlSpace Dual-Wing Owl icons, avatars, and standalone marks live in [`public/brand/`](public/brand/) (served publicly at `https://owlspace.app/brand/`). The embedded PWA (`crates/owlspace-server/web/public/`) and site root favicons are derived from this kit.
+
+| Asset                          | Format / Size          | Intended use                                                                                          |
+| ------------------------------ | ---------------------- | ----------------------------------------------------------------------------------------------------- |
+| `owlspace-icon.svg`            | SVG (`64×64`)          | Primary rounded-square icon (`favicon.svg`, web header)                                               |
+| `owlspace-icon-flat.svg`       | SVG (`64×64`)          | Flat `#0f766e` rounded-square variant                                                                 |
+| `owlspace-mark-dark.svg`       | SVG (`64×64`)          | Transparent dark ink + teal mark for light surfaces                                                   |
+| `owlspace-mark-light.svg`      | SVG (`64×64`)          | Transparent white + mint-teal mark for dark surfaces                                                  |
+| `owlspace-mark-mono.svg`       | SVG (`64×64`)          | Monochrome `currentColor` mark for single-color contexts                                              |
+| `owlspace-icon-1024.png`       | PNG (`1024×1024` RGBA) | Rounded-square master (macOS, App Store, marketing)                                                   |
+| `owlspace-icon-512.png`        | PNG (`512×512` RGBA)   | PWA icon, desktop app icon, store listings                                                            |
+| `owlspace-icon-192.png`        | PNG (`192×192` RGBA)   | Android, Google Search, standard PNG favicon                                                          |
+| `owlspace-avatar-1024.png`     | PNG (`1024×1024` RGB)  | Full-bleed square avatar with circular-crop safe margin (Google Account, GitHub, X, Discord, YouTube) |
+| `owlspace-avatar-512.png`      | PNG (`512×512` RGB)    | Full-bleed square avatar (GitHub App, Slack, Discord, Linear, Notion)                                 |
+| `owlspace-avatar-dark-512.png` | PNG (`512×512` RGB)    | Full-bleed deep-ink (`#13201c`) avatar variant                                                        |
+| `owlspace-oauth-120.png`       | PNG (`120×120` RGB)    | Google Cloud OAuth consent screen exact `120×120` logo                                                |
+| `owlspace-maskable-512.png`    | PNG (`512×512` RGB)    | W3C PWA maskable icon (mark inside 80% safe zone)                                                     |
+| `owlspace-apple-touch-180.png` | PNG (`180×180` RGB)    | iOS Home Screen full-bleed touch icon                                                                 |
+| `owlspace-mark-dark-512.png`   | PNG (`512×512` RGBA)   | Standalone transparent dark mark for light decks/docs                                                 |
+| `owlspace-mark-light-512.png`  | PNG (`512×512` RGBA)   | Standalone transparent light mark for dark decks/docs                                                 |
+| `favicon.ico`                  | ICO (`16`, `32`, `48`) | Legacy browser and crawler multi-resolution fallback                                                  |
+
 ## Locales and SEO
 
 Use `src/i18n/schema.ts` as the source of truth for locale metadata and `SiteCopy`. Each dictionary implements the full schema. The header language selector links to equivalent localized landing pages. Copy should read naturally in its locale; consult the [product glossary](src/i18n/GLOSSARY.md) before changing terms.
