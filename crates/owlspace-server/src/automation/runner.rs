@@ -531,9 +531,9 @@ async fn reserve(tx: &mut Tx<'_>, input: Reservation<'_>) -> Result<()> {
         purpose, input_kind, source_kind, source_id, source_revision, schedule_run_id, trigger_run_id,
         actor_kind, actor_account_id, actor_principal_id, authorizer_account_id, authorizer_principal_id,
         correlation_id, causation_id, card_id, board_id, route_mode, project_id,
-        state, retry_at, reserved_at, updated_at, status_dirty_generation, status_dirty_at)
+        state, retry_at, reserved_at, updated_at, pending_since, status_dirty_generation, status_dirty_at)
         VALUES ($1, $2, $3, $4, $5, 'automation', 'automation', $6, $7, $8, $9, $10,
-            $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, 'pending', $22, $22, $22, 1, $22)")
+            $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, 'pending', $22, $22, $22, $22, 1, $22)")
         .bind(key.organization_id).bind(key.workspace_id).bind(id).bind(target.machine_id).bind(target.id)
         .bind(kind.source()).bind(settlement.run).bind(item.revision()).bind(schedule).bind(trigger)
         .bind(actor.0).bind(actor.1.0).bind(actor.1.1).bind(authorizer_account).bind(authorizer_principal)
@@ -614,6 +614,8 @@ fn notices(
             source_kind: kind.into(),
             source_id: source,
             gate_id: None,
+            message_id: None,
+            comment_id: None,
             title: None,
             body: None,
             created_at: None,

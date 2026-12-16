@@ -1,6 +1,7 @@
 import { codeLabel } from "../i18n/labels";
 import { sectionLabels } from "./TopBar";
-import { useLocale, type Translate } from "../i18n/provider";
+import { useLocale } from "../i18n/provider";
+import { discussionIdentity } from "../api/discussion-identity";
 import { useId, useState, type ReactNode } from "react";
 import { ActionMenu } from "../components/ui/ActionMenu";
 import { NavLink, useLocation } from "react-router";
@@ -15,35 +16,6 @@ import { navigation, Icon as NavIcon } from "./navigation";
 
 const navItem = (section: Section) =>
   navigation.find((item) => item.section === section);
-
-export function discussionIdentity(
-  channel: Schema<"Channel">,
-  account: string,
-  people: People,
-  t: Translate,
-) {
-  if (channel.kind === "dm") {
-    const agent = people.agents.find(
-      (item) => item.agent_id === channel.dm_agent_id,
-    );
-    return {
-      name: agent?.name ?? t("chat.agentDm"),
-      presence: agent?.presence ?? "unknown",
-    };
-  }
-  if (channel.kind === "human_dm") {
-    const peer =
-      channel.human_low_account_id === account
-        ? channel.human_high_account_id
-        : channel.human_low_account_id;
-    const member = people.roster.find((person) => person.account_id === peer);
-    return {
-      name: member?.display_name ?? t("chat.humanDm"),
-      presence: member?.presence ?? "unknown",
-    };
-  }
-  return { name: channel.name ?? t("chat.channel"), presence: "unknown" };
-}
 
 function NavigationGroup({
   title,

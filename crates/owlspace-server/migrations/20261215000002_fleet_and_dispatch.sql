@@ -224,10 +224,9 @@ CREATE UNIQUE INDEX ws_connections_one_live_machine ON ws_connections (organizat
     WHERE kind = 'machine' AND state = 'open' AND kick_requested_at IS NULL;
 CREATE INDEX ws_connections_due_kicks ON ws_connections (COALESCE(kick_lease_until, kick_retry_at))
     WHERE kick_requested_at IS NOT NULL;
-CREATE INDEX ws_connections_expired_pending ON ws_connections (pending_expires_at)
-    WHERE state = 'pending' AND kick_requested_at IS NULL;
-CREATE INDEX ws_connections_expired_authority ON ws_connections (authority_expires_at)
-    WHERE kick_requested_at IS NULL AND authority_expires_at IS NOT NULL;
+CREATE INDEX ws_connections_effective_expiry ON ws_connections
+    ((LEAST(CASE WHEN state = 'pending' THEN pending_expires_at END, authority_expires_at)), connection_epoch)
+    WHERE kick_requested_at IS NULL AND (state = 'pending' OR authority_expires_at IS NOT NULL);
 
 -- Complete foreign-key cycles after creating both tables.
 ALTER TABLE workspace_machines ADD CONSTRAINT workspace_machines_default_agent_fk

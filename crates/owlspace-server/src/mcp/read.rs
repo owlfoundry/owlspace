@@ -806,7 +806,7 @@ impl Server {
                     .read_workspace(&self.auth, &mut tx, args.workspace_id)
                     .await
                     .map_err(failure)?;
-                let (channel, rows, has_more) = channels::Channels::new(&self.auth)
+                let slice = channels::Channels::new(&self.auth)
                     .mcp_history(
                         &mut tx,
                         scope,
@@ -826,7 +826,7 @@ impl Server {
                 let max = budget.ok_or_else(internal)?.0.saturating_sub(header);
                 (
                     summary,
-                    serialized(history_page(channel, rows, has_more, max).map_err(failure)?)?,
+                    serialized(history_page(slice, max).map_err(failure)?)?,
                 )
             }
             "get_channel_message" => {

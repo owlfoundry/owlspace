@@ -26,7 +26,7 @@ pub(crate) enum Error {
     NotFound,
     #[error("A Memory file already exists at that path")]
     Exists,
-    #[error("Memory revision does not match")]
+    #[error("Memory file identity or revision does not match")]
     Revision,
     #[error("Memory is limited to 500 files and 8388608 total bytes per scope")]
     Full,
@@ -82,22 +82,17 @@ impl Writer {
 }
 
 pub(crate) enum Change<'a> {
-    Put {
-        content: &'a str,
-        expected: Option<i64>,
-    },
+    Put { content: &'a str, expected: Version },
     Create(&'a str),
-    Edit {
-        old: &'a str,
-        new: &'a str,
-    },
+    Edit { old: &'a str, new: &'a str },
     Append(&'a str),
     Move(&'a str),
-    Delete(Option<i64>),
+    Delete(Option<Version>),
 }
 
 #[derive(sqlx::FromRow)]
 struct Summary {
+    id: Uuid,
     path: String,
     description: String,
     byte_len: i32,
@@ -108,6 +103,7 @@ struct Summary {
 impl From<Summary> for MemoryFileSummary {
     fn from(row: Summary) -> Self {
         Self {
+            file_id: row.id,
             path: row.path,
             description: row.description,
             byte_len: row.byte_len,
@@ -119,7 +115,6 @@ impl From<Summary> for MemoryFileSummary {
 
 #[derive(sqlx::FromRow)]
 struct Row {
-    id: Uuid,
     #[sqlx(flatten)]
     summary: Summary,
     content: String,
@@ -219,17 +214,11 @@ impl Memory {
         self,
         db: &mut PgConnection,
     ) -> sqlx::Result<(Vec<MemoryFileSummary>, Vec<Observation>)> {
-        #[derive(sqlx::FromRow)]
-        struct Indexed {
-            id: Uuid,
-            #[sqlx(flatten)]
-            summary: Summary,
-        }
         let mut query = QueryBuilder::new(
             "SELECT id, path, description, byte_len, revision, updated_at FROM memory_files",
         );
         self.namespace(&mut query);
-        let rows: Vec<Indexed> = query
+        let rows: Vec<Summary> = query
             .push(" ORDER BY path COLLATE \"C\"")
             .build_query_as()
             .fetch_all(db)
@@ -238,13 +227,13 @@ impl Memory {
             .into_iter()
             .map(|row| {
                 let observed = self.observation(
-                    &row.summary.path,
+                    &row.path,
                     Some(Version {
                         id: row.id,
-                        revision: row.summary.revision,
+                        revision: row.revision,
                     }),
                 );
-                (row.summary.into(), observed)
+                (row.into(), observed)
             })
             .unzip())
     }
@@ -288,7 +277,7 @@ impl Memory {
         let observation = self.observation(
             path,
             row.as_ref().map(|row| Version {
-                id: row.id,
+                id: row.summary.id,
                 revision: row.summary.revision,
             }),
         );
@@ -408,10 +397,13 @@ impl Memory {
         validate_path(path)?;
         let existing = self.find(db, path, true).await?;
         let row = existing.as_ref();
-        let revision = row.map(|file| file.summary.revision);
+        let version = row.map(|file| Version {
+            id: file.summary.id,
+            revision: file.summary.revision,
+        });
         let content = match change {
             Change::Put { content, expected } => {
-                if expected.is_some() && revision != expected {
+                if version != Some(expected) {
                     return Err(Error::Revision);
                 }
                 content.to_owned()
@@ -475,9 +467,10 @@ impl Memory {
                 return Ok(Some(updated.into()));
             }
             Change::Delete(expected) => {
-                let revision = row.ok_or(Error::NotFound)?.summary.revision;
-                if expected.is_some_and(|expected| revision != expected) {
-                    return Err(Error::Revision);
+                match expected {
+                    Some(expected) if version != Some(expected) => return Err(Error::Revision),
+                    None if version.is_none() => return Err(Error::NotFound),
+                    _ => {}
                 }
                 let mut query = QueryBuilder::new("DELETE FROM memory_files");
                 self.namespace(&mut query);

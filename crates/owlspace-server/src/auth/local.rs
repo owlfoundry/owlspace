@@ -7,8 +7,8 @@ use uuid::Uuid;
 use super::{
     AuthError, AuthService, BOOTSTRAP_LOCK, Result, Secret, advisory, matches_digest, random,
     session::{
-        NewSession, PriorSession, VerifiedSession, clear_replaced_push, disable_account,
-        revoke_sessions,
+        DisableSource, NewSession, PriorSession, VerifiedSession, clear_replaced_push,
+        disable_account, revoke_sessions,
     },
 };
 use crate::{
@@ -398,7 +398,7 @@ impl AuthService {
             Some(_) => (),
             None => return Err(AuthError::NotFound),
         }
-        let changes = disable_account(&mut tx, target).await?;
+        let changes = disable_account(&mut tx, target, DisableSource::Local).await?;
         changes.commit(tx).await?;
         Ok(())
     }

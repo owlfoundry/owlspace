@@ -86,10 +86,20 @@ pub enum TaskStatus {
     Unknown,
 }
 
+/// A managed Cloud Agent turn stopped for a human action.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CloudInterventionReason {
+    ApprovalRequired,
+    InterventionRequired,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct TaskObservation {
     pub delivery_id: Uuid,
     pub status: TaskStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub intervention_reason: Option<CloudInterventionReason>,
     #[serde(
         with = "time::serde::rfc3339::option",
         default,

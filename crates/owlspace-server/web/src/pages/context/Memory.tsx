@@ -1,20 +1,21 @@
-import { useRef, useState } from "react";
+import { ValidationError } from "../../i18n/validation-error";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ContextError,
   deleteMemory,
-  fetchMemory,
   memoriesQuery,
   memoryQuery,
   memorySaveConflict,
   revisionConflict,
   saveMemory,
+  type ContextProof,
 } from "../../api/agent-context";
 import {
-  markDraftConflict,
   memoryIssue,
   memoryLimits,
   memoryWriteBody,
+  type MemoryFence,
   utf8Size,
   type RevisionDraft,
 } from "../../api/agent-context-model";
@@ -34,6 +35,27 @@ import {
   visibleInherited,
   type ModuleProps,
 } from "./Workbench";
+
+export function useMemoryDraftLock(
+  canWrite: boolean,
+  lock: ModuleProps["lock"],
+) {
+  const [dirty, setLocalDirty] = useState(false);
+  const { setDirty: setWorkbenchDirty, setEditing } = lock;
+  const setDirty = useCallback(
+    (dirty: boolean) => {
+      setLocalDirty(dirty);
+      if (canWrite) setWorkbenchDirty("memory", dirty);
+    },
+    [canWrite, setWorkbenchDirty],
+  );
+  const releaseEditor = useCallback(() => {
+    if (!canWrite) return;
+    setEditing(false);
+    setDirty(false);
+  }, [canWrite, setEditing, setDirty]);
+  return { dirty, setDirty, releaseEditor };
+}
 
 type MemoryFile = Schema<"MemoryFile">;
 type Summary = Schema<"MemoryFileSummary">;
@@ -109,11 +131,7 @@ function MemoryWorkbench(props: ModuleProps) {
   const newKey = useRef(0);
   const [selection, setSelection] = useState<Selection | null>(null);
   const [filter, setFilter] = useState("");
-  const [dirty, setLocalDirty] = useState(false);
-  const setDirty = (dirty: boolean) => {
-    setLocalDirty(dirty);
-    if (canWrite) lock.setDirty("memory", dirty);
-  };
+  const { dirty, setDirty, releaseEditor } = useMemoryDraftLock(canWrite, lock);
   const guard = useSelectionGuard(dirty, lock.pending);
   const select = (next: Selection | null) =>
     guard.select(() => {
@@ -253,6 +271,7 @@ function MemoryWorkbench(props: ModuleProps) {
                 initialPath={selection.path}
                 items={items}
                 setDirty={setDirty}
+                releaseEditor={releaseEditor}
                 close={() => setSelection(null)}
                 open={(path) => setSelection({ kind: "file", path })}
               />
@@ -263,6 +282,7 @@ function MemoryWorkbench(props: ModuleProps) {
                 path={selection.path}
                 items={items}
                 setDirty={setDirty}
+                releaseEditor={releaseEditor}
                 close={() => setSelection(null)}
                 open={(path) => setSelection({ kind: "file", path })}
               />
@@ -280,6 +300,7 @@ function MemoryWorkbench(props: ModuleProps) {
 type EditorProps = ModuleProps & {
   items: Summary[];
   setDirty: (_dirty: boolean) => void;
+  releaseEditor: () => void;
   close: () => void;
   open: (_path: string) => void;
 };
@@ -292,7 +313,12 @@ function MemoryDetail({ path, ...props }: EditorProps & { path: string }) {
   return <MemoryEditor {...props} initialPath={path} current={query.data} />;
 }
 
-function MemoryEditor({
+type MemoryEditorProps = EditorProps & {
+  initialPath: string;
+  current?: MemoryFile;
+};
+
+export function useMemoryDraft({
   target,
   lock,
   canWrite,
@@ -302,14 +328,15 @@ function MemoryEditor({
   setDirty,
   close,
   open,
-}: EditorProps & { initialPath: string; current?: MemoryFile }) {
-  const { locale, t } = useLocale();
+}: Omit<MemoryEditorProps, "releaseEditor">) {
   const client = useQueryClient();
-  const [draft, setDraft] = useState<RevisionDraft<{
-    path: string;
-    content: string;
-  }> | null>(current ? null : { value: { path: initialPath, content: "" } });
-  const [confirmRevision, setConfirmRevision] = useState<number>();
+  const [draft, setDraft] = useState<
+    | (RevisionDraft<{
+        path: string;
+        content: string;
+      }> & { fileId?: string })
+    | null
+  >(current ? null : { value: { path: initialPath, content: "" } });
   const [duplicate, setDuplicate] = useState(false);
   const action = useWorkbenchAction(lock);
   const value = draft?.value ?? {
@@ -323,7 +350,8 @@ function MemoryEditor({
     !!draft &&
     (addFile ||
       draft.value.content !== current.content ||
-      draft.revision !== current.revision);
+      draft.revision !== current.revision ||
+      draft.fileId !== current.file_id);
   const update = (next: typeof value) => {
     if (addFile && next.path !== value.path) {
       setDuplicate(false);
@@ -333,7 +361,8 @@ function MemoryEditor({
       setDraft({
         ...draft,
         value: next,
-        ...(!draft && current && { revision: current.revision }),
+        ...(!draft &&
+          current && { revision: current.revision, fileId: current.file_id }),
       });
     }
     setDirty(
@@ -341,7 +370,8 @@ function MemoryEditor({
         ? next.path !== initialPath || !!next.content
         : next.content !== current.content ||
             (draft?.revision !== undefined &&
-              draft.revision !== current.revision),
+              (draft.revision !== current.revision ||
+                draft.fileId !== current.file_id)),
     );
   };
   const listKey = memoriesQuery(target).queryKey;
@@ -352,28 +382,45 @@ function MemoryEditor({
     if (current) setDraft(null);
     else close();
   }
-  async function latest(path: string) {
-    try {
-      return await fetchMemory(target, path);
-    } catch (error) {
-      if (error instanceof ContextError && error.status === 404) return null;
-      throw error;
+  async function latest(proof: ContextProof) {
+    const found = await client
+      .fetchQuery({ ...memoryQuery(target, value.path), staleTime: 0 })
+      .catch((error: unknown) => {
+        if (!(
+          addFile &&
+          duplicate &&
+          error instanceof ContextError &&
+          error.status === 404
+        ))
+          throw error;
+      });
+    proof();
+    if (!found) {
+      setDraft({ value });
+      setDuplicate(false);
+      await client.invalidateQueries({ queryKey: listKey, exact: true });
     }
+    return found;
   }
   function put(overwrite: boolean) {
     if (!canWrite || !draft || problem || !changed || lock.pending) return;
-    void action.run(async (proof) => {
-      let revision = draft.revision;
+    return action.run(async (proof) => {
+      let fence =
+        draft.fileId && draft.revision !== undefined
+          ? { file_id: draft.fileId, revision: draft.revision }
+          : undefined;
       if (overwrite) {
-        const found = await latest(value.path);
-        proof();
-        if (!found && current) throw new ContextError(404);
-        revision = found?.revision;
+        const found = await latest(proof);
+        if (!found) return;
+        if (fence && found.file_id !== fence.file_id) {
+          throw new ValidationError("context.memoryReplaced");
+        }
+        fence = found;
       }
       try {
         const saved = await saveMemory(
           target,
-          memoryWriteBody(value, revision),
+          memoryWriteBody(value, fence),
           proof,
         );
         const detailKey = memoryQuery(target, saved.path).queryKey;
@@ -390,32 +437,60 @@ function MemoryEditor({
         setDuplicate(
           error instanceof ContextError && error.code === "memory_exists",
         );
-        setDraft(markDraftConflict(draft, "save"));
+        setDraft({ ...draft, conflict: "save" });
       }
     });
   }
   function reload() {
-    void action.run(async (proof) => {
-      const found = await latest(value.path);
-      proof();
-      if (found) {
-        const detailKey = memoryQuery(target, found.path).queryKey;
-        await client.cancelQueries({ queryKey: detailKey, exact: true });
-        proof();
-        client.setQueryData(detailKey, found);
-        setDraft(null);
-        setDuplicate(false);
-        setDirty(false);
-        open(found.path);
-      } else {
-        setDirty(false);
-        close();
-      }
+    return action.run(async (proof) => {
+      const found = await latest(proof);
+      if (!found) return;
+      setDraft(null);
+      setDuplicate(false);
+      setDirty(false);
+      open(found.path);
       await client.invalidateQueries({ queryKey: listKey, exact: true });
     });
   }
+  return {
+    value,
+    draft,
+    setDraft,
+    duplicate,
+    error: action.error,
+    addFile,
+    changed,
+    problem,
+    update,
+    discard,
+    put,
+    reload,
+  };
+}
+
+function MemoryEditor(props: MemoryEditorProps) {
+  const { target, lock, canWrite, current, setDirty, releaseEditor, close } =
+    props;
+  const { locale, t } = useLocale();
+  const client = useQueryClient();
+  useEffect(() => releaseEditor, [releaseEditor]);
+  const [confirmFence, setConfirmFence] = useState<MemoryFence>();
+  const {
+    value,
+    draft,
+    setDraft,
+    duplicate,
+    error,
+    addFile,
+    changed,
+    problem,
+    update,
+    discard,
+    put,
+    reload,
+  } = useMemoryDraft(props);
   const closeConfirm = () => {
-    setConfirmRevision(undefined);
+    setConfirmFence(undefined);
     lock.setEditing(false);
   };
   return (
@@ -458,14 +533,14 @@ function MemoryEditor({
           {t(`context.${problem}`)}
         </p>
       )}
-      <ErrorState error={action.error} />
+      <ErrorState error={error} />
       {draft?.conflict && (
         <Conflict
           kind={draft.conflict}
           {...(duplicate && { message: t("context.memoryCreateConflict") })}
           pending={lock.pending}
-          reload={reload}
-          {...(!problem && { overwrite: () => put(true) })}
+          reload={() => void reload()}
+          {...(!problem && { overwrite: () => void put(true) })}
         />
       )}
       <div className="context-footer">
@@ -481,7 +556,10 @@ function MemoryEditor({
                 disabled={lock.pending || !!draft?.conflict}
                 onClick={() => {
                   lock.setEditing(true);
-                  setConfirmRevision(draft?.revision ?? current.revision);
+                  setConfirmFence({
+                    file_id: draft?.fileId ?? current.file_id,
+                    revision: draft?.revision ?? current.revision,
+                  });
                 }}
               >
                 {t("context.deleteFile")}
@@ -496,14 +574,14 @@ function MemoryEditor({
               variant="primary"
               pending={lock.pending}
               disabled={!changed || !!problem || !!draft?.conflict}
-              onClick={() => put(false)}
+              onClick={() => void put(false)}
             >
               {t("common.save")}
             </Button>
           </div>
         )}
       </div>
-      {confirmRevision !== undefined && current && (
+      {canWrite && confirmFence !== undefined && current && (
         <ConfirmAction
           title={t("context.deleteFile")}
           detail={t("context.deleteFileDetail", { name: current.path })}
@@ -511,15 +589,19 @@ function MemoryEditor({
           close={closeConfirm}
           perform={() =>
             lock.run(async (proof) => {
-              const revision = confirmRevision;
               try {
-                await deleteMemory(target, current.path, revision, proof);
+                await deleteMemory(target, current.path, confirmFence, proof);
                 proof();
               } catch (error) {
                 if (!revisionConflict(error)) throw error;
-                setDraft(
-                  markDraftConflict(draft ?? { value, revision }, "delete"),
-                );
+                setDraft({
+                  ...(draft ?? {
+                    value,
+                    revision: confirmFence.revision,
+                    fileId: confirmFence.file_id,
+                  }),
+                  conflict: "delete",
+                });
                 return;
               }
               setDirty(false);
@@ -530,7 +612,7 @@ function MemoryEditor({
                 exact: true,
               });
               await client.invalidateQueries({
-                queryKey: listKey,
+                queryKey: memoriesQuery(target).queryKey,
                 exact: true,
               });
             })

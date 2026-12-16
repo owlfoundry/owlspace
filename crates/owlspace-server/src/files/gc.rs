@@ -181,10 +181,14 @@ impl SpaceFiles {
         let limit = i64::from(batch.clamp(1, 1000));
         let mut processed = self.expire_intents(limit).await?;
         let deadline = Instant::now() + BLOB_PASS_BUDGET;
-        let candidates: Vec<GcJob> = sqlx::query_as("SELECT storage_key, organization_id, workspace_id FROM blob_gc_jobs
-            WHERE not_before <= statement_timestamp() AND (lease_until IS NULL OR lease_until <= statement_timestamp())
-            ORDER BY not_before, storage_key LIMIT $1")
-            .bind(limit).fetch_all(&self.pool).await?;
+        let candidates: Vec<GcJob> = sqlx::query_as(
+            "SELECT storage_key, organization_id, workspace_id FROM blob_gc_jobs
+            WHERE GREATEST(not_before, lease_until) <= statement_timestamp()
+            ORDER BY GREATEST(not_before, lease_until), storage_key LIMIT $1",
+        )
+        .bind(limit)
+        .fetch_all(&self.pool)
+        .await?;
         for job in candidates {
             if Instant::now() >= deadline {
                 break;

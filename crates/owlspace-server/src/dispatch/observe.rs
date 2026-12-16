@@ -493,7 +493,7 @@ async fn supersede_card(
         attempt_lease_until=NULL,lease_until=NULL,task_status='superseded',task_observed_at=clock_timestamp(),
         status_dirty_generation=status_dirty_generation+(card_id IS NOT NULL)::int,status_dirty_at=clock_timestamp(),updated_at=clock_timestamp()
         WHERE (organization_id,workspace_id,card_id)=($1,$2,$3) AND state IN ('pending','offered','receipted','claimed','parked')
-        AND ((purpose='automation' AND $4 AND state<>'claimed') OR (purpose<>'automation' AND ($4 OR board_id<>$5)) OR (purpose='work' AND ($6 OR eligibility_generation<>$7 OR target_agent_id IS DISTINCT FROM $8
+        AND ((purpose='automation' AND $4 AND state<>'claimed') OR (purpose<>'automation' AND ($4 OR (board_id<>$5 AND NOT (purpose='work' AND state='claimed')))) OR (purpose='work' AND ($6 OR eligibility_generation<>$7 OR target_agent_id IS DISTINCT FROM $8
             OR (state='claimed' AND $9<>'active') OR (state<>'claimed' AND NOT $10)))
             OR (input_kind='ambient' AND (target_agent_id IS DISTINCT FROM $8 OR (state<>'claimed' AND $9 NOT IN ('active','review'))))) RETURNING id")
         .bind(scope.organization_id).bind(scope.workspace_id).bind(id).bind(card.archived).bind(card.board_id)

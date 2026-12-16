@@ -13,6 +13,34 @@ pub struct BodyProjection {
     pub body_truncated: bool,
 }
 
+/// Public outcome for an Agent mentioned by the discussion entry.
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct MentionDelivery {
+    pub agent_id: Uuid,
+    pub status: MentionDeliveryStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<MentionDeliveryReason>,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MentionDeliveryStatus {
+    Queued,
+    Running,
+    Succeeded,
+    Failed,
+    NotAwakened,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MentionDeliveryReason {
+    NotScheduled,
+    DeliveryFailed,
+    ApprovalRequired,
+    InterventionRequired,
+}
+
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub struct DetailQuery {
     pub expected_revision: Option<i64>,

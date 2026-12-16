@@ -27,7 +27,7 @@ use super::{
     local::normalize_email,
     parse_origin, random,
     session::{
-        NewSession, PriorSession, SessionLive, VerifiedSession, clear_replaced_push,
+        DisableSource, NewSession, PriorSession, SessionLive, VerifiedSession, clear_replaced_push,
         disable_account, revoke_sessions,
     },
 };
@@ -896,7 +896,7 @@ impl AuthService {
                     }
                     // Newer profile events do not restore local admission. Revoke even
                     // when a newer profile arrived first, without rolling its fields back.
-                    changes = disable_account(&mut tx, account).await?;
+                    changes = disable_account(&mut tx, account, DisableSource::OwlAuth).await?;
                 } else {
                     update_attributes(&mut tx, account, &event.projection).await?;
                 }
@@ -921,9 +921,6 @@ impl AuthService {
         let (account, subject, disabled) =
             select_owner(&mut *self.pool.acquire().await?, provider, &selector).await?;
         let recovered = if disabled {
-            if self.local_enabled {
-                return Err(AuthError::OwnerNotFound);
-            }
             Some(provider.recovery_profile(subject).await?)
         } else {
             None
@@ -956,10 +953,12 @@ impl AuthService {
                 SET revision = excluded.revision, disabled = false,
                     disabled_revision = GREATEST(projection_revisions.disabled_revision, excluded.revision)")
                 .bind(&provider.project_public_id).bind(&provider.app_id).bind(subject).bind(recovered.revision).execute(&mut *tx).await?;
-            sqlx::query("UPDATE accounts SET status = 'active' WHERE id = $1")
-                .bind(account)
-                .execute(&mut *tx)
-                .await?;
+            sqlx::query(
+                "UPDATE accounts SET status = 'active', disabled_by_owlauth = false WHERE id = $1",
+            )
+            .bind(account)
+            .execute(&mut *tx)
+            .await?;
             update_attributes(&mut tx, account, &recovered.fields).await?;
         }
         if let Some(org) = self.authority.fixed_organization(&mut tx).await? {
@@ -987,8 +986,8 @@ async fn select_owner(
         OwnerSelector::Subject(id) => (None, Some(*id), None),
         OwnerSelector::Email(email) => (None, None, Some(email)),
     };
-    let rows: Vec<(Uuid, Option<Uuid>, bool)> = sqlx::query_as(
-        "SELECT a.id, b.subject, a.status = 'disabled' FROM accounts a
+    let rows: Vec<(Uuid, Option<Uuid>, bool, bool)> = sqlx::query_as(
+        "SELECT a.id, b.subject, a.status = 'disabled', a.disabled_by_owlauth FROM accounts a
         LEFT JOIN identity_bindings b ON b.account_id = a.id AND b.project_id = $1
         WHERE a.id = $2 OR b.subject = $3 OR a.email = $4 LIMIT 2",
     )
@@ -999,7 +998,9 @@ async fn select_owner(
     .fetch_all(db)
     .await?;
     match rows.as_slice() {
-        [(account, Some(subject), disabled)] => Ok((*account, *subject, *disabled)),
+        [(account, Some(subject), disabled, recoverable)] if !disabled || *recoverable => {
+            Ok((*account, *subject, *disabled))
+        }
         [_, _, ..] => Err(AuthError::AmbiguousOwnerEmail),
         _ => Err(AuthError::OwnerNotFound),
     }

@@ -1,6 +1,19 @@
-import { infiniteQueryOptions, queryOptions } from "@tanstack/react-query";
+import {
+  infiniteQueryOptions,
+  queryOptions,
+  type InfiniteData,
+  type QueryClient,
+} from "@tanstack/react-query";
+import {
+  earlierHistoryCursor,
+  laterHistoryCursor,
+  type HistoryCursor,
+  initialHistoryCursor,
+  shareHistoryWindow,
+} from "./channel-history";
 import { channelApi, type DiscussionPath } from "./discussions";
-import { api, required } from "./session";
+import { api, required, type Schema } from "./session";
+import { utf8Size } from "./text-limits";
 import { cardApi, workspaceKey, type Scope } from "./workspace";
 
 const channelMessagesApi = `${channelApi}/messages` as const;
@@ -24,16 +37,61 @@ export const channelHistoryOptions = (
       generation,
     ),
     meta: privateDiscussionRead,
-    initialPageParam: 0,
+    initialPageParam: initialHistoryCursor as HistoryCursor,
     queryFn: async ({ pageParam, signal }) =>
       required(
         await api.GET(channelMessagesApi, {
-          params: { path, query: { after_seq: pageParam, limit: 50 } },
+          params: { path, query: { ...pageParam, limit: 50 } },
           signal,
         }),
       ),
-    getNextPageParam: (page) => page.next_after_seq ?? undefined,
+    structuralSharing: shareHistoryWindow,
+    getPreviousPageParam: earlierHistoryCursor,
+    getNextPageParam: laterHistoryCursor,
   });
+
+export async function applyChannelMessageEdit(
+  client: QueryClient,
+  path: DiscussionPath & { message: string },
+  generation: number,
+  result: Schema<"MessageMutation">,
+  checkAuthority: () => unknown,
+) {
+  const message = result.message;
+  if (message?.id !== path.message || message.channel_id !== path.channel)
+    return;
+  checkAuthority();
+  const key = channelHistoryOptions(path, generation).queryKey;
+  // A history read started before the PATCH can still contain the old revision.
+  await client.cancelQueries({ queryKey: key, exact: true });
+  checkAuthority();
+  const bodyBytes = utf8Size(message.body);
+  client.setQueryData<InfiniteData<Schema<"ChannelHistory">>>(
+    key,
+    (history) =>
+      history && {
+        ...history,
+        pages: history.pages.map((page) => ({
+          ...page,
+          messages: page.messages.map((entry) =>
+            entry.id === message.id && entry.revision < message.revision
+              ? {
+                  ...message,
+                  body_bytes: bodyBytes,
+                  body_truncated: false,
+                  mention_deliveries:
+                    message.mention_deliveries ??
+                    entry.mention_deliveries?.filter(({ agent_id }) =>
+                      message.mentioned_agent_ids.includes(agent_id),
+                    ) ??
+                    [],
+                }
+              : entry,
+          ),
+        })),
+      },
+  );
+}
 
 export const cardCommentsOptions = (path: CardPath, generation: number) =>
   infiniteQueryOptions({

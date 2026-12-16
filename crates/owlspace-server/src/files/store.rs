@@ -239,8 +239,12 @@ impl ObjectStore {
         })
     }
 
-    // Read a published immutable payload, bounded independently of stored metadata.
-    pub(crate) async fn read_bounded(
+    /// Read an immutable object up to `limit` bytes. A larger payload yields `Ok(None)`.
+    /// The trusted caller authorizes and pins the version before accessing its opaque key.
+    ///
+    /// # Errors
+    /// Rejects invalid keys and storage, transport, or timeout errors.
+    pub async fn read_bounded(
         &self,
         key: &str,
         limit: usize,
@@ -252,7 +256,7 @@ impl ObjectStore {
                 Self::Local(root) => {
                     open_local(root, key)
                         .await?
-                        .take(limit as u64 + 1)
+                        .take((limit as u64).saturating_add(1))
                         .read_to_end(&mut bytes)
                         .await?;
                 }

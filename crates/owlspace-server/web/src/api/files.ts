@@ -5,11 +5,15 @@ import { workspaceApi, type Scope } from "./workspace";
 export const spaceFilesApi = `${workspaceApi}/space-files` as const;
 const intentApi = `${spaceFilesApi}/upload-intents` as const;
 
-export async function fileRevision(scope: Scope, path: string) {
+export async function spaceFileAtPath(scope: Scope, path: string) {
   const result = await api.GET(`${spaceFilesApi}/by-path`, {
     params: { path: scope, query: { path } },
   });
-  return result.response.status === 404 ? 0 : required(result).revision;
+  return result.response.status === 404 ? null : required(result);
+}
+
+export async function fileRevision(scope: Scope, path: string) {
+  return (await spaceFileAtPath(scope, path))?.revision ?? 0;
 }
 
 export async function publishFile(

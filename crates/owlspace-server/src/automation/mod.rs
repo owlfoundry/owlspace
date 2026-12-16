@@ -853,13 +853,16 @@ async fn authorize_config<'a>(
     caller: Caller<'_>,
     actor: Actor,
     current: Option<Current<'a>>,
-    (request, existing): (Option<(Anchor, &'a [Uuid])>, bool),
+    (request, existing, change): (Option<(Anchor, &'a [Uuid])>, bool, Change),
 ) -> Result<&'a [Uuid]> {
     if existing && current.is_none() {
         return Err(AutomationError::NotFound);
     }
     if let Some(current) = current {
         require_anchor(auth, tx, scope, caller, current.anchor).await?;
+    }
+    if matches!(change, Change::Pause | Change::Delete) {
+        return Ok(&[]);
     }
     if let Some((anchor, _)) = request {
         require_anchor(auth, tx, scope, caller, anchor).await?;
@@ -931,7 +934,7 @@ async fn mutate<C: Config>(
         caller,
         actor,
         current,
-        (request, mutation.fence.is_some()),
+        (request, mutation.fence.is_some(), mutation.change),
     )
     .await?;
     // Report suspension only after transaction-local authority and anchor visibility.

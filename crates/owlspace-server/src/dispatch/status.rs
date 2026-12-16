@@ -2,7 +2,11 @@ use std::collections::{HashMap, HashSet};
 
 use futures_util::{StreamExt as _, stream};
 pub use owlspace_types::fleet::AgentPresence;
-use owlspace_types::{BrowserWsHint, dispatch::RouteResolution};
+use owlspace_types::{
+    BrowserWsHint,
+    discussion::{MentionDelivery, MentionDeliveryReason, MentionDeliveryStatus},
+    dispatch::{CloudInterventionReason, RouteResolution},
+};
 use sqlx::{AssertSqlSafe, PgConnection, PgPool, types::Json};
 use time::OffsetDateTime;
 use uuid::Uuid;
@@ -34,12 +38,13 @@ pub enum TaskStatus {
     Unknown,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, sqlx::FromRow)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TaskObservation {
     pub delivery_id: Uuid,
     pub status: TaskStatus,
     pub observed_at: Option<OffsetDateTime>,
     pub route_resolution: Option<RouteResolution>,
+    pub intervention_reason: Option<CloudInterventionReason>,
 }
 
 impl Dispatch {
@@ -226,6 +231,7 @@ pub(crate) struct ChannelActivity {
     pub delivery_id: Uuid,
     pub live: bool,
     pub reason: Option<String>,
+    pub intervention: Option<String>,
     pub updated_at: OffsetDateTime,
 }
 
@@ -241,6 +247,120 @@ pub(crate) fn retryable_reason(reason: Option<&str>) -> bool {
     )
 }
 
+// Match the settled delivery to that exact Cloud claim. Provider fields stay inside the Core.
+const CLOUD_INTERVENTION_JOIN: &str = "LEFT JOIN cloud_delivery_runs cr ON
+    (cr.organization_id,cr.workspace_id,cr.delivery_id,cr.attempt_generation,cr.claim_generation,cr.terminal_operation_id)=
+    (d.organization_id,d.workspace_id,d.id,d.attempt_generation,d.claim_generation,d.terminal_operation_id)
+    AND d.state='failed' AND d.reason='executor_failed'";
+
+pub(crate) fn intervention_reason(code: Option<&str>) -> Option<CloudInterventionReason> {
+    match code {
+        Some("approval_required") => Some(CloudInterventionReason::ApprovalRequired),
+        Some("intervention_required") => Some(CloudInterventionReason::InterventionRequired),
+        _ => None,
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum MentionAnchor {
+    Channel(Uuid),
+    Card(Uuid),
+}
+
+type MentionOutcome = (MentionDeliveryStatus, Option<MentionDeliveryReason>);
+pub(crate) type MentionOutcomes = HashMap<(Uuid, Uuid), MentionOutcome>;
+
+/// Look up only the latest attention reservation for each source and target.
+pub(crate) async fn mention_outcomes(
+    db: &mut PgConnection,
+    scope: WorkspaceScope,
+    anchor: MentionAnchor,
+    sources: &[Uuid],
+) -> sqlx::Result<MentionOutcomes> {
+    #[derive(sqlx::FromRow)]
+    struct Row {
+        source_id: Uuid,
+        target_agent_id: Uuid,
+        state: String,
+        live: bool,
+        intervention: Option<String>,
+    }
+    if sources.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let (kind, column, anchor) = match anchor {
+        MentionAnchor::Channel(id) => ("channel_message", "channel_id", id),
+        MentionAnchor::Card(id) => ("card_comment", "card_id", id),
+    };
+    let rows: Vec<Row> = sqlx::query_as(AssertSqlSafe(format!(
+        "SELECT DISTINCT ON (d.source_id,d.target_agent_id)
+        d.source_id,d.target_agent_id,d.state,
+        COALESCE(CASE d.state
+            WHEN 'pending' THEN LEAST(d.claim_by,d.pending_since + $6::bigint * interval '1 second')>statement_timestamp()
+            WHEN 'offered' THEN d.claim_by>statement_timestamp()
+            WHEN 'receipted' THEN d.claim_by>statement_timestamp()
+            WHEN 'claimed' THEN d.lease_until>statement_timestamp()
+            WHEN 'parked' THEN true
+            ELSE false END,false) AS live,
+        cr.last_error AS intervention FROM deliveries d {CLOUD_INTERVENTION_JOIN}
+        WHERE (d.organization_id,d.workspace_id,d.{column})=($1,$2,$3) AND d.source_kind=$4
+            AND d.source_id=ANY($5) AND d.purpose='attention' AND d.input_kind='explicit_mention'
+        ORDER BY d.source_id,d.target_agent_id,d.reserved_at DESC,d.id DESC"
+    )))
+    .bind(scope.organization_id)
+    .bind(scope.workspace_id)
+    .bind(anchor)
+    .bind(kind)
+    .bind(sources)
+    .bind(MAX_PENDING_AGE.whole_seconds())
+    .fetch_all(db)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|row| {
+            use MentionDeliveryReason as Reason;
+            use MentionDeliveryStatus as Status;
+            let outcome = match row.state.as_str() {
+                "pending" | "offered" | "receipted" | "parked" if row.live => {
+                    (Status::Queued, None)
+                }
+                "claimed" if row.live => (Status::Running, None),
+                "succeeded" => (Status::Succeeded, None),
+                "pending" | "offered" | "receipted" | "failed" | "claimed" => (
+                    Status::Failed,
+                    Some(match intervention_reason(row.intervention.as_deref()) {
+                        Some(CloudInterventionReason::ApprovalRequired) => Reason::ApprovalRequired,
+                        Some(CloudInterventionReason::InterventionRequired) => {
+                            Reason::InterventionRequired
+                        }
+                        None => Reason::DeliveryFailed,
+                    }),
+                ),
+                _ => (Status::NotAwakened, Some(Reason::NotScheduled)),
+            };
+            ((row.source_id, row.target_agent_id), outcome)
+        })
+        .collect())
+}
+
+pub(crate) fn mention_deliveries(
+    outcomes: &MentionOutcomes,
+    source: Uuid,
+    agents: &[Uuid],
+) -> Vec<MentionDelivery> {
+    agents
+        .iter()
+        .filter_map(|&agent_id| {
+            let &(status, reason) = outcomes.get(&(source, agent_id))?;
+            Some(MentionDelivery {
+                agent_id,
+                status,
+                reason,
+            })
+        })
+        .collect()
+}
+
 /// Project one activity per Agent, for a Channel already admitted in this snapshot.
 pub(crate) async fn channel_activities(
     db: &mut PgConnection,
@@ -248,12 +368,11 @@ pub(crate) async fn channel_activities(
     channel: Uuid,
     epoch: i64,
 ) -> std::result::Result<Vec<ChannelActivity>, sqlx::Error> {
-    sqlx::query_as("WITH candidates AS (
+    sqlx::query_as(AssertSqlSafe(format!("WITH candidates AS (
         SELECT d.id,d.target_agent_id,d.state,d.reason,d.reserved_at,d.updated_at,d.failure_channel_seq,
+            d.organization_id,d.workspace_id,d.attempt_generation,d.claim_generation,d.terminal_operation_id,
             COALESCE(CASE d.state
-            WHEN 'pending' THEN (CASE WHEN d.first_offered_at IS NOT NULL THEN d.first_offered_at
-                WHEN d.attempt_generation > 0 THEN d.updated_at ELSE d.reserved_at END)
-                > statement_timestamp() - $5::bigint * interval '1 second'
+            WHEN 'pending' THEN LEAST(d.claim_by,d.pending_since + $5::bigint * interval '1 second')>statement_timestamp()
             WHEN 'offered' THEN d.claim_by>statement_timestamp()
             WHEN 'receipted' THEN d.claim_by>statement_timestamp()
             WHEN 'claimed' THEN d.lease_until>statement_timestamp()
@@ -269,11 +388,12 @@ pub(crate) async fn channel_activities(
     )
     SELECT d.target_agent_id AS agent_id,d.id AS delivery_id,d.is_live AS live,
         CASE WHEN NOT d.is_live AND d.reason IN ('execution_lease_expired','claim_deadline_expired',
-            'delivery_deadline_expired','executor_failed','executor_refused') THEN d.reason END AS reason,d.updated_at
-    FROM selected d WHERE d.is_live OR (d.state='failed' AND NOT EXISTS (
+            'delivery_deadline_expired','executor_failed','executor_refused') THEN d.reason END AS reason,
+        cr.last_error AS intervention,d.updated_at
+    FROM selected d {CLOUD_INTERVENTION_JOIN} WHERE d.is_live OR (d.state='failed' AND NOT EXISTS (
         SELECT 1 FROM channel_messages m WHERE (m.organization_id,m.workspace_id,m.channel_id,m.thread_epoch)=($1,$2,$3,$4)
             AND m.entry_kind='message' AND m.seq>d.failure_channel_seq
-    )) ORDER BY d.target_agent_id")
+    )) ORDER BY d.target_agent_id")))
         .bind(scope.organization_id).bind(scope.workspace_id).bind(channel).bind(epoch)
         .bind(MAX_PENDING_AGE.whole_seconds()).fetch_all(db).await
 }
@@ -291,24 +411,26 @@ pub(crate) async fn card_tasks(
         status: TaskStatus,
         observed_at: Option<OffsetDateTime>,
         route_resolution: Option<Json<RouteResolution>>,
+        intervention: Option<String>,
     }
     if cards.is_empty() {
         return Ok(Vec::new());
     }
-    let rows: Vec<CardTask> = sqlx::query_as("SELECT DISTINCT ON (d.card_id) d.card_id, d.id AS delivery_id,
+    let rows: Vec<CardTask> = sqlx::query_as(AssertSqlSafe(format!("SELECT d.card_id,d.id AS delivery_id,
         CASE WHEN d.state IN ('succeeded','failed','superseded') THEN d.state
-            WHEN d.state IN ('pending','offered','receipted') AND COALESCE(d.claim_by,
-                COALESCE(d.first_offered_at,CASE WHEN d.attempt_generation > 0 THEN d.updated_at ELSE d.reserved_at END)
-                + $4::bigint * interval '1 second')>statement_timestamp() THEN 'queued'
+            WHEN d.state IN ('pending','offered','receipted') AND LEAST(d.claim_by,d.pending_since + $4::bigint * interval '1 second')>statement_timestamp() THEN 'queued'
             WHEN d.state='claimed' AND d.lease_until>statement_timestamp()
                 AND d.task_observed_at>statement_timestamp() - $5::bigint * interval '1 second'
                 AND (d.task_carrier_epoch IS NULL OR EXISTS (SELECT 1 FROM ws_connections c
                    WHERE (c.organization_id,c.workspace_id,c.machine_id,c.connection_epoch)=(d.organization_id,d.workspace_id,d.machine_id,d.task_carrier_epoch)
                    AND c.state='open' AND c.kick_requested_at IS NULL)) THEN COALESCE(d.task_status,'unknown') ELSE 'unknown' END AS status,
         COALESCE(d.task_observed_at,d.reserved_at) AS observed_at,
-        to_jsonb(d.route_resolution) AS route_resolution FROM deliveries d
-        WHERE (d.organization_id,d.workspace_id)=($1,$2) AND d.card_id=ANY($3) AND d.purpose='work'
-        ORDER BY d.card_id,d.reserved_at DESC,d.id DESC")
+        to_jsonb(d.route_resolution) AS route_resolution,cr.last_error AS intervention
+        FROM (SELECT DISTINCT unnest($3::uuid[]) AS id) card
+        CROSS JOIN LATERAL (SELECT * FROM deliveries
+            WHERE (organization_id,workspace_id,card_id)=($1,$2,card.id) AND purpose='work'
+            ORDER BY reserved_at DESC,id DESC LIMIT 1) d
+        {CLOUD_INTERVENTION_JOIN}")))
         .bind(scope.organization_id).bind(scope.workspace_id).bind(cards).bind(MAX_PENDING_AGE.whole_seconds())
         .bind(RUN_LEASE.whole_seconds()).fetch_all(db).await?;
     Ok(rows
@@ -323,6 +445,7 @@ pub(crate) async fn card_tasks(
                         .observed_at
                         .filter(|_| row.status != TaskStatus::Unknown),
                     route_resolution: row.route_resolution.map(|Json(value)| value),
+                    intervention_reason: intervention_reason(row.intervention.as_deref()),
                 },
             )
         })

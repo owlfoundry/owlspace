@@ -1,7 +1,9 @@
+import { codeLabel } from "../../i18n/labels";
+import { historyEntries } from "../../api/channel-history";
 import { channelHistoryOptions } from "../../api/discussion-queries";
 import { WorkBar } from "../../shell/WorkBar";
 import { ActionMenu } from "../../components/ui/ActionMenu";
-import { discussionIdentity } from "../../shell/Sidebar";
+import { discussionIdentity } from "../../api/discussion-identity";
 import { formatDate } from "../../i18n/locale";
 import { useLocale } from "../../i18n/provider";
 import { RefreshCue, SurfaceSkeleton } from "../../components/ui/Loading";
@@ -22,6 +24,7 @@ import {
   ensureOk,
   required,
   useScopeGeneration,
+  useCapabilities,
   type Schema,
 } from "../../api/session";
 import { accessLost, readable } from "../../api/workspace";
@@ -59,13 +62,17 @@ function Compose({
   account,
   people,
   canWrite,
+  attachmentsEnabled,
   onError,
+  onSent,
 }: {
   path: DiscussionPath;
   channel: Snapshot;
   account: string;
   people: People;
   canWrite: boolean;
+  attachmentsEnabled: boolean;
+  onSent: () => Promise<unknown>;
   onError: (_error: unknown) => void;
 }) {
   const { locale, t } = useLocale();
@@ -84,6 +91,7 @@ function Compose({
         ...people.roster
           .filter(
             (person) =>
+              channel.kind !== "dm" &&
               person.account_id !== account &&
               (channel.kind !== "private" ||
                 channel.members.some(
@@ -151,6 +159,7 @@ function Compose({
       setDraft("");
       setMentions([]);
       setFile(null);
+      await onSent();
       await refreshDiscussions(path);
     });
   }
@@ -214,25 +223,28 @@ function Compose({
       }
       tools={
         <>
-          {canWrite && (
-            <InlineFileTrigger
-              disabled={locked}
-              multiple={false}
-              onFiles={([next]) => setFile(next ?? null)}
-              attachments={
-                file
-                  ? [
-                      {
-                        key: file.name,
-                        name: file.name,
-                        detail: formatBytes(file.size, locale),
-                        remove: () => setFile(null),
-                      },
-                    ]
-                  : []
-              }
-            />
-          )}
+          {canWrite &&
+            (attachmentsEnabled ? (
+              <InlineFileTrigger
+                disabled={locked}
+                multiple={false}
+                onFiles={([next]) => setFile(next ?? null)}
+                attachments={
+                  file
+                    ? [
+                        {
+                          key: file.name,
+                          name: file.name,
+                          detail: formatBytes(file.size, locale),
+                          remove: () => setFile(null),
+                        },
+                      ]
+                    : []
+                }
+              />
+            ) : (
+              <small className="muted">{t("files.notConfigured")}</small>
+            ))}
           <MentionPicker
             disabled={locked}
             options={options
@@ -298,19 +310,24 @@ function AgentActivity({
   const name =
     people.agents.find((agent) => agent.agent_id === activity.agent_id)?.name ??
     t("discussions.agent");
+  const reason = activity.intervention_reason ?? activity.reason;
   return (
     <li className="collab-item">
       <div className="row collab-wrap spread">
         <div className="row collab-wrap">
           <strong>{name}</strong>
           <Pill>
-            {activity.status === "thinking"
-              ? t("timeline.thinking")
-              : t("timeline.failed")}
+            {activity.intervention_reason
+              ? codeLabel(t, activity.intervention_reason)
+              : activity.status === "thinking"
+                ? t("timeline.thinking")
+                : t("timeline.failed")}
           </Pill>
-          {activity.status === "failed" && activity.reason && (
-            <span>{activity.reason.replaceAll("_", " ")}</span>
-          )}
+          {activity.status === "failed" &&
+            reason &&
+            !activity.intervention_reason && (
+              <span>{codeLabel(t, reason)}</span>
+            )}
         </div>
         {canRetry && activity.retryable && (
           <Button
@@ -385,6 +402,8 @@ export function Timeline({
   onError: (_error: unknown) => void;
 }) {
   const { locale, t } = useLocale();
+  const attachmentsEnabled =
+    useCapabilities(true).data?.space_files_enabled === true;
   const [settings, setSettings] = useState(false);
   const [newContext, setNewContext] = useState(false);
   const action = useAction();
@@ -407,43 +426,75 @@ export function Timeline({
         (channel.posting_policy === "managers_only" && manager));
   const generation = useScopeGeneration(path);
   const history = useInfiniteQuery(channelHistoryOptions(path, generation));
-  const entries =
-    readable(history)?.pages.flatMap((page) => page.messages) ?? [];
+  const pages = readable(history)?.pages ?? [];
+  const entries = historyEntries(pages);
+  const first = entries[0];
   const lastRead = entries.at(-1)?.seq;
   const viewport = useRef<HTMLDivElement>(null);
   const stickToEnd = useRef(true);
   const tail = useRef<number | undefined>(undefined);
-  const loadingPage = useRef(false);
+  const prependAnchor = useRef<{ id: string; top: number } | undefined>(
+    undefined,
+  );
   const anchor = search.get("message");
   const anchorFound = !!anchor && entries.some(({ id }) => id === anchor);
   const followedAnchor = useRef<string | null>(null);
-  const seek = useRef({ id: anchor, pages: 0 });
+  const [seek, setSeek] = useState({ id: anchor, pages: 0 });
+  const seekPages = seek.id === anchor ? seek.pages : 0;
+  const hasNewer = pages.at(-1)?.has_more === true;
+  const anchorMissing =
+    !!anchor &&
+    !anchorFound &&
+    history.isSuccess &&
+    !history.isFetching &&
+    (!history.hasPreviousPage || seekPages >= 10);
   const [jump, setJump] = useState(false);
   const [dmProject, setDmProject] = useState(false);
   const identity = discussionIdentity(channel, account, people, t);
   const day = (at: string) => formatDate(locale, at, { dateStyle: "full" });
+  const {
+    fetchNextPage,
+    fetchPreviousPage,
+    hasPreviousPage,
+    isFetching,
+    error,
+  } = history;
   useEffect(() => {
-    if (seek.current.id !== anchor) seek.current = { id: anchor, pages: 0 };
-    if (
-      !anchor ||
-      anchorFound ||
-      !history.hasNextPage ||
-      history.isFetching ||
-      history.error ||
-      seek.current.pages >= 10
-    )
-      return;
-    seek.current.pages++;
-    loadingPage.current = true;
-    void history.fetchNextPage();
+    if (isFetching || error) return;
+    if (hasNewer) {
+      void fetchNextPage({ cancelRefetch: false });
+    } else if (anchor && !anchorFound && hasPreviousPage && seekPages < 10) {
+      setSeek({ id: anchor, pages: seekPages + 1 });
+      void fetchPreviousPage({ cancelRefetch: false });
+    }
   }, [
     anchor,
     anchorFound,
-    history.hasNextPage,
-    history.isFetching,
-    history.error,
-    history.fetchNextPage,
+    hasPreviousPage,
+    hasNewer,
+    seekPages,
+    isFetching,
+    error,
+    fetchNextPage,
+    fetchPreviousPage,
   ]);
+  function loadEarlier() {
+    const item = first && document.getElementById(`message-${first.id}`);
+    if (item)
+      prependAnchor.current = {
+        id: item.id,
+        top: item.getBoundingClientRect().top,
+      };
+    void fetchPreviousPage({ cancelRefetch: false });
+  }
+  function jumpToLatest() {
+    const panel = viewport.current;
+    if (!panel) return;
+    const scroller = timelineScroller(panel);
+    scroller.scrollTop = scroller.scrollHeight;
+    stickToEnd.current = true;
+    setJump(false);
+  }
   useEffect(() => {
     const update = () => {
       const panel = viewport.current;
@@ -463,23 +514,38 @@ export function Timeline({
     const scroller = timelineScroller(panel);
     const initial = tail.current === undefined;
     const appended = lastRead !== undefined && lastRead > (tail.current ?? 0);
-    if (anchorFound && followedAnchor.current !== anchor) {
+    const prepend = prependAnchor.current;
+    if (
+      prepend &&
+      (first?.id !== prepend.id.slice("message-".length) ||
+        !history.isFetchingPreviousPage)
+    ) {
+      const item = document.getElementById(prepend.id);
+      if (item)
+        scroller.scrollTop += item.getBoundingClientRect().top - prepend.top;
+      prependAnchor.current = undefined;
+    } else if (anchorFound && followedAnchor.current !== anchor) {
       document
         .getElementById(`message-${anchor}`)
         ?.scrollIntoView({ block: "center" });
       followedAnchor.current = anchor;
       stickToEnd.current = false;
     } else if (
-      (!anchor || followedAnchor.current === anchor) &&
-      (initial || appended)
+      (!anchor || anchorMissing || followedAnchor.current === anchor) &&
+      (initial || appended || anchorMissing)
     ) {
-      if (!loadingPage.current && stickToEnd.current)
-        scroller.scrollTop = scroller.scrollHeight;
-      else if (!loadingPage.current && appended) setJump(true);
+      if (stickToEnd.current) scroller.scrollTop = scroller.scrollHeight;
+      else if (appended) setJump(true);
     }
-    if (!history.isFetchingNextPage) loadingPage.current = false;
     tail.current = lastRead;
-  }, [anchor, anchorFound, lastRead, history.isFetchingNextPage]);
+  }, [
+    anchor,
+    anchorFound,
+    anchorMissing,
+    first?.id,
+    lastRead,
+    history.isFetchingPreviousPage,
+  ]);
   const refresh = (fn: () => Promise<void>) =>
     action.run(async () => {
       try {
@@ -626,6 +692,16 @@ export function Timeline({
               !history.isFetchingNextPage
             }
           />
+          {anchorMissing && (
+            <p className="muted" role="status">
+              {t("chat.messageNotFound")}
+            </p>
+          )}
+          {history.hasPreviousPage && (
+            <Button disabled={history.isFetching} onClick={loadEarlier}>
+              {t("chat.olderMessages")}
+            </Button>
+          )}
           <ol className="discussion-messages">
             {entries.map((entry, index) => {
               const previous = entries[index - 1];
@@ -675,6 +751,7 @@ export function Timeline({
                       workspace={workspace}
                       canWrite={canWrite}
                       canSend={canSend}
+                      attachmentsEnabled={attachmentsEnabled}
                       privateSource={channel.kind !== "public"}
                       selected={search.get("message") === entry.id}
                       onError={onError}
@@ -684,17 +761,6 @@ export function Timeline({
               );
             })}
           </ol>
-          {history.hasNextPage && (
-            <Button
-              disabled={history.isFetchingNextPage}
-              onClick={() => {
-                loadingPage.current = true;
-                void history.fetchNextPage();
-              }}
-            >
-              {t("chat.moreMessages")}
-            </Button>
-          )}
           {channel.agent_activities.length > 0 && (
             <ul className="collab-list" aria-label={t("chat.agentActivity")}>
               {channel.agent_activities.map((activity) => (
@@ -717,15 +783,7 @@ export function Timeline({
             variant="secondary"
             size="sm"
             className="timeline-jump"
-            onClick={() => {
-              const panel = viewport.current;
-              if (panel) {
-                const scroller = timelineScroller(panel);
-                scroller.scrollTop = scroller.scrollHeight;
-              }
-              stickToEnd.current = true;
-              setJump(false);
-            }}
+            onClick={jumpToLatest}
           >
             {t("chat.jumpLatest")} ↓
           </Button>
@@ -737,6 +795,12 @@ export function Timeline({
             account={account}
             people={people}
             canWrite={canWrite}
+            attachmentsEnabled={attachmentsEnabled}
+            onSent={async () => {
+              jumpToLatest();
+              if (lastRead !== undefined && !history.isFetching)
+                await history.fetchNextPage({ cancelRefetch: false });
+            }}
             onError={onError}
           />
         ) : (

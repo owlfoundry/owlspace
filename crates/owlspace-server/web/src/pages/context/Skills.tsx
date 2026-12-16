@@ -132,7 +132,9 @@ export function Skills(props: ModuleProps) {
   );
   return (
     <div className="context-flow">
-      <p className="context-scope-line">{t("context.skillsIntro")}</p>
+      <p className="context-scope-line">
+        {t("context.skillsIntro")} · {t("context.staticOverrides")}
+      </p>
       <ErrorState error={action.error} />
       {!local.length && !selection && (
         <div

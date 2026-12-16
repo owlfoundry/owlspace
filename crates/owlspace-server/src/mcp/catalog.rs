@@ -13,12 +13,14 @@ use rmcp::model::{
     Tool,
 };
 use sqlx::{PgConnection, Postgres, Transaction};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 use super::{Server, builtin_tools, connectors, read, write};
 use crate::{
     auth::{AuthError, BearerSurface, McpCaller, McpPrincipal},
     authority::{AuthorityError, WorkspaceAction, WorkspaceScope},
+    jobs::record_committed_wake,
     skills::{Skills, frontmatter},
 };
 
@@ -43,6 +45,7 @@ pub struct McpExtensionContext<'a> {
     principal_id: Option<Uuid>,
     agent_id: Option<Uuid>,
     connection: &'a mut PgConnection,
+    wake: Option<&'a mut Option<OffsetDateTime>>,
 }
 
 impl McpExtensionContext<'_> {
@@ -70,10 +73,27 @@ impl McpExtensionContext<'_> {
     pub fn connection(&mut self) -> &mut PgConnection {
         self.connection
     }
+
+    /// Register an affected deadline for publication only if the tool transaction commits.
+    /// Visibility checks do not register wakes.
+    pub fn wake_after_commit(&mut self, deadline: OffsetDateTime) {
+        if let Some(wake) = &mut self.wake {
+            **wake = Some(wake.map_or(deadline, |prior| prior.min(deadline)));
+        }
+    }
 }
 
-/// Trusted deployment extension. Visibility callbacks use a read-only snapshot during listing.
-/// Tool invocations use the same transaction for authorization and the extension operation.
+/// Result of an extension tool's authorized database phase.
+pub enum McpExtensionOutcome {
+    Complete(CallToolResult),
+    /// Run only after Core commits and releases its database connection. Capture owned inputs;
+    /// any subsequent durable change needs its own transaction and current authority/fences.
+    /// Report new deadlines through [`crate::jobs::record_committed_wake`] after that commit.
+    AfterCommit(BoxFuture<'static, Result<CallToolResult, ErrorData>>),
+}
+
+/// Trusted deployment extension. Visibility checks during listing use a read-only snapshot.
+/// Keep the tool's authorized transaction short; put external I/O in `AfterCommit`.
 pub trait McpExtensionProvider: Send + Sync + 'static {
     /// Tool schemas require a `workspace_id` UUID and declare any `x-mcp-header` bindings.
     fn tools(&self) -> Vec<McpExtensionTool>;
@@ -88,7 +108,7 @@ pub trait McpExtensionProvider: Send + Sync + 'static {
         &'a self,
         context: McpExtensionContext<'a>,
         request: CallToolRequestParams,
-    ) -> BoxFuture<'a, Result<CallToolResult, ErrorData>>;
+    ) -> BoxFuture<'a, Result<McpExtensionOutcome, ErrorData>>;
 }
 
 fn context<'a>(
@@ -110,6 +130,7 @@ fn context<'a>(
         principal_id,
         agent_id,
         connection,
+        wake: None,
     }
 }
 
@@ -490,11 +511,21 @@ impl Server {
         {
             return Err(missing());
         }
-        let result = provider
-            .call_tool(context(scope, &principal, &mut tx), request)
-            .await?;
+        let mut wake = None;
+        let mut invocation = context(scope, &principal, &mut tx);
+        invocation.wake = Some(&mut wake);
+        let result = provider.call_tool(invocation, request).await?;
         tx.commit().await.map_err(read::database)?;
-        Ok(result)
+        if let Some(deadline) = wake {
+            record_committed_wake(deadline);
+            if let Some(wake) = &self.wake {
+                wake.arm_earlier(deadline);
+            }
+        }
+        match result {
+            McpExtensionOutcome::Complete(result) => Ok(result),
+            McpExtensionOutcome::AfterCommit(work) => work.await,
+        }
     }
 
     pub(super) async fn skills(

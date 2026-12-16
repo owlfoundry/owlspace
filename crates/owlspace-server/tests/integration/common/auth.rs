@@ -26,7 +26,8 @@ pub async fn build(cfg: ServerConfig) -> (Router, AuthService) {
     let slot = Arc::new(OnceLock::new());
     let capture = slot.clone();
     let app = ServerBuilder::single_organization(cfg)
-        .with_extension_routes(move |auth| {
+        .with_extension_routes(move |extension| {
+            let auth = extension.auth;
             assert!(capture.set(auth).is_ok());
             Router::new()
         })

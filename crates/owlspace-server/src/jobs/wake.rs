@@ -41,9 +41,10 @@ tokio::task_local! {
     static COMMITTED_WAKE: Cell<Option<OffsetDateTime>>;
 }
 
-// Nested authentication can commit a mutation before its caller constructs a response,
-// including on an error path. Record those deadlines only after the transaction commits.
-pub(crate) fn record_committed_wake(deadline: OffsetDateTime) {
+/// Report a deadline after committing a mutation within a Core request or MCP tool.
+/// The enclosing operation propagates the earliest report even if it returns an error.
+/// Work outside an active Core request or tool must return or publish its deadline directly.
+pub fn record_committed_wake(deadline: OffsetDateTime) {
     let _ = COMMITTED_WAKE.try_with(|wake| {
         wake.set(Some(
             wake.get().map_or(deadline, |prior| prior.min(deadline)),

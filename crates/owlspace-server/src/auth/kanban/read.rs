@@ -215,15 +215,7 @@ pub(crate) async fn card_snapshot(
     .bind(row.id)
     .fetch_all(&mut **tx)
     .await?;
-    let gate = sqlx::query_as(
-        "SELECT id,reason,system_opened FROM blocking_gates WHERE
-        (organization_id,workspace_id,card_id)=($1,$2,$3) AND resolved_at IS NULL",
-    )
-    .bind(scope.organization_id)
-    .bind(scope.workspace_id)
-    .bind(row.id)
-    .fetch_optional(&mut **tx)
-    .await?;
+    let gate = blocking_gate(tx, scope, row.id).await?;
     let mut linked = BTreeMap::new();
     for link in kanban::comment_link_rows(tx, scope, row.id).await? {
         if link.target_card_id == row.id {
@@ -281,15 +273,37 @@ pub(crate) async fn card_snapshot(
         loop_guard_paused: Some(paused),
         assignee_principal_ids,
         prerequisite_ids,
-        blocking_gate: gate.map(|(id, reason, system_opened)| dto::BlockingGate {
-            id,
-            reason,
-            system_opened,
-        }),
+        blocking_gate: gate,
         linked_comments: linked.into_values().collect(),
         linked_discussions,
         source_channel_message,
     })
+}
+
+async fn blocking_gate(
+    db: &mut PgConnection,
+    scope: WorkspaceScope,
+    card: Uuid,
+) -> Result<Option<dto::BlockingGate>> {
+    let row = sqlx::query_as(
+        "SELECT g.id,g.reason,g.system_opened,COALESCE(g.opener_account_id,m.account_id),g.opener_principal_id
+        FROM blocking_gates g LEFT JOIN principals p
+          ON (p.organization_id,p.workspace_id,p.id)=(g.organization_id,g.workspace_id,g.opener_principal_id) AND p.kind='member'
+        LEFT JOIN members m ON (m.organization_id,m.workspace_id,m.id)=(p.organization_id,p.workspace_id,p.member_id)
+        WHERE (g.organization_id,g.workspace_id,g.card_id)=($1,$2,$3) AND g.resolved_at IS NULL",
+    )
+    .bind(scope.organization_id).bind(scope.workspace_id).bind(card).fetch_optional(db).await?;
+    Ok(row.map(
+        |(id, reason, system_opened, opened_by_account_id, opened_by_principal_id)| {
+            dto::BlockingGate {
+                id,
+                reason,
+                system_opened,
+                opened_by_account_id,
+                opened_by_principal_id,
+            }
+        },
+    ))
 }
 
 pub(super) async fn artifacts(ctx: Context) -> Result<Response> {
@@ -335,10 +349,7 @@ pub(super) async fn comments(
 ) -> Result<Response> {
     let (mut tx, replay) = ctx.read(WorkspaceAction::Read).await?;
     let card = resolve_card(&mut tx, ctx.scope, ctx.card_ref()?).await?;
-    let limit = query.limit.unwrap_or(50);
-    if !(1..=100).contains(&limit) {
-        return Err(KanbanError::Invalid("invalid comment page limit"));
-    }
+    let limit = kanban::comment_page_limit(query.limit.unwrap_or(50))?;
     let after = query
         .cursor
         .as_deref()
@@ -346,8 +357,9 @@ pub(super) async fn comments(
             parse_comment_cursor(cursor).ok_or(KanbanError::Invalid("invalid comment cursor"))
         })
         .transpose()?;
-    let mut rows = kanban::comment_rows(&mut tx, ctx.scope, card, after, Some(limit + 1)).await?;
-    let limit = usize::try_from(limit).expect("bounded comment page limit");
+    let mut rows =
+        kanban::comment_rows(&mut tx, ctx.scope, card, after, i64::from(limit) + 1).await?;
+    let limit = usize::from(limit);
     let keys: Vec<_> = rows.iter().take(limit).map(|row| row.row.id).collect();
     let bytes = kanban::comment_card_bytes(&mut tx, ctx.scope, card, &keys).await?;
     let count = crate::discussion::byte_prefix(
@@ -371,6 +383,29 @@ pub(super) async fn comments(
     } else {
         linked_comments(&mut tx, ctx.scope, card, &keys[..count]).await?
     };
+    let mentions = if matches!(
+        ctx.credential.surface(),
+        crate::auth::files::Surface::Browser
+    ) {
+        let sources = rows
+            .iter()
+            .filter_map(|entry| {
+                (entry.row.deleted_at.is_none() && !entry.row.mentioned_agent_ids.is_empty())
+                    .then_some(entry.row.id)
+            })
+            .collect::<Vec<_>>();
+        Some(
+            dispatch::mention_outcomes(
+                &mut tx,
+                ctx.scope,
+                dispatch::MentionAnchor::Card(card),
+                &sources,
+            )
+            .await?,
+        )
+    } else {
+        None
+    };
     let mut page = dto::CommentPage {
         items: Vec::new(),
         next_cursor: None,
@@ -386,13 +421,32 @@ pub(super) async fn comments(
         .into_iter()
         .map(|row| {
             let id = row.row.id;
+            let mut metadata = comment_metadata(row.row, linked.remove(&id).unwrap_or_default())?;
+            if let Some(mentions) = &mentions
+                && metadata.deleted_at.is_none()
+                && !truncated
+            {
+                metadata.mention_deliveries =
+                    dispatch::mention_deliveries(mentions, id, &metadata.mentioned_agent_ids);
+            }
             Ok(dto::CommentSummary {
                 metadata_truncated: truncated,
-                metadata: comment_metadata(row.row, linked.remove(&id).unwrap_or_default())?,
+                metadata,
                 projection: row.body.into(),
             })
         })
         .collect::<Result<_>>()?;
+    let page = fit_comment_page(page, &cursors, &lengths, has_more, base)?;
+    snapshot(tx, replay, page).await
+}
+
+fn fit_comment_page(
+    mut page: dto::CommentPage,
+    cursors: &[String],
+    lengths: &HashMap<Uuid, usize>,
+    has_more: bool,
+    base: usize,
+) -> Result<dto::CommentPage> {
     let envelope = |next: Option<&dto::CommentSummary>| {
         next.map_or(base, |row| base - 4 + 2 + lengths[&row.metadata.id])
     };
@@ -406,6 +460,7 @@ pub(super) async fn comments(
         row.metadata.mentioned_account_ids.clear();
         row.metadata.mentioned_agent_ids.clear();
         row.metadata.linked_cards.clear();
+        row.metadata.mention_deliveries.clear();
         count = page_prefix(&page.items, has_more, LIST_BYTES, envelope)
             .map_err(|_| AuthError::Internal)?;
         if count == 0 {
@@ -416,7 +471,7 @@ pub(super) async fn comments(
         page.next_cursor = Some(cursors[count - 1].clone());
         page.items.truncate(count);
     }
-    snapshot(tx, replay, page).await
+    Ok(page)
 }
 
 pub(super) async fn comment(
@@ -430,7 +485,22 @@ pub(super) async fn comment(
         kanban::comment_detail(&mut tx, ctx.scope, card, id, query.expected_revision).await?;
     let mut linked = linked_comments(&mut tx, ctx.scope, card, &[id]).await?;
     let body = std::mem::take(&mut row.body);
-    let metadata = comment_metadata(row, linked.remove(&id).unwrap_or_default())?;
+    let mut metadata = comment_metadata(row, linked.remove(&id).unwrap_or_default())?;
+    if matches!(
+        ctx.credential.surface(),
+        crate::auth::files::Surface::Browser
+    ) && !metadata.mentioned_agent_ids.is_empty()
+    {
+        let outcomes = dispatch::mention_outcomes(
+            &mut tx,
+            ctx.scope,
+            dispatch::MentionAnchor::Card(card),
+            &[id],
+        )
+        .await?;
+        metadata.mention_deliveries =
+            dispatch::mention_deliveries(&outcomes, id, &metadata.mentioned_agent_ids);
+    }
     snapshot(tx, replay, dto::Comment { metadata, body }).await
 }
 
@@ -475,6 +545,7 @@ fn comment_metadata(
         revision: row.revision,
         mentioned_account_ids: row.mentioned_account_ids,
         mentioned_agent_ids: row.mentioned_agent_ids,
+        mention_deliveries: Vec::new(),
         linked_cards: linked.into_values().collect(),
         created_at: timestamp(row.created_at)?,
         edited_at: row.edited_at.map(timestamp).transpose()?,

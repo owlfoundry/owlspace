@@ -934,6 +934,7 @@ export function MachinesPage(props: FleetProps) {
           }
           close={close}
           refresh={refresh}
+          machinesReady={registrations.isSuccess}
           machines={all.filter(
             (row) =>
               row.kind === "local" &&

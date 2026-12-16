@@ -1162,6 +1162,18 @@ test("production discussion queries erase denied bodies, attachments and child c
   const channel = { ...scope, channel: "thread" };
   const card = { ...scope, card: "card" };
   const detail = { id: "entry", revision: 4, body: "previously hydrated" };
+  const history = {
+    messages: [{ ...detail, seq: 1 }],
+    has_earlier: false,
+    has_more: false,
+  };
+  const comments = { items: [detail] };
+  const historyOptions = channelHistoryOptions(channel, 0);
+  const commentsOptions = cardCommentsOptions(card, 0);
+  const childData = new Map([
+    [historyOptions.queryKey, { pages: [history], pageParams: [null] }],
+    [commentsOptions.queryKey, { pages: [comments], pageParams: [""] }],
+  ]);
   const attachment = [{ id: "attachment", can_delete: true }];
   const unrelated = commentAttachmentsOptions(
     { ...card, workspace: "another", comment: detail.id },
@@ -1187,10 +1199,17 @@ test("production discussion queries erase denied bodies, attachments and child c
     { ...card, comment: detail.id },
     0,
   );
+  const commentAnchor = discussionDetailKey(
+    scope,
+    "cards",
+    card.card,
+    { ...detail, revision: "latest" },
+    0,
+  );
   for (const [options, response, child, denial] of [
     [
-      channelHistoryOptions(channel, 0),
-      { messages: [detail] },
+      historyOptions,
+      history,
       [
         discussionDetailKey(scope, "channels", channel.channel, detail, 0),
         messageFiles.queryKey,
@@ -1198,10 +1217,11 @@ test("production discussion queries erase denied bodies, attachments and child c
       403,
     ],
     [
-      cardCommentsOptions(card, 0),
-      { items: [detail] },
+      commentsOptions,
+      comments,
       [
         discussionDetailKey(scope, "cards", card.card, detail, 0),
+        commentAnchor,
         commentFiles.queryKey,
       ],
       404,
@@ -1209,13 +1229,13 @@ test("production discussion queries erase denied bodies, attachments and child c
     [
       channelOptions(channel),
       { id: channel.channel },
-      [channelHistoryOptions(channel, 0).queryKey, messageFiles.queryKey],
+      [historyOptions.queryKey, messageFiles.queryKey],
       403,
     ],
     [
       cardOptions(scope, "42"),
       { id: card.card },
-      [cardCommentsOptions(card, 0).queryKey, commentFiles.queryKey],
+      [commentsOptions.queryKey, commentAnchor, commentFiles.queryKey],
       404,
     ],
     [messageFiles, attachment, [], 404],
@@ -1229,7 +1249,8 @@ test("production discussion queries erase denied bodies, attachments and child c
         : new QueryObserver(queryClient, options);
     const stop = observer.subscribe(() => {});
     assert.ok((await observer.refetch()).data);
-    for (const key of child) queryClient.setQueryData(key, detail);
+    for (const key of child)
+      queryClient.setQueryData(key, childData.get(key) ?? detail);
     for (const hiddenStatus of [denial, 503]) {
       status = hiddenStatus;
       const current = await observer.refetch();

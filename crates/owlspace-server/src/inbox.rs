@@ -53,6 +53,8 @@ pub struct NotificationInput {
     pub source_kind: String,
     pub source_id: Uuid,
     pub gate_id: Option<Uuid>,
+    pub message_id: Option<Uuid>,
+    pub comment_id: Option<Uuid>,
     pub title: Option<String>,
     pub body: Option<String>,
     pub created_at: Option<OffsetDateTime>,
@@ -225,12 +227,12 @@ async fn insert_batch(
     sqlx::query_as(AssertSqlSafe(format!(
         "INSERT INTO notifications
             (organization_id,workspace_id,id,recipient_account_id,category,reason,anchor_kind,anchor_id,
-             source_kind,source_id,gate_id,title,body,created_at)
+             source_kind,source_id,gate_id,message_id,comment_id,title,body,created_at)
          SELECT $1,$2,i.id,i.account,i.category,i.reason,i.anchor_kind,i.anchor_id,
-             i.source_kind,i.source_id,i.gate_id,i.title,i.body,COALESCE(i.created_at,statement_timestamp())
+             i.source_kind,i.source_id,i.gate_id,i.message_id,i.comment_id,i.title,i.body,COALESCE(i.created_at,statement_timestamp())
          FROM unnest($3::uuid[],$4::uuid[],$5::text[],$6::text[],$7::text[],$8::uuid[],
-                    $9::text[],$10::uuid[],$11::uuid[],$12::text[],$13::text[],$14::timestamptz[])
-             i(id,account,category,reason,anchor_kind,anchor_id,source_kind,source_id,gate_id,title,body,created_at)
+                    $9::text[],$10::uuid[],$11::uuid[],$12::uuid[],$13::uuid[],$14::text[],$15::text[],$16::timestamptz[])
+             i(id,account,category,reason,anchor_kind,anchor_id,source_kind,source_id,gate_id,message_id,comment_id,title,body,created_at)
          ON CONFLICT (organization_id,workspace_id,{key},recipient_account_id) WHERE {predicate}
          DO UPDATE SET id=notifications.id RETURNING id,recipient_account_id,source_kind,source_id,gate_id"
     )))
@@ -244,6 +246,8 @@ async fn insert_batch(
     .bind(rows.iter().map(|r| r.source_kind.as_str()).collect::<Vec<_>>())
     .bind(rows.iter().map(|r| r.source_id).collect::<Vec<_>>())
     .bind(rows.iter().map(|r| r.gate_id).collect::<Vec<_>>())
+    .bind(rows.iter().map(|r| r.message_id).collect::<Vec<_>>())
+    .bind(rows.iter().map(|r| r.comment_id).collect::<Vec<_>>())
     .bind(rows.iter().map(|r| r.title.as_deref()).collect::<Vec<_>>())
     .bind(rows.iter().map(|r| r.body.as_deref()).collect::<Vec<_>>())
     .bind(rows.iter().map(|r| r.created_at).collect::<Vec<_>>())
@@ -373,7 +377,7 @@ pub(crate) struct Filter {
 fn matching_sql(caller_kind: &str) -> String {
     let visible = visible_workspace_resource("n.anchor_kind", "n.anchor_id", "$3", caller_kind);
     format!("SELECT id, category, reason, anchor_kind, anchor_id, source_kind, source_id,
-                    gate_id, resolved_at, title, body, created_at, read_at, archived_at
+                    gate_id, message_id, comment_id, resolved_at, title, body, created_at, read_at, archived_at
              FROM notifications n WHERE (organization_id, workspace_id, recipient_account_id) = ($1, $2, $3)
                AND {visible} AND ($4::text IS NULL OR category = $4)
                AND (archived_at IS NOT NULL) = $5 AND ($5 OR resolved_at IS NULL)")

@@ -152,6 +152,10 @@ pub struct AgentRegistration {
     pub delivery_purposes: Vec<DeliveryPurpose>,
     pub presence: AgentPresence,
     pub credential_active: bool,
+    /// Whether the caller can target this Agent for automation, independent of presence.
+    #[serde(default)]
+    #[schema(required = true)]
+    pub dispatch_eligible: bool,
     pub owner_can_write: bool,
     pub desired_runtime_config: Option<AgentRuntimeConfig>,
     pub observed_runtime_state: Option<ObservedAgentRuntimeState>,

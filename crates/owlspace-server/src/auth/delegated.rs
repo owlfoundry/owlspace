@@ -428,21 +428,26 @@ impl McpCaller {
 }
 
 impl AuthService {
-    pub(crate) async fn authenticate_mcp(&self, token: &str) -> Result<McpCaller> {
-        use super::fleet::agents::AGENT_PREFIX;
+    pub(crate) async fn authenticate_agent_mcp(&self, token: &str) -> Result<McpCaller> {
+        let secret = Secret::parse(token, super::fleet::agents::AGENT_PREFIX)?;
         let mut tx = self.begin_read().await?;
-        let (credential_id, organization_id, workspaces, is_agent) = if token
-            .starts_with(AGENT_PREFIX)
-        {
-            let secret = Secret::parse(token, AGENT_PREFIX)?;
-            let scope = self.agent_credential_scope(&mut tx, &secret).await?;
-            (
-                secret.id,
-                scope.organization_id,
-                BTreeMap::from([(scope.workspace_id, "agent".into())]),
-                true,
-            )
-        } else {
+        let scope = self.agent_credential_scope(&mut tx, &secret).await?;
+        tx.commit().await?;
+        Ok(McpCaller {
+            credential_id: secret.id,
+            organization_id: scope.organization_id,
+            workspaces: BTreeMap::from([(scope.workspace_id, "agent".into())]),
+            is_agent: true,
+            token: crate::config::SecretValue::new(token.to_owned()),
+        })
+    }
+
+    pub(crate) async fn authenticate_mcp(&self, token: &str) -> Result<McpCaller> {
+        if token.starts_with(super::fleet::agents::AGENT_PREFIX) {
+            return self.authenticate_agent_mcp(token).await;
+        }
+        let mut tx = self.begin_read().await?;
+        let (credential_id, organization_id, workspaces) = {
             // Admission uses the credential's own scope. A valid token used against a
             // different Workspace fails authorization inside the operation, not OAuth discovery.
             let (secret, row) = if token.starts_with(oauth::ACCESS_PREFIX) {
@@ -473,14 +478,14 @@ impl AuthService {
             if !matches_digest(&verifier, &secret.verifier()) {
                 return Err(AuthError::Unauthorized);
             }
-            (secret.id, organization_id, workspaces, false)
+            (secret.id, organization_id, workspaces)
         };
         tx.commit().await?;
         Ok(McpCaller {
             credential_id,
             organization_id,
             workspaces,
-            is_agent,
+            is_agent: false,
             token: crate::config::SecretValue::new(token.to_owned()),
         })
     }

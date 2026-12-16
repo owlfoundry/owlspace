@@ -12,6 +12,7 @@ import {
   workspaceDomains,
   type Scope,
 } from "./workspace-cache.ts";
+import type { Schema } from "./session";
 import type { QueryClient } from "@tanstack/react-query";
 
 export function workspaceEventQuery(
@@ -45,7 +46,7 @@ export function workspaceEventQuery(
   return workspaceDomains(key, scope, topic);
 }
 
-function refreshWorkspaceDomains(
+async function refreshWorkspaceDomains(
   client: QueryClient,
   scope: Scope,
   topic?: string,
@@ -58,10 +59,49 @@ function refreshWorkspaceDomains(
       ((topic === "workspace" || topic === "channels") &&
         isDiscussionDetail(queryKey, scope)),
   });
-  return client.invalidateQueries({
+  const matching = (key: readonly unknown[]) =>
+    !isChatFilesQuery(key, scope) && workspaceEventQuery(key, scope, topic);
+  const revisionPinnedComment = (key: readonly unknown[]) =>
+    key[3] === "cards" &&
+    isDiscussionBodyQuery(key) &&
+    typeof key[7] === "number";
+  const commentAttachments = (key: readonly unknown[]) =>
+    key[3] === "cards" && key[5] === "attachments";
+  const dependsOnComment = (key: readonly unknown[]) =>
+    revisionPinnedComment(key) || commentAttachments(key);
+  await client.invalidateQueries({
     predicate: ({ queryKey }) =>
-      !isChatFilesQuery(queryKey, scope) &&
-      workspaceEventQuery(queryKey, scope, topic),
+      matching(queryKey) && !dependsOnComment(queryKey),
+  });
+  // Revalidate children after loading the list: a comment can have a new
+  // revision or be deleted while its previous observers are still mounted.
+  await client.invalidateQueries({
+    predicate: ({ queryKey }) => {
+      if (!matching(queryKey) || !dependsOnComment(queryKey)) return false;
+      const [, , , , card, , comment, slot, detailGeneration] = queryKey;
+      const pinned = revisionPinnedComment(queryKey);
+      const summaries = client.getQueryData<{ pages: Schema<"CommentPage">[] }>(
+        [
+          "workspace",
+          scope.org,
+          scope.workspace,
+          "cards",
+          card,
+          "comments",
+          pinned ? detailGeneration : slot,
+        ],
+      );
+      return (
+        summaries?.pages.some((page) =>
+          page.items.some(
+            (entry) =>
+              entry.id === comment &&
+              !entry.deleted_at &&
+              (!pinned || entry.revision === slot),
+          ),
+        ) ?? false
+      );
+    },
   });
 }
 

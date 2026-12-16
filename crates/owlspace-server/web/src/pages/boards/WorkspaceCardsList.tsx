@@ -227,6 +227,7 @@ export function WorkspaceCards({
                         open(entry.id, {
                           board: entry.board_id,
                           search: where.search,
+                          hash: where.hash,
                           focus: entry.id,
                           scroll: 0,
                           workspaceList: true,

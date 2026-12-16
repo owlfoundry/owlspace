@@ -1219,6 +1219,10 @@ async fn roster_presence_and_private_hints_follow_committed_carrier_edges() {
 }
 
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one timeline verifies both history directions and detail recovery"
+)]
 async fn summary_relationship_overflow_preserves_the_row_and_advances_history() {
     let Some((_db, url, pool)) = common::postgres_migrated().await else {
         return;
@@ -1252,7 +1256,7 @@ async fn summary_relationship_overflow_preserves_the_row_and_advances_history() 
         .await,
         Err(KanbanError::Invalid("too many linked Cards"))
     ));
-    let page = f
+    let latest = f
         .send(
             own,
             Method::GET,
@@ -1261,13 +1265,28 @@ async fn summary_relationship_overflow_preserves_the_row_and_advances_history() 
             S::OK,
         )
         .await;
+    assert_eq!(latest["messages"][0]["id"], second["id"]);
+    assert_eq!(latest["has_earlier"], true);
+    assert_eq!(latest["has_more"], false);
+    let seq = latest["messages"][0]["seq"].as_i64().unwrap();
+    let page = f
+        .send(
+            own,
+            Method::GET,
+            &format!("{root}?limit=1&before_seq={seq}"),
+            Value::Null,
+            S::OK,
+        )
+        .await;
+    assert_eq!(page["has_earlier"], false);
+    assert_eq!(page["has_more"], false);
     assert_eq!(page["messages"][0]["id"], json!(first));
     assert_eq!(page["messages"][0]["metadata_truncated"], true);
     assert_eq!(page["messages"][0]["body"], &body[..8191]);
     assert_eq!(page["messages"][0]["body_bytes"], body.len());
     assert_eq!(page["messages"][0]["body_truncated"], true);
     assert_eq!(page["messages"][0]["linked_cards"], json!([]));
-    let after = page["next_after_seq"].as_i64().unwrap();
+    let after = page["messages"][0]["seq"].as_i64().unwrap();
     let next = f
         .send(
             own,

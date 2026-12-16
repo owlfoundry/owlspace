@@ -5,10 +5,29 @@ import {
   cardCommentApi as commentApi,
   cardCommentsApi as commentsApi,
 } from "./discussion-queries";
-import { api, required, sessionProof, type Schema } from "./session";
+import {
+  api,
+  apiErrorCode,
+  checkApiResult,
+  required,
+  sessionProof,
+  type Schema,
+} from "./session";
 import type { Scope } from "./workspace";
 
 const intentApi = `${commentsApi}/upload-intents` as const;
+
+export function checkCommentWrite(
+  result: { response: Response; error?: unknown },
+  attached: boolean,
+) {
+  const code = apiErrorCode(result.error);
+  // Text-only comments use the Kanban stale-card error. Upload reservations
+  // and publications use the file revision code, alongside unrelated 409s.
+  if (code === "revision_conflict" || (!attached && code === "stale_revision"))
+    checkRevision(result);
+  else checkApiResult(result);
+}
 
 export async function writeComment(
   path: Scope & { card: string },
@@ -28,7 +47,7 @@ export async function writeComment(
         ...(proof && { headers: proof() }),
         body,
       });
-  checkRevision(result);
+  checkCommentWrite(result, !!body.upload_intent_ids?.length);
 }
 
 export async function uploadCardComment(
@@ -37,7 +56,10 @@ export async function uploadCardComment(
   revision: number,
   files: readonly File[],
   signal: AbortSignal,
-  comment?: Pick<Schema<"WriteComment">, "body" | "mentioned_agent_ids">,
+  comment?: Pick<
+    Schema<"WriteComment">,
+    "body" | "mentioned_agent_ids" | "mentioned_account_ids"
+  >,
 ) {
   const key = crypto.randomUUID();
   const proof = sessionProof(account, path);
@@ -59,7 +81,7 @@ export async function uploadCardComment(
           operation_id: `${key}-${index}`,
         },
       });
-      checkRevision(result);
+      checkCommentWrite(result, true);
       return required(result);
     },
     async (file, intent) => {

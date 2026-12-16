@@ -1188,7 +1188,7 @@ async fn blocking_gate_from_dispatch_arms_a_new_trigger_selection() {
         .unwrap();
     let card = f.move_default(&card, Category::Ready).await;
     let changed = sqlx::query(
-        "UPDATE deliveries SET reserved_at=clock_timestamp() - interval '16 minutes'
+        "UPDATE deliveries SET pending_since=clock_timestamp() - interval '16 minutes'
         WHERE card_id=$1 AND purpose='work' AND state='pending'",
     )
     .bind(card.id)

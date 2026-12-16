@@ -47,10 +47,12 @@ export function SpaceFilesTab({
   scope,
   account,
   writable,
+  canDelete,
 }: {
   scope: Scope;
   account: string;
   writable: boolean;
+  canDelete: boolean;
 }) {
   const { t } = useLocale();
   const query = useInfiniteQuery({
@@ -80,6 +82,7 @@ export function SpaceFilesTab({
                 entry={entry}
                 account={account}
                 writable={writable}
+                canDelete={canDelete}
               />
             ))}
           </ul>
@@ -105,11 +108,13 @@ function SpaceItem({
   scope,
   entry,
   writable,
+  canDelete,
   account,
 }: {
   scope: Scope;
   entry: Schema<"SpaceFilePath">;
   writable: boolean;
+  canDelete: boolean;
   account: string;
 }) {
   const { t } = useLocale();
@@ -177,6 +182,7 @@ function SpaceItem({
           )}
           {version && current && (
             <div className="stack">
+              <h3>{t("spaceFilesTab.currentVersion")}</h3>
               <SpaceVersionFacts version={version} />
               <div className="row collab-wrap">
                 <Button
@@ -190,24 +196,24 @@ function SpaceItem({
                   {t("spaceFilesTab.downloadCurrentVersion")}
                 </Button>
                 {writable && (
-                  <>
-                    <Button
-                      disabled={current.revision < entry.revision}
-                      onClick={() => setUpload(current)}
-                    >
-                      {t("spaceFilesTab.uploadNewVersion")}
-                    </Button>
-                    <Button
-                      variant="quiet"
-                      disabled={current.revision < entry.revision}
-                      onClick={() => setRemove(true)}
-                    >
-                      {t("spaceFilesTab.deletePath")}
-                    </Button>
-                  </>
+                  <Button
+                    disabled={current.revision < entry.revision}
+                    onClick={() => setUpload(current)}
+                  >
+                    {t("spaceFilesTab.uploadNewVersion")}
+                  </Button>
+                )}
+                {canDelete && (
+                  <Button
+                    variant="quiet"
+                    disabled={current.revision < entry.revision}
+                    onClick={() => setRemove(true)}
+                  >
+                    {t("spaceFilesTab.deletePath")}
+                  </Button>
                 )}
               </div>
-              {upload && (
+              {writable && upload && (
                 <Upload
                   scope={scope}
                   account={account}
@@ -215,7 +221,7 @@ function SpaceItem({
                   close={() => setUpload(undefined)}
                 />
               )}
-              {remove && (
+              {canDelete && remove && (
                 <RevisionDelete
                   revision={current.revision}
                   latestRevision={Math.max(current.revision, entry.revision)}

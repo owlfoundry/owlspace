@@ -305,7 +305,7 @@ impl Dispatch {
                     Refusal::Deferred(_) => unreachable!(),
                 };
                 let retry = now + Duration::seconds(5);
-                sqlx::query("UPDATE deliveries SET state='pending',reason=$4,retry_at=$5,claim_by=NULL,
+                sqlx::query("UPDATE deliveries SET state='pending',reason=$4,retry_at=$5,
                     attempt_lease_until=NULL,status_dirty_generation=status_dirty_generation+1,
                     status_dirty_at=clock_timestamp(),updated_at=clock_timestamp() WHERE (organization_id,workspace_id,id)=($1,$2,$3)")
                     .bind(s.organization_id).bind(s.workspace_id).bind(key.id).bind(reason).bind(retry).execute(&mut *tx).await?;
@@ -1301,6 +1301,8 @@ impl Dispatch {
                 source_kind: "agent_notify".into(),
                 source_id: id,
                 gate_id: None,
+                message_id: None,
+                comment_id: None,
                 title: input.title.map(str::to_owned),
                 body: Some(input.body.to_owned()),
                 created_at: None,

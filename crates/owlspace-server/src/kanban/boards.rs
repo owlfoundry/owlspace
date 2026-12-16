@@ -486,10 +486,10 @@ fn check_board(fields: &BoardFields) -> Result<()> {
     if fields
         .auto_archive_completed_days_override
         .flatten()
-        .is_some_and(|days| days < 0)
+        .is_some_and(|days| !(0..=super::cards::MAX_AUTO_ARCHIVE_DAYS).contains(&days))
     {
         return Err(KanbanError::Invalid(
-            "Board auto-archive override must be nonnegative",
+            "Board auto-archive override must be between 0 and 3650",
         ));
     }
     Ok(())

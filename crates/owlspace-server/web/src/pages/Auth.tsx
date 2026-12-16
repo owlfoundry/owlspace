@@ -25,6 +25,7 @@ import {
   appUrl,
   clearIdentity,
   ensureOk,
+  markSetupComplete,
   reloadSession,
   required,
   useSetup,
@@ -393,16 +394,14 @@ export function Setup() {
               const { response } = await api.POST("/api/browser/setup", {
                 body,
               });
-              if (response.status === 404) {
-                navigate("/login", { replace: true });
-                return;
-              }
-              ensureOk(response);
+              if (response.status !== 404) ensureOk(response);
+              await markSetupComplete(response.status);
               navigate("/login", {
                 replace: true,
-                state: {
-                  confirmation: t("auth.setupDone"),
-                },
+                state:
+                  response.status === 201
+                    ? { confirmation: t("auth.setupDone") }
+                    : undefined,
               });
             });
           }}
@@ -465,7 +464,9 @@ export function Invite({
   const { token = "" } = useParams();
   const navigate = useNavigate();
   const action = useAction();
-  const [existingAccount, setExistingAccount] = useState(false);
+  const location = useLocation();
+  const changedPassword = location.state?.passwordChanged === true;
+  const [existingAccount, setExistingAccount] = useState(changedPassword);
   const path = `/invite/${token}`;
   const preview = useQuery({
     queryKey: ["invite", token],
@@ -520,6 +521,11 @@ export function Invite({
           : undefined
       }
     >
+      {changedPassword && !session && (
+        <p className="confirmation" role="status">
+          {t("auth.passwordChanged")}
+        </p>
+      )}
       {preview.isPending && <Skeleton label={t("auth.checkingInvite")} />}
       {preview.isError && (
         <ErrorState
@@ -734,6 +740,13 @@ function PasswordForm({
           }
           clearIdentity();
           if (location.pathname === "/oauth/consent") return;
+          if (isInvitation(location.pathname)) {
+            navigate(location.pathname, {
+              replace: true,
+              state: { passwordChanged: true },
+            });
+            return;
+          }
           navigate("/login", {
             replace: true,
             state: {

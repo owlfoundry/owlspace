@@ -37,16 +37,21 @@ export function ChatFilesTab({
   workspace,
   account,
   writable,
+  transfers,
 }: {
   scope: Scope;
   root: string;
   workspace: string;
   account: string;
   writable: boolean;
+  transfers: boolean;
 }) {
   const { locale, t } = useLocale();
   const channels = readable(useQuery(channelsOptions(scope)));
-  const storage = useQuery(attachmentUsageOptions(scope));
+  const storage = useQuery({
+    ...attachmentUsageOptions(scope),
+    enabled: transfers,
+  });
   // A new tab visit starts without any attachment data from an older observer.
   const view = useId();
   const access = chatFilesAccess(queryClient, scope);
@@ -78,12 +83,9 @@ export function ChatFilesTab({
   const usage = readable(storage)?.chat_files;
   function source(file: Attachment) {
     if (file.owner_kind === "card_comment")
-      return `${root}/cards/${file.card_id}`;
+      return `${root}/cards/${file.card_id}#comment-${file.comment_id}`;
     const channel = channels?.find(({ id }) => id === file.channel_id);
-    return (
-      channel &&
-      `${root}/${isDm(channel.kind) ? "dms" : "channels"}/${channel.id}?message=${file.message_id}`
-    );
+    return `${root}/${channel && isDm(channel.kind) ? "dms" : "channels"}/${file.channel_id}?message=${file.message_id}`;
   }
   return (
     <>
@@ -116,6 +118,7 @@ export function ChatFilesTab({
                 workspace={workspace}
                 account={account}
                 canPromote={writable}
+                transfers={transfers}
                 sourceLink={source(file)}
                 refresh={() => refreshFiles(scope)}
               />
@@ -171,6 +174,7 @@ export function AttachmentRow({
   privateSource,
   sourceLink,
   visible = true,
+  transfers = true,
 }: {
   scope: Scope;
   file: Attachment;
@@ -181,6 +185,7 @@ export function AttachmentRow({
   privateSource?: boolean;
   sourceLink?: string | undefined;
   visible?: boolean;
+  transfers?: boolean;
 }) {
   const { t, locale } = useLocale();
   const [preview, setPreview] = useState<string>();
@@ -189,6 +194,7 @@ export function AttachmentRow({
     setPreview(undefined),
   );
   const action = useAction();
+  const canTransfer = transfers && file.available;
   const format = imageTypes.includes(file.content_type)
     ? "image"
     : audioTypes.includes(file.content_type)
@@ -214,66 +220,59 @@ export function AttachmentRow({
         </div>
         <div className="row collab-wrap">
           {sourceLink && <Link to={sourceLink}>{t("files.viewSource")}</Link>}
-          {file.available && (
-            <>
-              <Button
-                disabled={action.pending}
-                size="sm"
-                variant="quiet"
-                aria-label={t("common.download")}
-                title={t("common.download")}
-                icon={<Icon name="download" />}
-                onClick={() =>
-                  void action.run(() => downloadAttachment(scope, file.id))
-                }
-              />
-              {(format || canPromote || removal.canRemove) && (
-                <ActionMenu label={t("common.moreActions")}>
-                  {format && (
-                    <Button
-                      disabled={action.pending}
-                      onClick={() =>
-                        preview
-                          ? setPreview(undefined)
-                          : void action.run(async () => {
-                              try {
-                                setPreview(
-                                  await attachmentPreview(scope, file.id),
-                                );
-                              } catch (error) {
-                                if (
-                                  error instanceof ApiError &&
-                                  error.status === 400
-                                )
-                                  throw new Error(
-                                    t("validation.inlinePreview"),
-                                    {
-                                      cause: error,
-                                    },
-                                  );
-                                throw error;
-                              }
-                            })
-                      }
-                    >
-                      {preview
-                        ? t("chatFilesTab.closePreview")
-                        : t("chatFilesTab.preview")}
-                    </Button>
-                  )}
-                  {canPromote && (
-                    <Button variant="quiet" onClick={() => setPromote(true)}>
-                      {t("files.promote")}
-                    </Button>
-                  )}
-                  {removal.trigger}
-                </ActionMenu>
+          {canTransfer && (
+            <Button
+              disabled={action.pending}
+              size="sm"
+              variant="quiet"
+              aria-label={t("common.download")}
+              title={t("common.download")}
+              icon={<Icon name="download" />}
+              onClick={() =>
+                void action.run(() => downloadAttachment(scope, file.id))
+              }
+            />
+          )}
+          {((canTransfer && (format || canPromote)) || removal.canRemove) && (
+            <ActionMenu label={t("common.moreActions")}>
+              {canTransfer && format && (
+                <Button
+                  disabled={action.pending}
+                  onClick={() =>
+                    preview
+                      ? setPreview(undefined)
+                      : void action.run(async () => {
+                          try {
+                            setPreview(await attachmentPreview(scope, file.id));
+                          } catch (error) {
+                            if (
+                              error instanceof ApiError &&
+                              error.status === 400
+                            )
+                              throw new Error(t("validation.inlinePreview"), {
+                                cause: error,
+                              });
+                            throw error;
+                          }
+                        })
+                  }
+                >
+                  {preview
+                    ? t("chatFilesTab.closePreview")
+                    : t("chatFilesTab.preview")}
+                </Button>
               )}
-            </>
+              {canTransfer && canPromote && (
+                <Button variant="quiet" onClick={() => setPromote(true)}>
+                  {t("files.promote")}
+                </Button>
+              )}
+              {removal.trigger}
+            </ActionMenu>
           )}
         </div>
       </div>
-      {file.available && preview && format === "image" && (
+      {canTransfer && preview && format === "image" && (
         <img
           className="collab-preview"
           src={preview}
@@ -281,10 +280,10 @@ export function AttachmentRow({
           referrerPolicy="no-referrer"
         />
       )}
-      {file.available && preview && format === "audio" && (
+      {canTransfer && preview && format === "audio" && (
         <audio className="collab-preview" src={preview} controls />
       )}
-      {file.available && preview && format === "video" && (
+      {canTransfer && preview && format === "video" && (
         <video className="collab-preview" src={preview} controls />
       )}
       <ErrorState error={action.error} />
@@ -294,7 +293,7 @@ export function AttachmentRow({
   return (
     <li className="collab-item attachment-item" hidden={!visible}>
       {content}
-      {promote && file.available && (
+      {promote && canTransfer && (
         <Promotion
           scope={scope}
           file={file}

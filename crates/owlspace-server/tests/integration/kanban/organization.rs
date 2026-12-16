@@ -1099,6 +1099,82 @@ async fn maintenance_archives_oldest_eligible_terminal_cards_and_records_system_
 }
 
 #[tokio::test]
+async fn extreme_auto_archive_dates_and_policy_bounds_are_isolated_across_organizations() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let f = fixture(url, pool).await;
+    let owner = human(f.owner);
+    for out_of_range in [0, 3651, i32::MAX] {
+        assert!(matches!(
+            f.kanban()
+                .set_auto_archive_policy(f.scope, owner, None, Some(out_of_range))
+                .await,
+            Err(KanbanError::Invalid(_))
+        ));
+    }
+    f.kanban()
+        .set_auto_archive_policy(f.scope, owner, None, Some(3650))
+        .await
+        .unwrap();
+    assert!(matches!(
+        f.apply(
+            owner,
+            Command::CreateBoard(BoardFields {
+                name: "Rejected".into(),
+                auto_archive_completed_days_override: Some(Some(3651)),
+                ..Default::default()
+            })
+        )
+        .await,
+        Err(KanbanError::Invalid(_))
+    ));
+    let max_board = board_override(&f, 3650).await;
+    for (statement, id) in [
+        (
+            "UPDATE workspaces SET auto_archive_completed_days=3651 WHERE id=$1",
+            f.scope.workspace_id,
+        ),
+        (
+            "UPDATE boards SET auto_archive_completed_days_override=-1 WHERE id=$1",
+            max_board,
+        ),
+    ] {
+        let error = sqlx::query(statement)
+            .bind(id)
+            .execute(&f.pool)
+            .await
+            .unwrap_err();
+        assert_sqlstate(&error, "23514");
+    }
+    let other = another_organization(&f.pool, f.owner).await;
+    let mut db = f.pool.acquire().await.unwrap();
+    let other_board = bare_board(&mut db, other).await;
+    let stale = bare_card(&mut db, other, other_board, 1, Category::Done).await;
+    sqlx::query("UPDATE workspaces SET auto_archive_completed_days=1 WHERE id=$1")
+        .bind(other.workspace_id)
+        .execute(&mut *db)
+        .await
+        .unwrap();
+    let far_future = f.create(owner, max_board, "Far future").await;
+    let far_future = f.move_default(&far_future, Category::Cancelled).await;
+    sqlx::query("UPDATE cards SET completed_at='294276-12-31 00:00:00+00' WHERE id=$1")
+        .bind(far_future.id)
+        .execute(&mut *db)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE cards SET completed_at='0001-01-01 00:00:00+00' WHERE id=$1")
+        .bind(stale)
+        .execute(&mut *db)
+        .await
+        .unwrap();
+    drop(db);
+    f.jobs.run_maintenance(None).await.unwrap();
+    assert!(is_archived(&f.pool, stale).await);
+    assert!(!is_archived(&f.pool, far_future.id).await);
+}
+
+#[tokio::test]
 async fn maintenance_skips_organization_row_locked_for_suspension() {
     let Some((_db, url, pool)) = common::postgres_migrated().await else {
         return;

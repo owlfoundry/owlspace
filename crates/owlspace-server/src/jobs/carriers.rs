@@ -259,8 +259,8 @@ pub(super) async fn run(
 
     let Ok(next_wake_at) = timeout_at(deadline, sqlx::query_scalar::<_, Option<OffsetDateTime>>("SELECT min(deadline) FROM (
         SELECT min(COALESCE(kick_lease_until, kick_retry_at)) AS deadline FROM ws_connections WHERE kick_requested_at IS NOT NULL
-        UNION ALL SELECT min(pending_expires_at) FROM ws_connections WHERE state = 'pending' AND kick_requested_at IS NULL
-        UNION ALL SELECT min(authority_expires_at) FROM ws_connections WHERE authority_expires_at IS NOT NULL AND kick_requested_at IS NULL
+        UNION ALL SELECT min(LEAST(CASE WHEN state = 'pending' THEN pending_expires_at END, authority_expires_at))
+            FROM ws_connections WHERE kick_requested_at IS NULL AND (state = 'pending' OR authority_expires_at IS NOT NULL)
         UNION ALL SELECT min(COALESCE(binding_lease_until, binding_retry_at)) FROM machines WHERE binding_version > acked_binding_version
         ) deadlines").fetch_one(pool)).await else {
         return Ok(deferred(processed));
@@ -330,10 +330,9 @@ async fn promote_expirations(pool: &PgPool, jobs: &JobRunner, max: u32) -> sqlx:
         let candidates: Vec<ExpiringCarrier> = sqlx::query_as("SELECT * FROM (
             SELECT organization_id, workspace_id, account_id, connection_epoch,
                 LEAST(CASE WHEN state = 'pending' THEN pending_expires_at END, authority_expires_at) AS expires_at
-            FROM ws_connections WHERE kick_requested_at IS NULL
-                AND ((state = 'pending' AND pending_expires_at <= statement_timestamp())
-                    OR authority_expires_at <= statement_timestamp())
-        ) due WHERE $1::timestamptz IS NULL OR (expires_at, connection_epoch) > ($1, $2)
+            FROM ws_connections WHERE kick_requested_at IS NULL AND (state = 'pending' OR authority_expires_at IS NOT NULL)
+        ) due WHERE expires_at <= statement_timestamp()
+            AND ($1::timestamptz IS NULL OR (expires_at, connection_epoch) > ($1, $2))
         ORDER BY expires_at, connection_epoch LIMIT $3")
             .bind(cursor.0).bind(cursor.1).bind(scan_size).fetch_all(pool).await?;
         if candidates.is_empty() {

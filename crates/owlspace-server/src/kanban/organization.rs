@@ -326,9 +326,13 @@ impl Kanban<'_> {
         self.operation(&mut tx, scope, actor)
             .require_policy_admin()
             .await?;
-        if days.is_some_and(|value| value <= 0) {
+        if [days, expected_days]
+            .into_iter()
+            .flatten()
+            .any(|value| !(1..=super::cards::MAX_AUTO_ARCHIVE_DAYS).contains(&value))
+        {
             return Err(KanbanError::Invalid(
-                "Workspace auto-archive days must be positive",
+                "Workspace auto-archive days must be between 1 and 3650",
             ));
         }
         let current = auto_archive_days(&mut tx, scope).await?;

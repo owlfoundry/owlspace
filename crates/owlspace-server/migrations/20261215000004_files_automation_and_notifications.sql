@@ -136,11 +136,11 @@ CREATE INDEX upload_intents_expiry ON upload_intents (expires_at, intent_id)
     WHERE status IN ('pending', 'publishing');
 CREATE INDEX upload_intents_workspace ON upload_intents (organization_id, workspace_id, pool, created_at);
 CREATE INDEX upload_intents_chat_account_window_idx
-    ON upload_intents (organization_id, actor_account_id, created_at DESC)
-    WHERE pool = 'chat_files' AND actor_account_id IS NOT NULL;
+    ON upload_intents (organization_id, actor_account_id, admitted_at DESC)
+    WHERE pool = 'chat_files' AND actor_account_id IS NOT NULL AND admitted_at IS NOT NULL;
 CREATE INDEX upload_intents_chat_principal_window_idx
-    ON upload_intents (organization_id, actor_principal_id, created_at DESC)
-    WHERE pool = 'chat_files' AND actor_principal_id IS NOT NULL;
+    ON upload_intents (organization_id, actor_principal_id, admitted_at DESC)
+    WHERE pool = 'chat_files' AND actor_principal_id IS NOT NULL AND admitted_at IS NOT NULL;
 CREATE UNIQUE INDEX upload_intents_operation ON upload_intents
     (organization_id, workspace_id, pool, actor_account_id, actor_principal_id, operation_id) NULLS NOT DISTINCT;
 
@@ -156,7 +156,7 @@ CREATE TABLE blob_gc_jobs (
     created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
     FOREIGN KEY (organization_id, workspace_id) REFERENCES workspaces (organization_id, id) ON DELETE CASCADE
 );
-CREATE INDEX blob_gc_jobs_due ON blob_gc_jobs (not_before, storage_key);
+CREATE INDEX blob_gc_jobs_due ON blob_gc_jobs ((GREATEST(not_before, lease_until)), storage_key);
 
 CREATE TABLE attachments (
     organization_id uuid NOT NULL,
@@ -403,6 +403,7 @@ CREATE TABLE deliveries (
     attempt_generation bigint NOT NULL DEFAULT 0 CHECK (attempt_generation >= 0),
     offer_epoch bigint,
     first_offered_at timestamptz,
+    pending_since timestamptz NOT NULL DEFAULT clock_timestamp(),
     attempt_lease_until timestamptz,
     retry_at timestamptz,
     claim_by timestamptz,
@@ -411,8 +412,8 @@ CREATE TABLE deliveries (
     lease_until timestamptz,
     dispatch_due_at timestamptz GENERATED ALWAYS AS (
         CASE state
-            WHEN 'pending' THEN retry_at
-            WHEN 'offered' THEN LEAST(claim_by, COALESCE(attempt_lease_until, retry_at))
+            WHEN 'pending' THEN LEAST(retry_at, claim_by)
+            WHEN 'offered' THEN LEAST(claim_by, attempt_lease_until, retry_at)
             WHEN 'receipted' THEN claim_by
             WHEN 'claimed' THEN lease_until
         END
@@ -503,6 +504,15 @@ CREATE UNIQUE INDEX deliveries_live_work_idx ON deliveries (organization_id, wor
     WHERE purpose = 'work' AND state IN ('pending', 'offered', 'receipted', 'claimed');
 CREATE UNIQUE INDEX deliveries_unoffered_ambient_idx ON deliveries (organization_id, workspace_id, card_id, target_agent_id)
     WHERE input_kind = 'ambient' AND state = 'pending' AND attempt_generation = 0;
+CREATE INDEX deliveries_latest_work_idx ON deliveries (organization_id, workspace_id, card_id, reserved_at DESC, id DESC)
+    WHERE purpose = 'work';
+CREATE INDEX deliveries_card_work_claim_idx ON deliveries (organization_id, workspace_id, card_id, work_claim_id)
+    WHERE work_claim_id IS NOT NULL;
+CREATE INDEX deliveries_carrier_retry_idx ON deliveries (organization_id, workspace_id, machine_id)
+    WHERE state IN ('pending', 'offered') AND attempt_lease_until IS NULL;
+CREATE INDEX deliveries_mention_outcome_idx
+    ON deliveries (organization_id, workspace_id, source_kind, source_id, target_agent_id, reserved_at DESC, id DESC)
+    WHERE purpose = 'attention' AND input_kind = 'explicit_mention';
 CREATE INDEX deliveries_card_live_idx ON deliveries (organization_id, workspace_id, card_id)
     WHERE card_id IS NOT NULL AND state IN ('pending', 'offered', 'receipted', 'claimed', 'parked');
 CREATE INDEX deliveries_channel_live_idx ON deliveries (organization_id, workspace_id, channel_id)
@@ -562,6 +572,8 @@ CREATE TABLE notifications (
     source_kind text NOT NULL CHECK (source_kind <> ''),
     source_id uuid NOT NULL,
     gate_id uuid,
+    message_id uuid,
+    comment_id uuid,
     resolved_at timestamptz,
     title text CHECK (title IS NULL OR char_length(title) <= 200),
     body text CHECK (body IS NULL OR char_length(body) <= 4000),
@@ -572,6 +584,7 @@ CREATE TABLE notifications (
     FOREIGN KEY (recipient_account_id) REFERENCES accounts (id) ON DELETE CASCADE,
     CHECK (gate_id IS NULL OR category = 'needs_action'),
     CHECK (resolved_at IS NULL OR gate_id IS NOT NULL),
+    CHECK (num_nonnulls(message_id, comment_id) <= 1),
     CONSTRAINT notifications_gate_fk
     FOREIGN KEY (organization_id, workspace_id, gate_id) REFERENCES blocking_gates
 );

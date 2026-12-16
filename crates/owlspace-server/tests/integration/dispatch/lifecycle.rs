@@ -322,6 +322,187 @@ async fn external_tick_returns_the_settled_five_second_retry() {
 }
 
 #[tokio::test]
+async fn ordinary_refusals_keep_the_first_claim_deadline_until_expiry() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let f = fixture(url.clone(), pool).await;
+    let gateway = Gateway::start().await;
+    let target = agent(&f, DeliveryPurpose::Work).await;
+    open_carrier(&f, target.agent_id, &gateway, true).await;
+    let jobs = core(url, std::convert::identity).await.jobs.unwrap();
+    let (card, id) = reserved(&f, target.agent_id).await;
+    jobs.run_due_jobs(None).await.unwrap();
+    let (_, first_generation, first_claim_by) = row(&f, id).await;
+    assert!(first_claim_by.is_some());
+    let pending_since = || {
+        sqlx::query_scalar::<_, OffsetDateTime>("SELECT pending_since FROM deliveries WHERE id=$1")
+            .bind(id)
+            .fetch_one(&f.pool)
+    };
+    let initial_pending = pending_since().await.unwrap();
+    for (index, refusal) in [Refusal::Capacity, Refusal::Draining, Refusal::Incompatible]
+        .into_iter()
+        .enumerate()
+    {
+        let offer = from_offer(&f, id).await;
+        assert_eq!(
+            offer.attempt.attempt_generation,
+            first_generation + i64::try_from(index).unwrap()
+        );
+        assert_eq!(
+            jobs.dispatch().not_accepted(offer, refusal).await.unwrap(),
+            TransportDisposition::Refused
+        );
+        let (state, generation, deadline) = row(&f, id).await;
+        assert_eq!(
+            (state.as_str(), generation, deadline),
+            ("pending", offer.attempt.attempt_generation, first_claim_by)
+        );
+        assert_eq!(pending_since().await.unwrap(), initial_pending);
+        if index < 2 {
+            due(&f, id).await;
+            jobs.run_due_jobs(None).await.unwrap();
+            assert_eq!(row(&f, id).await.2, first_claim_by);
+        }
+    }
+    sqlx::query("UPDATE deliveries SET claim_by=clock_timestamp()-interval '1 second',retry_at=clock_timestamp()+interval '1 hour' WHERE id=$1")
+        .bind(id).execute(&f.pool).await.unwrap();
+    jobs.run_due_jobs(None).await.unwrap();
+    let (state, reason): (String, String) =
+        sqlx::query_as("SELECT state,reason FROM deliveries WHERE id=$1")
+            .bind(id)
+            .fetch_one(&f.pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        (state.as_str(), reason.as_str()),
+        ("failed", "claim_deadline_expired")
+    );
+    assert_eq!(f.state(card.id).await.0, Category::Blocked);
+}
+
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one claimed-work lifecycle covers completion and natural expiry"
+)]
+async fn claimed_work_can_write_renew_complete_and_expire_after_an_active_cross_board_move() {
+    use owlspace_server::kanban::{CardChange, CardUpdate, links::CardReference};
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let f = fixture(url.clone(), pool).await;
+    let gateway = Gateway::start().await;
+    let target = agent(&f, DeliveryPurpose::Work).await;
+    open_carrier(&f, target.agent_id, &gateway, true).await;
+    let jobs = core(url, std::convert::identity).await.jobs.unwrap();
+    let dispatch = jobs.dispatch();
+    let destination = f.board("Destination").await;
+    let other_project = Uuid::new_v4();
+    sqlx::query("INSERT INTO workspace_projects (organization_id,workspace_id,id,name) VALUES ($1,$2,$3,'Destination project')").bind(f.scope.organization_id).bind(f.scope.workspace_id).bind(other_project).execute(&f.pool).await.unwrap();
+    sqlx::query("UPDATE boards SET project_id=$2 WHERE id=$1")
+        .bind(destination)
+        .bind(other_project)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    for expire_lease in [false, true] {
+        let (card, id) = reserved(&f, target.agent_id).await;
+        jobs.run_due_jobs(None).await.unwrap();
+        let offer = from_offer(&f, id).await;
+        let Claim::Held { lease, .. } = dispatch
+            .claim(
+                &target.credential,
+                offer.attempt,
+                Some(FIXTURE_BINDING_VERSION),
+            )
+            .await
+            .unwrap()
+        else {
+            panic!("expected work claim")
+        };
+        let fence = ClaimFence {
+            attempt: offer.attempt,
+            claim_generation: lease.claim_generation,
+            carrier_epoch: Some(offer.carrier_epoch),
+        };
+        let active = f
+            .kanban()
+            .get_card(f.scope, human(f.owner), CardReference::Id(card.id))
+            .await
+            .unwrap()
+            .card;
+        let moved = f
+            .move_to(&active, f.location(destination, Category::Active).await)
+            .await;
+        assert_eq!(moved.board_id, destination);
+        let binding: (Uuid, Option<Uuid>, String) =
+            sqlx::query_as("SELECT board_id,project_id,state FROM deliveries WHERE id=$1")
+                .bind(id)
+                .fetch_one(&f.pool)
+                .await
+                .unwrap();
+        assert_eq!(binding, (card.board_id, None, "claimed".into()));
+        let renewed = dispatch
+            .renew(&target.credential, fence, true)
+            .await
+            .unwrap();
+        assert_eq!(renewed.run_fence, lease.run_fence);
+        assert!(renewed.lease_until >= lease.lease_until);
+        let updated = f
+            .apply(
+                Caller::Agent(&target.credential),
+                Command::Card(CardChange {
+                    card: rev(moved.id, moved.revision),
+                    run_fence: lease.run_fence,
+                    action: CardAction::Update(CardUpdate {
+                        title: Some("Written under retained fence".into()),
+                        ..Default::default()
+                    }),
+                }),
+            )
+            .await
+            .unwrap()
+            .card
+            .unwrap();
+        assert_eq!(updated.title, "Written under retained fence");
+        if expire_lease {
+            expire(&f, id, "lease_until").await;
+            jobs.run_due_jobs(None).await.unwrap();
+            assert_eq!(row(&f, id).await.0, "failed");
+            let snapshot = f
+                .kanban()
+                .get_card(f.scope, human(f.owner), CardReference::Id(card.id))
+                .await
+                .unwrap()
+                .card;
+            assert_eq!(
+                (snapshot.board_id, snapshot.category),
+                (destination, Category::Blocked)
+            );
+            assert!(
+                dispatch
+                    .renew(&target.credential, fence, true)
+                    .await
+                    .is_err()
+            );
+        } else {
+            dispatch
+                .complete(
+                    &target.credential,
+                    fence,
+                    Uuid::new_v4(),
+                    CompletionOutcome::Succeeded,
+                )
+                .await
+                .unwrap();
+            assert_eq!(row(&f, id).await.0, "succeeded");
+        }
+    }
+}
+
+#[tokio::test]
 async fn direct_claim_preserves_selection_and_transport_refusal_cannot_overwrite_it() {
     let Some((_db, url, pool)) = common::postgres_migrated().await else {
         return;
@@ -1662,7 +1843,7 @@ async fn dm_retry_inherits_claim_after_executor_failure_and_an_unclaimed_retry()
     .await
     .unwrap();
     sqlx::query(
-        "UPDATE deliveries SET reserved_at=clock_timestamp()-interval '16 minutes' WHERE id=$1",
+        "UPDATE deliveries SET reserved_at=clock_timestamp()-interval '16 minutes',pending_since=clock_timestamp()-interval '16 minutes' WHERE id=$1",
     )
     .bind(child)
     .execute(&f.pool)

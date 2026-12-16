@@ -639,6 +639,11 @@ async fn http_claim_gate_follow_and_agent_notify() {
     )
     .await;
     let gate_id = uid(&gate["gate_id"]);
+    let snapshot = send(&f.app, owner, Method::GET, &br, Value::Null, S::OK).await;
+    let opened = &snapshot["blocking_gate"];
+    assert_eq!(opened["id"], json!(gate_id));
+    assert_eq!(opened["opened_by_principal_id"], json!(agent_id));
+    assert!(opened["opened_by_account_id"].is_null());
     let notices: Vec<Uuid> =
         sqlx::query_scalar("SELECT recipient_account_id FROM notifications WHERE gate_id=$1")
             .bind(gate_id)
@@ -1173,6 +1178,125 @@ async fn browser_kanban_writes_hide_suspension_from_an_outsider() {
             assert_eq!(error["code"], code);
         }
     }
+}
+
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "comment lifecycle verifies both Inbox feeds after deletion"
+)]
+async fn browser_comments_preserve_member_identity_and_inbox_navigation() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let f = fixture(url, pool).await;
+    let browser = f.owner_browser().await;
+    let owner = Credential::Browser(&browser);
+    let (follower, follower_id, _) = f.viewer().await;
+    let follower = Credential::Browser(&follower);
+    let root = f.root(BROWSER);
+    let board = uid(&add_board(&f, owner, &root, "Comment links").await["id"]);
+    let card = add_card(&f, owner, &root, board, "Discuss").await;
+    let card_id = uid(&card["id"]);
+    let card_path = format!("{root}/cards/{card_id}");
+    let comments = format!("{card_path}/comments");
+    send(
+        &f.app,
+        follower,
+        Method::PUT,
+        &format!("{card_path}/follow"),
+        json!({"state":"following"}),
+        S::OK,
+    )
+    .await;
+
+    let mut targets = Vec::new();
+    for (reason, mentioned) in [
+        ("card_commented", vec![]),
+        ("card_comment_mention", vec![follower_id]),
+    ] {
+        let revision =
+            send(&f.app, owner, Method::GET, &card_path, Value::Null, S::OK).await["revision"]
+                .clone();
+        let created = expect(json_request(&f.app, owner, Method::POST, &comments,
+            json!({"expected_revision":revision,"body":reason,"mentioned_account_ids":mentioned}), Some(reason)).await, S::CREATED).await;
+        targets.push((reason, uid(&created["id"])));
+    }
+    let listed = send(&f.app, owner, Method::GET, &comments, Value::Null, S::OK).await;
+    for summary in listed["items"].as_array().unwrap() {
+        assert_eq!(summary["author_account_id"], json!(f.owner));
+        assert!(!summary["author_principal_id"].is_null());
+    }
+    let detail_path = format!("{comments}/{}", targets[0].1);
+    let detail = send(&f.app, owner, Method::GET, &detail_path, Value::Null, S::OK).await;
+    assert_eq!(detail["author_account_id"], json!(f.owner));
+    let edited = expect(
+        json_request(
+            &f.app,
+            owner,
+            Method::PATCH,
+            &detail_path,
+            json!({"expected_revision":detail["revision"],"body":"Edited"}),
+            Some("edit-comment"),
+        )
+        .await,
+        S::OK,
+    )
+    .await;
+    let detail = send(&f.app, owner, Method::GET, &detail_path, Value::Null, S::OK).await;
+    assert_eq!(detail["edited_by_account_id"], json!(f.owner));
+    assert_eq!(
+        detail["edited_by_principal_id"],
+        detail["author_principal_id"]
+    );
+    send(
+        &f.app,
+        owner,
+        Method::DELETE,
+        &format!("{detail_path}?expected_revision={}", edited["revision"]),
+        Value::Null,
+        S::NO_CONTENT,
+    )
+    .await;
+
+    let expanded = send(
+        &f.app,
+        follower,
+        Method::GET,
+        &format!("{root}/inbox/notices?anchor_kind=card&anchor_id={card_id}"),
+        Value::Null,
+        S::OK,
+    )
+    .await;
+    let notices = expanded["notices"].as_array().unwrap();
+    assert_eq!(notices.len(), targets.len());
+    for (reason, comment_id) in targets {
+        let notice = notices
+            .iter()
+            .find(|notice| notice["reason"] == reason)
+            .unwrap();
+        assert_eq!(notice["source_kind"], "card");
+        assert_ne!(notice["source_id"], json!(comment_id));
+        assert_eq!(notice["comment_id"], json!(comment_id));
+        assert!(notice["message_id"].is_null());
+    }
+    let inbox = send(
+        &f.app,
+        follower,
+        Method::GET,
+        &format!("{root}/inbox"),
+        Value::Null,
+        S::OK,
+    )
+    .await;
+    let group = inbox["groups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|group| group["anchor_id"] == json!(card_id))
+        .unwrap();
+    assert_eq!(group["notices"], expanded["notices"]);
+    assert_eq!(group["category"], "mention");
 }
 
 #[tokio::test]

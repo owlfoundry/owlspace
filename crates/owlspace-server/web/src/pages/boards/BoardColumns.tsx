@@ -373,12 +373,18 @@ export function BoardSurface({
   const [drop, setDrop] = useState<string | null>(null);
   const action = useAction();
   const scroll = useRef<HTMLDivElement>(null);
-  const previousCard = useRef<ReturnContext | undefined>(undefined);
+  const previousCard = useRef<ReturnContext | undefined>(
+    where.state?.boardRestore,
+  );
+  const restoredFocus = useRef<ReturnContext | undefined>(undefined);
+  const scrollRestored = useRef<ReturnContext | undefined>(undefined);
   const columns = readable(columnsQuery) ?? [];
   const model = useCardView(
     scope,
     boardId,
-    context?.workspaceList ? "" : (context?.search ?? where.search),
+    context?.workspaceList || (context && context.board !== boardId)
+      ? ""
+      : (context?.search ?? where.search),
     columns,
   );
   const {
@@ -408,23 +414,50 @@ export function BoardSurface({
     context ?? {
       board: boardId,
       search: where.search,
+      hash: where.hash,
       focus,
       scroll: scroll.current?.scrollLeft ?? 0,
     };
   const hasInspector = !!(card || cardLoading || cardError);
   useLayoutEffect(() => {
     if (hasInspector) {
-      previousCard.current = context;
+      previousCard.current = context?.board === boardId ? context : undefined;
       return;
     }
-    if (previousCard.current && scroll.current) {
-      scroll.current.scrollLeft = previousCard.current.scroll;
-      document
-        .getElementById(`board-card-${previousCard.current.focus}`)
-        ?.focus({ preventScroll: true });
+    const restore = previousCard.current ?? where.state?.boardRestore;
+    if (
+      !restore ||
+      !scroll.current ||
+      !board ||
+      !columnsQuery.isSuccess ||
+      !cardsQuery.isSuccess
+    )
+      return;
+    const target = document.getElementById(`board-card-${restore.focus}`);
+    if (
+      scrollRestored.current !== restore ||
+      (target && restoredFocus.current !== restore)
+    ) {
+      scroll.current.scrollLeft = restore.scroll;
+      scrollRestored.current = restore;
     }
-    previousCard.current = undefined;
-  }, [hasInspector, context]);
+    if (target && restoredFocus.current !== restore) {
+      target.focus({ preventScroll: true });
+      restoredFocus.current = restore;
+      previousCard.current = undefined;
+    }
+  }, [
+    hasInspector,
+    context,
+    boardId,
+    board,
+    columnsQuery.isSuccess,
+    cardsQuery.isSuccess,
+    columns,
+    cards,
+    where.state,
+  ]);
+
   function changeFilter(key: string, value: string) {
     if (value) params.set(key, value);
     else params.delete(key);
@@ -691,6 +724,7 @@ export function BoardSurface({
                 refresh={refreshAll}
                 cardLink={(id) => `${root}/cards/${id}`}
                 openCard={(id) => open(id, currentReturn(card.id))}
+                boardReturn={currentReturn(card.id)}
               />
             )}
             {cardLoading && <Skeleton label={t("card.loading")} />}

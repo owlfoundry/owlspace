@@ -580,8 +580,7 @@ label.scope-choice {
   border-block-start: 1px solid var(--owl-border);
   padding-block: 8px;
 }
-.product-settings summary,
-.comment-delete summary {
+.product-settings summary {
   cursor: pointer;
   color: var(--owl-muted);
   font-size: 12px;
@@ -923,16 +922,8 @@ label.scope-choice {
 .inspector-kicker .inspector-back {
   margin-inline-start: auto;
 }
-.inspector-kicker .button,
-.revision-read .button {
+.inspector-kicker .button {
   min-block-size: 30px;
-}
-.revision-read {
-  display: grid;
-  gap: 3px;
-}
-.revision-read .button {
-  justify-self: start;
 }
 .inspector-actions {
   display: flex;
@@ -1059,6 +1050,9 @@ label.scope-choice {
   gap: 4px 8px;
   align-items: baseline;
   font-size: 12px;
+}
+.card-comment-actions {
+  margin-inline-start: auto;
 }
 .card-comment time,
 .card-comment small {

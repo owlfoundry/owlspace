@@ -3268,6 +3268,8 @@ export interface components {
             credential_active: boolean;
             delivery_purposes: components["schemas"]["DeliveryPurpose"][];
             desired_runtime_config?: components["schemas"]["AgentRuntimeConfig"] | null;
+            /** @description Whether the caller can target this Agent for automation, independent of presence. */
+            dispatch_eligible: boolean;
             name: string;
             observed_runtime_state?: components["schemas"]["ObservedAgentRuntimeState"] | null;
             owner_can_write: boolean;
@@ -3457,6 +3459,10 @@ export interface components {
         BlockingGate: {
             /** Format: uuid */
             id: string;
+            /** Format: uuid */
+            opened_by_account_id?: string | null;
+            /** Format: uuid */
+            opened_by_principal_id?: string | null;
             reason: string;
             system_opened: boolean;
         };
@@ -3518,6 +3524,8 @@ export interface components {
             auth_local_signup: boolean;
             /** @description Active deployment banners for the current caller. */
             notices?: components["schemas"]["DeploymentNotice"][] | null;
+            /** @description Whether permanent files and discussion attachments have a payload store. */
+            space_files_enabled: boolean;
             /** @description Authorized extension surfaces for the current caller. */
             surfaces: components["schemas"]["ExtensionSurface"][];
             /** @description VAPID application-server public key when this deployment enables Web Push. */
@@ -3677,6 +3685,7 @@ export interface components {
             agent_id: string;
             /** Format: uuid */
             delivery_id: string;
+            intervention_reason?: components["schemas"]["CloudInterventionReason"] | null;
             reason?: string | null;
             retryable: boolean;
             status: components["schemas"]["ChannelAgentActivityStatus"];
@@ -3703,6 +3712,10 @@ export interface components {
         };
         ChannelHistory: {
             channel: components["schemas"]["Channel"];
+            /** @description Older entries exist before this window. Use its first sequence as `before_seq`. */
+            has_earlier: boolean;
+            /** @description Another forward page follows this `after_seq` window. */
+            has_more: boolean;
             messages: components["schemas"]["MessageSummary"][];
             /** Format: int64 */
             next_after_seq?: number | null;
@@ -3881,6 +3894,11 @@ export interface components {
             name?: string | null;
             workspace_scope?: components["schemas"]["CloudWorkspaceScope"] | null;
         };
+        /**
+         * @description A managed Cloud Agent turn stopped for a human action.
+         * @enum {string}
+         */
+        CloudInterventionReason: "approval_required" | "intervention_required";
         CloudProviderCatalog: {
             agents: components["schemas"]["A13nCatalogAgent"][];
             browsers: components["schemas"]["CloudCatalogResource"][];
@@ -3983,6 +4001,7 @@ export interface components {
             /** Format: uuid */
             id: string;
             linked_cards: components["schemas"]["LinkedCard"][];
+            mention_deliveries?: components["schemas"]["MentionDelivery"][];
             mentioned_account_ids: string[];
             mentioned_agent_ids: string[];
             /** Format: int64 */
@@ -4461,12 +4480,16 @@ export interface components {
             archived_at?: string | null;
             body?: string | null;
             category: components["schemas"]["NotificationCategory"];
+            /** Format: uuid */
+            comment_id?: string | null;
             /** Format: date-time */
             created_at: string;
             /** Format: uuid */
             gate_id?: string | null;
             /** Format: uuid */
             id: string;
+            /** Format: uuid */
+            message_id?: string | null;
             /** Format: date-time */
             read_at?: string | null;
             reason: string;
@@ -4660,6 +4683,8 @@ export interface components {
             /** Format: int32 */
             byte_len: number;
             description: string;
+            /** Format: uuid */
+            file_id: string;
             path: string;
             /** Format: int64 */
             revision: number;
@@ -4668,6 +4693,17 @@ export interface components {
         };
         /** @enum {string} */
         MemoryScope: "organization" | "workspace" | "personal";
+        /** @description Public outcome for an Agent mentioned by the discussion entry. */
+        MentionDelivery: {
+            /** Format: uuid */
+            agent_id: string;
+            reason?: components["schemas"]["MentionDeliveryReason"] | null;
+            status: components["schemas"]["MentionDeliveryStatus"];
+        };
+        /** @enum {string} */
+        MentionDeliveryReason: "not_scheduled" | "delivery_failed" | "approval_required" | "intervention_required";
+        /** @enum {string} */
+        MentionDeliveryStatus: "queued" | "running" | "succeeded" | "failed" | "not_awakened";
         Message: components["schemas"]["MessageMetadata"] & {
             body: string;
         };
@@ -4725,6 +4761,7 @@ export interface components {
             id: string;
             link_locations: components["schemas"]["MessageLinkLocation"][];
             linked_cards: components["schemas"]["MessageLinkedCard"][];
+            mention_deliveries?: components["schemas"]["MentionDelivery"][];
             mentioned_account_ids: string[];
             mentioned_agent_ids: string[];
             /** Format: int64 */
@@ -5076,6 +5113,11 @@ export interface components {
         PutMemoryFile: {
             content: string;
             create_only?: boolean;
+            /**
+             * Format: uuid
+             * @description Supply both preconditions to replace an existing file, or neither to create one.
+             */
+            expected_file_id?: string | null;
             /** Format: int64 */
             expected_revision?: number | null;
             path: string;
@@ -5486,6 +5528,7 @@ export interface components {
         TaskObservation: {
             /** Format: uuid */
             delivery_id: string;
+            intervention_reason?: components["schemas"]["CloudInterventionReason"] | null;
             /** Format: date-time */
             observed_at?: string | null;
             route_resolution?: components["schemas"]["RouteResolution"] | null;
@@ -8272,7 +8315,8 @@ export interface operations {
     delete_memory_file_at_organization: {
         parameters: {
             query: {
-                expected_revision?: number;
+                expected_file_id: string;
+                expected_revision: number;
                 path: string;
             };
             header?: never;
@@ -8292,16 +8336,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Memory file not found */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["AuthFailure"];
-                };
-            };
-            /** @description Revision conflict */
+            /** @description File identity or revision conflict */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -11658,6 +11693,7 @@ export interface operations {
         parameters: {
             query?: {
                 after_seq?: number;
+                before_seq?: number;
                 limit?: number;
             };
             header?: never;
@@ -15130,7 +15166,8 @@ export interface operations {
     delete_memory_file: {
         parameters: {
             query: {
-                expected_revision?: number;
+                expected_file_id: string;
+                expected_revision: number;
                 path: string;
             };
             header?: never;
@@ -15150,16 +15187,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Memory file not found */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["AuthFailure"];
-                };
-            };
-            /** @description Revision conflict */
+            /** @description File identity or revision conflict */
             409: {
                 headers: {
                     [name: string]: unknown;

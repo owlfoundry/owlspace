@@ -58,10 +58,12 @@ impl Operation<'_, '_> {
                     "card_done"
                 },
                 event,
+                None,
             )
             .await?;
         } else if from.terminal() && from != to {
-            self.followers(card.id, "card_reopened", event).await?;
+            self.followers(card.id, "card_reopened", event, None)
+                .await?;
         }
         if entered_ready && self.prerequisites_met(card.id, None).await? {
             self.became_eligible(card).await?;
@@ -74,10 +76,14 @@ impl Operation<'_, '_> {
 
     pub(super) async fn check_fence(&mut self, card: Uuid, fence: Uuid) -> Result<()> {
         let agent = self.actor.agent().ok_or(KanbanError::RunFence)?;
-        let current: Option<Uuid> = sqlx::query_scalar("SELECT c.run_fence FROM work_claims c
-            WHERE (c.organization_id,c.workspace_id,c.card_id,c.agent_id)=($1,$2,$3,$4) AND c.closed_at IS NULL
+        let current: Option<Uuid> = sqlx::query_scalar("SELECT wc.run_fence FROM work_claims wc JOIN cards c
+            ON (c.organization_id,c.workspace_id,c.id)=(wc.organization_id,wc.workspace_id,wc.card_id)
+            WHERE (wc.organization_id,wc.workspace_id,wc.card_id,wc.agent_id)=($1,$2,$3,$4) AND wc.closed_at IS NULL
+            AND c.execution_agent_id=wc.agent_id
             AND NOT EXISTS (SELECT 1 FROM deliveries d WHERE (d.organization_id,d.workspace_id,d.card_id,d.work_claim_id)=
-                (c.organization_id,c.workspace_id,c.card_id,c.id) AND (d.state<>'claimed' OR d.lease_until<=clock_timestamp()))")
+                (wc.organization_id,wc.workspace_id,wc.card_id,wc.id) AND d.work_claim_id IS NOT NULL
+                AND (d.state<>'claimed' OR d.lease_until<=clock_timestamp() OR d.claim_generation IS NULL
+                    OR d.eligibility_generation IS DISTINCT FROM c.eligibility_generation OR d.target_agent_id<>wc.agent_id))")
             .bind(self.scope.organization_id).bind(self.scope.workspace_id).bind(card).bind(agent)
             .fetch_optional(&mut **self.tx).await?;
         if current != Some(fence) {
@@ -172,7 +178,8 @@ impl Operation<'_, '_> {
         let event = self.activity(card, "claimed", json!({"location": movement, "claim_id": claim, "assignee_added": added.then_some(agent),
             "execution_agent_id": {"from": previous_agent, "to": agent}})).await?;
         if added || previous_agent != Some(agent) {
-            self.followers(card.id, "card_assignment", event).await?;
+            self.followers(card.id, "card_assignment", event, None)
+                .await?;
         }
         Ok((claim, fence))
     }
@@ -271,7 +278,8 @@ impl Operation<'_, '_> {
         summary["added"] = json!(added);
         summary["removed"] = json!(removed);
         let event = self.activity(card, "assignment_changed", summary).await?;
-        self.followers(card.id, "card_assignment", event).await?;
+        self.followers(card.id, "card_assignment", event, None)
+            .await?;
         if changed
             && (after.is_some() || entered_ready)
             && card.category == Category::Ready
@@ -531,7 +539,8 @@ impl Operation<'_, '_> {
                     .await?;
                 // Each affected Card has its own visible event; the root action still
                 // correlates all projections, including the prerequisite's own notice.
-                self.followers(id, "prerequisite_reopened", event).await?;
+                self.followers(id, "prerequisite_reopened", event, None)
+                    .await?;
             }
         }
         Ok(())

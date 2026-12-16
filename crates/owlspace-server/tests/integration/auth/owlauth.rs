@@ -1378,3 +1378,134 @@ async fn jwks_handoff_live_introspection_fenced_refresh_webhooks_and_operator_re
     assert_eq!(live, 1);
     server.abort();
 }
+
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one owner lifecycle tests both disable origins"
+)]
+async fn hybrid_owner_recovery_preserves_a_local_administration_disable() {
+    use owlspace_server::auth::OwnerSelector;
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let (provider, server) = mock().await;
+    let hybrid = ServerConfig {
+        auth_local_password_enabled: true,
+        auth_local_signup_enabled: true,
+        ..config(&provider, secret(url))
+    };
+    let (app, _) = build(hybrid.clone()).await;
+    let (_, account) = hosted_session(&app, &provider).await;
+    let grant = || {
+        ServerBuilder::single_organization(hybrid.clone())
+            .grant_owner(OwnerSelector::AccountId(account))
+    };
+    assert_eq!(grant().await.unwrap(), account);
+    let disabled_by_owlauth = || {
+        sqlx::query_as::<_, (String, bool)>(
+            "SELECT status,disabled_by_owlauth FROM accounts WHERE id=$1",
+        )
+        .bind(account)
+        .fetch_one(&pool)
+    };
+
+    provider.active.store(false, SeqCst);
+    let upstream_disable = event(
+        &provider,
+        "user.projection.disabled",
+        APP,
+        2,
+        "Upstream disable",
+    );
+    expect(
+        webhook(&app, &upstream_disable, &CURRENT, 0).await,
+        S::NO_CONTENT,
+    )
+    .await;
+    assert_eq!(
+        disabled_by_owlauth().await.unwrap(),
+        ("disabled".into(), true)
+    );
+    assert!(grant().await.is_err());
+    provider.active.store(true, SeqCst);
+    provider.revision.store(3, SeqCst);
+    assert_eq!(grant().await.unwrap(), account);
+    assert_eq!(
+        disabled_by_owlauth().await.unwrap(),
+        ("active".into(), false)
+    );
+    let (restored, id) = hosted_session(&app, &provider).await;
+    assert_eq!(id, account);
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM organization_members WHERE role='owner' AND active"
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap(),
+        1
+    );
+
+    let (local, local_info) = crate::common::auth::session(
+        call(
+            &app,
+            Method::POST,
+            &format!("{BROWSER}/auth/signup"),
+            crate::common::auth::registration("second-owner@example.test"),
+            None,
+        )
+        .await,
+    )
+    .await;
+    let (local_id, organization): (Uuid, Uuid) = sqlx::query_as(
+        "SELECT account_id,organization_id FROM organization_members WHERE role='member'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(local_info["account_id"], json!(local_id));
+    expect(
+        call(
+            &app,
+            Method::PUT,
+            &format!("{BROWSER}/organizations/{organization}/members/{local_id}"),
+            json!({"role":"owner"}),
+            Some(&restored),
+        )
+        .await,
+        S::NO_CONTENT,
+    )
+    .await;
+    expect(
+        call(
+            &app,
+            Method::POST,
+            &format!("{BROWSER}/accounts/{account}/disable"),
+            Value::Null,
+            Some(&local),
+        )
+        .await,
+        S::NO_CONTENT,
+    )
+    .await;
+    let later_disable = event(
+        &provider,
+        "user.projection.disabled",
+        APP,
+        4,
+        "Later upstream disable",
+    );
+    expect(
+        webhook(&app, &later_disable, &CURRENT, 0).await,
+        S::NO_CONTENT,
+    )
+    .await;
+    provider.revision.store(5, SeqCst);
+    assert!(grant().await.is_err());
+    assert_eq!(
+        disabled_by_owlauth().await.unwrap(),
+        ("disabled".into(), false)
+    );
+    server.abort();
+}

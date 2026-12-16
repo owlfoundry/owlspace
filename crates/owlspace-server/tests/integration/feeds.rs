@@ -549,6 +549,8 @@ fn notice(scope: WorkspaceScope, recipient: Uuid, category: Category) -> Notific
         source_kind: "test".into(),
         source_id: Uuid::new_v4(),
         gate_id: None,
+        message_id: None,
+        comment_id: None,
         title: None,
         body: None,
         created_at: None,

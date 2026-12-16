@@ -89,7 +89,8 @@ async fn fixture_with_builder(
         bootstrap_admin_password: Some(secret(PASSWORD)),
         ..config
     })
-    .with_extension_routes(move |auth| {
+    .with_extension_routes(move |extension| {
+        let auth = extension.auth;
         assert!(slot.set(auth).is_ok());
         Router::new()
     });
