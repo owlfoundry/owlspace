@@ -49,6 +49,7 @@ Contact [OwlFoundry](https://github.com/owlfoundry) for commercial licensing of 
 
 - [Architecture specification](spec/README.md)
 - [Design system](DESIGN.md)
+- [Brand assets](site/README.md#brand-assets)
 - [Public site: development, locales, and deployment](site/README.md)
 - [Contributing](CONTRIBUTING.md)
 - [Engineering standards](DEVELOPMENT.md)
