@@ -359,7 +359,7 @@ jobs:
     steps:
       - name: Mint short-lived owlspace-cloud token
         id: app-token
-        uses: actions/create-github-app-token@v2
+        uses: actions/create-github-app-token@v3
         with:
           app-id: ${{ secrets.OWLSPACE_CLOUD_APP_ID }}
           private-key: ${{ secrets.OWLSPACE_CLOUD_APP_PRIVATE_KEY }}
