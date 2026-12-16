@@ -41,7 +41,7 @@ pub struct BoardFields {
         deserialize_with = "present",
         skip_serializing_if = "Option::is_none"
     )]
-    #[schema(value_type = Option<i32>, minimum = 0)]
+    #[schema(value_type = Option<i32>, minimum = 0, maximum = 3650)]
     pub auto_archive_completed_days_override: Option<Option<i32>>,
 }
 
@@ -200,6 +200,8 @@ pub struct BlockingGate {
     pub id: Uuid,
     pub reason: String,
     pub system_opened: bool,
+    pub opened_by_account_id: Option<Uuid>,
+    pub opened_by_principal_id: Option<Uuid>,
 }
 
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
@@ -386,6 +388,8 @@ pub struct CommentMetadata {
     pub revision: i64,
     pub mentioned_account_ids: Vec<Uuid>,
     pub mentioned_agent_ids: Vec<Uuid>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mention_deliveries: Vec<crate::discussion::MentionDelivery>,
     pub linked_cards: Vec<LinkedCard>,
     #[schema(format = DateTime)]
     pub created_at: String,
@@ -875,7 +879,7 @@ pub struct SavedViewDefaultConflict {
 
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
 pub struct AutoArchivePolicy {
-    #[schema(required = true, minimum = 1)]
+    #[schema(required = true, minimum = 1, maximum = 3650)]
     pub days: Option<i32>,
 }
 
@@ -883,10 +887,10 @@ pub struct AutoArchivePolicy {
 #[serde(deny_unknown_fields)]
 pub struct SetAutoArchivePolicy {
     #[serde(deserialize_with = "Deserialize::deserialize")]
-    #[schema(required = true, minimum = 1)]
+    #[schema(required = true, minimum = 1, maximum = 3650)]
     pub days: Option<i32>,
     #[serde(deserialize_with = "Deserialize::deserialize")]
-    #[schema(required = true, minimum = 1)]
+    #[schema(required = true, minimum = 1, maximum = 3650)]
     pub expected_days: Option<i32>,
 }
 

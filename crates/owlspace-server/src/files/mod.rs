@@ -156,6 +156,8 @@ impl StorageChanges {
 pub struct FileLimits {
     pub space_files_workspace_bytes: Option<i64>,
     pub space_files_organization_bytes: Option<i64>,
+    /// Other Organization storage billed against the same Space Files cap.
+    pub external_organization_bytes: i64,
     pub max_file_size_bytes: i64,
     pub chat_files_pool_bytes: i64,
     pub max_chat_file_size_bytes: i64,
@@ -173,6 +175,7 @@ impl Default for FileLimits {
         Self {
             space_files_workspace_bytes: Some(10 * 1024 * 1024 * 1024),
             space_files_organization_bytes: None,
+            external_organization_bytes: 0,
             max_file_size_bytes: 1024 * 1024 * 1024,
             chat_files_pool_bytes: 1024 * 1024 * 1024,
             max_chat_file_size_bytes: 128 * 1024 * 1024,
@@ -1110,6 +1113,39 @@ impl SpaceFiles {
         version_by_ref(&mut tx, scope, reference).await
     }
 
+    /// Resolve a path and its current immutable version together under the caller's read authority.
+    /// Use [`Self::begin_read_snapshot`] to pin versions across later object I/O.
+    ///
+    /// # Errors
+    /// Rejects unauthorized readers, invalid paths, missing files, or database failures.
+    pub async fn get_current_version(
+        &self,
+        caller: FileCaller<'_>,
+        scope: WorkspaceScope,
+        uri: &str,
+    ) -> Result<(SpacePath, SpaceVersion)> {
+        let path = canonical_path(scope, uri)?;
+        let mut tx = self.begin_read().await?;
+        caller
+            .authorize(&self.authority, &mut tx, scope, WorkspaceAction::FileRead)
+            .await?;
+        let path = find_path(&mut tx, scope, &path)
+            .await?
+            .ok_or(FileError::NotFound)?;
+        let version_id = path.current_version_id.ok_or(FileError::NotFound)?;
+        let version = version_by_ref(
+            &mut tx,
+            scope,
+            VersionRef {
+                path_id: path.path_id,
+                version_id,
+            },
+        )
+        .await?;
+        tx.commit().await?;
+        Ok((path, version))
+    }
+
     /// Accounting counters for trusted Core callers. Project Chat Files usage through the
     /// owner's visibility predicate before including it in a principal-facing response.
     pub async fn usage(
@@ -1314,7 +1350,9 @@ async fn check_space_quota(
         quota(
             "space_files_organization_bytes",
             max,
-            current.unwrap_or_default(),
+            current
+                .unwrap_or_default()
+                .saturating_add(limits.external_organization_bytes.max(0)),
             additional,
         )?;
     }

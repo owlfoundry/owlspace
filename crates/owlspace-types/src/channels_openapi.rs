@@ -79,7 +79,7 @@ macro_rules! routes {
             ((status = 200, body = dto::ChannelSnapshot, description = "Authorized Channel detail and current Agent activity" $(, headers($($cursor)*))?),
              (status = "default", body = AuthFailure)));
         read!(list_channel_messages, "/channels/{channel}/messages", (("channel" = Uuid, Path),
-            ("after_seq" = Option<i64>, Query, minimum = 0), ("limit" = Option<i64>, Query, minimum = 1, maximum = 100)), dto::ChannelHistory);
+            ("after_seq" = Option<i64>, Query, minimum = 0), ("before_seq" = Option<i64>, Query, minimum = 1), ("limit" = Option<i64>, Query, minimum = 1, maximum = 100)), dto::ChannelHistory);
         endpoint!(get_channel_message, get "/channels/{channel}/messages/{message}", ($($read)*),
             (("channel" = Uuid, Path), ("message" = Uuid, Path), ("expected_revision" = Option<i64>, Query, minimum = 1)),
             ((status = 200, body = dto::Message $(, headers($($cursor)*))?),

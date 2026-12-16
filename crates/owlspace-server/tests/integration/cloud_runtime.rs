@@ -43,7 +43,7 @@ use crate::{
     cloud::{Catalogs, a13n_binding, cloud_skill, fixture, org, verified_agent},
     common::{
         self,
-        auth::{call, expect},
+        auth::{BROWSER, call, expect},
     },
     kanban::{Fixture, human, rev},
 };
@@ -1098,16 +1098,18 @@ async fn cloud_runtime_observes_only_fitted_channel_context() {
     )
     .await;
     let path = "MEMORY.md";
-    let put_memory = |content| {
+    let first_memory = expect(
         call(
             &f.app,
             Method::PUT,
             &memory,
-            json!({"path":path,"content":content}),
+            json!({"path":path,"content":"facts ".repeat(1024)}),
             Some(&owner),
         )
-    };
-    expect(put_memory("facts ".repeat(1024)).await, StatusCode::OK).await;
+        .await,
+        StatusCode::OK,
+    )
+    .await;
 
     let delivery = queue_near_budget_dm(&f, agent).await;
     to_state(&f, delivery, "running").await;
@@ -1140,7 +1142,7 @@ async fn cloud_runtime_observes_only_fitted_channel_context() {
     )
     .await;
     expect(
-        put_memory("Browser changed it".into()).await,
+        call(&f.app, Method::PUT, &memory, json!({"path":path,"content":"Browser changed it","expected_file_id":first_memory["file_id"],"expected_revision":first_memory["revision"]}), Some(&owner)).await,
         StatusCode::OK,
     )
     .await;
@@ -1357,7 +1359,7 @@ async fn cloud_runtime_approval_policies_and_intervention() {
         let mut binding = a13n_binding();
         binding["auto_approve"] = json!(auto);
         let (_, agent, _) = verified_agent(&f, &owner, "a13n_service", binding).await;
-        let (_, id) = dispatch_card(&f, agent).await;
+        let (card, id) = dispatch_card(&f, agent).await;
         fake.remote.lock().unwrap().observation = observation;
         to_state(&f, id, want).await;
         let (error, remote_run): (Option<String>, Option<String>) = sqlx::query_as(
@@ -1369,6 +1371,21 @@ async fn cloud_runtime_approval_policies_and_intervention() {
         .unwrap();
         assert_eq!(error.as_deref(), reason);
         assert_eq!(state(&pool, id).await, want);
+        let path = format!(
+            "{BROWSER}/organizations/{}/workspaces/{}/cards/{}",
+            f.scope.organization_id, f.scope.workspace_id, card.id
+        );
+        let snapshot = expect(
+            call(&f.app, Method::GET, &path, Value::Null, Some(&owner)).await,
+            StatusCode::OK,
+        )
+        .await;
+        assert_eq!(snapshot["task_status"]["delivery_id"], json!(id));
+        assert_eq!(
+            snapshot["task_status"]["intervention_reason"],
+            json!(reason)
+        );
+        assert!(snapshot["task_status"].get("remote_run_id").is_none());
         if want == "succeeded" {
             assert_eq!(remote_run.as_deref(), Some("successor"));
         }

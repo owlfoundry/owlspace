@@ -94,7 +94,8 @@ async fn server_fixture(
         ..ServerConfig::default()
     })
     .with_quota_policy(crate::files::TestLimits(limits))
-    .with_extension_routes(move |auth| {
+    .with_extension_routes(move |extension| {
+        let auth = extension.auth;
         assert!(slot.set(auth).is_ok());
         Router::new()
     })

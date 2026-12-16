@@ -105,7 +105,8 @@ pub(super) async fn server_fixture_with_quota(
         ..ServerConfig::default()
     })
     .with_quota_policy(quota)
-    .with_extension_routes(move |auth| {
+    .with_extension_routes(move |extension| {
+        let auth = extension.auth;
         assert!(capture.set(auth).is_ok());
         Router::new()
     })
@@ -1380,11 +1381,15 @@ async fn comments_resolve_and_hydrate_visible_links_and_new_mentions_only() {
             .unwrap(),
         Some(Follow::Following)
     );
-    let rows = kanban.list_comments(f.scope, owner, a.id).await.unwrap();
-    assert_eq!(rows[0].author_account_id, Some(writer));
-    assert_eq!(rows[0].author_principal_id, None);
-    assert_eq!(rows[0].body, body);
-    assert_eq!(rows[0].mentioned_agent_ids, vec![agent.agent_id]);
+    let rows = kanban
+        .list_comments(f.scope, owner, a.id, None, 50)
+        .await
+        .unwrap()
+        .items;
+    assert_eq!(rows[0].comment.author_account_id, Some(writer));
+    assert_eq!(rows[0].comment.author_principal_id, None);
+    assert_eq!(rows[0].comment.body, body);
+    assert_eq!(rows[0].comment.mentioned_agent_ids, vec![agent.agent_id]);
     for anchor in [a.id, b.id] {
         let links = kanban
             .list_comment_links(f.scope, human(first), anchor)
@@ -1448,11 +1453,13 @@ async fn comments_resolve_and_hydrate_visible_links_and_new_mentions_only() {
         kanban.list_comment_links(f.scope, owner, b.id).await,
         Err(KanbanError::NotFound)
     ));
-    let edited = kanban.list_comments(f.scope, owner, a.id).await.unwrap();
-    assert_eq!(
-        edited[0].edited_by_principal_id.is_some(),
-        edited[0].edited_by_account_id.is_none()
-    );
+    let edited = kanban
+        .list_comments(f.scope, owner, a.id, None, 50)
+        .await
+        .unwrap()
+        .items;
+    assert!(edited[0].comment.edited_by_principal_id.is_some());
+    assert_eq!(edited[0].comment.edited_by_account_id, Some(f.owner));
     kanban
         .soft_delete_comment(f.scope, owner, a.id, rev(created.id, updated.revision))
         .await
@@ -1461,8 +1468,12 @@ async fn comments_resolve_and_hydrate_visible_links_and_new_mentions_only() {
         .soft_delete_comment(f.scope, owner, a.id, rev(created.id, updated.revision))
         .await
         .unwrap();
-    let rows = kanban.list_comments(f.scope, owner, a.id).await.unwrap();
-    assert!(rows[0].deleted_at.is_some() && rows[0].body.is_empty());
+    let rows = kanban
+        .list_comments(f.scope, owner, a.id, None, 50)
+        .await
+        .unwrap()
+        .items;
+    assert!(rows[0].comment.deleted_at.is_some() && rows[0].comment.body.is_empty());
     let operations: Vec<(String, Value)> = sqlx::query_as("SELECT operation,summary FROM card_activity WHERE card_id=$1 AND summary ? 'comment_id' ORDER BY created_at")
         .bind(a.id).fetch_all(&f.pool).await.unwrap();
     assert_eq!(
@@ -2441,14 +2452,18 @@ async fn a_write_only_agent_can_comment_without_reading_the_card_or_its_links() 
     assert!(created.card.is_none() && replayed.card.is_none());
     assert!(
         kanban
-            .list_comments(f.scope, agent_caller, card.id)
+            .list_comments(f.scope, agent_caller, card.id, None, 50)
             .await
             .is_err()
     );
-    let rows = kanban.list_comments(f.scope, owner, card.id).await.unwrap();
-    assert_eq!(rows[0].author_principal_id, Some(agent.agent_id));
-    assert_eq!(rows[0].author_account_id, None);
-    assert_eq!(rows[0].body, format!("#{}", target.card_number));
+    let rows = kanban
+        .list_comments(f.scope, owner, card.id, None, 50)
+        .await
+        .unwrap()
+        .items;
+    assert_eq!(rows[0].comment.author_principal_id, Some(agent.agent_id));
+    assert_eq!(rows[0].comment.author_account_id, None);
+    assert_eq!(rows[0].comment.body, format!("#{}", target.card_number));
     assert!(
         kanban
             .list_comment_links(f.scope, owner, card.id)
@@ -2473,9 +2488,10 @@ async fn a_write_only_agent_can_comment_without_reading_the_card_or_its_links() 
     assert!(matches!(denied, Err(KanbanError::NotFound)));
     assert_eq!(
         kanban
-            .list_comments(f.scope, owner, card.id)
+            .list_comments(f.scope, owner, card.id, None, 50)
             .await
             .unwrap()
+            .items
             .len(),
         1
     );

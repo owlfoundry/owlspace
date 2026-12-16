@@ -115,6 +115,9 @@ CREATE INDEX cloud_delivery_runs_due ON cloud_delivery_runs (GREATEST(next_poll_
     WHERE offer_json IS NOT NULL AND state NOT IN ('succeeded', 'failed', 'superseded', 'stopped');
 CREATE INDEX cloud_delivery_runs_machine ON cloud_delivery_runs (organization_id, machine_id)
     WHERE stop_confirmed_at IS NULL AND state NOT IN ('succeeded', 'failed', 'superseded', 'stopped');
+CREATE INDEX cloud_delivery_runs_active_agent ON cloud_delivery_runs (organization_id, workspace_id, agent_id)
+    WHERE stop_requested_at IS NULL AND stop_confirmed_at IS NULL
+        AND state NOT IN ('succeeded','failed','superseded','stopped');
 CREATE INDEX cloud_delivery_runs_active_context
     ON cloud_delivery_runs (organization_id, workspace_id, context_binding_id)
     WHERE context_binding_id IS NOT NULL AND state NOT IN ('succeeded', 'failed', 'superseded', 'stopped');

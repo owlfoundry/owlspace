@@ -45,9 +45,9 @@ pub(super) async fn archive_terminal(
     let predicate = auto_archive_predicate("$1");
     let scan_limit = i64::from((4 * batch_size).max(64));
     let query = format!("SELECT c.completed_at,c.organization_id,c.workspace_id,c.id,
-            greatest(c.completed_at + interval '24 hours', c.completed_at + make_interval(days => {ARCHIVE_THRESHOLD})) AS expires_at
+            c.completed_at + {ARCHIVE_THRESHOLD} * interval '24 hours' AS expires_at
         FROM cards c {CARD_JOINS} {ARCHIVE_WORKSPACE_JOIN}
-        WHERE {predicate} AND c.completed_at <= $1 - interval '24 hours'
+        WHERE {predicate}
           AND ($3::timestamptz IS NULL OR (c.completed_at,c.organization_id,c.workspace_id,c.id)>($3,$4,$5,$6))
         ORDER BY c.completed_at,c.organization_id,c.workspace_id,c.id LIMIT $2");
     let candidates: Vec<ArchiveCandidate> = sqlx::query_as(AssertSqlSafe(query))

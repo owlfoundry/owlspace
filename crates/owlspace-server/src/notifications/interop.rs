@@ -476,6 +476,8 @@ impl Fixture {
                 source_kind: "fixture".into(),
                 source_id: Uuid::new_v4(),
                 gate_id: None,
+                message_id: None,
+                comment_id: None,
                 title: Some("Private title".into()),
                 body: Some("Private body".into()),
                 created_at: None,

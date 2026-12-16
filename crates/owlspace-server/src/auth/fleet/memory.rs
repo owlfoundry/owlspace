@@ -13,6 +13,7 @@ use uuid::Uuid;
 use super::context::ContextTarget;
 use crate::{
     auth::{AuthError, AuthService, BrowserMutation, VerifiedSession},
+    context_observations::Version,
     memory::{self, Change, Memory, Owner, Writer},
 };
 
@@ -74,7 +75,8 @@ struct FilePath {
 #[derive(Deserialize)]
 struct DeleteFile {
     path: String,
-    expected_revision: Option<i64>,
+    expected_file_id: Uuid,
+    expected_revision: i64,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -83,7 +85,9 @@ enum HttpError {
     Auth(#[from] AuthError),
     #[error(transparent)]
     Memory(#[from] memory::Error),
-    #[error("create_only and expected_revision are mutually exclusive")]
+    #[error(
+        "an update requires expected_file_id and expected_revision together; creation accepts neither"
+    )]
     ConflictingPreconditions,
 }
 
@@ -146,16 +150,13 @@ async fn put(
     Path(selector): Path<Selector>,
     Json(input): Json<PutMemoryFile>,
 ) -> Result<Json<MemoryFile>> {
-    let change = if input.create_only {
-        if input.expected_revision.is_some() {
-            return Err(HttpError::ConflictingPreconditions);
-        }
-        Change::Create(&input.content)
-    } else {
-        Change::Put {
+    let change = match (input.expected_file_id, input.expected_revision) {
+        (None, None) => Change::Create(&input.content),
+        (Some(id), Some(revision)) if !input.create_only => Change::Put {
             content: &input.content,
-            expected: input.expected_revision,
-        }
+            expected: Version { id, revision },
+        },
+        _ => return Err(HttpError::ConflictingPreconditions),
     };
     let mut tx = service.begin().await?;
     let (memory, account) = selector
@@ -184,7 +185,10 @@ async fn delete(
             &mut tx,
             Writer::Human(account),
             &input.path,
-            Change::Delete(input.expected_revision),
+            Change::Delete(Some(Version {
+                id: input.expected_file_id,
+                revision: input.expected_revision,
+            })),
         )
         .await?;
     tx.commit().await.map_err(AuthError::from)?;

@@ -147,6 +147,7 @@ pub(super) const fn task_dto(task: crate::dispatch::TaskObservation) -> dto::Tas
         delivery_id: task.delivery_id,
         observed_at: task.observed_at,
         route_resolution: task.route_resolution,
+        intervention_reason: task.intervention_reason,
         status: match task.status {
             TaskStatus::Queued => dto::TaskStatus::Queued,
             TaskStatus::Running => dto::TaskStatus::Running,

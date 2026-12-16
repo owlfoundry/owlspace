@@ -3,10 +3,13 @@ use axum::response::Response;
 use super::extract::ApiQuery;
 
 use super::{Context, Result, WorkspaceAction, dto, feed, required};
-use crate::channels::{self, Channel, Channels, Membership, Message};
+use crate::channels::{
+    self, Channel, ChannelError, Channels, HistorySlice, HistoryWindow, Membership, Message,
+};
 use crate::{
     auth::AuthError,
     discussion::{LIST_BYTES, page_prefix},
+    dispatch::{self, MentionAnchor},
 };
 use owlspace_types::discussion::DetailQuery;
 
@@ -57,6 +60,8 @@ pub(super) async fn channel_snapshot(ctx: &Context, id: uuid::Uuid) -> Result<Re
             .await?
             .into_iter()
             .map(|row| {
+                let intervention_reason =
+                    dispatch::intervention_reason(row.intervention.as_deref());
                 Ok(dto::ChannelAgentActivity {
                     agent_id: row.agent_id,
                     delivery_id: row.delivery_id,
@@ -67,6 +72,7 @@ pub(super) async fn channel_snapshot(ctx: &Context, id: uuid::Uuid) -> Result<Re
                     },
                     retryable: crate::dispatch::retryable_reason(row.reason.as_deref()),
                     reason: row.reason,
+                    intervention_reason,
                     updated_at: feed::timestamp(row.updated_at)?,
                 })
             })
@@ -113,8 +119,8 @@ pub(super) async fn channel_snapshot(ctx: &Context, id: uuid::Uuid) -> Result<Re
 
 #[derive(serde::Deserialize)]
 pub(super) struct HistoryQuery {
-    #[serde(default)]
-    after_seq: i64,
+    after_seq: Option<i64>,
+    before_seq: Option<i64>,
     limit: Option<i64>,
 }
 
@@ -124,39 +130,87 @@ pub(super) async fn history(
 ) -> Result<Response> {
     let (mut tx, cursor) = ctx.read(WorkspaceAction::Read).await?;
     let limit = query.limit.unwrap_or(50);
-    let (channel, messages, has_more) = ctx
+    let window = match (query.after_seq, query.before_seq) {
+        (Some(_), Some(_)) => return Err(ChannelError::Invalid("use only one timeline cursor")),
+        (Some(seq), None) => HistoryWindow::After(seq),
+        (None, Some(seq)) => HistoryWindow::Before(seq),
+        (None, None)
+            if matches!(
+                ctx.credential.surface(),
+                crate::auth::files::Surface::Machine
+            ) =>
+        {
+            HistoryWindow::After(0)
+        }
+        (None, None) => HistoryWindow::Latest,
+    };
+    let mut slice = ctx
         .service()
         .snapshot_history(
             &mut tx,
             ctx.scope,
             ctx.caller(),
             ctx.channel()?,
-            query.after_seq,
+            window,
             limit,
         )
         .await?;
-    let page = history_page(channel, messages, has_more, LIST_BYTES)?;
+    if matches!(
+        ctx.credential.surface(),
+        crate::auth::files::Surface::Browser
+    ) {
+        let sources = slice
+            .messages
+            .iter()
+            .filter_map(|(message, _, truncated)| {
+                (!truncated
+                    && message.deleted_at.is_none()
+                    && !message.mentioned_agent_ids.is_empty())
+                .then_some(message.id)
+            })
+            .collect::<Vec<_>>();
+        slice.mentions = Some(
+            dispatch::mention_outcomes(
+                &mut tx,
+                ctx.scope,
+                MentionAnchor::Channel(slice.channel.id),
+                &sources,
+            )
+            .await?,
+        );
+    }
+    let page = history_page(slice, LIST_BYTES)?;
     Ok(feed::snapshot(tx, cursor, page).await?)
 }
 
-pub(crate) fn history_page(
-    channel: Channel,
-    messages: Vec<channels::ProjectedMessage>,
-    has_more: bool,
-    budget: usize,
-) -> Result<dto::ChannelHistory> {
+pub(crate) fn history_page(slice: HistorySlice, budget: usize) -> Result<dto::ChannelHistory> {
+    let backwards = slice.window.backwards();
     let mut page = dto::ChannelHistory {
-        channel: channel_dto(channel)?,
+        channel: channel_dto(slice.channel)?,
         messages: Vec::new(),
+        has_earlier: slice.earlier,
+        has_more: false,
         next_after_seq: None,
     };
     let base = serde_json::to_vec(&page)
         .map_err(|_| AuthError::Internal)?
         .len();
-    page.messages = messages
+    page.messages = slice
+        .messages
         .into_iter()
         .map(|(mut row, projection, metadata_truncated)| {
-            let metadata = message_metadata(&mut row)?;
+            let mut metadata = message_metadata(&mut row)?;
+            if let Some(mentions) = &slice.mentions
+                && !metadata_truncated
+                && metadata.deleted_at.is_none()
+                && matches!(metadata.entry_kind, dto::MessageEntryKind::Message)
+            {
+                metadata.mention_deliveries = dispatch::mention_deliveries(
+                    mentions,
+                    metadata.id,
+                    &metadata.mentioned_agent_ids,
+                );
+            }
             Ok(dto::MessageSummary {
                 metadata_truncated,
                 metadata,
@@ -165,10 +219,14 @@ pub(crate) fn history_page(
         })
         .collect::<Result<_>>()?;
     let envelope = |next: Option<&dto::MessageSummary>| {
-        next.map_or(base, |row| base - 4 + row.metadata.seq.to_string().len())
+        if backwards {
+            base
+        } else {
+            next.map_or(base, |row| base - 5 + row.metadata.seq.to_string().len())
+        }
     };
-    let mut count =
-        page_prefix(&page.messages, has_more, budget, envelope).map_err(|_| AuthError::Internal)?;
+    let mut count = page_prefix(&page.messages, slice.continuation, budget, envelope)
+        .map_err(|_| AuthError::Internal)?;
     if count == 0
         && let Some(row) = page.messages.first_mut()
     {
@@ -178,15 +236,21 @@ pub(crate) fn history_page(
         row.metadata.mentioned_agent_ids.clear();
         row.metadata.linked_cards.clear();
         row.metadata.link_locations.clear();
-        count = page_prefix(&page.messages, has_more, budget, envelope)
+        row.metadata.mention_deliveries.clear();
+        count = page_prefix(&page.messages, slice.continuation, budget, envelope)
             .map_err(|_| AuthError::Internal)?;
         if count == 0 {
             return Err(AuthError::Internal.into());
         }
     }
-    if has_more || count < page.messages.len() {
-        page.next_after_seq = Some(page.messages[count - 1].metadata.seq);
-        page.messages.truncate(count);
+    let continues = slice.continuation || count < page.messages.len();
+    page.messages.truncate(count);
+    if backwards {
+        page.has_earlier = continues;
+        page.messages.reverse();
+    } else if continues {
+        page.has_more = true;
+        page.next_after_seq = page.messages.last().map(|row| row.metadata.seq);
     }
     Ok(page)
 }
@@ -209,7 +273,20 @@ pub(super) async fn message(
         true,
     )
     .await?;
-    Ok(feed::snapshot(tx, cursor, message_dto(row)?).await?)
+    let mut message = message_dto(row)?;
+    if matches!(
+        ctx.credential.surface(),
+        crate::auth::files::Surface::Browser
+    ) && !message.metadata.mentioned_agent_ids.is_empty()
+    {
+        let id = message.metadata.id;
+        let outcomes =
+            dispatch::mention_outcomes(&mut tx, ctx.scope, MentionAnchor::Channel(channel), &[id])
+                .await?;
+        message.metadata.mention_deliveries =
+            dispatch::mention_deliveries(&outcomes, id, &message.metadata.mentioned_agent_ids);
+    }
+    Ok(feed::snapshot(tx, cursor, message).await?)
 }
 
 pub(super) async fn policies(ctx: Context) -> Result<Response> {
@@ -300,6 +377,7 @@ fn message_metadata(message: &mut Message) -> Result<dto::MessageMetadata> {
         author_principal_id: message.author_principal_id,
         mentioned_account_ids: std::mem::take(&mut message.mentioned_account_ids),
         mentioned_agent_ids: std::mem::take(&mut message.mentioned_agent_ids),
+        mention_deliveries: Vec::new(),
         edited_by_account_id: message.edited_by_account_id,
         edited_by_principal_id: message.edited_by_principal_id,
         revision: message.revision,

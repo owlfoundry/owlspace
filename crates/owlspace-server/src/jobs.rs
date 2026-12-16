@@ -25,8 +25,10 @@ pub(crate) use carriers::{Attempt as GatewayAttempt, GatewayClient, LOCAL_GATEWA
 use owlspace_types::BrowserWsHint;
 
 pub(crate) use routes::{is_bearer_token, job_routes, private_routes};
-pub use wake::{NEXT_WAKE_AT_HEADER, Scheduler, WakeCoordinator, record_next_wake_at};
-pub(crate) use wake::{collect_committed_wake, publish_next_wake_at, record_committed_wake};
+pub use wake::{
+    NEXT_WAKE_AT_HEADER, Scheduler, WakeCoordinator, record_committed_wake, record_next_wake_at,
+};
+pub(crate) use wake::{collect_committed_wake, publish_next_wake_at};
 
 const DEFAULT_BATCH_SIZE: u32 = 100;
 const MAX_BATCH_SIZE: u32 = 1_000;

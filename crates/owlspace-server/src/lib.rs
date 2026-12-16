@@ -19,7 +19,7 @@ pub mod inbox;
 mod instructions;
 pub mod jobs;
 pub mod kanban;
-mod mcp;
+pub mod mcp;
 mod memory;
 pub mod migrations;
 mod notifications;
@@ -50,8 +50,10 @@ use tower_http::trace::TraceLayer;
 pub use config::ServerConfig;
 pub use jobs::{NEXT_WAKE_AT_HEADER, record_next_wake_at};
 pub use mcp::catalog::{
-    McpExtensionContext, McpExtensionProvider, McpExtensionTool, McpStaticSkill,
+    McpExtensionContext, McpExtensionOutcome, McpExtensionProvider, McpExtensionTool,
+    McpStaticSkill,
 };
+pub use mcp::{AgentContextQuery, AgentMcp, AgentMcpOutcome};
 pub use migrations::{CORE_MIGRATION_LOCK_KEY, CORE_MIGRATOR, MigrationMode};
 
 mod usage;
@@ -152,7 +154,7 @@ pub struct ServerBuilder {
     authority: Authority,
     managed_executor: Option<Arc<dyn dispatch::ManagedAgentExecutor>>,
     cloud_drivers: cloud_agents::CloudDriverRegistry,
-    extension_routes: Vec<Box<dyn FnOnce(AuthService) -> Router + Send>>,
+    extension_routes: Vec<Box<dyn FnOnce(ExtensionContext) -> Router + Send>>,
     mcp_extension: Option<Arc<dyn McpExtensionProvider>>,
     test_composio: Option<connectors::composio::Endpoints>,
     #[cfg(test)]
@@ -280,7 +282,7 @@ impl ServerBuilder {
     #[must_use]
     pub fn with_extension_routes(
         mut self,
-        routes: impl FnOnce(AuthService) -> Router + Send + 'static,
+        routes: impl FnOnce(ExtensionContext) -> Router + Send + 'static,
     ) -> Self {
         self.extension_routes.push(Box::new(routes));
         self
@@ -344,6 +346,7 @@ impl ServerBuilder {
                 api_capabilities: self.capabilities.api_capabilities(),
             },
             auth_local_signup: config.auth_local_signup_enabled,
+            space_files_enabled: false,
             db: None,
             web_push_vapid_public_key: None,
             webhook_key: None,
@@ -371,6 +374,7 @@ impl ServerBuilder {
         let pool = core_pool(&config).await?;
         notifications::verify_webhook_setup(&pool, state.webhook_key.as_deref()).await?;
         let files = configured_files(&config, &pool, &self.authority).await?;
+        state.space_files_enabled = files.is_some();
         let mut auth = AuthService::new(pool.clone(), self.authority, self.tenancy_mode, &config)?;
         if let Some(endpoints) = self.test_composio {
             auth.connectors.composio = endpoints;
@@ -403,19 +407,23 @@ impl ServerBuilder {
             .clone()
             .unwrap_or_else(|| SecretValue::new(uuid::Uuid::new_v4().to_string()));
         state.mcp_url = Some(auth.mcp_resource());
+        let extensions = ExtensionContext {
+            auth: auth.clone(),
+            files: files.clone(),
+            jobs: jobs.clone(),
+            wake: scheduler_wake.clone(),
+        };
+        let mcp = AgentMcp::new(
+            &extensions,
+            config.scheduler == SchedulerMode::Internal,
+            &signing_secret,
+            self.mcp_extension,
+        )?;
         let mut core_api = auth
             .routes(&signing_secret, jobs.clone(), files.as_ref())?
-            .merge(mcp::routes(
-                auth.clone(),
-                jobs.clone(),
-                files.clone(),
-                &config.public_origin,
-                secret.as_ref(),
-                &signing_secret,
-                self.mcp_extension,
-            )?);
+            .merge(mcp::routes(&mcp, &config.public_origin, secret.as_ref()));
         for extension in self.extension_routes {
-            core_api = core_api.merge(extension(auth.clone()));
+            core_api = core_api.merge(extension(extensions.clone()));
         }
         if let Some(secret) = &secret {
             core_api = core_api.merge(auth::ws::routes(auth, secret, callback_url, jobs.clone()));
@@ -449,6 +457,7 @@ impl ServerBuilder {
             router,
             jobs: Some(jobs),
             files,
+            mcp: Some(mcp),
             scheduler,
             drain_worker,
             private_router: None,
@@ -484,11 +493,22 @@ fn build_gateway(
         router,
         jobs: None,
         files: None,
+        mcp: None,
         scheduler: None,
         drain_worker: None,
         private_router,
         private_bind: config.gateway_internal_bind,
     })
+}
+
+/// Core services available to a trusted deployment route adapter.
+#[derive(Clone)]
+pub struct ExtensionContext {
+    pub auth: AuthService,
+    pub files: Option<SpaceFiles>,
+    pub jobs: JobRunner,
+    /// Process-local wake. External schedulers consume response or job outcome deadlines.
+    pub wake: jobs::WakeCoordinator,
 }
 
 /// Serving adapter and optional Core runtime handles. Building does not start timer tasks.
@@ -499,6 +519,8 @@ pub struct BuiltServer {
     pub jobs: Option<JobRunner>,
     /// Configured Core file service (absent in Gateway mode or without a payload backend).
     pub files: Option<SpaceFiles>,
+    /// In-process Agent tool service (absent in Gateway mode).
+    pub mcp: Option<AgentMcp>,
     /// Scheduler owned by this process (absent in external and Gateway modes).
     pub scheduler: Option<Scheduler>,
     /// Post-commit dispatch worker (absent in Gateway mode).
@@ -590,6 +612,7 @@ struct AppState {
     mode: ServerMode,
     deployment: DeploymentCapabilities,
     auth_local_signup: bool,
+    space_files_enabled: bool,
     db: Option<PgPool>,
     web_push_vapid_public_key: Option<String>,
     webhook_key: Option<Arc<notifications::webhooks::EncryptionKey>>,
@@ -695,6 +718,7 @@ async fn browser_capabilities(
         Json(CapabilitiesResponse {
             deployment: state.deployment.clone(),
             auth_local_signup: state.auth_local_signup,
+            space_files_enabled: state.space_files_enabled,
             surfaces: browser.surfaces,
             notices: browser.notices,
             web_push_vapid_public_key: state.web_push_vapid_public_key,

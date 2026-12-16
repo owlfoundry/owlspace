@@ -359,6 +359,7 @@ async fn browser_memory_crud_validates_scope_paths_size_and_revisions() {
     let body = json!({"path":dir,"content":"\n# Café rules\nOne"});
     let first = browser(&f, &writer, Method::PUT, personal, body.clone(), S::OK).await;
     assert_eq!(first["revision"], 1);
+    let first_id = first["file_id"].as_str().unwrap();
     assert_eq!(first["description"], "Café rules");
     assert_eq!(first["byte_len"], 18);
     browser(&f, &owner, Method::GET, get, Value::Null, S::NOT_FOUND).await;
@@ -402,7 +403,7 @@ async fn browser_memory_crud_validates_scope_paths_size_and_revisions() {
         &writer,
         Method::PUT,
         personal,
-        json!({"path":dir,"content":"stale","expected_revision":17}),
+        json!({"path":dir,"content":"stale","expected_file_id":first_id,"expected_revision":17}),
         S::CONFLICT,
     )
     .await;
@@ -411,16 +412,18 @@ async fn browser_memory_crud_validates_scope_paths_size_and_revisions() {
         &writer,
         Method::PUT,
         personal,
-        json!({"path":dir,"content":"new","expected_revision":1}),
+        json!({"path":dir,"content":"new","expected_file_id":first_id,"expected_revision":1}),
         S::OK,
     )
     .await;
     assert_eq!(updated["revision"], 2);
+    assert_eq!(updated["file_id"], first_id);
+    let old_fence = format!("{get}&expected_file_id={first_id}&expected_revision=1");
     browser(
         &f,
         &writer,
         Method::DELETE,
-        &format!("{get}&expected_revision=1"),
+        &old_fence,
         Value::Null,
         S::CONFLICT,
     )
@@ -429,23 +432,36 @@ async fn browser_memory_crud_validates_scope_paths_size_and_revisions() {
         &f,
         &writer,
         Method::DELETE,
-        &format!("{get}&expected_revision=2"),
+        &format!("{get}&expected_file_id={first_id}&expected_revision=2"),
         Value::Null,
         S::NO_CONTENT,
     )
     .await;
-    browser(
+    let recreated = browser(
         &f,
         &writer,
         Method::PUT,
         personal,
-        json!({"path":dir,"content":"unconditional delete"}),
+        json!({"path":dir,"content":"replacement"}),
         S::OK,
     )
     .await;
-    for status in [S::NO_CONTENT, S::NOT_FOUND] {
-        browser(&f, &writer, Method::DELETE, get, Value::Null, status).await;
-    }
+    assert_ne!(recreated["file_id"], first_id);
+    assert_eq!(recreated["revision"], first["revision"]);
+    browser(&f, &writer, Method::PUT, personal, json!({"path":dir,"content":"stale draft","expected_file_id":first_id,"expected_revision":1}), S::CONFLICT).await;
+    browser(
+        &f,
+        &writer,
+        Method::DELETE,
+        &old_fence,
+        Value::Null,
+        S::CONFLICT,
+    )
+    .await;
+    assert_eq!(
+        browser(&f, &writer, Method::GET, get, Value::Null, S::OK).await,
+        recreated
+    );
     for path in [
         "../outside",
         "/absolute",
@@ -2022,7 +2038,16 @@ async fn exercise_memory_observations(
             S::OK,
         )
     };
-    browser_write(path, "Browser content").await;
+    let initial = browser(
+        f,
+        admin,
+        Method::GET,
+        &format!("{memory}?path={path}"),
+        Value::Null,
+        S::OK,
+    )
+    .await;
+    browser(f, admin, Method::PUT, memory, json!({"path":path,"content":"Browser content","expected_file_id":initial["file_id"],"expected_revision":initial["revision"]}), S::OK).await;
     for (name, args) in [
         (
             "memory_file_edit",
@@ -2076,7 +2101,10 @@ async fn exercise_memory_observations(
         f,
         admin,
         Method::DELETE,
-        &format!("{memory}?path={aba}"),
+        &format!(
+            "{memory}?path={aba}&expected_file_id={}&expected_revision=1",
+            initial["file_id"].as_str().unwrap()
+        ),
         Value::Null,
         S::NO_CONTENT,
     )
@@ -2096,7 +2124,7 @@ async fn exercise_memory_observations(
     let destination = "moved.md";
     let absent = run("memory_file_view", json!({"path":destination})).await;
     failure(&absent, "not_found");
-    browser_write(destination, "Destination created").await;
+    let destination_file = browser_write(destination, "Destination created").await;
     let movement = json!({"from_path":path,"to_path":destination});
     let conflict = run("memory_file_move", movement.clone()).await;
     assert_eq!(
@@ -2107,7 +2135,10 @@ async fn exercise_memory_observations(
         f,
         admin,
         Method::DELETE,
-        &format!("{memory}?path={destination}"),
+        &format!(
+            "{memory}?path={destination}&expected_file_id={}&expected_revision=1",
+            destination_file["file_id"].as_str().unwrap()
+        ),
         Value::Null,
         S::NO_CONTENT,
     )
@@ -2127,14 +2158,14 @@ async fn exercise_memory_observations(
     .await;
     assert_eq!(success(&replacement)["revision"], 1);
     let grep = "matches.md";
-    browser_write(grep, "match on first line\nmatch on second line").await;
+    let created = browser_write(grep, "match on first line\nmatch on second line").await;
     let matches = run(
         "memory_file_grep",
         json!({"path_prefix":grep,"query":"match"}),
     )
     .await;
     assert_eq!(success(&matches)["matches"].as_array().unwrap().len(), 2);
-    browser_write(grep, "Updated after grep").await;
+    browser(f, admin, Method::PUT, memory, json!({"path":grep,"content":"Updated after grep","expected_file_id":created["file_id"],"expected_revision":created["revision"]}), S::OK).await;
     let conflict = run(
         "memory_file_append",
         json!({"path":grep,"content":"blind append"}),
@@ -2224,20 +2255,20 @@ async fn exercise_memory_response_budget(
     let path = "escaped.md";
     let args = json!({"workspace_id": f.scope.workspace_id, "scope":"workspace", "path":path,
         "delivery_id":delivery});
-    let write = |content: &str| {
+    let write = |body| {
         browser(
             f,
             admin,
             Method::PUT,
             "/memories/workspace/file",
-            json!({"path":path,"content":content}),
+            body,
             S::OK,
         )
     };
     // These valid, non-NUL UTF-8 bytes each require six JSON bytes, so only the
     // structured copy can fit in the HTTP response body.
     let initial = "\u{0001}".repeat(256 * 1024);
-    write(&initial).await;
+    let created = write(json!({"path":path,"content":initial})).await;
     let view = tool(f, token, "memory_file_view", args.clone()).await;
     assert_eq!(success(&view)["content"].as_str(), Some(initial.as_str()));
     assert_eq!(
@@ -2245,7 +2276,7 @@ async fn exercise_memory_response_budget(
         "Tool result; see structuredContent."
     );
     let changed = "\u{0002}".repeat(256 * 1024);
-    write(&changed).await;
+    write(json!({"path":path,"content":changed,"expected_file_id":created["file_id"],"expected_revision":created["revision"]})).await;
 
     // Even the compact tool result cannot fit with this legal request ID.
     let blocked = rpc_with_id(
@@ -2295,7 +2326,7 @@ async fn exercise_recovered_projection(
     let file_path = "recovered.md";
     let file_route = "/memories/workspace/file";
     let item = seed_instruction(f, admin, "workspace", "Created after initial projection").await;
-    browser(
+    let created = browser(
         f,
         admin,
         Method::PUT,
@@ -2337,7 +2368,7 @@ async fn exercise_recovered_projection(
         admin,
         Method::PUT,
         file_route,
-        json!({"path":file_path,"content":"Changed after recovery"}),
+        json!({"path":file_path,"content":"Changed after recovery","expected_file_id":created["file_id"],"expected_revision":created["revision"]}),
         S::OK,
     )
     .await;

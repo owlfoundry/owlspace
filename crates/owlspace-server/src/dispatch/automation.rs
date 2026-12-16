@@ -381,6 +381,8 @@ pub(super) async fn settle(
             source_kind: source.into(),
             source_id: run,
             gate_id: None,
+            message_id: None,
+            comment_id: None,
             title: None,
             body: None,
             created_at: Some(now),

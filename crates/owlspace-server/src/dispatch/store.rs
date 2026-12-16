@@ -68,9 +68,7 @@ pub(super) struct Delivery {
     pub terminal_operation_id: Option<Uuid>,
     pub terminal_request_hash: Option<Vec<u8>>,
     pub terminal_disposition: Option<sqlx::types::Json<super::Completion>>,
-    pub first_offered_at: Option<OffsetDateTime>,
-    pub updated_at: OffsetDateTime,
-    pub reserved_at: OffsetDateTime,
+    pub pending_since: OffsetDateTime,
     pub reason: Option<String>,
 }
 
@@ -79,16 +77,6 @@ impl Delivery {
         self.replay_from_seq.zip(self.replay_to_seq)
     }
 
-    pub fn pending_since(&self) -> OffsetDateTime {
-        // Unparking starts a new offer window but preserves the reservation time
-        // used by admission rate limits.
-        self.first_offered_at
-            .unwrap_or(if self.attempt_generation == 0 {
-                self.reserved_at
-            } else {
-                self.updated_at
-            })
-    }
     pub fn automation(&self) -> bool {
         self.purpose == "automation"
     }
@@ -554,9 +542,9 @@ pub(super) async fn anchor(
         return super::automation::anchor(tx, key, d).await;
     }
     if let Some(id) = d.card_id {
-        let sql = format!("SELECT COALESCE(c.project_id,b.project_id,w.default_project_id) AS project,NULL::uuid AS dm_owner
+        let sql = format!("SELECT CASE WHEN $10 THEN $12 ELSE COALESCE(c.project_id,b.project_id,w.default_project_id) END AS project,NULL::uuid AS dm_owner
             FROM cards c {} JOIN workspaces w ON (w.organization_id,w.id)=(c.organization_id,c.workspace_id)
-            WHERE (c.organization_id,c.workspace_id,c.id,c.board_id)=($1,$2,$3,$4) AND {} AND w.status='active'
+            WHERE (c.organization_id,c.workspace_id,c.id)=($1,$2,$3) AND ($10 OR c.board_id=$4) AND {} AND w.status='active'
             AND (NOT $5 OR (c.eligibility_generation=$6 AND c.execution_agent_id=$7
                 AND c.execution_authorizer_account_id IS NOT DISTINCT FROM $8
                 AND c.execution_authorizer_principal_id IS NOT DISTINCT FROM $9
@@ -576,6 +564,7 @@ pub(super) async fn anchor(
             .bind(d.authorizer_principal_id)
             .bind(d.work_claim_id.is_some())
             .bind(d.work_claim_id)
+            .bind(d.project_id)
             .fetch_optional(&mut **tx)
             .await?);
     }
@@ -745,6 +734,8 @@ pub(super) async fn attention_failure(
             source_kind: "delivery".into(),
             source_id: key.id,
             gate_id: None,
+            message_id: None,
+            comment_id: None,
             title: None,
             body: None,
             created_at: None,

@@ -368,6 +368,8 @@ pub(super) async fn notice(
                 source_kind: reason.into(),
                 source_id: source,
                 gate_id: None,
+                message_id: None,
+                comment_id: None,
                 title: None,
                 body: None,
                 created_at: None,

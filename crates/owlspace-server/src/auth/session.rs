@@ -298,15 +298,26 @@ pub(super) async fn revoke_sessions(
     Ok(changes)
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum DisableSource {
+    Local,
+    OwlAuth,
+}
+
 // The caller holds the account lock across credential revocation and carrier kick marking.
 pub(super) async fn disable_account(
     db: &mut PgConnection,
     account: Uuid,
+    source: DisableSource,
 ) -> Result<crate::presence::Changes> {
-    sqlx::query("UPDATE accounts SET status = 'disabled' WHERE id = $1")
-        .bind(account)
-        .execute(&mut *db)
-        .await?;
+    sqlx::query(
+        "UPDATE accounts SET status = 'disabled',
+        disabled_by_owlauth = $2 AND (status = 'active' OR disabled_by_owlauth) WHERE id = $1",
+    )
+    .bind(account)
+    .bind(matches!(source, DisableSource::OwlAuth))
+    .execute(&mut *db)
+    .await?;
     let changes = revoke_sessions(db, account, None).await?;
     crate::carriers::kick_owned_machines(db, account, None).await?;
     sqlx::query("UPDATE personal_access_tokens SET revoked_at = clock_timestamp() WHERE account_id = $1 AND revoked_at IS NULL")

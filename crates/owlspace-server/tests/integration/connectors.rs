@@ -318,7 +318,8 @@ async fn make_fixture_with(
         ..ServerConfig::default()
     });
     let built = configure(builder)
-        .with_extension_routes(move |auth| {
+        .with_extension_routes(move |extension| {
+            let auth = extension.auth;
             assert!(capture.set(auth).is_ok());
             Router::new()
         })

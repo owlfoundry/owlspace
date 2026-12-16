@@ -645,11 +645,14 @@ impl Operation<'_, '_> {
     }
 }
 
+pub(super) const MAX_AUTO_ARCHIVE_DAYS: i32 = 3650;
+
 pub(crate) fn auto_archive_predicate(cutoff: &str) -> String {
     format!(
         "w.status='active' AND {LIVE_CARD} AND k.category IN ('done','cancelled')
         AND c.completed_at IS NOT NULL AND {ARCHIVE_THRESHOLD}>0
-        AND c.completed_at <= {cutoff}::timestamptz - make_interval(days => {ARCHIVE_THRESHOLD})
+        AND c.completed_at <= {cutoff}::timestamptz
+        AND EXTRACT(EPOCH FROM {cutoff}::timestamptz) - EXTRACT(EPOCH FROM c.completed_at) >= {ARCHIVE_THRESHOLD} * 86400
         AND NOT {LIVE_DEPENDENTS}"
     )
 }

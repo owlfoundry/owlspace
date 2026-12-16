@@ -43,7 +43,7 @@ pub(super) async fn activities(app: &Router, auth: Credential<'_>, path: &str) -
 }
 
 async fn expire_pending(f: &Fixture, delivery: Uuid) {
-    sqlx::query("UPDATE deliveries SET reserved_at=clock_timestamp()-interval '16 minutes',retry_at=clock_timestamp()-interval '1 second' WHERE id=$1")
+    sqlx::query("UPDATE deliveries SET pending_since=clock_timestamp()-interval '16 minutes',retry_at=clock_timestamp()-interval '1 second' WHERE id=$1")
         .bind(delivery).execute(&f.pool).await.unwrap();
 }
 
@@ -324,13 +324,13 @@ async fn channel_activity_uses_the_new_window_after_unparking() {
     let live = activities(&f.app, auth, &path).await;
     assert_eq!(live[0]["status"], "thinking");
     assert_eq!(live[0]["delivery_id"], json!(delivery));
-    sqlx::query("UPDATE deliveries SET updated_at = statement_timestamp() - interval '14 minutes' WHERE id = $1")
+    sqlx::query("UPDATE deliveries SET pending_since=statement_timestamp()-interval '14 minutes',updated_at=statement_timestamp()-interval '1 day' WHERE id = $1")
         .bind(delivery).execute(&f.pool).await.unwrap();
     assert_eq!(
         activities(&f.app, auth, &path).await[0]["delivery_id"],
         json!(delivery)
     );
-    sqlx::query("UPDATE deliveries SET updated_at = reserved_at WHERE id = $1")
+    sqlx::query("UPDATE deliveries SET pending_since = reserved_at WHERE id = $1")
         .bind(delivery)
         .execute(&f.pool)
         .await
@@ -455,11 +455,11 @@ async fn channel_failure_activity_tracks_message_sequence_and_only_latest_reserv
         activities(&f.app, auth, &path).await[0]["delivery_id"],
         json!(newer)
     );
-    sqlx::query("UPDATE deliveries SET retry_at=clock_timestamp()-interval '1 second',first_offered_at=clock_timestamp()-interval '16 minutes' WHERE id=$1").bind(newer).execute(&f.pool).await.unwrap();
+    sqlx::query("UPDATE deliveries SET retry_at=clock_timestamp()-interval '1 second',claim_by=clock_timestamp()-interval '1 second' WHERE id=$1").bind(newer).execute(&f.pool).await.unwrap();
     assert_eq!(activities(&f.app, auth, &path).await, json!([]));
     for state in ["succeeded", "superseded"] {
         sqlx::query(
-            "UPDATE deliveries SET state=$2,retry_at=NULL,reason='test_settlement' WHERE id=$1",
+            "UPDATE deliveries SET state=$2,retry_at=NULL,claim_by=NULL,reason='test_settlement' WHERE id=$1",
         )
         .bind(newer)
         .bind(state)
@@ -625,6 +625,9 @@ async fn retry_blocks_deleted_sources_reset_threads_and_saturated_targets() {
         .status(),
         S::CONFLICT
     );
+    // The original test deliveries still count towards the rolling rate window.
+    sqlx::query("UPDATE deliveries SET reserved_at=reserved_at-interval '10 minutes' WHERE (organization_id,workspace_id)=($1,$2)")
+        .bind(f.scope.organization_id).bind(f.scope.workspace_id).execute(&f.pool).await.unwrap();
     let other = channel(&f, Kind::Public, "Rate budget usage").await;
     for i in 0..RatePolicy::DEFAULT.agent.burst {
         send(

@@ -129,6 +129,8 @@ pub struct ChannelAgentActivity {
     pub delivery_id: Uuid,
     pub reason: Option<String>,
     pub retryable: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub intervention_reason: Option<crate::dispatch::CloudInterventionReason>,
     pub updated_at: String,
 }
 
@@ -229,6 +231,8 @@ pub struct MessageMetadata {
     pub author_principal_id: Option<Uuid>,
     pub mentioned_account_ids: Vec<Uuid>,
     pub mentioned_agent_ids: Vec<Uuid>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mention_deliveries: Vec<crate::discussion::MentionDelivery>,
     pub edited_by_account_id: Option<Uuid>,
     pub edited_by_principal_id: Option<Uuid>,
     pub revision: i64,
@@ -285,6 +289,14 @@ pub struct LinkedDiscussion {
 pub struct ChannelHistory {
     pub channel: Channel,
     pub messages: Vec<MessageSummary>,
+    /// Older entries exist before this window. Use its first sequence as `before_seq`.
+    #[serde(default)]
+    #[schema(required = true)]
+    pub has_earlier: bool,
+    /// Another forward page follows this `after_seq` window.
+    #[serde(default)]
+    #[schema(required = true)]
+    pub has_more: bool,
     pub next_after_seq: Option<i64>,
 }
 

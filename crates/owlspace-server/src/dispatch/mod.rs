@@ -20,7 +20,10 @@ pub use lifecycle::{
 pub(crate) use lifecycle::{RunAnchor, RunNotifier};
 pub use managed::*;
 pub use status::{AgentPresence, TaskObservation, TaskStatus};
-pub(crate) use status::{binding_presence, card_tasks, channel_activities, retryable_reason};
+pub(crate) use status::{
+    MentionAnchor, MentionOutcomes, binding_presence, card_tasks, channel_activities,
+    intervention_reason, mention_deliveries, mention_outcomes, retryable_reason,
+};
 mod observe;
 mod policy;
 mod retry;
@@ -376,9 +379,9 @@ async fn insert_reservation(
     sqlx::query("INSERT INTO deliveries (organization_id, workspace_id, id, machine_id, target_agent_id, purpose,
             input_kind, source_kind, source_id, source_revision, latest_input_id, latest_input_seq, actor_kind, actor_account_id,
             actor_principal_id, authorizer_account_id, authorizer_principal_id, correlation_id, causation_id,
-            card_id, board_id, eligibility_generation, channel_id, thread_epoch, route_mode, project_id, state, retry_at, reserved_at, updated_at,
+            card_id, board_id, eligibility_generation, channel_id, thread_epoch, route_mode, project_id, state, retry_at, reserved_at, updated_at, pending_since,
             retry_of_delivery_id,replay_from_seq,replay_to_seq,status_dirty_generation,status_dirty_at)
-            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,'pending',$27,$27,$27,
+            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,'pending',$27,$27,$27,$27,
                 $28,$29,$30,1,clock_timestamp())")
             .bind(scope.organization_id).bind(scope.workspace_id).bind(id).bind(target.machine_id).bind(input.target)
             .bind(input.input.purpose()).bind(input.input.name()).bind(input.source_kind).bind(input.source_id).bind(input.source_revision)
@@ -566,7 +569,7 @@ pub(crate) async fn supersede_unauthorized(
 // Called under the Workspace fence after transitions that can close an attention
 // lease. A superseded dependent is excluded even when its old blocker just settled.
 async fn unpark(db: &mut PgConnection, scope: WorkspaceScope) -> Result<(), sqlx::Error> {
-    sqlx::query("UPDATE deliveries p SET state='pending',retry_at=clock_timestamp(),first_offered_at=NULL,
+    sqlx::query("UPDATE deliveries p SET state='pending',retry_at=clock_timestamp(),pending_since=clock_timestamp(),first_offered_at=NULL,
         parked_blocker_delivery_id=NULL,parked_blocker_claim_generation=NULL,status_dirty_generation=p.status_dirty_generation+1,
         status_dirty_at=clock_timestamp(),updated_at=clock_timestamp()
         FROM deliveries b WHERE (p.organization_id,p.workspace_id) = ($1,$2) AND p.state='parked'

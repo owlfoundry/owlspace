@@ -183,7 +183,8 @@ pub(super) async fn fixture(
         webhook_encryption_key: Some(secret(URL_SAFE_NO_PAD.encode([42; 32]))),
         ..ServerConfig::default()
     }))
-    .with_extension_routes(move |auth| {
+    .with_extension_routes(move |extension| {
+        let auth = extension.auth;
         assert!(capture.set(auth).is_ok());
         Router::new()
     })

@@ -64,7 +64,7 @@ Display selects Board or list layout and groups by none, Board, Column, category
 
 ## Terminal auto-archive
 
-A Card records `completed_at` on entering `done` or `cancelled`, including cancellation through a Blocking Gate, and clears it on reopen to `backlog`. Same-category moves and metadata edits preserve it. The Workspace sets a positive age in days or disables auto-archive. Each Board inherits, disables it, or uses a positive override.
+A Card records `completed_at` on entering `done` or `cancelled`, including cancellation through a Blocking Gate, and clears it on reopen to `backlog`. Same-category moves and metadata edits preserve it. The Workspace sets an age of 1–3,650 days or disables auto-archive. Each Board inherits, disables it, or uses an override in the same range. Each day is 24 elapsed hours.
 
 [Maintenance](08-storage-and-migrations.md#recovery-and-retention) archives only live terminal Cards that meet the effective age and have no non-archived, non-terminal dependent. `backlog` never auto-archives. The archive preserves completion time, hierarchy, and attachments. It advances the Card and Column revisions and records `archived` activity with the internal `system` actor, reason `auto_archive`, completion time, and effective threshold.
 
@@ -93,7 +93,7 @@ Card workflow state and Agent task execution state are independent. The latter r
 
 ## Notifications and Blocking Gates
 
-A Blocking Gate requests a decision or intervention. Opening one moves eligible work to the Board's `blocked` Column and pauses automatic work dispatch in the same transaction. Any human or Agent with `CardWrite` can open or resolve a gate at the current Card `revision` through the PWA, CLI, or MCP under the surface’s credential rules. Entering `blocked` from `active` ends the current claim under the normal transition rule.
+A Blocking Gate requests a decision or intervention. Opening one moves eligible work to the Board's `blocked` Column and pauses automatic work dispatch in the same transaction. Any human or Agent with `CardWrite` can open or resolve a gate at the current Card `revision` through the PWA, CLI, or MCP under the surface’s credential rules. Entering `blocked` from `active` ends the current claim under the normal transition rule. The visible gate identifies the opening human account or Agent principal when available; the opener is distinct from the recipients who can resolve it.
 
 Resolution moves the Card to `ready`, `backlog`, or `cancelled` and closes the current gate atomically. If supplied, an expected gate ID must match the open gate. Record the actor (`member` or `agent`) and any resolution note in `card_activity`. Returning to `ready` requires satisfied dependencies; the [Loop Guard](05-event-bus-wakeup-and-loop-guard.md#loop-guard) governs any resulting automatic dispatch.
 

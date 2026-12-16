@@ -51,12 +51,13 @@ pub use cards::{
     Priority, Selection,
 };
 pub use comments::{
-    AgentMention, Comment, CommentAttachment, CommentAttachmentInfo, CommentContent, CommentEdit,
-    CommentLink, CommentLinks, CommentTarget, CommentUpload,
+    AgentMention, Comment, CommentAttachment, CommentAttachmentInfo, CommentContent, CommentCursor,
+    CommentEdit, CommentLink, CommentLinks, CommentPage, CommentPreview, CommentTarget,
+    CommentUpload,
 };
 pub(crate) use comments::{
     attachment_rows, comment_card_bytes, comment_detail, comment_link_rows, comment_links,
-    comment_rows, comment_upload_prefix, file_error as comment_file_error,
+    comment_page_limit, comment_rows, comment_upload_prefix, file_error as comment_file_error,
 };
 pub use organization::{
     DefinitionChange, DefinitionMutation, Label, LabelFields, Milestone, MilestoneFields,

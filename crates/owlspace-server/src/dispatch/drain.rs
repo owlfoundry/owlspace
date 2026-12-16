@@ -193,7 +193,7 @@ async fn pass_one(
         retry(
             &mut tx,
             k,
-            d.claim_by.unwrap_or(d.pending_since() + MAX_PENDING_AGE),
+            d.claim_by.unwrap_or(d.pending_since + MAX_PENDING_AGE),
         )
         .await?;
         tx.commit().await?;
@@ -206,8 +206,7 @@ async fn pass_one(
         d.attempt_generation + i64::from(d.state == "pending" || d.offer_epoch != epoch);
     let deadline = d
         .claim_by
-        .unwrap_or(now + CLAIM_WINDOW)
-        .min(d.pending_since() + MAX_PENDING_AGE);
+        .unwrap_or_else(|| (now + CLAIM_WINDOW).min(d.pending_since + MAX_PENDING_AGE));
     let route = route(&mut tx, k, &d).await?;
     if Instant::now() >= admission_deadline {
         tx.rollback().await?;
@@ -346,7 +345,7 @@ fn failure_reason(d: &Delivery, now: OffsetDateTime) -> Option<&'static str> {
         Some("execution_lease_expired")
     } else if d.claim_by.is_some_and(|t| t <= now) {
         Some("claim_deadline_expired")
-    } else if d.pending_since() + MAX_PENDING_AGE <= now {
+    } else if d.pending_since + MAX_PENDING_AGE <= now {
         Some("delivery_deadline_expired")
     } else {
         None

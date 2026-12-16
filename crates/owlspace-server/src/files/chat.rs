@@ -640,10 +640,11 @@ impl SpaceFiles {
             if live.storage_key != file.storage_key {
                 return Err(FileError::NotFound);
             }
+            let changes = StorageChanges::capture(&mut tx, &self.authority, [target]).await?;
             let (version, replay) =
                 Self::commit_space(&mut tx, target, actor, limits, &claim, blob, replay_ttl)
                     .await?;
-            tx.commit().await?;
+            changes.commit(tx, &self.authority).await?;
             replay.committed(target);
             Ok(version)
         }

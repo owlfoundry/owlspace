@@ -166,6 +166,8 @@ impl Kanban<'_> {
                 source_kind: "agent_notify".into(),
                 source_id: id,
                 gate_id: None,
+                message_id: None,
+                comment_id: None,
                 title: input.title.map(str::to_owned),
                 body: Some(input.body.to_owned()),
                 created_at: None,

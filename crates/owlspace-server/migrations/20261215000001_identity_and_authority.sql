@@ -4,7 +4,8 @@ CREATE TABLE accounts (
     id uuid PRIMARY KEY,
     email text CHECK (email IS NULL OR (email <> '' AND email = lower(btrim(email)))),
     display_name text NOT NULL CHECK (display_name <> ''),
-    status text NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'disabled'))
+    status text NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'disabled')),
+    disabled_by_owlauth boolean NOT NULL DEFAULT false CHECK (NOT disabled_by_owlauth OR status = 'disabled')
 );
 CREATE INDEX accounts_email_idx ON accounts (email) WHERE email IS NOT NULL;
 
@@ -26,6 +27,8 @@ CREATE TABLE organization_members (
     PRIMARY KEY (organization_id, account_id)
 );
 
+CREATE INDEX organization_members_active_account ON organization_members (account_id, organization_id) WHERE active;
+
 CREATE TABLE workspaces (
     organization_id uuid NOT NULL REFERENCES organizations (id),
     id uuid NOT NULL,
@@ -38,7 +41,7 @@ CREATE TABLE workspaces (
         CHECK (public_channel_creation_policy IN ('members_and_admins', 'admins_only')),
     private_channel_creation_policy text NOT NULL DEFAULT 'members_and_admins'
         CHECK (private_channel_creation_policy IN ('members_and_admins', 'admins_only')),
-    auto_archive_completed_days integer CHECK (auto_archive_completed_days > 0),
+    auto_archive_completed_days integer CHECK (auto_archive_completed_days BETWEEN 1 AND 3650),
     loop_guard_warning_override integer CHECK (loop_guard_warning_override >= 0),
     loop_guard_hard_stop_override integer CHECK (loop_guard_hard_stop_override >= 0),
     inherit_org_webhooks boolean NOT NULL DEFAULT true,

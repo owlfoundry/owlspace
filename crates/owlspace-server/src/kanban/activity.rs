@@ -285,6 +285,7 @@ impl Operation<'_, '_> {
         reason: &str,
         source_id: Uuid,
         gate: Option<Uuid>,
+        comment_id: Option<Uuid>,
     ) {
         self.notices.push(NotificationInput {
             id: Uuid::new_v4(),
@@ -301,6 +302,8 @@ impl Operation<'_, '_> {
             source_kind: "card".into(),
             source_id,
             gate_id: gate,
+            message_id: None,
+            comment_id,
             title: None,
             body: None,
             created_at: None,
@@ -312,13 +315,14 @@ impl Operation<'_, '_> {
         card: Uuid,
         reason: &str,
         source_id: Uuid,
+        comment_id: Option<Uuid>,
     ) -> Result<()> {
         let followers: Vec<Uuid> = sqlx::query_scalar("SELECT account_id FROM card_subscriptions
             WHERE (organization_id, workspace_id, card_id) = ($1,$2,$3) AND state = 'following' ORDER BY account_id")
             .bind(self.scope.organization_id).bind(self.scope.workspace_id).bind(card).fetch_all(&mut **self.tx).await?;
         for recipient in followers {
             if self.permits(recipient, WorkspaceAction::Read).await? {
-                self.notice(card, recipient, reason, source_id, None);
+                self.notice(card, recipient, reason, source_id, None, comment_id);
             }
         }
         Ok(())
@@ -356,6 +360,7 @@ impl Operation<'_, '_> {
                 "blocking_gate_opened",
                 self.source,
                 Some(gate),
+                None,
             );
         }
         Ok(())

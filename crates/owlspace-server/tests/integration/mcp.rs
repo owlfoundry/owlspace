@@ -1157,7 +1157,7 @@ impl owlspace_server::McpExtensionProvider for ExampleExtension {
         _: CallToolRequestParams,
     ) -> futures_util::future::BoxFuture<
         'a,
-        Result<rmcp::model::CallToolResult, rmcp::model::ErrorData>,
+        Result<owlspace_server::McpExtensionOutcome, rmcp::model::ErrorData>,
     > {
         Box::pin(async move {
             let scope = context.scope();
@@ -1169,11 +1169,236 @@ impl owlspace_server::McpExtensionProvider for ExampleExtension {
             .fetch_one(context.connection())
             .await
             .unwrap();
-            Ok(rmcp::model::CallToolResult::structured(
-                json!({"workspace_id":scope.workspace_id,"name":name,"account_id":context.account_id()}),
+            Ok(owlspace_server::McpExtensionOutcome::Complete(
+                rmcp::model::CallToolResult::structured(
+                    json!({"workspace_id":scope.workspace_id,"name":name,"account_id":context.account_id()}),
+                ),
             ))
         })
     }
+}
+
+struct WakeExtension {
+    pool: sqlx::PgPool,
+    deadline: time::OffsetDateTime,
+}
+
+fn oversized_extension_error() -> rmcp::model::ErrorData {
+    // JSON escaping pushes the serialized error over 2 MiB.
+    rmcp::model::ErrorData::internal_error(
+        "oversized extension error",
+        Some(json!("\u{0001}".repeat(400 * 1024))),
+    )
+}
+
+impl owlspace_server::McpExtensionProvider for WakeExtension {
+    fn tools(&self) -> Vec<owlspace_server::McpExtensionTool> {
+        vec![owlspace_server::McpExtensionTool {
+            definition: rmcp::model::Tool::new("observe_commit", "Test the extension commit boundary.", json!({
+                "type":"object", "properties": {
+                    "workspace_id":{"type":"string","format":"uuid","x-mcp-header":"Workspace-Id"},
+                    "phase":{"enum":["rollback","committed_error","committed_large_error"]}
+                }, "required":["workspace_id","phase"], "additionalProperties":false
+            }).as_object().unwrap().clone()),
+            action: owlspace_server::authority::WorkspaceAction::Write,
+        }]
+    }
+
+    fn skills(&self) -> Vec<owlspace_server::McpStaticSkill> {
+        Vec::new()
+    }
+
+    fn is_visible<'a>(
+        &'a self,
+        mut context: owlspace_server::McpExtensionContext<'a>,
+        _: &'a str,
+    ) -> futures_util::future::BoxFuture<'a, Result<bool, rmcp::model::ErrorData>> {
+        Box::pin(async move {
+            let scope = context.scope();
+            let name: String = sqlx::query_scalar(
+                "SELECT name FROM workspaces WHERE (organization_id,id)=($1,$2)",
+            )
+            .bind(scope.organization_id)
+            .bind(scope.workspace_id)
+            .fetch_one(context.connection())
+            .await
+            .unwrap();
+            if name == "committed_large_error" {
+                Err(oversized_extension_error())
+            } else {
+                Ok(context.agent_id().is_some())
+            }
+        })
+    }
+
+    fn call_tool<'a>(
+        &'a self,
+        mut context: owlspace_server::McpExtensionContext<'a>,
+        request: CallToolRequestParams,
+    ) -> futures_util::future::BoxFuture<
+        'a,
+        Result<owlspace_server::McpExtensionOutcome, rmcp::model::ErrorData>,
+    > {
+        use rmcp::model::ErrorData;
+
+        Box::pin(async move {
+            let phase = request.arguments.as_ref().unwrap()["phase"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            let scope = context.scope();
+            context.wake_after_commit(self.deadline + time::Duration::seconds(20));
+            context.wake_after_commit(self.deadline);
+            sqlx::query("UPDATE workspaces SET name=$3 WHERE (organization_id,id)=($1,$2)")
+                .bind(scope.organization_id)
+                .bind(scope.workspace_id)
+                .bind(&phase)
+                .execute(context.connection())
+                .await
+                .unwrap();
+            if phase == "rollback" {
+                return Err(ErrorData::internal_error("rollback requested", None));
+            }
+            let pool = self.pool.clone();
+            let deadline = self.deadline;
+            Ok(owlspace_server::McpExtensionOutcome::AfterCommit(Box::pin(
+                async move {
+                    // An independent transaction can immediately lock the changed row and see the commit.
+                    let mut tx = pool.begin().await.unwrap();
+                    let name: String = sqlx::query_scalar("SELECT name FROM workspaces WHERE (organization_id,id)=($1,$2) FOR UPDATE NOWAIT")
+                    .bind(scope.organization_id).bind(scope.workspace_id)
+                    .fetch_one(&mut *tx).await.unwrap();
+                    assert_eq!(name, phase);
+                    tx.commit().await.unwrap();
+                    owlspace_server::jobs::record_committed_wake(
+                        deadline + time::Duration::seconds(10),
+                    );
+                    Err(if phase == "committed_large_error" {
+                        oversized_extension_error()
+                    } else {
+                        ErrorData::internal_error("post-commit error", None)
+                    })
+                },
+            )))
+        })
+    }
+}
+
+#[tokio::test]
+async fn in_process_agent_mcp_shares_authority_dispatch_and_committed_wakes() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let f = fixture_with_config(url.clone(), pool, "/app", config(&url)).await;
+    let (machine, credential, machine_id, agent_id) = credentials(&f).await;
+    let pat = scoped_pat(&f, "mcp_only").await;
+    let deadline = time::OffsetDateTime::now_utc() + time::Duration::minutes(1);
+    let built = ServerBuilder::single_organization(config(&url))
+        .with_mcp_extension_provider(WakeExtension {
+            pool: f.pool.clone(),
+            deadline,
+        })
+        .build_server()
+        .await
+        .unwrap();
+    let mcp = built.mcp.unwrap();
+    let tools = mcp.list_tools(&credential, None).await.unwrap();
+    assert!(
+        tools
+            .tools
+            .iter()
+            .any(|tool| tool.name == "list_workspaces")
+    );
+    for wrong in [machine, pat] {
+        assert!(mcp.list_tools(&wrong, None).await.is_err());
+    }
+
+    let replica = serve(built.router).await;
+    let http = Client::new();
+    let request = json!({"name":"list_workspaces","arguments":{}});
+    let wire = rpc(post(&http, &replica, PRIMARY)
+        .bearer_auth(&credential)
+        .header("mcp-method", "tools/call")
+        .header("mcp-name", "list_workspaces")
+        .json(&modern("tools/call", request, false)))
+    .await;
+    let direct = mcp
+        .call_tool(&credential, tool_args("list_workspaces", &json!({})))
+        .await;
+    assert_eq!(
+        direct.result.unwrap().structured_content.as_ref(),
+        Some(structured(&wire))
+    );
+
+    assert_extension_wake_and_response_budget(&mcp, &credential, &f, deadline).await;
+
+    expect(
+        call(
+            &f.app,
+            Method::DELETE,
+            &format!(
+                "{BROWSER}/organizations/{}/workspaces/{}/machines/{machine_id}/agents/{agent_id}",
+                f.scope.organization_id, f.scope.workspace_id
+            ),
+            Value::Null,
+            Some(&f.owner),
+        )
+        .await,
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    assert!(mcp.list_tools(&credential, None).await.is_err());
+    assert!(
+        mcp.call_tool(&credential, tool_args("list_workspaces", &json!({})))
+            .await
+            .result
+            .is_err()
+    );
+}
+
+async fn assert_extension_wake_and_response_budget(
+    mcp: &owlspace_server::AgentMcp,
+    credential: &str,
+    f: &Fixture,
+    deadline: time::OffsetDateTime,
+) {
+    let oversized = "MCP result exceeds the response byte limit";
+    let bounded = json!({"code":"response_too_large"});
+    for (phase, message, next_wake, error_data) in [
+        ("rollback", "rollback requested", None, None),
+        ("committed_error", "post-commit error", Some(deadline), None),
+        (
+            "committed_large_error",
+            oversized,
+            Some(deadline),
+            Some(bounded.clone()),
+        ),
+    ] {
+        let result = mcp
+            .call_tool(
+                credential,
+                tool_args(
+                    "observe_commit",
+                    &json!({"workspace_id":f.scope.workspace_id,"phase":phase}),
+                ),
+            )
+            .await;
+        let failure = result.result.unwrap_err();
+        assert_eq!(failure.message, message);
+        assert_eq!(failure.data, error_data);
+        assert_eq!(result.next_wake_at, next_wake);
+        if phase == "rollback" {
+            let name: String = sqlx::query_scalar("SELECT name FROM workspaces WHERE id=$1")
+                .bind(f.scope.workspace_id)
+                .fetch_one(&f.pool)
+                .await
+                .unwrap();
+            assert_ne!(name, phase);
+        }
+    }
+    let failure = mcp.list_tools(credential, None).await.unwrap_err();
+    assert_eq!(failure.message, oversized);
+    assert_eq!(failure.data, Some(bounded));
 }
 
 #[tokio::test]

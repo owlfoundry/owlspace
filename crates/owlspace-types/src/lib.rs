@@ -135,6 +135,8 @@ pub struct CapabilitiesResponse {
     pub deployment: DeploymentCapabilities,
     /// Whether this deployment accepts public local email and password signup.
     pub auth_local_signup: bool,
+    /// Whether permanent files and discussion attachments have a payload store.
+    pub space_files_enabled: bool,
     /// Authorized extension surfaces for the current caller.
     pub surfaces: Vec<ExtensionSurface>,
     /// Active deployment banners for the current caller.
@@ -216,6 +218,8 @@ pub struct InboxNotice {
     pub source_kind: String,
     pub source_id: Uuid,
     pub gate_id: Option<Uuid>,
+    pub message_id: Option<Uuid>,
+    pub comment_id: Option<Uuid>,
     #[schema(format = DateTime)]
     pub resolved_at: Option<String>,
     pub title: Option<String>,

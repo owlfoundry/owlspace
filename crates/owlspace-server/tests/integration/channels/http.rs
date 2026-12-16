@@ -476,6 +476,19 @@ async fn canonical_dm_epoch_read_cursor_and_inbox_share_the_http_contract() {
     let reply = f
         .send(agent_auth, Method::POST, &dm_agent, message(1), S::CREATED)
         .await;
+    let dm_inbox = f
+        .send(
+            owner_auth,
+            Method::GET,
+            &format!("{b}/inbox/notices?anchor_kind=channel&anchor_id={dm_id}"),
+            Value::Null,
+            S::OK,
+        )
+        .await;
+    let notice = &dm_inbox["notices"][0];
+    assert_eq!(notice["message_id"], reply["id"]);
+    assert_ne!(notice["source_id"], reply["id"]);
+    assert!(notice["comment_id"].is_null());
     let admin_auth = Credential::Browser(&admin);
     f.send(
         admin_auth,
@@ -829,13 +842,30 @@ async fn message_idempotency_reuses_the_committed_post_edit_and_inbox_notice() {
     expect(post(mismatch).await, S::CONFLICT).await;
     let history = f.send(who, Method::GET, &path, Value::Null, S::OK).await;
     assert_eq!(history["messages"].as_array().unwrap().len(), 1);
+    let seq = history["messages"][0]["seq"].as_i64().unwrap();
+    let tail = f
+        .send(
+            who,
+            Method::GET,
+            &format!("{path}?after_seq={seq}"),
+            Value::Null,
+            S::OK,
+        )
+        .await;
+    assert_eq!(tail["messages"], json!([]));
+    assert_eq!(tail["has_earlier"], false);
+    assert_eq!(tail["has_more"], false);
     let inbox = format!("{root}/inbox/notices?anchor_kind=channel&anchor_id={channel}");
     let inbox_reader = Credential::Browser(&reader);
     let notices = f
         .send(inbox_reader, Method::GET, &inbox, Value::Null, S::OK)
         .await;
     assert_eq!(notices["notices"].as_array().unwrap().len(), 1);
-    assert_eq!(notices["notices"][0]["category"], "mention");
+    let notice = &notices["notices"][0];
+    assert_eq!(notice["category"], "mention");
+    assert_eq!(notice["message_id"], first["id"]);
+    assert_ne!(notice["source_id"], first["id"]);
+    assert!(notice["comment_id"].is_null());
 
     let path = format!("{path}/{}", uid(&first["id"]));
     let body =

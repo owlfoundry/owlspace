@@ -116,6 +116,15 @@ pub struct AgentMention {
 
 const COMMENT_COLUMNS: &str = "id,card_id,author_account_id,author_principal_id,edited_by_account_id,edited_by_principal_id,body,revision,
     mentioned_account_ids,mentioned_agent_ids,created_at,edited_at,deleted_at";
+const DISCUSSION_IDENTITIES: &str = "
+    LEFT JOIN principals author ON (author.organization_id,author.workspace_id,author.id)=
+      (cc.organization_id,cc.workspace_id,cc.author_principal_id) AND author.kind='member'
+    LEFT JOIN members am ON (am.organization_id,am.workspace_id,am.id)=
+      (author.organization_id,author.workspace_id,author.member_id)
+    LEFT JOIN principals editor ON (editor.organization_id,editor.workspace_id,editor.id)=
+      (cc.organization_id,cc.workspace_id,cc.edited_by_principal_id) AND editor.kind='member'
+    LEFT JOIN members em ON (em.organization_id,em.workspace_id,em.id)=
+      (editor.organization_id,editor.workspace_id,editor.member_id)";
 
 impl Kanban<'_> {
     /// Create or edit a discussion with optional Chat Files in one durable operation.
@@ -206,26 +215,69 @@ impl Kanban<'_> {
             .await
     }
 
+    /// Return an authorized comment preview page in `(created_at, id)` order.
     pub async fn list_comments(
         &self,
         scope: WorkspaceScope,
         caller: Caller<'_>,
         card: Uuid,
-    ) -> Result<Vec<Comment>> {
+        after: Option<CommentCursor>,
+        limit: i64,
+    ) -> Result<CommentPage> {
+        let limit = comment_page_limit(limit)?;
         let mut tx = self.auth.begin_read().await?;
         let actor = self
             .resolve_actor(&mut tx, scope, caller, WorkspaceAction::Read)
             .await?;
         self.operation(&mut tx, scope, actor).card(card).await?;
-        Ok(comment_rows(&mut tx, scope, card, None, None)
-            .await?
+        let mut rows = comment_rows(&mut tx, scope, card, after, i64::from(limit) + 1).await?;
+        tx.commit().await?;
+        let count = crate::discussion::byte_prefix(
+            rows.iter()
+                .take(usize::from(limit))
+                .map(|row| row.body.mention_bytes()),
+            crate::discussion::LIST_BYTES,
+        );
+        let metadata_truncated = count == 0 && !rows.is_empty();
+        let count = count + usize::from(metadata_truncated);
+        let next_cursor = (count < rows.len()).then(|| {
+            let last = &rows[count - 1].row;
+            (last.created_at, last.id)
+        });
+        rows.truncate(count);
+        let items = rows
             .into_iter()
-            .map(|projected| {
-                let mut row = projected.row;
-                row.body = owlspace_types::discussion::BodyProjection::from(projected.body).body;
-                row
+            .map(|mut row| {
+                let body = owlspace_types::discussion::BodyProjection::from(row.body);
+                row.row.body = body.body;
+                CommentPreview {
+                    comment: row.row,
+                    body_bytes: body.body_bytes,
+                    body_truncated: body.body_truncated,
+                    metadata_truncated,
+                }
             })
-            .collect())
+            .collect();
+        Ok(CommentPage { items, next_cursor })
+    }
+
+    /// Read an authorized comment's complete body and metadata at an optional exact revision.
+    pub async fn comment_detail(
+        &self,
+        scope: WorkspaceScope,
+        caller: Caller<'_>,
+        card: Uuid,
+        comment: Uuid,
+        expected_revision: Option<i64>,
+    ) -> Result<Comment> {
+        let mut tx = self.auth.begin_read().await?;
+        let actor = self
+            .resolve_actor(&mut tx, scope, caller, WorkspaceAction::Read)
+            .await?;
+        self.operation(&mut tx, scope, actor).card(card).await?;
+        let comment = comment_detail(&mut tx, scope, card, comment, expected_revision).await?;
+        tx.commit().await?;
+        Ok(comment)
     }
 
     pub async fn list_comment_attachments(
@@ -560,6 +612,28 @@ pub(crate) async fn comment_card_bytes(
         .collect())
 }
 
+/// Exclusive `(created_at, id)` position for comment pagination.
+pub type CommentCursor = (OffsetDateTime, Uuid);
+
+pub struct CommentPage {
+    pub items: Vec<CommentPreview>,
+    pub next_cursor: Option<CommentCursor>,
+}
+
+pub struct CommentPreview {
+    pub comment: Comment,
+    pub body_bytes: usize,
+    pub body_truncated: bool,
+    pub metadata_truncated: bool,
+}
+
+pub(crate) fn comment_page_limit(limit: i64) -> Result<u16> {
+    u16::try_from(limit)
+        .ok()
+        .filter(|value| (1..=100).contains(value))
+        .ok_or(KanbanError::Invalid("invalid comment page limit"))
+}
+
 #[derive(sqlx::FromRow)]
 pub(crate) struct ProjectedComment {
     #[sqlx(flatten)]
@@ -572,8 +646,8 @@ pub(crate) async fn comment_rows(
     db: &mut PgConnection,
     scope: WorkspaceScope,
     card: Uuid,
-    after: Option<(OffsetDateTime, Uuid)>,
-    limit: Option<i64>,
+    after: Option<CommentCursor>,
+    limit: i64,
 ) -> Result<Vec<ProjectedComment>> {
     let mention_bytes = crate::discussion::MENTION_BYTES_FLOOR;
     Ok(sqlx::query_as(sqlx::AssertSqlSafe(format!(
@@ -584,20 +658,22 @@ pub(crate) async fn comment_rows(
             ORDER BY created_at,id LIMIT $6
         ), sized AS (
             SELECT *,SUM(mention_bytes) OVER (ORDER BY created_at,id) AS mention_total FROM heads
-        ) SELECT cc.id,card_id,author_account_id,author_principal_id,
-            edited_by_account_id,edited_by_principal_id,revision,
-            CASE WHEN $7::bigint IS NULL OR p.mention_total <= $7 THEN mentioned_account_ids ELSE '{{}}'::uuid[] END AS mentioned_account_ids,
-            CASE WHEN $7::bigint IS NULL OR p.mention_total <= $7 THEN mentioned_agent_ids ELSE '{{}}'::uuid[] END AS mentioned_agent_ids,
+        ) SELECT cc.id,cc.card_id,COALESCE(cc.author_account_id,am.account_id) AS author_account_id,
+            cc.author_principal_id,COALESCE(cc.edited_by_account_id,em.account_id) AS edited_by_account_id,
+            cc.edited_by_principal_id,cc.revision,
+            CASE WHEN p.mention_total <= $7 THEN mentioned_account_ids ELSE '{{}}'::uuid[] END AS mentioned_account_ids,
+            CASE WHEN p.mention_total <= $7 THEN mentioned_agent_ids ELSE '{{}}'::uuid[] END AS mentioned_agent_ids,
             cc.created_at,edited_at,deleted_at,''::text AS body,p.mention_bytes,
             CASE WHEN deleted_at IS NULL
                 THEN substring(convert_to(substring(body for 8192), 'UTF8') for 8192) ELSE ''::bytea END AS body_prefix,
             CASE WHEN deleted_at IS NULL THEN octet_length(body) ELSE 0 END AS body_bytes
         FROM sized p JOIN card_comments cc ON (cc.organization_id,cc.workspace_id,cc.card_id,cc.id)=($1,$2,$3,p.id)
+        {DISCUSSION_IDENTITIES}
         ORDER BY cc.created_at,cc.id"
     )))
     .bind(scope.organization_id).bind(scope.workspace_id).bind(card)
     .bind(after.map(|(time, _)| time)).bind(after.map(|(_, id)| id)).bind(limit)
-    .bind(limit.map(|_| i64::try_from(crate::discussion::LIST_BYTES).unwrap()))
+    .bind(i64::try_from(crate::discussion::LIST_BYTES).unwrap())
     .fetch_all(db).await?)
 }
 
@@ -610,8 +686,11 @@ pub(crate) async fn comment_detail(
     expected: Option<i64>,
 ) -> Result<Comment> {
     let row: Comment = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "SELECT {COMMENT_COLUMNS} FROM card_comments
-        WHERE (organization_id,workspace_id,card_id,id) = ($1,$2,$3,$4) AND deleted_at IS NULL"
+        "SELECT cc.id,cc.card_id,COALESCE(cc.author_account_id,am.account_id) AS author_account_id,
+            cc.author_principal_id,COALESCE(cc.edited_by_account_id,em.account_id) AS edited_by_account_id,
+            cc.edited_by_principal_id,cc.body,cc.revision,cc.mentioned_account_ids,cc.mentioned_agent_ids,
+            cc.created_at,cc.edited_at,cc.deleted_at FROM card_comments cc {DISCUSSION_IDENTITIES}
+        WHERE (cc.organization_id,cc.workspace_id,cc.card_id,cc.id) = ($1,$2,$3,$4) AND cc.deleted_at IS NULL"
     )))
     .bind(scope.organization_id)
     .bind(scope.workspace_id)
@@ -968,7 +1047,8 @@ impl Operation<'_, '_> {
                 }),
         );
         if prepared.is_create {
-            self.followers(card.id, "card_commented", event_id).await?;
+            self.followers(card.id, "card_commented", event_id, Some(prepared.id))
+                .await?;
             if let Some(human) = self.actor.human {
                 self.subscribe(card.id, human).await?;
             }
@@ -985,6 +1065,8 @@ impl Operation<'_, '_> {
                 source_kind: "card".into(),
                 source_id: event_id,
                 gate_id: None,
+                message_id: None,
+                comment_id: Some(prepared.id),
                 title: None,
                 body: None,
                 created_at: None,

@@ -14,7 +14,7 @@ CREATE TABLE boards (
     archived_at timestamptz,
     created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
     updated_at timestamptz NOT NULL DEFAULT clock_timestamp(),
-    auto_archive_completed_days_override integer CHECK (auto_archive_completed_days_override >= 0),
+    auto_archive_completed_days_override integer CHECK (auto_archive_completed_days_override BETWEEN 0 AND 3650),
     PRIMARY KEY (organization_id, workspace_id, id),
     FOREIGN KEY (organization_id, workspace_id) REFERENCES workspaces,
     FOREIGN KEY (organization_id, workspace_id, project_id) REFERENCES workspace_projects

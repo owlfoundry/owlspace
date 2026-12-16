@@ -400,6 +400,11 @@ impl AuthService {
             .authorizer()
             .workspace_admission(&mut tx, caller, scope)
             .await?;
+        let can_dispatch = owner_can_write
+            && admission
+                .authorize(caller.account_id, WorkspaceAction::Write)
+                .is_ok()
+            && group_machine_grant(&mut tx, scope, admission.principal_id, id).await?;
         let reader = crate::channels::Reader::human(caller.account_id, admission);
         let agent_ids = rows.iter().map(|row| row.id).collect::<Vec<_>>();
         let presence = crate::dispatch::binding_presence(
@@ -430,6 +435,12 @@ impl AuthService {
             .map(|row| AgentRegistration {
                 agent_id: row.id,
                 name: row.name,
+                dispatch_eligible: can_dispatch
+                    && row.credential_active
+                    && row
+                        .delivery_purposes
+                        .0
+                        .contains(&DeliveryPurpose::Automation),
                 delivery_purposes: row.delivery_purposes.0,
                 presence: presence[&row.id],
                 credential_active: row.credential_active,

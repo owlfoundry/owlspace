@@ -70,7 +70,8 @@ async fn fixture_with_jobs(
     let slot = std::sync::Arc::new(std::sync::OnceLock::new());
     let target = slot.clone();
     let built = builder
-        .with_extension_routes(move |auth| {
+        .with_extension_routes(move |extension| {
+            let auth = extension.auth;
             assert!(target.set(auth).is_ok());
             Router::new()
         })

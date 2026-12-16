@@ -1,4 +1,4 @@
-//! Stateless Remote MCP. The adapter owns HTTP admission; rmcp owns the wire protocol.
+//! MCP tools shared by Remote MCP and trusted in-process Agent callers.
 
 pub(crate) mod catalog;
 mod connectors;
@@ -53,10 +53,11 @@ use tower::ServiceExt as _;
 use url::{Position, Url};
 
 use crate::{
+    ExtensionContext,
     auth::{AuthError, AuthService, CursorCodec, MCP_PATH, McpCaller, parse_bearer},
     config::SecretValue,
     files::SpaceFiles,
-    jobs::{JobRunner, collect_committed_wake},
+    jobs::{JobRunner, WakeCoordinator, collect_committed_wake, record_committed_wake},
     presence::with_request_jobs,
     record_next_wake_at,
 };
@@ -87,6 +88,46 @@ struct Server {
     downloads: crate::auth::files::DownloadSigner,
     cursor: CursorCodec,
     catalog: Arc<catalog::Catalog>,
+    wake: Option<WakeCoordinator>,
+}
+
+/// The Core's Agent tool directory and dispatcher, without an HTTP transport.
+#[derive(Clone)]
+pub struct AgentMcp {
+    server: Arc<Server>,
+    permits: Arc<Semaphore>,
+    connector_requests: Arc<Semaphore>,
+}
+
+/// A tool outcome and the earliest deadline affected by its committed writes.
+pub struct AgentMcpOutcome {
+    pub result: Result<CallToolResult, ErrorData>,
+    /// May be present on error. External schedulers must propagate it to the enclosing outcome.
+    pub next_wake_at: Option<OffsetDateTime>,
+}
+
+/// Read-only tools for the authorized Instruction, Memory, and Skill layers.
+#[derive(Clone, Copy, Debug)]
+pub enum AgentContextQuery {
+    Instructions,
+    ListInstructionItems,
+    ReadMemory,
+    SearchMemory,
+    ListSkills,
+    ReadSkill,
+}
+
+impl AgentContextQuery {
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Instructions => "get_instructions",
+            Self::ListInstructionItems => "instruction_list",
+            Self::ReadMemory => "memory_file_view",
+            Self::SearchMemory => "memory_file_grep",
+            Self::ListSkills => "list_skills",
+            Self::ReadSkill => "read_skill",
+        }
+    }
 }
 
 type Transport = StreamableHttpService<Server, NeverSessionManager>;
@@ -108,15 +149,7 @@ struct Call {
     wake: Arc<Mutex<Option<OffsetDateTime>>>,
 }
 
-pub(crate) fn routes(
-    auth: AuthService,
-    jobs: JobRunner,
-    files: Option<SpaceFiles>,
-    origin: &str,
-    secret: Option<&SecretValue>,
-    signing_secret: &SecretValue,
-    provider: Option<Arc<dyn catalog::McpExtensionProvider>>,
-) -> Result<Router, crate::migrations::MigrationError> {
+pub(crate) fn routes(mcp: &AgentMcp, origin: &str, secret: Option<&SecretValue>) -> Router {
     // AuthService has already validated public_origin.
     let origin = Url::parse(origin).expect("validated public origin");
     let authority = &origin[Position::BeforeHost..Position::AfterPort];
@@ -129,34 +162,24 @@ pub(crate) fn routes(
         .with_max_request_body_bytes(MAX_MCP_REQUEST_BYTES)
         .with_sse_keep_alive(None)
         .with_sse_retry(None);
-    let service = Server {
-        auth: auth.clone(),
-        jobs,
-        files,
-        downloads: crate::auth::files::DownloadSigner::new(signing_secret),
-        cursor: CursorCodec::new(signing_secret, b"owlspace/mcp-cursors/v1", 8192),
-        catalog: Arc::new(
-            catalog::Catalog::new(provider, builtin_tools())
-                .map_err(crate::migrations::MigrationError::McpCatalog)?,
-        ),
-    };
+    let service = mcp.server.clone();
     let transport = StreamableHttpService::new(
-        move || Ok(service.clone()),
+        move || Ok(service.as_ref().clone()),
         Arc::new(NeverSessionManager::default()),
         transport_config,
     );
     let authority = HeaderValue::from_str(authority).expect("validated HTTP authority");
-    Ok(Router::new()
+    Router::new()
         .route(MCP_PATH, post(handle))
         .with_state(Admission {
-            auth,
+            auth: mcp.server.auth.clone(),
             transport,
             origin,
             authority,
             proxy_verifier: secret.map(|secret| Sha256::digest(secret.expose()).into()),
-            permits: Arc::new(Semaphore::new(MAX_IN_FLIGHT)),
-            connector_requests: Arc::new(Semaphore::new(MAX_CONNECTOR_REQUESTS)),
-        }))
+            permits: mcp.permits.clone(),
+            connector_requests: mcp.connector_requests.clone(),
+        })
 }
 
 fn single_value(headers: &HeaderMap, name: HeaderName) -> Result<Option<&HeaderValue>, ()> {
@@ -499,7 +522,188 @@ impl Call {
     }
 }
 
+impl AgentMcp {
+    pub(crate) fn new(
+        extension: &ExtensionContext,
+        internal_scheduler: bool,
+        signing_secret: &SecretValue,
+        provider: Option<Arc<dyn catalog::McpExtensionProvider>>,
+    ) -> Result<Self, crate::migrations::MigrationError> {
+        Ok(Self {
+            server: Arc::new(Server {
+                auth: extension.auth.clone(),
+                jobs: extension.jobs.clone(),
+                files: extension.files.clone(),
+                downloads: crate::auth::files::DownloadSigner::new(signing_secret),
+                cursor: CursorCodec::new(signing_secret, b"owlspace/mcp-cursors/v1", 8192),
+                catalog: Arc::new(
+                    catalog::Catalog::new(provider, builtin_tools())
+                        .map_err(crate::migrations::MigrationError::McpCatalog)?,
+                ),
+                wake: internal_scheduler.then(|| extension.wake.clone()),
+            }),
+            permits: Arc::new(Semaphore::new(MAX_IN_FLIGHT)),
+            connector_requests: Arc::new(Semaphore::new(MAX_CONNECTOR_REQUESTS)),
+        })
+    }
+
+    fn permit(&self, connector: bool) -> Result<tokio::sync::SemaphorePermit<'_>, ErrorData> {
+        let pool = if connector {
+            &self.connector_requests
+        } else {
+            &self.permits
+        };
+        pool.try_acquire()
+            .map_err(|_| ErrorData::internal_error("MCP is busy", None))
+    }
+
+    /// List the current Agent Credential's authorized tool directory. Continue with `next_cursor`.
+    ///
+    /// # Errors
+    /// Rejects invalid credentials, stale cursors or requests over the MCP admission limits.
+    pub async fn list_tools(
+        &self,
+        credential: &str,
+        cursor: Option<&str>,
+    ) -> Result<ListToolsResult, ErrorData> {
+        if cursor.is_some_and(|cursor| cursor.len() > MAX_MCP_REQUEST_BYTES) {
+            return Err(ErrorData::invalid_params(
+                "MCP request exceeds the byte limit",
+                None,
+            ));
+        }
+        let _permit = self.permit(false)?;
+        let caller = self
+            .server
+            .auth
+            .authenticate_agent_mcp(credential)
+            .await
+            .map_err(read::failure)?;
+        bound_result(self.server.tools_page(&caller, cursor).await)
+    }
+
+    /// Run a tool with a live Core-issued Agent Credential. Write tools accept the JSON
+    /// `idempotency_key`; tool arguments and results use the current MCP schemas.
+    pub async fn call_tool(
+        &self,
+        credential: &str,
+        request: CallToolRequestParams,
+    ) -> AgentMcpOutcome {
+        let work = async {
+            if serde_json::to_vec(&request)
+                .map_err(|_| read::internal())?
+                .len()
+                > MAX_MCP_REQUEST_BYTES
+            {
+                return Err(ErrorData::invalid_params(
+                    "MCP request exceeds the byte limit",
+                    None,
+                ));
+            }
+            let _permit = self.permit(request.name == connectors::CALL)?;
+            let caller = self
+                .server
+                .auth
+                .authenticate_agent_mcp(credential)
+                .await
+                .map_err(read::failure)?;
+            let result = Box::pin(self.server.dispatch_tool(
+                &caller,
+                request,
+                &HeaderMap::new(),
+                true,
+                ToolResponseBudget(MAX_RESPONSE),
+            ))
+            .await;
+            bound_result(result)
+        };
+        let (result, next_wake_at) =
+            collect_committed_wake(with_request_jobs(self.server.jobs.clone(), Box::pin(work)))
+                .await;
+        if let Some(deadline) = next_wake_at {
+            record_committed_wake(deadline);
+            if let Some(wake) = &self.server.wake {
+                wake.arm_earlier(deadline);
+            }
+        }
+        AgentMcpOutcome {
+            result,
+            next_wake_at,
+        }
+    }
+
+    /// Read an authorized Context layer using the corresponding MCP tool's arguments.
+    /// Personal Context and effective Instructions require the caller's active delivery.
+    ///
+    /// # Errors
+    /// Rejects invalid arguments, missing authority, or results over the MCP byte limit.
+    pub async fn read_context(
+        &self,
+        credential: &str,
+        query: AgentContextQuery,
+        arguments: serde_json::Map<String, serde_json::Value>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.call_tool(
+            credential,
+            CallToolRequestParams::new(query.name()).with_arguments(arguments),
+        )
+        .await
+        .result
+    }
+}
+
+fn bound_result<T: serde::Serialize>(result: Result<T, ErrorData>) -> Result<T, ErrorData> {
+    let encoded = match &result {
+        Ok(value) => serde_json::to_vec(value),
+        Err(error) => serde_json::to_vec(error),
+    };
+    if encoded.map_err(|_| read::internal())?.len() > MAX_RESPONSE {
+        return Err(ErrorData::internal_error(
+            "MCP result exceeds the response byte limit",
+            Some(serde_json::json!({"code": "response_too_large"})),
+        ));
+    }
+    result
+}
+
 impl Server {
+    async fn dispatch_tool(
+        &self,
+        caller: &McpCaller,
+        request: CallToolRequestParams,
+        headers: &HeaderMap,
+        modern: bool,
+        budget: ToolResponseBudget,
+    ) -> Result<CallToolResult, ErrorData> {
+        if connectors::recognizes(&request.name) {
+            let budget = (request.name == connectors::CALL).then_some(budget);
+            return self.call_connector(caller, request, budget).await;
+        }
+        if matches!(request.name.as_ref(), "list_skills" | "read_skill") {
+            return self.call_skill_tool(caller, request).await;
+        }
+        if context::action(&request.name).is_some() {
+            return self
+                .call_context(caller, request, budget)
+                .await
+                .or_else(write_domain_error);
+        }
+        if read::tool(&request.name).is_some() {
+            let budget = matches!(
+                request.name.as_ref(),
+                "get_channel_messages" | "get_channel_message" | "get_card_comment"
+            )
+            .then_some(budget);
+            return self.call_read(caller, request, modern, budget).await;
+        }
+        let result = if self.catalog.tools.contains_key(request.name.as_ref()) {
+            self.extension_call(caller, request).await
+        } else {
+            self.call_write(caller, request, headers).await
+        };
+        result.or_else(write_domain_error)
+    }
+
     async fn run<T>(
         &self,
         context: &RequestContext<RoleServer>,
@@ -603,68 +807,33 @@ impl ServerHandler for Server {
         request: CallToolRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
-        let caller = &call(&context)?.caller;
-        if connectors::recognizes(&request.name) {
-            let budget = if request.name == connectors::CALL {
-                Some(ToolResponseBudget::for_request(&context)?)
-            } else {
-                None
-            };
-            return self
-                .call_connector(caller, request, budget)
-                .await
-                .map(Into::into);
-        }
-        if matches!(request.name.as_ref(), "list_skills" | "read_skill") {
-            return self
-                .run(&context, Box::pin(self.call_skill_tool(caller, request)))
-                .await
-                .map(Into::into);
-        }
-        if context::action(&request.name).is_some() {
-            let budget = ToolResponseBudget::for_request(&context)?;
-            return self
-                .run(
-                    &context,
-                    Box::pin(self.call_context(caller, request, budget)),
-                )
-                .await
-                .or_else(write_domain_error)
-                .map(Into::into);
-        }
-        if read::tool(&request.name).is_none() {
-            let parts = context
-                .extensions
-                .get::<Parts>()
-                .ok_or_else(|| ErrorData::internal_error("Missing MCP HTTP context", None))?;
-            let work = Box::pin(async {
-                if self.catalog.tools.contains_key(request.name.as_ref()) {
-                    self.extension_call(caller, request).await
-                } else {
-                    self.call_write(caller, request, &parts.headers).await
-                }
-            });
-            // Write results remain JSON even when no deadline was scheduled.
-            return call(&context)?
+        let invocation = call(&context)?;
+        let parts = context
+            .extensions
+            .get::<Parts>()
+            .ok_or_else(|| ErrorData::internal_error("Missing MCP HTTP context", None))?;
+        let modern = context.protocol_version().as_ref() == Some(&ProtocolVersion::V_2026_07_28);
+        let budget = ToolResponseBudget::for_request(&context)?;
+        let progress = read::tool(&request.name).is_some()
+            || context::action(&request.name).is_some()
+            || matches!(request.name.as_ref(), "list_skills" | "read_skill");
+        let work = Box::pin(self.dispatch_tool(
+            &invocation.caller,
+            request,
+            &parts.headers,
+            modern,
+            budget,
+        ));
+        if progress {
+            self.run(&context, work).await.map(Into::into)
+        } else {
+            // Write and connector results remain JSON even when no deadline was scheduled.
+            invocation
                 .collect_wake(with_request_jobs(self.jobs.clone(), work))
                 .await
                 .0
-                .or_else(write_domain_error)
-                .map(Into::into);
+                .map(Into::into)
         }
-        let modern = context.protocol_version().as_ref() == Some(&ProtocolVersion::V_2026_07_28);
-        let budget = matches!(
-            request.name.as_ref(),
-            "get_channel_messages" | "get_channel_message" | "get_card_comment"
-        )
-        .then(|| ToolResponseBudget::for_request(&context))
-        .transpose()?;
-        self.run(
-            &context,
-            Box::pin(self.call_read(caller, request, modern, budget)),
-        )
-        .await
-        .map(Into::into)
     }
 
     async fn list_resources(

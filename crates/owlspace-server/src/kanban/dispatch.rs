@@ -91,7 +91,7 @@ impl Kanban<'_> {
                 "execution_agent_id": {"from": previous.0, "to": target}}),
                 )
                 .await?;
-            op.followers(row.id, "card_assignment", event).await?;
+            op.followers(row.id, "card_assignment", event, None).await?;
         }
         let (outcome, effects) = self
             .dispatch

@@ -174,6 +174,29 @@ pub struct Message {
 
 pub(crate) type ProjectedMessage = (Message, owlspace_types::discussion::BodyProjection, bool);
 
+/// Selects the newest page or an exclusive sequence boundary.
+#[derive(Debug, Clone, Copy)]
+pub enum HistoryWindow {
+    Latest,
+    Before(i64),
+    After(i64),
+}
+
+impl HistoryWindow {
+    pub(crate) const fn backwards(self) -> bool {
+        !matches!(self, Self::After(_))
+    }
+}
+
+pub(crate) struct HistorySlice {
+    pub channel: Channel,
+    pub messages: Vec<ProjectedMessage>,
+    pub window: HistoryWindow,
+    pub continuation: bool,
+    pub earlier: bool,
+    pub mentions: Option<crate::dispatch::MentionOutcomes>,
+}
+
 #[derive(Debug, Clone, Copy, sqlx::FromRow)]
 pub struct Membership {
     pub account_id: Option<Uuid>,
@@ -811,10 +834,9 @@ impl<'a> Channels<'a> {
         channel_id: Uuid,
         after_seq: i64,
         limit: i64,
-    ) -> Result<(Channel, Vec<ProjectedMessage>, bool)> {
+    ) -> Result<HistorySlice> {
         let channel = self.mcp_channel(tx, scope, caller, channel_id).await?;
-        let (rows, more) = Self::history_rows(tx, scope, channel_id, after_seq, limit).await?;
-        Ok((channel, rows, more))
+        Self::history_rows(tx, scope, channel, HistoryWindow::After(after_seq), limit).await
     }
 
     pub(crate) async fn readable_channel(
@@ -854,13 +876,20 @@ impl<'a> Channels<'a> {
     ) -> Result<(Channel, Vec<Message>)> {
         let mut tx = self.auth.begin_read().await?;
         let page = self
-            .snapshot_history(&mut tx, scope, caller, channel_id, after_seq, limit)
+            .snapshot_history(
+                &mut tx,
+                scope,
+                caller,
+                channel_id,
+                HistoryWindow::After(after_seq),
+                limit,
+            )
             .await?;
         tx.commit().await?;
-        let (channel, rows, _) = page;
         Ok((
-            channel,
-            rows.into_iter()
+            page.channel,
+            page.messages
+                .into_iter()
                 .map(|(mut row, body, _)| {
                     row.body = body.body;
                     row
@@ -869,35 +898,67 @@ impl<'a> Channels<'a> {
         ))
     }
 
+    /// Read an authorized, bounded timeline page with body and metadata truncation flags.
+    ///
+    /// # Errors
+    /// Rejects unauthorized callers, invalid bounds, or database failures.
+    pub async fn history_page(
+        &self,
+        scope: WorkspaceScope,
+        caller: Caller<'_>,
+        channel_id: Uuid,
+        window: HistoryWindow,
+        limit: i64,
+    ) -> Result<owlspace_types::channels::ChannelHistory> {
+        let mut tx = self.auth.begin_read().await?;
+        let slice = self
+            .snapshot_history(&mut tx, scope, caller, channel_id, window, limit)
+            .await?;
+        let page = crate::auth::history_page(slice, crate::discussion::LIST_BYTES)?;
+        tx.commit().await?;
+        Ok(page)
+    }
+
     pub(crate) async fn snapshot_history(
         &self,
         tx: &mut Transaction<'_, Postgres>,
         scope: WorkspaceScope,
         caller: Caller<'_>,
         channel_id: Uuid,
-        after_seq: i64,
+        window: HistoryWindow,
         limit: i64,
-    ) -> Result<(Channel, Vec<ProjectedMessage>, bool)> {
-        if after_seq < 0 || !(1..=100).contains(&limit) {
+    ) -> Result<HistorySlice> {
+        let valid = match window {
+            HistoryWindow::Latest => true,
+            HistoryWindow::Before(seq) => seq > 0,
+            HistoryWindow::After(seq) => seq >= 0,
+        };
+        if !valid || !(1..=100).contains(&limit) {
             return Err(ChannelError::Invalid("invalid timeline page"));
         }
         let actor = self
             .resolve(tx, scope, caller, WorkspaceAction::Read)
             .await?;
         let channel = visibility::load(tx, scope, channel_id, actor).await?;
-        let (rows, more) = Self::history_rows(tx, scope, channel_id, after_seq, limit).await?;
-        Ok((channel, rows, more))
+        Self::history_rows(tx, scope, channel, window, limit).await
     }
 
     async fn history_rows(
         tx: &mut Transaction<'_, Postgres>,
         scope: WorkspaceScope,
-        channel_id: Uuid,
-        after_seq: i64,
+        channel: Channel,
+        window: HistoryWindow,
         limit: i64,
-    ) -> Result<(Vec<ProjectedMessage>, bool)> {
+    ) -> Result<HistorySlice> {
+        let channel_id = channel.id;
         let (rows, projection) =
-            timeline::history(tx, scope, channel_id, after_seq, limit + 1).await?;
+            timeline::history(tx, scope, channel_id, window, limit + 1).await?;
+        let earlier = match window {
+            HistoryWindow::After(seq) if seq > 0 && !rows.is_empty() => {
+                timeline::has_at_or_before(tx, scope, channel_id, seq).await?
+            }
+            _ => false,
+        };
         let limit = usize::try_from(limit).expect("bounded timeline page limit");
         let ids: Vec<_> = rows
             .iter()
@@ -923,13 +984,39 @@ impl<'a> Channels<'a> {
         } else {
             links::hydrate(tx, scope, channel_id, &mut rows).await?;
         }
-        Ok((
-            rows.into_iter()
+        Ok(HistorySlice {
+            channel,
+            messages: rows
+                .into_iter()
                 .zip(projection)
                 .map(|(row, body)| (row, body.into(), truncated))
                 .collect(),
-            has_more,
-        ))
+            window,
+            continuation: has_more,
+            earlier,
+            mentions: None,
+        })
+    }
+
+    /// Read a live message and its relationships under current Channel read authority.
+    ///
+    /// # Errors
+    /// Rejects unauthorized callers, missing messages, conflicting revisions, or database failures.
+    pub async fn read_message_detail(
+        &self,
+        scope: WorkspaceScope,
+        caller: Caller<'_>,
+        channel: Uuid,
+        message: Uuid,
+        expected_revision: Option<i64>,
+    ) -> Result<Message> {
+        let mut tx = self.auth.begin_read().await?;
+        self.readable_channel(&mut tx, scope, caller, channel)
+            .await?;
+        let row =
+            Self::message_detail(&mut tx, scope, channel, message, expected_revision, true).await?;
+        tx.commit().await?;
+        Ok(row)
     }
 
     /// Load a live message after authorizing its Channel in this snapshot.
