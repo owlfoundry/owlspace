@@ -2,8 +2,16 @@
 """Regression checks for exact distribution and fail-closed result verification."""
 
 from collections import Counter
-import runpy
+from contextlib import redirect_stderr, suppress
+from io import StringIO
+import os
 from pathlib import Path
+import runpy
+import signal
+import subprocess
+import sys
+import tempfile
+import time
 
 
 ci = runpy.run_path(str(Path(__file__).with_name("ci-rust-tests.py")))
@@ -39,7 +47,85 @@ def test_missing_or_duplicate_results_fail():
         raise AssertionError(f"accepted invalid results: {result!r}")
 
 
+def test_libtest_timeout_keeps_partial_output_and_command():
+    stderr = StringIO()
+    command = [sys.executable, "-c", "import time; print('partial test output', flush=True); time.sleep(30)", "--list"]
+    with redirect_stderr(stderr):
+        try:
+            ci["run_libtest"](command, Path.cwd(), 1)
+        except SystemExit as error:
+            assert "timed out after 1s" in str(error)
+            assert "--list" in str(error)
+            assert "partial test output\n" == stderr.getvalue()
+        else:
+            raise AssertionError("hung executable did not time out")
+
+
+def test_libtest_timeout_kills_descendant_holding_output_open():
+    if os.name != "posix":
+        return
+    stderr = StringIO()
+    command = [
+        sys.executable, "-c",
+        "import subprocess, sys; subprocess.Popen([sys.executable, '-c', sys.argv[1]])",
+        "import os, time; print(f'descendant:{os.getpid()}', flush=True); time.sleep(20)",
+    ]
+    started = time.monotonic()
+    with redirect_stderr(stderr):
+        try:
+            ci["run_libtest"](command, Path.cwd(), 1, merge_stderr=True)
+        except SystemExit as error:
+            assert "timed out after 1s" in str(error)
+        else:
+            raise AssertionError("the descendant should keep the output pipe open")
+    elapsed = time.monotonic() - started
+    line = next(line for line in stderr.getvalue().splitlines() if line.startswith("descendant:"))
+    pid = int(line.split(":")[1])
+    state = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()
+    # The OS may not yet have reaped the killed orphan, but it must not be running.
+    if state and not state.startswith(("Z", "X")):
+        with suppress(ProcessLookupError):
+            os.kill(pid, signal.SIGKILL)
+        raise AssertionError(f"libtest left descendant {pid} alive (state {state})")
+    assert elapsed < 5, f"cleanup took {elapsed:.2f}s for a 1s timeout"
+
+
+def test_libtest_timeout_does_not_wait_for_detached_descendant():
+    if os.name != "posix":
+        return
+    with tempfile.TemporaryDirectory() as directory:
+        pid_file = Path(directory) / "pid"
+        command = [
+            sys.executable, "-c",
+            "from pathlib import Path; import subprocess, sys; "
+            "child = subprocess.Popen([sys.executable, '-c', sys.argv[1]], start_new_session=True); "
+            "Path(sys.argv[2]).write_text(str(child.pid))",
+            "import time; print('detached descendant output', flush=True); time.sleep(15)",
+            str(pid_file),
+        ]
+        stderr = StringIO()
+        started = time.monotonic()
+        try:
+            with redirect_stderr(stderr):
+                try:
+                    ci["run_libtest"](command, Path.cwd(), 1)
+                except SystemExit as error:
+                    assert "timed out after 1s" in str(error)
+                else:
+                    raise AssertionError("the detached descendant should keep the output pipe open")
+            elapsed = time.monotonic() - started
+            assert "detached descendant output\n" == stderr.getvalue()
+            assert elapsed < 5, f"cleanup waited {elapsed:.2f}s for a detached descendant"
+        finally:
+            if pid_file.exists():
+                with suppress(ProcessLookupError):
+                    os.kill(int(pid_file.read_text()), signal.SIGKILL)
+
+
 if __name__ == "__main__":
     test_partition()
     test_missing_or_duplicate_results_fail()
-    print("CI exact shard planner checks passed")
+    test_libtest_timeout_keeps_partial_output_and_command()
+    test_libtest_timeout_kills_descendant_holding_output_open()
+    test_libtest_timeout_does_not_wait_for_detached_descendant()
+    print("CI exact shard planner and timeout checks passed")

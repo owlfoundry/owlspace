@@ -27,6 +27,14 @@ if [[ "$*" == '-u +%s' ]]; then
 fi
 exec "$REAL_DATE" "$@"
 STUB
+cat > "$tmp/timeout" <<'STUB'
+#!/usr/bin/env bash
+set -euo pipefail
+[[ "$1" == --kill-after=2s && "$2" == 20s && "$3" == gh ]]
+if [[ "$MODE" == github-timeout ]]; then exit 124; fi
+shift 2
+exec "$@"
+STUB
 cat > "$tmp/gh" <<'STUB'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -46,7 +54,7 @@ case "$*" in
           echo feat/foo/bar
         fi
         ;;
-      deleted) echo feat/foo/bar-extra ;;
+      deleted|delete-timeout|delete-redirect) echo feat/foo/bar-extra ;;
       *) echo feat/foo/bar ;;
     esac
     ;;
@@ -73,6 +81,7 @@ STUB
 cat > "$tmp/curl" <<'STUB'
 #!/usr/bin/env bash
 set -euo pipefail
+[[ "$1" == -q && "$3" == --connect-timeout && "$4" == 5 && "$5" == --max-time && "$6" == 20 ]]
 url=${!#}
 preview() {
   jq -nc --arg id "$1" --arg slug "$2" --arg last "$3" --arg url "$4" \
@@ -103,11 +112,21 @@ case "$url" in
     ;;
   *'/previews/'*)
     id=${url##*/}
+    [[ "$*" == *" -w "$'\n%{http_code}'" "* ]]
     if [[ "$*" == *' -X DELETE '* ]]; then
       echo "delete:$id" >> "$API_CALLS"
-      echo '{"success":true}'
+      case "$MODE" in
+        delete-timeout) echo '{"success":true}'; exit 28 ;;
+        delete-redirect) printf '\n302' ;;
+        *) printf '{"success":true}\n200' ;;
+      esac
     else
       echo "recheck:$id" >> "$API_CALLS"
+      case "$MODE" in
+        get-timeout) exit 28 ;;
+        get-missing) printf '{"success":false}\n404'; exit ;;
+        get-failed) printf '{"success":false}\n503'; exit ;;
+      esac
       case "$id" in
         "$HASH_ID") echo "$hash" ;;
         "$LEGACY_ID")
@@ -120,12 +139,13 @@ case "$url" in
         "$ORPHAN_ID") echo "$orphan" ;;
         *) exit 36 ;;
       esac | jq -c '{success:true,result:.}'
+      printf '200'
     fi
     ;;
   *) exit 37 ;;
 esac
 STUB
-chmod +x "$tmp/date" "$tmp/gh" "$tmp/curl"
+chmod +x "$tmp/date" "$tmp/timeout" "$tmp/gh" "$tmp/curl"
 
 run() {
   export MODE=$1
@@ -143,7 +163,7 @@ expect_no_calls() {
 }
 expect_failure() {
   if run "$@" >"$tmp/output" 2>&1; then
-    echo "Cleanup accepted failed $1 inventory" >&2
+    echo "Cleanup accepted failed $1 request" >&2
     exit 1
   fi
   expect_no_calls '^(delete|inactive):'
@@ -155,6 +175,26 @@ for mode in first-page later-page; do
 done
 expect_failure cloud-page-failure
 [[ $(cat "$API_CALLS") == $'list:1\nlist:2' ]]
+expect_failure github-timeout
+[[ $(cat "$API_CALLS") == 'list:1' ]]
+
+expect_failure get-timeout feat/foo/bar
+grep -q 'Could not look up Cloudflare preview' "$tmp/output"
+expect_failure get-failed feat/foo/bar
+grep -q 'HTTP 503' "$tmp/output"
+run get-missing feat/foo/bar
+expect_no_calls '^(delete|inactive):'
+grep -q 'preview no longer exists' "$GITHUB_STEP_SUMMARY"
+
+for mode in delete-timeout delete-redirect; do
+  if run "$mode" feat/foo/bar >"$tmp/output" 2>&1; then
+    echo "Cleanup accepted an unconfirmed deletion ($mode)" >&2
+    exit 1
+  fi
+  [[ $(grep '^delete:' "$API_CALLS") == "delete:$HASH_ID" ]]
+  expect_no_calls '^inactive:'
+  grep -q 'not retrying or updating GitHub' "$tmp/output"
+done
 
 # A preview published between the old algorithm's two reads must be visible to the
 # branch inventory, and a branch appearing after that inventory must be rechecked.

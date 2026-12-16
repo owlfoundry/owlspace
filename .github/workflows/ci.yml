@@ -14,13 +14,32 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: repository-ci-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
 
 jobs:
+  changes:
+    name: Detect CI inputs
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      rust: ${{ steps.paths.outputs.rust }}
+      web: ${{ steps.paths.outputs.web }}
+      site: ${{ steps.paths.outputs.site }}
+      image: ${{ steps.paths.outputs.image }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Select component checks
+        id: paths
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: python3 scripts/ci-gate.py paths "$GITHUB_EVENT_NAME" "$BASE_SHA" >> "$GITHUB_OUTPUT"
+
   hygiene:
     name: Repository hygiene
-    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -63,10 +82,11 @@ jobs:
 
       - name: Validate Core migrations
         env:
-          BASE_REF: ${{ github.base_ref }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
-          if [[ -n "$BASE_REF" ]]; then
-            python3 scripts/check_migrations.py --base-ref "refs/remotes/origin/$BASE_REF"
+          base=$(python3 scripts/ci-gate.py base "$GITHUB_EVENT_NAME" "$BASE_SHA")
+          if [[ -n "$base" ]]; then
+            python3 scripts/check_migrations.py --base-ref "$base"
           else
             make migrations-check
           fi
@@ -76,7 +96,6 @@ jobs:
 
   workflows:
     name: GitHub Actions
-    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -87,3 +106,45 @@ jobs:
 
       - name: Validate workflows
         run: make lint-workflows
+
+  rust:
+    name: Rust Workspace and Cloudflare Worker Gateway
+    needs: changes
+    if: needs.changes.outputs.rust == 'true' || needs.changes.outputs.image == 'prebuilt'
+    uses: ./.github/workflows/rust.yml
+    with:
+      run-rust: ${{ needs.changes.outputs.rust == 'true' }}
+      smoke-image: ${{ needs.changes.outputs.image == 'prebuilt' }}
+
+  web:
+    name: Embedded PWA
+    needs: changes
+    if: needs.changes.outputs.web == 'true'
+    uses: ./.github/workflows/web.yml
+
+  site:
+    name: Landing Site
+    needs: changes
+    if: needs.changes.outputs.site == 'true'
+    uses: ./.github/workflows/site-check.yml
+
+  image:
+    name: Server image from source
+    needs: changes
+    if: github.event_name == 'pull_request' && needs.changes.outputs.image == 'source'
+    uses: ./.github/workflows/image-smoke.yml
+
+  gate:
+    name: CI Gate
+    needs: [changes, hygiene, workflows, rust, web, site, image]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Verify expected check results
+        env:
+          CI_NEEDS: ${{ toJSON(needs) }}
+        run: python3 scripts/ci-gate.py verify

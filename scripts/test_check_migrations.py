@@ -4,12 +4,14 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from hashlib import sha256
+import json
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 
-from check_migrations import MIGRATIONS, check_migrations, migration_versions
+from check_migrations import BASELINE, MIGRATIONS, check_migrations, migration_versions
 
 
 def assert_value_error(action: Callable[[], object], expected: str) -> None:
@@ -73,6 +75,60 @@ def test_rejects_non_file_entries() -> None:
         assert_value_error(lambda: check_migrations(root), "expected a regular migration file")
 
 
+def test_published_baseline_allows_newer_files_and_rejects_changes() -> None:
+    with tempfile.TemporaryDirectory() as path:
+        root = Path(path)
+        directory = root / MIGRATIONS
+        directory.mkdir(parents=True)
+        locked = directory / "20261207113000_core.sql"
+        locked.write_bytes(b"SELECT 1;\n")
+        manifest = directory / BASELINE
+        manifest.write_text("{}")
+        assert check_migrations(root) == 1
+        manifest.write_text(json.dumps({locked.name: sha256(locked.read_bytes()).hexdigest()}))
+        appended = directory / "20261208113000_appended.sql"
+        appended.touch()
+        assert check_migrations(root) == 2
+        older = directory / "20261206113000_inserted.sql"
+        older.touch()
+        assert_value_error(lambda: check_migrations(root), "must be newer than base version")
+        older.unlink()
+        locked.write_bytes(b"SELECT 1;\r\n")
+        assert_value_error(lambda: check_migrations(root), "published migration '20261207113000_core.sql' changed")
+        locked.unlink()
+        assert_value_error(lambda: check_migrations(root), "published migration '20261207113000_core.sql' is missing")
+        manifest.write_text(json.dumps({locked.name: "not-a-digest"}))
+        assert_value_error(lambda: check_migrations(root), "expected a map of migration filenames")
+
+
+def test_published_digests_cannot_be_replaced_or_removed_with_the_sql() -> None:
+    with tempfile.TemporaryDirectory() as path:
+        root = Path(path)
+        directory = root / MIGRATIONS
+        directory.mkdir(parents=True)
+        locked = directory / "20261207113000_core.sql"
+        locked.write_bytes(b"SELECT 1;\n")
+        manifest = directory / BASELINE
+        published = {locked.name: sha256(locked.read_bytes()).hexdigest()}
+        manifest.write_text(json.dumps(published))
+
+        def git(*args: str) -> str:
+            return subprocess.check_output(["git", *args], cwd=root, text=True).strip()
+
+        git("init", "--quiet")
+        git("add", "--", str(MIGRATIONS))
+        base_tree = git("write-tree")
+        appended = directory / "20261208113000_appended.sql"
+        appended.touch()
+        manifest.write_text(json.dumps({**published, appended.name: sha256(b"").hexdigest()}))
+        assert check_migrations(root, base_tree) == 2
+        locked.write_bytes(b"SELECT 2;\n")
+        manifest.write_text(json.dumps({locked.name: sha256(locked.read_bytes()).hexdigest()}))
+        assert_value_error(lambda: check_migrations(root, base_tree), "cannot change or remove the published digest")
+        manifest.unlink()
+        assert_value_error(lambda: check_migrations(root, base_tree), "cannot change or remove the published digest")
+
+
 def main() -> int:
     tests = (
         test_allows_forward_only_utc_names_and_readme,
@@ -80,6 +136,8 @@ def main() -> int:
         test_rejects_duplicate_versions,
         test_requires_new_versions_to_follow_the_git_base,
         test_rejects_non_file_entries,
+        test_published_baseline_allows_newer_files_and_rejects_changes,
+        test_published_digests_cannot_be_replaced_or_removed_with_the_sql,
     )
     for test in tests:
         test()

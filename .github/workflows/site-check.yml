@@ -1,0 +1,65 @@
+name: Landing Site Check
+
+on:
+  workflow_call:
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Check and build site
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: site
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+
+      - name: Enable Corepack pnpm and locate its store
+        id: pnpm
+        run: |
+          corepack enable pnpm
+          store=$(pnpm store path --silent)
+          printf 'store=%s\n' "$store" >> "$GITHUB_OUTPUT"
+
+      - name: Cache pnpm store
+        uses: actions/cache@v6
+        with:
+          path: ${{ steps.pnpm.outputs.store }}
+          key: pnpm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('site/pnpm-lock.yaml') }}
+
+      - name: Install locked dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Run quality checks
+        run: |
+          pnpm check
+          bash scripts/test-preview.sh
+
+      - name: Build site
+        run: pnpm build
+
+      - name: Validate Cloudflare Worker bundle
+        run: pnpm check:worker
+
+      - name: Upload site artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: owlspace-site
+          path: site/dist
+          if-no-files-found: error
+          retention-days: 7
