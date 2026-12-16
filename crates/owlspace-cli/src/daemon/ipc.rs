@@ -402,7 +402,7 @@ async fn connect(home: &StateHome) -> io::Result<tokio::net::windows::named_pipe
     }
 }
 
-// Poll startup once before connecting: run_with_mode binds the private endpoint
+// Poll startup once before connecting: run_test binds the private endpoint
 // before its first await. A real IPC round-trip then waits for reload to finish.
 #[cfg(test)]
 pub(crate) async fn start_test_daemon(
@@ -412,7 +412,7 @@ pub(crate) async fn start_test_daemon(
     tokio::task::JoinHandle<Result<(), DaemonError>>,
     super::DaemonStatus,
 ) {
-    let mut startup = Box::pin(super::run_with_mode(home.clone(), managed));
+    let mut startup = Box::pin(super::run_test(home.clone(), managed));
     assert!(
         futures_util::poll!(&mut startup).is_pending(),
         "daemon exited before IPC startup"
@@ -454,7 +454,7 @@ mod tests {
         let mode = std::fs::metadata(&path).unwrap().permissions().mode();
         assert_eq!(mode & 0o7777, 0o600);
         assert!(matches!(
-            daemon::run(home.clone()).await,
+            daemon::run_test(home.clone(), false).await,
             Err(DaemonError::State(StateError::Locked))
         ));
         assert!(path.exists());

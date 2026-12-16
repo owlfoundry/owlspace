@@ -11,7 +11,7 @@ use owlspace_client::{ClientError, DeliveryInputQuery, OwlSpaceClient};
 use owlspace_types::{
     dispatch::{
         AutomationInput, ClaimDelivery, CompleteDelivery, DeliveryClaim, DeliveryClaimFence,
-        DeliveryContext, DeliveryInput, DeliveryOutcome, DeliveryReconciliation,
+        DeliveryContext, DeliveryInput, DeliveryLease, DeliveryOutcome, DeliveryReconciliation,
         DeliveryReportRequest, DeliverySkillEntry, ReconcileDelivery, RenewDelivery,
         RouteResolution,
     },
@@ -476,7 +476,7 @@ impl Job {
     }
 
     async fn acquire(&mut self, recover: bool) -> Option<(Authority, DeliveryInput)> {
-        let mut stop = self.context.stop.clone();
+        let reconcile_only = self.execution.is_none() && self.blocker.is_none();
         let lease = if recover {
             match reconcile(&self.client, self.key).await {
                 Ok(DeliveryReconciliation::Claimable) => None,
@@ -499,48 +499,14 @@ impl Job {
         let lease = if let Some(lease) = lease {
             lease
         } else {
-            let Some(adapter) = self.adapter.as_ref() else {
-                settle(&self.context, self.key);
+            if reconcile_only || self.context.is_draining() {
+                // A read of Claimable does not fence a previously dispatched claim.
+                // Keep ClaimUnknown until Core confirms a lease or closes the attempt.
                 return None;
-            };
-            let Some(version) = self.context.revalidate(&self.plan, adapter.as_ref()) else {
-                settle(&self.context, self.key);
-                return None;
-            };
-            self.context
-                .update_ledger(|ledger| {
-                    ledger.update_binding_version(self.key, version)?;
-                    ledger.set_evidence(self.key, Evidence::ClaimUnknown)
-                })
-                .ok()?;
-            let claim = ClaimDelivery {
-                carrier_epoch: epoch,
-                attempt_generation: self.key.attempt_generation,
-                applied_binding_version: version,
-            };
-            let claim = tokio::select! {
-                _ = stop.changed() => return None,
-                result = request(self.client.claim_delivery(self.key.delivery_id, &claim)) => result,
-            };
-            match claim {
-                Ok(DeliveryClaim::Held { lease, input }) => {
-                    initial = Some(input);
-                    lease
-                }
-                Ok(DeliveryClaim::Redundant) => {
-                    settle(&self.context, self.key);
-                    return None;
-                }
-                Err(error) if conflict(&error, "binding_stale") => {
-                    Refresh::trigger(&self.context.refresh, None);
-                    return None;
-                }
-                Err(error) if closed(&error) => {
-                    settle(&self.context, self.key);
-                    return None;
-                }
-                Err(_) => return None,
             }
+            let (lease, input) = self.claim(epoch).await?;
+            initial = Some(input);
+            lease
         };
         let mut authority = Authority {
             context: self.context.clone(),
@@ -555,6 +521,11 @@ impl Job {
         self.context
             .update_ledger(|ledger| ledger.set_evidence(self.key, Evidence::Claimed))
             .ok()?;
+        if reconcile_only || self.context.is_draining() {
+            // Keep the confirmed lease on disk, but do not renew idle leases or
+            // start work just to make the drain finish.
+            return None;
+        }
         // No local writer has started. A recovered lease may have enough time
         // to renew even when it is too short to start a new invocation.
         if !authority.safe() && authority.confirm_idle().await != AuthorityState::Held {
@@ -570,6 +541,51 @@ impl Job {
             authority.input(None).await.ok()?
         };
         Some((authority, input))
+    }
+
+    async fn claim(&self, epoch: i64) -> Option<(DeliveryLease, DeliveryInput)> {
+        let mut stop = self.context.stop.clone();
+        let Some(adapter) = self.adapter.as_ref() else {
+            settle(&self.context, self.key);
+            return None;
+        };
+        let Some(version) = self.context.revalidate(&self.plan, adapter.as_ref()) else {
+            settle(&self.context, self.key);
+            return None;
+        };
+        self.context
+            .admit(|| {
+                self.context.update_ledger(|ledger| {
+                    ledger.update_binding_version(self.key, version)?;
+                    ledger.set_evidence(self.key, Evidence::ClaimUnknown)
+                })
+            })?
+            .ok()?;
+        let claim = ClaimDelivery {
+            carrier_epoch: epoch,
+            attempt_generation: self.key.attempt_generation,
+            applied_binding_version: version,
+        };
+        let claim = tokio::select! {
+            _ = stop.changed() => return None,
+            result = request(self.client.claim_delivery(self.key.delivery_id, &claim)) => result,
+        };
+        match claim {
+            Ok(DeliveryClaim::Held { lease, input }) => Some((lease, input)),
+            Ok(DeliveryClaim::Redundant) => {
+                settle(&self.context, self.key);
+                None
+            }
+            Err(error) if conflict(&error, "binding_stale") => {
+                Refresh::trigger(&self.context.refresh, None);
+                None
+            }
+            Err(error) if closed(&error) => {
+                settle(&self.context, self.key);
+                None
+            }
+            Err(_) => None,
+        }
     }
 
     fn publish(&self, authority: &Authority, running: bool, can_steer: bool) {
@@ -672,20 +688,56 @@ impl Job {
         }
     }
 
-    fn intent(
+    fn start_turn(
         &self,
+        adapter: &dyn RuntimeAdapter,
         authority: &Authority,
-        input_id: Uuid,
-        native_input_id: Uuid,
-    ) -> Option<InvocationRef> {
-        let invocation = InvocationRef { id: Uuid::new_v4() };
+        work_input_id: Uuid,
+        turn: TurnInput,
+        clear: Option<ThreadScope>,
+        attention: Option<&oneshot::Sender<SteerResult>>,
+    ) -> Option<std::io::Result<ActiveInvocation>> {
         self.context
-            .update_ledger(|ledger| {
-                ledger.record_invocation(self.key, &authority.fence(), input_id)?;
-                ledger.set_native(self.key, invocation.clone(), native_input_id)
+            .admit(|| {
+                if !authority.current() || attention.is_some_and(oneshot::Sender::is_closed) {
+                    return None;
+                }
+                // Clear before recording any intent that could write into this session.
+                if let Some(scope) = clear {
+                    self.context
+                        .update_threads(|threads| {
+                            threads.clear(scope);
+                            Ok(())
+                        })
+                        .ok()?;
+                }
+                let invocation = InvocationRef { id: Uuid::new_v4() };
+                self.context
+                    .update_ledger(|ledger| {
+                        ledger.record_invocation(self.key, &authority.fence(), work_input_id)?;
+                        ledger.set_native(self.key, invocation.clone(), turn.input_id)
+                    })
+                    .ok()?;
+                Some(
+                    adapter.start(PinnedTurn {
+                        cwd: self.plan.cwd.clone(),
+                        state_root: self
+                            .context
+                            .state
+                            .state_root()
+                            .map(std::path::Path::to_path_buf),
+                        runtime_identity: self.plan.runtime_identity.clone(),
+                        invocation,
+                        fetched: self.fetch_fence(&turn),
+                        remote_mcp: (self.plan.channel == "acp").then(|| RemoteMcp {
+                            origin: self.context.profile.origin().to_owned(),
+                            credentials: self.context.state.credentials_for(&self.context.profile),
+                        }),
+                        input: turn,
+                    }),
+                )
             })
-            .ok()?;
-        Some(invocation)
+            .flatten()
     }
 
     async fn recover_native(
@@ -727,6 +779,9 @@ impl Job {
             .blocker
             .take()
             .expect("control admission has a blocker");
+        if self.context.is_draining() {
+            return ControlOutcome::Uncertain;
+        }
         let may_interrupt = self.plan.offer.card_id.is_some();
         if authority.confirm_idle().await != AuthorityState::Held {
             return ControlOutcome::Uncertain;
@@ -865,7 +920,7 @@ impl Job {
         authority: &mut Authority,
         mut turn: TurnInput,
     ) {
-        if self.execution.is_none() || !authority.current() {
+        if self.execution.is_none() || self.context.is_draining() || !authority.current() {
             return;
         }
         self.prepare_skills(&mut turn, adapter.turn_input_budget())
@@ -890,41 +945,20 @@ impl Job {
         if turn.resume_thread.is_some() {
             turn.input = incremental(&turn.input);
         }
-        // Remove the reusable binding before persisting any intent that could
-        // write into that session. Only a quiescent invocation binds it again.
-        if let Some(scope) = scope
-            && self
-                .context
-                .update_threads(|threads| {
-                    threads.clear(scope);
-                    Ok(())
-                })
-                .is_err()
-        {
-            return;
-        }
         authority.stamp(&mut turn);
         let work_input_id = turn.input_id;
-        let Some(invocation) = self.intent(authority, work_input_id, work_input_id) else {
+        let mut adopted = turn.resume_thread.clone();
+        let Some(started) = self.start_turn(
+            adapter.as_ref(),
+            authority,
+            work_input_id,
+            turn,
+            scope,
+            None,
+        ) else {
             return;
         };
-        let mut adopted = turn.resume_thread.clone();
-        let Ok(mut active) = adapter.start(PinnedTurn {
-            cwd: self.plan.cwd.clone(),
-            state_root: self
-                .context
-                .state
-                .state_root()
-                .map(std::path::Path::to_path_buf),
-            runtime_identity: self.plan.runtime_identity.clone(),
-            invocation,
-            fetched: self.fetch_fence(&turn),
-            remote_mcp: (self.plan.channel == "acp").then(|| RemoteMcp {
-                origin: self.context.profile.origin().to_owned(),
-                credentials: self.context.state.credentials_for(&self.context.profile),
-            }),
-            input: turn,
-        }) else {
+        let Ok(mut active) = started else {
             self.finish(
                 authority,
                 scope,
@@ -956,9 +990,9 @@ impl Job {
                         control.may_interrupt &= adapter.allows_resume() && !matches!(self.plan.channel.as_str(), "interactive-pty" | "one-shot");
                         match self.steer_or_replace(adapter.as_ref(), authority, &mut active, &mut adopted, work_input_id, control).await {
                             Steered::Keep => (),
-                            Steered::Replace(next, id, reply) => {
+                            Steered::Replace(next, acknowledgment) => {
                                 active = next;
-                                pending = Some((id, reply));
+                                pending = acknowledgment;
                                 running = false;
                                 can_steer = false;
                                 report_pending = false;
@@ -1058,7 +1092,8 @@ impl Job {
             return stop_work(active).await;
         }
         let Some(epoch) = epoch.filter(|&epoch| {
-            work.current()
+            !self.context.is_draining()
+                && work.current()
                 && epoch == work.epoch
                 && self.context.revalidate(&self.plan, adapter).is_some()
                 && !result.is_closed()
@@ -1114,11 +1149,11 @@ impl Job {
                 return Steered::Keep;
             }
         }
-        if result.is_closed() {
+        if result.is_closed() || self.context.is_draining() {
             return Steered::Keep;
         }
         let (stopped, outcome) = request_stop(active).await;
-        if !matches!(outcome, TurnOutcome::Interrupted) {
+        if stopped != StopEvidence::Quiescent || !matches!(outcome, TurnOutcome::Interrupted) {
             let control = if stopped == StopEvidence::Quiescent {
                 SteerResult::NotIncorporatedNoLateArrival
             } else {
@@ -1126,10 +1161,6 @@ impl Job {
             };
             let _ = result.send(control);
             return Steered::Stopped(stopped, outcome);
-        }
-        if stopped != StopEvidence::Quiescent {
-            let _ = result.send(SteerResult::Unknown);
-            return Steered::Stopped(stopped, TurnOutcome::Interrupted);
         }
         self.restart_control(
             adapter,
@@ -1160,65 +1191,89 @@ impl Job {
         }: Control,
     ) -> Steered {
         let stopped = StopEvidence::Quiescent;
-        if !result.is_closed() {
-            self.prepare_skills(&mut turn, adapter.turn_input_budget())
-                .await;
-        }
-        if result.is_closed()
-            || work.confirm_idle().await != AuthorityState::Held
-            || confirm_attention(&confirmations, &mut result, work.valid_until).await
-                != Some(work.epoch)
-            || !work.current()
-            || self.context.revalidate(&self.plan, adapter).is_none()
-            || result.is_closed()
-        {
-            // The steer was declined and the old process is quiescent. The
-            // attention owner must still prove Core closed the work claim
-            // before it can use independent capacity.
+        if self.context.is_draining() {
             let _ = result.send(SteerResult::NotIncorporatedNoLateArrival);
             return Steered::Stopped(stopped, TurnOutcome::Interrupted);
         }
-        turn.resume_thread = adopted.map(str::to_owned);
+        let resume = adopted
+            .filter(|_| adapter.allows_resume())
+            .map(str::to_owned);
+        let budget = adapter.turn_input_budget();
+        if !result.is_closed() {
+            turn.resume_thread.clone_from(&resume);
+            if turn.resume_thread.is_some() {
+                turn.input = incremental(&turn.input);
+            }
+            turn.skill_delivery_id = Some(turn.delivery_id);
+            self.prepare_skills(&mut turn, budget).await;
+            if work.confirm_idle().await != AuthorityState::Held {
+                let _ = result.send(SteerResult::NotIncorporatedNoLateArrival);
+                return Steered::Stopped(stopped, TurnOutcome::Interrupted);
+            }
+            if confirm_attention(&confirmations, &mut result, work.valid_until).await
+                == Some(work.epoch)
+                && !result.is_closed()
+                && work.current()
+                && self.context.revalidate(&self.plan, adapter).is_some()
+            {
+                work.stamp(&mut turn);
+                let id = turn.input_id;
+                if fit_turn_input(&mut turn, budget)
+                    && !channel_needs_input_read(&turn.input)
+                    && let Some(started) =
+                        self.start_turn(adapter, work, work_input_id, turn, None, Some(&result))
+                {
+                    return if let Ok(next) = started {
+                        Steered::Replace(next, Some((id, result)))
+                    } else {
+                        let _ = result.send(SteerResult::Unknown);
+                        Steered::Stopped(StopEvidence::NotStarted, TurnOutcome::Uncertain)
+                    };
+                }
+            }
+        }
+        // The attention lease only authorizes the delta. The old Work writer
+        // is already quiescent: recover Work under its own unchanged fence.
+        let _ = result.send(SteerResult::NotIncorporatedNoLateArrival);
+        self.resume_work(adapter, work, work_input_id, resume).await
+    }
+
+    async fn resume_work(
+        &self,
+        adapter: &dyn RuntimeAdapter,
+        work: &mut Authority,
+        work_input_id: Uuid,
+        resume: Option<String>,
+    ) -> Steered {
+        let stopped = StopEvidence::Quiescent;
+        if self.context.is_draining() || work.confirm_idle().await != AuthorityState::Held {
+            return Steered::Stopped(stopped, TurnOutcome::Interrupted);
+        }
+        let budget = adapter.turn_input_budget();
+        let prepared = match work.input(None).await {
+            Ok(input) => build_input(work, &self.plan, input, budget).await,
+            Err(_) => None,
+        };
+        let Some(prepared) = prepared else {
+            return Steered::Stopped(stopped, TurnOutcome::Uncertain);
+        };
+        let mut turn = self.turn(work, Uuid::new_v4(), resume, prepared);
         if turn.resume_thread.is_some() {
             turn.input = incremental(&turn.input);
         }
-        turn.skill_delivery_id = Some(turn.delivery_id);
-        work.stamp(&mut turn);
-        if !fit_turn_input(&mut turn, adapter.turn_input_budget())
-            || channel_needs_input_read(&turn.input)
+        self.prepare_skills(&mut turn, budget).await;
+        if !work.current() {
+            return Steered::Stopped(stopped, TurnOutcome::Interrupted);
+        }
+        if self.context.revalidate(&self.plan, adapter).is_none()
+            || !fit_turn_input(&mut turn, budget)
         {
-            // An incomplete Channel input has to be read under its attention claim.
-            let _ = result.send(SteerResult::NotIncorporatedNoLateArrival);
-            return Steered::Stopped(stopped, TurnOutcome::Interrupted);
+            return Steered::Stopped(stopped, TurnOutcome::Uncertain);
         }
-        let id = turn.input_id;
-        let Some(invocation) = self.intent(work, work_input_id, id) else {
-            let _ = result.send(SteerResult::Unknown);
-            return Steered::Stopped(stopped, TurnOutcome::Interrupted);
-        };
-        if result.is_closed() {
-            return Steered::Stopped(stopped, TurnOutcome::Interrupted);
-        }
-        if let Ok(next) = adapter.start(PinnedTurn {
-            cwd: self.plan.cwd.clone(),
-            state_root: self
-                .context
-                .state
-                .state_root()
-                .map(std::path::Path::to_path_buf),
-            runtime_identity: self.plan.runtime_identity.clone(),
-            invocation,
-            fetched: self.fetch_fence(&turn),
-            remote_mcp: (self.plan.channel == "acp").then(|| RemoteMcp {
-                origin: self.context.profile.origin().to_owned(),
-                credentials: self.context.state.credentials_for(&self.context.profile),
-            }),
-            input: turn,
-        }) {
-            Steered::Replace(next, id, result)
-        } else {
-            let _ = result.send(SteerResult::Unknown);
-            Steered::Stopped(StopEvidence::NotStarted, TurnOutcome::Uncertain)
+        match self.start_turn(adapter, work, work_input_id, turn, None, None) {
+            Some(Ok(next)) => Steered::Replace(next, None),
+            Some(Err(_)) => Steered::Stopped(StopEvidence::NotStarted, TurnOutcome::Uncertain),
+            None => Steered::Stopped(stopped, TurnOutcome::Interrupted),
         }
     }
 
@@ -1282,7 +1337,10 @@ enum ControlOutcome {
 
 enum Steered {
     Keep,
-    Replace(ActiveInvocation, Uuid, oneshot::Sender<SteerResult>),
+    Replace(
+        ActiveInvocation,
+        Option<(Uuid, oneshot::Sender<SteerResult>)>,
+    ),
     Stopped(StopEvidence, TurnOutcome),
 }
 
@@ -1579,6 +1637,283 @@ mod tests {
             skill_delivery_id: None,
             input: input.payload,
         }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "keep the fenced Core and real exec fixtures local to the handoff test"
+    )]
+    async fn revoked_attention_still_restarts_quiescent_work_with_its_original_fence() {
+        use owlspace_types::{
+            fleet::{MachineBinding, MachineBindingAgent, MachineBindingSnapshot},
+            ws::{WakeupOffer, WakeupRoute},
+        };
+        use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
+
+        use crate::{
+            daemon::{
+                profile::Applied,
+                report::Settings,
+                runtime::qualification::{Inventory, InventoryState},
+            },
+            state::{
+                AgentConfigs, Attempt, RoutePin, Secret, StateHome,
+                integrations::{IntegrationExec, IntegrationSelection},
+            },
+        };
+
+        let tmp = tempfile::tempdir().unwrap();
+        let cwd = tmp.path().canonicalize().unwrap();
+        let home = StateHome::open(cwd.join("state")).unwrap();
+        let core = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+            .await
+            .unwrap();
+        let alias = "fixture".parse().unwrap();
+        let [
+            org,
+            workspace_id,
+            agent,
+            delivery_id,
+            card_id,
+            board_id,
+            claim,
+            run_fence,
+            original_input,
+        ] = std::array::from_fn(|_| Uuid::new_v4());
+        let profile = home
+            .create_trial_profile(
+                &alias,
+                &format!("http://{}", core.local_addr().unwrap()),
+                org,
+                workspace_id,
+                agent,
+                Secret::new("fixture-only".into()),
+            )
+            .unwrap();
+        let state = home.profile(&alias).unwrap();
+        state
+            .sync_agents(&MachineBindingSnapshot {
+                organization_id: org,
+                machine_id: profile.machine_id,
+                binding_version: 1,
+                bindings: vec![MachineBinding {
+                    workspace_id,
+                    workspace_name: "test".into(),
+                    default_agent_id: Some(agent),
+                    default_project: None,
+                    project_mappings: vec![],
+                    agents: vec![MachineBindingAgent {
+                        agent_id: agent,
+                        desired_runtime_config: None,
+                    }],
+                }],
+            })
+            .unwrap();
+        let selection = IntegrationSelection {
+            harness: "exec".into(),
+            channel: "exec".into(),
+            exec: Some(IntegrationExec {
+                executable: "/bin/sh".into(),
+                args: vec![
+                    "-c".into(),
+                    "IFS= read -r line; printf '%s' \"$line\" > launched.json".into(),
+                ],
+            }),
+        };
+        state
+            .integration(&alias, profile.installation_id, workspace_id, agent)
+            .install(Some(&selection))
+            .unwrap();
+        let (_settings, settings) = watch::channel(Settings {
+            overrides: AgentConfigs::default(),
+            inventory: InventoryState::Probed(Inventory::default()),
+            directories: vec![],
+        });
+        let (_applied, applied) = watch::channel(Applied {
+            version: Some(1),
+            ..Default::default()
+        });
+        let (_epoch, epoch) = watch::channel(Some(1));
+        let (_epochs, epochs) = watch::channel([(workspace_id, epoch)].into());
+        let (_stop, stop) = watch::channel(false);
+        let context = Arc::new(Context {
+            profile,
+            state,
+            serial: Arc::default(),
+            alias,
+            settings,
+            applied,
+            refresh: watch::channel(Refresh::default()).0,
+            epochs,
+            draining: Arc::default(),
+            stop,
+        });
+        let key = AttemptKey {
+            workspace_id,
+            delivery_id,
+            attempt_generation: 1,
+        };
+        let valid_until = OffsetDateTime::now_utc() + ::time::Duration::minutes(5);
+        let offer = WakeupOffer {
+            wire_version: 1,
+            delivery_id,
+            attempt_generation: 1,
+            workspace_id,
+            machine_id: context.profile.machine_id,
+            target_agent_id: agent,
+            purpose: DeliveryPurpose::Work,
+            claim_by: valid_until,
+            card_id: Some(card_id),
+            board_id: Some(board_id),
+            channel_id: None,
+            thread_epoch: None,
+            automation_run_id: None,
+            route: WakeupRoute::Greenfield,
+        };
+        let (_, adapter) = context.integration(&offer).unwrap();
+        let plan = AttemptPlan {
+            offer,
+            cwd: cwd.clone(),
+            greenfield_fallback: false,
+            applied_binding_version: 1,
+            adapter: selection.harness,
+            channel: selection.channel,
+            runtime_identity: adapter.probe().unwrap(),
+        };
+        let client = context.client(workspace_id, agent).unwrap();
+        let mut work = Authority {
+            context: context.clone(),
+            client: client.clone(),
+            key,
+            claim,
+            epoch: 1,
+            run_fence: Some(run_fence),
+            valid_until,
+        };
+        context
+            .update_ledger(|ledger| {
+                ledger.record_receipt(
+                    key,
+                    Attempt::receipt(agent, RoutePin::Greenfield, valid_until.to_string()),
+                )
+            })
+            .unwrap();
+        work.persist().unwrap();
+        context
+            .update_ledger(|ledger| ledger.record_invocation(key, &work.fence(), original_input))
+            .unwrap();
+        let job = Job {
+            key,
+            plan,
+            adapter: None,
+            client,
+            context,
+            limits: Limits::new(),
+            live: watch::channel(None).0,
+            controls: mpsc::channel(1).1,
+            blocker: None,
+            execution: None,
+            executing: Arc::new(AtomicBool::new(true)),
+        };
+        let replies = tokio::spawn(async move {
+            for _ in 0..2 {
+                let (stream, _) = core.accept().await.unwrap();
+                let mut stream = BufReader::new(stream);
+                let mut request = String::new();
+                stream.read_line(&mut request).await.unwrap();
+                let mut len = 0;
+                loop {
+                    let mut line = String::new();
+                    stream.read_line(&mut line).await.unwrap();
+                    if line == "\r\n" {
+                        break;
+                    }
+                    if let Some(value) = line.strip_prefix("content-length:") {
+                        len = value.trim().parse().unwrap();
+                    }
+                }
+                let mut body = vec![0; len];
+                stream.read_exact(&mut body).await.unwrap();
+                assert!(request.contains(&format!("/deliveries/{delivery_id}/")));
+                let response = if request.starts_with("POST ") {
+                    assert!(request.contains("/renew "));
+                    assert_eq!(
+                        serde_json::from_slice::<Value>(&body).unwrap()["claim_generation"],
+                        json!(claim)
+                    );
+                    serde_json::to_string(&DeliveryLease {
+                        claim_generation: claim,
+                        lease_until: valid_until,
+                        run_fence: Some(run_fence),
+                    })
+                    .unwrap()
+                } else {
+                    assert!(request.contains("/input?"));
+                    json!({"kind":"card", "card_id":card_id, "board_id":board_id, "category":"active", "revision":7, "title":"Work only", "description_preview":"", "source":{}, "priority":"none", "labels":[], "prerequisites":[]}).to_string()
+                };
+                stream.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{response}", response.len()).as_bytes()).await.unwrap();
+            }
+        });
+        let attention = input_for_test(
+            with_context(
+                json!({"kind":"card", "revision":99, "card_id":card_id}),
+                None,
+            )
+            .unwrap(),
+        );
+        let (result, receiver) = oneshot::channel();
+        drop(receiver);
+        let restarted = time::timeout(
+            Duration::from_secs(5),
+            job.restart_control(
+                adapter.as_ref(),
+                &mut work,
+                Some("work-thread"),
+                original_input,
+                Control {
+                    turn: attention,
+                    confirmations: mpsc::channel(1).0,
+                    may_interrupt: true,
+                    result,
+                },
+            ),
+        )
+        .await
+        .unwrap();
+        let Steered::Replace(mut invocation, None) = restarted else {
+            panic!("the stale attention delta must not stop already-quiescent Work from resuming");
+        };
+        assert!(matches!(
+            time::timeout(Duration::from_secs(5), invocation.events.recv())
+                .await
+                .unwrap(),
+            Some(Event::Finished {
+                stop: StopEvidence::Quiescent,
+                ..
+            })
+        ));
+        let actual =
+            serde_json::from_slice::<Value>(&std::fs::read(cwd.join("launched.json")).unwrap())
+                .unwrap();
+        assert_eq!(actual["delivery_id"], json!(delivery_id));
+        assert_eq!(actual["claim_generation"], json!(claim));
+        assert_eq!(actual["run_fence"], json!(run_fence));
+        assert_eq!(actual["resume_thread"], "work-thread");
+        assert_eq!(actual["input"]["revision"], 7);
+        assert!(actual.get("skill_delivery_id").is_none());
+        assert_eq!(
+            job.context
+                .state
+                .ledger()
+                .unwrap()
+                .invocation(key)
+                .unwrap()
+                .input_id,
+            original_input
+        );
+        replies.await.unwrap();
     }
 
     #[test]

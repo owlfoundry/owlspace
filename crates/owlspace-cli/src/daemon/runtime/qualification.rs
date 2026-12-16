@@ -228,6 +228,22 @@ pub async fn discover(home: &StateHome) -> StateResult<Value> {
 }
 
 #[derive(Clone, Default, Eq, PartialEq)]
+pub(in crate::daemon) enum InventoryState {
+    #[default]
+    Unprobed,
+    Probed(Inventory),
+}
+
+impl InventoryState {
+    pub(in crate::daemon) fn observed(&self) -> Option<&Inventory> {
+        match self {
+            Self::Unprobed => None,
+            Self::Probed(inventory) => Some(inventory),
+        }
+    }
+}
+
+#[derive(Clone, Default, Eq, PartialEq)]
 pub(in crate::daemon) struct Inventory {
     detected: Vec<DetectedHarness>,
     qualified: Vec<QualificationRecord>,

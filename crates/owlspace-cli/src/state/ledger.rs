@@ -141,6 +141,12 @@ impl Attempt {
         self.settled
     }
 
+    pub(crate) fn blocks_drain(&self) -> bool {
+        self.pending_outcome().is_some()
+            || (!self.is_settled()
+                && (self.evidence != Evidence::ReceiptPersisted || self.fence().is_some()))
+    }
+
     fn unresolved(&self) -> bool {
         !self.settled || self.pending_outcome.is_some()
     }
@@ -274,17 +280,10 @@ impl DeliveryLedger {
         });
     }
 
-    // Receipt-only attempts can be carried across a restart. Claims and unresolved
-    // outcomes cannot be treated as idle until their durable fence is settled.
-    pub(crate) fn blocks_upgrade(&self) -> bool {
-        self.workspaces
-            .values()
-            .flat_map(BTreeMap::values)
-            .flat_map(|record| record.attempts.values())
-            .any(|attempt| {
-                (!attempt.is_settled() && attempt.fence().is_some())
-                    || attempt.pending_outcome().is_some()
-            })
+    // A receipt alone is safe to carry across shutdown. A dispatched claim
+    // without a response can already own a lease, even without a local fence.
+    pub(crate) fn blocks_drain(&self) -> bool {
+        self.attempts().any(Attempt::blocks_drain)
     }
 
     fn record(&self, key: AttemptKey) -> Option<&DeliveryRecord> {

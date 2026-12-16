@@ -1,4 +1,4 @@
-use std::{io, process::Stdio as Redirect, time::Duration};
+use std::{io, time::Duration};
 
 use serde::{Serialize, de::DeserializeOwned};
 use tokio::{
@@ -76,12 +76,8 @@ pub(super) struct Stdio {
 }
 
 impl Stdio {
-    pub(super) fn spawn(mut command: Command) -> io::Result<Self> {
-        command
-            .stdin(Redirect::piped())
-            .stdout(Redirect::piped())
-            .stderr(Redirect::piped());
-        let mut tree = Tree::spawn(command)?;
+    pub(super) fn spawn(command: Command) -> io::Result<Self> {
+        let mut tree = Tree::spawn(command, true)?;
         let (stdin, stdout, mut stderr) = tree.pipes();
         let stderr =
             tokio::spawn(async move { tokio::io::copy(&mut stderr, &mut tokio::io::sink()).await });
@@ -134,7 +130,7 @@ impl Stdio {
         } = self;
         drop(stdin);
         let (stopped, drained) = tokio::join!(
-            tree.finish(false),
+            tree.finish(),
             time::timeout(DRAIN, async {
                 let (out, err) = tokio::join!(
                     async { tokio::io::copy(&mut stdout, &mut tokio::io::sink()).await },

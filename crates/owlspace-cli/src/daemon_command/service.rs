@@ -227,22 +227,28 @@ impl<'a> Service<'a> {
         } else {
             Request::Stop {}
         };
-        let response = ipc::call(self.home, &request).await?;
-        let acknowledged = matches!(&response, Some(Response::Stopped { .. }));
-        let disposition = match response {
-            Some(Response::Stopped { .. }) if force => "stop_unknown",
-            Some(Response::Stopped { .. }) => "drained",
-            Some(response) => return Err(control_failure(&response)),
-            None if registered && self.active().await? => {
+        let response = ipc::call(self.home, &request).await;
+        let (disposition, stop_started) = match response {
+            Ok(Some(Response::Stopped { .. })) => {
+                (if force { "stop_unknown" } else { "drained" }, true)
+            }
+            Ok(Some(response)) => return Err(control_failure(&response)),
+            Ok(None) if registered && self.active().await? => {
                 if !force {
                     return Err(failure(
                         "The supervisor reports an active daemon without compatible IPC; refusing to bypass drain.",
                     ));
                 }
                 self.force_supervisor_stop().await?;
-                "stop_unknown"
+                ("stop_unknown", true)
             }
-            None => "not_running",
+            Err(DaemonError::IpcVersion) if force && registered && self.active().await? => {
+                // Version negotiation rejected the request before sending StopForce.
+                self.force_supervisor_stop().await?;
+                ("stop_unknown", true)
+            }
+            Ok(None) => ("not_running", false),
+            Err(error) => return Err(error.into()),
         };
         let deadline = Instant::now() + WAIT;
         loop {
@@ -250,8 +256,9 @@ impl<'a> Service<'a> {
                 Ok(status) => status.is_none(),
                 // After acknowledging stop, the daemon may close a connection
                 // during its handshake. Recheck; a reset isn't proof of shutdown.
+                Err(DaemonError::IpcVersion) if stop_started => false,
                 Err(DaemonError::Io(error))
-                    if acknowledged
+                    if stop_started
                         && matches!(
                             error.kind(),
                             io::ErrorKind::ConnectionReset

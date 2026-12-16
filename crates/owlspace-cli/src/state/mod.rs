@@ -312,7 +312,8 @@ impl UpgradeLock<'_> {
 
 /// Holds daemon startup admission closed while the installed executable is replaced.
 pub struct DaemonStartupGuard {
-    _lock: Lock,
+    _state: Lock,
+    _user: Lock,
 }
 
 /// One per-user state root, with global state separate from each profile.
@@ -570,8 +571,17 @@ impl StateHome {
     /// # Errors
     /// Returns lock contention or storage errors.
     pub fn guard_daemon_startup(&self) -> StateResult<DaemonStartupGuard> {
+        self.guard_daemon_startup_in(&daemon_user_lock_dir()?)
+    }
+
+    pub(crate) fn guard_daemon_startup_in(
+        &self,
+        user_dir: &Path,
+    ) -> StateResult<DaemonStartupGuard> {
+        storage::private_dir(user_dir)?;
         Ok(DaemonStartupGuard {
-            _lock: self.daemon_lock()?,
+            _user: storage::lock(&user_dir.join("instance.lock"))?,
+            _state: self.daemon_lock()?,
         })
     }
 
@@ -579,15 +589,11 @@ impl StateHome {
     /// # Errors
     /// Rejects untrusted configuration, profiles or ledgers.
     pub fn stopped_daemon_upgrade_idle(&self) -> StateResult<bool> {
-        self.daemon_drain_idle(&[], true)
+        self.daemon_drain_idle(&[])
             .map_err(|_| StateError::ProfileLedgerUnreadable)
     }
 
-    pub(crate) fn daemon_drain_idle(
-        &self,
-        live: &[&ProfileState],
-        upgrading: bool,
-    ) -> StateResult<bool> {
+    pub(crate) fn daemon_drain_idle(&self, live: &[&ProfileState]) -> StateResult<bool> {
         use std::collections::BTreeSet;
 
         self.config()?;
@@ -613,11 +619,7 @@ impl StateHome {
             // Validate both documents even when the profile is not active.
             profile.active_profile()?;
             let ledger = profile.ledger()?;
-            pending |= if upgrading {
-                ledger.blocks_upgrade()
-            } else {
-                ledger.has_pending_recovery()
-            };
+            pending |= ledger.blocks_drain();
         }
         Ok(!pending)
     }
@@ -669,6 +671,110 @@ impl StateHome {
         }
         Ok(())
     }
+}
+
+#[cfg(unix)]
+fn daemon_user_lock_dir() -> StateResult<PathBuf> {
+    use std::os::unix::fs::MetadataExt as _;
+
+    let uid = rustix::process::geteuid().as_raw();
+    // Always use the account database, so foreground runs and user services
+    // share one lock even when HOME or XDG_RUNTIME_DIR is absent or overridden.
+    let home = account_home(uid)?.canonicalize()?;
+    let metadata = home.metadata()?;
+    if !metadata.is_dir() || metadata.uid() != uid || metadata.mode() & 0o022 != 0 {
+        return Err(StateError::PrivatePermissions);
+    }
+    Ok(home.join(".owlspace-daemon"))
+}
+
+#[cfg(unix)]
+fn account_home(uid: u32) -> StateResult<PathBuf> {
+    use std::{
+        os::unix::ffi::OsStrExt as _,
+        process::{Command, Stdio},
+    };
+
+    let uid = uid.to_string();
+    let lookup = |tool, arguments: &[&str]| {
+        Command::new(tool)
+            .env_clear()
+            .args(arguments)
+            .stdin(Stdio::null())
+            .output()
+    };
+    #[cfg(target_os = "macos")]
+    let result = lookup("/usr/bin/dscacheutil", &["-q", "user", "-a", "uid", &uid]);
+    #[cfg(not(target_os = "macos"))]
+    let result = lookup("/usr/bin/getent", &["passwd", &uid]).or_else(|error| {
+        if error.kind() == io::ErrorKind::NotFound {
+            lookup("/bin/getent", &["passwd", &uid])
+        } else {
+            Err(error)
+        }
+    });
+    let record = match result {
+        Ok(output) if output.status.success() => output.stdout,
+        Ok(_) => return Err(StateError::HomeUnavailable),
+        #[cfg(not(target_os = "macos"))]
+        Err(error) if error.kind() == io::ErrorKind::NotFound => fs::read("/etc/passwd")?,
+        Err(error) => return Err(error.into()),
+    };
+    let home = home_from_account_record(&record, &uid).ok_or(StateError::HomeUnavailable)?;
+    let home = Path::new(std::ffi::OsStr::from_bytes(home));
+    if !home.is_absolute() {
+        return Err(StateError::HomeUnavailable);
+    }
+    Ok(home.to_owned())
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn home_from_account_record<'a>(record: &'a [u8], uid: &str) -> Option<&'a [u8]> {
+    record
+        .split(|&byte| byte == b'\n')
+        .filter(|line| !line.trim_ascii_start().starts_with(b"#"))
+        .find_map(|line| {
+            let mut fields = line.split(|&byte| byte == b':');
+            if fields.nth(2)? != uid.as_bytes() {
+                return None;
+            }
+            let home = fields.nth(2)?;
+            (fields.next().is_some() && fields.next().is_none()).then_some(home)
+        })
+}
+
+#[cfg(all(test, unix, not(target_os = "macos")))]
+#[test]
+fn passwd_lookup_requires_the_exact_uid_and_seven_fields() {
+    let passwd = b"\n# bogus:x:100:100::/wrong:/bin/sh\n\
+                   other:x:1000:1000::/home/other:/bin/sh\n\n\
+                   truncated:x:100:100::/wrong\n\
+                   excess:x:100:100::/wrong:/bin/sh:extra\n\
+                   account:x:100:100::/home/account:/bin/sh\n";
+    assert_eq!(
+        home_from_account_record(passwd, "100"),
+        Some(b"/home/account".as_slice())
+    );
+    assert_eq!(
+        home_from_account_record(passwd, "1000"),
+        Some(b"/home/other".as_slice())
+    );
+    assert_eq!(home_from_account_record(passwd, "10"), None);
+}
+
+#[cfg(target_os = "macos")]
+fn home_from_account_record<'a>(record: &'a [u8], uid: &str) -> Option<&'a [u8]> {
+    let lines = || record.split(|&byte| byte == b'\n');
+    let found = lines().find_map(|line| line.strip_prefix(b"uid: "))?;
+    if found != uid.as_bytes() {
+        return None;
+    }
+    lines().find_map(|line| line.strip_prefix(b"dir: "))
+}
+
+#[cfg(windows)]
+fn daemon_user_lock_dir() -> StateResult<PathBuf> {
+    Ok(windows_acl::user_profile()?.join(".owlspace-daemon"))
 }
 
 #[cfg(not(windows))]

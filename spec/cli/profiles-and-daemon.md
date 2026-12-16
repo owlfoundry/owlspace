@@ -1,6 +1,6 @@
 # Profiles and daemon
 
-One daemon per OS user serves all configured Organizations. A profile connects one deployment and Organization to a local Machine and keeps its own credentials, bindings, and delivery ledger. The daemon discovers harnesses and [local projects](project-workspaces.md) at startup and reload. Workspace attachment and project mapping changes reach the service through binding sync.
+One daemon per OS user serves all configured Organizations. A profile connects one deployment and Organization to a local Machine and keeps its own credentials, bindings, and delivery ledger. The daemon discovers harnesses and [local projects](project-workspaces.md) at startup and reload. IPC, carrier setup, and saved terminal reports proceed during the first harness probe. Native claims and receipt execution wait for that probe to establish runtime availability. Workspace attachment and project mapping changes reach the service through binding sync.
 
 | Scope   | What it owns                                                                                                            |
 | ------- | ----------------------------------------------------------------------------------------------------------------------- |

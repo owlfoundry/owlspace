@@ -13,22 +13,22 @@ mod skills;
 use std::{
     collections::{BTreeMap, BTreeSet},
     io,
-    sync::{Arc, atomic::Ordering},
+    sync::Arc,
     time::Duration,
 };
 
 use serde::{Deserialize, Serialize};
 use tokio::{
-    sync::{Mutex, watch},
+    sync::{Mutex, MutexGuard, watch},
     task::JoinSet,
     time::{self, Instant},
 };
 use uuid::Uuid;
 
-use crate::state::{ProfileAlias, StateError, StateHome};
+use crate::state::{DaemonStartupGuard, ProfileAlias, StateError, StateHome};
 use ipc::{Request, Response};
 use profile::{Prepared, Running, load_failure};
-use runtime::qualification::Inventory;
+use runtime::qualification::{Inventory, InventoryState};
 pub use runtime::qualification::{discover as discover_harnesses, qualify as qualify_harness};
 
 #[cfg(windows)]
@@ -142,6 +142,7 @@ struct Supervisor {
     generation: Uuid,
     profiles: BTreeMap<String, Running>,
     blocked: BTreeMap<String, ProfileStatus>,
+    inventory: InventoryState,
     stopping: bool,
     service_managed: bool,
 }
@@ -167,17 +168,12 @@ impl Supervisor {
     async fn reload(&mut self) -> Result<Vec<ProfileOutcome>, StateError> {
         let roots = self.home.config()?.scan_roots;
         let candidates = self.home.daemon_profile_candidates()?;
-        let inventory = if candidates.is_empty() {
-            Inventory::default()
-        } else {
-            Inventory::load(&self.home).await
-        };
         let mut present = BTreeSet::new();
         let mut outcomes = Vec::new();
         let revalidation_deadline = Instant::now() + Duration::from_secs(10);
         for alias in candidates {
             let key = alias.as_str().to_owned();
-            match Prepared::load(&self.home, &alias, &roots, inventory.clone()) {
+            match Prepared::load(&self.home, &alias, &roots, self.inventory.clone()) {
                 Ok(prepared) => {
                     present.insert(key.clone());
                     self.blocked.remove(&key);
@@ -260,87 +256,101 @@ impl Supervisor {
         Ok(outcomes)
     }
 
-    async fn drain_profile(
-        &mut self,
+    async fn drain_profile<'a>(
+        shared: &'a Mutex<Self>,
+        mut owner: MutexGuard<'a, Self>,
         alias: &ProfileAlias,
         installation_id: Uuid,
         operation_id: Uuid,
     ) -> Response {
         let key = alias.as_str();
-        let Ok(state) = self.home.profile(alias) else {
+        let Ok(state) = owner.home.profile(alias) else {
             return Response::ProfileChanged;
         };
         if !state
             .profile()
             .is_ok_and(|p| p.installation_id == installation_id)
+            || owner
+                .profiles
+                .get(key)
+                .is_some_and(|p| p.installation_id != installation_id)
         {
             return Response::ProfileChanged;
         }
-        let current = self.profiles.get(key);
-        if current.is_some_and(|current| current.installation_id != installation_id) {
-            return Response::ProfileChanged;
+        if let Some(current) = owner.profiles.get(key) {
+            current.set_draining(true);
         }
-        if let Some(current) = current {
-            current.draining.store(true, Ordering::Release);
-        }
-        if let Some(failure) =
-            wait_until(DRAIN_WINDOW, || Ok(!state.ledger()?.has_pending_recovery())).await
-        {
-            if let Some(current) = current {
-                current.draining.store(false, Ordering::Release);
+        owner.stopping = true;
+        drop(owner);
+
+        let failure =
+            wait_until(DRAIN_WINDOW, || Ok(!state.ledger()?.has_pending_recovery())).await;
+        let mut owner = shared.lock().await;
+        let failure = failure.or_else(|| {
+            state
+                .mark_drained(installation_id, operation_id, true)
+                .err()
+                .map(|_| Response::InvalidState)
+        });
+        if let Some(failure) = failure {
+            if let Some(current) = owner.profiles.get(key) {
+                current.set_draining(false);
             }
+            owner.stopping = false;
             return failure;
         }
-        if state
-            .mark_drained(installation_id, operation_id, true)
-            .is_err()
-        {
-            if let Some(current) = current {
-                current.draining.store(false, Ordering::Release);
-            }
-            return Response::InvalidState;
-        }
-        self.blocked.insert(
+        owner.blocked.insert(
             key.to_owned(),
             ProfileStatus::new(alias.clone(), ProfileCondition::Draining),
         );
-        if let Some(previous) = self.profiles.remove(key) {
-            previous.stop().await;
+        let removed = owner.profiles.remove(key);
+        drop(owner);
+        if let Some(profile) = removed {
+            profile.stop().await;
         }
+        shared.lock().await.stopping = false;
         Response::Drained
     }
 
-    async fn stop(&mut self, force: bool, upgrade: Option<bool>) -> Response {
-        self.stopping = true;
-        for profile in self.profiles.values() {
-            profile.draining.store(true, Ordering::Release);
+    async fn stop<'a>(
+        shared: &'a Mutex<Self>,
+        mut owner: MutexGuard<'a, Self>,
+        force: bool,
+        window: Duration,
+    ) -> Response {
+        owner.stopping = true;
+        for profile in owner.profiles.values() {
+            profile.set_draining(true);
         }
-        if !force {
-            let live: Vec<_> = self.profiles.values().map(|p| &p.state).collect();
-            let window = if upgrade == Some(true) {
-                Duration::ZERO
-            } else {
-                DRAIN_WINDOW
-            };
-            let failure = wait_until(window, || {
-                self.home.daemon_drain_idle(&live, upgrade.is_some())
-            })
-            .await;
-            if let Some(failure) = failure {
-                for profile in self.profiles.values() {
-                    profile.draining.store(false, Ordering::Release);
-                }
-                self.stopping = false;
-                let _ = self.home.log_daemon("stop_deferred_recovery");
-                return failure;
+        let live: Vec<_> = owner.profiles.values().map(|p| p.state.clone()).collect();
+        let home = owner.home.clone();
+        drop(owner);
+
+        // The closed admission flags and durable ledgers are the drain fence.
+        // Keep the control mutex free so running PTYs can report fenced input.
+        let failure = if force {
+            None
+        } else {
+            let live: Vec<_> = live.iter().collect();
+            wait_until(window, || home.daemon_drain_idle(&live)).await
+        };
+        let mut owner = shared.lock().await;
+        if let Some(failure) = failure {
+            for profile in owner.profiles.values() {
+                profile.set_draining(false);
             }
+            owner.stopping = false;
+            let _ = home.log_daemon("stop_deferred_recovery");
+            return failure;
         }
+        let profiles = std::mem::take(&mut owner.profiles);
+        drop(owner);
         let mut stops = JoinSet::new();
-        for (_, profile) in std::mem::take(&mut self.profiles) {
+        for (_, profile) in profiles {
             stops.spawn(profile.stop());
         }
         while stops.join_next().await.is_some() {}
-        let _ = self.home.log_daemon(if force {
+        let _ = home.log_daemon(if force {
             "stop_unknown"
         } else {
             "daemon_stopped"
@@ -354,17 +364,23 @@ impl Supervisor {
         }
     }
 
-    async fn handle(&mut self, request: Request) -> Response {
-        if self.stopping {
+    async fn handle(shared: &Mutex<Self>, request: Request) -> Response {
+        let mut owner = shared.lock().await;
+        if owner.stopping
+            && !matches!(
+                request,
+                Request::Status {} | Request::DeliveryInputFetched(_)
+            )
+        {
             return Response::Stopping;
         }
         match request {
             Request::Status {} => Response::Status {
-                daemon: self.status(),
+                daemon: owner.status(),
             },
             Request::Reload { cancel_removal } => {
                 if let Some(removal) = cancel_removal
-                    && self
+                    && owner
                         .home
                         .profile(&removal.alias)
                         .and_then(|state| {
@@ -374,7 +390,7 @@ impl Supervisor {
                 {
                     return Response::ProfileChanged;
                 }
-                match self.reload().await {
+                match owner.reload().await {
                     Ok(profiles) => Response::Reload { profiles },
                     Err(_) => Response::InvalidState,
                 }
@@ -383,12 +399,9 @@ impl Supervisor {
                 alias,
                 installation_id,
                 operation_id,
-            } => {
-                self.drain_profile(&alias, installation_id, operation_id)
-                    .await
-            }
+            } => Self::drain_profile(shared, owner, &alias, installation_id, operation_id).await,
             Request::DeliveryInputFetched(fetch) => {
-                if self
+                if owner
                     .profiles
                     .get(fetch.alias.as_str())
                     .is_some_and(|profile| profile.accepts_fetch(&fetch))
@@ -399,16 +412,21 @@ impl Supervisor {
                     Response::ProfileChanged
                 }
             }
-            Request::Stop {} => self.stop(false, None).await,
-            Request::StopForce {} => self.stop(true, None).await,
+            Request::Stop {} => Self::stop(shared, owner, false, DRAIN_WINDOW).await,
+            Request::StopForce {} => Self::stop(shared, owner, true, Duration::ZERO).await,
             Request::StopForUpgrade {
                 generation,
                 automatic,
             } => {
-                if generation != self.generation || (automatic && !self.service_managed) {
+                if generation != owner.generation || (automatic && !owner.service_managed) {
                     return Response::DaemonChanged;
                 }
-                self.stop(false, Some(automatic)).await
+                let window = if automatic {
+                    Duration::ZERO
+                } else {
+                    DRAIN_WINDOW
+                };
+                Self::stop(shared, owner, false, window).await
             }
         }
     }
@@ -440,54 +458,110 @@ pub async fn run(home: StateHome) -> Result<(), DaemonError> {
 /// # Errors
 /// Returns an error if the daemon lock, signal handlers, or private IPC cannot be acquired.
 pub async fn run_with_mode(home: StateHome, service_managed: bool) -> Result<(), DaemonError> {
-    let _lock = home.daemon_lock()?;
-    let mut endpoint = ipc::Endpoint::bind(&home)?;
+    let guard = home.guard_daemon_startup()?;
+    run_locked(home, service_managed, guard).await
+}
+
+#[cfg(test)]
+async fn run_test(home: StateHome, service_managed: bool) -> Result<(), DaemonError> {
+    let guard = home.guard_daemon_startup_in(&home.run_dir())?;
+    run_locked(home, service_managed, guard).await
+}
+
+async fn run_locked(
+    home: StateHome,
+    service_managed: bool,
+    _guard: DaemonStartupGuard,
+) -> Result<(), DaemonError> {
+    let endpoint = ipc::Endpoint::bind(&home)?;
     let _ = home.log_daemon("daemon_started");
     let mut supervisor = Supervisor {
         home,
         generation: Uuid::new_v4(),
         profiles: BTreeMap::new(),
         blocked: BTreeMap::new(),
+        inventory: InventoryState::Unprobed,
         stopping: false,
         service_managed,
     };
     if supervisor.reload().await.is_err() {
         eprintln!("owlspace daemon: local configuration could not be loaded");
     }
-    let supervisor = Arc::new(Mutex::new(supervisor));
+    run_ipc(endpoint, Arc::new(Mutex::new(supervisor))).await
+}
+
+async fn run_ipc(
+    mut endpoint: ipc::Endpoint,
+    supervisor: Arc<Mutex<Supervisor>>,
+) -> Result<(), DaemonError> {
     let (shutdown, mut stop) = watch::channel(false);
     let mut connections = JoinSet::new();
     let mut signals = Signals::new()?;
-    let mut inventory_refresh = time::interval(inventory_refresh_interval());
-    inventory_refresh.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
-    inventory_refresh.tick().await;
+    let (refresh_inventory, changes) = watch::channel(());
+    let mut signal_stop = JoinSet::new();
+    let mut inventory_worker = JoinSet::new();
+    inventory_worker.spawn(observe_inventory(Arc::clone(&supervisor), changes));
     loop {
         tokio::select! {
             _ = stop.changed() => break,
             result = endpoint.accept(), if connections.len() < MAX_CONNECTIONS => {
                 let stream = result?;
-                connections.spawn(serve(stream, Arc::clone(&supervisor), shutdown.clone()));
+                connections.spawn(serve(stream, Arc::clone(&supervisor), shutdown.clone(), refresh_inventory.clone()));
             }
             _ = connections.join_next(), if !connections.is_empty() => (),
-            _ = inventory_refresh.tick() => {
-                let owner = supervisor.lock().await;
-                if !owner.profiles.is_empty() {
-                    let inventory = Inventory::load(&owner.home).await;
-                    for profile in owner.profiles.values() {
-                        profile.refresh_inventory(&inventory);
-                    }
-                }
-            }
-            result = signals.next() => {
+            _ = signal_stop.join_next(), if !signal_stop.is_empty() => (),
+            result = signals.next(), if signal_stop.is_empty() => {
                 result?;
-                let response = supervisor.lock().await.handle(Request::Stop {}).await;
-                if matches!(response, Response::Stopped { .. }) { break; }
-                eprintln!("owlspace daemon: graceful stop deferred; delivery recovery is pending or unreadable");
+                let owner = Arc::clone(&supervisor);
+                let shutdown = shutdown.clone();
+                signal_stop.spawn(async move {
+                    if matches!(Supervisor::handle(&owner, Request::Stop {}).await, Response::Stopped { .. }) {
+                        shutdown.send_replace(true);
+                    } else {
+                        eprintln!("owlspace daemon: graceful stop deferred; delivery recovery is pending or unreadable");
+                    }
+                });
             }
         }
     }
+    inventory_worker.shutdown().await;
     connections.shutdown().await;
     Ok(())
+}
+
+async fn observe_inventory(supervisor: Arc<Mutex<Supervisor>>, mut changes: watch::Receiver<()>) {
+    let mut interval = time::interval(inventory_refresh_interval());
+    interval.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
+    loop {
+        tokio::select! {
+            _ = interval.tick() => {},
+            change = changes.changed() => if change.is_err() { break; },
+        }
+        refresh_inventory_with(
+            &supervisor,
+            |home| async move { Inventory::load(&home).await },
+        )
+        .await;
+    }
+}
+
+async fn refresh_inventory_with<F: std::future::Future<Output = Inventory>>(
+    supervisor: &Mutex<Supervisor>,
+    probe: impl FnOnce(StateHome) -> F,
+) {
+    let home = {
+        let owner = supervisor.lock().await;
+        if owner.profiles.is_empty() {
+            return;
+        }
+        owner.home.clone()
+    };
+    let inventory = probe(home).await;
+    let mut owner = supervisor.lock().await;
+    for profile in owner.profiles.values() {
+        profile.refresh_inventory(&inventory);
+    }
+    owner.inventory = InventoryState::Probed(inventory);
 }
 
 fn inventory_refresh_interval() -> Duration {
@@ -507,12 +581,16 @@ async fn serve(
     mut stream: ipc::Stream,
     supervisor: Arc<Mutex<Supervisor>>,
     shutdown: watch::Sender<bool>,
+    refresh_inventory: watch::Sender<()>,
 ) {
     let Ok(request) = ipc::recv(&mut stream).await else {
         return;
     };
-    let response = supervisor.lock().await.handle(request).await;
+    let response = Supervisor::handle(&supervisor, request).await;
     let _ = ipc::reply(&mut stream, &response).await;
+    if matches!(response, Response::Reload { .. }) {
+        refresh_inventory.send_replace(());
+    }
     if matches!(response, Response::Stopped { .. }) {
         shutdown.send_replace(true);
     }
@@ -566,4 +644,168 @@ pub fn recent_logs(home: &StateHome, lines: usize) -> Result<Vec<String>, Daemon
     let mut log = home.daemon_log()?;
     log.drain(..log.len().saturating_sub(lines));
     Ok(log)
+}
+
+#[cfg(all(test, unix))]
+async fn supervisor_fixture() -> (tempfile::TempDir, Supervisor, tokio::net::TcpListener) {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = StateHome::open(tmp.path().canonicalize().unwrap().join("state")).unwrap();
+    let core = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+        .await
+        .unwrap();
+    let alias = "test-profile".parse().unwrap();
+    let secret = || crate::state::Secret::new("fixture-only".into());
+    home.create_trial_profile(
+        &alias,
+        &format!("http://{}", core.local_addr().unwrap()),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        secret(),
+    )
+    .unwrap();
+    home.profile(&alias)
+        .unwrap()
+        .credentials()
+        .unwrap()
+        .put(crate::state::CredentialIdentity::Machine, secret())
+        .unwrap();
+    let mut owner = Supervisor {
+        home,
+        generation: Uuid::new_v4(),
+        profiles: BTreeMap::new(),
+        blocked: BTreeMap::new(),
+        inventory: InventoryState::Unprobed,
+        stopping: false,
+        service_managed: false,
+    };
+    owner.reload().await.unwrap();
+    assert_eq!(owner.profiles.len(), 1);
+    (tmp, owner, core)
+}
+
+#[cfg(all(test, unix))]
+#[tokio::test]
+async fn slow_inventory_probe_leaves_the_fetched_input_ipc_path_responsive() {
+    let (_tmp, owner, _core) = supervisor_fixture().await;
+    let home = owner.home.clone();
+    let owner = Arc::new(Mutex::new(owner));
+    let (entered, in_probe) = tokio::sync::oneshot::channel();
+    let (release, blocked) = tokio::sync::oneshot::channel();
+    let probe = tokio::spawn({
+        let owner = owner.clone();
+        async move {
+            refresh_inventory_with(&owner, |_| async {
+                entered.send(()).unwrap();
+                blocked.await.unwrap();
+                Inventory::default()
+            })
+            .await;
+        }
+    });
+    in_probe.await.unwrap();
+    let mut endpoint = ipc::Endpoint::bind(&home).unwrap();
+    let serving = tokio::spawn(async move {
+        let (shutdown, _) = watch::channel(false);
+        let (refresh, _) = watch::channel(());
+        let stream = endpoint.accept().await.unwrap();
+        serve(stream, owner, shutdown, refresh).await;
+    });
+    let fetched = Request::DeliveryInputFetched(ipc::DeliveryInputFetched {
+        alias: "test-profile".parse().unwrap(),
+        installation_id: Uuid::nil(),
+        workspace_id: Uuid::nil(),
+        agent_id: Uuid::nil(),
+        delivery_id: Uuid::nil(),
+        attempt_generation: 1,
+        claim_generation: Uuid::nil(),
+        carrier_epoch: 1,
+    });
+    // The invalid tuple deliberately returns an immediate typed rejection. A
+    // probe holding the Supervisor lock would stall the same IPC round trip.
+    assert!(matches!(
+        time::timeout(Duration::from_secs(2), ipc::call(&home, &fetched))
+            .await
+            .unwrap()
+            .unwrap(),
+        Some(Response::ProfileChanged)
+    ));
+    release.send(()).unwrap();
+    serving.await.unwrap();
+    probe.await.unwrap();
+}
+
+#[cfg(all(test, unix))]
+#[tokio::test]
+async fn stopping_daemon_observes_fetched_input_for_a_live_pty_fence() {
+    use crate::state::{Attempt, AttemptKey, Evidence, RoutePin};
+
+    let (_tmp, mut owner, _core) = supervisor_fixture().await;
+    let home = owner.home.clone();
+    let alias: ProfileAlias = "test-profile".parse().unwrap();
+    let profile = owner.profiles.get_mut(alias.as_str()).unwrap();
+    let key = AttemptKey {
+        workspace_id: Uuid::new_v4(),
+        delivery_id: Uuid::new_v4(),
+        attempt_generation: 1,
+    };
+    let (_epoch, epoch) = watch::channel(Some(2));
+    let (_epochs, epochs) = watch::channel([(key.workspace_id, epoch)].into());
+    profile.set_test_epochs(epochs);
+    let state = profile.state.clone();
+    let fetched = ipc::DeliveryInputFetched {
+        alias,
+        installation_id: profile.installation_id,
+        workspace_id: key.workspace_id,
+        agent_id: Uuid::new_v4(),
+        delivery_id: key.delivery_id,
+        attempt_generation: key.attempt_generation,
+        claim_generation: Uuid::new_v4(),
+        carrier_epoch: 2,
+    };
+    state
+        .update_ledger(|ledger| {
+            ledger.record_receipt(
+                key,
+                Attempt::receipt(
+                    fetched.agent_id,
+                    RoutePin::Greenfield,
+                    "2030-01-01T00:00:00Z".to_owned(),
+                ),
+            )?;
+            ledger.set_evidence(key, Evidence::Claimed)
+        })
+        .unwrap();
+    let (_notice, verified) =
+        runtime::FetchNotice::register_fence(Uuid::new_v4(), &fetched).unwrap();
+    let endpoint = ipc::Endpoint::bind(&home).unwrap();
+    let server = tokio::spawn(run_ipc(endpoint, Arc::new(Mutex::new(owner))));
+    let stopping = tokio::spawn({
+        let home = home.clone();
+        async move { ipc::call(&home, &Request::Stop {}).await.unwrap() }
+    });
+    time::timeout(Duration::from_secs(2), async {
+        loop {
+            let status = ipc::call(&home, &Request::Status {}).await.unwrap();
+            if matches!(status, Some(Response::Status{ daemon }) if daemon.profiles[0].condition == ProfileCondition::Draining) {
+                break;
+            }
+            time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(matches!(ipc::call(&home, &Request::Reload { cancel_removal: None }).await.unwrap(), Some(Response::Stopping)));
+        let mut wrong_epoch = fetched.clone();
+        wrong_epoch.carrier_epoch -= 1;
+        assert!(matches!(ipc::call(&home, &Request::DeliveryInputFetched(wrong_epoch)).await.unwrap(), Some(Response::ProfileChanged)));
+        assert!(matches!(ipc::call(&home, &Request::DeliveryInputFetched(fetched)).await.unwrap(), Some(Response::FetchObserved)));
+        verified.await.unwrap();
+    }).await.unwrap();
+    assert!(!stopping.is_finished());
+    state.update_ledger(|ledger| ledger.settle(key)).unwrap();
+    assert!(matches!(
+        stopping.await.unwrap(),
+        Some(Response::Stopped {
+            disposition: StopDisposition::Drained
+        })
+    ));
+    server.await.unwrap().unwrap();
 }

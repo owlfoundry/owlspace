@@ -1,7 +1,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::PathBuf,
-    sync::{Arc, Mutex, atomic::AtomicBool},
+    sync::{Arc, Mutex},
     time::Duration,
 };
 
@@ -25,7 +25,7 @@ use super::{
     carrier::{Carrier, unauthorized},
     orchestrator, projects,
     report::{self, Report, Settings},
-    runtime::qualification::Inventory,
+    runtime::qualification::{Inventory, InventoryState},
 };
 
 const MAX_BACKOFF: Duration = Duration::from_secs(60);
@@ -72,7 +72,7 @@ impl Prepared {
         home: &StateHome,
         alias: &ProfileAlias,
         roots: &[PathBuf],
-        inventory: Inventory,
+        inventory: InventoryState,
     ) -> StateResult<Self> {
         let state = home.profile(alias)?;
         let identity = state.profile()?;
@@ -133,7 +133,7 @@ pub(super) type Epochs = BTreeMap<Uuid, watch::Receiver<Option<i64>>>;
 pub(super) struct Running {
     pub installation_id: Uuid,
     pub state: ProfileState,
-    pub draining: Arc<AtomicBool>,
+    pub draining: Arc<Mutex<bool>>,
     task: Task,
     identity: Profile,
     credential: [u8; 32],
@@ -145,9 +145,20 @@ pub(super) struct Running {
 }
 
 impl Running {
+    pub(super) fn set_draining(&self, value: bool) {
+        *self
+            .draining
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = value;
+    }
+
+    #[cfg(all(test, unix))]
+    pub(super) fn set_test_epochs(&mut self, epochs: watch::Receiver<Epochs>) {
+        self.epochs = epochs;
+    }
+
     pub(super) fn accepts_fetch(&self, fetch: &super::ipc::DeliveryInputFetched) -> bool {
         fetch.installation_id == self.installation_id
-            && !self.draining.load(std::sync::atomic::Ordering::Acquire)
             && self
                 .epochs
                 .borrow()
@@ -164,7 +175,7 @@ impl Running {
         let (applied, applied_rx) = watch::channel(Applied::default());
         let (revoked, revoke) = watch::channel(false);
         let (reports, report_rx) = watch::channel(None);
-        let draining = Arc::new(AtomicBool::new(false));
+        let draining = Arc::new(Mutex::new(false));
         let (offers, incoming) = mpsc::channel(32);
         let carrier = Carrier {
             machine: prepared.machine.clone(),
@@ -247,7 +258,7 @@ impl Running {
                 epoch: *epoch.borrow(),
             })
             .collect();
-        if self.draining.load(std::sync::atomic::Ordering::Acquire) {
+        if self.draining.lock().map_or(true, |draining| *draining) {
             status.condition = ProfileCondition::Draining;
         }
         status
@@ -260,10 +271,10 @@ impl Running {
 
     pub(super) fn refresh_inventory(&self, inventory: &Inventory) {
         self.settings.send_if_modified(|settings| {
-            if settings.inventory == *inventory {
+            if settings.inventory.observed() == Some(inventory) {
                 return false;
             }
-            settings.inventory = inventory.clone();
+            settings.inventory = InventoryState::Probed(inventory.clone());
             true
         });
     }

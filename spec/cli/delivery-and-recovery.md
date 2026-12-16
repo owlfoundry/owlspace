@@ -118,7 +118,7 @@ Serialize admission by stable delivery ID. Acknowledge only after the receipt fo
 
 Core closes attempts using `attempt_generation` and `claim_by`. After a restart, a late offer can leave a local receipt for a closed attempt; settle it when Core refuses the claim. Once Core confirms the old attempt closed without execution authority, a newer attempt can take the same delivery's slot. Do not acknowledge a newer attempt with the old receipt.
 
-Active-work attention can use a bounded control path without taking another execution slot. Persist a separate attention receipt and verify the Card, Agent, frozen route, session, and active work fence after claim and before control. A replacement inherits the work slot only after verifying stop and both required fences. If the match changes, use independent-attention capacity under the current lease or settle without launching.
+Active-work attention can use a bounded control path without taking another execution slot. Persist a separate attention receipt and verify the Card, Agent, frozen route, session, and active work fence after claim and before control. A replacement inherits the work slot only after verifying stop and the work fence. Include the delta only under its current attention fence. If the match changes, use independent-attention capacity under the current lease or settle without launching.
 
 For [Channel and DM turns](../07-daemon-and-agent-integrations.md#channel-and-dm-turns), the receipt ledger matches input to its Channel and thread epoch. Serialize admission for the Channel and Agent separately from the per-delivery receipt fence.
 
@@ -157,5 +157,7 @@ Store unsent reports in a durable, secret-free `terminal_report_queue` associate
 ## Stop and fresh rebuild
 
 Target the exact invocation in the owned runtime. Request a bounded graceful stop and escalate only within the verified owned POSIX process group or Windows Job Object if necessary. Verify non-start or native write quiescence, including owned children and background tools. Never kill by executable name or bare PID. An RPC ACK, lost relay, or leader exit with unknown children yields `stop_unknown` when related execution can continue. Keep uncertain-stop evidence on the invocation. Block replay or replacement of that invocation, not other eligible runs in the same project. Core fencing cannot undo external effects.
+
+On POSIX, the daemon keeps the original group leader unreaped through signal escalation, checks that the owned group is gone, and drains both the transport and a separate inherited writer descriptor. A background child that leaves the group but retains that descriptor blocks quiescence even after redirecting its standard streams. POSIX group ownership does not contain writers that explicitly discard the descriptor or forward work to another service; an adapter needs separate evidence for such writers.
 
 An unusable or poisoned session rebuilds under the [thread binding rules](../07-daemon-and-agent-integrations.md#native-thread-bindings) from bounded authorized scope input. Verify the old invocation cannot still write, revalidate the directory and current Core authority, and use a fresh native thread. A generic resume command does not establish those prerequisites.

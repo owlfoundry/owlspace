@@ -765,9 +765,8 @@ fn profile_removal_only_completes_under_the_current_drain_operation() {
     assert_eq!(state.drain_owner(INSTALLATION).unwrap(), None);
 }
 
-#[cfg(unix)]
 #[tokio::test]
-async fn graceful_daemon_stop_defers_for_recovery_and_force_keeps_the_receipt() {
+async fn graceful_daemon_stop_preserves_a_receipt_without_a_claim() {
     use crate::daemon::{
         StopDisposition,
         ipc::{self, Request, Response},
@@ -795,16 +794,8 @@ async fn graceful_daemon_stop_defers_for_recovery_and_force_keeps_the_receipt() 
     let (running, _) = ipc::start_test_daemon(&home, false).await;
     assert!(matches!(
         ipc::call(&home, &Request::Stop {}).await.unwrap(),
-        Some(Response::RecoveryPending)
-    ));
-    assert!(matches!(
-        ipc::call(&home, &Request::Status {}).await.unwrap(),
-        Some(Response::Status { .. })
-    ));
-    assert!(matches!(
-        ipc::call(&home, &Request::StopForce {}).await.unwrap(),
         Some(Response::Stopped {
-            disposition: StopDisposition::StopUnknown
+            disposition: StopDisposition::Drained
         })
     ));
     running.await.unwrap().unwrap();
@@ -882,6 +873,44 @@ async fn upgrade_stop_defers_active_claim_but_preserves_pending_receipts() {
 }
 
 #[tokio::test]
+async fn upgrade_stop_cannot_cross_an_unresolved_claim_request() {
+    use crate::daemon::ipc::{self, Request, Response};
+
+    let (_tmp, home) = home();
+    let profile = write_profile(&home, CredentialBackend::File);
+    let key = AttemptKey {
+        workspace_id: WORKSPACE,
+        delivery_id: Uuid::new_v4(),
+        attempt_generation: 1,
+    };
+    profile
+        .update_ledger(|ledger| {
+            ledger.record_receipt(
+                key,
+                Attempt::receipt(AGENT, RoutePin::Greenfield, "2030-01-01T00:00:00Z".into()),
+            )?;
+            ledger.set_evidence(key, Evidence::ClaimUnknown)
+        })
+        .unwrap();
+    assert!(!home.stopped_daemon_upgrade_idle().unwrap());
+    let (running, status) = ipc::start_test_daemon(&home, true).await;
+    let stop = Request::StopForUpgrade {
+        generation: status.generation,
+        automatic: true,
+    };
+    assert!(matches!(
+        ipc::call(&home, &stop).await.unwrap(),
+        Some(Response::RecoveryPending)
+    ));
+    profile.update_ledger(|ledger| ledger.settle(key)).unwrap();
+    assert!(matches!(
+        ipc::call(&home, &stop).await.unwrap(),
+        Some(Response::Stopped { .. })
+    ));
+    running.await.unwrap().unwrap();
+}
+
+#[tokio::test]
 async fn corrupt_profile_blocks_graceful_drain_and_force_preserves_its_claim() {
     let (_tmp, home) = home();
     let profile = write_profile(&home, CredentialBackend::File);
@@ -925,7 +954,7 @@ async fn corrupt_profile_blocks_graceful_drain_and_force_preserves_its_claim() {
             .attempt(key)
             .is_some_and(|attempt| !attempt.is_settled())
     );
-    let _guard = home.guard_daemon_startup().unwrap();
+    let _guard = home.guard_daemon_startup_in(&home.run_dir()).unwrap();
     assert!(matches!(
         home.stopped_daemon_upgrade_idle(),
         Err(StateError::ProfileLedgerUnreadable)

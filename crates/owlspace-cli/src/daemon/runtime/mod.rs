@@ -27,6 +27,8 @@ mod registry;
 mod rpc;
 mod stdio;
 mod websocket;
+#[cfg(all(test, unix))]
+pub(super) use fetch::FetchNotice;
 pub(super) use fetch::observed_fetch;
 pub(super) use native::RemoteMcp;
 #[cfg(windows)]

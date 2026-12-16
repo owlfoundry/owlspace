@@ -238,6 +238,57 @@ fn system_root() -> super::StateResult<PathBuf> {
 }
 
 #[cfg(windows)]
+pub(super) fn user_profile() -> super::StateResult<PathBuf> {
+    use std::os::windows::ffi::OsStringExt as _;
+
+    let mut child = command(
+        &system_root()?,
+        "[Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes([Environment]::GetFolderPath('UserProfile')))",
+    )
+    .stdin(Stdio::null())
+    .spawn()?;
+    let (reply, received) = mpsc::channel();
+    let mut stdout = child.stdout.take().expect("piped profile path").take(4096);
+    let reader = thread::Builder::new().spawn(move || {
+        let mut response = String::new();
+        let _ = reply.send(stdout.read_to_string(&mut response).map(|_| response));
+    });
+    let response = if reader.is_ok() {
+        received
+            .recv_timeout(HELPER_TIMEOUT)
+            .ok()
+            .and_then(Result::ok)
+    } else {
+        None
+    };
+    let Some(response) = response else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(super::StateError::HomeUnavailable);
+    };
+    // stdout closes on exit of the fixed, non-interactive command.
+    if !child.wait()?.success() {
+        return Err(super::StateError::HomeUnavailable);
+    }
+    let bytes = STANDARD
+        .decode(response.trim())
+        .map_err(|_| super::StateError::HomeUnavailable)?;
+    if bytes.is_empty() || bytes.len() % 2 != 0 {
+        return Err(super::StateError::HomeUnavailable);
+    }
+    let path = PathBuf::from(std::ffi::OsString::from_wide(
+        &bytes
+            .chunks_exact(2)
+            .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+            .collect::<Vec<_>>(),
+    ));
+    if !path.is_absolute() {
+        return Err(super::StateError::HomeUnavailable);
+    }
+    Ok(path)
+}
+
+#[cfg(windows)]
 fn apply_with(
     helper: &mut Option<Helper>,
     path: &Path,
