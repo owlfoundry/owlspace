@@ -1,0 +1,9 @@
+core_url = "http://core:8081"
+gateway_internal_bind = "0.0.0.0:8082"
+# Both roles must use the same secret. The bundled Compose manifest can pass
+# OWLSPACE_INTERNAL_SHARED_SECRET or its _FILE alternative from .env.
+# internal_shared_secret_file = "/run/secrets/owlspace_internal_shared_secret"
+
+[server]
+mode = "gateway"
+bind = "0.0.0.0:8080"

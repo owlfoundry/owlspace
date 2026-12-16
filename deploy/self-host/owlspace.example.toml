@@ -1,40 +1,41 @@
-# Set these to URLs for your deployment. Managed PostgreSQL typically uses a
-# transaction pooler for runtime traffic and a direct URL for migrations.
-# For the bundled Compose PostgreSQL, the host is postgres. Percent-encode
-# reserved characters in URL usernames and passwords.
-database_url = "postgresql://owlspace:change-me@postgres:5432/owlspace"
-migration_database_url = "postgresql://owlspace:change-me@postgres:5432/owlspace"
+# Canonical external origin (scheme, hostname, and optional port; no path).
+# Keep this aligned with OWLSPACE_PUBLIC_ORIGIN if overriding through .env.
+public_origin = "http://127.0.0.1:8080"
+pwa_base_path = "/"
 
-# Use file sources instead of inline values. Paths are relative to the process
-# working directory unless absolute. Comment out the corresponding inline URLs.
+# For bundled PostgreSQL, .env supplies both URLs from POSTGRES_*.
+# With a pooler, configure pooled runtime and direct migration URLs separately.
+# The split Compose migration service reads OWLSPACE_MIGRATION_DATABASE_URL or
+# OWLSPACE_MIGRATION_DATABASE_URL_FILE from its environment, not this TOML.
+# database_url = "postgresql://owlspace:URL_ENCODED_PASSWORD@postgres:5432/owlspace"
+# migration_database_url = "postgresql://owlspace:URL_ENCODED_PASSWORD@postgres:5432/owlspace"
 # database_url_file = "/run/secrets/owlspace_database_url"
 # migration_database_url_file = "/run/secrets/owlspace_migration_database_url"
 
-# Use the same private secret on Gateway and Core when split, or when Core uses
-# the external scheduler. Keep Core and Gateway control routes off public ingress.
+# Native split Core can set gateway_url here. For split Compose, override the
+# manifest's environment default via OWLSPACE_GATEWAY_URL in .env instead.
+# gateway_url = "http://gateway:8082"
 # internal_shared_secret_file = "/run/secrets/owlspace_internal_shared_secret"
+# Gateway-only: core_url = "http://core:8081"
+# Gateway-only: gateway_internal_bind = "0.0.0.0:8082"
 
-# Trusted origins for split mode (also OWLSPACE_CORE_URL / OWLSPACE_GATEWAY_URL).
-# core_url = "http://core:8081"          # Gateway only
-# gateway_url = "http://gateway:8082"  # Core only
-# gateway_internal_bind = "0.0.0.0:8082"  # Gateway control listener
-
-# Optional outbound notifications use the Core process environment:
-# OWLSPACE_WEB_PUSH_VAPID_PUBLIC_KEY, OWLSPACE_WEB_PUSH_VAPID_SUBJECT, and
-# OWLSPACE_WEB_PUSH_VAPID_PRIVATE_KEY or OWLSPACE_WEB_PUSH_VAPID_PRIVATE_KEY_FILE.
-# Set OWLSPACE_WEBHOOK_ENCRYPTION_KEY or OWLSPACE_WEBHOOK_ENCRYPTION_KEY_FILE
-# to enable outbound webhook provisioning. Use persistent, independent keys.
-# See the self-host README for encoding requirements and rollout order.
+# Files, bootstrap credentials, OwlAuth, VAPID, and outbound/Connector crypto
+# use OWLSPACE_* environment variables, not TOML sections (see .env.example).
+# The single-node Compose quickstart stores files in /var/lib/owlspace/files.
+# For split or replicated Core, use shared S3 and expire the stage- prefix
+# after 1 day. See the lifecycle rules in README.md.
 
 [server]
 mode = "all"
 scheduler = "internal"
-# maintenance_interval = "6h"  # Use "off" to disable in-process maintenance.
-# scheduler_max_wait = "30s"  # Optional for multi-replica internal scheduling.
+# db_max_connections = 5         # Per Core, supported range 1..=32.
+# maintenance_interval = "6h"   # Use "off" to disable in-process maintenance.
+# scheduler_max_wait = "60s"     # Cross-replica cap; use "off" to disable.
 # max_active_event_triggers = 100  # Per Workspace; omit for unlimited.
+# audit_retention_days = 365     # Omit to retain indefinitely; valid 1..=36500.
 bind = "0.0.0.0:8080"
-# Convenience for single-node installs. In production, apply migrations with a
-# separate job, then configure the serving process to verify over the runtime URL.
+# Single-node quickstart only. Apply once with --migrate-only for production,
+# then use "verify" on all serving replicas (the split manifest enforces it).
 migration_mode = "apply"
 auth_local_password_enabled = true
 auth_owlauth_enabled = false
