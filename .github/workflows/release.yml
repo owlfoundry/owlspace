@@ -50,13 +50,15 @@ jobs:
           print(f"release_branch={data['release_branch']}")
           PY
 
+      - name: Fetch main for ancestry and migration verification
+        run: git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+
       - name: Verify commit ancestry and tag immutability
         env:
           TAG: ${{ steps.meta.outputs.tag }}
           REF_TYPE: ${{ steps.meta.outputs.ref_type }}
         run: |
           if [[ "$REF_TYPE" == "branch" ]]; then
-            git fetch origin main --depth=0 >/dev/null 2>&1 || true
             if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
               echo "error: release branch commit $GITHUB_SHA is not an ancestor of origin/main" >&2
               exit 1
@@ -69,8 +71,10 @@ jobs:
             fi
           fi
 
-      - name: Verify development version sentinels
-        run: python3 scripts/release/prepare_release.py --check-dev
+      - name: Verify development versions and published migrations
+        run: |
+          python3 scripts/release/prepare_release.py --check-dev
+          python3 scripts/check_migrations.py --base-ref origin/main
 
       - name: Generate release notes from Git history and PR labels
         env:
@@ -92,8 +96,8 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  build-binaries:
-    name: Build binaries (${{ matrix.target }})
+  build-cli:
+    name: Build CLI (${{ matrix.target }})
     needs: prepare
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
@@ -102,29 +106,17 @@ jobs:
       matrix:
         include:
           - runner: ubuntu-24.04
-            target: x86_64-unknown-linux-gnu
-            cache_key: linux-amd64
-            linux_arch: amd64
-            archive_ext: tar.gz
-            export_openapi: "true"
+            target: x86_64-unknown-linux-musl
           - runner: ubuntu-24.04-arm
-            target: aarch64-unknown-linux-gnu
-            cache_key: linux-arm64
-            linux_arch: arm64
-            archive_ext: tar.gz
-            export_openapi: "false"
+            target: aarch64-unknown-linux-musl
+          - runner: macos-15-intel
+            target: x86_64-apple-darwin
           - runner: macos-15
             target: aarch64-apple-darwin
-            cache_key: macos-arm64
-            linux_arch: ""
-            archive_ext: tar.gz
-            export_openapi: "false"
           - runner: windows-2025
             target: x86_64-pc-windows-msvc
-            cache_key: windows-x64
-            linux_arch: ""
-            archive_ext: zip
-            export_openapi: "false"
+          - runner: windows-11-arm
+            target: aarch64-pc-windows-msvc
     defaults:
       run:
         shell: bash
@@ -135,12 +127,88 @@ jobs:
           persist-credentials: false
 
       - name: Install Rust toolchain
-        run: rustup show active-toolchain
+        run: rustup target add "${{ matrix.target }}"
 
       - name: Cache Cargo release artifacts
         uses: Swatinem/rust-cache@v2
         with:
-          shared-key: owlspace-release-${{ matrix.cache_key }}
+          shared-key: owlspace-release-${{ matrix.target }}
+          cache-on-failure: true
+          save-if: "true"
+
+      - name: Apply release version to manifests and Cargo.lock
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: python3 scripts/release/prepare_release.py --apply "$VERSION"
+
+      - name: Install native musl compiler
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install --yes musl-tools
+
+      - name: Build and package the standalone CLI
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          if [[ "$RUNNER_OS" == "Linux" ]]; then
+            target_env="$(printf '%s' "$TARGET" | tr '[:lower:]-' '[:upper:]_')"
+            export "CC_${TARGET//-/_}=musl-gcc" "CARGO_TARGET_${target_env}_LINKER=musl-gcc"
+          fi
+          cargo build --release --locked --package owlspace-cli --bin owlspace --target "$TARGET"
+          cli="target/${TARGET}/release/owlspace"
+          if [[ "$RUNNER_OS" == "Windows" ]]; then cli="${cli}.exe"; fi
+          test "$("$cli" --version | tr -d '\r')" = "owlspace ${VERSION}"
+          if [[ "$RUNNER_OS" == "Linux" ]]; then
+            # Static release ELFs must not request a system dynamic loader.
+            if readelf -lW "$cli" | grep 'INTERP'; then
+              echo 'The standalone CLI is not statically linked.' >&2
+              exit 1
+            fi
+          fi
+          python3 scripts/release/prepare_release.py --package-cli "$VERSION" "$TARGET" "$cli" release-archives
+
+      - name: Verify the native installer against the packaged CLI
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          POWERSHELL_TELEMETRY_OPTOUT: "1"
+        run: python3 scripts/release/test_release_tooling.py --installer-smoke "$VERSION" release-archives/*
+
+      - name: Upload CLI release archive
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-archives-${{ matrix.target }}
+          path: release-archives/*
+          if-no-files-found: error
+          retention-days: 7
+
+  build-server:
+    name: Build server (${{ matrix.target }})
+    needs: prepare
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+            linux_arch: amd64
+          - runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            linux_arch: arm64
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install Rust toolchain
+        run: rustup target add "${{ matrix.target }}"
+
+      - name: Cache Cargo release artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: owlspace-release-${{ matrix.target }}
           cache-on-failure: true
           save-if: "true"
 
@@ -160,56 +228,32 @@ jobs:
           corepack pnpm install --frozen-lockfile
           corepack pnpm run build
 
-      - name: Build release CLI and server binaries
-        run: cargo build --release --locked --package owlspace-cli --package owlspace-server
-
-      - name: Smoke-test binary --version outputs
-        env:
-          VERSION: ${{ needs.prepare.outputs.version }}
-        run: |
-          ext=""
-          if [[ "$RUNNER_OS" == "Windows" ]]; then ext=".exe"; fi
-          test "$("target/release/owlspace${ext}" --version)" = "owlspace ${VERSION}"
-          test "$("target/release/owlspace-server${ext}" --version)" = "owlspace-server ${VERSION}"
-
-      - name: Package release archives
+      - name: Build, smoke-test and package the Linux server
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
           TARGET: ${{ matrix.target }}
-          ARCHIVE_EXT: ${{ matrix.archive_ext }}
         run: |
-          mkdir -p release-archives
-          ext=""
-          if [[ "$RUNNER_OS" == "Windows" ]]; then ext=".exe"; fi
-
-          cli_dir="owlspace-${VERSION}-${TARGET}"
-          mkdir -p "$cli_dir"
-          cp "target/release/owlspace${ext}" "$cli_dir/"
-          cp LICENSE-BSD-3-Clause "$cli_dir/LICENSE"
-
-          srv_dir="owlspace-server-${VERSION}-${TARGET}"
-          mkdir -p "$srv_dir"
-          cp "target/release/owlspace-server${ext}" "$srv_dir/"
-          cp LICENSE "$srv_dir/LICENSE"
-
-          if [[ "$ARCHIVE_EXT" == "tar.gz" ]]; then
-            tar -czf "release-archives/${cli_dir}.tar.gz" "$cli_dir"
-            tar -czf "release-archives/${srv_dir}.tar.gz" "$srv_dir"
-          else
-            powershell -NoProfile -Command "Compress-Archive -Path '${cli_dir}' -DestinationPath 'release-archives/${cli_dir}.zip'"
-            powershell -NoProfile -Command "Compress-Archive -Path '${srv_dir}' -DestinationPath 'release-archives/${srv_dir}.zip'"
-          fi
+          cargo build --release --locked --package owlspace-server --bin owlspace-server --target "$TARGET"
+          server="target/${TARGET}/release/owlspace-server"
+          test "$("$server" --version)" = "owlspace-server ${VERSION}"
+          dir="owlspace-server-${VERSION}-${TARGET}"
+          mkdir -p "$dir" release-archives
+          cp "$server" "$dir/"
+          cp LICENSE "$dir/LICENSE"
+          tar -czf "release-archives/${dir}.tar.gz" "$dir"
 
       - name: Export exact-version OpenAPI contracts
-        if: matrix.export_openapi == 'true'
+        if: matrix.linux_arch == 'amd64'
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
+          TARGET: ${{ matrix.target }}
         run: |
-          cargo run --release --locked --package owlspace-types --bin export-openapi -- browser "release-archives/owlspace-openapi-browser-${VERSION}.json"
-          cargo run --release --locked --package owlspace-types --bin export-openapi -- machine "release-archives/owlspace-openapi-machine-${VERSION}.json"
-          cargo run --release --locked --package owlspace-types --bin export-openapi -- internal "release-archives/owlspace-openapi-internal-${VERSION}.json"
+          cargo build --release --locked --package owlspace-types --bin export-openapi --target "$TARGET"
+          for plane in browser machine internal webhook; do
+            "target/${TARGET}/release/export-openapi" "$plane" "release-archives/owlspace-openapi-${plane}-${VERSION}.json"
+          done
 
-      - name: Upload release archives
+      - name: Upload server release assets
         uses: actions/upload-artifact@v7
         with:
           name: release-archives-${{ matrix.target }}
@@ -218,17 +262,62 @@ jobs:
           retention-days: 7
 
       - name: Upload prebuilt Linux server binary for multi-arch Docker image
-        if: matrix.linux_arch != ''
         uses: actions/upload-artifact@v7
         with:
           name: owlspace-server-linux-${{ matrix.linux_arch }}
-          path: target/release/owlspace-server
+          path: target/${{ matrix.target }}/release/owlspace-server
           if-no-files-found: error
           retention-days: 1
 
+  assemble-release:
+    name: Assemble and attest release assets
+    needs: [prepare, build-cli, build-server]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Download all release archives and API contracts
+        uses: actions/download-artifact@v8
+        with:
+          pattern: release-archives-*
+          merge-multiple: true
+          path: release-assets
+
+      - name: Prepare the final release asset set
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          python3 scripts/release/prepare_release.py --render-compose "$VERSION" release-assets
+          cp deploy/self-host/.env.example release-assets/owlspace.env.example
+          cp deploy/self-host/owlspace.example.toml deploy/self-host/owlspace-gateway.example.toml release-assets/
+          cp scripts/release/install.sh scripts/release/install.ps1 release-assets/
+          python3 scripts/release/prepare_release.py --generate-manifest "$VERSION" release-assets
+          python3 scripts/release/prepare_release.py --generate-checksums release-assets
+
+      - name: Attest the final release assets
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: release-assets/*
+
+      - name: Upload attested release assets
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-assets
+          path: release-assets/*
+          if-no-files-found: error
+          retention-days: 7
+
   publish-crates:
     name: Publish crates to crates.io
-    needs: [prepare, build-binaries]
+    needs: [prepare, assemble-release]
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     environment: release
@@ -247,7 +336,7 @@ jobs:
       - name: Restore Cargo release cache
         uses: Swatinem/rust-cache@v2
         with:
-          shared-key: owlspace-release-linux-amd64
+          shared-key: owlspace-release-x86_64-unknown-linux-gnu
           save-if: "false"
 
       - name: Apply release version to manifests and Cargo.lock
@@ -282,7 +371,7 @@ jobs:
 
   publish-image:
     name: Publish multi-arch server image
-    needs: [prepare, build-binaries]
+    needs: [prepare, assemble-release]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
@@ -373,7 +462,7 @@ jobs:
 
   create-release:
     name: Create GitHub Release
-    needs: [prepare, build-binaries, publish-crates, publish-image]
+    needs: [prepare, assemble-release, publish-crates, publish-image]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -390,26 +479,15 @@ jobs:
           name: release-notes
           path: .
 
-      - name: Download all release archives
+      - name: Download attested release assets
         uses: actions/download-artifact@v8
         with:
-          pattern: release-archives-*
-          merge-multiple: true
+          name: release-assets
           path: release-assets
 
-      - name: Render release-pinned self-host Compose files
-        env:
-          VERSION: ${{ needs.prepare.outputs.version }}
-        run: |
-          python3 scripts/release/prepare_release.py --render-compose "$VERSION" release-assets
-          cp deploy/self-host/owlspace.example.toml release-assets/
-
-      - name: Compute SHA256SUMS
-        run: |
-          (
-            cd release-assets
-            LC_ALL=C sha256sum ./* | sed 's| \./| |' > SHA256SUMS
-          )
+      - name: Check downloaded release assets
+        working-directory: release-assets
+        run: sha256sum --check --strict SHA256SUMS
 
       - name: Create or verify GitHub Release
         env:

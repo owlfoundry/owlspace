@@ -70,6 +70,8 @@ pub(super) struct Upgrade {
     post_sync: bool,
     #[arg(long, hide = true, requires = "state_root", conflicts_with_all = ["helper", "check", "source", "base_url", "force"])]
     automatic: Option<Uuid>,
+    #[arg(long, hide = true, value_enum, conflicts_with_all = ["check", "source", "base_url", "force", "helper", "self_check", "post_check", "post_sync", "automatic", "state_root"])]
+    record_installed_source: Option<InstalledSourceArg>,
     #[arg(long, hide = true)]
     state_root: Option<PathBuf>,
 }
@@ -77,6 +79,12 @@ pub(super) struct Upgrade {
 #[derive(Clone, Copy, ValueEnum)]
 enum SourceArg {
     Auto,
+    Cdn,
+    Github,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum InstalledSourceArg {
     Cdn,
     Github,
 }
@@ -153,7 +161,8 @@ impl Upgrade {
             || self.self_check
             || self.post_check
             || self.post_sync
-            || self.automatic.is_some())
+            || self.automatic.is_some()
+            || self.record_installed_source.is_some())
     }
 }
 
@@ -184,6 +193,9 @@ pub(super) async fn run_helper(command_line: Vec<OsString>, json_output: bool) -
 }
 
 pub(super) async fn run(args: Upgrade, context: &Context<'_>) -> Result {
+    if let Some(source) = args.record_installed_source {
+        return record_installed_source(&StateHome::discover()?, source);
+    }
     if args.post_sync {
         let home = args
             .state_root
@@ -230,6 +242,20 @@ pub(super) async fn run(args: Upgrade, context: &Context<'_>) -> Result {
         },
     )
     .await
+}
+
+fn record_installed_source(home: &StateHome, source: InstalledSourceArg) -> Result {
+    let source = match source {
+        InstalledSourceArg::Cdn => Source::Cdn,
+        InstalledSourceArg::Github => Source::Github,
+    };
+    let lock = home.lock_upgrade()?;
+    let mut state = home.upgrade()?.unwrap_or_default();
+    if state.installed_source != Some(source) {
+        state.installed_source = Some(source);
+        lock.save(&state)?;
+    }
+    Ok(json!({"state": "source_recorded", "source": source}))
 }
 
 enum Operation<'a, 'b> {

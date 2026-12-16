@@ -4,9 +4,11 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from datetime import datetime, timedelta
 from hashlib import sha256
 import json
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -53,16 +55,19 @@ def test_requires_new_versions_to_follow_the_git_base() -> None:
             return subprocess.check_output(["git", *args], cwd=root, text=True).strip()
 
         git("init", "--quiet")
-        (directory / "20261207113000_core_baseline.sql").touch()
+        published = "20261205113000_core_baseline.sql"
+        (directory / published).touch()
+        (directory / BASELINE).write_text(json.dumps({published: sha256(b"").hexdigest()}))
+        (directory / "20261207113000_merged.sql").touch()
         git("add", "--", str(MIGRATIONS))
         base_tree = git("write-tree")
 
         (directory / "20261208113000_new.sql").touch()
-        assert check_migrations(root, base_tree) == 2
+        assert check_migrations(root, base_tree) == 3
         assert_value_error(lambda: check_migrations(root, "ref-does-not-exist"), "could not read migration history")
 
         (directory / "20261206113000_stale_branch.sql").touch()
-        assert check_migrations(root) == 3
+        assert check_migrations(root) == 4
         assert_value_error(lambda: check_migrations(root, base_tree), "must be newer than base version 20261207113000")
 
 
@@ -75,6 +80,17 @@ def test_rejects_non_file_entries() -> None:
         assert_value_error(lambda: check_migrations(root), "expected a regular migration file")
 
 
+def test_baseline_manifest_is_required_and_nonempty() -> None:
+    with tempfile.TemporaryDirectory() as path:
+        root = Path(path)
+        directory = root / MIGRATIONS
+        directory.mkdir(parents=True)
+        (directory / "20261207113000_core.sql").touch()
+        assert_value_error(lambda: check_migrations(root), "published baseline manifest is required")
+        (directory / BASELINE).write_text("{}")
+        assert_value_error(lambda: check_migrations(root), "published baseline must not be empty")
+
+
 def test_published_baseline_allows_newer_files_and_rejects_changes() -> None:
     with tempfile.TemporaryDirectory() as path:
         root = Path(path)
@@ -83,9 +99,8 @@ def test_published_baseline_allows_newer_files_and_rejects_changes() -> None:
         locked = directory / "20261207113000_core.sql"
         locked.write_bytes(b"SELECT 1;\n")
         manifest = directory / BASELINE
-        manifest.write_text("{}")
-        assert check_migrations(root) == 1
         manifest.write_text(json.dumps({locked.name: sha256(locked.read_bytes()).hexdigest()}))
+        assert check_migrations(root) == 1
         appended = directory / "20261208113000_appended.sql"
         appended.touch()
         assert check_migrations(root) == 2
@@ -126,7 +141,37 @@ def test_published_digests_cannot_be_replaced_or_removed_with_the_sql() -> None:
         manifest.write_text(json.dumps({locked.name: sha256(locked.read_bytes()).hexdigest()}))
         assert_value_error(lambda: check_migrations(root, base_tree), "cannot change or remove the published digest")
         manifest.unlink()
-        assert_value_error(lambda: check_migrations(root, base_tree), "cannot change or remove the published digest")
+        assert_value_error(lambda: check_migrations(root, base_tree), "published baseline manifest is required")
+
+
+def test_v010_baseline_locks_all_seven_release_migrations() -> None:
+    with tempfile.TemporaryDirectory() as path:
+        root = Path(path)
+        directory = root / MIGRATIONS
+        source = Path(__file__).resolve().parents[1] / MIGRATIONS
+        shutil.copytree(source, directory)
+        manifest = json.loads((directory / BASELINE).read_text(encoding="utf-8"))
+        frozen = [f"202612150000{version:02d}" for version in range(1, 8)]
+        locked = sorted(name for name in manifest if name.split("_", 1)[0] in frozen)
+        assert [name.split("_", 1)[0] for name in locked] == frozen
+        count = check_migrations(root)
+
+        for name in locked:
+            migration = directory / name
+            original = migration.read_bytes()
+            migration.write_bytes(original + b"\n-- Unexpected change\n")
+            assert_value_error(lambda: check_migrations(root), f"published migration {name!r} changed")
+            migration.write_bytes(original)
+
+        inserted = directory / "20261215000000_inserted.sql"
+        inserted.touch()
+        assert_value_error(lambda: check_migrations(root), "must be newer than base version")
+        inserted.unlink()
+
+        last = max(file.name.split("_", 1)[0] for file in directory.glob("*.sql"))
+        next_version = datetime.strptime(last, "%Y%m%d%H%M%S") + timedelta(seconds=1)
+        (directory / f"{next_version:%Y%m%d%H%M%S}_appended.sql").touch()
+        assert check_migrations(root) == count + 1
 
 
 def main() -> int:
@@ -136,8 +181,10 @@ def main() -> int:
         test_rejects_duplicate_versions,
         test_requires_new_versions_to_follow_the_git_base,
         test_rejects_non_file_entries,
+        test_baseline_manifest_is_required_and_nonempty,
         test_published_baseline_allows_newer_files_and_rejects_changes,
         test_published_digests_cannot_be_replaced_or_removed_with_the_sql,
+        test_v010_baseline_locks_all_seven_release_migrations,
     )
     for test in tests:
         test()
