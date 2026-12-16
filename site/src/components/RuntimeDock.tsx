@@ -1,22 +1,23 @@
 import type { DemoCardKey, SiteCopy } from "../i18n/schema";
 import {
+  demoCards,
   scenarioAgent,
   scenarioRuntime,
   type Scenario,
 } from "./workspace-demo";
 
 const agents = {
-  scribe: {
-    name: "Scribe",
+  builder: {
+    name: "Builder",
     runtime: "Claude Code",
     icon: "claude-color",
-    machine: "studio-laptop",
+    machine: demoCards.onboarding.machine,
   },
   scout: {
     name: "Scout",
     runtime: "Codex",
     icon: "codex-color",
-    machine: "research-box",
+    machine: demoCards.feedback.machine,
   },
 } as const;
 
@@ -24,11 +25,11 @@ const agents = {
 // either writing direction without fixing their order within a sentence.
 const identifiers = /({[a-z]+})/g;
 const tokens = {
-  "{campaign}": "#21",
-  "{outreach}": "#19",
-  "{research}": "#15",
-  "{report}": "#24",
-  "{notes}": "interview-notes.md v2",
+  "{onboarding}": demoCards.onboarding.id,
+  "{polish}": demoCards.polish.id,
+  "{feedback}": demoCards.feedback.id,
+  "{release}": demoCards.release.id,
+  "{notes}": demoCards.feedback.file,
 } as const;
 
 export function RuntimeDock({
@@ -51,7 +52,7 @@ export function RuntimeDock({
       role="group"
       aria-label={demo.runtimeDock.label}
     >
-      {(["scribe", "scout"] as const).map((agent) => {
+      {(["builder", "scout"] as const).map((agent) => {
         const { name, runtime: engine, icon, machine } = agents[agent];
         const { activity, status, card } = runtime[agent];
         return (

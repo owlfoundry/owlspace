@@ -1,5 +1,6 @@
-import type { SiteCopy } from "../i18n/schema";
+import type { DemoCardKey, SiteCopy } from "../i18n/schema";
 import { Avatar } from "./ui/Primitives";
+import { demoCards, subcardProgress } from "./workspace-demo";
 
 export function DemoPerson({
   demo,
@@ -9,7 +10,13 @@ export function DemoPerson({
   person: keyof SiteCopy["demo"]["people"];
 }) {
   const name = demo.people[person];
-  return <Avatar name={name} mark={name.slice(0, 1)} />;
+  return (
+    <Avatar
+      name={name}
+      mark={name.slice(0, 1)}
+      tone={{ maya: 4, nora: 1, leo: 2 }[person]}
+    />
+  );
 }
 
 const iconPaths = {
@@ -42,5 +49,49 @@ export function DemoIcon({ name }: { name: keyof typeof iconPaths }) {
     >
       <path d={iconPaths[name]} />
     </svg>
+  );
+}
+
+const priorityPaths = {
+  low: "M3 12v-3",
+  medium: "M3 12v-3m5 3V6",
+  high: "M3 12v-3m5 3V6m5 6V3",
+  urgent: "M8 3v6m0 3h.1",
+} as const;
+
+// Same glyph and semantic states as the app's CardPresentation.
+export function DemoCardMeta({
+  demo,
+  card,
+}: {
+  demo: SiteCopy["demo"];
+  card: DemoCardKey;
+}) {
+  const { priority, swatch } = demoCards[card];
+  return (
+    <>
+      <svg
+        viewBox="0 0 16 16"
+        className="ui-icon priority-icon"
+        data-priority={priority}
+        role="img"
+        aria-label={demo.priority[priority]}
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.6"
+        strokeLinecap="round"
+      >
+        <path d={priorityPaths[priority]} />
+      </svg>
+      <span className="swatch-pill" data-swatch={swatch}>
+        <span className="swatch-dot" aria-hidden="true" />
+        {demo.labels[card]}
+      </span>
+      {card === "onboarding" && (
+        <bdi dir="ltr" className="ui-id" aria-label={demo.subcards}>
+          {subcardProgress}
+        </bdi>
+      )}
+    </>
   );
 }

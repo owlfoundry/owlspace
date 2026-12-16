@@ -73,9 +73,9 @@
 .legal-prose h2 {
   font-family: var(--font-display);
   font-size: clamp(27px, 3.2vw, 36px);
-  font-weight: 450;
-  line-height: 1.1;
-  letter-spacing: -0.025em;
+  font-weight: 640;
+  line-height: 1.08;
+  letter-spacing: -0.026em;
 }
 .legal-prose h3 {
   margin-block-start: 24px;

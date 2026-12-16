@@ -518,8 +518,8 @@ body {
   gap: 8px;
   margin-block-end: 13px;
   font-size: 12px;
-  font-weight: 620;
-  color: var(--owl-muted);
+  font-weight: 650;
+  color: var(--owl-accent);
 }
 .text-link {
   display: inline-flex;

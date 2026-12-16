@@ -2,9 +2,9 @@ import type { SiteCopy } from "../i18n/schema";
 import { AgentBadge, type AgentState } from "./ui/Primitives";
 
 const agentMeta = {
-  scribe: { mark: "S", name: "Scribe" },
-  scout: { mark: "R", name: "Scout" },
-  space: { mark: "O", name: "@Space" },
+  builder: { mark: "B", name: "Builder", swatch: "orange" },
+  scout: { mark: "S", name: "Scout", swatch: "blue" },
+  space: { mark: "S", name: "@Space", swatch: "teal" },
 } as const;
 
 export function DemoAgent({
@@ -16,12 +16,13 @@ export function DemoAgent({
   agent: keyof typeof agentMeta;
   state: AgentState;
 }) {
-  const { mark, name } = agentMeta[agent];
+  const { mark, name, swatch } = agentMeta[agent];
   return (
     <AgentBadge
       mark={mark}
       name={name}
       state={state}
+      swatch={swatch}
       statusLabel={demo.agent[state]}
     />
   );

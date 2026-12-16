@@ -1,6 +1,8 @@
 import { hydrateRoot } from "react-dom/client";
 import type { SiteCopy } from "../i18n/schema";
 import type { HeaderControlsProps } from "./HeaderControls";
+import type { MechanismProps } from "./MechanismStage";
+import type { SavedViewsProps } from "./SavedViewsPreview";
 
 // The static site serves a strict same-origin CSP. Hydrate the server-rendered
 // regions from the external entry instead of Astro's inline client:* bootstrap.
@@ -16,20 +18,42 @@ export async function hydrateWorkspace(root: HTMLElement) {
   hydrateRoot(root, <InteractiveWorkspace demo={demo} />);
 }
 
-export function hydrateCliWhenVisible(root: HTMLElement) {
+function whenVisible(root: HTMLElement, load: () => Promise<void>) {
+  if (!("IntersectionObserver" in window)) {
+    void load();
+    return;
+  }
   const observer = new IntersectionObserver(
     (entries) => {
       if (!entries.some((entry) => entry.isIntersecting)) return;
       observer.disconnect();
-      void loadCli();
+      void load();
     },
-    { rootMargin: "160px" },
+    { rootMargin: "240px" },
   );
   observer.observe(root);
+}
 
-  async function loadCli() {
+export function hydrateCliWhenVisible(root: HTMLElement) {
+  whenVisible(root, async () => {
     const { CliShowcase } = await import("./CliShowcase");
     const cli: SiteCopy["cli"] = JSON.parse(root.dataset.props ?? "{}");
     hydrateRoot(root, <CliShowcase cli={cli} />);
-  }
+  });
+}
+
+export function hydrateMechanismWhenVisible(root: HTMLElement) {
+  whenVisible(root, async () => {
+    const { MechanismStage } = await import("./MechanismStage");
+    const props: MechanismProps = JSON.parse(root.dataset.props ?? "{}");
+    hydrateRoot(root, <MechanismStage {...props} />);
+  });
+}
+
+export function hydrateViewsWhenVisible(root: HTMLElement) {
+  whenVisible(root, async () => {
+    const { SavedViewsPreview } = await import("./SavedViewsPreview");
+    const props: SavedViewsProps = JSON.parse(root.dataset.props ?? "{}");
+    hydrateRoot(root, <SavedViewsPreview {...props} />);
+  });
 }

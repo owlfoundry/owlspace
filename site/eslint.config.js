@@ -30,6 +30,7 @@ export default [
         HTMLDivElement: "readonly",
         HTMLHeadingElement: "readonly",
         HTMLSpanElement: "readonly",
+        HTMLUListElement: "readonly",
         Animation: "readonly",
         HTMLButtonElement: "readonly",
         MouseEvent: "readonly",

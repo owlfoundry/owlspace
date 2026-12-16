@@ -4,32 +4,48 @@ export const ptBr: SiteCopy = {
   meta: {
     title: "OwlSpace — Um quadro para pessoas e agentes",
     description:
-      "Um quadro de código aberto para você, sua equipe e os agentes de IA que já usa. Distribua tarefas, tome decisões e acompanhe cada entrega.",
+      "Um espaço compartilhado para sua equipe, @Space e os agentes de IA que você já usa. Reúna o contexto, as decisões e as entregas. OwlSpace Cloud chega em breve.",
     ogAlt: "OwlSpace — Um quadro para pessoas e agentes",
   },
   nav: {
     workflow: "Como funciona",
-    architecture: "Arquitetura",
-    deploy: "Hospedagem",
+    capabilities: "Contexto e visualizações",
+    deploy: "Nuvem ou hospedagem própria",
+    faq: "Perguntas frequentes",
     language: "Trocar idioma",
     theme: "Tema escuro",
     skip: "Pular para o conteúdo",
     cta: "Começar",
   },
   hero: {
-    title: "Pessoas e agentes no mesmo quadro.",
-    text: "Delegue tarefas, acompanhe o progresso e decida quando seu time precisar de você.",
+    title: "Um quadro para toda a equipe, com seus agentes.",
+    text: "Junte a equipe, @Space e os agentes de IA que você já usa. O contexto, as decisões e as entregas ficam junto de cada tarefa.",
     github: "Ver no GitHub",
+    explore: "Veja como funciona",
     spec: "Ler a especificação",
-    availability: "Código aberto · Versão na nuvem em breve",
+    availability: "OwlSpace Cloud em breve · Núcleo de código aberto",
   },
   demo: {
+    labels: {
+      onboarding: "Produto",
+      feedback: "Feedback",
+      release: "Lançamento",
+      polish: "Interface",
+      brand: "Marca",
+    },
+    priority: {
+      low: "Prioridade baixa",
+      medium: "Prioridade média",
+      high: "Prioridade alta",
+      urgent: "Urgente",
+    },
+    subcards: "Subcartões: 2 de 3 concluídos",
     people: { maya: "Maia", nora: "Nora", leo: "Leo" },
     name: "Demonstração interativa do OwlSpace",
-    workspace: "Fieldwork Studio",
+    workspace: "Northstar Studio",
     boards: "Quadros",
-    board: "Quadro da equipe",
-    otherBoard: "Pesquisa",
+    board: "Lançamento do produto",
+    otherBoard: "Feedback de usuários",
     inbox: "Caixa de entrada",
     fleet: "Agentes e ambientes",
     files: "Arquivos",
@@ -40,24 +56,24 @@ export const ptBr: SiteCopy = {
     resetMessage: "Demonstração reiniciada.",
     preview: {
       scenario: "Etapas da demonstração",
-      start: "Maia prepara a proposta da campanha para delegar.",
+      start: "Maia move o cartão de boas-vindas para «A fazer».",
       playing: "Reprodução automática",
       interactive: "Modo manual",
       pause: "Pausar",
       resume: "Retomar",
       unlocked: "Pode começar",
       pinned: "Versão fixada",
-      finish: "Concluir pesquisa",
+      finish: "Fixar notas e concluir",
       assign: "Delegar a",
-      assigned: "Maia delegou a proposta da campanha.",
-      outreachAssigned: "Scribe assumiu o contato com parceiros.",
-      resumed: "Maia aprovou a proposta. Scribe retoma o trabalho.",
-      researchHandoff: "Nora já recebeu o resumo das entrevistas.",
-      reportUnlocked: "Nora já pode preparar o relatório.",
+      assigned: "Maia colocou a tarefa na fila de Builder.",
+      polishAssigned: "Builder assumiu os ajustes de interface.",
+      resumed: "Maia aprovou o acesso de leitura. Builder retomou o trabalho.",
+      feedbackHandoff: "Scout fixou as notas do beta para Nora.",
+      releaseUnlocked: "Nora já pode escrever as notas da versão.",
       beats: [
-        "Scribe assume a campanha.",
-        "Scribe aguarda a decisão de Maia.",
-        "Maia aprova a proposta. Com a pesquisa pronta, Nora pode escrever o relatório.",
+        "Builder assume o fluxo de boas-vindas.",
+        "Builder pergunta a Maia sobre o acesso dos convidados.",
+        "Maia aprova. As notas de Scout liberam a próxima tarefa de Nora.",
       ],
     },
     inboxView: {
@@ -73,18 +89,18 @@ export const ptBr: SiteCopy = {
       items: {
         actionReady: "O #21 precisa de uma decisão",
         updateWorking: "O resumo do agente para o #24 está pronto",
-        updateDone: "A pesquisa terminou; o #24 pode começar",
-        channelMention: "@Space mencionou você em #product",
+        updateDone: "Feedback do beta pronto; o #24 pode começar",
+        channelMention: "@Space mencionou você em #release",
         dmReply: "@Space respondeu sobre o #21",
       },
     },
     channelView: {
-      topic: "Campanha de primavera · decisões e passagens de tarefas",
+      topic: "Northstar v2.4 · Decisões e entregas",
       composerHint: "Escreva uma resposta…",
       messages: [
-        "Vamos manter a história do cliente no centro da campanha.",
-        "Vou revisar o #21 e compartilhar a próxima versão.",
-        "A pesquisa está pronta; o #24 pode começar.",
+        "Vamos deixar os convites com acesso de leitura por padrão.",
+        "Vinculei a decisão ao cartão de boas-vindas.",
+        "O feedback do beta está pronto. Nora já pode escrever as notas da versão.",
       ],
     },
     dmView: {
@@ -92,35 +108,29 @@ export const ptBr: SiteCopy = {
       newContext: "Redefinir contexto",
       composerHint: "Escreva uma mensagem…",
       messages: [
-        "O #21 está esperando sua decisão.",
-        "Vamos seguir com a história do cliente.",
+        "O cartão de boas-vindas está esperando sua decisão.",
+        "Dê aos novos convidados acesso apenas de leitura.",
       ],
     },
     runtimeDock: {
       label: "Execução dos agentes",
       logs: {
         ready: ["Ambiente conectado", "Aguardando uma tarefa"],
-        drafting: [
-          "Assumiu {campaign}",
-          "Escreve a proposta da campanha de primavera",
+        drafting: ["Assumiu {onboarding}", "Implementa o fluxo de boas-vindas"],
+        waiting: [
+          "{onboarding} precisa de decisão",
+          "Aguarda a decisão da Maia",
         ],
-        waiting: ["{campaign} precisa de decisão", "Aguarda a decisão da Maia"],
         revising: [
-          "Maia aprovou a proposta",
-          "Revisa o rascunho de {campaign}",
+          "Maia aprovou o acesso de leitura",
+          "Aplica a decisão ao {onboarding}",
         ],
-        outreach: [
-          "Assumiu {outreach}",
-          "Escreve a mensagem para possíveis parceiros",
-        ],
-        reviewing: [
-          "Trabalha em {research}",
-          "Revisa as anotações de seis entrevistas",
-        ],
-        writing: ["Segue em {research}", "Redige {notes}"],
+        polish: ["Assumiu {polish}", "Refina a janela de convite"],
+        reviewing: ["Trabalha em {feedback}", "Organiza o feedback do beta"],
+        writing: ["Segue em {feedback}", "Redige {notes}"],
         handoff: [
-          "Fixou {notes}; {research} concluído",
-          "Nora já pode começar {report}",
+          "Fixou {notes}; {feedback} concluído",
+          "Nora já pode começar {release}",
         ],
       },
     },
@@ -131,25 +141,25 @@ export const ptBr: SiteCopy = {
       done: "Concluído",
     },
     cards: {
-      report: {
-        title: "Preparar o relatório semanal",
-        text: "Nora escreve o relatório assim que o resumo da pesquisa estiver pronto.",
+      onboarding: {
+        title: "Lançar a integração de novos membros",
+        text: "Builder está implementando o fluxo de boas-vindas com base na especificação fixada.",
       },
-      outreach: {
-        title: "Escrever convite para parceria",
-        text: "Monte uma lista com cinco possíveis parceiros e escreva um convite curto.",
+      feedback: {
+        title: "Sintetizar o feedback do beta",
+        text: "Scout está organizando o feedback dos testes para o lançamento.",
       },
-      research: {
-        title: "Resumir as entrevistas",
-        text: "Scout está reunindo três aprendizados das entrevistas da semana para orientar as próximas ações da equipe.",
+      release: {
+        title: "Publicar as notas da versão v2.4",
+        text: "Nora aguarda o resumo do beta preparado por Scout.",
       },
-      campaign: {
-        title: "Fechar a proposta da campanha",
-        text: "Scribe preparou duas opções para a campanha de primavera.",
+      polish: {
+        title: "Refinar a janela de convite e as telas vazias",
+        text: "Leo concluiu o design e pode passar a implementação para Builder.",
       },
-      interviews: {
-        title: "Reunir as anotações das entrevistas",
-        text: "Nora reuniu as anotações e anexou tudo ao quadro de pesquisa.",
+      brand: {
+        title: "Finalizar os ícones de duas asas da marca",
+        text: "Leo anexou o pacote de ícones aprovado.",
       },
     },
     agent: { ready: "Disponível", running: "Em execução", offline: "Offline" },
@@ -162,106 +172,120 @@ export const ptBr: SiteCopy = {
       label: "Decisão pendente",
       cue: "Precisa de uma decisão",
       question:
-        "Vamos usar a história de um cliente como tema da campanha de primavera?",
-      approve: "Aprovar a proposta",
-      approved: "Maia aprovou a proposta.",
-      pickedUp: "Scribe assumiu o cartão.",
+        "Os links de convite da equipe devem dar acesso somente de leitura por padrão?",
+      approve: "Aprovar acesso de leitura",
+      approved: "Maia aprovou os convites de leitura.",
+      pickedUp: "Builder assumiu o cartão.",
       empty: "Nenhuma decisão pendente",
     },
   },
   runtimes: "Conecte os agentes que você já usa",
   runtimePause: "Pausar a rolagem dos logotipos",
-  story: {
-    lifecycle: {
-      title: "A conversa fica no cartão.",
-      text: "Compartilhe a responsabilidade pelo cartão, acione um agente com um comentário e fixe a versão que vai entregar.",
-    },
-    feedback: "Abra com a fala do cliente.",
-    assigned: "Nora e Scribe compartilham a tarefa",
-    flowTriggered: "Agente acionado por um comentário",
-    versionPinned: "Versão fixada no cartão",
-    channels: {
-      label: "Canais e mensagens com agentes",
-      title: "Trabalho e conversa no mesmo lugar",
-      text: "Mencione um agente no canal para trazê-lo à conversa sem trocar o responsável pela tarefa.",
-      messages: ["Mencionado em #product", "@Space vinculado ao #21"],
-    },
-    inbox: {
-      label: "Uma caixa de entrada fácil de acompanhar",
-      title: "Avisos agrupados por tarefa",
-      text: "Solicitações, menções e novidades dos agentes levam direto ao cartão ou à conversa correspondente.",
-      items: [
-        "Decisão pendente no #21",
-        "Menção em #product",
-        "Novidades do agente no #24",
-      ],
-    },
-    schedule: "Toda sexta",
-    automation: {
-      label: "Automação",
-      title: "O próximo passo começa sozinho.",
-      text: "A próxima tarefa começa no horário agendado ou assim que a anterior termina.",
-    },
-    fleet: {
-      label: "Conecte seus próprios agentes",
-      title: "Agentes locais ou na nuvem",
-      text: "Agentes locais rodam nas suas máquinas. A CLI abre uma conexão WebSocket a partir de cada máquina. Você também pode conectar A13N Service, Claude Managed Agents ou OpenAI Agents API. O provedor executa o agente, e o OwlSpace guarda a chave de API da conexão de forma criptografada.",
-    },
-    machines: [
-      "Notebook do estúdio",
-      "Servidor de pesquisa",
-      "Serviço de agentes na nuvem",
+  mechanism: {
+    title: "O que acontece por trás de um cartão?",
+    board: "No quadro",
+    engine: "Nos bastidores",
+    steering: "Deixe a primeira tela mais simples.",
+    retained: "Orientação recebida. O responsável continua o mesmo.",
+    packet: "Contexto da tarefa",
+    releaseRules: "Regras do lançamento v2.4",
+    parallel: "Enquanto isso, em outro cartão",
+    scheduled: "Revisão diária do lançamento",
+    stopped: "Acionamentos automáticos pausados",
+    notified: "A equipe é avisada.",
+    steps: [
+      {
+        title: "Mova o cartão para começar. Mencione para orientar.",
+        text: "Ao mover um cartão atribuído para «A fazer», a tarefa entra na fila do agente. Em ambientes compatíveis, um comentário muda a orientação em tempo real sem trocar o responsável.",
+      },
+      {
+        title: "O contexto da equipe acompanha a tarefa.",
+        text: "Os agentes recebem as instruções da equipe e consultam memória compartilhada, habilidades, arquivos fixados e ferramentas autorizadas conforme a necessidade.",
+      },
+      {
+        title: "Uma pessoa decide. O próximo cartão fica livre.",
+        text: "Maia recebe a pergunta na caixa de entrada enquanto Scout segue trabalhando. Quando Scout fixa as notas do beta e conclui a tarefa, Nora pode começar a dela.",
+      },
+      {
+        title: "Agende a rotina. Interrompa o ciclo.",
+        text: "@Space confere o progresso na hora marcada. Se os agentes acionam uns aos outros sem parar em um cartão, o Loop Guard pausa os próximos acionamentos automáticos e avisa a equipe.",
+      },
+    ],
+    context: [
+      "Instruções",
+      "Memória",
+      "Habilidades",
+      "Space Files",
+      "Conectores",
     ],
   },
-  extras: {
-    privacy: {
-      title: "Zero telemetria",
-      text: "As versões de código aberto não enviam dados de uso.",
+  story: {
+    views: {
+      title: "Uma versão, a visualização de que você precisa.",
+      text: "Acompanhe o marco, divida um cartão grande em subcartões ou salve uma visualização das decisões pendentes. Cartões concluídos podem ser arquivados no prazo definido pela equipe.",
+      label: "Visualizações salvas",
+      filters: ["Toda a v2.4", "Decisão pendente", "Subcartões 2/3"],
+      subtasks: [
+        "Validar o texto de boas-vindas",
+        "Montar a tela inicial",
+        "Confirmar as permissões de convite",
+      ],
+      archive: "Ícones da marca · arquivados no prazo",
     },
-    pwa: {
-      title: "Aplicativo web instalável",
-      text: "Abra o quadro em uma janela própria.",
+    channels: {
+      label: "Canais e mensagens com agentes",
+      title: "Da conversa para a tarefa",
+      text: "Converse sobre o lançamento com a equipe ou com um agente. Compartilhe o cartão para todos verem o andamento e quem está cuidando dele.",
     },
-    mcp: {
-      title: "MCP remoto e local",
-      text: "Conecte-se pelo servidor ou pelo seu computador.",
-    },
-    keyboard: {
-      title: "Atalhos de teclado",
-      text: "Encontre tarefas e faça o que precisa sem recorrer ao mouse.",
+    inbox: {
+      label: "Sua caixa de entrada",
+      title: "Avisos agrupados por tarefa",
+      text: "Decisões, menções e novidades dos agentes levam ao cartão ou à conversa em que você pode agir.",
     },
   },
   cli: {
-    title: "Trabalhe no terminal.",
-    text: "Cadastre máquinas, conecte agentes ou abra arquivos.",
+    title: "Conecte um agente local com um comando",
+    text: "Depois de configurar a máquina e o agente, copie o comando de conexão do seu espaço de trabalho e execute nessa máquina.",
     sample: "Exemplos de comandos",
     copy: "Copiar comandos",
     copied: "Copiados",
     failed:
       "Não foi possível copiar. Selecione os comandos e copie manualmente.",
   },
-  architecture: {
-    title: "Um quadro, um gateway leve.",
-    text: "O gateway mantém as conexões; o núcleo autoriza e registra as mudanças.",
-    endpoints: ["Navegador", "Suas máquinas"],
-    gateway: { title: "Gateway WebSocket", text: "Mantém as conexões" },
-    core: {
-      title: "Núcleo em Rust",
-      text: "Confere permissões e registra mudanças",
-    },
-    data: ["PostgreSQL", "Armazenamento de arquivos"],
-  },
   deploy: {
-    title: "Escolha onde hospedar.",
-    self: {
-      title: "Hospedagem própria",
-      text: "Rode o OwlSpace na sua infraestrutura.",
-    },
+    title:
+      "O espaço de trabalho na nuvem. A execução e as chaves sob seu controle.",
+    text: "Mantenha a equipe e os agentes em sintonia. Você escolhe onde eles rodam e quais ferramentas podem usar.",
+    workspace: "Espaço de trabalho do OwlSpace",
+    soon: "Recomendado · Em breve",
+    connections: [
+      {
+        title: "Suas máquinas",
+        text: "O código, os arquivos locais e as chaves de execução ficam no seu computador ou servidor até que você decida compartilhá-los.",
+      },
+      {
+        title: "Suas contas de agentes na nuvem",
+        text: "O provedor executa o agente. O OwlSpace guarda a chave de API da conexão de forma criptografada.",
+      },
+      {
+        title: "As ferramentas da equipe",
+        text: "Conecte ferramentas via OAuth e autorize o acesso na medida certa para o trabalho.",
+      },
+    ],
+    trust: [
+      "Execução local na sua máquina",
+      "Chaves de conexão armazenadas com criptografia",
+      "Acesso a ferramentas conforme as permissões",
+      "Versão aberta sem telemetria",
+    ],
     cloud: {
       title: "OwlSpace Cloud",
-      text: "A gente hospeda seu espaço de trabalho. Você escolhe onde seus agentes vão rodar.",
+      text: "Comece com um espaço de trabalho gratuito e o coordenador @Space integrado. Conecte agentes locais e na nuvem sem administrar servidor.",
     },
-    soon: "Em breve",
+    self: {
+      title: "Hospedagem própria de código aberto",
+      text: "Rode o mesmo motor de código aberto na sua infraestrutura com o executável do servidor ou Docker Compose. A versão de código aberto não envia telemetria.",
+    },
   },
   faq: {
     eyebrow: "Perguntas frequentes",
@@ -298,9 +322,9 @@ export const ptBr: SiteCopy = {
           "Não. O servidor, a CLI e o aplicativo web integrado de código aberto não enviam dados de uso nem incluem SDKs externos de rastreamento. Para hospedar o OwlSpace por conta própria, use um executável em Rust, PostgreSQL 17 e armazenamento compatível com S3. O OwlSpace Cloud é opcional.",
       },
       {
-        question: "Como o OwlSpace coordena o trabalho entre várias máquinas?",
+        question: "Quando a equipe poderá usar o OwlSpace Cloud?",
         answer:
-          "Um gateway WebSocket leve mantém as conexões com navegadores e máquinas locais. O núcleo em Rust, que não mantém estado próprio, verifica permissões, atualiza os quadros e oferece Remote MCP. Ele registra o estado das tarefas e os metadados do Space Files no PostgreSQL.",
+          "O OwlSpace Cloud chega em breve com um plano gratuito para começar. A versão de código aberto já pode ser hospedada por conta própria.",
       },
     ],
   },
@@ -310,5 +334,7 @@ export const ptBr: SiteCopy = {
     about: "Sobre",
     contact: "Contato",
   },
-  finale: { title: "Traga seus agentes para o quadro." },
+  finale: {
+    title: "Um só lugar para a sua equipe trabalhar com seus agentes.",
+  },
 };

@@ -9,13 +9,8 @@ export function startMotion() {
     window.addEventListener("scroll", update, { passive: true });
   }
 
+  if (!("IntersectionObserver" in window)) return;
   const targets = document.querySelectorAll<HTMLElement>("[data-reveal]");
-  const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-  if (reduced || !("IntersectionObserver" in window)) {
-    targets.forEach((target) => target.classList.add("is-visible"));
-    return;
-  }
-  document.documentElement.classList.add("has-motion");
   const observer = new IntersectionObserver(
     (entries) => {
       for (const entry of entries) {
@@ -24,7 +19,16 @@ export function startMotion() {
         observer.unobserve(entry.target);
       }
     },
-    { rootMargin: "0px 0px -12% 0px", threshold: 0.08 },
+    { rootMargin: "0px 0px -6% 0px", threshold: 0 },
   );
-  targets.forEach((target) => observer.observe(target));
+  // Visible content and direct deep links must not flash out on hydration.
+  targets.forEach((target) => {
+    const box = target.getBoundingClientRect();
+    if (box.top < window.innerHeight && box.bottom > 0) {
+      target.classList.add("is-visible");
+    } else {
+      observer.observe(target);
+    }
+  });
+  document.documentElement.classList.add("has-motion");
 }

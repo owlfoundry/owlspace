@@ -1,111 +1,40 @@
 # OwlSpace public site design system
 
-This document defines the visual language, editorial typography, surface treatment, layout rhythm, and interactive showcase motion for the OwlSpace public website (`site/`). The [shared product design system](../DESIGN.md) owns the embedded PWA, Cloud consoles, semantic UI tokens, and the interior of every product preview.
-
-## Visual direction and boundary
-
-**Warm Editorial + Playful Humanist.** Pair a pure white editorial canvas, approachable serif display headlines, high-contrast neutral pill actions, and restrained OwlSpace teal cues with a large, live OwlSpace board showcase. The public site should feel welcoming and trustworthy to an entire small team—not only systems engineers.
-
-Keep a clear boundary between the **marketing frame** and the **product interior**:
-
-- **Marketing frame (owned here):** pure white light canvas, serif display headings, generous whitespace, pill buttons, soft tonal surfaces with diffused shadows, small OwlSpace brand cues, native-color ecosystem icons, and a dark rounded closing banner.
-- **Product preview interior (inherited from [`../DESIGN.md`](../DESIGN.md)):** neutral workspace surfaces, flat `1px`-hairline Cards, exact status icons, distinct identity shapes (circle for a person, rounded square for an Agent), amber reserved for Blocking Gates, and quiet dependencies. Never clutter the live Kanban preview with decorative color washes or extra marketing badges.
+The public site and `/app/` should feel like the same OwlSpace. Share the [product design system](../DESIGN.md) for typography, core colors, buttons, and UI semantics. The public site adds a larger display scale, more breathing room, and motion that explains what the product does.
 
 ## Color and surfaces
 
-Use site-scoped semantic tokens alongside the shared `--owl-*` tokens in [`src/styles/tokens.css`](src/styles/tokens.css). Preserve WCAG AA contrast in both light and dark themes.
+[`src/styles/tokens.css`](src/styles/tokens.css) pairs the app's neutral surfaces with site-specific layout tokens. Keep the main canvas at `#f9f9fb` in light mode and `#0e0e11` in dark mode. Use `--owl-accent` for primary CTAs and small live cues (`#0f766e` light, `#5bc9b9` dark), `--owl-surface` with `--owl-control-border` for secondary buttons, and amber for a decision that needs human attention. Headings and body copy stay neutral. Use a white CTA on the dark closing banner.
 
-### Neutral canvas and actions
-
-| Role                                       | Light                          | Dark                           | Usage                                                                     |
-| ------------------------------------------ | ------------------------------ | ------------------------------ | ------------------------------------------------------------------------- |
-| Marketing canvas (`--site-canvas`)         | `#ffffff`                      | `#101012`                      | Primary page background for a crisp, airy editorial feel                  |
-| Soft inset surface (`--site-surface-soft`) | `#f5f5f7`                      | `#18181c`                      | Secondary pills, switcher tracks, workflow stage frames, deployment cards |
-| Primary CTA pill                           | `#18181c` fill / `#ffffff` ink | `#f1f1f3` fill / `#101012` ink | High-contrast neutral primary actions in header and hero                  |
-| Secondary CTA pill                         | `#f2f2f5` fill / `#18181c` ink | `#222227` fill / `#f1f1f3` ink | Secondary actions and segmented switcher controls                         |
-| Closing banner surface                     | `#141418` fill / `#f7f7f9` ink | `#1c1c22` fill / `#f7f7f9` ink | Full-width rounded footer CTA card with inverted white pill CTA           |
-
-Keep navigation links, prose, metadata, and structural dividers strictly neutral black, white, and gray.
-
-### Brand accents
-
-Use `--owl-accent` for live status, the autoplay pointer ripple, and the `@Space` mention. Keep headings, prose, navigation, and Card borders neutral. Native runtime logo colors identify tools; they do not set the page palette.
-
-### Geometry and elevation
-
-- **Buttons and switches:** full pill (`999px`) across navigation CTAs, hero actions, availability chips, and scenario/step switchers.
-- **Containers:** generous `16px–24px` radii on the hero product window, workflow stages, deployment cards, and the dark closing banner.
-- **Depth:** prefer soft tonal background shifts (`#ffffff` vs `#f5f5f7`) and diffused elevation over heavy `1px` wireframes on outer marketing containers. Keep the interior product preview aligned with [`../DESIGN.md`](../DESIGN.md) hairlines and elevation.
+- **Buttons:** `8–10px` radius; `44px` minimum height, `48px` for large actions. Reserve full pills for availability, compact switches, and metadata.
+- **Hero frame:** use a crisp border, subtle elevation, and a teal/amber ambient wash behind the workspace. Inside, keep the app's flat Card borders, status icons, and quiet dependency cues.
+- **Semantic metadata:** use the app's ten `data-swatch` tones: `slate`, `teal`, `blue`, `indigo`, `violet`, `pink`, `crimson`, `orange`, `amber`, and `emerald`. Match the local surface with explicit light and dark values, including `.dark-stage` under a light page theme. Human avatars are colored circles (`data-avatar-tone="0..6"`); Agents use rounded squares. Keep status and priority readable without color.
+- **Mechanism theater:** use the native dark surface family in both page themes, with a restrained teal glow and a persistent stage for the four scenes.
 
 ## Typography
 
-Mix an **editorial serif display voice** with **clean sans-serif UI and prose**. All fonts must be bundled locally under the site's strict `font-src 'self'` CSP—never load external font CDNs.
+Use `--font-display` as an alias for `--font-sans` (Geist Variable with locale-aware fallbacks); reserve Geist Mono for identifiers or literal commands. Fonts are served locally.
 
-| Role                     | Family                                     | Size / line-height                            | Weight    | Tracking   |
-| ------------------------ | ------------------------------------------ | --------------------------------------------- | --------- | ---------- |
-| Hero display (`h1`)      | `--font-display` (bundled editorial serif) | `clamp(42px, 6vw, 84px)` / `1.04`             | `400–500` | `-0.03em`  |
-| Section heading (`h2`)   | `--font-display`                           | `clamp(30px, 3.8vw, 52px)` / `1.1`            | `400–500` | `-0.025em` |
-| Closing banner heading   | `--font-display`                           | `clamp(32px, 4.2vw, 56px)` / `1.08`           | `400–500` | `-0.025em` |
-| Public prose and lede    | `--font-sans` (`Geist Variable`)           | `16–18px` / `1.55`                            | `420`     | `0`        |
-| Nav, pills, and captions | `--font-sans`                              | `13–14px` / `1.4`                             | `500–550` | `0`        |
-| Product preview interior | `--font-sans` / `--font-mono`              | Inherited from [`../DESIGN.md`](../DESIGN.md) | Inherited | Inherited  |
+- **Latin locales:** display line height `1.08`, headline weight `650` (smaller headings `630–640`), and tracking `-0.036em` for the hero or `-0.026em` for smaller headings.
+- **CJK locales:** prefer modern regional sans families, with zero display tracking and `1.2` line height. Preserve Korean word wrapping.
+- **Arabic:** use Noto Sans Arabic Variable with zero display tracking and `1.34` line height. Mirror layout and isolate command lines, filenames, handles, and other left-to-right runs.
 
-### Multilingual display typography
+## Page composition
 
-- **Latin locales (`en`, `es`, `pt-br`, `fr`, `de`):** use a locally bundled variable editorial serif (regular-to-medium weight, high legibility, warm humanist strokes) as `--font-display`.
-- **CJK locales (`zh-CN`, `zh-TW`, `ja`, `ko`):** pair the bundled Latin serif with regional serif system stacks (`"Songti SC"`, `"STSong"`, `"Noto Serif CJK SC"` for `zh-CN`; `"Songti TC"`, `"Noto Serif CJK TC"` for `zh-TW`; `"Hiragino Mincho ProN"`, `"Yu Mincho"`, `"Noto Serif CJK JP"` for `ja`; `"AppleMyungjo"`, `"Noto Serif KR"` for `ko`), setting heading tracking to `0` and line-height to `1.18–1.25`. Preserve `word-break: keep-all` in Korean.
-- **Arabic (`ar`, RTL):** use locally bundled Arabic typography (`Noto Sans Arabic Variable` or a locally bundled Arabic serif if added), with `0` negative tracking and `1.33–1.35` display line-height.
+1. **Live workspace:** lead with OwlSpace Cloud availability and “See how it works,” with GitHub as a secondary path. Follow Northstar's v2.4 onboarding release through Agent pickup, an approval in Maya's Inbox, and the feedback handoff that unlocks Nora's release-notes Card. The runtime strip identifies the agents teams already use.
+2. **Mechanism (`#mechanism`):** show how a Ready Card wakes an Agent and a mention steers it, how Instructions, Memory, Skills, Space Files, and Connectors become available, and how a Blocking Gate pauses work for a human. Show how completing a prerequisite makes a waiting Ready Card eligible to start. Close with `@Space` schedules and Loop Guard pausing automatic wakeups when a loop gets out of hand.
+3. **Daily collaboration (`#capabilities`):** use the same release in Saved Views, the `#release` Channel, and a grouped Inbox. Show Milestone v2.4, sub-card progress, and configurable archiving as product UI. Link to the same `#21` Card from the Channel and Inbox.
+4. **Hosting (`#deploy`):** lead with OwlSpace Cloud (coming soon), show how a shared workspace joins local machines, cloud agent accounts, and connected tools, and offer the open-source self-host path alongside it. Keep protocol details in the specification, linked from self-host and the footer.
 
-## Visual anchors
+## Interactive motion
 
-- **OwlSpace identity:** use the canonical owl mark in the header and above the closing headline. Keep the hero availability chip to text, a live teal dot, and a link arrow. Fleet rows use local runtime logos.
-- **Ecosystem strip:** place recognizable runtime logos below the interactive Board. The strip mirrors its motion for RTL, pauses on hover or via its pause control, and wraps statically under reduced motion.
+- **Hero:** the reducer is shared by autoplay and visitor actions. Play through the three beats and show elapsed progress. On takeover, pause without moving or resetting Cards. FLIP captures pre-commit rectangles and WAAPI lifts each moving Card through a three-keyframe arc (`480ms`, `cubic-bezier(0.22, 1, 0.36, 1)`). CSS handles Agent activity, decision pulses, and the dependency unlock highlight.
+- **Mechanism:** let visitors choose any step or pause playback. The `4.8s` progress clock only runs while the stage is in view, the document is visible, and the stage is neither hovered nor focused. Keep the chosen step visible on pause. Context items enter with a small stagger.
+- **Saved Views:** changing the selected view should feel like filtering one board, not replacing the whole preview. Keep the `#21` fragment target present in every view.
+- **Entry:** reserve one-shot `18px` rise-and-fade reveals for below-the-fold content. The hero paints immediately. Reduced motion disables autoplay, reveal offsets, and movement; manual controls remain usable.
 
-## Page composition and narrative rhythm
+## Accessibility, localization, and delivery
 
-Center the editorial frame inside a `1280px` max width (`16–32px` gutters). Avoid fragmenting one collaboration story into five disconnected single-feature cutouts. Follow a tight, four-act narrative arc:
+Use visible keyboard focus and verify contrast, long labels, and mixed-direction text. Review both themes across all ten locales at `390px`, `1440px`, and `1920px`. Write about what a team can do, using the [product glossary](src/i18n/GLOSSARY.md) for consistent terminology.
 
-1. **Header:** pure white sticky bar (`64px` height, gaining subtle frosted translucency and a hairline only after scroll). Brand mark at inline start, three short links centered, quiet secondary action + language + theme + dark pill primary CTA at inline end.
-2. **Hero (Centered Editorial + Live Interactive Stage):**
-   - Centered stack: small availability pill with a teal status dot → serif `h1` → short muted subtitle → dark primary pill + soft secondary pill.
-   - Directly below: a **full-width, large-radius (`20px–24px`), softly elevated interactive OwlSpace board** with a lightweight scenario/step bar, followed by the runtime strip.
-3. **Consolidated Team Workflow (End-to-End Story):**
-   - Replace isolated feature fragments (`assign`, `gate`, `dependencies`, `files`) with one cohesive **small-team delivery story** built around the same team and project.
-   - Use a **stepped interactive or sticky narrative stage** (e.g., 3–4 concise steps paired with one persistent live preview or alternating left/right editorial blocks) that walks sequentially through:
-     1. **Assign & wake** (humans and Agents share one board; assigning or moving to ready wakes the right Agent).
-     2. **Pause for decisions** (Blocking Gate lands in the inbox; one human decision unblocks work without reading long chat transcripts).
-     3. **Versioned handoffs & automatic unblocking** (pin a Space Files version, finish the card, and unlock dependent downstream work automatically).
-     4. **Schedules & event triggers** (routine reports and follow-ups run on schedule or column transitions without manual babysitting).
-4. **BYOA Execution Boundary, Deployment, and Closing Banner:**
-   - **Execution boundary:** combine Fleet presence, local/managed runtimes, CLI/MCP access, and the Gateway/Core split into one scannable visual architecture and compact capability grid ("coordination on the board; execution, tools, and credentials stay on your machines").
-   - **Deployment:** two calm soft-surface cards comparing Self-host and OwlSpace Cloud.
-   - **Closing CTA banner:** a wide dark charcoal rounded card (`24px` radius) with a centered white serif display headline, white primary pill button, and quiet secondary link.
-
-## Interactive motion and autoplay choreography
-
-Motion should feel **light, responsive, and gently springy**—explaining real state transitions rather than adding decorative noise. All animations must comply with strict `style-src 'self'` / `script-src 'self'` CSP and disable cleanly under `prefers-reduced-motion: reduce`.
-
-### Hero autoplay with seamless human takeover
-
-- **Shared state machine:** drive the hero board through one deterministic React reducer that both the autoplay director and visitor clicks dispatch into. Every step is a real, valid workflow transition (for example: assign/pickup -> Blocking Gate -> human approval -> upstream completion unlocking a dependent card).
-- **Visible progress and instant takeover:** display a subtle step/status bar in the showcase chrome indicating the active step and playback state. On the first pointer or keyboard interaction inside the board, immediately pause the timer **without resetting or jumping state**, hand full manual control to the visitor, and expose quiet `Resume` / `Reset` controls.
-- **Stable composition:** desktop Board tracks and the stage height stay fixed through every state. A simulated pointer highlights pickup and approval only during autoplay; visitor takeover hides it immediately.
-- **CSP-safe physical movement (FLIP + WAAPI):** when cards change columns or reorder, capture pre-commit rects and animate cards across columns via the native Web Animations API (`element.animate()` with GPU `transform` over `~420ms`, `cubic-bezier(0.2, 0, 0, 1)`). Pair this with precompiled CSS `@keyframes` toggled via `data-*` attributes or classes for subtle highlights (running Agent scan indicator, amber Blocking Gate pulse, unlocked dependency cue, activity log entrance). Never inject runtime `<style>` tags or SSR inline `style=""` attributes.
-- **Micro-interactions:** subtle pill press scale (`~0.98`), a teal ripple on the demo pointer’s click, and one-shot scroll reveals (`~20px` rise + fade). Under `prefers-reduced-motion: reduce`, skip autoplay loops, FLIP transforms, and scroll offsets while keeping every interactive control fully usable.
-
-## Copy voice and editorial discipline
-
-Keep copy short, concrete, and free of internal architecture jargon. Each section gets one short serif heading and 2–3 lines of muted explanation. Lead with what changes in the team's workday and link to [`../spec/README.md`](../spec/README.md) for protocol mechanics.
-
-| Do                                                                    | Avoid                                                                   |
-| --------------------------------------------------------------------- | ----------------------------------------------------------------------- |
-| "Hand work to a teammate or an agent on the same board."              | "Deterministic dispatch with revision-fenced orchestration."            |
-| "When an agent needs a decision, it pauses and asks."                 | "Open a transactional Blocking Gate with run-lease fencing."            |
-| "Pin the exact draft someone should review."                          | "Reference SHA-256-verified immutable Space Files payloads."            |
-| Keep product previews crisp and neutral inside a warm editorial page. | Scatter rainbow badges or decorative gradients inside the Kanban board. |
-
-## Accessibility, localization, and CSP guardrails
-
-- Inherit all WCAG AA contrast, keyboard focus (`2px` outline, `2px` offset), `44px` hit target, RTL mirroring, and 10-locale layout rules from [`../DESIGN.md`](../DESIGN.md#accessibility-and-internationalization).
-- Verify both light and dark themes (including the dark closing banner contrast) across all locales at `390px`, `1440px`, and `1920px`.
-- Respect [`public/_headers`](public/_headers) and [`scripts/check-output.mjs`](scripts/check-output.mjs): zero inline scripts, zero inline `<style>` or `style=""` attributes in built HTML, zero external font/image requests, and zero telemetry in open-source builds.
+Use classes, `data-*` attributes, external modules, and WAAPI to meet the [same-origin CSP](public/_headers). Built pages contain no inline executable scripts, stylesheets, style attributes, or event handlers. JSON-LD remains inert metadata. Open-source builds serve assets locally and include no telemetry.
