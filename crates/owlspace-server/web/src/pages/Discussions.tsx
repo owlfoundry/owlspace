@@ -4,7 +4,13 @@ import { SurfaceSkeleton } from "../components/ui/Loading";
 import { SegmentedControl } from "../components/ui";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
-import { Link, useNavigate, useSearchParams } from "react-router";
+import {
+  Link,
+  Navigate,
+  useLocation,
+  useNavigate,
+  useSearchParams,
+} from "react-router";
 import { usePeople, type People } from "../api/boards";
 import {
   channelOptions,
@@ -244,6 +250,7 @@ function Selected({
   workspace,
   unread,
   cardLink,
+  discussionLink,
 }: {
   scope: Scope;
   id: string;
@@ -258,8 +265,10 @@ function Selected({
   workspace: string;
   unread: boolean;
   cardLink: (_id: string) => string;
+  discussionLink: (_dm: boolean) => string;
 }) {
   const { t } = useLocale();
+  const { search, hash } = useLocation();
   const path = { ...scope, channel: id };
   const detail = useQuery({
     ...channelOptions(path),
@@ -275,7 +284,14 @@ function Selected({
   useEffect(() => {
     if (lost || fresh) authorized.current = !lost;
   }, [fresh, lost]);
-  if (lost || (channel && isDm(channel.kind) !== direct))
+  if (channel && isDm(channel.kind) !== direct)
+    return (
+      <Navigate
+        replace
+        to={`${discussionLink(isDm(channel.kind))}${search}${hash}`}
+      />
+    );
+  if (lost)
     return (
       <EmptyState
         title={t("chat.unavailable")}
@@ -440,6 +456,9 @@ export function Discussions({
             key={selected}
             scope={scope}
             id={selected}
+            discussionLink={(dm) =>
+              `${workspacePath(tenancy, org, workspace, dm ? "dms" : "channels")}/${selected}`
+            }
             direct={direct}
             people={people}
             account={account}

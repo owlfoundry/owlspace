@@ -24,6 +24,7 @@ import { ConfirmAction } from "../components/ui/Operations";
 import { useAction } from "../components/ui/action";
 import { signOut } from "../pages/Auth";
 import {
+  CreateOrganization,
   CreateWorkspace,
   canManageWorkspace,
   isReadOnly,
@@ -35,7 +36,8 @@ import {
   workspacePath,
   type Section,
 } from "../routes";
-import { Sidebar, SidebarAccount, discussionIdentity } from "./Sidebar";
+import { Sidebar, SidebarAccount } from "./Sidebar";
+import { discussionIdentity } from "../api/discussion-identity";
 import { WorkspaceSwitcher } from "./WorkspaceSwitcher";
 import { commandPaletteShortcut } from "./keyboard";
 import { TopBar, sectionLabels } from "./TopBar";
@@ -151,6 +153,7 @@ export function AppShell({
   const [drawer, setDrawer] = useState(false);
   const [palette, setPalette] = useState(false);
   const [create, setCreate] = useState(false);
+  const [createOrg, setCreateOrg] = useState(false);
   const [confirmSignOut, setConfirmSignOut] = useState(false);
   const shouldBlock = useCallback<BlockerFunction>(
     (attempt) =>
@@ -331,7 +334,12 @@ export function AppShell({
           tenancy={tenancy}
           organizations={session.organizations}
           allowCreate={allowCreate}
+          inbox={section === "inbox"}
           open={open}
+          createOrg={() => {
+            setDrawer(false);
+            setCreateOrg(true);
+          }}
           create={() => {
             setDrawer(false);
             setCreate(true);
@@ -486,6 +494,12 @@ export function AppShell({
             perform={() => logout.run(signOut)}
           />
         )
+      )}
+      {tenancy === "multi_organization" && (
+        <CreateOrganization
+          open={createOrg}
+          close={() => setCreateOrg(false)}
+        />
       )}
       <CreateWorkspace
         open={create}

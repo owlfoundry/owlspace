@@ -1,3 +1,15 @@
+import type { ReturnContext } from "./cardNavigation";
+import {
+  discussionAuthor,
+  mentionFields,
+  mentionKey,
+  mentionRefs,
+  type MentionRef,
+} from "../../api/discussion-identity";
+import { ActionMenu } from "../../components/ui/ActionMenu";
+import { ConfirmAction } from "../../components/ui/Operations";
+import { MentionDeliveries } from "../../components/MentionDelivery";
+import { discussionDetailKey } from "../../api/discussion-projection";
 import {
   uploadCardComment,
   writeComment,
@@ -13,8 +25,15 @@ import { InspectorCollection } from "./InspectorCollection";
 import { formatDate } from "../../i18n/locale";
 import { useLocale } from "../../i18n/provider";
 import { useInfiniteQuery, useQueries, useQuery } from "@tanstack/react-query";
-import { useRef, useState, type DragEvent, type ReactNode } from "react";
-import { Link } from "react-router";
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type DragEvent,
+  type ReactNode,
+} from "react";
+import { Link, useLocation } from "react-router";
 import {
   attachmentUsageOptions,
   downloadAttachment,
@@ -41,12 +60,14 @@ import {
 import { useAttachmentRemoval } from "../../components/AttachmentRemoval";
 import {
   DiscussionBodyActions,
+  DiscussionCopyButton,
   useDiscussionBody,
 } from "../../components/DiscussionBodyActions";
 import {
   api,
   required,
   useScopeGeneration,
+  useCapabilities,
   type Schema,
 } from "../../api/session";
 import {
@@ -59,6 +80,8 @@ import {
 import { formatBytes } from "../../api/format";
 import {
   AgentBadge,
+  Avatar,
+  Icon,
   Composer,
   InlineFileTrigger,
   MentionPicker,
@@ -86,30 +109,37 @@ export function RevisionEditor({
   save,
   reload,
   render,
-  actions,
+  renderHeader,
   inline = false,
   surfaceEdit = false,
   commentBody = false,
   ready = true,
+  mentionEditor,
 }: {
   label: string;
   value: string;
   revision: number;
   multiline?: boolean;
-  save: (_text: string, _revision: number) => Promise<void>;
+  save: (
+    _text: string,
+    _revision: number,
+    _mentions: MentionRef[],
+  ) => Promise<void>;
   reload: () => Promise<unknown>;
   render: (_text: string) => ReactNode;
-  actions?: ReactNode;
+  renderHeader?: (_begin?: () => void) => ReactNode;
   inline?: boolean;
   surfaceEdit?: boolean;
   commentBody?: boolean;
   ready?: boolean;
+  mentionEditor?: { people: People; account: string; initial: MentionRef[] };
 }) {
   const { t } = useLocale();
   const [draft, setDraft] = useState<{
     text: string;
     base: number;
     compare: boolean;
+    mentions: MentionRef[];
   } | null>(null);
   const action = useAction();
   const conflict =
@@ -123,7 +153,7 @@ export function RevisionEditor({
     if (!draft || invalid || !ready) return;
     void action.run(async () => {
       try {
-        await save(draft.text, expected);
+        await save(draft.text, expected, draft.mentions);
         setDraft(null);
       } catch (error) {
         if (error instanceof RevisionConflict || accessLost(error))
@@ -132,7 +162,13 @@ export function RevisionEditor({
       }
     });
   }
-  const begin = () => setDraft({ text: value, base: revision, compare: false });
+  const begin = () =>
+    setDraft({
+      text: value,
+      base: revision,
+      compare: false,
+      mentions: mentionEditor?.initial ?? [],
+    });
   if (!draft && surfaceEdit)
     return (
       <div
@@ -163,40 +199,25 @@ export function RevisionEditor({
           type="button"
           className="inspector-edit-title"
           onClick={() =>
-            setDraft({ text: value, base: revision, compare: false })
+            setDraft({
+              text: value,
+              base: revision,
+              compare: false,
+              mentions: mentionEditor?.initial ?? [],
+            })
           }
         >
           {value}
         </button>
       </h2>
     );
-  if (!draft) {
-    const edit = (
-      <Button
-        variant={actions ? "secondary" : "quiet"}
-        size={actions ? "sm" : "md"}
-        disabled={!ready}
-        onClick={() =>
-          setDraft({ text: value, base: revision, compare: false })
-        }
-      >
-        {t("automationEntry.edit")} {label}
-      </Button>
-    );
+  if (!draft)
     return (
-      <div className="revision-read">
+      <>
+        {renderHeader?.(begin)}
         {render(value)}
-        {actions ? (
-          <div className="inspector-actions">
-            {edit}
-            {actions}
-          </div>
-        ) : (
-          edit
-        )}
-      </div>
+      </>
     );
-  }
   const common = {
     autoFocus: true,
     value: draft.text,
@@ -205,113 +226,227 @@ export function RevisionEditor({
     ) => setDraft({ ...draft, text: event.currentTarget.value }),
   };
   return (
-    <form
-      className="product-form revision-editor"
-      onKeyDown={(event) => {
-        if (
-          event.key !== "Escape" ||
-          action.pending ||
-          event.nativeEvent.isComposing
-        )
-          return;
-        event.preventDefault();
-        event.stopPropagation();
-        setDraft(null);
-      }}
-      onSubmit={(event) => {
-        event.preventDefault();
-        commit(draft.base);
-      }}
-    >
-      <Field
-        label={t("common.editNamed", { name: label })}
-        hint={
-          invalid && t(commentBody ? "cardNotes.bodyLimit" : "card.titleLimit")
-        }
+    <>
+      {renderHeader?.()}
+      <form
+        className="product-form revision-editor"
+        onKeyDown={(event) => {
+          if (
+            event.key !== "Escape" ||
+            action.pending ||
+            event.nativeEvent.isComposing
+          )
+            return;
+          event.preventDefault();
+          event.stopPropagation();
+          setDraft(null);
+        }}
+        onSubmit={(event) => {
+          event.preventDefault();
+          commit(draft.base);
+        }}
       >
-        {multiline ? (
-          <Textarea {...common} rows={5} aria-invalid={!!invalid} />
-        ) : (
-          <Input {...common} required aria-invalid={!!invalid} />
-        )}
-      </Field>
-      {conflict ? (
-        <div className="product-conflict" role="status">
-          <strong>{t("card.fieldConflict", { field: label })}</strong>
-          <p>
-            {t("card.fieldConflictDetail", {
-              current: conflict.current ?? revision,
-              base: draft.base,
-            })}
-          </p>
-          {conflict.detail && <p>{conflict.detail}</p>}
-          {draft.compare && ready && (
-            <div className="revision-current">
-              <small>{t("cardNotes.currentServerVersion")}</small>
-              {render(value)}
-            </div>
+        <Field
+          label={t("common.editNamed", { name: label })}
+          hint={
+            invalid &&
+            t(commentBody ? "cardNotes.bodyLimit" : "card.titleLimit")
+          }
+        >
+          {multiline ? (
+            <Textarea {...common} rows={5} aria-invalid={!!invalid} />
+          ) : (
+            <Input {...common} required aria-invalid={!!invalid} />
           )}
-          <div className="product-actions">
+        </Field>
+        {mentionEditor && (
+          <CommentMentions
+            {...mentionEditor}
+            selected={draft.mentions}
+            disabled={action.pending}
+            change={(mentions, added) =>
+              setDraft({
+                ...draft,
+                mentions,
+                text: added ? appendMention(draft.text, added) : draft.text,
+              })
+            }
+          />
+        )}
+        {conflict ? (
+          <div className="product-conflict" role="status">
+            <strong>{t("card.fieldConflict", { field: label })}</strong>
+            <p>
+              {t("card.fieldConflictDetail", {
+                current: conflict.current ?? revision,
+                base: draft.base,
+              })}
+            </p>
+            {conflict.detail && <p>{conflict.detail}</p>}
+            {draft.compare && ready && (
+              <div className="revision-current">
+                <small>{t("cardNotes.currentServerVersion")}</small>
+                {render(value)}
+              </div>
+            )}
+            <div className="product-actions">
+              <Button
+                type="button"
+                onClick={() => {
+                  setDraft({ ...draft, compare: true });
+                  void reload();
+                }}
+              >
+                {t("settingsForm.reloadCompare")}
+              </Button>
+              <Button
+                type="button"
+                disabled={
+                  action.pending ||
+                  !!invalid ||
+                  !ready ||
+                  revision === draft.base ||
+                  (conflict.current != null && revision < conflict.current)
+                }
+                onClick={() => commit(revision)}
+              >
+                {t("card.retryEdit", {
+                  revision: conflict.current ?? revision,
+                })}
+              </Button>
+            </div>
+          </div>
+        ) : (
+          <ErrorState error={action.error} />
+        )}
+        <div className="product-actions">
+          {!conflict && (
             <Button
-              type="button"
-              onClick={() => {
-                setDraft({ ...draft, compare: true });
-                void reload();
-              }}
-            >
-              {t("settingsForm.reloadCompare")}
-            </Button>
-            <Button
-              type="button"
+              variant="primary"
+              type="submit"
               disabled={
                 action.pending ||
                 !!invalid ||
                 !ready ||
-                revision === draft.base ||
-                (conflict.current != null && revision < conflict.current)
+                (draft.text === value &&
+                  (!mentionEditor ||
+                    draft.mentions.map(mentionKey).join() ===
+                      mentionEditor.initial.map(mentionKey).join()))
               }
-              onClick={() => commit(revision)}
             >
-              {t("card.retryEdit", { revision: conflict.current ?? revision })}
+              {t("cardNotes.save")} {label}
             </Button>
-          </div>
-        </div>
-      ) : (
-        <ErrorState error={action.error} />
-      )}
-      <div className="product-actions">
-        {!conflict && (
+          )}
           <Button
-            variant="primary"
-            type="submit"
-            disabled={
-              action.pending || !!invalid || !ready || draft.text === value
-            }
+            variant="quiet"
+            disabled={action.pending}
+            onClick={() => setDraft(null)}
           >
-            {t("cardNotes.save")} {label}
+            {t("cardNotes.cancelEdit")}
           </Button>
-        )}
-        <Button
-          variant="quiet"
-          disabled={action.pending}
-          onClick={() => setDraft(null)}
-        >
-          {t("cardNotes.cancelEdit")}
-        </Button>
-      </div>
-    </form>
+        </div>
+      </form>
+    </>
   );
 }
 
-function agentMentions(body: string, agents: People["agents"]) {
-  return agents
-    .filter(({ name }) => body.includes(`@${name}`))
-    .map(({ agent_id }) => agent_id);
+const appendMention = (body: string, name: string) =>
+  `${body}${body && !/\s$/u.test(body) ? " " : ""}@${name} `;
+
+function CommentMentions({
+  people,
+  account,
+  selected,
+  change,
+  disabled,
+}: {
+  people: People;
+  account: string;
+  selected: MentionRef[];
+  change: (_next: MentionRef[], _added?: string) => void;
+  disabled: boolean;
+}) {
+  const { t } = useLocale();
+  const humans = people.roster.map((person) => ({
+    kind: "human" as const,
+    id: person.account_id,
+    label: person.display_name,
+    icon: <Avatar name={person.display_name} />,
+  }));
+  const agents = people.agents.map((agent) => ({
+    kind: "agent" as const,
+    id: agent.agent_id,
+    label: agent.name,
+    icon: <AgentBadge name={agent.name} status={agent.presence} />,
+  }));
+  const targets = [...humans, ...agents];
+  const choices = targets.filter(
+    (target) =>
+      target.id !== account &&
+      !selected.some((ref) => mentionKey(ref) === mentionKey(target)),
+  );
+  return (
+    <div className="row collab-wrap">
+      <MentionPicker
+        disabled={disabled}
+        options={choices.map((target) => ({
+          value: mentionKey(target),
+          label: target.label,
+          icon: target.icon,
+          description: t(
+            target.kind === "agent" ? "discussions.agent" : "chat.authorMember",
+          ),
+        }))}
+        choose={(key) => {
+          const target = choices.find(
+            (candidate) => mentionKey(candidate) === key,
+          );
+          if (target)
+            change(
+              [...selected, { kind: target.kind, id: target.id }],
+              target.label,
+            );
+        }}
+      />
+      {selected.length > 0 && (
+        <div className="picker-chips" aria-label={t("chat.mentions")}>
+          {selected.map((ref) => {
+            const key = mentionKey(ref);
+            const label =
+              targets.find((target) => mentionKey(target) === key)?.label ??
+              t(
+                ref.kind === "agent"
+                  ? "discussions.agent"
+                  : "chat.authorMember",
+              );
+            return (
+              <button
+                className="picker-chip"
+                key={key}
+                type="button"
+                disabled={disabled}
+                aria-label={t("chat.removeMention", { name: label })}
+                onClick={() =>
+                  change(
+                    selected.filter((target) => mentionKey(target) !== key),
+                  )
+                }
+              >
+                <span>@{label}</span>
+                <Icon name="close" />
+              </button>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
 }
 
 function useCommentAttachmentCap(scope: Scope) {
-  const usage = useQuery(attachmentUsageOptions(scope));
-  return commentAttachmentCap(readable(usage)?.chat_files);
+  const enabled = useCapabilities(true).data?.space_files_enabled === true;
+  const usage = useQuery({ ...attachmentUsageOptions(scope), enabled });
+  return { enabled, cap: commentAttachmentCap(readable(usage)?.chat_files) };
 }
 
 function useCommentFileDrop(
@@ -369,7 +504,8 @@ export function CommentComposer({
   const [body, setBody] = useState("");
   const [files, setFiles] = useState<File[]>([]);
   const [tooManyFiles, setTooManyFiles] = useState(false);
-  const cap = useCommentAttachmentCap(path);
+  const [mentions, setMentions] = useState<MentionRef[]>([]);
+  const { cap, enabled } = useCommentAttachmentCap(path);
   const bodyTooLong = utf8Size(body) > commentBodyLimit;
   const canPost =
     !bodyTooLong && files.length <= cap && (!!body.trim() || !!files.length);
@@ -383,7 +519,7 @@ export function CommentComposer({
       try {
         const content = {
           body,
-          mentioned_agent_ids: agentMentions(body, people.agents),
+          ...mentionFields(mentions),
         };
         if (signal)
           await uploadCardComment(
@@ -402,6 +538,7 @@ export function CommentComposer({
           );
         if (signal?.aborted) return;
         setBody("");
+        setMentions([]);
         setFiles([]);
         setTooManyFiles(false);
         await refresh();
@@ -417,14 +554,6 @@ export function CommentComposer({
     void action.run(() => (files.length ? uploads.run(submit) : submit()));
   }
   const conflict = action.error instanceof RevisionConflict;
-  const mentions = [
-    ...people.agents.map((agent) => ({
-      value: agent.agent_id,
-      label: agent.name,
-      description: t("discussions.agent"),
-      icon: <AgentBadge name={agent.name} status={agent.presence} />,
-    })),
-  ];
   function edit(next: string) {
     if (!body && !files.length) setBase(card.revision);
     setBody(next);
@@ -437,7 +566,7 @@ export function CommentComposer({
     if (!body && !files.length) setBase(card.revision);
     setFiles(staged);
   }
-  const drop = useCommentFileDrop(!pending, stage);
+  const drop = useCommentFileDrop(enabled && !pending, stage);
   return (
     <div
       className="comment-drop"
@@ -484,30 +613,35 @@ export function CommentComposer({
         busy={action.pending}
         tools={
           <>
-            <InlineFileTrigger
-              multiple
+            {enabled ? (
+              <InlineFileTrigger
+                multiple
+                disabled={pending}
+                onFiles={stage}
+                attachments={files.map((file, index) => ({
+                  key: `${index}:${file.name}`,
+                  name: file.name,
+                  detail: formatBytes(file.size, locale),
+                  remove: () => {
+                    setFiles(files.filter((_, position) => position !== index));
+                    setTooManyFiles(false);
+                  },
+                }))}
+              />
+            ) : (
+              <small className="muted">{t("files.notConfigured")}</small>
+            )}
+            <CommentMentions
+              people={people}
+              account={account}
+              selected={mentions}
               disabled={pending}
-              onFiles={stage}
-              attachments={files.map((file, index) => ({
-                key: `${index}:${file.name}`,
-                name: file.name,
-                detail: formatBytes(file.size, locale),
-                remove: () => {
-                  setFiles(files.filter((_, position) => position !== index));
-                  setTooManyFiles(false);
-                },
-              }))}
-            />
-            <MentionPicker
-              options={mentions}
-              disabled={pending}
-              choose={(id) => {
-                const next = mentions.find((item) => item.value === id);
-                if (!next) return;
-                edit(
-                  `${body}${body && !/\s$/u.test(body) ? " " : ""}@${next.label} `,
-                );
-                field.current?.focus();
+              change={(next, added) => {
+                setMentions(next);
+                if (added) {
+                  edit(appendMention(body, added));
+                  field.current?.focus();
+                }
               }}
             />
           </>
@@ -535,25 +669,51 @@ export function CommentComposer({
   );
 }
 
+export async function deleteCardComment(
+  path: Scope & { card: string; comment: string },
+  expectedRevision: number,
+  dismiss: () => void,
+  refresh: () => Promise<unknown>,
+) {
+  try {
+    checkRevision(
+      await api.DELETE(commentApi, {
+        params: { path, query: { expected_revision: expectedRevision } },
+      }),
+    );
+  } catch (error) {
+    if (!(error instanceof RevisionConflict)) throw error;
+    dismiss();
+  }
+  await refresh();
+}
+
 function CommentItem({
   comment: summary,
-  own,
+  account,
+  writable,
   path,
   people,
   cardLink,
+  boardReturn,
   refresh,
   refreshComments,
 }: {
   comment: CommentSummary;
-  own: boolean;
+  account: string;
+  writable: boolean;
   path: Scope & { card: string };
   people: People;
   cardLink: (_id: string) => string;
+  boardReturn: ReturnContext | undefined;
   refresh: () => Promise<unknown>;
   refreshComments: () => Promise<unknown>;
 }) {
   const { locale, t } = useLocale();
-  const action = useAction();
+  const [deleting, setDeleting] = useState<{
+    generation: number;
+    revision: number;
+  }>();
   const body = useDiscussionBody<Comment>({
     scope: path,
     domain: "cards",
@@ -574,30 +734,75 @@ function CommentItem({
     refresh: refreshComments,
   });
   const comment = body.value;
+  const identity = discussionAuthor(comment, account);
+  const own = writable && identity?.own;
+  const currentDelete =
+    own &&
+    !comment.deleted_at &&
+    !body.unavailable &&
+    deleting?.generation === body.generation &&
+    deleting.revision === comment.revision
+      ? deleting
+      : undefined;
+  useLayoutEffect(() => {
+    if (deleting && !currentDelete) setDeleting(undefined);
+  }, [deleting, currentDelete]);
+  const closeDelete = () =>
+    setDeleting((snapshot) =>
+      snapshot === currentDelete ? undefined : snapshot,
+    );
   const author =
-    people.roster.find(
-      ({ account_id }) => account_id === comment.author_account_id,
-    )?.display_name ??
-    people.agents.find(
-      ({ agent_id }) => agent_id === comment.author_principal_id,
-    )?.name ??
-    t("card.workspaceContributor");
+    identity?.kind === "human"
+      ? (people.roster.find(({ account_id }) => account_id === identity.id)
+          ?.display_name ?? t("chat.authorMember"))
+      : (people.agents.find(({ agent_id }) => agent_id === identity?.id)
+          ?.name ?? t("card.workspaceContributor"));
   const render = (text: string) => (
     <SafeMarkdown
       body={text}
       linked={comment.linked_cards}
       cardLink={cardLink}
+      cardLinkState={boardReturn ? { boardReturn } : undefined}
     />
+  );
+  const header = (edit?: () => void, editing = false) => (
+    <header>
+      <strong>{author}</strong>
+      <time dateTime={comment.created_at}>
+        {formatDate(locale, comment.created_at)}
+      </time>
+      {comment.edited_at && <small>{t("cardNotes.edited")}</small>}
+      {!editing && !comment.deleted_at && !body.unavailable && (
+        <div className="card-comment-actions">
+          <ActionMenu label={t("common.moreActions")}>
+            {edit && (
+              <Button variant="quiet" disabled={!body.complete} onClick={edit}>
+                {t("cardNotes.editComment")}
+              </Button>
+            )}
+            <DiscussionCopyButton state={body} />
+            {edit && (
+              <Button
+                variant="quiet-danger"
+                disabled={!body.complete}
+                onClick={() =>
+                  setDeleting({
+                    generation: body.generation,
+                    revision: comment.revision,
+                  })
+                }
+              >
+                {t("cardNotes.deleteComment")}
+              </Button>
+            )}
+          </ActionMenu>
+        </div>
+      )}
+    </header>
   );
   return (
     <article className="card-comment">
-      <header>
-        <strong>{author}</strong>
-        <time dateTime={comment.created_at}>
-          {formatDate(locale, comment.created_at)}
-        </time>
-        {comment.edited_at && <small>{t("cardNotes.edited")}</small>}
-      </header>
+      {(!own || comment.deleted_at || body.unavailable) && header()}
       {comment.deleted_at ? (
         <p className="muted">{t("cardNotes.commentDeleted")}</p>
       ) : body.unavailable ? (
@@ -614,14 +819,16 @@ function CommentItem({
               value={comment.body}
               revision={comment.revision}
               render={render}
+              renderHeader={(begin) => header(begin, !begin)}
               reload={refresh}
-              save={async (body, expected_revision) => {
+              mentionEditor={{ people, account, initial: mentionRefs(comment) }}
+              save={async (body, expected_revision, mentions) => {
                 await writeComment(
                   path,
                   {
                     body,
                     expected_revision,
-                    mentioned_agent_ids: agentMentions(body, people.agents),
+                    ...mentionFields(mentions),
                   },
                   crypto.randomUUID(),
                   comment.id,
@@ -633,31 +840,26 @@ function CommentItem({
             render(comment.body)
           )}
           <DiscussionBodyActions state={body} bodyBytes={summary.body_bytes} />
-          {own && (
-            <details className="comment-delete">
-              <summary>{t("cardNotes.deleteComment")}</summary>
-              <Button
-                variant="danger"
-                disabled={action.pending}
-                onClick={() =>
-                  void action.run(async () => {
-                    checkRevision(
-                      await api.DELETE(commentApi, {
-                        params: {
-                          path: { ...path, comment: comment.id },
-                          query: { expected_revision: comment.revision },
-                        },
-                      }),
-                    );
-                    await refresh();
-                  })
-                }
-              >
-                {t("cardNotes.confirmDelete")}
-              </Button>
-            </details>
+          <MentionDeliveries
+            deliveries={comment.mention_deliveries}
+            agents={people.agents}
+          />
+          {currentDelete && (
+            <ConfirmAction
+              title={t("cardNotes.deleteComment")}
+              detail={t("cardNotes.deleteCommentDetail")}
+              label={t("cardNotes.confirmDelete")}
+              close={closeDelete}
+              perform={() =>
+                deleteCardComment(
+                  { ...path, comment: comment.id },
+                  currentDelete.revision,
+                  closeDelete,
+                  refresh,
+                )
+              }
+            />
           )}
-          <ErrorState error={action.error} />
         </>
       )}
     </article>
@@ -739,7 +941,7 @@ export function CardAttachments({
   const { t } = useLocale();
   const path = { ...scope, card: card.id };
   const action = useAction();
-  const cap = useCommentAttachmentCap(scope);
+  const { cap, enabled } = useCommentAttachmentCap(scope);
   const [tooManyFiles, setTooManyFiles] = useState(false);
   const artifacts = useQuery({
     queryKey: workspaceKey(scope, "cards", card.id, "artifacts"),
@@ -757,7 +959,7 @@ export function CardAttachments({
   const selected = pins.find(({ id }) => id === pin);
   const generation = useScopeGeneration(scope);
   const attachments = useQueries({
-    queries: comments
+    queries: (enabled ? comments : [])
       .filter((entry) => !entry.deleted_at)
       .map((comment) =>
         commentAttachmentsOptions({ ...path, comment: comment.id }, generation),
@@ -779,7 +981,7 @@ export function CardAttachments({
     );
   }
   const pending = action.pending || uploads.busy;
-  const drop = useCommentFileDrop(writable && !pending, attach);
+  const drop = useCommentFileDrop(enabled && writable && !pending, attach);
   return (
     <div
       className="inspector-body-drop"
@@ -832,7 +1034,7 @@ export function CardAttachments({
             ))}
           </ul>
         )}
-        {writable && (
+        {enabled && writable && (
           <InlineFileTrigger
             label={t("cardNotes.attachFiles")}
             text={t("cardInspector.attach")}
@@ -889,6 +1091,64 @@ function CardAttachmentItem({
   );
 }
 
+const commentSeekLimit = 10;
+
+export function useCommentAnchor(
+  path: Scope & { card: string },
+  anchor: string | null,
+  comments: ReturnType<typeof useCardComments>,
+) {
+  const entries = readable(comments)?.pages.flatMap((page) => page.items) ?? [];
+  const inPage = !!anchor && entries.some(({ id }) => id === anchor);
+  const [seek, setSeek] = useState({ anchor, pages: 0 });
+  const pages = seek.anchor === anchor ? seek.pages : 0;
+  const { fetchNextPage, hasNextPage, isFetching, error: listError } = comments;
+  const missing = !!anchor && !inPage && hasNextPage && !listError;
+  useEffect(() => {
+    if (!missing || isFetching || pages >= commentSeekLimit) return;
+    setSeek({ anchor, pages: pages + 1 });
+    void fetchNextPage({ cancelRefetch: false });
+  }, [anchor, missing, isFetching, pages, fetchNextPage]);
+
+  const generation = useScopeGeneration(path);
+  const fallback = missing && pages >= commentSeekLimit;
+  const target = useQuery({
+    queryKey: discussionDetailKey(
+      path,
+      "cards",
+      path.card,
+      { id: anchor ?? "", revision: "latest" },
+      generation,
+    ),
+    meta: { clearOnAccessLoss: true },
+    enabled: fallback && !isFetching,
+    queryFn: async ({ signal }) =>
+      required(
+        await api.GET(commentApi, {
+          params: { path: { ...path, comment: anchor! } },
+          signal,
+          cache: "no-store",
+        }),
+      ),
+  });
+  const full = fallback ? readable(target) : undefined;
+  const unavailable =
+    fallback && (accessLost(target.error) || !!full?.deleted_at);
+  const error = fallback && !unavailable ? target.error : undefined;
+  const pinned =
+    full && !unavailable && !error
+      ? { ...full, body_bytes: utf8Size(full.body), body_truncated: false }
+      : undefined;
+  return {
+    entries,
+    pinned,
+    found: inPage || !!pinned,
+    unavailable,
+    error,
+    retry: target.refetch,
+  };
+}
+
 export function CardDiscussion({
   scope,
   card,
@@ -897,6 +1157,7 @@ export function CardDiscussion({
   account,
   people,
   cardLink,
+  boardReturn,
   refresh,
 }: {
   scope: Scope;
@@ -906,6 +1167,7 @@ export function CardDiscussion({
   account: string;
   people: People;
   cardLink: (_id: string) => string;
+  boardReturn?: ReturnContext;
   refresh: () => Promise<unknown>;
 }) {
   const { t } = useLocale();
@@ -914,7 +1176,22 @@ export function CardDiscussion({
     ...channelsOptions(scope),
     enabled: card.linked_discussions.length > 0,
   });
-  const entries = readable(comments)?.pages.flatMap((page) => page.items) ?? [];
+  const { hash } = useLocation();
+  const anchor = hash.startsWith("#comment-") ? hash.slice(9) : null;
+  const {
+    entries,
+    pinned,
+    found: anchored,
+    unavailable: anchorUnavailable,
+    error: anchorError,
+    retry: retryAnchor,
+  } = useCommentAnchor(path, anchor, comments);
+  useLayoutEffect(() => {
+    if (anchored)
+      document
+        .getElementById(`comment-${anchor}`)
+        ?.scrollIntoView({ block: "center" });
+  }, [anchor, anchored]);
   const [showActivity, setShowActivity] = useState(false);
   const activity = useQuery({
     queryKey: workspaceKey(scope, "cards", card.id, "activity"),
@@ -933,6 +1210,7 @@ export function CardDiscussion({
         }))
       : []),
   ].sort((a, b) => a.entry.created_at.localeCompare(b.entry.created_at));
+  if (pinned) timeline.unshift({ comment: true, entry: pinned });
   return (
     <>
       <InspectorCollection
@@ -963,7 +1241,8 @@ export function CardDiscussion({
           <Link
             className="inline-card-link"
             key={link.comment_id}
-            to={cardLink(link.card_id)}
+            to={`${cardLink(link.card_id)}#comment-${link.comment_id}`}
+            state={boardReturn ? { boardReturn } : undefined}
           >
             {t("cardNotes.relatedCardComment")}
           </Link>
@@ -984,19 +1263,31 @@ export function CardDiscussion({
         <ErrorState
           error={comments.error ?? (showActivity ? activity.error : undefined)}
         />
+        {anchorUnavailable && (
+          <p className="muted" role="status">
+            {t("cardNotes.linkedCommentUnavailable")}
+          </p>
+        )}
+        <ErrorState error={anchorError} again={() => void retryAnchor()} />
         {!timeline.length && !comments.isPending && !comments.error && (
           <p className="muted">{t("cardNotes.noCommentsYet")}</p>
         )}
         <ol className="inspector-timeline">
           {timeline.map(({ comment, entry }) => (
-            <li key={`${comment}:${entry.id}`}>
+            <li
+              key={`${comment}:${entry.id}`}
+              id={comment ? `comment-${entry.id}` : undefined}
+              aria-current={comment && entry.id === anchor ? "true" : undefined}
+            >
               {comment ? (
                 <CommentItem
                   comment={entry}
-                  own={writable && entry.author_account_id === account}
+                  account={account}
+                  writable={writable}
                   path={path}
                   people={people}
                   cardLink={cardLink}
+                  boardReturn={boardReturn}
                   refresh={refresh}
                   refreshComments={() =>
                     comments.refetch({ throwOnError: true })

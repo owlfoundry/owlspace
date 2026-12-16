@@ -1,6 +1,8 @@
 import { ValidationError } from "../../i18n/validation-error";
-import { ApiError } from "../../api/session";
-import { useLocale, type Key } from "../../i18n/provider";
+import { formatBytes } from "../../api/format";
+import { ApiError, QuotaError } from "../../api/session";
+import { useLocale } from "../../i18n/provider";
+import type { StaticKey } from "../../i18n/translate";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { Button } from "./Button";
 import type { LabelSwatch } from "../../lib/labelColor";
@@ -210,7 +212,7 @@ export function Toast({ message }: { message: string }) {
   );
 }
 const requestErrors: Readonly<
-  Partial<Record<number, Extract<Key, `error.${string}`>>>
+  Partial<Record<number, Extract<StaticKey, `error.${string}`>>>
 > = {
   400: "error.invalid",
   401: "error.auth",
@@ -228,18 +230,29 @@ export function ErrorState({
   error: unknown;
   again?: () => void;
 }) {
-  const { t } = useLocale();
+  const { t, locale } = useLocale();
   if (!error || (error instanceof DOMException && error.name === "AbortError"))
     return null;
+  const formatQuota = (value: number) =>
+    error instanceof QuotaError && error.quota.metric.endsWith("bytes")
+      ? formatBytes(value, locale)
+      : new Intl.NumberFormat(locale).format(value);
   return (
     <div className="error" role="alert">
-      {error instanceof ApiError
-        ? t(requestErrors[error.status] ?? "error.request")
-        : error instanceof ValidationError
-          ? t(error.key)
-          : error instanceof Error
-            ? error.message
-            : t("error.generic")}
+      {error instanceof QuotaError
+        ? error.quota.current == null
+          ? t("error.quotaLimit", { limit: formatQuota(error.quota.limit) })
+          : t("error.quotaUsage", {
+              used: formatQuota(error.quota.current),
+              limit: formatQuota(error.quota.limit),
+            })
+        : error instanceof ApiError
+          ? t(requestErrors[error.status] ?? "error.request")
+          : error instanceof ValidationError
+            ? t(error.key)
+            : error instanceof Error
+              ? error.message
+              : t("error.generic")}
       {again && (
         <Button variant="quiet" onClick={again}>
           {t("common.retry")}

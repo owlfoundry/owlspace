@@ -1,9 +1,9 @@
 import { useLocale } from "../i18n/provider";
 import { useQuery } from "@tanstack/react-query";
-import { Link, Navigate, useLocation, useNavigate } from "react-router";
+import { Navigate, useLocation, useNavigate } from "react-router";
 import { boardsOptions, cardOptions } from "../api/boards";
 import { accessLost, readable } from "../api/workspace";
-import { ErrorState, Skeleton } from "../components/ui";
+import { Button, ErrorState, Skeleton } from "../components/ui";
 import { workspacePath } from "../routes";
 import {
   canManageWorkspace,
@@ -56,17 +56,21 @@ export function Boards({
         (accessLost(cardQuery.error) ? undefined : context?.board));
   const back = () => {
     if (context?.workspaceList) {
-      navigate(`${root}/boards${context.search}`, {
+      navigate(`${root}/boards${context.search}${context.hash ?? ""}`, {
         replace: true,
         state: { workspaceCardFocus: context.focus },
       });
       return;
     }
+    const returnBoard = context?.board ?? boardId;
     navigate(
-      boardId
-        ? `${root}/boards/${boardId}${context?.search ?? ""}`
+      returnBoard
+        ? `${root}/boards/${returnBoard}${context?.search ?? ""}${context?.hash ?? ""}`
         : `${root}/boards`,
-      { replace: true },
+      {
+        replace: true,
+        state: context ? { boardRestore: context } : undefined,
+      },
     );
   };
   const open = (id: string, boardReturn: ReturnContext) =>
@@ -97,7 +101,9 @@ export function Boards({
       )
     ) : (
       <div className="product-page">
-        <Link to={`${root}/boards`}>{t("boards.back")}</Link>
+        <Button variant="quiet" onClick={back}>
+          {t("boards.back")}
+        </Button>
         {cardQuery.isPending ? (
           <Skeleton label={t("boards.loadingCard")} />
         ) : (

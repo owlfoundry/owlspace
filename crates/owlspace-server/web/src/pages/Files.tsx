@@ -1,8 +1,9 @@
+import { useCapabilities } from "../api/session";
 import { WorkBar } from "../shell/WorkBar";
 import { useLocale } from "../i18n/provider";
 import { useState } from "react";
 import { useSearchParams } from "react-router";
-import { Button, SegmentedControl } from "../components/ui";
+import { Button, EmptyState, SegmentedControl } from "../components/ui";
 import { workspacePath } from "../routes";
 import { isReadOnly, type WorkspaceProps } from "./Workspace";
 import { ChatFilesTab } from "./files/ChatFilesTab";
@@ -19,13 +20,16 @@ export function Files({
   const scope = { org: org.organization_id, workspace: workspace.workspace_id };
   const writable =
     !isReadOnly(org, workspace) && workspace.effective_role !== "viewer";
+  const enabled = useCapabilities(true).data?.space_files_enabled === true;
+  const canDelete =
+    workspace.lifecycle === "active" && workspace.effective_role !== "viewer";
   const [params, setParams] = useSearchParams();
   const chat = params.get("show") === "chat";
   const [upload, setUpload] = useState(false);
   return (
     <div className="collab-surface files-page">
       <WorkBar>
-        {!chat && writable && (
+        {enabled && !chat && writable && (
           <Button variant="primary" onClick={() => setUpload(true)}>
             {t("files.upload")}
           </Button>
@@ -51,11 +55,19 @@ export function Files({
           workspace={workspace.name}
           account={account}
           writable={writable}
+          transfers={enabled}
+        />
+      ) : enabled ? (
+        <SpaceFilesTab
+          scope={scope}
+          account={account}
+          writable={writable}
+          canDelete={canDelete}
         />
       ) : (
-        <SpaceFilesTab scope={scope} account={account} writable={writable} />
+        <EmptyState title={t("files.notConfigured")} detail="" />
       )}
-      {!chat && upload && (
+      {enabled && !chat && writable && upload && (
         <Upload
           scope={scope}
           account={account}

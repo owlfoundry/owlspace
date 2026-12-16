@@ -304,20 +304,31 @@ export function relativePath(value: string, limit: number) {
 
 type MemoryContents = Pick<Schema<"PutMemoryFile">, "path" | "content">;
 
+export type MemoryFence = Pick<Schema<"MemoryFile">, "file_id" | "revision">;
+
 export type MemoryWrite = MemoryContents &
   (
-    | { create_only: true; expected_revision?: never }
-    | { expected_revision: number; create_only?: never }
+    | { create_only: true; expected_revision?: never; expected_file_id?: never }
+    | {
+        expected_revision: number;
+        expected_file_id: string;
+        create_only?: never;
+      }
   );
 
 export function memoryWriteBody(
   value: MemoryContents,
-  revision?: number,
+  fence?: MemoryFence,
 ): MemoryWrite {
   const { path, content } = value;
-  return revision === undefined
-    ? { path, content, create_only: true }
-    : { path, content, expected_revision: revision };
+  return fence
+    ? {
+        path,
+        content,
+        expected_revision: fence.revision,
+        expected_file_id: fence.file_id,
+      }
+    : { path, content, create_only: true };
 }
 
 export function isMemorySaveConflict(status: number, code: string | undefined) {
@@ -331,7 +342,7 @@ export function memoryIssue(
   content: string,
   files: readonly Pick<Schema<"MemoryFileSummary">, "path" | "byte_len">[],
   creating: boolean,
-) {
+): "memoryPath" | "memoryFile" | "memoryCount" | "memoryTotal" | undefined {
   if (!relativePath(path, memoryLimits.path)) return "memoryPath";
   const old = files.find((file) => file.path === path);
   const bytes = utf8Size(content);

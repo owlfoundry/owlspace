@@ -1,3 +1,4 @@
+import { MentionDeliveries } from "../../components/MentionDelivery";
 import { ActionMenu } from "../../components/ui/ActionMenu";
 import { formatDate } from "../../i18n/locale";
 import { useLocale } from "../../i18n/provider";
@@ -14,6 +15,7 @@ import {
 } from "../../api/boards";
 import { refreshDiscussions, type DiscussionPath } from "../../api/discussions";
 import {
+  applyChannelMessageEdit,
   channelHistoryOptions,
   channelMessageApi as route,
   messageAttachmentsOptions,
@@ -22,12 +24,16 @@ import { ValidationError } from "../../i18n/validation-error";
 import { cardTitleLimit, scalarCount } from "../../api/text-limits";
 import {
   DiscussionBodyActions,
+  DiscussionCopyButton,
   useDiscussionBody,
 } from "../../components/DiscussionBodyActions";
 import {
   api,
+  ApiError,
+  ensureOk,
   queryClient,
   required,
+  sessionProof,
   useScopeGeneration,
   type Schema,
 } from "../../api/session";
@@ -40,6 +46,7 @@ import {
   ErrorState,
   Field,
   Input,
+  Textarea,
   Combobox,
   Option,
 } from "../../components/ui";
@@ -292,6 +299,126 @@ function CreateFromMessage({
   );
 }
 
+function OwnMessageDialog({
+  kind,
+  message,
+  path,
+  account,
+  generation,
+  stale,
+  close,
+  onError,
+}: {
+  kind: "edit" | "delete";
+  message: Message;
+  path: DiscussionPath;
+  account: string;
+  generation: number;
+  stale: boolean;
+  close: () => void;
+  onError: (_error: unknown) => void;
+}) {
+  const { t } = useLocale();
+  const [draft, setDraft] = useState(message.body);
+  const action = useAction();
+  const deleting = kind === "delete";
+  const title = t(deleting ? "message.delete" : "message.edit");
+  return (
+    <Dialog open title={title} close={close} dismissible={!action.pending}>
+      <form
+        className="stack"
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (stale) return;
+          void action.run(async () => {
+            try {
+              const params = { path: { ...path, message: message.id } };
+              if (deleting) {
+                ensureOk(
+                  (
+                    await api.DELETE(route, {
+                      params: {
+                        ...params,
+                        query: { expected_revision: message.revision },
+                      },
+                    })
+                  ).response,
+                );
+              } else {
+                const proof = sessionProof(account, path);
+                const edited = required(
+                  await api.PATCH(route, {
+                    params,
+                    headers: proof(),
+                    body: {
+                      expected_revision: message.revision,
+                      body: draft,
+                      mentioned_account_ids: message.mentioned_account_ids,
+                      mentioned_agent_ids: message.mentioned_agent_ids,
+                      card_ids: [
+                        ...new Set(
+                          message.link_locations
+                            .filter(({ source }) => source === "explicit")
+                            .map(({ card_id }) => card_id),
+                        ),
+                      ],
+                    },
+                  }),
+                );
+                await applyChannelMessageEdit(
+                  queryClient,
+                  params.path,
+                  generation,
+                  edited,
+                  proof,
+                );
+              }
+            } catch (error) {
+              onError(error);
+              if (error instanceof ApiError && error.status === 409)
+                await refreshDiscussions(path);
+              throw error;
+            }
+            await refreshDiscussions(path);
+            close();
+          });
+        }}
+      >
+        {deleting ? (
+          <p>{t("message.deleteDetail")}</p>
+        ) : (
+          <Field label={t("chat.message")}>
+            <Textarea
+              autoFocus
+              rows={5}
+              maxLength={16384}
+              readOnly={action.pending}
+              value={draft}
+              onChange={(event) => setDraft(event.currentTarget.value)}
+            />
+          </Field>
+        )}
+        <ErrorState error={action.error} />
+        {stale && <small role="status">{t("message.changed")}</small>}
+        <div className="row form-actions">
+          <Button onClick={close} disabled={action.pending}>
+            {t("common.cancel")}
+          </Button>
+          <Button
+            variant={deleting ? "danger" : "primary"}
+            type="submit"
+            disabled={
+              action.pending || stale || (!deleting && draft === message.body)
+            }
+          >
+            {deleting ? title : t("common.save")}
+          </Button>
+        </div>
+      </form>
+    </Dialog>
+  );
+}
+
 export function MessageRow({
   path,
   entry: summary,
@@ -302,6 +429,7 @@ export function MessageRow({
   workspace,
   canWrite,
   canSend,
+  attachmentsEnabled,
   privateSource,
   selected,
   onError,
@@ -315,6 +443,7 @@ export function MessageRow({
   workspace: string;
   canWrite: boolean;
   canSend: boolean;
+  attachmentsEnabled: boolean;
   privateSource: boolean;
   selected: boolean;
   onError: (_error: unknown) => void;
@@ -353,6 +482,31 @@ export function MessageRow({
   });
   const entry = body.value;
   const owns = entry.author_account_id === account;
+  const [ownDialog, setOwnDialog] = useState<{
+    kind: "edit" | "delete";
+    message: Message;
+    generation: number;
+  }>();
+  const canEdit = canSend && owns && !entry.deleted_at && !body.unavailable;
+  useLayoutEffect(() => {
+    if (ownDialog && (!canEdit || ownDialog.generation !== generation))
+      setOwnDialog(undefined);
+  }, [ownDialog, canEdit, generation]);
+  const ownActions = canEdit
+    ? (["edit", "delete"] as const).map((kind) => (
+        <Button
+          key={kind}
+          variant={kind === "delete" ? "quiet-danger" : "quiet"}
+          disabled={!body.complete}
+          onClick={() =>
+            body.complete &&
+            setOwnDialog({ kind, message: body.complete, generation })
+          }
+        >
+          {t(kind === "edit" ? "message.edit" : "message.delete")}
+        </Button>
+      ))
+    : null;
   const reviewed =
     dialog &&
     body.reviewed &&
@@ -385,7 +539,7 @@ export function MessageRow({
     : (agent?.name ?? t("discussions.agent"));
   const attachments = useQuery({
     ...messageAttachmentsOptions({ ...path, message: entry.id }, generation),
-    enabled: !entry.deleted_at && !body.unavailable,
+    enabled: attachmentsEnabled && !entry.deleted_at && !body.unavailable,
   });
   const links = new Set(
     entry.link_locations
@@ -430,6 +584,10 @@ export function MessageRow({
               state={body}
               bodyBytes={summary.body_bytes}
             />
+            <MentionDeliveries
+              deliveries={entry.mention_deliveries}
+              agents={people.agents}
+            />
             {!!links.size && (
               <ul
                 className="discussion-card-strip"
@@ -468,20 +626,24 @@ export function MessageRow({
                 ))}
               </ul>
             )}
-            {canWrite && (
-              <div className="discussion-message-actions">
-                <div className="message-actions-desktop">
-                  {owns && canSend && (
-                    <Button
-                      variant="quiet"
-                      size="sm"
-                      icon={<Icon name="link" />}
-                      aria-label={t("message.linkCard")}
-                      title={t("message.linkCard")}
-                      disabled={!body.complete}
-                      onClick={() => open("link")}
-                    />
-                  )}
+            <div className="discussion-message-actions">
+              <div className="message-actions-desktop">
+                <ActionMenu label={t("common.moreActions")}>
+                  {ownActions}
+                  <DiscussionCopyButton state={body} />
+                </ActionMenu>
+                {canWrite && owns && canSend && (
+                  <Button
+                    variant="quiet"
+                    size="sm"
+                    icon={<Icon name="link" />}
+                    aria-label={t("message.linkCard")}
+                    title={t("message.linkCard")}
+                    disabled={!body.complete}
+                    onClick={() => open("link")}
+                  />
+                )}
+                {canWrite && (
                   <Button
                     variant="quiet"
                     size="sm"
@@ -491,18 +653,22 @@ export function MessageRow({
                     disabled={!body.complete}
                     onClick={() => open("create")}
                   />
-                </div>
-                <div className="message-actions-mobile">
-                  <ActionMenu label={t("common.moreActions")}>
-                    {owns && canSend && (
-                      <Button
-                        variant="quiet"
-                        disabled={!body.complete}
-                        onClick={() => open("link")}
-                      >
-                        {t("message.linkCard")}
-                      </Button>
-                    )}
+                )}
+              </div>
+              <div className="message-actions-mobile">
+                <ActionMenu label={t("common.moreActions")}>
+                  {ownActions}
+                  <DiscussionCopyButton state={body} />
+                  {canWrite && owns && canSend && (
+                    <Button
+                      variant="quiet"
+                      disabled={!body.complete}
+                      onClick={() => open("link")}
+                    >
+                      {t("message.linkCard")}
+                    </Button>
+                  )}
+                  {canWrite && (
                     <Button
                       variant="quiet"
                       disabled={!body.complete}
@@ -510,13 +676,23 @@ export function MessageRow({
                     >
                       {t("message.createCardFromMessage")}
                     </Button>
-                  </ActionMenu>
-                </div>
+                  )}
+                </ActionMenu>
               </div>
-            )}
+            </div>
           </>
         )}
       </div>
+      {canEdit && ownDialog?.generation === generation && (
+        <OwnMessageDialog
+          {...ownDialog}
+          path={path}
+          account={account}
+          close={() => setOwnDialog(undefined)}
+          stale={entry.revision !== ownDialog.message.revision}
+          onError={onError}
+        />
+      )}
       {reviewed === "link" && body.reviewed && (
         <LinkCard
           path={path}

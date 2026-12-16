@@ -3,7 +3,7 @@ import { useLocale } from "../../i18n/provider";
 import { draftLocked } from "../../components/ui/draft-lock";
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
-import { boardsOptions, columnsOptions } from "../../api/boards";
+import { boardsOptions, cardOptions, columnsOptions } from "../../api/boards";
 import { api, required, type Schema } from "../../api/session";
 import { readable, type Scope } from "../../api/workspace";
 import { refreshWorkspace } from "../../api/ws";
@@ -48,12 +48,14 @@ export function EditAutomation({
   kind,
   entry: latest,
   agents,
+  agentsReady,
   close,
 }: {
   scope: Scope;
   kind: Kind;
   entry?: Config;
   agents: Agent[];
+  agentsReady: boolean;
   close: () => void;
 }) {
   const { locale, t } = useLocale();
@@ -73,13 +75,31 @@ export function EditAutomation({
     String(priorSchedule?.failure_limit ?? 3),
   );
   const [targetIds, setTargetIds] = useState(entry?.target_agent_ids ?? []);
-  const [board, setBoard] = useState(entry?.board_id ?? "");
+  const [acceptedSchedule, setAcceptedSchedule] = useState(priorSchedule);
+  const [boardOverride, setBoardOverride] = useState<string>();
+  const anchorBoard =
+    (isSchedule ? acceptedSchedule?.board_id : priorTrigger?.board_id) ?? "";
+  const board = boardOverride ?? anchorBoard;
   const [eventType, setEventType] = useState(
     priorTrigger?.event_type ?? events[0],
   );
   const [toColumnId, setToColumnId] = useState(
     priorTrigger?.to_column_id ?? "",
   );
+  const cardId = acceptedSchedule?.card_id;
+  const keepsCard = !!cardId && boardOverride === undefined;
+  const latestCardId =
+    latest && "timing" in latest ? latest.card_id : undefined;
+  const latestCardQuery = useQuery({
+    ...cardOptions(scope, latestCardId ?? ""),
+    enabled: draft.conflicted && !!latestCardId,
+  });
+  const latestCard = readable(latestCardQuery);
+  const cardQuery = useQuery({
+    ...cardOptions(scope, cardId ?? ""),
+    enabled: !!cardId,
+  });
+  const card = readable(cardQuery);
   const boards = useQuery(boardsOptions(scope));
   const columns = useQuery({
     ...columnsOptions(scope, board),
@@ -122,10 +142,7 @@ export function EditAutomation({
                 );
                 const body: Schema<"ScheduleFields"> = {
                   ...base,
-                  card_id:
-                    priorSchedule?.board_id === base.board_id
-                      ? (priorSchedule?.card_id ?? null)
-                      : null,
+                  card_id: keepsCard ? cardId : null,
                   timing: timingPayload,
                   timezone: field(data, "timezone"),
                   prompt: field(data, "instructions"),
@@ -217,11 +234,17 @@ export function EditAutomation({
                 value={board}
                 disabled={action.pending}
                 onValueChange={(next) => {
-                  setBoard(next);
+                  setBoardOverride(next === anchorBoard ? undefined : next);
                   setToColumnId("");
                 }}
               >
-                <Option value="">{t("scheduleDialog.wholeWorkspace")}</Option>
+                <Option value="">
+                  {t(
+                    keepsCard && !anchorBoard
+                      ? "scheduleDialog.cardOnly"
+                      : "scheduleDialog.wholeWorkspace",
+                  )}
+                </Option>
                 {board && !readable(boards)?.some(({ id }) => id === board) && (
                   <Option value={board}>
                     {t("scheduleDialog.currentBoard")}
@@ -234,6 +257,20 @@ export function EditAutomation({
                 ))}
               </Combobox>
             </SettingRow>
+            {cardId &&
+              (keepsCard ? (
+                <SettingRow label={t("nav.card")}>
+                  <span>
+                    {card
+                      ? `#${card.card_number} ${card.title}`
+                      : cardId.slice(0, 8)}
+                  </span>
+                </SettingRow>
+              ) : (
+                <small className="callout" role="status">
+                  {t("scheduleDialog.clearCardWarning")}
+                </small>
+              ))}
             {isSchedule ? (
               <>
                 <TimingPicker
@@ -300,6 +337,7 @@ export function EditAutomation({
           </div>
           <TargetOrder
             agents={agents}
+            agentsReady={agentsReady}
             ids={targetIds}
             set={setTargetIds}
             disabled={action.pending}
@@ -309,7 +347,10 @@ export function EditAutomation({
           <EditConflict
             revision={draft.revision}
             latestRevision={latest.revision}
-            acceptLatest={draft.acceptLatest}
+            acceptLatest={() => {
+              if ("timing" in latest) setAcceptedSchedule(latest);
+              draft.acceptLatest();
+            }}
             refresh={refresh}
           >
             <dl className="collab-facts">
@@ -320,8 +361,22 @@ export function EditAutomation({
                 {latest.board_id
                   ? (readable(boards)?.find(({ id }) => id === latest.board_id)
                       ?.name ?? latest.board_id)
-                  : t("scheduleDialog.wholeWorkspace")}
+                  : t(
+                      latestCardId
+                        ? "scheduleDialog.cardOnly"
+                        : "scheduleDialog.wholeWorkspace",
+                    )}
               </dd>
+              {latestCardId && (
+                <>
+                  <dt>{t("nav.card")}</dt>
+                  <dd>
+                    {latestCard
+                      ? `#${latestCard.card_number} ${latestCard.title}`
+                      : latestCardId.slice(0, 8)}
+                  </dd>
+                </>
+              )}
               <dt>{t("automationEntry.targetOrder")}</dt>
               <dd>
                 {latest.target_agent_ids

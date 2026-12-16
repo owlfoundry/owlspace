@@ -57,6 +57,7 @@ export function useDiscussionBody<T extends Detail>({
   const handled = useRef<unknown>(undefined);
   const [changed, setChanged] = useState<number>();
   const listRefresh = useAction();
+  const copy = useAction();
   const reloadList = () =>
     listRefresh.run(async () => {
       await refresh();
@@ -76,6 +77,13 @@ export function useDiscussionBody<T extends Detail>({
     generation,
     value: complete ?? summary,
     complete,
+    truncated,
+    copy: () => {
+      if (complete?.body)
+        void copy.run(() => navigator.clipboard.writeText(complete.body));
+    },
+    copyPending: copy.pending,
+    copyError: copy.error,
     reviewed,
     unavailable,
     changed: generation === changed,
@@ -94,6 +102,24 @@ export function useDiscussionBody<T extends Detail>({
   };
 }
 
+export function DiscussionCopyButton({
+  state,
+}: {
+  state: ReturnType<typeof useDiscussionBody>;
+}) {
+  const { t } = useLocale();
+  return (
+    <Button
+      variant="quiet"
+      size="sm"
+      disabled={!state.complete?.body || state.copyPending}
+      onClick={state.copy}
+    >
+      {t("discussionBody.copy")}
+    </Button>
+  );
+}
+
 export function DiscussionBodyActions({
   state,
   bodyBytes,
@@ -102,14 +128,16 @@ export function DiscussionBodyActions({
   bodyBytes: number;
 }) {
   const { locale, t } = useLocale();
-  const copy = useAction();
-  const { complete, load } = state;
+  const { load } = state;
   if (state.unavailable)
     return <p role="status">{t("discussionBody.unavailable")}</p>;
+  const error = state.error ?? state.copyError;
+  if (!(state.truncated || state.changed || error || state.reloadList || load))
+    return null;
   return (
     <>
       {state.changed && <p role="status">{t("discussionBody.changed")}</p>}
-      <ErrorState error={state.error ?? copy.error} />
+      <ErrorState error={error} />
       <div className="row collab-wrap">
         {state.reloadList && (
           <Button
@@ -139,17 +167,7 @@ export function DiscussionBodyActions({
                 })}
           </Button>
         )}
-        <Button
-          variant="quiet"
-          size="sm"
-          disabled={!complete || !complete.body || copy.pending}
-          onClick={() => {
-            if (complete)
-              void copy.run(() => navigator.clipboard.writeText(complete.body));
-          }}
-        >
-          {t("discussionBody.copy")}
-        </Button>
+        {state.truncated && <DiscussionCopyButton state={state} />}
       </div>
     </>
   );

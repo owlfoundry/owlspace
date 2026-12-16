@@ -138,7 +138,11 @@ export function History({
           ))}
           {!history.length && (
             <li className="collab-item muted">
-              {t("historyDialog.noChangesInTheseRetainedEvents")}
+              {t(
+                activity.hasNextPage
+                  ? "historyDialog.noMatchesOnPage"
+                  : "historyDialog.noChangesInTheseRetainedEvents",
+              )}
             </li>
           )}
         </ul>
@@ -162,7 +166,11 @@ export function History({
           ))}
           {!executions.length && (
             <li className="collab-item muted">
-              {t("historyDialog.noRunsRecorded")}
+              {t(
+                runs.hasNextPage
+                  ? "historyDialog.noMatchesOnPage"
+                  : "historyDialog.noRunsRecorded",
+              )}
             </li>
           )}
         </ul>

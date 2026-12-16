@@ -1,3 +1,5 @@
+import { discussionIdentity } from "../api/discussion-identity";
+import { inboxNoticeAnchor } from "../api/inbox-links";
 import { WorkBar } from "../shell/WorkBar";
 import { ActionMenu } from "../components/ui/ActionMenu";
 import { channelsOptions, isDm } from "../api/discussions";
@@ -24,7 +26,7 @@ import {
   workspaceKey,
   type Scope,
 } from "../api/workspace";
-import { cardOptions } from "../api/boards";
+import { cardOptions, usePeople } from "../api/boards";
 import { changePush, hasPush, pushSupported } from "../api/push";
 import {
   Button,
@@ -42,6 +44,8 @@ import { type WorkspaceProps } from "./Workspace";
 const tabs = ["needs_action", "mention", "system", "update", "done"] as const;
 const sourceLabels = {
   card: "notice.card",
+  channel_message: "notice.message",
+  card_comment: "notice.card",
   message: "notice.message",
   channel: "notice.channel",
   workspace: "notice.workspace",
@@ -108,7 +112,13 @@ function Preferences({
     >
       <SettingsCard
         title={t("inbox.reminders")}
-        detail={t("inbox.reminderHelp")}
+        detail={t(
+          supported
+            ? "inbox.reminderHelp"
+            : vapid
+              ? "inbox.pushUnsupported"
+              : "inbox.pushNotConfigured",
+        )}
       >
         {supported && (
           <SettingRow label={t("inbox.push")}>
@@ -134,7 +144,7 @@ function Preferences({
                 <SettingRow key={tab} label={t(`notice.${tab}`)}>
                   <ToggleSwitch
                     checked={!!settings.data?.[key]}
-                    disabled={action.pending}
+                    disabled={!supported || action.pending}
                     onChange={(event) => {
                       const checked = event.currentTarget.checked;
                       void action.run(async () => {
@@ -230,6 +240,7 @@ function NoticeRows({
 
 function AnchorGroup({
   group,
+  channelName,
   scope,
   cardLink,
   open,
@@ -239,6 +250,7 @@ function AnchorGroup({
   tab,
 }: {
   group: Group;
+  channelName: string | undefined;
   register: RegisterRows;
   tab: Tab;
   scope: Scope;
@@ -306,7 +318,9 @@ function AnchorGroup({
   const latest = rows[0];
   if (!latest) return null;
   const subject =
-    anchor?.title ?? latest.title ?? t(sourceLabel(group.anchor_kind));
+    group.anchor_kind === "channel"
+      ? (channelName ?? t("notice.channel"))
+      : (anchor?.title ?? latest.title ?? t(sourceLabel(group.anchor_kind)));
   const link = cardLink(latest);
   const headline = (
     <>
@@ -454,16 +468,35 @@ export function Inbox({
   });
   const groups = readable(query)?.pages.flatMap((page) => page.groups);
   const channels = useQuery(channelsOptions(scope));
+  const people = usePeople(scope);
+  const channelIndex = new Map(
+    readable(channels)?.map((channel) => [channel.id, channel]),
+  );
+  const channelName = (group: Group) => {
+    if (group.anchor_kind !== "channel") return;
+    const channel = channelIndex.get(group.anchor_id);
+    if (!channel) return;
+    return isDm(channel.kind)
+      ? discussionIdentity(channel, account, people, t, t("notice.channel"))
+          .name
+      : channel.name
+        ? `#${channel.name}`
+        : undefined;
+  };
   const [preferencesOpen, setPreferencesOpen] = useState(false);
   const cardLink = (notice: Notice) => {
-    if (notice.anchor_kind === "card")
-      return `${workspacePath(tenancy, org, workspace, "cards")}/${notice.anchor_id}${alerting(notice) ? "#blocking-gate" : ""}`;
+    if (notice.anchor_kind === "card") {
+      return `${workspacePath(tenancy, org, workspace, "cards")}/${notice.anchor_id}${inboxNoticeAnchor(notice)}`;
+    }
     if (notice.anchor_kind === "channel") {
-      const channel = readable(channels)?.find(
-        (item) => item.id === notice.anchor_id,
+      const channel = channelIndex.get(notice.anchor_id);
+      const base = workspacePath(
+        tenancy,
+        org,
+        workspace,
+        channel && isDm(channel.kind) ? "dms" : "channels",
       );
-      if (channel)
-        return `${workspacePath(tenancy, org, workspace, isDm(channel.kind) ? "dms" : "channels")}/${channel.id}${notice.source_kind === "message" ? `?${new URLSearchParams({ message: notice.source_id })}` : ""}`;
+      return `${base}/${notice.anchor_id}${inboxNoticeAnchor(notice)}`;
     }
     return null;
   };
@@ -597,6 +630,7 @@ export function Inbox({
             tab={tab}
             scope={scope}
             group={group}
+            channelName={channelName(group)}
             cardLink={cardLink}
             open={open}
             pending={action.pending}

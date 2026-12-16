@@ -5,6 +5,7 @@ import { useSyncExternalStore } from "react";
 
 import type { components } from "../generated/browser-api";
 
+import { completeSetup, setupQueryKey } from "./setup-cache";
 import { createBrowserClient } from "./client";
 import {
   clearDiscussionChildren,
@@ -122,7 +123,12 @@ window.addEventListener("pageshow", (event) => {
 });
 
 export class ApiError extends Error {
-  constructor(readonly status: number) {
+  readonly code: string | undefined;
+
+  constructor(
+    readonly status: number,
+    code?: string,
+  ) {
     super(
       (
         {
@@ -135,6 +141,36 @@ export class ApiError extends Error {
         } as Record<number, string>
       )[status] ?? "OwlSpace could not complete the request. Try again.",
     );
+    this.code = code;
+  }
+}
+
+export class QuotaError extends ApiError {
+  readonly quota: Schema<"QuotaExceeded">;
+
+  constructor(quota: Schema<"QuotaExceeded">) {
+    super(409);
+    this.quota = quota;
+  }
+}
+
+function quotaDetails(error: unknown): Schema<"QuotaExceeded"> | undefined {
+  if (!error || typeof error !== "object") return;
+  const { code, limit, current, metric, scope } = error as Partial<
+    Schema<"QuotaExceeded">
+  > & { code?: unknown };
+  if (
+    code === "quota_exceeded" &&
+    typeof limit === "number" &&
+    typeof metric === "string" &&
+    typeof scope === "string"
+  ) {
+    return {
+      limit,
+      metric,
+      scope,
+      ...(typeof current === "number" && { current }),
+    };
   }
 }
 
@@ -147,8 +183,32 @@ export function ensureOk(response: Response) {
   if (!response.ok) throw new ApiError(response.status);
 }
 
-export function required<T>(result: { data?: T; response: Response }): T {
-  ensureOk(result.response);
+export function apiErrorCode(error: unknown) {
+  return error &&
+    typeof error === "object" &&
+    "code" in error &&
+    typeof error.code === "string"
+    ? error.code
+    : undefined;
+}
+
+export function checkApiResult(result: {
+  response: Response;
+  error?: unknown;
+}) {
+  if (result.response.ok) return;
+  const quota =
+    result.response.status === 409 ? quotaDetails(result.error) : undefined;
+  if (quota) throw new QuotaError(quota);
+  throw new ApiError(result.response.status, apiErrorCode(result.error));
+}
+
+export function required<T>(result: {
+  data?: T;
+  error?: unknown;
+  response: Response;
+}): T {
+  checkApiResult(result);
   if (result.data === undefined)
     throw new ValidationError("validation.emptyResponse");
   return result.data;
@@ -263,9 +323,13 @@ export function useCapabilities(authenticated: boolean) {
   });
 }
 
+export function markSetupComplete(status: number) {
+  return completeSetup(queryClient, status);
+}
+
 export function useSetup() {
   return useQuery({
-    queryKey: ["setup"],
+    queryKey: setupQueryKey,
     queryFn: async ({ signal }) => {
       const { response } = await api.GET("/api/browser/setup", { signal });
       if (response.status === 404) return false;

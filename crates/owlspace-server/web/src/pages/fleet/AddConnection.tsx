@@ -39,7 +39,7 @@ export function AddCloudMachine({
       {created ? (
         <div className="stack">
           <p role="status">
-            {t("runtime.connectionReady", { name: created.name })}
+            {t("runtime.connectionSavedUnverified", { name: created.name })}
           </p>
           <p className="muted">
             {workspaces?.length

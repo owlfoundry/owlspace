@@ -1,3 +1,4 @@
+import type { ReturnContext } from "./cardNavigation";
 import { useCardCommentUploads } from "./useCardCommentUploads";
 import { LabelTag, PriorityBadge } from "../../components/ui/Signals";
 import { LabelManager } from "../../components/LabelManager";
@@ -76,6 +77,7 @@ type Model = {
   refresh: () => Promise<unknown>;
   cardLink: (_id: string) => string;
   openCard: (_id: string) => void;
+  boardReturn: ReturnContext;
 };
 function reference(card: Card) {
   return `#${card.card_number} ${card.title}`;
@@ -165,6 +167,21 @@ function Gate({
       </div>
     );
   }
+  const openedBy = gate.opened_by_account_id
+    ? (people.roster.find(
+        ({ account_id }) => account_id === gate.opened_by_account_id,
+      )?.display_name ?? t("chat.authorMember"))
+    : gate.opened_by_principal_id
+      ? (people.members.find(
+          ({ principal_id }) => principal_id === gate.opened_by_principal_id,
+        )?.display_name ??
+        people.agents.find(
+          ({ agent_id }) => agent_id === gate.opened_by_principal_id,
+        )?.name ??
+        t("card.workspaceContributor"))
+      : gate.system_opened
+        ? t("notice.system")
+        : null;
   const legal = (["ready", "backlog", "cancelled"] as const).filter(
     (category) =>
       (category !== "ready" || satisfied(card, cards)) &&
@@ -191,12 +208,19 @@ function Gate({
         <strong>{t("card.decision")}</strong>
       </div>
       <p>{gate.reason}</p>
-      {owners.length > 0 && !gate.system_opened && (
-        <small>
-          {t("decision.for", {
-            name: owners.map(({ display_name }) => display_name).join(", "),
-          })}
-        </small>
+      {(openedBy || owners.length > 0) && (
+        <div className="row collab-wrap">
+          {openedBy && (
+            <small>{t("cardNotes.openedBy", { name: openedBy })}</small>
+          )}
+          {owners.length > 0 && (
+            <small>
+              {t("cardNotes.gateAssignee", {
+                name: owners.map(({ display_name }) => display_name).join(", "),
+              })}
+            </small>
+          )}
+        </div>
       )}
       {writable && revision === undefined && (
         <Button size="sm" onClick={() => setRevision(card.revision)}>
@@ -928,7 +952,8 @@ export function CardInspector(model: Model) {
   const where = useLocation();
   const [properties, setProperties] = useState(false);
   useLayoutEffect(() => {
-    if (where.hash === "#blocking-gate") setProperties(false);
+    if (where.hash === "#blocking-gate" || where.hash.startsWith("#comment-"))
+      setProperties(false);
     else title.current?.focus();
   }, [card.id, where.hash]);
   const [copied, setCopied] = useState(false);
@@ -950,7 +975,7 @@ export function CardInspector(model: Model) {
   const path = { ...scope, card: card.id };
   const following = useQuery({
     queryKey: workspaceKey(scope, "cards", card.id, "follow"),
-    enabled: writable,
+    meta: { clearOnAccessLoss: true },
     queryFn: async ({ signal }) =>
       required(
         await api.GET(`${cardApi}/follow`, { params: { path }, signal }),
@@ -970,7 +995,7 @@ export function CardInspector(model: Model) {
     );
   const headerActions = (
     <>
-      {writable && !!readable(following) && (
+      {!!readable(following) && (
         <Button
           size="sm"
           variant="quiet"
@@ -1142,6 +1167,7 @@ export function CardInspector(model: Model) {
               writable={writable}
               refresh={refresh}
               cardLink={cardLink}
+              boardReturn={model.boardReturn}
               comments={comments}
             />
           </div>

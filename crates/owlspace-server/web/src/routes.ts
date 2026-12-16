@@ -164,6 +164,24 @@ export function defaultWorkspace(organizations: Org[]) {
   return null;
 }
 
+export function inboxWorkspace(organizations: Org[], recent?: string | null) {
+  for (const org of organizations) {
+    const workspace = org.workspaces.find(
+      (entry) => entry.workspace_id === recent && entry.lifecycle === "active",
+    );
+    if (workspace) return { org, workspace };
+  }
+  const preferred = defaultWorkspace(organizations);
+  if (preferred) return preferred;
+  for (const org of organizations) {
+    const workspace = org.workspaces.find(
+      (entry) => entry.lifecycle === "active",
+    );
+    if (workspace) return { org, workspace };
+  }
+  return null;
+}
+
 export function resolveWorkspace(
   path: string,
   tenancy: Tenancy,

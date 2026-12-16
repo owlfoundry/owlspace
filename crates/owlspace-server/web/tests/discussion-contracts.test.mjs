@@ -2,11 +2,18 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { setTimeout as nextTask } from "node:timers/promises";
 import { fileURLToPath, URL } from "node:url";
-import { QueryClientProvider } from "@tanstack/react-query";
+import {
+  InfiniteQueryObserver,
+  QueryClient,
+  QueryClientProvider,
+} from "@tanstack/react-query";
 import { act, createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import { historyEntries } from "../src/api/channel-history.ts";
+import { refreshWorkspaceQueries } from "../src/api/realtime-policy.ts";
 import { MemoryRouter } from "react-router";
 import { createServer } from "vite";
+import { lifecycleHarness } from "./lifecycle-harness.mjs";
 import {
   attachmentConfirmationCurrent,
   attachmentRemoval,
@@ -141,10 +148,13 @@ test("a projected message offers full content but cannot rewrite or copy the pro
             workspace: "Studio",
             canWrite: true,
             canSend: true,
+            attachmentsEnabled: true,
           }),
         ),
       ),
     );
+  const outsideMenus = (markup) =>
+    markup.replace(/<div class="action-menu-items"[^>]*>[\s\S]*?<\/div>/g, "");
   const projected = render({});
   assert.match(projected, /Load full content/);
   assert.match(projected, /<button[^>]*disabled[^>]*>Copy full text<\/button>/);
@@ -159,6 +169,7 @@ test("a projected message offers full content but cannot rewrite or copy the pro
     untruncated,
     /<button(?:(?!disabled)[^>])*>Copy full text<\/button>/,
   );
+  assert.doesNotMatch(outsideMenus(untruncated), /Copy full text/);
   assert.doesNotMatch(untruncated, /Load full content/);
 
   await t.test(
@@ -194,6 +205,8 @@ test("a projected message offers full content but cannot rewrite or copy the pro
                           {
                             ...summary,
                             linked_cards: [],
+                            mentioned_account_ids: [],
+                            mentioned_agent_ids: [],
                             body_truncated: false,
                             metadata_truncated,
                             author_account_id: "alex",
@@ -218,10 +231,343 @@ test("a projected message offers full content but cannot rewrite or copy the pro
         /<button[^>]*disabled[^>]*>Copy full text<\/button>/,
       );
       assert.match(projected, /Load full content/);
+      const untruncated = renderComment(false);
       assert.match(
-        renderComment(false),
+        untruncated,
         /<button(?:(?!disabled)[^>])*>Edit comment<\/button>/,
       );
+      assert.doesNotMatch(
+        outsideMenus(untruncated),
+        /Edit comment|Copy full text|Delete comment/,
+      );
+      assert.doesNotMatch(untruncated, /<details[^>]*comment-delete/);
+    },
+  );
+
+  await t.test(
+    "committed edit survives a 503 history refresh and is the revision used to delete",
+    async (t) => {
+      const { applyChannelMessageEdit, channelHistoryOptions } =
+        await vite.ssrLoadModule("/src/api/discussion-queries.ts");
+      const client = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+      t.after(() => client.clear());
+      const path = { ...scope, channel: "thread" };
+      const message = {
+        ...summary,
+        channel_id: path.channel,
+        body_truncated: false,
+        mentioned_agent_ids: [],
+      };
+      const updated = {
+        id: message.id,
+        channel_id: path.channel,
+        revision: 4,
+        message: { ...message, revision: 4, body: "Revised body." },
+      };
+      const page = {
+        ...path,
+        messages: [message, { ...message, id: "other" }],
+        has_earlier: false,
+        has_more: false,
+      };
+      t.mock.method(api, "GET", async () => ({
+        response: new globalThis.Response(null, { status: 503 }),
+      }));
+      const options = channelHistoryOptions(path, 0);
+      const history = { pages: [page], pageParams: [null] };
+      client.setQueryData(options.queryKey, history);
+      const other = channelHistoryOptions(
+        { ...path, workspace: "other" },
+        0,
+      ).queryKey;
+      const nextGeneration = channelHistoryOptions(path, 1).queryKey;
+      client.setQueryData(other, history);
+      client.setQueryData(nextGeneration, history);
+      const observer = new InfiniteQueryObserver(client, {
+        ...options,
+        refetchOnMount: false,
+      });
+      const remove = observer.subscribe(() => {});
+      t.after(remove);
+      await applyChannelMessageEdit(
+        client,
+        { ...path, message: message.id },
+        0,
+        updated,
+        () => {},
+      );
+      await client.invalidateQueries({
+        queryKey: options.queryKey,
+        exact: true,
+      });
+      assert.equal(observer.getCurrentResult().error?.status, 503);
+      const [row, untouched] =
+        observer.getCurrentResult().data.pages[0].messages;
+      assert.equal(row.revision, updated.revision);
+      assert.equal(row.body, "Revised body.");
+      assert.equal(row.body_bytes, 13);
+      assert.equal(untouched.revision, message.revision);
+      assert.equal(
+        client.getQueryData(other).pages[0].messages[0].revision,
+        message.revision,
+      );
+      assert.equal(
+        client.getQueryData(nextGeneration).pages[0].messages[0].revision,
+        message.revision,
+      );
+      await applyChannelMessageEdit(
+        client,
+        { ...path, message: message.id },
+        0,
+        { ...updated, message },
+        () => {},
+      );
+      assert.equal(
+        client.getQueryData(options.queryKey).pages[0].messages[0].revision,
+        updated.revision,
+      );
+    },
+  );
+
+  await t.test(
+    "a stale edit proof does not abort another identity's in-flight GET at the same history key",
+    async (t) => {
+      const { applyChannelMessageEdit, channelHistoryOptions } =
+        await vite.ssrLoadModule("/src/api/discussion-queries.ts");
+      const client = new QueryClient();
+      t.after(() => client.clear());
+      const path = { ...scope, channel: "thread", message: summary.id };
+      const started = Promise.withResolvers();
+      const finish = Promise.withResolvers();
+      t.mock.method(api, "GET", async (_route, { signal }) => {
+        started.resolve(signal);
+        return finish.promise;
+      });
+      const options = channelHistoryOptions(path, 0);
+      const pending = client.fetchInfiniteQuery(options);
+      const signal = await started.promise;
+      const invalid = new Error("Identity changed");
+      try {
+        await assert.rejects(
+          applyChannelMessageEdit(
+            client,
+            path,
+            0,
+            {
+              id: summary.id,
+              channel_id: path.channel,
+              revision: 4,
+              message: { ...summary, channel_id: path.channel, revision: 4 },
+            },
+            () => {
+              throw invalid;
+            },
+          ),
+          (error) => error === invalid,
+        );
+        assert.equal(signal.aborted, false);
+        assert.equal(
+          client.getQueryState(options.queryKey).fetchStatus,
+          "fetching",
+        );
+      } finally {
+        finish.resolve({
+          response: new globalThis.Response(),
+          data: { messages: [] },
+        });
+        await pending;
+      }
+    },
+  );
+
+  await t.test(
+    "comment delete conflict dismisses the reviewed revision before refreshing and never retries",
+    async (t) => {
+      const { deleteCardComment } = await vite.ssrLoadModule(
+        "/src/pages/boards/CardNotes.tsx",
+      );
+      const path = { ...scope, card: "card", comment: "comment" };
+      const operations = [];
+      let status = 409;
+      t.mock.method(api, "DELETE", async (route, { params }) => {
+        assert.equal(
+          route,
+          "/api/browser/organizations/{org}/workspaces/{workspace}/cards/{card}/comments/{comment}",
+        );
+        assert.deepEqual(params.path, path);
+        operations.push(params.query.expected_revision);
+        return {
+          response: new globalThis.Response(null, { status }),
+          error: { current_revision: 4 },
+        };
+      });
+      const dismiss = () => operations.push("dismiss");
+      const refresh = async () => operations.push("refresh");
+      await deleteCardComment(path, 3, dismiss, refresh);
+      assert.deepEqual(operations, [3, "dismiss", "refresh"]);
+      operations.length = 0;
+      status = 503;
+      await assert.rejects(deleteCardComment(path, 4, dismiss, refresh), {
+        status: 503,
+      });
+      assert.deepEqual(operations, [4]);
+      operations.length = 0;
+      status = 204;
+      await deleteCardComment(path, 4, dismiss, refresh);
+      assert.deepEqual(operations, [4, "refresh"]);
+    },
+  );
+
+  await t.test(
+    "live refresh before any earlier-page request keeps the first visible message in the window",
+    async (t) => {
+      const { channelHistoryOptions } = await vite.ssrLoadModule(
+        "/src/api/discussion-queries.ts",
+      );
+      const client = new QueryClient({
+        defaultOptions: { queries: { staleTime: Infinity, retry: false } },
+      });
+      const path = { ...scope, channel: "thread" };
+      const requests = [];
+      const messages = Array.from({ length: 202 }, (_, i) => ({
+        id: `message-${i + 1}`,
+        seq: i + 1,
+        revision: 1,
+        mentioned_account_ids: [],
+      }));
+      let end = 200;
+      t.mock.method(api, "GET", async (route, { params }) => {
+        assert.match(route, /\/channels\/\{channel\}\/messages$/);
+        assert.deepEqual(params.path, path);
+        requests.push(params.query);
+        const { after_seq: after, limit } = params.query;
+        const first = after ?? Math.max(0, end - limit);
+        return {
+          response: new globalThis.Response(),
+          data: {
+            messages: messages.slice(first, Math.min(end, first + limit)),
+            has_earlier: first > 0,
+            has_more: after !== undefined && first + limit < end,
+          },
+        };
+      });
+      const options = channelHistoryOptions(path, 0);
+      await client.fetchInfiniteQuery(options);
+      const query = new InfiniteQueryObserver(client, options);
+      const stop = query.subscribe(() => {});
+      t.after(() => {
+        stop();
+        client.clear();
+      });
+      const entries = () => historyEntries(query.getCurrentResult().data.pages);
+      const firstVisible = entries()[0];
+      assert.equal(firstVisible.id, "message-151");
+      assert.deepEqual(query.getCurrentResult().data.pageParams, [
+        { after_seq: 150 },
+      ]);
+      end++;
+      await refreshWorkspaceQueries(client, scope, "channels");
+      assert.equal(entries()[0], firstVisible);
+      assert.equal(query.getCurrentResult().data.pages.at(-1).has_more, true);
+      await query.fetchNextPage({ cancelRefetch: false });
+      assert.equal(entries()[0], firstVisible);
+      assert.equal(entries().at(-1).id, "message-201");
+      end++;
+      messages[150] = {
+        ...firstVisible,
+        revision: 2,
+        mentioned_account_ids: ["alex"],
+      };
+      await refreshWorkspaceQueries(client, scope, "channels");
+      assert.equal(entries()[0].id, firstVisible.id);
+      assert.equal(entries()[0].revision, 2);
+      assert.deepEqual(entries()[0].mentioned_account_ids, ["alex"]);
+      assert.equal(entries().at(-1).id, "message-202");
+      messages[150] = {
+        ...firstVisible,
+        revision: 3,
+        deleted_at: "2026-01-01T12:00:00Z",
+      };
+      await refreshWorkspaceQueries(client, scope, "channels");
+      assert.equal(entries()[0].id, firstVisible.id);
+      assert.equal(entries()[0].deleted_at, messages[150].deleted_at);
+      assert.equal(entries().length, 52);
+      assert.deepEqual(requests.slice(0, 3), [
+        { limit: 50 },
+        { after_seq: 150, limit: 50 },
+        { after_seq: 200, limit: 50 },
+      ]);
+    },
+  );
+
+  await t.test(
+    "only a typed stale revision locks comment writes after attachment failures",
+    async (t) => {
+      const { checkCommentWrite, writeComment } = await vite.ssrLoadModule(
+        "/src/api/card-comment-uploads.ts",
+      );
+      const { RevisionConflict } =
+        await vite.ssrLoadModule("/src/api/boards.ts");
+      const { ApiError, QuotaError } = await vite.ssrLoadModule(
+        "/src/api/session.ts",
+      );
+      const conflict = (error) => ({
+        response: new globalThis.Response(null, { status: 409 }),
+        error,
+      });
+      const quota = { scope: "workspace", metric: "file_bytes", limit: 20 };
+      assert.throws(
+        () =>
+          checkCommentWrite(
+            conflict({ ...quota, code: "quota_exceeded" }),
+            true,
+          ),
+        (error) => error instanceof QuotaError && error.quota.limit === 20,
+      );
+      for (const code of [
+        "intent_unavailable",
+        "operation_conflict",
+        "payload_unavailable",
+      ]) {
+        assert.throws(
+          () => checkCommentWrite(conflict({ code }), true),
+          (error) =>
+            error instanceof ApiError &&
+            !(error instanceof RevisionConflict) &&
+            error.code === code,
+        );
+      }
+      for (const [code, attached] of [
+        ["revision_conflict", true],
+        ["stale_revision", false],
+      ]) {
+        assert.throws(
+          () =>
+            checkCommentWrite(
+              conflict({ code, current_revision: 2 }),
+              attached,
+            ),
+          (error) => error instanceof RevisionConflict && error.current === 2,
+        );
+      }
+      const path = { ...scope, card: "card" };
+      t.mock.method(api, "POST", async (route, { body }) => {
+        assert.match(route, /\/cards\/\{card\}\/comments$/);
+        assert.equal(body.expected_revision, 1);
+        return body.upload_intent_ids
+          ? conflict({ code: "intent_unavailable" })
+          : { response: new globalThis.Response(null, { status: 201 }) };
+      });
+      const body = { body: "still writable", expected_revision: 1 };
+      await assert.rejects(
+        writeComment(path, { ...body, upload_intent_ids: ["intent"] }, "files"),
+        (error) =>
+          !(error instanceof RevisionConflict) &&
+          error.code === "intent_unavailable",
+      );
+      await writeComment(path, body, "text");
     },
   );
 
@@ -393,56 +739,104 @@ test("form limits count Unicode scalars for names and titles, UTF-8 bytes for co
   assert.equal(utf8Size("🦉".repeat(commentBodyLimit / 4)), commentBodyLimit);
 });
 
-async function lifecycleHarness(t, extra = {}) {
-  // Render a null React probe: only the root's event setup needs a host container.
-  const noop = () => {};
-  const document = {
-    nodeType: 9,
-    baseURI: "https://owlspace.test/",
-    activeElement: null,
-    addEventListener: noop,
-    removeEventListener: noop,
-  };
-  const window = {
-    document,
-    HTMLIFrameElement: class {},
-    addEventListener: noop,
-    removeEventListener: noop,
-  };
-  document.defaultView = window;
-  for (const [name, value] of Object.entries({
-    document,
-    window,
-    location: { origin: "https://owlspace.test" },
-    BroadcastChannel: undefined,
-    IS_REACT_ACT_ENVIRONMENT: true,
-    ...extra,
-  })) {
-    const original = Object.getOwnPropertyDescriptor(globalThis, name);
-    Object.defineProperty(globalThis, name, { configurable: true, value });
-    t.after(() =>
-      original
-        ? Object.defineProperty(globalThis, name, original)
-        : delete globalThis[name],
-    );
+test("comment anchors fetch one targeted detail when the automatic scan reaches its cap", async (t) => {
+  const { vite, root } = await lifecycleHarness(t);
+  const { useCommentAnchor, useCardComments } = await vite.ssrLoadModule(
+    "/src/pages/boards/CardNotes.tsx",
+  );
+  const { api } = await vite.ssrLoadModule("/src/api/session.ts");
+  const client = new QueryClient({
+    defaultOptions: { queries: { staleTime: Infinity, retry: false } },
+  });
+  const requests = [];
+  let targetBody = "full target";
+  let targetStatus = 503;
+  t.mock.method(api, "GET", async (route, { params }) => {
+    if (route.endsWith("/{comment}")) {
+      const id = params.path.comment;
+      requests.push(id);
+      const status =
+        id === "target"
+          ? targetStatus
+          : id === "denied"
+            ? 403
+            : id === "missing"
+              ? 404
+              : 200;
+      return {
+        response: new globalThis.Response(null, { status }),
+        ...(status === 200 && {
+          data: {
+            id,
+            body: targetBody,
+            revision: 2,
+            ...(id === "deleted" && { deleted_at: "2026-01-01T00:00:00Z" }),
+          },
+        }),
+      };
+    }
+    const page = Number(params.query.cursor ?? 1);
+    requests.push(page);
+    return {
+      response: new globalThis.Response(),
+      data: {
+        items: [{ id: `entry-${page}` }],
+        ...(page < 12 && { next_cursor: String(page + 1) }),
+      },
+    };
+  });
+  let latest;
+  function Probe({ card, anchor }) {
+    const comments = useCardComments(scope, card);
+    latest = useCommentAnchor({ ...scope, card }, anchor, comments);
+    return null;
   }
-  const vite = await createServer({
-    root: fileURLToPath(new URL("../", import.meta.url)),
-    configFile: false,
-    server: { middlewareMode: true, ws: false },
-  });
-  t.after(() => vite.close());
-  const { createRoot } = await import("react-dom/client");
-  const root = createRoot({
-    nodeType: 1,
-    nodeName: "DIV",
-    tagName: "DIV",
-    ownerDocument: document,
-    addEventListener: noop,
-    removeEventListener: noop,
-  });
-  return { vite, root };
-}
+  const render = (anchor) =>
+    createElement(
+      QueryClientProvider,
+      { client },
+      createElement(Probe, { key: anchor, card: anchor, anchor }),
+    );
+  async function flushUntil(settled) {
+    for (let step = 0; step < 50 && !settled(); step++)
+      await act(async () => nextTask());
+  }
+  try {
+    for (const anchor of ["target", "denied", "missing", "deleted"]) {
+      requests.length = 0;
+      await act(async () => root.render(render(anchor)));
+      await flushUntil(() => latest.unavailable || !!latest.error);
+      assert.deepEqual(requests, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, anchor]);
+      assert.deepEqual(
+        latest.entries.map(({ id }) => id),
+        Array.from({ length: 11 }, (_, i) => `entry-${i + 1}`),
+      );
+      assert.equal(latest.found, false);
+      assert.equal(latest.pinned, undefined);
+      assert.equal(latest.unavailable, anchor !== "target");
+      assert.equal(latest.error?.status, anchor === "target" ? 503 : undefined);
+      if (anchor === "target") {
+        requests.length = 0;
+        targetStatus = 200;
+        await act(async () => latest.retry());
+        await flushUntil(() => latest.found);
+        assert.deepEqual(requests, [anchor]);
+        assert.equal(latest.found, true);
+        assert.equal(latest.pinned?.body, "full target");
+        assert.equal(latest.error, null);
+        targetBody = "edited target";
+        await act(async () =>
+          refreshWorkspaceQueries(client, scope, "board:board"),
+        );
+        await flushUntil(() => latest.pinned?.body === "edited target");
+        assert.equal(latest.pinned?.body, "edited target");
+      }
+    }
+  } finally {
+    await act(async () => root.unmount());
+    client.clear();
+  }
+});
 
 test(
   "switching or unmounting the inspector cancels its shared attachment operation",

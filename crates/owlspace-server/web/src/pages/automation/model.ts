@@ -25,6 +25,10 @@ export type Kind = "schedule" | "event_trigger";
 export type Config = Schema<"Schedule"> | Schema<"EventTrigger">;
 
 export type Agent = Schema<"AgentRegistration">;
+export const canTargetAutomation = (agent?: Agent) =>
+  !!agent?.dispatch_eligible &&
+  agent.credential_active &&
+  agent.delivery_purposes.includes("automation");
 
 export type Change = "pause" | "resume" | "delete";
 

@@ -310,7 +310,7 @@ export function ChannelSettings({
 }) {
   const { t } = useLocale();
   const action = useAction();
-  const [confirm, setConfirm] = useState(false);
+  const [confirm, setConfirm] = useState<"private" | "archive" | null>(null);
   async function request(body: Schema<"UpdateChannel">) {
     try {
       checkRevision(await api.PATCH(channelApi, { params: { path }, body }));
@@ -332,27 +332,42 @@ export function ChannelSettings({
     >
       {confirm ? (
         <div className="stack">
-          <h3>{t("chat.makePrivateNamed", { name: channel.name ?? "" })}</h3>
-          <p>{t("settings.onlyAuthorizedMembersAndAdminsWillRetain")}</p>
+          <h3>
+            {confirm === "archive"
+              ? t("chat.archiveChannel")
+              : t("chat.makePrivateNamed", { name: channel.name ?? "" })}
+          </h3>
+          <p>
+            {t(
+              confirm === "archive"
+                ? "chat.archiveChannelDetail"
+                : "settings.onlyAuthorizedMembersAndAdminsWillRetain",
+            )}
+          </p>
           <ErrorState error={action.error} />
           <div className="row">
-            <Button onClick={() => setConfirm(false)} disabled={action.pending}>
+            <Button onClick={() => setConfirm(null)} disabled={action.pending}>
               {t("settings.back")}
             </Button>
             <Button
               disabled={action.pending}
-              variant="primary"
+              variant={confirm === "archive" ? "danger" : "primary"}
               onClick={() =>
                 void action.run(async () => {
                   await update({
-                    action: "make_private",
+                    action: confirm === "archive" ? "archive" : "make_private",
                     expected_revision: channel.revision,
                   });
-                  setConfirm(false);
+                  setConfirm(null);
+                  if (confirm === "archive") close();
                 })
               }
             >
-              {t("settings.makePrivate")}
+              {t(
+                confirm === "archive"
+                  ? "chat.archiveChannel"
+                  : "settings.makePrivate",
+              )}
             </Button>
           </div>
         </div>
@@ -481,8 +496,20 @@ export function ChannelSettings({
             }
           />
           <Memberships path={path} channel={channel} people={people} />
+          {!channel.is_default && (
+            <Button
+              variant="quiet-danger"
+              disabled={action.pending}
+              onClick={() => setConfirm("archive")}
+            >
+              {t("chat.archiveChannel")}
+            </Button>
+          )}
           {channel.kind === "public" && !channel.is_default && (
-            <Button disabled={action.pending} onClick={() => setConfirm(true)}>
+            <Button
+              disabled={action.pending}
+              onClick={() => setConfirm("private")}
+            >
               {t("settings.changeVisibility")}
             </Button>
           )}

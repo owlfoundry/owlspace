@@ -60,10 +60,11 @@ export function readConnectorNotice(
       typeof source.org === "string" &&
       typeof source.workspace === "string" &&
       connectorScopes.some((scope) => scope === source.scope) &&
-      Number.isFinite(source.expires_at) &&
-      source.expires_at > now
+      Number.isFinite(source.expires_at)
     ) {
-      return { oauth, source };
+      return source.expires_at > now
+        ? { oauth, source }
+        : { oauth, source: null };
     }
   } catch {
     // A malformed source is not an account-bound callback.
@@ -120,17 +121,15 @@ export function ConnectorOAuthNotice({
   useEffect(() => {
     if (expires === undefined) return;
     const timeout = setTimeout(
-      () => setNotice(null),
+      () =>
+        setNotice((current) =>
+          current ? { oauth: current.oauth, source: null } : null,
+        ),
       Math.max(0, expires - Date.now()),
     );
     return () => clearTimeout(timeout);
   }, [expires]);
-  if (
-    !notice ||
-    (notice.source &&
-      (notice.source.account !== account ||
-        notice.source.expires_at <= Date.now()))
-  )
+  if (!notice || (notice.source && notice.source.account !== account))
     return null;
   const target = connectorNoticeTarget(notice.source, organizations, tenancy);
   return (
