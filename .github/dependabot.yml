@@ -21,6 +21,13 @@ updates:
       rust-dependencies:
         patterns:
           - "*"
+    ignore:
+      # rmcp 3.13 uses sse-stream 0.2.x; 0.3.x has incompatible stream types.
+      - dependency-name: sse-stream
+        versions: [">= 0.3.0"]
+      # portable-pty 0.9.0 requests cursor inheritance, which hangs headless Windows ConPTY.
+      - dependency-name: portable-pty
+        versions: [">= 0.9.0"]
     commit-message:
       prefix: "chore(all)"
 
