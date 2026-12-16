@@ -314,6 +314,8 @@ export const es: SiteCopy = {
     ],
   },
   footer: {
+    privacy: "Política de privacidad",
+    terms: "Términos del servicio",
     about: "Quiénes somos",
     contact: "Contacto",
   },

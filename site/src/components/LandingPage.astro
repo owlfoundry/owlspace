@@ -2,7 +2,7 @@
 import { localeMeta, type Locale, type SiteCopy } from "../i18n";
 import BaseLayout from "../layouts/BaseLayout.astro";
 import { CliShowcase } from "./CliShowcase";
-import CommunityLinks from "./CommunityLinks.astro";
+import SiteFooter from "./SiteFooter.astro";
 import { DemoIcon } from "./DemoVisuals";
 import WorkflowStory from "./WorkflowStory.astro";
 import { HeaderControls } from "./HeaderControls";
@@ -55,7 +55,7 @@ const closingAgents = {
 } as const;
 ---
 
-<BaseLayout locale={locale} copy={copy}>
+<BaseLayout isLanding {locale} {copy}>
   <a class="skip-link" href="#main">
     {copy.nav.skip}
   </a>
@@ -361,28 +361,7 @@ const closingAgents = {
       </div>
     </section>
   </main>
-  <footer class="site-footer">
-    <div class="wide-shell footer-content">
-      <div class="footer-brand">
-        <a class="site-brand" href={home}>
-          <img src="/favicon.svg" width="23" height="23" alt="" />
-          <bdi>OwlSpace</bdi>
-        </a>
-        <a class="footer-foundry" href="https://owlfoundry.org">
-          {copy.footer.about} <bdi>OwlFoundry</bdi>
-        </a>
-      </div>
-      <nav class="footer-links">
-        <CommunityLinks repo={repo} />
-        <a class="footer-spec" href={spec}>
-          {copy.hero.spec}
-        </a>
-        <a class="footer-spec" href="mailto:hello@owlspace.app">
-          {copy.footer.contact}
-        </a>
-      </nav>
-    </div>
-  </footer>
+  <SiteFooter {home} {copy} />
 </BaseLayout>
 
 <script>

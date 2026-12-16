@@ -313,6 +313,8 @@ export const fr: SiteCopy = {
     ],
   },
   footer: {
+    privacy: "Politique de confidentialité",
+    terms: "Conditions d’utilisation",
     about: "À propos",
     contact: "Contact",
   },

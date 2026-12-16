@@ -301,6 +301,8 @@ export const de: SiteCopy = {
     ],
   },
   footer: {
+    privacy: "Datenschutzerklärung",
+    terms: "Nutzungsbedingungen",
     about: "Über OwlSpace",
     contact: "Kontakt",
   },

@@ -1,13 +1,12 @@
 import { hydrateRoot } from "react-dom/client";
-import type { Locale, SiteCopy } from "../i18n/schema";
+import type { SiteCopy } from "../i18n/schema";
+import type { HeaderControlsProps } from "./HeaderControls";
 
 // The static site serves a strict same-origin CSP. Hydrate the server-rendered
 // regions from the external entry instead of Astro's inline client:* bootstrap.
 export async function hydrateHeader(root: HTMLElement) {
   const { HeaderControls } = await import("./HeaderControls");
-  const props: { locale: Locale; theme: string; language: string } = JSON.parse(
-    root.dataset.props ?? "{}",
-  );
+  const props: HeaderControlsProps = JSON.parse(root.dataset.props ?? "{}");
   hydrateRoot(root, <HeaderControls {...props} />);
 }
 

@@ -269,6 +269,8 @@ export const zh: SiteCopy = {
     ],
   },
   footer: {
+    privacy: "隐私政策",
+    terms: "服务条款",
     about: "关于",
     contact: "联系我们",
   },

@@ -9,15 +9,26 @@ import {
   type SiteCopy,
 } from "../i18n";
 
-interface Props {
-  locale: Locale;
-  copy: SiteCopy;
-  noindex?: boolean;
-}
+type Props =
+  | { isLanding: true; locale: Locale; copy: SiteCopy }
+  | {
+      isLanding?: false;
+      canonicalPath: `/${string}`;
+      title: string;
+      description: string;
+      noindex?: boolean;
+    };
 
-const { locale, copy, noindex = false } = Astro.props;
+const props = Astro.props;
+const locale = props.isLanding ? props.locale : "en";
+const noindex = !props.isLanding && props.noindex;
 const meta = localeMeta(locale);
-const canonical = localeUrl(locale);
+const canonical = props.isLanding
+  ? localeUrl(locale)
+  : new URL(props.canonicalPath, localeUrl("en")).href;
+const { title, description, ogAlt } = props.isLanding
+  ? props.copy.meta
+  : { title: props.title, description: props.description, ogAlt: "OwlSpace" };
 const ogImage =
   locale === "zh"
     ? "https://owlspace.app/og-image-zh.png"
@@ -59,40 +70,54 @@ const jsonLd = {
       inLanguage: meta.htmlLang,
       publisher: { "@id": "https://owlspace.app/#organization" },
     },
-    {
-      "@type": "SoftwareApplication",
-      "@id": `${canonical}#software`,
-      name: "OwlSpace",
-      applicationCategory: "DeveloperApplication",
-      operatingSystem: "macOS, Linux, Windows, Web",
-      url: canonical,
-      inLanguage: meta.htmlLang,
-      description: copy.meta.description,
-      image: ogImage,
-      isAccessibleForFree: true,
-      offers: {
-        "@type": "Offer",
-        price: "0",
-        priceCurrency: "USD",
-      },
-      codeRepository: "https://github.com/owlfoundry/owlspace",
-      license: "https://github.com/owlfoundry/owlspace/blob/main/LICENSE",
-      sameAs: socialLinks,
-      publisher: { "@id": "https://owlspace.app/#organization" },
-    },
-    {
-      "@type": "FAQPage",
-      "@id": `${canonical}#faq`,
-      inLanguage: meta.htmlLang,
-      mainEntity: copy.faq.items.map((item) => ({
-        "@type": "Question",
-        name: item.question,
-        acceptedAnswer: {
-          "@type": "Answer",
-          text: item.answer,
-        },
-      })),
-    },
+    ...(props.isLanding
+      ? [
+          {
+            "@type": "SoftwareApplication",
+            "@id": `${canonical}#software`,
+            name: "OwlSpace",
+            applicationCategory: "DeveloperApplication",
+            operatingSystem: "macOS, Linux, Windows, Web",
+            url: canonical,
+            inLanguage: meta.htmlLang,
+            description: description,
+            image: ogImage,
+            isAccessibleForFree: true,
+            offers: {
+              "@type": "Offer",
+              price: "0",
+              priceCurrency: "USD",
+            },
+            codeRepository: "https://github.com/owlfoundry/owlspace",
+            license: "https://github.com/owlfoundry/owlspace/blob/main/LICENSE",
+            sameAs: socialLinks,
+            publisher: { "@id": "https://owlspace.app/#organization" },
+          },
+          {
+            "@type": "FAQPage",
+            "@id": `${canonical}#faq`,
+            inLanguage: meta.htmlLang,
+            mainEntity: props.copy.faq.items.map((item) => ({
+              "@type": "Question",
+              name: item.question,
+              acceptedAnswer: {
+                "@type": "Answer",
+                text: item.answer,
+              },
+            })),
+          },
+        ]
+      : [
+          {
+            "@type": "WebPage",
+            "@id": `${canonical}#webpage`,
+            url: canonical,
+            name: title,
+            description,
+            inLanguage: meta.htmlLang,
+            isPartOf: { "@id": "https://owlspace.app/#website" },
+          },
+        ]),
   ],
 };
 ---
@@ -113,17 +138,17 @@ const jsonLd = {
       media="(prefers-color-scheme: dark)"
     />
     <script is:inline src="/theme-init.js"></script>
-    {locale === "en" && !noindex && (
+    {props.isLanding && locale === "en" && (
       <script is:inline src="/locale-init.js"></script>
     )}
-    <title>{copy.meta.title}</title>
-    <meta name="description" content={copy.meta.description} />
+    <title>{title}</title>
+    <meta name="description" content={description} />
     {noindex && <meta name="robots" content="noindex, nofollow" />}
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link rel="icon" type="image/png" sizes="192x192" href="/favicon-192.png" />
     <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
     <link rel="canonical" href={canonical} />
-    {!noindex &&
+    {props.isLanding &&
       LOCALES.map((code) => (
         <link
           rel="alternate"
@@ -131,36 +156,36 @@ const jsonLd = {
           href={localeUrl(code)}
         />
       ))}
-    {!noindex && (
+    {props.isLanding && (
       <link rel="alternate" hreflang="x-default" href={localeUrl("en")} />
     )}
 
     <meta property="og:type" content="website" />
     <meta property="og:site_name" content="OwlSpace" />
     <meta property="og:locale" content={meta.ogLocale} />
-    {!noindex &&
+    {props.isLanding &&
       LOCALES.filter((code) => code !== locale).map((code) => (
         <meta
           property="og:locale:alternate"
           content={localeMeta(code).ogLocale}
         />
       ))}
-    <meta property="og:title" content={copy.meta.title} />
-    <meta property="og:description" content={copy.meta.description} />
+    <meta property="og:title" content={title} />
+    <meta property="og:description" content={description} />
     <meta property="og:url" content={canonical} />
     <meta property="og:image" content={ogImage} />
     <meta property="og:image:type" content="image/png" />
     <meta property="og:image:width" content="1200" />
     <meta property="og:image:height" content="630" />
-    <meta property="og:image:alt" content={copy.meta.ogAlt} />
+    <meta property="og:image:alt" content={ogAlt} />
 
     <meta name="twitter:card" content="summary_large_image" />
     <meta name="twitter:site" content="@owlspace_app" />
     <meta name="twitter:creator" content="@owlspace_app" />
-    <meta name="twitter:title" content={copy.meta.title} />
-    <meta name="twitter:description" content={copy.meta.description} />
+    <meta name="twitter:title" content={title} />
+    <meta name="twitter:description" content={description} />
     <meta name="twitter:image" content={ogImage} />
-    <meta name="twitter:image:alt" content={copy.meta.ogAlt} />
+    <meta name="twitter:image:alt" content={ogAlt} />
 
     {!noindex && (
       <script

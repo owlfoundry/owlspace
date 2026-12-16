@@ -291,6 +291,8 @@ export const ar: SiteCopy = {
     ],
   },
   footer: {
+    privacy: "سياسة الخصوصية",
+    terms: "شروط الخدمة",
     about: "نبذة عنّا",
     contact: "تواصل معنا",
   },
