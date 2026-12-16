@@ -271,6 +271,8 @@ export const ko: SiteCopy = {
     ],
   },
   footer: {
+    privacy: "개인정보 처리방침",
+    terms: "서비스 이용약관",
     about: "소개",
     contact: "문의",
   },

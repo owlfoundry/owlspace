@@ -10,6 +10,11 @@ const read = (path) =>
   readFileSync(new URL(`../dist/${path}`, import.meta.url), "utf8");
 
 const cloudRuntimeIcons = ["/runtimes/anthropic.svg", "/runtimes/openai.svg"];
+const legalPages = [
+  ["/privacy/", "Privacy Policy"],
+  ["/terms/", "Terms of Service"],
+];
+const legalPaths = legalPages.map(([path]) => path);
 const parsed = JSON.parse(
   execFileSync(
     process.env.PYTHON || "python3",
@@ -19,12 +24,21 @@ const parsed = JSON.parse(
       "sitemap-0.xml",
       ...cloudRuntimeIcons.map((icon) => icon.slice(1)),
       ...LOCALES.map((code) => `${localeMeta(code).prefix.slice(1)}index.html`),
+      ...legalPaths.map((path) => `${path.slice(1)}index.html`),
+      "404.html",
     ],
     { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 },
   ),
 );
 const urls = parsed["sitemap-0.xml"];
-assert.equal(urls.length, LOCALES.length, "one sitemap entry per locale");
+assert.deepEqual(
+  urls.map(({ location }) => location).sort(),
+  [
+    ...LOCALES.map((code) => localeUrl(code)),
+    ...legalPaths.map((path) => new URL(path, localeUrl("en")).href),
+  ].sort(),
+  "one sitemap entry per locale and legal page",
+);
 assert.ok(read("llms.txt").includes(localeUrl("en")), "llms.txt");
 
 const header = read("_headers").match(
@@ -74,6 +88,41 @@ function assertCsp(elements, context) {
   }
 }
 
+function assertPageAssets({ elements, scripts }, context) {
+  assertCsp(elements, context);
+  const structuredData = [];
+  for (const [script, body] of scripts) {
+    if (script.type === "application/ld+json" && !script.src) {
+      structuredData.push(...JSON.parse(body)["@graph"]);
+    } else {
+      assert.ok(
+        script.src && !body.trim(),
+        `${context}: executable script must be external`,
+      );
+      localAsset(script.src, context);
+    }
+  }
+  for (const [tag, attrs] of elements) {
+    if (tag === "img") localAsset(attrs.src, context);
+    if (
+      tag === "link" &&
+      ["stylesheet", "icon", "apple-touch-icon"].includes(attrs.rel)
+    )
+      localAsset(attrs.href, context);
+  }
+  return structuredData;
+}
+
+function assertFragments(anchors, ids, context) {
+  for (const { href } of anchors) {
+    if (href?.startsWith("#") && href.length > 1)
+      assert.ok(
+        ids.has(decodeURIComponent(href.slice(1))),
+        `${context}: broken fragment ${href}`,
+      );
+  }
+}
+
 for (const icon of cloudRuntimeIcons) assertCsp(parsed[icon.slice(1)], icon);
 
 for (const code of LOCALES) {
@@ -117,19 +166,7 @@ for (const code of LOCALES) {
     localAsset(href, code);
   }
 
-  assertCsp(elements, code);
-  const structuredData = [];
-  for (const [script, body] of scripts) {
-    if (script.type === "application/ld+json" && !script.src) {
-      structuredData.push(...JSON.parse(body)["@graph"]);
-    } else {
-      assert.ok(
-        script.src && !body.trim(),
-        `${code}: executable script must be external`,
-      );
-      localAsset(script.src, code);
-    }
-  }
+  const structuredData = assertPageAssets({ elements, scripts }, code);
   assert.ok(
     structuredData.some(
       (item) => item["@type"] === "FAQPage" && item.inLanguage === htmlLang,
@@ -152,8 +189,6 @@ for (const code of LOCALES) {
     ),
     `${code}: application module`,
   );
-  for (const link of links.filter(({ rel }) => rel === "stylesheet"))
-    localAsset(link.href, code);
   for (const icon of cloudRuntimeIcons)
     assert.ok(
       inTag("img").some(({ src }) => src === icon),
@@ -169,6 +204,7 @@ for (const code of LOCALES) {
     "https://x.com/owlspace_app",
     "https://github.com/owlfoundry/owlspace/tree/main/spec",
     "mailto:hello@owlspace.app",
+    ...legalPaths,
   ])
     assert.ok(footerLinks.includes(href), `${code}: footer link ${href}`);
 
@@ -187,13 +223,7 @@ for (const code of LOCALES) {
     anchors.filter(({ href }) => href === `#${campaignCard}`).length >= 2,
     `${code}: both workflow stories link to the campaign Card`,
   );
-  for (const { href } of anchors) {
-    if (href?.startsWith("#") && href.length > 1)
-      assert.ok(
-        ids.has(decodeURIComponent(href.slice(1))),
-        `${code}: broken fragment ${href}`,
-      );
-  }
+  assertFragments(anchors, ids, code);
 
   const entries = urls.filter(({ location }) => location === localeUrl(code));
   assert.equal(entries.length, 1, `${code}: sitemap entry`);
@@ -220,6 +250,85 @@ for (const code of LOCALES) {
   }
 }
 
+for (const [path, heading] of legalPages) {
+  const page = parsed[`${path.slice(1)}index.html`];
+  const { elements, scripts, footerLinks, languageLinks } = page;
+  const canonical = new URL(path, localeUrl("en")).href;
+  const inTag = (element) =>
+    elements.filter(([name]) => name === element).map(([, attrs]) => attrs);
+  const [document] = inTag("html");
+  assert.equal(document?.lang, "en", path);
+  assert.equal(document.dir, "ltr", path);
+  const links = inTag("link");
+  assert.deepEqual(
+    links.filter(({ rel }) => rel === "canonical").map(({ href }) => href),
+    [canonical],
+    path,
+  );
+  assert.ok(!links.some(({ rel }) => rel === "alternate"), path);
+  const meta = new Map(
+    inTag("meta").map((attrs) => [attrs.property ?? attrs.name, attrs.content]),
+  );
+  assert.equal(meta.get("og:url"), canonical, path);
+  assert.equal(meta.get("og:title"), `${heading} — OwlSpace`, path);
+  assert.ok(meta.get("description"), path);
+  assert.equal(meta.get("og:description"), meta.get("description"), path);
+  assert.ok(!meta.has("og:locale:alternate") && !meta.has("robots"), path);
+  assert.equal(languageLinks, null, `${path}: no language switcher`);
+  assert.ok(!scripts.some(([{ src }]) => src === "/locale-init.js"), path);
+  assert.ok(
+    scripts.some(([{ src }]) => src === "/theme-init.js"),
+    path,
+  );
+  assert.ok(
+    scripts.some(
+      ([{ type, src }]) => type === "module" && src?.startsWith("/_astro/"),
+    ),
+    `${path}: theme control module`,
+  );
+  const graph = assertPageAssets(page, path);
+  assert.deepEqual(
+    graph.map((item) => item["@type"]),
+    ["Organization", "WebSite", "WebPage"],
+    path,
+  );
+  const webPage = graph.find((item) => item["@type"] === "WebPage");
+  assert.equal(webPage.url, canonical, path);
+  assert.equal(webPage.inLanguage, "en", path);
+  for (const href of ["/", ...legalPaths])
+    assert.ok(footerLinks?.includes(href), `${path}: footer link ${href}`);
+
+  const ids = new Set(elements.map(([, { id }]) => id));
+  const anchors = inTag("a");
+  assertFragments(anchors, ids, path);
+  for (const { id } of inTag("h2")) {
+    assert.ok(
+      id && anchors.some(({ href }) => href === `#${id}`),
+      `${path}: TOC link for ${id}`,
+    );
+  }
+  assert.deepEqual(
+    urls.find(({ location }) => location === canonical).links,
+    [],
+    `${path}: no sitemap alternates`,
+  );
+}
+
+const notFound = parsed["404.html"];
+assert.ok(
+  notFound.elements.some(
+    ([tag, attrs]) =>
+      tag === "meta" &&
+      attrs.name === "robots" &&
+      attrs.content === "noindex, nofollow",
+  ),
+  "404: noindex",
+);
+assert.ok(
+  !notFound.scripts.some(([{ src }]) => src === "/locale-init.js"),
+  "404: no locale redirect",
+);
+
 console.log(
-  `Verified ${LOCALES.length} locale pages, sitemap, and CSP-compatible assets.`,
+  `Verified ${LOCALES.length} locale pages, ${legalPages.length} legal pages, 404, sitemap, and CSP-compatible assets.`,
 );

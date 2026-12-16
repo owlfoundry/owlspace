@@ -282,6 +282,8 @@ export interface SiteCopy {
     items: ReadonlyArray<{ question: string; answer: string }>;
   };
   footer: {
+    privacy: string;
+    terms: string;
     about: string;
     contact: string;
   };

@@ -6,8 +6,9 @@ const copy = getCopy("en");
 ---
 
 <BaseLayout
-  locale="en"
-  copy={{ ...copy, meta: { ...copy.meta, title: "Page not found — OwlSpace" } }}
+  canonicalPath="/"
+  title="Page not found — OwlSpace"
+  description={copy.meta.description}
   noindex
 >
   <main class="shell not-found">

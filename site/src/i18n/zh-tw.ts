@@ -269,6 +269,8 @@ export const zhTw: SiteCopy = {
     ],
   },
   footer: {
+    privacy: "隱私權政策",
+    terms: "服務條款",
     about: "關於",
     contact: "聯絡我們",
   },

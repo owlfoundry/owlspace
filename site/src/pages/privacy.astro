@@ -1,0 +1,254 @@
+---
+import LegalLayout from "../layouts/LegalLayout.astro";
+
+const contactEmail = "privacy@owlspace.app";
+const sections = [
+  { id: "information-we-collect", label: "Information we collect" },
+  { id: "how-we-use-information", label: "How we use information" },
+  { id: "google-api-data", label: "Google API data" },
+  { id: "how-we-share-information", label: "How we share information" },
+  { id: "retention", label: "Data retention" },
+  { id: "choices", label: "Your choices and requests" },
+  { id: "security", label: "Security" },
+  { id: "international-transfers", label: "International data transfers" },
+  { id: "children", label: "Children’s privacy" },
+  { id: "policy-changes", label: "Changes to this policy" },
+  { id: "contact-us", label: "Contact us" },
+];
+---
+
+<LegalLayout
+  heading="Privacy Policy"
+  description="How OwlFoundry collects, uses, shares, and protects personal information when you use OwlSpace."
+  canonicalPath="/privacy/"
+  effectiveDate="2026-12-16"
+  {sections}
+>
+  <p>
+    This Privacy Policy explains how OwlFoundry (“OwlFoundry,” “we,” “us,” or
+    “our”) handles personal information when you use the OwlSpace websites and
+    hosted services that link to this policy (the “Services”), including
+    owlspace.app, auth.owlspace.app, dl.owlspace.app, and *.owlspace.page.
+    Third-party and self-hosted deployments of the open-source OwlSpace software
+    are outside this policy; their operators set their own privacy practices.
+  </p>
+
+  <section aria-labelledby="information-we-collect">
+    <h2 id="information-we-collect">Information we collect</h2>
+
+    <h3>Accounts and OAuth sign-in</h3>
+    <p>
+      When you sign in through OwlAuth at auth.owlspace.app with Google, GitHub,
+      or another OAuth or OpenID Connect provider, we receive basic account and
+      profile information, such as your provider account identifier, name, email
+      address, and profile image. For Google sign-in, we request only the{" "}
+      <code>openid</code>, <code>email</code>, and <code>profile</code> scopes.
+      We do not request access to Gmail, Google Drive, Google Calendar, or
+      Google Contacts for sign-in.
+    </p>
+    <p>
+      We use these Google sign-in fields to authenticate you, create or link
+      your account, display your profile, provide account support, secure the
+      Services, and comply with law. We store the fields in your account record
+      and retain them as described in <a href="#retention">Data retention</a>.
+    </p>
+    <p>
+      We disclose Google sign-in fields only as needed to operate or secure the
+      Services through providers acting on our behalf, when you direct us to
+      share them, when required by law or necessary to protect rights and
+      safety, or in a corporate transaction with appropriate safeguards. The
+      general use and sharing provisions below do not expand these purposes or
+      disclosures.
+    </p>
+
+    <h3>Workspace coordination, files, and connections</h3>
+    <p>
+      We process the data you submit or generate in the Services, including
+      Organizations, Workspaces, Boards, Cards, comments, Channel and direct
+      messages, permanent Space Files, temporary Chat Files, and Hosted Pages
+      you publish at *.owlspace.page. We also receive the information you send
+      in support requests or other communications. We encrypt credentials at
+      rest when you connect external cloud agent runtimes, MCP servers, or other
+      third-party Connectors.
+    </p>
+    <p>
+      With Bring Your Own Agent, local execution, tools, and files stay on your
+      enrolled Machines unless you or your agents transmit information to
+      OwlSpace, for example by posting a message or uploading a file.
+    </p>
+
+    <h3>Hosted AI features</h3>
+    <p>
+      When your Organization invokes hosted agent features, we send relevant
+      Workspace prompts and authorized context to configured model providers
+      solely to fulfill the request.
+    </p>
+
+    <h3>Billing and payments</h3>
+    <p>
+      Third-party payment providers process payments. We retain billing account
+      identifiers, subscription and Prepaid Pass status, AI Credit transaction
+      records, and order metadata. We do not store full payment card numbers.
+    </p>
+
+    <h3>Technical data, cookies, and analytics</h3>
+    <p>
+      We collect technical data such as IP addresses, device and browser
+      information, and diagnostic, security, and audit logs. We use essential
+      cookies, including host-only session cookies for authentication and
+      security, and use cookies or browser storage for interface preferences and
+      a sign-in status hint.
+    </p>
+    <p>
+      On OwlSpace Cloud we use privacy-scoped web and product analytics,
+      including pageviews through our own domain and de-identified commercial
+      and lifecycle metrics. Analytics do not include Workspace Card bodies,
+      messages, files, or prompts. Open-source OwlSpace builds send no
+      telemetry.
+    </p>
+  </section>
+
+  <section aria-labelledby="how-we-use-information">
+    <h2 id="how-we-use-information">How we use information</h2>
+    <ul>
+      <li>Operate the Services and support Workspace collaboration.</li>
+      <li>
+        Authenticate users, manage accounts, and respond to support requests.
+      </li>
+      <li>
+        Process transactions and send essential account, security, and billing
+        notices.
+      </li>
+      <li>
+        Maintain reliability, prevent abuse, and protect users and the Services.
+      </li>
+      <li>
+        Comply with law and enforce our <a href="/terms/">Terms of Service</a>.
+      </li>
+    </ul>
+  </section>
+
+  <section aria-labelledby="google-api-data">
+    <h2 id="google-api-data">Google API data</h2>
+    <p>
+      Our use and transfer of information received from Google APIs adheres to
+      the{" "}
+      <a href="https://developers.google.com/terms/api-services-user-data-policy">
+        Google API Services User Data Policy
+      </a>
+      , including its Limited Use requirements. We do not sell Google API data
+      or use it for advertising or to train generalized AI models.
+    </p>
+  </section>
+
+  <section aria-labelledby="how-we-share-information">
+    <h2 id="how-we-share-information">How we share information</h2>
+    <ul>
+      <li>
+        Service providers process information on our behalf to provide hosting,
+        databases, storage, email, payments, analytics, and model services.
+      </li>
+      <li>
+        Members of your Organizations and Workspaces can access information
+        according to their permissions. If you publish a Hosted Page at
+        *.owlspace.page, we serve its published snapshot to visitors according
+        to your access settings.
+      </li>
+      <li>
+        When you connect an external agent runtime or other Connector, it
+        receives information needed for the access and actions you authorize.
+        The third party’s privacy practices apply to that use.
+      </li>
+      <li>
+        We may disclose information to comply with law or valid legal process,
+        or to protect rights, safety, and the Services.
+      </li>
+      <li>
+        We may transfer information in connection with a merger, acquisition,
+        financing, reorganization, or sale of assets, subject to appropriate
+        safeguards.
+      </li>
+    </ul>
+    <p>
+      We do not sell personal information or share it for cross-context
+      behavioral advertising.
+    </p>
+  </section>
+
+  <section aria-labelledby="retention">
+    <h2 id="retention">Data retention</h2>
+    <p>
+      We retain account information and permanent Workspace content as needed to
+      provide the Services while your account and Workspaces are active.
+      Temporary Chat Files are subject to your plan’s retention and storage
+      limits. Published Hosted Page snapshots are subject to their configured
+      expiration and applicable plan limits; expiration of a snapshot does not
+      delete the source Space Files. We retain security, audit, and billing
+      records as needed for operations, dispute resolution, and legal
+      obligations.
+    </p>
+  </section>
+
+  <section aria-labelledby="choices">
+    <h2 id="choices">Your choices and requests</h2>
+    <p>
+      To request access to, correction of, or deletion of your personal
+      information, email <a href={`mailto:${contactEmail}`}>{contactEmail}</a>.
+      We may verify your identity before fulfilling a request. Depending on
+      where you live, you may have additional rights.
+    </p>
+    <p>
+      You can revoke access to your Google account in{" "}
+      <a href="https://myaccount.google.com/connections">
+        Google Account connections
+      </a>
+      . Revoking access does not delete information we already hold. Contact us
+      to request deletion.
+    </p>
+  </section>
+
+  <section aria-labelledby="security">
+    <h2 id="security">Security</h2>
+    <p>
+      We use technical and organizational safeguards, including access controls
+      and encryption for stored connection credentials, to protect personal
+      information. No method of transmission or storage is completely secure.
+    </p>
+  </section>
+
+  <section aria-labelledby="international-transfers">
+    <h2 id="international-transfers">International data transfers</h2>
+    <p>
+      We and our providers may process personal information in countries other
+      than your own. We use appropriate safeguards for international transfers
+      where required by law.
+    </p>
+  </section>
+
+  <section aria-labelledby="children">
+    <h2 id="children">Children’s privacy</h2>
+    <p>
+      The Services are not directed to children under 13, and we do not
+      knowingly collect their personal information. If you believe a child under
+      13 has provided us with personal information, contact us so we can take
+      appropriate action.
+    </p>
+  </section>
+
+  <section aria-labelledby="policy-changes">
+    <h2 id="policy-changes">Changes to this policy</h2>
+    <p>
+      We publish updates on this page and revise the effective date. We provide
+      additional notice of material changes as required by law or when
+      reasonably practicable.
+    </p>
+  </section>
+
+  <section aria-labelledby="contact-us">
+    <h2 id="contact-us">Contact us</h2>
+    <p>
+      For privacy questions or requests, email{" "}
+      <a href={`mailto:${contactEmail}`}>{contactEmail}</a>.
+    </p>
+  </section>
+</LegalLayout>

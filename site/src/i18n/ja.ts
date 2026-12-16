@@ -289,6 +289,8 @@ export const ja: SiteCopy = {
     ],
   },
   footer: {
+    privacy: "プライバシーポリシー",
+    terms: "利用規約",
     about: "OwlSpaceについて",
     contact: "お問い合わせ",
   },

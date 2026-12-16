@@ -289,6 +289,8 @@ export const en: SiteCopy = {
     ],
   },
   footer: {
+    privacy: "Privacy Policy",
+    terms: "Terms of Service",
     about: "About",
     contact: "Contact",
   },

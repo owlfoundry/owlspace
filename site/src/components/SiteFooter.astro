@@ -1,0 +1,53 @@
+---
+import type { SiteCopy } from "../i18n";
+import CommunityLinks from "./CommunityLinks.astro";
+
+interface Props {
+  home: string;
+  copy: SiteCopy;
+  currentPath?: "/privacy/" | "/terms/";
+}
+
+const { home, copy, currentPath } = Astro.props;
+const repo = "https://github.com/owlfoundry/owlspace";
+const spec = `${repo}/tree/main/spec`;
+---
+
+<footer class="site-footer">
+  <div class="wide-shell footer-content">
+    <div class="footer-brand">
+      <a class="site-brand" href={home}>
+        <img src="/favicon.svg" width="23" height="23" alt="" />
+        <bdi>OwlSpace</bdi>
+      </a>
+      <a class="footer-foundry" href="https://owlfoundry.org">
+        {copy.footer.about} <bdi>OwlFoundry</bdi>
+      </a>
+    </div>
+    <nav class="footer-links">
+      <CommunityLinks repo={repo} />
+      <a class="footer-spec" href={spec}>
+        {copy.hero.spec}
+      </a>
+      <a
+        class="footer-spec"
+        href="/privacy/"
+        hreflang="en"
+        aria-current={currentPath === "/privacy/" ? "page" : undefined}
+      >
+        {copy.footer.privacy}
+      </a>
+      <a
+        class="footer-spec"
+        href="/terms/"
+        hreflang="en"
+        aria-current={currentPath === "/terms/" ? "page" : undefined}
+      >
+        {copy.footer.terms}
+      </a>
+      <a class="footer-spec" href="mailto:hello@owlspace.app">
+        {copy.footer.contact}
+      </a>
+    </nav>
+  </div>
+</footer>

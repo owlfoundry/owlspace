@@ -305,6 +305,8 @@ export const ptBr: SiteCopy = {
     ],
   },
   footer: {
+    privacy: "Política de privacidade",
+    terms: "Termos de serviço",
     about: "Sobre",
     contact: "Contato",
   },

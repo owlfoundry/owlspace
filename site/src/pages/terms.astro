@@ -1,0 +1,226 @@
+---
+import LegalLayout from "../layouts/LegalLayout.astro";
+
+const contactEmail = "support@owlspace.app";
+const sections = [
+  { id: "eligibility", label: "Eligibility" },
+  { id: "accounts", label: "Accounts and credentials" },
+  { id: "acceptable-use", label: "Acceptable use" },
+  { id: "your-content", label: "Your content and external agents" },
+  { id: "paid-plans", label: "Paid plans, passes, and credits" },
+  { id: "open-source-software", label: "Open-source software" },
+  { id: "our-rights", label: "Our rights" },
+  { id: "third-party-services", label: "Third-party services" },
+  { id: "service-changes", label: "Service changes and availability" },
+  { id: "termination", label: "Suspension and termination" },
+  { id: "disclaimers", label: "Disclaimers" },
+  { id: "limitation-of-liability", label: "Limitation of liability" },
+  { id: "changes-to-terms", label: "Changes to these Terms" },
+  { id: "general", label: "General" },
+  { id: "contact-us", label: "Contact us" },
+];
+---
+
+<LegalLayout
+  heading="Terms of Service"
+  description="Terms governing access to OwlSpace websites and hosted services operated by OwlFoundry."
+  canonicalPath="/terms/"
+  effectiveDate="2026-12-16"
+  {sections}
+>
+  <p>
+    These Terms of Service (“Terms”) govern the OwlSpace websites and hosted
+    services operated by OwlFoundry (“OwlFoundry,” “we,” “us,” or “our”) that
+    link to these Terms (the “Services”), including owlspace.app,
+    auth.owlspace.app, dl.owlspace.app, and *.owlspace.page. By using the
+    Services, you agree to these Terms. They do not govern third-party or
+    self-hosted deployments of the open-source OwlSpace software.
+  </p>
+
+  <section aria-labelledby="eligibility">
+    <h2 id="eligibility">Eligibility</h2>
+    <p>
+      You must be legally capable of agreeing to these Terms. If you use the
+      Services on behalf of an Organization, you represent that you have
+      authority to bind it, and “you” includes that Organization.
+    </p>
+  </section>
+
+  <section aria-labelledby="accounts">
+    <h2 id="accounts">Accounts, authentication, and credentials</h2>
+    <p>
+      You may sign in with Google or another supported identity provider through
+      OwlAuth. Keep your account information accurate and protect access to your
+      account, enrolled Machine credentials, Agent tokens, and Personal Access
+      Tokens. You are responsible for activity under your account or credentials
+      and must notify us promptly if you suspect unauthorized use.
+    </p>
+  </section>
+
+  <section aria-labelledby="acceptable-use">
+    <h2 id="acceptable-use">Acceptable use</h2>
+    <p>
+      When using the Services, including Workspaces and Hosted Pages at
+      *.owlspace.page, you may not:
+    </p>
+    <ul>
+      <li>violate applicable law or the rights of others;</li>
+      <li>
+        distribute malware, phish, harvest credentials, commit fraud, or harass
+        or otherwise abuse others;
+      </li>
+      <li>
+        access or try to access accounts, data, or systems without
+        authorization;
+      </li>
+      <li>
+        probe, scan, or test for vulnerabilities without our prior written
+        permission;
+      </li>
+      <li>evade quotas, rate limits, or security controls; or</li>
+      <li>
+        disrupt the Services or materially interfere with another person’s use
+        of them.
+      </li>
+    </ul>
+  </section>
+
+  <section aria-labelledby="your-content">
+    <h2 id="your-content">Your content, Hosted Pages, and external agents</h2>
+    <p>
+      You retain ownership of your content. You give us a limited, non-exclusive
+      license to host, process, transmit, and display it only as needed to
+      provide and secure the Services. This includes serving public or
+      password-protected snapshots at *.owlspace.page when authorized users
+      publish them. You must have the rights needed to submit and publish your
+      content and are responsible for what you share and who can access it.
+    </p>
+    <p>
+      You are responsible for the Machines you enroll, the external agent
+      runtimes and Connectors you connect, and the access you grant them.
+      AI-generated outputs can be inaccurate; verify them before relying on or
+      acting on them.
+    </p>
+  </section>
+
+  <section aria-labelledby="paid-plans">
+    <h2 id="paid-plans">Paid plans, Prepaid Passes, and AI Credits</h2>
+    <p>
+      Paid options include recurring subscriptions, fixed-duration Prepaid
+      Passes, and one-time AI Credit packs. AI Credits are for eligible hosted
+      AI usage and cannot be withdrawn or redeemed for cash. Third-party payment
+      providers process payments on the terms shown at checkout. Subscriptions
+      renew automatically unless canceled before renewal. Fees, Prepaid Passes,
+      and AI Credits are non-refundable except as required by applicable law or
+      stated at checkout.
+    </p>
+    <p>
+      When a plan is downgraded or expires, the limits of the resulting tier
+      apply. This does not delete permanent Workspace content. Temporary Chat
+      Files remain subject to the tier’s retention and storage limits, and
+      Hosted Page snapshots follow the applicable plan and expiration settings.
+    </p>
+  </section>
+
+  <section aria-labelledby="open-source-software">
+    <h2 id="open-source-software">Open-source software</h2>
+    <p>
+      The open-source OwlSpace software is governed by the applicable{" "}
+      <a href="https://github.com/owlfoundry/owlspace#components-and-licenses">
+        repository licenses
+      </a>
+      , including AGPLv3 and BSD 3-Clause, not by these Terms. Self-hosted and
+      other independently operated deployments are outside the Services.
+    </p>
+  </section>
+
+  <section aria-labelledby="our-rights">
+    <h2 id="our-rights">Our rights</h2>
+    <p>
+      OwlFoundry and its licensors retain their rights in the Services and in
+      the branding, design, and content they provide. Rights expressly granted
+      under these Terms or an applicable open-source license are unaffected.
+    </p>
+  </section>
+
+  <section aria-labelledby="third-party-services">
+    <h2 id="third-party-services">Third-party services</h2>
+    <p>
+      Identity providers, payment providers, external runtimes, Connectors, and
+      other third-party services may have their own terms and privacy practices.
+      We do not control those services or guarantee their availability. Our{" "}
+      <a href="/privacy/">Privacy Policy</a> describes how we handle your
+      information.
+    </p>
+  </section>
+
+  <section aria-labelledby="service-changes">
+    <h2 id="service-changes">Service changes and availability</h2>
+    <p>
+      We may change, suspend, or discontinue parts of the Services, or change
+      usage limits to protect reliability and users. We do not guarantee
+      uninterrupted or error-free operation.
+    </p>
+  </section>
+
+  <section aria-labelledby="termination">
+    <h2 id="termination">Suspension and termination</h2>
+    <p>
+      You may stop using the Services at any time. We may suspend or terminate
+      access for material breaches, nonpayment, or harm to the Services or
+      others. We may immediately suspend abusive Hosted Pages or accounts that
+      create a security or legal risk. Where reasonably practicable, we will
+      provide notice and an opportunity to resolve the issue.
+    </p>
+  </section>
+
+  <section aria-labelledby="disclaimers">
+    <h2 id="disclaimers">Disclaimers</h2>
+    <p>
+      To the maximum extent permitted by law, the Services are provided “as is”
+      and “as available,” without express or implied warranties, including
+      merchantability, fitness for a particular purpose, and non-infringement.
+      These Terms do not exclude warranties or rights that cannot lawfully be
+      excluded.
+    </p>
+  </section>
+
+  <section aria-labelledby="limitation-of-liability">
+    <h2 id="limitation-of-liability">Limitation of liability</h2>
+    <p>
+      To the maximum extent permitted by law, OwlFoundry will not be liable for
+      indirect, incidental, special, consequential, or punitive damages, or for
+      loss of profits, revenue, data, or goodwill relating to the Services or
+      these Terms. Our total liability for all related claims will not exceed
+      the greater of the fees you paid us for the Services during the 12 months
+      before the event giving rise to the claim or US$100.
+    </p>
+  </section>
+
+  <section aria-labelledby="changes-to-terms">
+    <h2 id="changes-to-terms">Changes to these Terms</h2>
+    <p>
+      We publish updated Terms here and revise the effective date. We provide
+      notice of material changes when required by law or reasonably practicable.
+      Where permitted by law, continued use after updated Terms take effect
+      constitutes acceptance.
+    </p>
+  </section>
+
+  <section aria-labelledby="general">
+    <h2 id="general">General</h2>
+    <p>
+      These Terms and any applicable service-specific terms form the agreement
+      for use of the Services. If a provision is unenforceable, the remaining
+      provisions still apply. Failure to enforce a provision is not a waiver.
+    </p>
+  </section>
+
+  <section aria-labelledby="contact-us">
+    <h2 id="contact-us">Contact us</h2>
+    <p>
+      For questions about these Terms or the Services, email{" "}
+      <a href={`mailto:${contactEmail}`}>{contactEmail}</a>.
+    </p>
+  </section>
+</LegalLayout>

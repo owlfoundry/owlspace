@@ -3,15 +3,17 @@ import { LOCALES, localeMeta, type Locale } from "../i18n/schema";
 import { GlobeIcon, MoonIcon, SunIcon } from "./Icons";
 import { Button } from "./ui/Primitives";
 
+export interface HeaderControlsProps {
+  locale: Locale;
+  theme: string;
+  language?: string;
+}
+
 export function HeaderControls({
   locale,
   theme,
   language,
-}: {
-  locale: Locale;
-  theme: string;
-  language: string;
-}) {
+}: HeaderControlsProps) {
   const [dark, setDark] = useState(false);
   const [open, setOpen] = useState(false);
   const root = useRef<HTMLDivElement>(null);
@@ -56,52 +58,54 @@ export function HeaderControls({
 
   return (
     <div className="header-controls">
-      <div
-        className="language-control"
-        ref={root}
-        onBlur={(event) => {
-          if (!event.currentTarget.contains(event.relatedTarget))
-            setOpen(false);
-        }}
-      >
-        <button
-          type="button"
-          ref={trigger}
-          className="ui-button ui-button--quiet language-trigger"
-          aria-label={language}
-          aria-expanded={open}
-          aria-controls={listId}
-          onClick={() => setOpen(!open)}
+      {language && (
+        <div
+          className="language-control"
+          ref={root}
+          onBlur={(event) => {
+            if (!event.currentTarget.contains(event.relatedTarget))
+              setOpen(false);
+          }}
         >
-          <GlobeIcon className="ui-icon" />
-          <span>{meta.shortLabel}</span>
-        </button>
-        <ul id={listId} className="language-list" hidden={!open}>
-          {LOCALES.map((code) => {
-            const item = localeMeta(code);
-            return (
-              <li key={code}>
-                <a
-                  href={item.prefix}
-                  hrefLang={item.hreflang}
-                  lang={item.htmlLang}
-                  dir={item.dir}
-                  aria-current={code === locale ? "page" : undefined}
-                  onClick={() => {
-                    try {
-                      localStorage.setItem("owlspace-locale", code);
-                    } catch {
-                      // Ignore storage errors in restricted browsing modes.
-                    }
-                  }}
-                >
-                  {item.nativeLabel}
-                </a>
-              </li>
-            );
-          })}
-        </ul>
-      </div>
+          <button
+            type="button"
+            ref={trigger}
+            className="ui-button ui-button--quiet language-trigger"
+            aria-label={language}
+            aria-expanded={open}
+            aria-controls={listId}
+            onClick={() => setOpen(!open)}
+          >
+            <GlobeIcon className="ui-icon" />
+            <span>{meta.shortLabel}</span>
+          </button>
+          <ul id={listId} className="language-list" hidden={!open}>
+            {LOCALES.map((code) => {
+              const item = localeMeta(code);
+              return (
+                <li key={code}>
+                  <a
+                    href={item.prefix}
+                    hrefLang={item.hreflang}
+                    lang={item.htmlLang}
+                    dir={item.dir}
+                    aria-current={code === locale ? "page" : undefined}
+                    onClick={() => {
+                      try {
+                        localStorage.setItem("owlspace-locale", code);
+                      } catch {
+                        // Ignore storage errors in restricted browsing modes.
+                      }
+                    }}
+                  >
+                    {item.nativeLabel}
+                  </a>
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      )}
       <Button
         variant="quiet"
         className="theme-toggle"
